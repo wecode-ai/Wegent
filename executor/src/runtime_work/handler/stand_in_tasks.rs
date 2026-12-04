@@ -144,6 +144,9 @@ impl RuntimeWorkRpcHandler {
                 )
                 .await;
         }
+        if name == "list_devices" {
+            return self.list_stand_in_devices(&identity).await;
+        }
         if name == "propose_profile" {
             return self.propose_stand_in_profile(&identity, &args);
         }
@@ -570,6 +573,115 @@ impl RuntimeWorkRpcHandler {
         let result = Box::pin(self.send_stand_in_role_retry(intent, payload, attempt)).await?;
         super::stand_in_execution::accepted_stand_in_result(result)
     }
+
+    async fn list_stand_in_devices(
+        &self,
+        identity: &StandInMcpIdentity,
+    ) -> Result<Value, AppIpcError> {
+        if identity.device != self.device_id
+            || identity.work.is_some()
+            || identity.project.is_some()
+            || identity.coordinator_batch.is_some()
+            || identity.readonly_worker
+            || identity.review
+            || identity.memory_review
+        {
+            return Err(AppIpcError::new(
+                "permission_denied",
+                "Only an identity conversation can list execution devices",
+            ));
+        }
+        let mut items = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        let mut warning = None;
+        let cloud_connected = self.backend_connection_snapshot()?.is_some();
+        if cloud_connected {
+            match self
+                .runtime_http(reqwest::Method::GET, "/devices", None)
+                .await
+            {
+                Ok(response) => {
+                    for device in response["items"].as_array().into_iter().flatten() {
+                        if let Some(entry) = project_stand_in_device(device, &self.device_id) {
+                            let id = entry["deviceId"].as_str().unwrap_or_default().to_owned();
+                            if seen.insert(id) {
+                                items.push(entry);
+                            }
+                        }
+                    }
+                }
+                Err(error) => {
+                    warning = Some(format!("Unable to query cloud devices: {}", error.message));
+                }
+            }
+        }
+        if !items.iter().any(|item| item["isCurrent"] == true)
+            && seen.insert(self.device_id.clone())
+        {
+            items.insert(
+                0,
+                json!({
+                    "deviceId": self.device_id,
+                    "name": "Local Executor",
+                    "deviceType": "local",
+                    "status": "online",
+                    "isDefault": false,
+                    "isCurrent": true,
+                }),
+            );
+        }
+        let mut result = json!({
+            "currentDeviceId": self.device_id,
+            "cloudConnected": cloud_connected,
+            "items": items,
+        });
+        if let Some(warning) = warning {
+            result["warning"] = json!(warning);
+        }
+        Ok(result)
+    }
+}
+
+fn project_stand_in_device(device: &Value, current_device_id: &str) -> Option<Value> {
+    let bind_shell = device["bind_shell"].as_str().unwrap_or("claudecode");
+    if !bind_shell.eq_ignore_ascii_case("claudecode") {
+        return None;
+    }
+    let device_type = device["device_type"].as_str().unwrap_or("local");
+    let remote_access = device["runtime_features"]["remoteTaskAccess"]["version"] == 1
+        && device["runtime_features"]["remoteTaskAccess"]["enabled"] == true;
+    let execution_target = device["execution_target_id"]
+        .as_str()
+        .map(str::trim)
+        .filter(|id| !id.is_empty());
+    let is_current = [
+        device["device_id"].as_str(),
+        device["app_device_id"].as_str(),
+        execution_target,
+    ]
+    .into_iter()
+    .flatten()
+    .any(|id| id == current_device_id);
+    let device_id = if is_current {
+        current_device_id
+    } else if matches!(device_type, "cloud" | "remote") {
+        device["device_id"].as_str()?.trim()
+    } else if device_type == "app" && remote_access {
+        execution_target?
+    } else {
+        return None;
+    };
+    if device_id.is_empty() {
+        return None;
+    }
+    Some(json!({
+        "deviceId": device_id,
+        "name": device["name"].as_str().unwrap_or(device_id),
+        "deviceType": device_type,
+        "status": if is_current { "online" } else { device["status"].as_str().unwrap_or("offline") },
+        "isDefault": device["is_default"] == true,
+        "isCurrent": is_current,
+    }))
 }
 
 pub(super) fn primary_task_id(user: i64, conversation: &str, request: &str) -> String {

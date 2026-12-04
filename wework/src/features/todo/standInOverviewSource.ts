@@ -6,8 +6,9 @@ import {
 } from '@/api/personalStandIn'
 import type { StandInExecutorApi, StandInProposal } from '@/api/standIn'
 import { getStandInErrorMessage, reportStandInError } from '@/lib/stand-in-error-message'
-import type { RuntimeTaskAddress } from '@/types/api'
+import type { DeviceInfo, RuntimeTaskAddress } from '@/types/api'
 import { PersonalAssistantDefinitionSaveError } from './personalAssistantDeviceSettings'
+import { resolveStandInProposal } from './resolveStandInProposal'
 
 export type StandInOverviewProfile = 'primary' | 'role' | 'create' | 'memory' | null
 interface OverviewObservation {
@@ -21,6 +22,8 @@ interface OverviewObservation {
   entryRequestKey?: number
   entryRoute: string
   primaryDeviceId?: string
+  devices?: DeviceInfo[]
+  onBindPrimaryDevice?(deviceId: string): Promise<void>
   onSelectLocation?(deviceId: string): void
   onOpenTask?(address: RuntimeTaskAddress): Promise<void> | void
   requestLeave(action: () => void): void
@@ -310,12 +313,15 @@ export function createStandInOverviewSource(initial: {
     const revision = ++operation
     publish({ resolving: true, proposalSaveError: null })
     try {
-      const applied = await owner.api.resolveProposal(
-        owner.userId,
-        owner.deviceId,
-        proposal.id,
-        accept
-      )
+      const outcome = await resolveStandInProposal({
+        api: owner.api,
+        userId: owner.userId,
+        deviceId: owner.deviceId,
+        proposal,
+        accept,
+        devices: owner.devices,
+        onBindPrimaryDevice: owner.onBindPrimaryDevice,
+      })
       if (operation !== revision || !ownsScope(owner)) return
       settled.add(proposal.id)
       publish({
@@ -323,7 +329,7 @@ export function createStandInOverviewSource(initial: {
         resolvedProposal: {
           proposal: {
             ...proposal,
-            settings: accept ? applied : proposal.settings,
+            settings: accept ? outcome.saved : proposal.settings,
             status: accept ? 'accepted' : 'rejected',
           },
           previous: owner.saved,
@@ -332,7 +338,7 @@ export function createStandInOverviewSource(initial: {
       })
       observation?.closeReview()
       observation?.reload()
-      return applied
+      return outcome
     } catch (cause) {
       if (operation === revision && ownsScope(owner))
         publish({

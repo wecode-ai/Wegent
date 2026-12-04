@@ -31,6 +31,58 @@ pub(super) fn manual_proposal_on(
     Ok(proposal)
 }
 
+#[derive(Debug, Default, Clone, Copy)]
+pub struct ProposalResolveOptions {
+    pub skip_settings_save: bool,
+    pub suppress_continuation: bool,
+}
+
+fn is_cross_device_role_change(previous: &Value, role: &Value, device: &str) -> bool {
+    let Some(target) = role["executionDeviceId"]
+        .as_str()
+        .filter(|id| !id.trim().is_empty())
+    else {
+        return false;
+    };
+    let old = previous["roles"]
+        .as_array()
+        .and_then(|rows| rows.iter().find(|row| row["id"] == role["id"]));
+    match old {
+        Some(prev) => prev["executionDeviceId"].as_str() != Some(target),
+        None => target != device,
+    }
+}
+
+fn strip_moved_role_device_settings(previous: &Value, settings: &mut Value, device: &str) {
+    const DEVICE_BOUND_FIELDS: &[&str] = &["model", "modelOptions", "workspace", "taskPermissions"];
+    for role in settings["roles"].as_array_mut().into_iter().flatten() {
+        if !is_cross_device_role_change(previous, role, device) {
+            continue;
+        }
+        if let Some(fields) = role.as_object_mut() {
+            for key in DEVICE_BOUND_FIELDS {
+                fields.remove(*key);
+            }
+        }
+    }
+}
+
+fn proposal_requires_device_transfer(
+    previous: &Value,
+    next: &Value,
+    proposal: &Value,
+    device: &str,
+) -> bool {
+    proposal["targetPrimaryDeviceId"]
+        .as_str()
+        .is_some_and(|target| !target.trim().is_empty() && target != device)
+        || next["roles"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|role| is_cross_device_role_change(previous, role, device))
+}
+
 const OWNER_CHOICES: &[&str] = &[
     "selfLearningEnabled",
     "taskPermissions",
@@ -201,6 +253,29 @@ impl LocalTaskStore {
         draft: StandInProfileDraft,
         continuation: Option<Value>,
     ) -> Result<Value, TaskRuntimeError> {
+        self.propose_stand_in_profile_with_target_device(
+            user,
+            device,
+            role,
+            summary,
+            draft,
+            continuation,
+            None,
+        )
+    }
+
+    /// Validate a scoped proposal with an optional primary device switch target.
+    #[allow(clippy::too_many_arguments)]
+    pub fn propose_stand_in_profile_with_target_device(
+        &self,
+        user: i64,
+        device: &str,
+        role: Option<&str>,
+        summary: &str,
+        draft: StandInProfileDraft,
+        continuation: Option<Value>,
+        target_primary_device_id: Option<&str>,
+    ) -> Result<Value, TaskRuntimeError> {
         if role.is_some()
             && matches!(
                 &draft,
@@ -211,6 +286,23 @@ impl LocalTaskStore {
                 "Only the default assistant can propose a new assistant".into(),
             ));
         }
+        let target_primary_device_id = match target_primary_device_id {
+            Some(raw) => {
+                let trimmed = raw.trim();
+                if trimmed.is_empty() {
+                    return Err(TaskRuntimeError::Invalid(
+                        "primaryExecutionDeviceId must be a non-empty device ID".into(),
+                    ));
+                }
+                if role.is_some() {
+                    return Err(TaskRuntimeError::Invalid(
+                        "A role cannot change the primary assistant's execution device".into(),
+                    ));
+                }
+                (trimmed != device).then_some(trimmed.to_owned())
+            }
+            None => None,
+        };
         if continuation.as_ref().is_some_and(|owner| {
             owner["userId"] != user
                 || owner["deviceId"] != device
@@ -232,7 +324,8 @@ impl LocalTaskStore {
         let mut guard = self.connection()?;
         let connection = guard.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let previous = read_personal(&connection, user, device)?;
-        let settings = draft.settings(&previous, device)?;
+        let mut settings = draft.settings(&previous, device)?;
+        strip_moved_role_device_settings(&previous, &mut settings, device);
         if let Some(role) = role {
             let other_roles = |settings: &Value| {
                 settings["roles"].as_array().map(|rows| {
@@ -267,7 +360,10 @@ impl LocalTaskStore {
             "ROLLBACK TO validate_stand_in_proposal; RELEASE validate_stand_in_proposal",
         )?;
         let created_at = now();
-        let proposal = json!({"createdAt":created_at,"id":Uuid::new_v4().to_string(),"userId":user,"roleId":role,"summary":summary,"settings":settings,"status":"pending","continuation":continuation});
+        let mut proposal = json!({"createdAt":created_at,"id":Uuid::new_v4().to_string(),"userId":user,"roleId":role,"summary":summary,"settings":settings,"status":"pending","continuation":continuation});
+        if let Some(target_device) = target_primary_device_id {
+            proposal["targetPrimaryDeviceId"] = json!(target_device);
+        }
         connection.execute("INSERT INTO loop_items (id,resource_type,metadata,created_at,updated_at) VALUES (?1,'stand_in_proposal',?2,?3,?3) ON CONFLICT(id) DO UPDATE SET metadata=excluded.metadata,updated_at=excluded.updated_at", params![proposal_key(user,role),proposal.to_string(),created_at])?;
         connection.commit()?;
         Ok(proposal)
@@ -293,6 +389,28 @@ impl LocalTaskStore {
         prepared: Option<Value>,
         backend: Option<&str>,
     ) -> Result<Value, TaskRuntimeError> {
+        self.resolve_stand_in_proposal_with_options(
+            user,
+            device,
+            id,
+            accept,
+            prepared,
+            backend,
+            ProposalResolveOptions::default(),
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn resolve_stand_in_proposal_with_options(
+        &self,
+        user: i64,
+        device: &str,
+        id: &str,
+        accept: bool,
+        prepared: Option<Value>,
+        backend: Option<&str>,
+        options: ProposalResolveOptions,
+    ) -> Result<Value, TaskRuntimeError> {
         if id.starts_with("ghost:") {
             return self.apply_ghost_decision(user, device, id, accept, None, backend);
         }
@@ -315,9 +433,15 @@ impl LocalTaskStore {
             ));
         }
         let previous = read_personal(&connection, user, device)?;
-        let saved = if accept {
+        let saved = if accept && !options.skip_settings_save {
             let mut next = prepared.unwrap_or_else(|| proposal["settings"].clone());
             preserve_owner_choices(&previous, &mut next, true);
+            if proposal_requires_device_transfer(&previous, &next, &proposal, device) {
+                return Err(TaskRuntimeError::Invalid(
+                    "Cross-device proposal changes must be applied through Wework device transfer"
+                        .into(),
+                ));
+            }
             self.save_personal_stand_in_on(
                 &connection,
                 user,
@@ -332,7 +456,7 @@ impl LocalTaskStore {
             previous
         };
         proposal["status"] = json!(if accept { "accepted" } else { "rejected" });
-        if accept && proposal["continuation"].is_object() {
+        if accept && !options.suppress_continuation && proposal["continuation"].is_object() {
             let outbox = json!({"proposalId":id,"deviceId":device,"ownerRequest":proposal["continuation"],"status":"pending"});
             connection.execute("INSERT INTO loop_items(id,resource_type,metadata,created_at,updated_at) VALUES (?1,'stand_in_proposal_continuation',?2,?3,?3)",params![format!("stand-in-proposal-continuation:{id}"),outbox.to_string(),now()])?;
         }
@@ -833,5 +957,136 @@ mod tests {
                 "unexpected primary error: {err}"
             );
         }
+    }
+
+    #[test]
+    fn cross_device_proposals_strip_device_bound_fields_and_require_coordinated_transfer() {
+        let root = tempfile::tempdir().unwrap();
+        let store = LocalTaskStore::open(root.path().join("tasks.sqlite")).unwrap();
+        let mut initial = store.personal_stand_in(7, "mac").unwrap();
+        let mut role = crate::task_runtime::personal_stand_in::empty_role("knowledge", "mac");
+        role["name"] = json!("个人知识助理");
+        role["enabled"] = json!(true);
+        role["selfLearningEnabled"] = json!(true);
+        role["model"] = json!({"runtime":"codex","provider":"openai","model_id":"gpt-5"});
+        role["modelOptions"] = json!({"reasoning_effort":"medium"});
+        role["workspace"] = json!({"projectKey":"local-proj","executionMode":"current_workspace"});
+        role["taskPermissions"] =
+            json!({"permissionMode":"workspace-write","commandApproval":"manual"});
+        initial["roles"] = json!([role]);
+        let previous = store.save_personal_stand_in(7, "mac", initial).unwrap();
+
+        let mut moved = previous.clone();
+        moved["roles"][0]["executionDeviceId"] = json!("cloud-1");
+        let owner = json!({"id":"owner-move","revision":1,"taskId":"stand-in-chat-7-role-knowledge","userId":7,"deviceId":"mac","roleId":"knowledge","cancelled":false});
+        let proposal = store
+            .propose_stand_in_profile(
+                7,
+                "mac",
+                Some("knowledge"),
+                "Move to cloud",
+                StandInProfileDraft::Edit(moved),
+                Some(owner),
+            )
+            .unwrap();
+        let proposed_role = &proposal["settings"]["roles"][0];
+        assert_eq!(proposed_role["executionDeviceId"], "cloud-1");
+        assert_eq!(proposed_role["selfLearningEnabled"], true);
+        for field in ["model", "modelOptions", "workspace", "taskPermissions"] {
+            assert!(
+                proposed_role.get(field).is_none(),
+                "device-specific field {field} must be stripped when moving devices"
+            );
+        }
+
+        let id = proposal["id"].as_str().unwrap();
+        let direct_err = store
+            .resolve_stand_in_proposal(7, "mac", id, true, None)
+            .unwrap_err();
+        assert!(direct_err.to_string().contains("Wework device transfer"));
+        assert_eq!(store.personal_stand_in(7, "mac").unwrap(), previous);
+        assert_eq!(
+            store.stand_in_proposal(7, Some("knowledge")).unwrap()["status"],
+            "pending"
+        );
+
+        let settled = store
+            .resolve_stand_in_proposal_with_options(
+                7,
+                "mac",
+                id,
+                true,
+                None,
+                None,
+                ProposalResolveOptions {
+                    skip_settings_save: true,
+                    suppress_continuation: true,
+                },
+            )
+            .unwrap();
+        assert_eq!(settled, previous);
+        assert!(store
+            .stand_in_proposal(7, Some("knowledge"))
+            .unwrap()
+            .is_null());
+        assert!(store
+            .pending_stand_in_proposal_continuations("mac")
+            .unwrap()
+            .is_empty());
+    }
+
+    #[test]
+    fn primary_device_switch_proposal_is_restricted_to_primary_and_requires_transfer() {
+        let root = tempfile::tempdir().unwrap();
+        let store = LocalTaskStore::open(root.path().join("tasks.sqlite")).unwrap();
+        let previous = store.personal_stand_in(7, "mac").unwrap();
+
+        let role_err = store
+            .propose_stand_in_profile_with_target_device(
+                7,
+                "mac",
+                Some("knowledge"),
+                "Move primary",
+                StandInProfileDraft::Edit(previous.clone()),
+                None,
+                Some("cloud-1"),
+            )
+            .unwrap_err();
+        assert!(role_err
+            .to_string()
+            .contains("primary assistant's execution device"));
+
+        let proposal = store
+            .propose_stand_in_profile_with_target_device(
+                7,
+                "mac",
+                None,
+                "Move primary to cloud",
+                StandInProfileDraft::Edit(previous.clone()),
+                None,
+                Some("cloud-1"),
+            )
+            .unwrap();
+        assert_eq!(proposal["targetPrimaryDeviceId"], "cloud-1");
+        let id = proposal["id"].as_str().unwrap();
+        assert!(store
+            .resolve_stand_in_proposal(7, "mac", id, true, None)
+            .is_err());
+        let settled = store
+            .resolve_stand_in_proposal_with_options(
+                7,
+                "mac",
+                id,
+                true,
+                None,
+                None,
+                ProposalResolveOptions {
+                    skip_settings_save: true,
+                    suppress_continuation: true,
+                },
+            )
+            .unwrap();
+        assert_eq!(settled, previous);
+        assert!(store.stand_in_proposal(7, None).unwrap().is_null());
     }
 }

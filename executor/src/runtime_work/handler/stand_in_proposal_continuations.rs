@@ -322,6 +322,16 @@ impl RuntimeWorkRpcHandler {
                 "continueCurrentRequest must be a boolean",
             ));
         }
+        let target_primary_device = match args.get("primaryExecutionDeviceId") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(id)) => Some(id.as_str()),
+            Some(_) => {
+                return Err(AppIpcError::new(
+                    "bad_request",
+                    "primaryExecutionDeviceId must be a string",
+                ));
+            }
+        };
         let continuation = (args["continueCurrentRequest"] == true)
             .then(|| self.current_stand_in_owner_request(task))
             .flatten()
@@ -350,13 +360,14 @@ impl RuntimeWorkRpcHandler {
         let store = LocalTaskStore::open(self.task_store_path.as_ref())
             .map_err(super::stand_in::settings_error)?;
         let mut proposal = store
-            .propose_stand_in_profile(
+            .propose_stand_in_profile_with_target_device(
                 identity.user,
                 &self.device_id,
                 identity.role.as_deref(),
                 args["summary"].as_str().unwrap_or_default(),
                 draft,
                 continuation.clone(),
+                target_primary_device,
             )
             .map_err(super::stand_in::settings_error)?;
         proposal["willContinueCurrentRequest"] = json!(continuation.is_some());

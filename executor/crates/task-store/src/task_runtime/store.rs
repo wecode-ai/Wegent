@@ -94,7 +94,7 @@ mod stand_in_ghost_proposals;
 pub use stand_in_ghost_proposals::{GhostSampling, GHOST_LEARNING_AXES};
 #[path = "stand_in_proposals.rs"]
 mod stand_in_proposals;
-pub use stand_in_proposals::StandInProfileDraft;
+pub use stand_in_proposals::{ProposalResolveOptions, StandInProfileDraft};
 
 #[path = "stand_in_memories.rs"]
 mod stand_in_memories;

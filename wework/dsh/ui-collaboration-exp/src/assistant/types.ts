@@ -12,6 +12,7 @@ export interface AssistantHomeProps {
   conversations?: readonly ExperiencePrivateConversation[]
   onOpenIssue?(project: ExperienceProjectScope, issueId: string): void
   onOpenConversation?(conversation: ExperiencePrivateConversation): void
+  onSelectDevice?(deviceId: string): Promise<void>
 }
 
 export type AssistantHomePanel = 'recent' | 'team' | null

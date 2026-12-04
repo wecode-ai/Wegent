@@ -176,8 +176,14 @@ export interface StandInProposal {
     }>
   }
   roleId?: string | null
+  targetPrimaryDeviceId?: string
   settings: PersonalStandInSettings
   status: 'pending' | 'accepted' | 'rejected'
+}
+
+export interface StandInProposalResolveOptions {
+  skipSettingsSave?: boolean
+  suppressContinuation?: boolean
 }
 
 export interface StandInGhostRevision {
@@ -592,7 +598,8 @@ export interface StandInExecutorApi {
     deviceId: string,
     proposalId: string,
     accept: boolean,
-    undoVersion?: number
+    undoVersion?: number,
+    options?: StandInProposalResolveOptions
   ): Promise<PersonalStandInSettings>
   notifyAssignment(
     projectId: string,
@@ -926,10 +933,17 @@ export function createStandInExecutorApi(
       }
       return report
     },
-    resolveProposal: async (userId, deviceId, proposalId, accept, undoVersion) => {
+    resolveProposal: async (userId, deviceId, proposalId, accept, undoVersion, options) => {
       const saved = await request<PersonalStandInSettings>(
         'runtime.stand_in.proposal.resolve',
-        { userId, proposalId, accept, ...(undoVersion !== undefined ? { undoVersion } : {}) },
+        {
+          userId,
+          proposalId,
+          accept,
+          ...(undoVersion !== undefined ? { undoVersion } : {}),
+          ...(options?.skipSettingsSave ? { skipSettingsSave: true } : {}),
+          ...(options?.suppressContinuation ? { suppressContinuation: true } : {}),
+        },
         deviceId
       )
       publishPersonalStandIn(saved)

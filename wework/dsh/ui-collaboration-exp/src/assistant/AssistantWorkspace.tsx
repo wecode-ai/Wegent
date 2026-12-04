@@ -110,6 +110,7 @@ function AssistantWorkspaceContent({
   active,
   binding,
   conversation,
+  onSelectDevice,
   onOpenWelcome,
   services: assistantServices,
   headerActions,
@@ -187,6 +188,7 @@ function AssistantWorkspaceContent({
           onPanelChange={setPanel}
           projects={tasks.projects}
           conversations={conversations}
+          onSelectDevice={onSelectDevice}
           onOpenIssue={(project, issueId) => openIssue(project.id, project.store, issueId)}
           onOpenConversation={({ issueSource, key, address }) => {
             if (issueSource) {
