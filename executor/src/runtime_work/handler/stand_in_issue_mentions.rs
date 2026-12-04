@@ -117,7 +117,16 @@ impl RuntimeWorkRpcHandler {
                 })?;
             let mut payload = event["payload"].clone();
             payload["recipientUserId"] = json!(user);
-            let intent_id = store.queue_stand_in_dispatch(&json!({"backendUrl":inbox.connection.backend_url,"deviceId":self.device_id,"userId":user,"notification":payload})).map_err(settings_error)?;
+            let intent = json!({"backendUrl":inbox.connection.backend_url,"deviceId":self.device_id,"userId":user,"notification":payload});
+            // The UI also forwards project assignments directly. Keep their reconciliation
+            // grace period, while inbox-only events can run in the current collection tick.
+            let intent_id =
+                if payload["personalIssueId"].is_string() || payload["commentId"].is_string() {
+                    store.queue_stand_in_inbox_dispatch(&intent)
+                } else {
+                    store.queue_stand_in_dispatch(&intent)
+                }
+                .map_err(settings_error)?;
             next = sequence;
             self.log_stand_in_decision(
                 &json!({"userId":user,"projectId":payload["projectId"]}),
