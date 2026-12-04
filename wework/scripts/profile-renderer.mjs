@@ -35,6 +35,7 @@ import {
   writeDiagnosticFile,
 } from './ai-verify-devtools.mjs'
 import {
+  archiveRendererAssets,
   readRendererCatalogActivity,
   readRendererCpuDiagnostics,
   sanitizeRendererCpuProfile,
@@ -656,6 +657,7 @@ export function createDesktopScenario({
   resultDir,
   workspacePath,
   executorHome,
+  electronUserDataDirectory,
 }) {
   const capture = process.env.WEWORK_RENDERER_PROFILE_CAPTURE === 'true'
   const threadTiming = process.env.WEWORK_RENDERER_PROFILE_THREAD_TIMING === 'true'
@@ -970,8 +972,8 @@ export function createDesktopScenario({
         threadTiming ? 'renderer-performance-timing.json' : 'renderer-performance.json'
       )
       let concurrentCpuEvidence = null
-      const finishRecording = () =>
-        stopPerformanceRecording(
+      const finishRecording = async () => {
+        const report = await stopPerformanceRecording(
           client,
           resultDir,
           target,
@@ -983,6 +985,27 @@ export function createDesktopScenario({
               })
             : undefined
         )
+        if (threadTiming) {
+          try {
+            const inventory = await archiveRendererAssets(report, {
+              appBinary: process.env.WEWORK_E2E_APP_BIN,
+              userDataDirectory: electronUserDataDirectory,
+              directory: resultDir,
+            })
+            console.log('[renderer-profile] Packaged asset archive:', JSON.stringify(inventory))
+          } catch (error) {
+            await writeDiagnosticFile(join(resultDir, 'renderer-assets/manifest.json'), {
+              schemaVersion: 1,
+              complete: false,
+              errorCode: error.code ?? 'archive_failed',
+            })
+            console.warn('[renderer-profile] Packaged asset archive failed:', {
+              code: error.code ?? 'archive_failed',
+            })
+          }
+        }
+        return report
+      }
       const sampleProcesses = async phase => {
         const snapshot = JSON.parse(await control.command('getOwnedProcessSnapshot', 'body'))
         processSamples.push({

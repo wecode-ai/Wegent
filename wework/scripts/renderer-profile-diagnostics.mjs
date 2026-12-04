@@ -1,4 +1,9 @@
+import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
+import { constants } from 'node:fs'
+import { lstat, mkdir, open, readFile, realpath, writeFile } from 'node:fs/promises'
 import { availableParallelism, loadavg } from 'node:os'
+import { dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { withTimeout } from '../e2e/desktop/modules/shared.mjs'
 
 const nativeCpuFrameCategories = new Map([
@@ -7,6 +12,7 @@ const nativeCpuFrameCategories = new Map([
   ['(idle)', 'idle'],
   ['(garbage collector)', 'gc'],
 ])
+const rendererAssetPath = /^\/wework\/app\/assets\/([A-Za-z0-9_.-]+-[A-Za-z0-9_-]{8}\.js)$/
 
 export async function readRendererCpuDiagnostics(command) {
   const system = { availableParallelism: availableParallelism(), loadAverage: loadavg() }
@@ -30,9 +36,7 @@ function rendererCpuFrame(frame = {}, rendererOrigin) {
   try {
     const url = new URL(frame?.url)
     if (['http:', 'https:'].includes(url.protocol) && url.origin === rendererOrigin)
-      asset = /^\/wework\/app\/assets\/([A-Za-z0-9_.-]+-[A-Za-z0-9_-]{8}\.js)$/.exec(
-        url.pathname
-      )?.[1]
+      asset = rendererAssetPath.exec(url.pathname)?.[1]
   } catch {}
   if (!asset) {
     return { category: nativeCpuFrameCategories.get(frame?.functionName) ?? 'non-application' }
@@ -60,6 +64,94 @@ export function sanitizeRendererCpuProfile(profile, rendererOrigin) {
       })),
     samples: numbers(profile.samples),
     timeDeltas: numbers(profile.timeDeltas),
+  }
+}
+
+function assertInside(root, path) {
+  const child = relative(root, path)
+  assert.ok(
+    child &&
+      child !== '..' &&
+      !child.startsWith('../') &&
+      !child.startsWith('..\\') &&
+      !isAbsolute(child)
+  )
+}
+
+async function packagedRendererAssets(appBinary, userDataDirectory) {
+  const resources = resolve(dirname(appBinary), '../Resources')
+  const { components } = JSON.parse(await readFile(join(resources, 'components.json'), 'utf8'))
+  const digest = components.weworkCorePlugins.archive.sha256
+  assert.match(digest, /^[a-f0-9]{64}$/)
+  // Startup already verified and materialized this exact delivered component.
+  const parent = await realpath(
+    join(userDataDirectory, 'managed-components/packaged/weworkCorePlugins')
+  )
+  const component = await realpath(join(parent, digest))
+  assertInside(parent, component)
+  const assets = await realpath(join(component, 'wework-app/web/assets'))
+  assertInside(component, assets)
+  return assets
+}
+
+/** Archive only sampled, packaged assets after recording, never Runtime script sources. */
+export async function archiveRendererAssets(report, { appBinary, userDataDirectory, directory }) {
+  const started = performance.now()
+  const assets = await packagedRendererAssets(appBinary, userDataDirectory)
+  const names = new Set()
+  const include = name => {
+    if (
+      typeof name === 'string' &&
+      rendererAssetPath.exec(`/wework/app/assets/${name}`)?.[1] === name
+    )
+      names.add(name)
+  }
+  for (const node of report.cpuProfile?.nodes ?? []) include(node.callFrame?.asset)
+  for (const event of report.traceEvents ?? []) include(event.bundle)
+  const destination = join(directory, 'renderer-assets')
+  await mkdir(join(destination, 'assets'), { recursive: true, mode: 0o700 })
+  const files = []
+  const unavailable = []
+  let totalBytes = 0
+  for (const name of names) {
+    for (const suffix of ['', '.map']) {
+      const filename = name + suffix
+      const source = join(assets, filename)
+      const metadata = await lstat(source).catch(error => {
+        if (error.code === 'ENOENT') return null
+        throw error
+      })
+      if (!metadata && suffix) continue
+      const entry = { name: `assets/${filename}` }
+      if (!metadata?.isFile()) {
+        unavailable.push({ ...entry, reason: metadata ? 'not_regular_file' : 'not_found' })
+        break
+      }
+      const file = await open(source, constants.O_RDONLY | constants.O_NOFOLLOW)
+      let bytes
+      try {
+        bytes = await file.readFile()
+      } finally {
+        await file.close()
+      }
+      await writeFile(join(destination, entry.name), bytes, { mode: 0o600 })
+      totalBytes += bytes.length
+      files.push({
+        ...entry,
+        bytes: bytes.length,
+        sha256: createHash('sha256').update(bytes).digest('hex'),
+      })
+    }
+  }
+  const manifest = { schemaVersion: 1, complete: unavailable.length === 0, files, unavailable }
+  await writeFile(join(destination, 'manifest.json'), `${JSON.stringify(manifest, null, 2)}\n`, {
+    mode: 0o600,
+  })
+  return {
+    complete: manifest.complete,
+    files: files.length,
+    bytes: totalBytes,
+    elapsedMs: Math.round(performance.now() - started),
   }
 }
 
