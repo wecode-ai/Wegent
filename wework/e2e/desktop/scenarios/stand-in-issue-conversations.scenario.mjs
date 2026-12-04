@@ -12,7 +12,7 @@ import {
 } from '../modules/subagent-request.mjs'
 import { selectedToolCall } from '../modules/model-tool-calls.mjs'
 import { readMcpToolOutput } from '../modules/mcp-tool-results.mjs'
-import { openStandInDetails } from '../modules/stand-in-profile-navigation.mjs'
+import { openStandInDetails, openStandInSettings } from '../modules/stand-in-profile-navigation.mjs'
 import { verifyStandInRoleDeviceChange } from '../modules/stand-in-role-device-change.mjs'
 import { stopProcessGroup } from '../process-lifecycle.mjs'
 import {
@@ -882,10 +882,32 @@ export function createDesktopScenario({
         existingResultText: '已完成本次指派。',
       })
       settings = await rpc('runtime.stand_in.personal.get', { userId: user.id })
+      const previousGrants = settings.primary?.routineIssueDelegationRoles ?? []
+      await control.command('click', '[data-testid="workspace-tab-select-fixed-task"]')
+      await control.command('clickWhenEnabled', '[data-testid="personal-stand-in-button"]')
+      await control.command('clickWhenEnabled', '[data-testid="stand-in-primary-open"]')
+      await openStandInSettings(control)
+      await control.command('clickWhenEnabled', '[data-testid="stand-in-primary-execution-toggle"]')
+      const grant = `[data-testid="stand-in-routine-delegate-${ROUTINE_ROLE}"]`
+      await control.command('waitFor', `${grant}[aria-checked="false"]`, { visible: true })
+      await control.command('clickWhenEnabled', grant)
+      await control.command('waitFor', `${grant}[aria-checked="true"]`, { visible: true })
+      await control.command('clickWhenEnabled', '[data-testid="stand-in-primary-save"]')
+      settings = await until(
+        () => rpc('runtime.stand_in.personal.get', { userId: user.id }),
+        saved => saved.primary?.routineIssueDelegationRoles?.includes(ROUTINE_ROLE),
+        'The primary assistant must persist its explicitly selected specialist grant',
+        uiTimeoutMs
+      )
+      assert.deepEqual(settings.primary.routineIssueDelegationRoles, [
+        ...previousGrants,
+        ROUTINE_ROLE,
+      ])
       await rpc('runtime.stand_in.personal.save', {
         userId: user.id,
         settings: {
           ...settings,
+          primary: { ...settings.primary, routineIssueDelegationRoles: previousGrants },
           roles: settings.roles.filter(role => role.id !== ROLE && role.id !== ROUTINE_ROLE),
         },
       })

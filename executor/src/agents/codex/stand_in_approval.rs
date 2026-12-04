@@ -626,9 +626,15 @@ CONNECTOR_SECRET_TOKEN = "do-not-leak"
             "mcp_servers.business.default_tools_approval_mode=\"approve\"".into(),
         ];
 
-        for origin in [
-            json!({"type":"issue_dispatch","initiatedBy":"stand_in","publicConversation":true,"askBeforeAct":false}),
-            json!({"type":"connection_work","initiatedBy":"stand_in","sourceProvider":"@wegent/dsh-connection-git/github","askBeforeAct":false}),
+        for (origin, expected_browser) in [
+            (
+                json!({"type":"issue_dispatch","initiatedBy":"stand_in","publicConversation":true,"askBeforeAct":false}),
+                "prompt",
+            ),
+            (
+                json!({"type":"connection_work","initiatedBy":"stand_in","sourceProvider":"@wegent/dsh-connection-git/github","askBeforeAct":false}),
+                "writes",
+            ),
         ] {
             let mut request: ExecutionRequest =
                 serde_json::from_value(json!({"origin":origin})).unwrap();
@@ -639,9 +645,13 @@ CONNECTOR_SECRET_TOKEN = "do-not-leak"
             let result =
                 stand_in_mcp_approval_overrides(&request, root.path(), &overrides, &Map::new())
                     .unwrap();
-            assert!(result.contains(
-                &"mcp_servers.wework_browser.default_tools_approval_mode=\"writes\"".into()
-            ));
+            assert_eq!(native_reviewer(&request), Some("user"));
+            assert!(result.contains(&format!(
+                "mcp_servers.wework_browser.default_tools_approval_mode=\"{expected_browser}\""
+            )));
+            assert!(result.contains(&format!(
+                "mcp_servers.wework_browser.tools.browser_open.approval_mode=\"{expected_browser}\""
+            )));
         }
 
         for (mode, ask_before_act, expected_browser) in [

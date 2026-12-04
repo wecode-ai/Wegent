@@ -10,9 +10,10 @@ const NETWORK_RESTRICTED_READ_PROFILE: &str = "wework-source-read-offline";
 const ISSUE_PROJECT_PROFILE: &str = "wework-issue-project";
 
 pub(super) fn assistant_issue(request: &ExecutionRequest) -> bool {
-    request.extra.get("origin").is_some_and(|origin| {
-        origin["type"] == "issue_dispatch" && origin["initiatedBy"] == "stand_in"
-    })
+    !request.owner_stand_in_issue_turn
+        && request.extra.get("origin").is_some_and(|origin| {
+            origin["type"] == "issue_dispatch" && origin["initiatedBy"] == "stand_in"
+        })
 }
 
 pub(super) fn routine_issue_worker(request: &ExecutionRequest) -> bool {
@@ -424,6 +425,14 @@ mod tests {
             assert_eq!(params["permissions"], expected);
             assert_eq!(params["approvalsReviewer"], "user");
             assert!(!codex_auto_approve_commands(&request));
+            request.owner_stand_in_issue_turn = true;
+            let mut owner_params = Map::new();
+            insert_codex_runtime_permissions(&mut owner_params, &request);
+            assert_eq!(
+                owner_params["permissions"],
+                CODEX_DANGER_FULL_ACCESS_PERMISSION_PROFILE
+            );
+            assert_eq!(owner_params["approvalsReviewer"], "auto_review");
         }
     }
 

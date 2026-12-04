@@ -381,16 +381,6 @@ test('defaults confirmed assistant full access to automatic command execution', 
   })
 })
 
-test('saves only explicitly selected routine specialist grants in the primary profile', async () => {
-  const user = userEvent.setup()
-  const { save } = openPrimaryProfile(undefined, undefined, undefined, true)
-  await user.click(screen.getByTestId('stand-in-primary-execution-toggle'))
-  const option = screen.getByTestId('stand-in-routine-delegate-default')
-  expect(option).toHaveAttribute('aria-checked', 'false')
-  await user.click(option)
-  expect(save()?.routineIssueDelegationRoles).toEqual(['default'])
-})
-
 test('an unrelated edit cannot restore a revoked routine specialist grant', async () => {
   const user = userEvent.setup()
   const { settings, refresh, save } = openPrimaryProfile(undefined, undefined, undefined, true)
