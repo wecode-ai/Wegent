@@ -308,10 +308,12 @@ impl RuntimeWorkRpcHandler {
         }
         if intent["roleId"] == "@primary" {
             let owner_authorized = if intent["followupRequestId"].is_string() {
+                let admitted = &intent["followupOwnerRequest"];
                 self.current_stand_in_owner_request(source)
-                    .is_some_and(|current| {
-                        admitted_primary_followup(&intent["followupOwnerRequest"], &current)
-                    })
+                    .is_some_and(|current| admitted_primary_followup(admitted, &current))
+                    && store
+                        .stand_in_followup_owner_is_uncancelled(admitted)
+                        .map_err(settings_error)?
             } else {
                 self.has_current_stand_in_owner_request(&actor)
                     && intent["ownerRequest"]
@@ -403,7 +405,7 @@ mod primary_task_tests {
     }
 
     #[tokio::test]
-    async fn assistant_task_execution_selection_is_verified_against_the_original_owner_request() {
+    async fn remote_primary_verifies_execution_selection_and_durable_owner_cancellation() {
         let root = tempfile::tempdir().unwrap();
         let handler = {
             let _guard = crate::test_env::lock();
@@ -479,6 +481,59 @@ mod primary_task_tests {
             .unwrap();
         assert_eq!(
             handler.verify_remote_role_task(&request).await.unwrap()["verified"],
+            false
+        );
+
+        store
+            .record_stand_in_role_task_address(&id, 7, 0, "target")
+            .unwrap();
+        store
+            .record_remote_stand_in_role_result(&id, 7, 0, "done", Some("first-result"))
+            .unwrap();
+        let next_owner = |execution: &mut ExecutionRequest, command| {
+            execution
+                .extra
+                .insert("runtime_command_id".into(), json!(command));
+            handler
+                .stamp_stand_in_owner_request(source_id, execution, false, true)
+                .unwrap();
+            let owner = execution.extra
+                [super::super::super::stand_in_proposal_continuations::OWNER]
+                .clone();
+            handler.record_stand_in_owner_admission(source_id, &owner);
+            owner
+        };
+        let owner = next_owner(&mut execution, "followup-command");
+        let mut followup = request["intent"].clone();
+        followup["followupRequestId"] = json!("followup");
+        followup["followupOwnerRequest"] = owner.clone();
+        followup["message"] = json!("Continue the review");
+        let (admitted, _) = store
+            .continue_stand_in_role_request(
+                &id,
+                7,
+                metadata["root"].as_str().unwrap(),
+                &followup,
+                Some(0),
+            )
+            .unwrap();
+        let verify = json!({"userId":7,"taskId":id,"intent":admitted["intent"],
+            "attempt":admitted["attempt"],"resumeExistingTask":true});
+        assert_eq!(
+            handler.verify_remote_role_task(&verify).await.unwrap()["verified"],
+            true
+        );
+        handler
+            .invalidate_stand_in_owner_request(source_id)
+            .unwrap();
+        let latest = next_owner(&mut execution, "ordinary-command");
+        assert!(admitted_primary_followup(&owner, &latest));
+        assert_eq!(
+            handler.current_stand_in_owner_request(source_id),
+            Some(latest)
+        );
+        assert_eq!(
+            handler.verify_remote_role_task(&verify).await.unwrap()["verified"],
             false
         );
     }

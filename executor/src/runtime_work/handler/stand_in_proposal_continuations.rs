@@ -221,12 +221,21 @@ impl RuntimeWorkRpcHandler {
         task: &str,
         expected: &Value,
     ) -> Result<(), AppIpcError> {
+        let mut cancelled = merge_owner_state(expected, expected).ok_or_else(denied)?;
+        cancelled["cancelled"] = json!(true);
+        if cancelled["commandId"].is_string()
+            && matches!(cancelled["roleId"].as_str(), None | Some("@primary"))
+        {
+            LocalTaskStore::open(self.task_store_path.as_ref())
+                .and_then(|store| store.record_stand_in_followup_owner_cancellation(&cancelled))
+                .map_err(|error| {
+                    AppIpcError::new("owner_request_persistence_failed", error.to_string())
+                })?;
+        }
         let _lifecycle = self
             .stand_in_lifecycle_gate
             .lock()
             .expect("stand-in lifecycle gate poisoned");
-        let mut cancelled = merge_owner_state(expected, expected).ok_or_else(denied)?;
-        cancelled["cancelled"] = json!(true);
         self.store
             .try_update_task(task, |link| {
                 if let Some(projected) =
