@@ -4,25 +4,23 @@ export const CHECKPOINT_PROGRESS_PREFIX = '[desktop-e2e] checkpoint progress:'
 const CHECKPOINT_PROGRESS_SUFFIX_END = '\n'
 
 export function consumeCheckpointProgress(tail, chunk, prefix = CHECKPOINT_PROGRESS_PREFIX) {
-  const nextTail = tail + chunk
-  const startIndex = nextTail.indexOf(prefix)
-  if (startIndex < 0) {
-    return {
-      tail: nextTail.slice(-prefix.length + 1),
-      progress: false,
+  let pending = tail + chunk
+  let progress = false
+  for (;;) {
+    const startIndex = pending.indexOf(prefix)
+    if (startIndex < 0) {
+      pending = pending.slice(-prefix.length + 1)
+      break
     }
-  }
-  const endIndex = nextTail.indexOf(CHECKPOINT_PROGRESS_SUFFIX_END, startIndex + prefix.length)
-  if (endIndex < 0) {
-    return {
-      tail: nextTail.slice(startIndex).slice(-4096),
-      progress: false,
+    const endIndex = pending.indexOf(CHECKPOINT_PROGRESS_SUFFIX_END, startIndex + prefix.length)
+    if (endIndex < 0) {
+      pending = pending.slice(startIndex).slice(-4096)
+      break
     }
+    pending = pending.slice(endIndex + CHECKPOINT_PROGRESS_SUFFIX_END.length)
+    progress = true
   }
-  return {
-    tail: nextTail.slice(endIndex + CHECKPOINT_PROGRESS_SUFFIX_END.length),
-    progress: true,
-  }
+  return { tail: pending, progress }
 }
 
 /** Values configured by the scheduler in milliseconds. */

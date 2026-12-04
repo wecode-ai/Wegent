@@ -1376,7 +1376,10 @@ async function main() {
         ].join('\n'),
         workspacePath: desktopScenario?.remoteWorkspacePath ?? workspacePath,
       })
-      const [builtExecutor] = await Promise.all([buildExecutor(), cloudEnvironment.startBackend()])
+      const [builtExecutor] = await Promise.all([
+        control.guard(buildExecutor()),
+        control.guard(cloudEnvironment.startBackend()),
+      ])
       executorBinary = builtExecutor
       if (localAssistantStory)
         assistantFixtureToken = await createStandInFixtureSession(cloudEnvironment)
@@ -1396,7 +1399,7 @@ async function main() {
         setFrontendUrl: frontendUrl => cloudEnvironment.restartBackendWithFrontendUrl(frontendUrl),
       })
     } else {
-      executorBinary = await buildExecutor()
+      executorBinary = await control.guard(buildExecutor())
     }
     desktopScenario?.setExecutorBinary?.(executorBinary)
     const desktopAppPromise = buildDesktopApp(appIdentifier, codexBinary, Boolean(realModel))
@@ -1624,7 +1627,11 @@ async function main() {
     if (DESKTOP_SEGMENT === 'remote-device-onboarding') {
       await prepareRemoteDeviceConversationModel(electronUserDataDirectory, control.url)
     }
-    await desktopScenario?.prepareApp?.({ appBinary, appEnvironment, codexHome, control })
+    await control.guard(
+      Promise.resolve(
+        desktopScenario?.prepareApp?.({ appBinary, appEnvironment, codexHome, control })
+      )
+    )
     await desktopScenario?.prepareUserDataLaunch?.()
     const usesNativeCloudInspector =
       cloudEnvironment && (!desktopScenario || desktopScenario.requiresNativeCloudAuthorization)

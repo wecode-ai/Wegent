@@ -64,6 +64,17 @@ test('consumes each checkpoint progress marker only once across chunks', () => {
   })
 })
 
+test('consumes every complete checkpoint progress marker in one chunk', () => {
+  const consumed = consumeCheckpointProgress(
+    '',
+    '[desktop-e2e] checkpoint progress: source phase=components\n[desktop-e2e] checkpoint progress: source phase=runtimes\n'
+  )
+  assert.deepEqual(consumed, {
+    tail: '',
+    progress: true,
+  })
+})
+
 test(
   'terminates a stalled POSIX process group and its descendant',
   { skip: process.platform === 'win32' },
