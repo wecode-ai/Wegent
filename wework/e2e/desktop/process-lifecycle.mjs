@@ -372,8 +372,6 @@ function createOwnedIdentityState(targets, readIdentity, child) {
       if (!actual?.instanceToken)
         throw new Error(`Process ${pid} lost its native instance identity`)
       if (actual.instanceToken !== pinned.instanceToken) return null
-      if (!ownedProcessIdentityMatches(expected.get(pid), actual))
-        throw new Error(`Process ${pid} creation time disagrees with its snapshot`)
       return actual
     }
     if (pinned) {

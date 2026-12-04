@@ -1130,10 +1130,12 @@ export function createNativeShutdownCapture(
     if (current === null) return false
     if (
       current.pid !== applicationIdentity.pid ||
-      current.startedAt !== applicationIdentity.startedAt ||
       current.parentPid !== applicationIdentity.parentPid ||
       current.processGroupId !== applicationIdentity.processGroupId ||
-      current.instanceToken !== applicationIdentity.instanceToken
+      // Linux ps estimates wall-clock creation time from boot time. Pin kernel ticks.
+      (applicationIdentity.instanceToken
+        ? current.instanceToken !== applicationIdentity.instanceToken
+        : current.startedAt !== applicationIdentity.startedAt)
     ) {
       throw new Error('The isolated application changed identity before shutdown')
     }

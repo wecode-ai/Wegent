@@ -506,6 +506,41 @@ describe('desktop process lifecycle', () => {
     20_000
   )
 
+  test.runIf(process.platform === 'linux')(
+    'Linux native process cleanup tolerates a changed wall-clock estimate with the same kernel ticks',
+    async () => {
+      const fixture = await sqliteProcesses()
+      const shared = await import(
+        /* @vite-ignore */ pathToFileURL(
+          resolve(import.meta.dirname, '../../e2e/desktop/modules/shared.mjs')
+        ).href
+      )
+      const { readNativeProcessIdentity } = await loadProcessIdentity()
+      const { processIsAlive, stopOwnedProcessTree } = await loadProcessLifecycle()
+      let offset = 0
+      const readIdentity = (pid: number) => {
+        const identity = readNativeProcessIdentity(pid)
+        return identity && { ...identity, startedAt: identity.startedAt + offset }
+      }
+      try {
+        const capture = shared.createNativeShutdownCapture(fixture.application, fixture.home, {
+          readIdentity,
+        })
+        offset = 11_000
+        const snapshot = await capture()
+        expect(
+          snapshot.processes.some((record: { pid: number }) => record.pid === fixture.writerPid)
+        ).toBe(true)
+        await stopOwnedProcessTree(fixture.application, snapshot, { readIdentity })
+        expect(processIsAlive(fixture.application.pid!)).toBe(false)
+        expect(processIsAlive(fixture.writerPid)).toBe(false)
+      } finally {
+        await fixture.cleanup()
+      }
+    },
+    20_000
+  )
+
   posixTest.each(['changed generation', 'query denied'])(
     'prepared Quit cannot hide an unverifiable live owner: %s',
     async invalid => {
@@ -524,7 +559,9 @@ describe('desktop process lifecycle', () => {
             const identity = readNativeProcessIdentity(pid)
             if (!rejectIdentity) return identity
             if (invalid === 'query denied') throw new Error('Native owner query denied')
-            return { ...identity, startedAt: identity.startedAt - 1000 }
+            return identity.instanceToken
+              ? { ...identity, instanceToken: `${identity.instanceToken}0` }
+              : { ...identity, startedAt: identity.startedAt - 1000 }
           },
         })
         Object.assign(fixture.application, { captureShutdownSnapshot: capture })
