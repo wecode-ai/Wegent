@@ -1,6 +1,7 @@
 import { act, renderHook } from '@testing-library/react'
 import { expect, test, vi } from 'vitest'
 import type { StandInTaskPermissions } from '@/api/personalStandIn'
+import type { StandInTaskPermissionSnapshot } from '@/api/standIn'
 import type { RuntimeTaskSummary } from '@/types/api'
 import { useRuntimeTaskPermissions } from './useRuntimeTaskPermissions'
 import type { WorkbenchServices } from './workbenchServices'
@@ -129,4 +130,46 @@ test('uses the owning permission projection instead of the cached Issue task and
   rerender({ taskPermissions: { permissionMode: 'workspace-write' } })
   expect(result.current.permissionError).toBeUndefined()
   expect(result.current.permissionControls?.value).toBe('workspace-write')
+})
+
+test('recovers a lost Issue save receipt from the owning projection before reenabling edits', async () => {
+  const task = taskSnapshot('9', 'read-only')
+  task.runtimeHandle!.origin = { type: 'issue_dispatch', initiatedBy: 'stand_in', userId: 7 }
+  const api = {
+    setTaskPermissions: vi.fn().mockRejectedValue(new Error('device_offline')),
+  } as WorkbenchServices['standInApi']
+  const refresh = vi.fn()
+  const read = Promise.withResolvers<StandInTaskPermissionSnapshot>()
+  const retryRead = vi.fn(() => read.promise)
+  const { result, rerender } = renderHook(
+    (snapshot: RuntimeTaskSummary) =>
+      useRuntimeTaskPermissions(
+        {
+          ...address,
+          runtimeHandle: {
+            taskPermissions: snapshot.runtimeHandle!.taskPermissions,
+            taskPermissionsSnapshotRevision: snapshot.snapshotRevision,
+          },
+        },
+        task,
+        7,
+        api,
+        refresh,
+        true,
+        retryRead
+      ),
+    { initialProps: task }
+  )
+
+  await act(async () => result.current.permissionControls?.onChange('workspace-write'))
+  expect(retryRead).toHaveBeenCalledExactlyOnceWith(expect.objectContaining(address), '9')
+  expect(refresh).not.toHaveBeenCalled()
+  expect(result.current.permissionControls?.disabled).toBe(true)
+  await act(async () => {
+    rerender(taskSnapshot('10', 'workspace-write'))
+    read.resolve({ taskPermissions: { permissionMode: 'workspace-write' }, snapshotRevision: '10' })
+  })
+  expect(result.current.permissionControls?.value).toBe('workspace-write')
+  expect(result.current.permissionControls?.disabled).toBe(false)
+  expect(result.current.permissionError).toBeUndefined()
 })

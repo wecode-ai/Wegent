@@ -140,7 +140,7 @@ export function createWorkbenchSessionOperations(
     stableOpenRuntimeTask: (
       ...args: Parameters<WorkbenchSessionOperations['stableOpenRuntimeTask']>
     ) => read().stableOpenRuntimeTask(...args),
-    retryIssuePermissions: address => read().retryIssuePermissions(address),
+    retryIssuePermissions: (...args) => read().retryIssuePermissions(...args),
     stableSearchRuntimeWork: (
       ...args: Parameters<WorkbenchSessionOperations['stableSearchRuntimeWork']>
     ) => read().stableSearchRuntimeWork(...args),

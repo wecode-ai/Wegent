@@ -12,7 +12,9 @@ type ComposerControls = Pick<ProjectChatControls, 'permissionControls' | 'permis
 const NO_TASK_PERMISSIONS: ComposerControls = {}
 const HIDDEN_TASK_PERMISSIONS: ComposerControls = { permissionControls: null }
 
-export function isAssistantIssueTaskOrigin(origin: unknown): origin is { userId?: number } {
+export function isAssistantIssueTaskOrigin(
+  origin: unknown
+): origin is { userId?: number; publicConversation?: boolean } {
   return (
     typeof origin === 'object' &&
     origin !== null &&
@@ -44,7 +46,10 @@ export function useRuntimeTaskPermissions(
   api: WorkbenchServices['standInApi'],
   refreshWorkLists: RefreshWorkLists,
   active = true,
-  retryRead?: (address: RuntimeTaskAddress) => void
+  retryRead?: (
+    address: RuntimeTaskAddress,
+    minimumRevision?: string | null
+  ) => Promise<StandInTaskPermissionSnapshot | undefined>
 ): ComposerControls {
   const [mutation, setMutation] = useState<PermissionMutation | null>(null)
   const inFlight = useRef(new Set<string>())
@@ -78,7 +83,7 @@ export function useRuntimeTaskPermissions(
       ...HIDDEN_TASK_PERMISSIONS,
       permissionError: {
         message: readError,
-        retry: active && retryRead ? () => retryRead(address) : undefined,
+        retry: active && retryRead ? () => void retryRead(address) : undefined,
       },
     }
   }
@@ -128,11 +133,31 @@ export function useRuntimeTaskPermissions(
     } catch (cause) {
       reportStandInError('save_task_permissions', cause, address.deviceId)
       const error = getStandInErrorMessage(cause, 'task_permissions_save_failed')
-      setMutation(value => (value?.scope === scope ? { ...value, pending: false, error } : value))
       // A disconnected caller can lose the receipt after the executor saves.
-      void refreshWorkLists({ refreshDevices: false }).catch(cause =>
-        reportStandInError('refresh_task_permissions', cause, address.deviceId)
-      )
+      let recovered: StandInTaskPermissionSnapshot | undefined
+      if (hasIssueProjection && retryRead) {
+        recovered = await retryRead(address, snapshot.snapshotRevision)
+      } else {
+        void refreshWorkLists({ refreshDevices: false }).catch(cause =>
+          reportStandInError('refresh_task_permissions', cause, address.deviceId)
+        )
+      }
+      setMutation(value => {
+        if (value?.scope !== scope) return value
+        const latest =
+          recovered &&
+          !isNewerRuntimeTaskSnapshotRevision(
+            value.snapshot.snapshotRevision,
+            recovered.snapshotRevision
+          )
+            ? recovered
+            : value.snapshot
+        return {
+          scope,
+          snapshot: latest,
+          error: recovered && samePermissions(latest.taskPermissions, next) ? undefined : error,
+        }
+      })
     } finally {
       inFlight.current.delete(scope)
     }

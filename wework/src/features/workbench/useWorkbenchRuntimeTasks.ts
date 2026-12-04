@@ -5,7 +5,7 @@ import {
 import { useCallback, useRef } from 'react'
 import type { Dispatch } from 'react'
 import type { ExecutorClient } from '@/api/executorAccess'
-import type { StandInExecutorApi } from '@/api/standIn'
+import type { StandInExecutorApi, StandInTaskPermissionSnapshot } from '@/api/standIn'
 import { stripAppBasePath } from '@/config/runtime'
 import { useTranslation } from '@/hooks/useTranslation'
 import { track } from '@/telemetry/client'
@@ -66,7 +66,10 @@ import {
 import { archiveRuntimeTaskAddresses, findFailedRuntimeTaskArchive } from './runtimeTaskArchive'
 import { logRuntimeQueueStage } from './runtimeQueueDiagnostics'
 import type { RuntimeTaskLifecycleStore } from './runtimeTaskLifecycle'
-import { projectRuntimePaneTranscript } from './runtimeTaskLifecycle/projection'
+import {
+  isNewerRuntimeTaskSnapshotRevision,
+  projectRuntimePaneTranscript,
+} from './runtimeTaskLifecycle/projection'
 
 interface UseWorkbenchRuntimeTasksOptions {
   ownershipKey: string
@@ -225,7 +228,7 @@ export function useWorkbenchRuntimeTasks({
   )
 
   const refreshIssuePermissions = useCallback(
-    async (address: RuntimeTaskAddress, generation: number) => {
+    async (address: RuntimeTaskAddress, generation: number, minimumRevision?: string | null) => {
       const applyPermissions = (runtimeHandle: RuntimeTaskAddress['runtimeHandle']) =>
         reconcileCurrentRuntimeTaskAddress(address, {
           deviceId: address.deviceId,
@@ -247,38 +250,58 @@ export function useWorkbenchRuntimeTasks({
         ) {
           throw new Error(t('workbench.runtime_task_load_failed'))
         }
-        const taskPermissions = task.runtimeHandle?.taskPermissions
-        if (taskPermissions) {
-          applyPermissions({
-            taskPermissions,
-            taskPermissionsSnapshotRevision: task.snapshotRevision,
-          })
+        const taskPermissions = task.runtimeHandle?.taskPermissions as
+          | StandInTaskPermissionSnapshot['taskPermissions']
+          | undefined
+        if (
+          !taskPermissions?.permissionMode ||
+          isNewerRuntimeTaskSnapshotRevision(minimumRevision, task.snapshotRevision)
+        ) {
+          throw new Error(t('workbench.task_permissions_load_failed'))
         }
+        applyPermissions({
+          taskPermissions,
+          taskPermissionsLoadError: null,
+          taskPermissionsSnapshotRevision: task.snapshotRevision,
+        })
+        return { taskPermissions, snapshotRevision: task.snapshotRevision }
       } catch (cause) {
         if (!isStillOpening(address, generation)) return
         reportStandInError('read_issue_task_permissions', cause, address.deviceId)
-        applyPermissions({ taskPermissionsLoadError: t('workbench.task_permissions_load_failed') })
+        applyPermissions({
+          taskPermissions: null,
+          taskPermissionsLoadError: t('workbench.task_permissions_load_failed'),
+        })
       }
     },
     [isStillOpening, reconcileCurrentRuntimeTaskAddress, services.standInApi, t, userId]
   )
 
   const retryIssuePermissions = useCallback(
-    async (address: RuntimeTaskAddress) => {
+    async (address: RuntimeTaskAddress, minimumRevision?: string | null) => {
       const currentAddress = getCurrentRuntimeTask()
       const generation = openGeneration.current
       if (
-        !currentAddress?.runtimeHandle?.taskPermissionsLoadError ||
+        currentAddress?.runtimeHandle?.taskPermissions === undefined ||
         !isStillOpening(address, generation)
       ) {
         return
       }
+      const revision = currentAddress.runtimeHandle.taskPermissionsSnapshotRevision
+      const latest = typeof revision === 'string' ? revision : undefined
+      const requiredRevision = isNewerRuntimeTaskSnapshotRevision(minimumRevision, latest)
+        ? minimumRevision
+        : latest
       reconcileCurrentRuntimeTaskAddress(currentAddress, {
         deviceId: currentAddress.deviceId,
         taskId: currentAddress.taskId,
-        runtimeHandle: { taskPermissions: null, taskPermissionsLoadError: null },
+        runtimeHandle: {
+          taskPermissions: null,
+          taskPermissionsLoadError: null,
+          taskPermissionsSnapshotRevision: requiredRevision,
+        },
       })
-      await refreshIssuePermissions(currentAddress, generation)
+      return refreshIssuePermissions(currentAddress, generation, requiredRevision)
     },
     [
       getCurrentRuntimeTask,
@@ -305,6 +328,8 @@ export function useWorkbenchRuntimeTasks({
       const listedOrigin = listed?.runtimeHandle?.origin
       const needsIssuePermissions =
         isAssistantIssueTaskOrigin(listedOrigin) &&
+        listedOrigin.publicConversation === true &&
+        listed?.runtime?.toLowerCase() === 'codex' &&
         userId !== undefined &&
         listedOrigin.userId === userId
       // Do not present controls for a previous assistant policy while the owner is refreshed.

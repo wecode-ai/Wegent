@@ -99,7 +99,12 @@ describe('opening an unlisted original task', () => {
   })
 
   it('loads inherited permissions when opening a listed assistant Issue task', async () => {
-    const origin = { type: 'issue_dispatch', initiatedBy: 'stand_in', userId: 7 }
+    const origin = {
+      type: 'issue_dispatch',
+      initiatedBy: 'stand_in',
+      publicConversation: true,
+      userId: 7,
+    }
     const taskPermissions = { permissionMode: 'full-access', commandApproval: 'ai' }
     const listed = { ...task, runtimeHandle: { ...task.runtimeHandle, origin, taskPermissions } }
     const response = Promise.withResolvers<unknown>()
@@ -127,7 +132,7 @@ describe('opening an unlisted original task', () => {
       await Promise.all([opening, duplicateOpening])
     })
     expect(state.currentRuntimeTask?.runtimeHandle?.taskPermissions).toEqual(taskPermissions)
-    readTask.mockRejectedValueOnce(new Error('Executor unavailable'))
+    readTask.mockResolvedValueOnce({ success: true, task: { ...listed, runtimeHandle: {} } })
     await act(() => result.current.actions.openRuntimeTask(address))
     expect(state.currentRuntimeTask).toMatchObject({
       ...address,
@@ -165,6 +170,27 @@ describe('opening an unlisted original task', () => {
     ])
     expect(state.currentProject).toBe(project)
     expect(navigateTo).not.toHaveBeenCalled()
+
+    readTask.mockResolvedValueOnce({
+      success: true,
+      task: { ...listed, snapshotRevision: '4', runtimeHandle: { taskPermissions } },
+    })
+    await act(() => result.current.actions.retryIssuePermissions(state.currentRuntimeTask!, '5'))
+    expect(state.currentRuntimeTask?.runtimeHandle).toMatchObject({
+      taskPermissions: null,
+      taskPermissionsLoadError: expect.any(String),
+      taskPermissionsSnapshotRevision: '5',
+    })
+    readTask.mockResolvedValueOnce({
+      success: true,
+      task: { ...listed, snapshotRevision: '6', runtimeHandle: { taskPermissions: restored } },
+    })
+    await act(() => result.current.actions.retryIssuePermissions(state.currentRuntimeTask!))
+    expect(state.currentRuntimeTask?.runtimeHandle).toMatchObject({
+      taskPermissions: restored,
+      taskPermissionsLoadError: null,
+      taskPermissionsSnapshotRevision: '6',
+    })
   })
 
   it('preserves the exact popup file owner address when its task is already listed', async () => {

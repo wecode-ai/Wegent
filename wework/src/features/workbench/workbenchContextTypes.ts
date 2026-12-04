@@ -1,5 +1,6 @@
 import type { HarnessAppLaunchRequest } from '@/features/harness-apps/harnessAppLaunchActor'
 import type { EnvironmentDiffMode, EnvironmentInfoLoadOptions } from '@/api/environment'
+import type { StandInTaskPermissionSnapshot } from '@/api/standIn'
 import type { PersonalHomeTaskDraftStore } from '../todo/personalHomeTaskDrafts'
 import type { ModelSelectorCloseReason } from '@wegent/collaboration/controls/model-selector-types'
 import type { RuntimeTaskLifecycleStore } from './runtimeTaskLifecycle'
@@ -370,7 +371,10 @@ export interface WorkbenchContextValue {
   startStandaloneChat: () => void
   startNewProjectChat: (projectId: number) => void
   openRuntimeTask: (address: RuntimeTaskAddress) => Promise<void>
-  retryIssuePermissions: (address: RuntimeTaskAddress) => Promise<void>
+  retryIssuePermissions: (
+    address: RuntimeTaskAddress,
+    minimumRevision?: string | null
+  ) => Promise<StandInTaskPermissionSnapshot | undefined>
   cancelRuntimeTask: (address: RuntimeTaskAddress) => Promise<void>
   forceStartRuntimeTask: (address: RuntimeTaskAddress) => Promise<void>
   reorderQueuedRuntimeTask: (data: RuntimeTaskQueueReorderRequest) => Promise<void>
