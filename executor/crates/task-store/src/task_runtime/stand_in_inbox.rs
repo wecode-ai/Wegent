@@ -917,31 +917,51 @@ impl LocalTaskStore {
         .collect()
     }
 
-    /// A hidden message can mask visible pending work in the stored summary.
-    /// Select by pending messages as well as sending summaries that need receipt recovery.
-    pub fn stand_in_work_for_recovery(&self, user: i64) -> Result<Vec<Value>, TaskRuntimeError> {
+    /// Page by immutable work ID. A role selects pending work for dispatch, while
+    /// receipt recovery also visits sending work belonging to disabled roles.
+    pub fn stand_in_work_recovery_page(
+        &self,
+        user: i64,
+        role: Option<&str>,
+        after: &str,
+        limit: usize,
+    ) -> Result<Vec<(String, Option<Value>)>, TaskRuntimeError> {
         let connection = self.connection()?;
-        // Drive lookups from candidates even when an index covers all historical work rows.
-        let mut statement = connection.prepare_cached(
-            "WITH candidates(id) AS (
-               SELECT id FROM loop_items WHERE resource_type='stand_in_work'
-                 AND CASE WHEN json_valid(metadata)
-                   THEN json_extract(metadata,'$.status')='sending' ELSE 0 END
-                 AND json_extract(metadata,'$.userId')=?1
-               UNION
-               SELECT json_extract(metadata,'$.workId') FROM loop_items
-                 WHERE resource_type='stand_in_message' AND CASE WHEN json_valid(metadata)
-                   THEN json_extract(metadata,'$.dispatchStatus')='pending' ELSE 0 END
-                 AND json_extract(metadata,'$.userId')=?1
-             ) SELECT work.metadata FROM candidates
-             CROSS JOIN loop_items work ON work.id=candidates.id AND work.resource_type='stand_in_work'
-              AND json_valid(work.metadata) AND json_extract(work.metadata,'$.userId')=?1
-             ORDER BY work.updated_at DESC",
-        )?;
-        let rows = statement.query_map([user], |row| row.get::<_, String>(0))?;
-        rows.map(|raw| {
-            serde_json::from_str(&raw?)
-                .map_err(|error| TaskRuntimeError::Invalid(error.to_string()))
+        let sql = if role.is_some() {
+            // A grouping message from another source can mask pending messages
+            // in the stored summary. Probe the pending index once per work.
+            // Unary + removes the column affinity so SQLite seeks both index keys.
+            "SELECT work.id, CASE WHEN EXISTS (
+               SELECT 1 FROM loop_items pending INDEXED BY ix_stand_in_pending_messages
+               WHERE pending.resource_type='stand_in_message' AND CASE WHEN json_valid(pending.metadata)
+                 THEN json_extract(pending.metadata,'$.dispatchStatus')='pending' ELSE 0 END
+               AND json_extract(pending.metadata,'$.userId')=?1
+               AND json_extract(pending.metadata,'$.workId')=+work.id
+             ) THEN work.metadata END
+             FROM loop_items work INDEXED BY ix_stand_in_pending_role_work
+             WHERE work.resource_type='stand_in_work' AND CASE WHEN json_valid(work.metadata)
+               THEN json_extract(work.metadata,'$.status') IN ('pending','needs_grouping') ELSE 0 END
+             AND json_extract(work.metadata,'$.userId')=?1
+             AND json_extract(work.metadata,'$.roleId')=?4 AND work.id>?2
+             ORDER BY work.id LIMIT ?3"
+        } else {
+            "SELECT id, metadata FROM loop_items INDEXED BY ix_stand_in_sending_work
+             WHERE resource_type='stand_in_work' AND CASE WHEN json_valid(metadata)
+               THEN json_extract(metadata,'$.status')='sending' ELSE 0 END
+             AND json_extract(metadata,'$.userId')=?1 AND id>?2 AND ?4 IS NULL
+             ORDER BY id LIMIT ?3"
+        };
+        let mut statement = connection.prepare_cached(sql)?;
+        let rows = statement.query_map(params![user, after, limit, role], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?))
+        })?;
+        rows.map(|row| {
+            let (id, raw) = row?;
+            let work = raw
+                .map(|raw| serde_json::from_str(&raw))
+                .transpose()
+                .map_err(|error| TaskRuntimeError::Invalid(error.to_string()))?;
+            Ok((id, work))
         })
         .collect()
     }
@@ -1240,17 +1260,19 @@ mod organization_tests {
         let store = LocalTaskStore::open(root.path().join("tasks.sqlite")).unwrap();
         {
             let connection = store.connection().unwrap();
-            for (id, user, status) in [
-                ("sending", 7, "sending"),
-                ("masked", 7, "needs_grouping"),
-                ("completed", 7, "sent"),
-                ("other-user", 8, "sending"),
+            for (id, user, role, status) in [
+                ("sending", 7, "disabled", "sending"),
+                ("masked", 7, "enabled", "needs_grouping"),
+                ("blocked", 7, "enabled", "needs_grouping"),
+                ("disabled", 7, "disabled", "pending"),
+                ("completed", 7, "enabled", "sent"),
+                ("other-user", 8, "enabled", "sending"),
             ] {
                 write_record(
                     &connection,
                     id,
                     "stand_in_work",
-                    &json!({"id":id,"userId":user,"status":status}),
+                    &json!({"id":id,"userId":user,"roleId":role,"status":status}),
                 )
                 .unwrap();
             }
@@ -1258,6 +1280,8 @@ mod organization_tests {
                 ("pending", 7, "masked", "pending"),
                 ("also-pending", 7, "masked", "pending"),
                 ("grouping", 7, "masked", "needs_grouping"),
+                ("blocked-grouping", 7, "blocked", "needs_grouping"),
+                ("disabled-pending", 7, "disabled", "pending"),
                 ("other-account", 8, "masked", "pending"),
                 ("in-flight", 7, "sending", "sending"),
                 ("sent", 7, "completed", "sent"),
@@ -1282,13 +1306,28 @@ mod organization_tests {
                 .unwrap();
             }
         }
-        let work = store.stand_in_work_for_recovery(7).unwrap();
-        assert_eq!(
-            work.iter()
-                .filter_map(|row| row["id"].as_str())
-                .collect::<std::collections::BTreeSet<_>>(),
-            std::collections::BTreeSet::from(["masked", "sending"])
-        );
+        let sending = store.stand_in_work_recovery_page(7, None, "", 1).unwrap();
+        assert_eq!(sending.len(), 1);
+        assert_eq!(sending[0].0, "sending");
+        assert_eq!(sending[0].1.as_ref().unwrap()["roleId"], "disabled");
+        assert!(store
+            .stand_in_work_recovery_page(7, None, "sending", 1)
+            .unwrap()
+            .is_empty());
+        let first = store
+            .stand_in_work_recovery_page(7, Some("enabled"), "", 1)
+            .unwrap();
+        assert_eq!(first, vec![("blocked".to_owned(), None)]);
+        let second = store
+            .stand_in_work_recovery_page(7, Some("enabled"), &first[0].0, 1)
+            .unwrap();
+        assert_eq!(second.len(), 1);
+        assert_eq!(second[0].0, "masked");
+        assert_eq!(second[0].1.as_ref().unwrap()["status"], "needs_grouping");
+        assert!(store
+            .stand_in_work_recovery_page(7, Some("enabled"), &second[0].0, 1)
+            .unwrap()
+            .is_empty());
         let active = store.stand_in_active_work_messages(7, "masked").unwrap();
         assert_eq!(active.len(), 3);
         assert!(active.iter().all(|message| message["userId"] == 7));

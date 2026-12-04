@@ -10,9 +10,23 @@ use crate::task_runtime::personal_stand_in::{
 use crate::task_runtime::stand_in_projection::visible_messages;
 use std::borrow::{Borrow, Cow};
 use std::collections::BTreeMap;
+use std::ops::Bound::{Excluded, Unbounded};
 
 mod ordered_activation;
 use ordered_activation::OrderedActivation;
+
+const WORK_RECOVERY_BATCH_SIZE: usize = 32;
+
+#[derive(Default)]
+struct WorkRecoveryCursor {
+    sending: String,
+    last_pending_role: String,
+    pending: HashMap<String, String>,
+}
+
+fn permits_automatic_dispatch(role: &Value, connection: &Value) -> bool {
+    connection["policy"]["automatic"] == true && !requires_dingtalk_delegation(role, connection)
+}
 
 #[derive(Clone, Copy)]
 enum ConnectionSubscriber {
@@ -28,6 +42,7 @@ enum ConnectionSubscriber {
 pub(super) struct ConnectionSubscribers {
     maintenance_at: i64,
     jobs: [Option<tokio::task::JoinHandle<()>>; 6],
+    work_recovery_cursors: HashMap<i64, WorkRecoveryCursor>,
 }
 
 impl RuntimeWorkRpcHandler {
@@ -212,13 +227,30 @@ impl RuntimeWorkRpcHandler {
 
     fn recover_connection_work(&self, profiles: &[Value]) -> Result<(), AppIpcError> {
         let store = LocalTaskStore::open(self.task_store_path.as_ref()).map_err(settings_error)?;
+        let mut previous = std::mem::take(
+            &mut self
+                .connection_subscribers
+                .lock()
+                .expect("connection subscriber lock")
+                .work_recovery_cursors,
+        );
+        let mut cursors = HashMap::with_capacity(profiles.len());
         for settings in profiles {
             let user = settings["userId"].as_i64().unwrap_or_default();
-            if self.verify_local_stand_in_owner(user).is_err() {
-                continue;
+            let mut cursor = previous.remove(&user).unwrap_or_default();
+            if self.verify_local_stand_in_owner(user).is_ok() {
+                if let Err(error) =
+                    self.enqueue_pending_connection_work(&store, user, settings, &mut cursor)
+                {
+                    log_executor_event("Stand-in work recovery deferred", &[("code", error.code)]);
+                }
             }
-            self.enqueue_pending_connection_work(&store, user, settings)?;
+            cursors.insert(user, cursor);
         }
+        self.connection_subscribers
+            .lock()
+            .expect("connection subscriber lock")
+            .work_recovery_cursors = cursors;
         Ok(())
     }
 
@@ -227,58 +259,166 @@ impl RuntimeWorkRpcHandler {
         store: &LocalTaskStore,
         user: i64,
         settings: &Value,
+        cursor: &mut WorkRecoveryCursor,
     ) -> Result<(), AppIpcError> {
-        let work = store
-            .stand_in_work_for_recovery(user)
-            .map_err(settings_error)?;
-        if work.is_empty() {
-            return Ok(());
-        }
         let identities = stand_in_identities(settings);
         let enabled_roles = identities
             .iter()
             .filter(|role| role["enabled"] == true)
             .filter_map(|role| Some((role["id"].as_str()?, role)))
-            .collect::<HashMap<_, _>>();
-        for mut work in work {
-            self.reconcile_connection_dispatch(store, user, &mut work)?;
+            .collect::<BTreeMap<_, _>>();
+        self.recover_sending_connection_work(
+            store,
+            user,
+            settings,
+            &enabled_roles,
+            &mut cursor.sending,
+        )?;
+        self.recover_pending_connection_work(store, user, settings, enabled_roles, cursor)
+    }
+
+    fn recover_sending_connection_work(
+        &self,
+        store: &LocalTaskStore,
+        user: i64,
+        settings: &Value,
+        enabled_roles: &BTreeMap<&str, &Value>,
+        cursor: &mut String,
+    ) -> Result<(), AppIpcError> {
+        let sending = store
+            .stand_in_work_recovery_page(user, None, cursor, WORK_RECOVERY_BATCH_SIZE)
+            .map_err(settings_error)?;
+        *cursor = if sending.len() == WORK_RECOVERY_BATCH_SIZE {
+            sending.last().unwrap().0.clone()
+        } else {
+            String::new()
+        };
+        for mut work in sending.into_iter().filter_map(|(_, work)| work) {
+            if let Err(error) = self.reconcile_connection_dispatch(store, user, &mut work) {
+                log_executor_event(
+                    "Stand-in receipt recovery deferred",
+                    &[("code", error.code)],
+                );
+                continue;
+            }
             let Some(role) = work["roleId"].as_str().and_then(|id| enabled_roles.get(id)) else {
                 continue;
             };
-            let messages = store
-                .stand_in_active_work_messages(user, work["id"].as_str().unwrap_or_default())
+            self.enqueue_recovered_connection_messages(store, user, settings, role, &work);
+        }
+        Ok(())
+    }
+
+    fn recover_pending_connection_work(
+        &self,
+        store: &LocalTaskStore,
+        user: i64,
+        settings: &Value,
+        mut automatic_roles: BTreeMap<&str, &Value>,
+        cursor: &mut WorkRecoveryCursor,
+    ) -> Result<(), AppIpcError> {
+        automatic_roles.retain(|_, role| {
+            role["connections"].as_array().is_some_and(|connections| {
+                connections
+                    .iter()
+                    .any(|connection| permits_automatic_dispatch(role, connection))
+            })
+        });
+        cursor
+            .pending
+            .retain(|role, _| automatic_roles.contains_key(role.as_str()));
+        let last_role = cursor.last_pending_role.clone();
+        let budget_per_role = WORK_RECOVERY_BATCH_SIZE.div_ceil(automatic_roles.len().max(1));
+        let mut remaining = WORK_RECOVERY_BATCH_SIZE;
+        let roles = automatic_roles
+            .range::<&str, _>((Excluded(last_role.as_str()), Unbounded))
+            .chain(automatic_roles.range(..=last_role.as_str()));
+        for (&role_id, &role) in roles {
+            let after = cursor
+                .pending
+                .get(role_id)
+                .map(String::as_str)
+                .unwrap_or_default();
+            let limit = remaining.min(budget_per_role);
+            let page = store
+                .stand_in_work_recovery_page(user, Some(role_id), after, limit)
                 .map_err(settings_error)?;
-            let messages = visible_messages(settings, &work["roleId"], messages);
-            if messages
-                .iter()
-                .any(|message| message["dispatchStatus"] != "pending")
+            cursor.last_pending_role = role_id.to_owned();
+            if page.len() == limit {
+                cursor
+                    .pending
+                    .insert(role_id.to_owned(), page.last().unwrap().0.clone());
+            } else {
+                cursor.pending.remove(role_id);
+            }
+            remaining -= page.len();
+            for work in page.into_iter().filter_map(|(_, work)| work) {
+                self.enqueue_recovered_connection_messages(store, user, settings, role, &work);
+            }
+            if remaining == 0 {
+                break;
+            }
+        }
+        Ok(())
+    }
+
+    fn enqueue_recovered_connection_messages(
+        &self,
+        store: &LocalTaskStore,
+        user: i64,
+        settings: &Value,
+        role: &Value,
+        work: &Value,
+    ) {
+        if let Err(error) =
+            Self::enqueue_automatic_connection_messages(store, user, settings, role, work)
+        {
+            log_executor_event(
+                "Stand-in message recovery deferred",
+                &[("code", error.code)],
+            );
+        }
+    }
+
+    fn enqueue_automatic_connection_messages(
+        store: &LocalTaskStore,
+        user: i64,
+        settings: &Value,
+        role: &Value,
+        work: &Value,
+    ) -> Result<(), AppIpcError> {
+        let messages = store
+            .stand_in_active_work_messages(user, work["id"].as_str().unwrap_or_default())
+            .map_err(settings_error)?;
+        let messages = visible_messages(settings, &work["roleId"], messages);
+        if messages
+            .iter()
+            .any(|message| message["dispatchStatus"] != "pending")
+        {
+            return Ok(());
+        }
+        for message in messages {
+            let source = &message["source"];
+            if !stand_in_collection_connection(role, source)
+                .is_some_and(|connection| permits_automatic_dispatch(role, connection))
             {
                 continue;
             }
-            for message in messages {
-                let source = &message["source"];
-                if !stand_in_collection_connection(role, source).is_some_and(|connection| {
-                    connection["policy"]["automatic"] == true
-                        && !requires_dingtalk_delegation(role, connection)
-                }) {
-                    continue;
-                }
-                let event = json!({"kind":"connection","source":source,"message":message,"roleIds":[role["id"]],"roleScoped":true});
-                let identity = LocalTaskStore::canonical_connection_event_identity(&event)
-                    .unwrap_or_else(|| {
-                        json!([
-                            source_provider(source),
-                            source["profile"],
-                            source["kind"],
-                            source["id"],
-                            message["id"],
-                            role["id"]
-                        ])
-                    });
-                store
-                    .enqueue_stand_in_event(user, identity, event)
-                    .map_err(settings_error)?;
-            }
+            let event = json!({"kind":"connection","source":source,"message":message,"roleIds":[role["id"]],"roleScoped":true});
+            let identity = LocalTaskStore::canonical_connection_event_identity(&event)
+                .unwrap_or_else(|| {
+                    json!([
+                        source_provider(source),
+                        source["profile"],
+                        source["kind"],
+                        source["id"],
+                        message["id"],
+                        role["id"]
+                    ])
+                });
+            store
+                .enqueue_stand_in_event(user, identity, event)
+                .map_err(settings_error)?;
         }
         Ok(())
     }

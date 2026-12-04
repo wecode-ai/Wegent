@@ -105,6 +105,17 @@ if [[ "$url" == */runs/42/jobs\?* ]]; then
       fi
       ;;
     producer-403) printf 403; exit 22 ;;
+    producer-secondary-limit)
+      count_file="$TEST_TEMP_DIR/secondary-limit-count"
+      count=0
+      if [[ -f "$count_file" ]]; then read -r count <"$count_file"; fi
+      if ((count < 2)); then
+        printf '%s\n' "$((count + 1))" >"$count_file"
+        printf '{"message":"You have exceeded a secondary rate limit."}' >"$output"
+        printf '403||12|%s' "$(( $(date +%s) + 600 ))"
+        exit 22
+      fi
+      ;;
     producer-rate-limited) printf '429|60'; exit 22 ;;
     producer-reset-too-late) printf '403||0|%s' "$(( $(date +%s) + 60 ))"; exit 22 ;;
   esac
@@ -286,7 +297,21 @@ for throttle_case in producer-403-throttled producer-primary-limit; do
   test "$(grep -Fc '/runs/42/jobs?' "$temp_dir/requests")" = 2
   grep -Fq 'phase=discovery-request-retry http=403 curl=22 delay=2' "$temp_dir/throttle-timing"
 done
-for failure_case in producer-403 producer-rate-limited producer-reset-too-late; do
+mkdir "$temp_dir/backoff-bin"
+cat >"$temp_dir/backoff-bin/sleep" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$1" >>"$TEST_TEMP_DIR/throttle-sleeps"
+EOF
+chmod 0755 "$temp_dir/backoff-bin/sleep"
+rm -f "$temp_dir/requests"
+PATH="$temp_dir/backoff-bin:$PATH" TEST_CASE=producer-secondary-limit ACTIONS_ARTIFACT_WAIT_SECONDS=200 \
+  "$script_dir/download-actions-artifact.sh" "$TEST_ARTIFACT_NAME" "$temp_dir/secondary-limit" \
+  2>"$temp_dir/throttle-timing"
+cmp "$temp_dir/fixture/wegent-executor" "$temp_dir/secondary-limit/wegent-executor"
+test "$(grep -Fc '/runs/42/jobs?' "$temp_dir/requests")" = 3
+printf '60\n120\n' | cmp - "$temp_dir/throttle-sleeps"
+rm -f "$temp_dir/secondary-limit-count"
+for failure_case in producer-403 producer-rate-limited producer-reset-too-late producer-secondary-limit; do
   rm -f "$temp_dir/requests"
   if TEST_CASE="$failure_case" ACTIONS_ARTIFACT_WAIT_SECONDS=30 \
     "$script_dir/download-actions-artifact.sh" "$TEST_ARTIFACT_NAME" "$temp_dir/$failure_case" \
@@ -297,6 +322,15 @@ for failure_case in producer-403 producer-rate-limited producer-reset-too-late; 
   test "$(grep -Fc '/runs/42/jobs?' "$temp_dir/requests")" = 1
   test ! -e "$temp_dir/$failure_case/wegent-executor"
 done
+rm -f "$temp_dir/requests" "$temp_dir/secondary-limit-count"
+if TEST_CASE=producer-secondary-limit ACTIONS_ARTIFACT_WAIT_SECONDS=0 \
+  "$script_dir/download-actions-artifact.sh" "$TEST_ARTIFACT_NAME" "$temp_dir/no-wait-throttled" \
+  >"$temp_dir/error" 2>&1; then
+  echo "Downloader unexpectedly retried secondary throttling with no wait budget" >&2
+  exit 1
+fi
+test "$(grep -Fc '/runs/42/jobs?' "$temp_dir/requests")" = 1
+test ! -e "$temp_dir/no-wait-throttled/wegent-executor"
 
 rm -f "$temp_dir/requests"
 if TEST_CASE=metadata-still-502 ACTIONS_ARTIFACT_WORKFLOW= ACTIONS_ARTIFACT_WAIT_SECONDS=2 \

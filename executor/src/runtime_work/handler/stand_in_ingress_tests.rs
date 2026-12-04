@@ -1,6 +1,60 @@
 use super::*;
 
 #[test]
+fn recovery_pages_automatic_roles_without_waiting_for_a_manual_backlog() {
+    let root = tempfile::tempdir().unwrap();
+    let mut handler = RuntimeWorkRpcHandler::new("mac", "unused");
+    handler.task_store_path = Arc::new(root.path().join("tasks.sqlite"));
+    let store = LocalTaskStore::open(handler.task_store_path.as_ref()).unwrap();
+    let mut settings = store.personal_stand_in(7, "mac").unwrap();
+    let source = json!({"id":"group","name":"Group","kind":"group","profile":"corp",
+        "providerId":crate::task_runtime::personal_stand_in::DINGTALK_PROVIDER});
+    let mut roles = Vec::new();
+    for (id, automatic, count) in [
+        ("a-manual", false, WORK_RECOVERY_BATCH_SIZE + 1),
+        ("b-automatic", true, WORK_RECOVERY_BATCH_SIZE + 3),
+        ("c-automatic", true, 1),
+    ] {
+        let mut role = crate::test_env::stand_in_role("mac");
+        role["id"] = json!(id);
+        role["enabled"] = json!(true);
+        let mut connection = source.clone();
+        connection["policy"] = json!({"automatic":automatic,"askBeforeAct":true});
+        role["connections"] = json!([connection]);
+        roles.push(role);
+        for index in 0..count {
+            let message = json!({"id":format!("{id}-{index}"),"text":"New matter",
+                "at":"2099-01-01T00:00:00Z"});
+            store
+                .ingest_stand_in_message(7, id, &source, &message, None)
+                .unwrap();
+        }
+    }
+    settings["roles"] = json!(roles);
+    let settings = store.save_personal_stand_in(7, "mac", settings).unwrap();
+    let mut cursor = WorkRecoveryCursor::default();
+    handler
+        .enqueue_pending_connection_work(&store, 7, &settings, &mut cursor)
+        .unwrap();
+    let first = store.stand_in_events(7).unwrap();
+    assert_eq!(first.len(), WORK_RECOVERY_BATCH_SIZE / 2 + 1);
+    assert!(first
+        .iter()
+        .any(|event| event["roleIds"] == json!(["c-automatic"])));
+
+    for _ in 0..2 {
+        handler
+            .enqueue_pending_connection_work(&store, 7, &settings, &mut cursor)
+            .unwrap();
+    }
+    let all = store.stand_in_events(7).unwrap();
+    assert_eq!(all.len(), WORK_RECOVERY_BATCH_SIZE + 4);
+    assert!(all
+        .iter()
+        .all(|event| event["roleIds"] != json!(["a-manual"])));
+}
+
+#[test]
 fn resumed_mailbox_retries_initialization_before_collecting_events() {
     crate::test_env::run_with_executor_home(async {
         let root = tempfile::tempdir().unwrap();
