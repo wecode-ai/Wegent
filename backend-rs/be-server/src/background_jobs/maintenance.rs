@@ -10,6 +10,7 @@ use super::BackgroundJobRegistry;
 use crate::AppState;
 
 const ISSUE_SHARE_CLEANUP: &str = "issue_share_cleanup";
+pub(super) const COMMENT_RETENTION: &str = "stand_in_comment_retention";
 const REPOSITORY_UPDATE: &str = "repository_update";
 const USERS: &str = "SELECT id, user_name, git_info FROM users WHERE is_active = true";
 
@@ -27,6 +28,22 @@ pub(super) fn register(registry: &mut BackgroundJobRegistry, state: Arc<AppState
         async move { crate::personal_issues::share::retry_deleted_shares(&state).await }
     })?;
     registry.interval(ISSUE_SHARE_CLEANUP, Duration::from_secs(600), false)?;
+    let retention_state = state.clone();
+    registry.register(COMMENT_RETENTION, move |context, _| {
+        let state = retention_state.clone();
+        async move {
+            Ok(super::with_lock_watchdog(
+                &state.background_jobs,
+                &context,
+                "wegent:lock:stand_in_comment_retention",
+                Duration::from_secs(60),
+                crate::stand_in_comment_events::retention::prune(&state, &context),
+            )
+            .await?
+            .unwrap_or_else(|| json!({"skipped":"lock_busy"})))
+        }
+    })?;
+    registry.interval(COMMENT_RETENTION, Duration::from_secs(60), false)?;
     let interval = crate::config::env_or_dotenv("REPO_UPDATE_INTERVAL_SECONDS")
         .map(|value| value.parse::<u64>())
         .transpose()?
