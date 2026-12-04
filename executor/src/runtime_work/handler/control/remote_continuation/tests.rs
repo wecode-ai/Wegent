@@ -42,6 +42,7 @@ async fn send(
     assert_eq!(body["address"]["runtimeHandle"]["wegentTeam"]["id"], 91);
     assert_eq!(body["modelSelection"]["modelName"], "test");
     assert_eq!(body["queueIfBusy"], true);
+    assert_eq!(body["source"], json!({"source":"control_continuation"}));
     assert!(body.get("executionRequest").is_none());
     assert!(!body.to_string().contains("private-secret"));
     probe.sends.lock().unwrap().push(body);

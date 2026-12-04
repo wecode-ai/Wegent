@@ -48,6 +48,7 @@ from app.schemas.runtime_work import (
     RuntimeArchivedConversationBulkRequest,
     RuntimeArchivedConversationBulkResponse,
     RuntimeArchiveProjectConversationsRequest,
+    RuntimeControlContinuationSource,
     RuntimeDeviceWorkspace,
     RuntimeFileChangesRevertRequest,
     RuntimeFileChangesRevertResponse,
@@ -778,6 +779,7 @@ async def send_runtime_message(
     user_id: int,
     request: RuntimeSendRequest,
     allow_app_device_task_messaging: bool = False,
+    from_control_task: bool = False,
 ) -> RuntimeSendResponse:
     """Continue a LocalTask through the owning local executor."""
 
@@ -795,6 +797,11 @@ async def send_runtime_message(
     }
     if request.queue_if_busy:
         payload["queueIfBusy"] = True
+    # A signed control task cannot acquire direct owner permissions by changing
+    # its request. Session-authenticated automation can also opt into this scope.
+    control_source = isinstance(request.source, RuntimeControlContinuationSource)
+    if from_control_task or control_source:
+        payload["backgroundContinuation"] = True
     if request.resource_event_keys is not None:
         payload["resourceEventKeys"] = request.resource_event_keys
     _apply_runtime_user_message_identity(payload, request)
@@ -805,7 +812,7 @@ async def send_runtime_message(
     attachments = _runtime_attachment_payloads(db, user_id, request.attachment_ids)
     if attachments:
         payload["attachments"] = attachments
-    if request.source:
+    if request.source and not control_source:
         payload["source"] = request.source.model_dump()
     if request.request_user_input_response is not None:
         payload["requestUserInputResponse"] = request.request_user_input_response
@@ -830,6 +837,11 @@ async def interrupt_and_send_runtime_message(
 ) -> RuntimeSendResponse:
     """Interrupt the active turn and immediately continue the same LocalTask."""
 
+    if isinstance(request.source, RuntimeControlContinuationSource):
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="Background continuations cannot interrupt the active turn",
+        )
     address = _normalized_address(request.address)
     _ensure_owned_device(db, user_id, address.device_id)
     _touch_workspace_mapping(db, user_id, address)
@@ -947,6 +959,11 @@ async def _dispatch_runtime_send(
             allow_app_device_task_messaging=allow_app_device_task_messaging,
         )
     except RuntimeRpcError as exc:
+        if exc.code == "unsupported_background_continuation":
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=str(exc),
+            ) from exc
         raise HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY,
             detail=str(exc),

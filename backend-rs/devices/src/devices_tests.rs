@@ -329,6 +329,7 @@ fn runtime_features_extensions_follow_the_known_members() {
         project_editing: None,
         plugin_sync: None,
         connection_events: None,
+        background_continuation: None,
         remote_task_access: None,
         extensions: std::iter::once((
             "desktop".to_string(),
@@ -381,4 +382,31 @@ fn connection_event_protocol_projection_is_explicit_and_preserves_denials() {
     )
     .unwrap();
     assert!(old.get("connectionEvents").is_none());
+}
+
+#[test]
+fn background_continuation_round_trips_from_online_registration_to_device_projection() {
+    for (advertisement, expected) in [
+        (
+            json!({"protocolVersion": 1, "unknown": true}),
+            Some(json!({"protocolVersion": 1})),
+        ),
+        (json!({"protocolVersion": "1"}), None),
+        (json!({"protocolVersion": true}), None),
+        (Value::Null, None),
+    ] {
+        let registration = json!({
+            "schema_version": 4,
+            "background_continuation": advertisement,
+            "projectEditing": {"plugins": false}
+        });
+        let stored = crate::runtime_features::normalize(&registration).unwrap();
+        assert_eq!(stored.get("backgroundContinuation"), expected.as_ref());
+        assert!(stored.get("background_continuation").is_none());
+        let online = json!({"runtime_features": stored});
+        let projected =
+            wegent_backend_test_support::serialized(runtime_features(&online).unwrap()).unwrap();
+        assert_eq!(projected.get("backgroundContinuation"), expected.as_ref());
+        assert_eq!(projected["projectEditing"]["plugins"], false);
+    }
 }

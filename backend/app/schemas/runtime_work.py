@@ -234,6 +234,12 @@ class RuntimeConnectionEventSource(BaseModel):
     )
 
 
+class RuntimeControlContinuationSource(BaseModel):
+    """A background continuation submitted by a workbench control tool."""
+
+    source: Literal["control_continuation"]
+
+
 class RuntimeConnectionWorkSource(BaseModel):
     """Attribution for an automated stand-in connection work source event."""
 
@@ -729,7 +735,11 @@ class RuntimeSendRequest(BaseModel):
         default=None,
         alias="modelSelection",
     )
-    source: Optional[RuntimeMessageSource | RuntimeConnectionEventSource] = None
+    source: Optional[
+        RuntimeMessageSource
+        | RuntimeConnectionEventSource
+        | RuntimeControlContinuationSource
+    ] = None
     request_user_input_response: Optional[dict[str, Any]] = Field(
         default=None,
         alias="requestUserInputResponse",

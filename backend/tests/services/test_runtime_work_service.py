@@ -2261,12 +2261,17 @@ async def test_delete_archived_conversations_bulk_groups_by_device(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("queue_if_busy", [False, True])
+@pytest.mark.parametrize(
+    ("queue_if_busy", "background_continuation", "from_control_task"),
+    [(False, False, False), (True, True, False), (True, False, True)],
+)
 async def test_send_runtime_message_preserves_executor_queue_status(
     test_db,
     test_user,
     monkeypatch,
     queue_if_busy,
+    background_continuation,
+    from_control_task,
     runtime_send_history,
 ):
     from app.schemas.runtime_work import RuntimeSendRequest, RuntimeTaskAddress
@@ -2306,7 +2311,11 @@ async def test_send_runtime_message_preserves_executor_queue_status(
             ),
             message="continue",
             queueIfBusy=queue_if_busy,
+            source=(
+                {"source": "control_continuation"} if background_continuation else None
+            ),
         ),
+        from_control_task=from_control_task,
     )
 
     assert response.accepted is True
@@ -2314,6 +2323,11 @@ async def test_send_runtime_message_preserves_executor_queue_status(
     assert response.queue_position == 2
     payload = runtime_work_service.runtime_rpc_service.call.await_args.kwargs["payload"]
     assert payload.get("queueIfBusy", False) is queue_if_busy
+    if background_continuation or from_control_task:
+        assert payload["backgroundContinuation"] is True
+    else:
+        assert "backgroundContinuation" not in payload
+    assert "source" not in payload
 
 
 @pytest.mark.parametrize("snake_case", [False, True])

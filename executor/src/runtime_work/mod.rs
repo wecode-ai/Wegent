@@ -70,6 +70,7 @@ pub(crate) fn runtime_features() -> serde_json::Value {
         "schemaVersion": 4,
         "pluginSync": { "protocolVersion": 2 },
         "connectionEvents": { "protocolVersion": wegent_protocol::connection_events::PROTOCOL_VERSION },
+        "backgroundContinuation": { "protocolVersion": 1 },
         "runtimeTaskCreate": {
             "schemaVersions": [1, 2],
             "features": {
