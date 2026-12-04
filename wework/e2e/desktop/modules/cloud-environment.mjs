@@ -136,6 +136,10 @@ async function startMysqlServer(logPath) {
     '--innodb-buffer-pool-size=64M',
     '--sql-mode=NO_ENGINE_SUBSTITUTION',
   ]
+  if (SELECTED_DESKTOP_SEGMENT === 'stand-in-cloud') {
+    // The default digest truncates LoopNode projections before their predicates.
+    serverArgs.push('--max-digest-length=4096', '--performance-schema-max-digest-length=4096')
+  }
   if (process.platform !== 'win32') {
     serverArgs.push('--user=root', `--socket=${socketPath}`)
   } else {
