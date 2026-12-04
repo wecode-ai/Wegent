@@ -195,6 +195,13 @@ impl RuntimeWorkRpcHandler {
         {
             context.remove("wework.stand-in.recall");
         }
+        if request
+            .extra
+            .get("origin")
+            .is_some_and(crate::task_runtime::personal_stand_in::supports_routine_issue_delegation)
+        {
+            return;
+        }
         let Some(identity) = crate::task_runtime::mcp::stand_in_identity(request) else {
             return;
         };
@@ -488,6 +495,14 @@ mod tests {
         )
         .unwrap();
         assert!(recall["items"].as_array().unwrap().is_empty());
+        request.prompt = json!("发布计划");
+        request.extra.insert("origin".into(), json!({"type":"issue_dispatch","initiatedBy":"stand_in","publicConversation":true,"runtimeTaskId":"actor","projectStore":"local","cloudProjectId":"project","loopItemId":"issue","userId":7,"deviceId":"mac","standInId":"default"}));
+        Box::pin(handler.recall_stand_in_context(&mut request)).await;
+        assert!(request.extra["additionalContext"]
+            .get("wework.stand-in.recall")
+            .is_none());
+        request.extra["additionalContext"]["wework.stand-in.recall"] =
+            json!({"kind":"untrusted","value":"stale"});
         request.extra.remove("origin");
         Box::pin(handler.recall_stand_in_context(&mut request)).await;
         assert!(request.extra["additionalContext"]

@@ -121,6 +121,9 @@ pub struct ExecutionRequest {
     /// Set at launch for a trusted owner turn in a private assistant chat.
     #[serde(skip)]
     pub owner_stand_in_chat: bool,
+    /// Set only for a native owner turn with a current grant on its owned Issue conversation.
+    #[serde(skip)]
+    pub owner_stand_in_issue_turn: bool,
     /// Set only by the owning Runtime after resolving a persisted private assistant conversation.
     #[serde(skip)]
     pub stand_in_private_conversation: bool,
@@ -181,6 +184,7 @@ impl Default for ExecutionRequest {
             agent_home_runtime_task_id: None,
             stand_in_task_permissions: None,
             owner_stand_in_chat: false,
+            owner_stand_in_issue_turn: false,
             stand_in_private_conversation: false,
             extra: Map::new(),
         }
@@ -446,21 +450,25 @@ mod tests {
         let request: ExecutionRequest = serde_json::from_value(json!({
             "stand_in_task_permissions": {"permissionMode": "full-access"},
             "owner_stand_in_chat": true,
+            "owner_stand_in_issue_turn": true,
             "stand_in_private_conversation": true
         }))
         .unwrap();
         assert_eq!(request.stand_in_task_permissions, None);
         assert!(!request.owner_stand_in_chat);
+        assert!(!request.owner_stand_in_issue_turn);
         assert!(!request.stand_in_private_conversation);
         let trusted = ExecutionRequest {
             stand_in_task_permissions: Some(StandInTaskPermissions::default()),
             owner_stand_in_chat: true,
+            owner_stand_in_issue_turn: true,
             stand_in_private_conversation: true,
             ..Default::default()
         };
         let serialized = serde_json::to_value(trusted).unwrap();
         assert!(serialized["stand_in_task_permissions"].is_null());
         assert!(serialized["owner_stand_in_chat"].is_null());
+        assert!(serialized["owner_stand_in_issue_turn"].is_null());
         assert!(serialized["stand_in_private_conversation"].is_null());
     }
 }

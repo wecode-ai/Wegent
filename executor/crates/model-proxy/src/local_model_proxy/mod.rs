@@ -181,10 +181,10 @@ pub fn register_harness(route_scope: &str, mut upstream: LocalModelProxyUpstream
         .tokens_by_scope
         .get(route_scope)
         .filter(|token| {
-            registry
-                .routes
-                .get(*token)
-                .is_none_or(|route| route.gateway_credentials.is_none())
+            registry.routes.get(*token).is_none_or(|route| {
+                route.gateway_credentials.is_none()
+                    && !(route.active_references > 0 && route.require_text_only)
+            })
         })
         .cloned()
         .unwrap_or_else(|| {
@@ -201,6 +201,7 @@ pub fn register_harness(route_scope: &str, mut upstream: LocalModelProxyUpstream
             gateway_credentials: None,
             vision_sidecar: None,
             text_only: false,
+            require_text_only: false,
             history: Default::default(),
             thread_ids: HashSet::new(),
             last_routed_model: None,
@@ -452,6 +453,7 @@ pub struct VisionSidecarUpstream {
 #[derive(Debug, Clone)]
 struct RegisteredUpstream {
     text_only: bool,
+    require_text_only: bool,
     upstream: LocalModelProxyUpstream,
     gateway_credentials: Option<GatewayCredentials>,
     vision_sidecar: Option<VisionSidecarUpstream>,
@@ -555,6 +557,10 @@ pub fn register_codex_route(
                 .insert(route_scope.to_owned(), token.clone());
             token
         });
+    let require_text_only = registry
+        .routes
+        .get(&token)
+        .is_some_and(|route| route.active_references > 0 && route.require_text_only);
     let active_references = registry
         .routes
         .get(&token)
@@ -589,6 +595,7 @@ pub fn register_codex_route(
             gateway_credentials,
             vision_sidecar,
             text_only: false,
+            require_text_only,
             history,
             thread_ids,
             last_routed_model,
@@ -634,6 +641,17 @@ pub fn set_text_only(token: &str) {
     {
         route.text_only = true;
     }
+}
+
+/// Require text-only requests even when the selected provider uses Responses passthrough.
+pub fn require_text_only(token: &str) -> Result<(), String> {
+    let mut registry = registry().lock().expect("model registry lock");
+    let route = registry
+        .routes
+        .get_mut(token)
+        .ok_or_else(|| "Missing text-only model proxy route".to_owned())?;
+    route.require_text_only = true;
+    Ok(())
 }
 
 fn text_only_request(body: &[u8]) -> Result<Vec<u8>, HttpError> {
