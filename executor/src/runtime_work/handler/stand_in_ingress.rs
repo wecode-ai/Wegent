@@ -332,7 +332,8 @@ impl RuntimeWorkRpcHandler {
         let mut remaining = WORK_RECOVERY_BATCH_SIZE;
         let roles = automatic_roles
             .range::<&str, _>((Excluded(last_role.as_str()), Unbounded))
-            .chain(automatic_roles.range(..=last_role.as_str()));
+            .chain(automatic_roles.range(..=last_role.as_str()))
+            .take(WORK_RECOVERY_BATCH_SIZE);
         for (&role_id, &role) in roles {
             let after = cursor
                 .pending

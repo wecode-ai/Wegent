@@ -55,6 +55,39 @@ fn recovery_pages_automatic_roles_without_waiting_for_a_manual_backlog() {
 }
 
 #[test]
+fn empty_role_pages_share_a_bounded_round_robin_probe_budget() {
+    let root = tempfile::tempdir().unwrap();
+    let handler = RuntimeWorkRpcHandler::new("mac", "unused");
+    let store = LocalTaskStore::open(&root.path().join("tasks.sqlite")).unwrap();
+    let settings = store.personal_stand_in(7, "mac").unwrap();
+    let mut role = crate::test_env::stand_in_role("mac");
+    role["connections"] = json!([{
+        "providerId":crate::task_runtime::personal_stand_in::DINGTALK_PROVIDER,
+        "id":"group","name":"Group","kind":"group","profile":"corp",
+        "policy":{"automatic":true,"askBeforeAct":true}
+    }]);
+    let roles = (0..=WORK_RECOVERY_BATCH_SIZE)
+        .map(|index| format!("role-{index:03}"))
+        .collect::<Vec<_>>();
+    let automatic_roles = || roles.iter().map(|id| (id.as_str(), &role)).collect();
+    let mut cursor = WorkRecoveryCursor::default();
+    handler
+        .recover_pending_connection_work(&store, 7, &settings, automatic_roles(), &mut cursor)
+        .unwrap();
+    assert_eq!(
+        cursor.last_pending_role,
+        roles[WORK_RECOVERY_BATCH_SIZE - 1]
+    );
+    handler
+        .recover_pending_connection_work(&store, 7, &settings, automatic_roles(), &mut cursor)
+        .unwrap();
+    assert_eq!(
+        cursor.last_pending_role,
+        roles[WORK_RECOVERY_BATCH_SIZE - 2]
+    );
+}
+
+#[test]
 fn resumed_mailbox_retries_initialization_before_collecting_events() {
     crate::test_env::run_with_executor_home(async {
         let root = tempfile::tempdir().unwrap();

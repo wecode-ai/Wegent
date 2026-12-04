@@ -1101,6 +1101,8 @@ export function createDesktopScenario({
       assert.equal(stoppedProfile.lifecycle.status, 'stopped')
       const stoppedStore = new DatabaseSync(join(executorHome, 'data/tasks.sqlite'))
       try {
+        // Share the Executor's SQLite writer wait budget while seeding the fixture.
+        stoppedStore.exec('PRAGMA busy_timeout = 5000')
         const seeded = stoppedStore
           .prepare(
             "UPDATE loop_items SET status='stopping', metadata=json_set(metadata,'$.lifecycle.status','stopping','$.lifecycle.tasks',json(?)) WHERE resource_type='personal_stand_in' AND status='stopped' AND json_extract(metadata,'$.userId')=?"
