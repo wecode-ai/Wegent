@@ -32,6 +32,7 @@ import {
 import { findRuntimeWorkTask } from '../modules/runtime-task-evidence.mjs'
 import { until } from '../modules/plugin-regression-fixture.mjs'
 import { reloadMainWindow } from '../modules/workspace-flows.mjs'
+import { observeStandInReloadNetwork } from '../modules/stand-in-reload-network.mjs'
 import {
   createStandInCloudPeerClient,
   PEER_CLOUD_PROMPT,
@@ -898,8 +899,10 @@ export function createDesktopScenario({
         target: { userId: USER, deviceId: localDevice, backendUrl: PREVIOUS_ADDRESS },
       })
       await remoteRpc('runtime.stand_in.personal.lifecycle', { userId: USER, operation: 'start' })
-      await reloadMainWindow(control)
-      await control.command('waitFor', testId('stand-in-overview'))
+      await observeStandInReloadNetwork(resultDir, uiTimeoutMs, async () => {
+        await reloadMainWindow(control)
+        await control.command('waitFor', testId('stand-in-overview'))
+      })
       await control.command('clickWhenEnabled', testId(`stand-in-overview-role-${role.id}`))
       await control.command('waitFor', remoteChat, { text: COMPLETE })
       await sendChat(control, remoteChat, REOPEN_PROMPT)
