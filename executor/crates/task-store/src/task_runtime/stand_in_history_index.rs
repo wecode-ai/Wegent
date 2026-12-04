@@ -66,7 +66,7 @@ pub(super) fn ensure_schema(connection: &Connection) -> Result<(), rusqlite::Err
            WHERE resource_type='stand_in_message' AND json_valid(metadata);
          CREATE INDEX IF NOT EXISTS ix_stand_in_unreadable_messages
            ON loop_items(created_at,id)
-           WHERE resource_type='stand_in_message' AND NOT json_valid(metadata);
+           WHERE resource_type='stand_in_message' AND json_valid(metadata) IS NOT 1;
          CREATE INDEX IF NOT EXISTS ix_stand_in_pending_messages
            ON loop_items(json_extract(metadata,'$.userId'),json_extract(metadata,'$.workId'))
            WHERE resource_type='stand_in_message' AND

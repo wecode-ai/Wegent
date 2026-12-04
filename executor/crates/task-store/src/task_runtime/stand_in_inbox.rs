@@ -338,7 +338,7 @@ fn read_stand_in_messages(
              AND json_extract(metadata,'$.userId')=?1 AND json_extract(metadata,'$.workId')=?2
          UNION ALL
          SELECT id, NULL, created_at FROM loop_items INDEXED BY ix_stand_in_unreadable_messages
-           WHERE resource_type='stand_in_message' AND NOT json_valid(metadata)
+           WHERE resource_type='stand_in_message' AND json_valid(metadata) IS NOT 1
          ORDER BY created_at,id",
     )?;
     let rows = statement.query_map(params![user, work], |row| {
@@ -1193,23 +1193,27 @@ mod organization_tests {
             )
             .unwrap();
         }
-        connection
-            .execute(
-                "UPDATE loop_items SET metadata='{broken' WHERE id='in-flight'",
-                [],
-            )
-            .unwrap();
         drop(connection);
 
-        assert!(store.stand_in_messages(7, "work").is_err());
-        assert!(store
-            .update_stand_in_dispatch(7, "work", &["next".into()], "sending", None)
-            .is_err());
-        let connection = store.connection().unwrap();
-        let pending = read_record(&connection, "next", "stand_in_message")
-            .unwrap()
-            .unwrap();
-        assert_eq!(pending["dispatchStatus"], "pending");
+        for metadata in [Some("{broken"), None] {
+            store
+                .connection()
+                .unwrap()
+                .execute(
+                    "UPDATE loop_items SET metadata=?1 WHERE id='in-flight'",
+                    [metadata],
+                )
+                .unwrap();
+            assert!(store.stand_in_messages(7, "work").is_err());
+            assert!(store
+                .update_stand_in_dispatch(7, "work", &["next".into()], "sending", None)
+                .is_err());
+            let connection = store.connection().unwrap();
+            let pending = read_record(&connection, "next", "stand_in_message")
+                .unwrap()
+                .unwrap();
+            assert_eq!(pending["dispatchStatus"], "pending");
+        }
     }
 
     #[test]
