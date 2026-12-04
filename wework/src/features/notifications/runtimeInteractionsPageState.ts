@@ -4,6 +4,7 @@ import type { RuntimeInteractionsValue } from './RuntimeInteractionsContext'
 interface PageState {
   history: boolean
   selected: string | null
+  previewId: string | null
   showList: boolean
   twoPanes: boolean
   routeId: string | null | undefined
@@ -19,7 +20,8 @@ interface PageView {
   active: boolean
   selectedId?: string | null
   twoPanes: boolean
-  interactions: RuntimeInteractionsValue | null
+  projectIds: ReadonlySet<string>
+  interactions: Pick<RuntimeInteractionsValue, 'pending' | 'refresh' | 'registerView'> | null
 }
 interface PageObservation {
   getSnapshot(): PageState
@@ -39,17 +41,26 @@ function projectState(state: PageState, view: PageView): PageState {
       ...next,
       routeId: view.selectedId,
       selected: view.selectedId ?? null,
+      previewId: null,
       history: false,
       showList: !view.selectedId,
       focusListRequested: false,
     }
+  const pending = view.interactions?.pending
+  const hasPending = (id: string) => pending?.some(item => item.id === id) ?? false
+  const firstProject = view.projectIds.values().next().value
+  const previewId =
+    next.previewId && (view.projectIds.has(next.previewId) || hasPending(next.previewId))
+      ? next.previewId
+      : (pending?.[0]?.id ?? firstProject ?? null)
+  const shown = next.selected ?? previewId
   const viewed =
-    view.active && !next.history && (view.twoPanes || !next.showList)
-      ? ((next.selected
-          ? view.interactions?.pending.find(item => item.id === next.selected)?.id
-          : view.interactions?.pending[0]?.id) ?? null)
+    view.active && !next.history && (view.twoPanes || !next.showList) && shown && hasPending(shown)
+      ? shown
       : null
-  return next.viewed === viewed ? next : { ...next, viewed }
+  return next.viewed === viewed && next.previewId === previewId
+    ? next
+    : { ...next, viewed, previewId }
 }
 
 /** A page owns one selected request lease and the project count it actually displays. */
@@ -60,6 +71,7 @@ export function createRuntimeInteractionsPageState(
   let state: PageState = {
     history: false,
     selected: selectedId ?? null,
+    previewId: null,
     showList: !selectedId,
     twoPanes,
     routeId: selectedId,
@@ -107,7 +119,14 @@ export function createRuntimeInteractionsPageState(
   }
   return {
     observe(view: PageView): PageObservation {
-      const keys: (keyof PageView)[] = ['owner', 'active', 'selectedId', 'twoPanes', 'interactions']
+      const keys: (keyof PageView)[] = [
+        'owner',
+        'active',
+        'selectedId',
+        'twoPanes',
+        'projectIds',
+        'interactions',
+      ]
       if (observation && keys.every(key => observation!.view[key] === view[key]))
         return observation.binding
       let base = state

@@ -149,6 +149,7 @@ export function RuntimeInteractionsPage({
   const interactions = useRuntimeInteractions()
   const projectIssues = interactions?.projectIssues
   const projectRows = projectIssues?.items ?? EMPTY_PROJECT_ROWS
+  const projectIds = useMemo(() => new Set(projectRows.map(projectItemId)), [projectRows])
   const discussion = useQuestionDiscussion()
   const { t } = useTranslation('common')
   const twoPanes = useIsDesktop()
@@ -162,11 +163,13 @@ export function RuntimeInteractionsPage({
     active,
     selectedId,
     twoPanes,
+    projectIds,
     interactions,
   })
   const {
     history,
     selected,
+    previewId,
     showList,
     viewed,
     dismissing,
@@ -292,7 +295,8 @@ export function RuntimeInteractionsPage({
     if (entry) void dismissRows([entry])
   })
   const dismissLabel = t('interactions.skip')
-  const row = selected ? rows.find(item => item.id === selected) : rows[0]
+  const rowId = selected ?? (history ? rows[0]?.id : previewId)
+  const row = useMemo(() => rows.find(item => item.id === rowId), [rows, rowId])
   const pendingQuestion = row ? pending.find(item => item.id === row.id) : undefined
   const liveQuestion = pendingQuestion?.cached ? undefined : pendingQuestion
   const quickReply = liveQuestion && canReplyToInteraction(liveQuestion) ? liveQuestion : null
