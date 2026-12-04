@@ -58,7 +58,7 @@ fn recovery_pages_automatic_roles_without_waiting_for_a_manual_backlog() {
 fn empty_role_pages_share_a_bounded_round_robin_probe_budget() {
     let root = tempfile::tempdir().unwrap();
     let handler = RuntimeWorkRpcHandler::new("mac", "unused");
-    let store = LocalTaskStore::open(&root.path().join("tasks.sqlite")).unwrap();
+    let store = LocalTaskStore::open(root.path().join("tasks.sqlite")).unwrap();
     let settings = store.personal_stand_in(7, "mac").unwrap();
     let mut role = crate::test_env::stand_in_role("mac");
     role["connections"] = json!([{
