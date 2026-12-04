@@ -3,11 +3,13 @@ import {
   createCloudCollaborationProject,
   cloudWorkspaceAgentEditor,
   submitWorkspaceAgent,
-  submitCollaborationIssue,
   prepareCollaborationProject,
 } from '../modules/workspace-agent-setup.mjs'
 import {
   createCoordinationGroup,
+  createCoordinationIssue,
+  assignCoordinationIssue,
+  findCoordinationGroupById,
   verifyCoordinationRound,
 } from '../modules/collaboration-group-story.mjs'
 import assert from 'node:assert/strict'
@@ -36,12 +38,10 @@ import {
   waitForTestIdByText,
 } from '../modules/workspace-flows.mjs'
 import { REMOTE_DOCKER_DEVICE_ID } from '../modules/shared.mjs'
-import { selectCollaborationProjectView } from '../modules/collaboration-project-navigation.mjs'
 import { createGuidedReplies } from '../modules/collaboration-guided-replies.mjs'
 import {
   assertManagerComment,
   verifyRecordedMemberTranscript,
-  assignStoryGroup,
   issueExecution,
   runtimeDeviceId,
   terminalExecution,
@@ -232,16 +232,11 @@ async function createCoordinateGroup(control, request, projectId, timeoutMs) {
 }
 
 async function createIssue(control, request, projectId, timeoutMs, title = ISSUE) {
-  await selectCollaborationProjectView(control, CONTENT, 'board')
-  await submitCollaborationIssue(control, {
+  await createCoordinationIssue(control, {
+    contentSelector: CONTENT,
     scoped,
     title,
     description: `${MARKER}。给用户隐私设置增加一个开关。请整理可验收的隐私规则和证据，独立复核风险，并随 Issue 提交交付。`,
-    open: 'clickWhenEnabled',
-    timeoutMs,
-  })
-  await control.command('waitFor', scoped('[data-testid="collaboration-issue-detail"]'), {
-    text: title,
     timeoutMs,
   })
   return waitForValue(
@@ -598,7 +593,13 @@ export async function createDesktopScenario({
       reviewerAgentId = group.reviewerId
       const creationStartedAt = Date.now()
       rootIssue = await createIssue(control, request, project.id, uiTimeoutMs)
-      await assignStoryGroup(control, scoped, group.id, GROUP, uiTimeoutMs)
+      await assignCoordinationIssue(control, {
+        scoped,
+        groupName: GROUP,
+        groupId: group.id,
+        findGroupOption: findCoordinationGroupById,
+        timeoutMs: uiTimeoutMs,
+      })
 
       if (verifyManagerPlanning) {
         await waitForPromise(
@@ -1043,7 +1044,13 @@ export async function createDesktopScenario({
         uiTimeoutMs,
         cancellation.title
       )
-      await assignStoryGroup(control, scoped, group.id, GROUP, uiTimeoutMs)
+      await assignCoordinationIssue(control, {
+        scoped,
+        groupName: GROUP,
+        groupId: group.id,
+        findGroupOption: findCoordinationGroupById,
+        timeoutMs: uiTimeoutMs,
+      })
       await cancellation.verify({
         control,
         scoped,

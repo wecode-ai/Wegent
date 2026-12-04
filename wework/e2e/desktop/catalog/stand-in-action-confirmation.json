@@ -24,5 +24,6 @@
       "shard": 1,
       "position": 8000
     }
-  }
+  },
+  "paths": ["wework/e2e/desktop/modules/stand-in-command-approval.mjs"]
 }

@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict'
 import { waitForTestIdByText } from './workspace-flows.mjs'
+import { selectCollaborationProjectView } from './collaboration-project-navigation.mjs'
+import { submitCollaborationIssue } from './workspace-agent-setup.mjs'
 import {
   waitForCondition,
   waitForIssueStatus,
@@ -54,6 +56,44 @@ export async function createCoordinationGroup(
   )
   await control.command('waitFor', rules, { value: instructions, timeoutMs })
   return { leaderId, collectorId, reviewerId, ...extraMembers }
+}
+
+export async function createCoordinationIssue(
+  control,
+  { contentSelector, scoped, title, description, timeoutMs }
+) {
+  await selectCollaborationProjectView(control, contentSelector, 'board')
+  await submitCollaborationIssue(control, {
+    scoped,
+    title,
+    description,
+    open: 'clickWhenEnabled',
+    timeoutMs,
+  })
+  await control.command('waitFor', scoped('[data-testid="collaboration-issue-detail"]'), {
+    text: title,
+    timeoutMs,
+  })
+}
+
+const groupOptionPrefix = 'cloud-todo-detail-assignee-option-group:'
+
+export const findCoordinationGroupByName = (control, { groupName, timeoutMs }) =>
+  waitForTestIdByText(control, 'body', groupOptionPrefix, groupName, timeoutMs)
+
+export const findCoordinationGroupById = (_control, { groupId }) => groupOptionPrefix + groupId
+
+export async function assignCoordinationIssue(
+  control,
+  { scoped, groupName, groupId, findGroupOption, timeoutMs }
+) {
+  await control.command('click', scoped('[data-testid="cloud-todo-detail-assignee"]'))
+  const groupOption = await findGroupOption(control, { groupId, groupName, timeoutMs })
+  await control.command('click', `[data-testid="${groupOption}"]`)
+  await control.command('waitFor', scoped('[data-testid="cloud-todo-state-assignee"]'), {
+    text: groupName,
+    timeoutMs,
+  })
 }
 
 export async function verifyCoordinationRound(

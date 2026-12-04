@@ -9,6 +9,14 @@ import { ensureExperimentalFeaturesEnabled } from '../modules/preferences-automa
 import { DEFAULT_MODEL_ID } from '../modules/shared.mjs'
 import { modelRequestTexts } from '../modules/model-tool-output.mjs'
 import {
+  approvalCard,
+  approvalOption,
+  approvalQuestion,
+  approvedCommandEvents,
+  verifyApprovedStandInCommandFiles,
+  verifyStandInCommandApproval,
+} from '../modules/stand-in-command-approval.mjs'
+import {
   assistantMessage,
   createSse,
   isReplyPredictionRequest,
@@ -18,10 +26,8 @@ import {
   responseCreated,
   selectedToolCall,
   selectTool,
-  toolOutputText,
 } from '../modules/response-protocol.mjs'
 import {
-  shellCommandPollResponse,
   shellCommandResponse,
   shellCommandRequestDiagnostic,
 } from '../modules/shell-command-response.mjs'
@@ -49,31 +55,14 @@ const ROOT = '[data-testid="stand-in-overview"]'
 const WRITE_CALL = 'stand-in-file-write'
 
 function approvedWriteEvents(body, callPrefix, expectedFollowup, completionMessage) {
-  let callId = callPrefix
-  for (let sequence = 1; requestContainsToolOutput(body, callId); sequence += 1) {
-    const output = toolOutputText(body, callId)
-    const cellId = output.match(/^Script running with cell ID (\S+)/)?.[1]
-    const sessionId = output.match(/^Process running with session ID (\d+)/m)?.[1]
-    if (!cellId && !sessionId) {
-      assert.match(output, /^(?:Process exited with code 0|Exit code: 0)\r?$/m)
-      assert.ok(
-        modelRequestTexts(body, 'user').includes(expectedFollowup) ||
-          JSON.stringify(body.input ?? []).includes(expectedFollowup)
-      )
-      return [assistantMessage(completionMessage)]
-    }
-    callId = `${callPrefix}-poll-${sequence}`
-    if (!requestContainsToolOutput(body, callId)) {
-      if (cellId) {
-        return selectedToolCall(
-          callId,
-          selectTool(body, 'wait', { cell_id: cellId, yield_time_ms: 1000 })
-        )
-      }
-      return shellCommandPollResponse(body, callId, Number(sessionId))
-    }
-  }
-  throw new Error('The approved command has no tool result')
+  return approvedCommandEvents(body, callPrefix, output => {
+    assert.match(output, /^(?:Process exited with code 0|Exit code: 0)\r?$/m)
+    assert.ok(
+      modelRequestTexts(body, 'user').includes(expectedFollowup) ||
+        JSON.stringify(body.input ?? []).includes(expectedFollowup)
+    )
+    return [assistantMessage(completionMessage)]
+  })
 }
 
 export function createDesktopScenario({
@@ -278,70 +267,51 @@ export function createDesktopScenario({
       await control.command('waitFor', '[data-testid="stand-in-work-preview"]')
       await captureScreenshot(control, '01-work-inline-preview.png', ROOT)
       await control.command('click', '[data-testid="stand-in-preview-open"]')
-      await control.command('waitFor', '[data-testid="request-user-input-card"]', {
-        timeoutMs: modelResponseTimeoutMs,
-      })
-      await control.command('waitFor', '[data-testid="user-message-content"]', {
-        text: DISPLAY_MESSAGE,
-        timeoutMs: uiTimeoutMs,
-      })
-      const displayedMessage = await control.command(
-        'getText',
-        '[data-testid="user-message-content"]'
-      )
-      assert.ok(
-        !displayedMessage.includes(PROMPT),
-        'Internal execution instructions must stay hidden'
-      )
-      assert.equal(requested, true)
-      await access(cleanupFile)
-      await assert.rejects(access(file), { code: 'ENOENT' })
-      assert.equal(
-        Number(
-          await control.command(
-            'getElementCount',
-            '[data-testid^="request-user-input-option-__codex_approval-"]'
+      await control.command('waitFor', approvalCard, { timeoutMs: modelResponseTimeoutMs })
+      await verifyStandInCommandApproval(control, {
+        message: DISPLAY_MESSAGE,
+        prompt: PROMPT,
+        file,
+        cleanupFile,
+        uiTimeoutMs,
+        async verifyPresentation(removal) {
+          assert.equal(requested, true)
+          const approvalText = await control.command('getText', approvalCard)
+          assert.ok(
+            !approvalText.includes('允许此命令规则') && !approvalText.includes('以后不再询问')
           )
-        ),
-        2
-      )
-      const approvalText = await control.command(
-        'getText',
-        '[data-testid="request-user-input-card"]'
-      )
-      assert.ok(!approvalText.includes('允许此命令规则') && !approvalText.includes('以后不再询问'))
-      const question = '[data-testid="request-user-input-question-__codex_approval"]'
-      const removal = `${question} strong.text-destructive`
-      assert.equal(await control.command('getText', removal), 'rm')
-      assert.equal(Number(await control.command('getElementCount', removal)), 1)
-      assert.notEqual(
-        await control.command('getComputedStyleValue', removal, { value: 'color' }),
-        await control.command('getComputedStyleValue', question, { value: 'color' })
-      )
-      const guide = await requestExecutor(
-        control,
-        'runtime.tasks.guidance',
-        { taskId: TASK, message: FOLLOWUP, clientGuidanceId: FOLLOWUP },
-        uiTimeoutMs
-      )
-      assert.equal(guide.accepted, true, JSON.stringify(guide))
-      await control.command('waitFor', '[data-testid="request-user-input-card"]')
-      const pending = await requestExecutor(
-        control,
-        'runtime.tasks.get',
-        { taskId: TASK },
-        uiTimeoutMs
-      )
-      assert.equal(pending.task.interactionStatus, 'waitingForUserInput')
-      await assert.rejects(access(file), { code: 'ENOENT' })
-      await captureScreenshot(control, '02-action-awaiting-confirmation.png')
-      await control.command('click', '[data-testid="request-user-input-option-__codex_approval-0"]')
-      await control.command('waitFor', '[data-testid="message-assistant"]', {
-        text: '已按你的单次确认完成操作',
-        timeoutMs: modelResponseTimeoutMs,
+          assert.equal(Number(await control.command('getElementCount', removal)), 1)
+          assert.notEqual(
+            await control.command('getComputedStyleValue', removal, { value: 'color' }),
+            await control.command('getComputedStyleValue', approvalQuestion, { value: 'color' })
+          )
+        },
+        async guide() {
+          const result = await requestExecutor(
+            control,
+            'runtime.tasks.guidance',
+            { taskId: TASK, message: FOLLOWUP, clientGuidanceId: FOLLOWUP },
+            uiTimeoutMs
+          )
+          assert.equal(result.accepted, true, JSON.stringify(result))
+          await control.command('waitFor', approvalCard)
+          const pending = await requestExecutor(
+            control,
+            'runtime.tasks.get',
+            { taskId: TASK },
+            uiTimeoutMs
+          )
+          assert.equal(pending.task.interactionStatus, 'waitingForUserInput')
+        },
+        beforeDecision: () => captureScreenshot(control, '02-action-awaiting-confirmation.png'),
+        decide: () => control.command('click', approvalOption(0)),
+        verifyDecision: () =>
+          control.command('waitFor', '[data-testid="message-assistant"]', {
+            text: '已按你的单次确认完成操作',
+            timeoutMs: modelResponseTimeoutMs,
+          }),
+        verifyFiles: () => verifyApprovedStandInCommandFiles(file, cleanupFile),
       })
-      await access(file)
-      await assert.rejects(access(cleanupFile), { code: 'ENOENT' })
       await captureScreenshot(control, '03-confirmed-operation-completed.png')
 
       // Part 2: Steered connection_work follow-up while approval is pending + confirm directly inside StandInDetailsPopover activity preview

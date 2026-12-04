@@ -277,6 +277,8 @@ When an assistant creates a Codex task for work you initiate, the task starts wi
 
 For an Issue conversation created by a project event, the owning Executor stores the task permissions on whichever device runs the task. Open the original task, save **Full access → Review risky commands with AI**, and send a new turn in that conversation to use Codex AI review. Resolve operations already awaiting human confirmation in their original approval cards.
 
+Cloud devices running Executor image `v2.0.44` reject this setting for tasks created by a project event. Update the device to an Executor build that includes the Issue conversation permission fix, then return to the original task to save it. See [Wegent #5312](https://github.com/wecode-ai/Wegent/pull/5312).
+
 Moving an assistant to another execution device resets its default task permissions to Read-only on the receiving device. Save the move, then open the assistant on that device to choose its default task permissions.
 
 <a id="stand-in-source-session-policy"></a>

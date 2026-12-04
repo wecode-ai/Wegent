@@ -1,4 +1,9 @@
 import assert from 'node:assert/strict'
+import {
+  assignCoordinationIssue,
+  createCoordinationIssue,
+  findCoordinationGroupByName,
+} from '../modules/collaboration-group-story.mjs'
 
 import { ensureExperimentalFeaturesEnabled } from '../modules/preferences-automation-flows.mjs'
 import {
@@ -126,36 +131,21 @@ async function createGroup(control, timeoutMs) {
 }
 
 async function createIssueAndAssignGroup(control, timeoutMs) {
-  await selectCollaborationProjectView(control, CONTENT, 'board')
-  await control.command('clickWhenEnabled', scoped('[data-testid="collaboration-issue-create"]'))
-  await control.command('fill', scoped('[data-testid="cloud-todo-title"]'), {
-    value: ISSUE,
-  })
-  await control.command('fill', scoped('[data-testid="cloud-todo-detail-description"]'), {
-    value: `${MARKER}。负责人开始规划后，由用户从动态中的停止入口终止本轮执行。`,
-  })
-  await control.command('clickWhenEnabled', scoped('[data-testid="cloud-todo-create-confirm"]'), {
-    timeoutMs,
-  })
-  await control.command('waitFor', scoped('[data-testid="collaboration-issue-detail"]'), {
-    text: ISSUE,
+  await createCoordinationIssue(control, {
+    contentSelector: CONTENT,
+    scoped,
+    title: ISSUE,
+    description: `${MARKER}。负责人开始规划后，由用户从动态中的停止入口终止本轮执行。`,
     timeoutMs,
   })
   const initialStatus = await control.command(
     'getValue',
     scoped('[data-testid="cloud-todo-detail-status"]')
   )
-  await control.command('click', scoped('[data-testid="cloud-todo-detail-assignee"]'))
-  const groupOption = await waitForTestIdByText(
-    control,
-    'body',
-    'cloud-todo-detail-assignee-option-group:',
-    GROUP,
-    timeoutMs
-  )
-  await control.command('click', `[data-testid="${groupOption}"]`)
-  await control.command('waitFor', scoped('[data-testid="cloud-todo-state-assignee"]'), {
-    text: GROUP,
+  await assignCoordinationIssue(control, {
+    scoped,
+    groupName: GROUP,
+    findGroupOption: findCoordinationGroupByName,
     timeoutMs,
   })
   return initialStatus

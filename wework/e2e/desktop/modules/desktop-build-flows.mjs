@@ -36,6 +36,7 @@ import {
   sendPrompt,
   verifyBackgroundTaskPlanRestoration,
   verifyQueuedFollowUpNavigation,
+  startProjectConversationTurn,
   verifyFollowUpMessageRestoration,
   sendPromptWithButton,
   verifyMultimodalVision,
@@ -1554,23 +1555,30 @@ async function verifyCloudProjectFlow(
   await verifyCloudTerminalCompatibility(control, cloudEnvironment)
 
   control.setScenario('cloud_initial')
-  await sendPrompt(control, composerSelector, CLOUD_TASK_PROMPT)
-  const cloudInitialRequest = await withTimeout(
-    control.awaitScenarioRequestCount('cloud_initial', 2),
-    DEFAULT_STEP_TIMEOUT_MS,
-    'The real cloud executor did not complete its model tool loop'
-  )
-  assert.equal(
-    cloudInitialRequest.body?.model,
-    DEFAULT_MODEL_ID,
-    'The remote executor did not receive the selected canonical model id'
-  )
-  assert.equal(
-    (await readFile(join(workspacePath, CLOUD_ARTIFACT_NAME), 'utf8')).trim(),
-    CLOUD_ARTIFACT_CONTENT,
-    'The real cloud executor did not create the verification artifact'
-  )
-  const taskRowTestId = await waitForTaskRowByText(control, 'WEWORK_DESKTOP_E2E_CLOUD_TASK')
+  const { taskRowTestId } = await startProjectConversationTurn({
+    control,
+    composerSelector,
+    prompt: CLOUD_TASK_PROMPT,
+    waitForModelRequest: () =>
+      withTimeout(
+        control.awaitScenarioRequestCount('cloud_initial', 2),
+        DEFAULT_STEP_TIMEOUT_MS,
+        'The real cloud executor did not complete its model tool loop'
+      ),
+    async verifyRequest(request) {
+      assert.equal(
+        request.body?.model,
+        DEFAULT_MODEL_ID,
+        'The remote executor did not receive the selected canonical model id'
+      )
+      assert.equal(
+        (await readFile(join(workspacePath, CLOUD_ARTIFACT_NAME), 'utf8')).trim(),
+        CLOUD_ARTIFACT_CONTENT,
+        'The real cloud executor did not create the verification artifact'
+      )
+    },
+    waitForTaskRow: () => waitForTaskRowByText(control, 'WEWORK_DESKTOP_E2E_CLOUD_TASK'),
+  })
   const runningTaskTestId = taskRowTestId.replace(
     'runtime-local-task-row-',
     'runtime-local-task-running-'

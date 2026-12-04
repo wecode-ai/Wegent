@@ -2,11 +2,13 @@ import {
   localWorkspaceAgentEditor,
   openWorkspaceAgentConfiguration,
   submitWorkspaceAgent,
-  submitCollaborationIssue,
   prepareCollaborationProject,
 } from '../modules/workspace-agent-setup.mjs'
 import {
   createCoordinationGroup,
+  createCoordinationIssue,
+  assignCoordinationIssue,
+  findCoordinationGroupByName,
   verifyCoordinationRound,
 } from '../modules/collaboration-group-story.mjs'
 import {
@@ -269,29 +271,17 @@ async function createIssueAndAssignGroup(
   groupName = GROUP,
   description = `${MARKER}。负责人必须并发分配两个子任务，等待结果后显式更新 Issue 状态。`
 ) {
-  await selectCollaborationProjectView(control, CONTENT, 'board')
-  await submitCollaborationIssue(control, {
+  await createCoordinationIssue(control, {
+    contentSelector: CONTENT,
     scoped,
     title,
     description,
-    open: 'clickWhenEnabled',
     timeoutMs,
   })
-  await control.command('waitFor', scoped('[data-testid="collaboration-issue-detail"]'), {
-    text: title,
-    timeoutMs,
-  })
-  await control.command('click', scoped('[data-testid="cloud-todo-detail-assignee"]'))
-  const groupOption = await waitForTestIdByText(
-    control,
-    'body',
-    'cloud-todo-detail-assignee-option-group:',
+  await assignCoordinationIssue(control, {
+    scoped,
     groupName,
-    timeoutMs
-  )
-  await control.command('click', `[data-testid="${groupOption}"]`)
-  await control.command('waitFor', scoped('[data-testid="cloud-todo-state-assignee"]'), {
-    text: groupName,
+    findGroupOption: findCoordinationGroupByName,
     timeoutMs,
   })
 }

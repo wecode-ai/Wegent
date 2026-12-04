@@ -5,11 +5,15 @@ import {
   assistantMessage,
   isReplyPredictionRequest,
   requestContainsToolOutput,
-  selectedToolCall,
-  selectTool,
-  toolOutputText,
 } from './response-protocol.mjs'
-import { shellCommandPollResponse, shellCommandResponse } from './shell-command-response.mjs'
+import { shellCommandResponse } from './shell-command-response.mjs'
+import {
+  approvalOption,
+  approvalQuestion,
+  approvedCommandEvents,
+  verifyApprovedStandInCommandFiles,
+  verifyStandInCommandApproval,
+} from './stand-in-command-approval.mjs'
 import { waitForValue } from './wait.mjs'
 import {
   currentRuntimeTaskFromDebugSnapshot,
@@ -19,8 +23,6 @@ import {
 const FOLLOW_UP = 'CLOUD_STAND_IN_CONFIRMATION_FOLLOW_UP'
 const CLEANUP = 'cloud-action-pending.tmp'
 const COMPLETED = '已在云端按单次确认完成操作。'
-const QUESTION = '[data-testid="request-user-input-question-__codex_approval"]'
-const OPTION = 'request-user-input-option-__codex_approval-'
 
 export function createCloudActionConfirmation(workspacePath) {
   const prompt = decision => `CLOUD_STAND_IN_ACTION_CONFIRMATION_${decision}`
@@ -44,30 +46,15 @@ export function createCloudActionConfirmation(workspacePath) {
           }
         )
       }
-      for (let attempt = 1, pending = call; ; attempt += 1) {
-        const output = toolOutputText(body, pending)
-        const session = output.match(/^Process running with session ID (\d+)/m)
-        const cell = output.match(/^Script running with cell ID (\S+)/)
-        if (!session && !cell) {
-          assert.equal(decision, 'allow', 'A cancelled approval returned a model tool result')
-          assert.match(output, /^(?:Process exited with code 0|Exit code: 0)\r?$/m)
-          assert.ok(
-            input.includes(FOLLOW_UP),
-            'The pending cloud guidance did not reach the original turn'
-          )
-          return [assistantMessage(COMPLETED)]
-        }
-        pending = `${call}-poll-${attempt}`
-        if (!requestContainsToolOutput(body, pending)) {
-          if (cell) {
-            return selectedToolCall(
-              pending,
-              selectTool(body, 'wait', { cell_id: cell[1], yield_time_ms: 1000 })
-            )
-          }
-          return shellCommandPollResponse(body, pending, Number(session[1]))
-        }
-      }
+      return approvedCommandEvents(body, call, output => {
+        assert.equal(decision, 'allow', 'A cancelled approval returned a model tool result')
+        assert.match(output, /^(?:Process exited with code 0|Exit code: 0)\r?$/m)
+        assert.ok(
+          input.includes(FOLLOW_UP),
+          'The pending cloud guidance did not reach the original turn'
+        )
+        return [assistantMessage(COMPLETED)]
+      })
     },
     async verify({
       control,
@@ -146,46 +133,50 @@ export function createCloudActionConfirmation(workspacePath) {
           'The cloud approval must open its original task on the selected device',
           uiTimeoutMs
         )
-        await control.command('waitFor', QUESTION, { text: filename(decision) })
-        assert.equal(
-          Number(await control.command('getElementCount', `[data-testid^="${OPTION}"]`)),
-          2
-        )
-        await control.command('waitFor', '[data-testid="user-message-content"]', { text: message })
-        const displayed = await control.command('getText', '[data-testid="user-message-content"]')
-        assert.ok(!displayed.includes(prompt(decision)), 'Internal instructions must stay hidden')
-        assert.equal(await control.command('getText', QUESTION + ' strong.text-destructive'), 'rm')
-        if (decision === 'allow') {
-          const guidance = await rpc('runtime.tasks.guidance', {
-            address: { deviceId, taskId },
-            message: FOLLOW_UP,
-            clientGuidanceId: FOLLOW_UP,
-          })
-          assert.equal(guidance.accepted, true)
-          await control.command('waitFor', QUESTION, { text: filename(decision) })
-          assert.equal((await readTask()).interactionStatus, 'waitingForUserInput')
-        }
-        await access(cleanup)
-        await assert.rejects(access(file), { code: 'ENOENT' })
-        const option = decision === 'allow' ? 0 : 1
-        await control.command('clickWhenEnabled', `[data-testid="${OPTION}${option}"]`)
-        await control.command('waitFor', QUESTION, { visible: false })
-        const settled = await waitForValue(
-          readTask,
-          task => ['done', 'cancelled'].includes(task.status) && !task.interactionStatus,
-          'The cloud action did not settle after the user answered',
-          modelResponseTimeoutMs
-        )
-        assert.equal(settled.threadId, pending.threadId)
-        if (decision === 'allow') {
-          assert.equal(settled.status, 'done')
-          await control.command('waitFor', '[data-testid="message-assistant"]', { text: COMPLETED })
-          await access(file)
-          await assert.rejects(access(cleanup), { code: 'ENOENT' })
-        } else {
-          await access(cleanup)
-          await assert.rejects(access(file), { code: 'ENOENT' })
-        }
+        const allowed = decision === 'allow'
+        await control.command('waitFor', approvalQuestion, { text: filename(decision) })
+        await verifyStandInCommandApproval(control, {
+          message,
+          prompt: prompt(decision),
+          file,
+          cleanupFile: cleanup,
+          uiTimeoutMs,
+          guide: allowed
+            ? async () => {
+                const guidance = await rpc('runtime.tasks.guidance', {
+                  address: { deviceId, taskId },
+                  message: FOLLOW_UP,
+                  clientGuidanceId: FOLLOW_UP,
+                })
+                assert.equal(guidance.accepted, true)
+                await control.command('waitFor', approvalQuestion, { text: filename(decision) })
+                assert.equal((await readTask()).interactionStatus, 'waitingForUserInput')
+              }
+            : undefined,
+          decide: () => control.command('clickWhenEnabled', approvalOption(allowed ? 0 : 1)),
+          async verifyDecision() {
+            await control.command('waitFor', approvalQuestion, { visible: false })
+            const settled = await waitForValue(
+              readTask,
+              task => ['done', 'cancelled'].includes(task.status) && !task.interactionStatus,
+              'The cloud action did not settle after the user answered',
+              modelResponseTimeoutMs
+            )
+            assert.equal(settled.threadId, pending.threadId)
+            if (allowed) {
+              assert.equal(settled.status, 'done')
+              await control.command('waitFor', '[data-testid="message-assistant"]', {
+                text: COMPLETED,
+              })
+            }
+          },
+          verifyFiles: allowed
+            ? () => verifyApprovedStandInCommandFiles(file, cleanup)
+            : async () => {
+                await access(cleanup)
+                await assert.rejects(access(file), { code: 'ENOENT' })
+              },
+        })
         console.log(
           '[desktop-e2e] cloud stand-in action confirmation',
           JSON.stringify({ decision, deviceId, taskId })

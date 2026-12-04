@@ -64,6 +64,7 @@ import {
   sendPrompt,
   verifyBackgroundGuidanceNavigation,
   verifyBackgroundTaskPlanRestoration,
+  startProjectConversationTurn,
   verifyFollowUpMessageRestoration,
   verifyForegroundGuidanceScroll,
   verifyLastUserMessageEdit,
@@ -3017,26 +3018,26 @@ source = ${JSON.stringify(staleBundledMarketplacePath)}`
         `The new-task composer must stay at the bottom of its workbench. Bottom gap: ${bottomGap}px`
       )
       phase = 'initial-task'
-      const initialTaskRequest = await sendPromptUntilScenarioRequest(
+      const initial = await startProjectConversationTurn({
         control,
         composerSelector,
-        TASK_PROMPT,
-        'initial'
-      )
-      const runningTaskSnapshot = await waitForSnapshot(
-        control,
-        snapshot =>
-          snapshot.testIds.some(
-            testId =>
-              testId.startsWith('runtime-local-task-row-') && !taskRowsBeforeInitialTask.has(testId)
-          ),
-        'The initial task row was not available before its response completed'
-      )
-      taskRowTestId = runningTaskSnapshot.testIds.find(
-        testId =>
-          testId.startsWith('runtime-local-task-row-') && !taskRowsBeforeInitialTask.has(testId)
-      )
-      assert.ok(taskRowTestId, 'The initial task row identity was not found')
+        prompt: TASK_PROMPT,
+        scenario: 'initial',
+        async waitForTaskRow() {
+          const isNewTaskRow = testId =>
+            testId.startsWith('runtime-local-task-row-') && !taskRowsBeforeInitialTask.has(testId)
+          const snapshot = await waitForSnapshot(
+            control,
+            value => value.testIds.some(isNewTaskRow),
+            'The initial task row was not available before its response completed'
+          )
+          const row = snapshot.testIds.find(isNewTaskRow)
+          assert.ok(row, 'The initial task row identity was not found')
+          return row
+        },
+      })
+      const initialTaskRequest = initial.modelRequest
+      taskRowTestId = initial.taskRowTestId
       if (associatedTaskTabTestId) {
         phase = 'project-space-running-task-synchronized'
         await verifyTrackedTaskRunningStatus(control, associatedTaskTabTestId)

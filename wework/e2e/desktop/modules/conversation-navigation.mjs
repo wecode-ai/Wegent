@@ -165,6 +165,23 @@ async function sendPromptWithButton(
   await waitForSuccessfulMatrixSubmission(control, selector, prompt, timeoutMs)
 }
 
+async function startProjectConversationTurn({
+  control,
+  composerSelector,
+  prompt,
+  scenario,
+  waitForTaskRow,
+  verifyRequest,
+  waitForModelRequest = () => control.awaitNextScenarioRequest(scenario, MODEL_REQUEST_TIMEOUT_MS),
+}) {
+  const [modelRequest] = await Promise.all([
+    waitForModelRequest(),
+    sendPrompt(control, composerSelector, prompt),
+  ])
+  await verifyRequest?.(modelRequest)
+  return { modelRequest, taskRowTestId: await waitForTaskRow() }
+}
+
 async function assertConversationMessageState(control, { assistantText, userText }) {
   await control.command('waitFor', '[data-testid="message-user"]', {
     text: userText,
@@ -1693,11 +1710,7 @@ async function verifyPausedQueueLifecycle(options) {
     'The drained task did not become active after reopening'
   )
   const restored = await verifySubmittedTask()
-  assert.equal(
-    restored.taskId,
-    backgroundTask.taskId,
-    'Reopening the drained queue switched tasks'
-  )
+  assert.equal(restored.taskId, backgroundTask.taskId, 'Reopening the drained queue switched tasks')
   for (const prompt of [QUEUE_DIRECT_THIRD, QUEUE_DIRECT_FIRST, QUEUE_DIRECT_SECOND]) {
     await control.command('waitFor', '[data-testid="message-turn-navigation-preview"]', {
       text: prompt,
@@ -1939,6 +1952,7 @@ async function waitForSuccessfulMatrixSubmission(control, selector, prompt, time
 }
 
 export {
+  startProjectConversationTurn,
   activeTranscriptSelector,
   sendPrompt,
   sendPromptWithButton,
