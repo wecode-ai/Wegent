@@ -176,6 +176,7 @@ export function createDesktopScenario(options) {
   let officialCalls = 0
   let officialFailures = 0
   let cloudRetryCalls = 0
+  let legacyNativeSetup = false
   let retryTaskId, retryThreadId, retryMessageIds, retrySameNativeThread, recoveredHistory
   return {
     ...catalog,
@@ -186,9 +187,15 @@ export function createDesktopScenario(options) {
       cloud = environment
       await catalog.prepareCloud(cloud)
       catalogProxy = await new TransportFaultProxy(cloud.backendUrl).start()
-      catalogProxy.rule = entry => {
-        if (entry.method === 'GET' && entry.path === '/api/models/unified')
+      catalogProxy.rule = (entry, request) => {
+        if (entry.method === 'GET' && entry.path === '/api/models/unified') {
+          if (
+            legacyNativeSetup &&
+            new URL(request.url, catalogProxy.url).searchParams.get('include_config') === 'false'
+          )
+            return 'disconnect'
           entry.responseTimingId = randomUUID()
+        }
         return null
       }
       appEnvironment.WEWORK_E2E_CLOUD_BACKEND_URL = catalogProxy.url
@@ -387,7 +394,9 @@ export function createDesktopScenario(options) {
             model.model_id === OFFICIAL_MODEL
         )
         assert.ok(official, 'The subscription must expose the real official runner catalog')
-        // No options means the real default-provider thread has no saved identity.
+        // A legacy thread has no saved selection. Isolate the cloud catalog
+        // during native setup, then re-enable it before retrying via the picker.
+        legacyNativeSetup = true
         const officialAddress = await rpc('runtime.stand_in.conversation', {
           userId,
           message: `${marker}_OFFICIAL`,
@@ -422,6 +431,7 @@ export function createDesktopScenario(options) {
           'The official model did not expose its single real failed turn',
           options.modelResponseTimeoutMs
         )
+        legacyNativeSetup = false
         assert.equal(officialCalls, 2)
         assert.equal(officialFailures, 1)
         assert.equal(failed.threadId, primaryThreadId)
@@ -786,6 +796,7 @@ export function createDesktopScenario(options) {
           )
         }
       } finally {
+        legacyNativeSetup = false
         try {
           await setCatalogProvider(native.provider)
           const restored = (await rpc('runtime.runner.catalog', {})).models

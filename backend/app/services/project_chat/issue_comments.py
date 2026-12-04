@@ -14,6 +14,7 @@ from app.models.project_chat_message import ProjectChatMessage
 from app.schemas.base_role import BaseRole
 from app.schemas.issue_activity_comment import (
     AssistantPublicationSource,
+    AutomationPublicationSource,
     CollaborationPublicReply,
     StandInPublicReply,
 )
@@ -161,14 +162,21 @@ def add_issue_comment(
     collaboration: CollaborationPublicReply | None = None,
     reply_to_comment_id: str | None = None,
     assistant_source: AssistantPublicationSource | None = None,
+    automation_source: AutomationPublicationSource | None = None,
 ) -> dict[str, Any]:
+    if (
+        sum(
+            source is not None
+            for source in (stand_in, collaboration, assistant_source, automation_source)
+        )
+        > 1
+    ):
+        raise HTTPException(422, "Issue comment has multiple publication sources")
     if collaboration is not None:
         from app.services.project_chat.collaboration_replies import (
             publish_collaboration_reply,
         )
 
-        if stand_in is not None or assistant_source is not None:
-            raise HTTPException(422, "Issue comment has multiple publication sources")
         message = publish_collaboration_reply(
             db,
             user_id=user_id,
@@ -207,6 +215,7 @@ def add_issue_comment(
             reply_to_message_id=reply_to_comment_id,
         ),
         assistant_source=assistant_source,
+        automation_source=automation_source,
     )
     message = result.message
     push_project_chat_message(message.model_dump(mode="json", by_alias=True))

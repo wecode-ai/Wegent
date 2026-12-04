@@ -1,6 +1,8 @@
 //! Configuration acceptance resumes only its verified, still-current owner request.
 use super::*;
+use crate::runtime_work::store::OWNER_STOPPED_THROUGH;
 use crate::task_runtime::mcp::StandInMcpIdentity;
+use wegent_local_task_store::StandInProfileDraft;
 
 pub(super) const OWNER: &str = "standInOwnerRequest";
 const EXPECTED: &str = "standInExpectedOwnerRequest";
@@ -221,12 +223,13 @@ impl RuntimeWorkRpcHandler {
         task: &str,
         expected: &Value,
     ) -> Result<(), AppIpcError> {
+        let mut cancelled = merge_owner_state(expected, expected).ok_or_else(denied)?;
+        cancelled["cancelled"] = json!(true);
+        let revision = cancelled["revision"].as_u64().ok_or_else(denied)?;
         let _lifecycle = self
             .stand_in_lifecycle_gate
             .lock()
             .expect("stand-in lifecycle gate poisoned");
-        let mut cancelled = merge_owner_state(expected, expected).ok_or_else(denied)?;
-        cancelled["cancelled"] = json!(true);
         self.store
             .try_update_task(task, |link| {
                 if let Some(projected) =
@@ -234,12 +237,32 @@ impl RuntimeWorkRpcHandler {
                 {
                     link.runtime_handle[OWNER] = projected;
                 }
+                if cancelled["roleId"].is_null() || cancelled["roleId"] == "@primary" {
+                    let stopped_through = link.runtime_handle[OWNER_STOPPED_THROUGH]
+                        .as_u64()
+                        .unwrap_or(0);
+                    link.runtime_handle[OWNER_STOPPED_THROUGH] =
+                        json!(stopped_through.max(revision));
+                }
             })
             .map_err(|error| {
                 AppIpcError::new("owner_request_persistence_failed", error.to_string())
             })?
             .ok_or_else(denied)?;
         Ok(())
+    }
+
+    pub(super) fn stand_in_followup_is_after_last_stop(&self, task: &str, owner: &Value) -> bool {
+        let Some(revision) = owner["revision"].as_u64() else {
+            return false;
+        };
+        self.store
+            .read_task(task, |link| {
+                link.runtime_handle[OWNER_STOPPED_THROUGH]
+                    .as_u64()
+                    .is_none_or(|stopped_through| revision > stopped_through)
+            })
+            .unwrap_or(false)
     }
 
     pub(super) fn stand_in_owner_request_matches(
@@ -306,15 +329,33 @@ impl RuntimeWorkRpcHandler {
                 owner["cancelled"] != true
                     && actor.runtime_handle["executionRequest"][OWNER] == *owner
             });
+        let draft = match (args.get("newRole"), args.get("settings"), args.get("editAndCreate")) {
+            (Some(role), None, None) => StandInProfileDraft::CreateRole {
+                version: args["version"].as_i64().ok_or_else(|| {
+                    AppIpcError::new("bad_request", "version from get_profile is required")
+                })?,
+                role: role.clone(),
+            },
+            (None, Some(settings), None | Some(Value::Bool(false))) => {
+                StandInProfileDraft::Edit(settings.clone())
+            }
+            (None, Some(settings), Some(Value::Bool(true))) => {
+                StandInProfileDraft::EditAndCreate(settings.clone())
+            }
+            _ => return Err(AppIpcError::new(
+                "bad_request",
+                "Supply newRole with version or settings. editAndCreate is optional and only applies to settings.",
+            )),
+        };
         let store = LocalTaskStore::open(self.task_store_path.as_ref())
             .map_err(super::stand_in::settings_error)?;
         let mut proposal = store
-            .propose_stand_in_settings_with_continuation(
+            .propose_stand_in_profile(
                 identity.user,
                 &self.device_id,
                 identity.role.as_deref(),
                 args["summary"].as_str().unwrap_or_default(),
-                args["settings"].clone(),
+                draft,
                 continuation.clone(),
             )
             .map_err(super::stand_in::settings_error)?;

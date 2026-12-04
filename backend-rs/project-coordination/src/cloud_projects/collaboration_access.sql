@@ -1,7 +1,7 @@
 WITH parents AS (
     SELECT resource_id AS project_id, CAST(MIN(entity_id) AS SIGNED) AS workspace_id
     FROM resource_members
-    WHERE resource_type = 'CloudProject' AND entity_type = 'workspace' AND status = 'approved'
+    WHERE resource_type = 'CloudProject' AND entity_type = 'workspace' AND status = 'approved'{parent_filter}
     GROUP BY resource_id HAVING COUNT(DISTINCT entity_id) = 1
 ), memberships AS (
     SELECT resource_type, resource_id,
@@ -34,7 +34,7 @@ WITH parents AS (
     JOIN users AS caller ON caller.id = {user_id} AND caller.is_active = true
     LEFT JOIN memberships AS direct ON direct.resource_type = 'CloudProject' AND direct.resource_id = CAST(loop_items.id AS SIGNED)
     LEFT JOIN memberships AS space_member ON space_member.resource_type = 'Workspace' AND space_member.resource_id = kinds.id
-    WHERE loop_items.resource_type = 'project' AND loop_items.status = 'active'
+    WHERE loop_items.resource_type = 'project' AND loop_items.status = 'active'{candidate_filter}
 ), resolved_access AS (
     SELECT access.*,
            CASE WHEN inherited_priority = 1 THEN 1

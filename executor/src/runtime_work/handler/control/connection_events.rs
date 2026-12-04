@@ -10,9 +10,12 @@ mod cloud;
 mod conditions;
 mod goal_reconciliation;
 mod guidance;
+mod inquiries;
+pub(in crate::runtime_work::handler) use inquiries::InquiryIntake;
 mod observations;
 mod observers;
 mod poll_schedule;
+pub(in crate::runtime_work::handler) use poll_schedule::INTERVAL_MS as CONNECTION_POLL_INTERVAL_MS;
 mod refresh;
 mod resource_delivery;
 mod session;
@@ -541,60 +544,70 @@ impl RuntimeWorkRpcHandler {
         maintenance: bool,
         collect: bool,
     ) -> Result<(), AppIpcError> {
-        let records = event_store::read(
-            &self.event_subscription_path(),
-            event_store::Scope::Active,
-            |state| {
-                Ok(state["operations"]
-                    .as_object()
-                    .unwrap()
-                    .iter()
-                    .filter(|(_, record)| {
-                        if maintenance || local_timeout_due(record, now_ms()) {
-                            return true;
-                        }
-                        if record["status"] == "pending"
-                            && record["pending_wakeup"] == true
-                            && record["cloud_subscription"].is_null()
-                        {
-                            return true;
-                        }
-                        if !collect
-                            || record["status"] != "armed"
-                            || record["cloud_subscription"].is_object()
-                        {
-                            return false;
-                        }
-                        let source = record["observation_id"]
-                            .as_str()
-                            .and_then(|id| state["observations"].get(id));
-                        source.is_some_and(|source| {
-                            source["last_collected_at"] != record["last_collected_at"]
-                                || source["error_code"] != record["error_code"]
+        // Run durable inquiry polling concurrently with ordinary subscription
+        // dispatch so a slow DingTalk status check never delays regular events.
+        let inquiries = self.poll_dingtalk_inquiries(maintenance);
+        let subscriptions = async {
+            let records = event_store::read(
+                &self.event_subscription_path(),
+                event_store::Scope::ActiveOperations,
+                |state| {
+                    Ok(state["operations"]
+                        .as_object()
+                        .unwrap()
+                        .iter()
+                        .filter(|(_, record)| {
+                            if maintenance || local_timeout_due(record, now_ms()) {
+                                return true;
+                            }
+                            if record["status"] == "pending"
+                                && record["pending_wakeup"] == true
+                                && record["cloud_subscription"].is_null()
+                            {
+                                return true;
+                            }
+                            if !collect
+                                || record["status"] != "armed"
+                                || record["cloud_subscription"].is_object()
+                            {
+                                return false;
+                            }
+                            let source = record["observation_id"]
+                                .as_str()
+                                .and_then(|id| state["observations"].get(id));
+                            source.is_some_and(|source| {
+                                source["last_collected_at"] != record["last_collected_at"]
+                                    || source["error_code"] != record["error_code"]
+                            })
                         })
-                    })
-                    .map(|(id, record)| (id.clone(), record.clone()))
-                    .collect::<serde_json::Map<String, Value>>())
-            },
-        )?;
-        let mut by_task = std::collections::BTreeMap::<String, Vec<_>>::new();
-        for (id, snapshot) in records {
-            let task = snapshot["task_id"].as_str().unwrap_or_default().to_owned();
-            by_task.entry(task).or_default().push((id, snapshot));
-        }
-        let mut workers = stream::iter(by_task.into_values())
-            .map(|records| async move {
-                for (id, snapshot) in records {
-                    if let Err(error) = self.poll_conversation_subscription(&id, snapshot).await {
-                        log_executor_event(
-                            "Conversation event processing deferred",
-                            &[("code", error.code)],
-                        );
+                        .map(|(id, record)| (id.clone(), record.clone()))
+                        .collect::<serde_json::Map<String, Value>>())
+                },
+            )?;
+            let mut by_task = std::collections::BTreeMap::<String, Vec<_>>::new();
+            for (id, snapshot) in records {
+                let task = snapshot["task_id"].as_str().unwrap_or_default().to_owned();
+                by_task.entry(task).or_default().push((id, snapshot));
+            }
+            let mut workers = stream::iter(by_task.into_values())
+                .map(|records| async move {
+                    for (id, snapshot) in records {
+                        if let Err(error) = self.poll_conversation_subscription(&id, snapshot).await
+                        {
+                            log_executor_event(
+                                "Conversation event processing deferred",
+                                &[("code", error.code)],
+                            );
+                        }
                     }
-                }
-            })
-            .buffer_unordered(4);
-        while workers.next().await.is_some() {}
+                })
+                .buffer_unordered(4);
+            while workers.next().await.is_some() {}
+            Ok::<(), AppIpcError>(())
+        };
+        let (inquiry_result, subscription_result) = tokio::join!(inquiries, subscriptions);
+        inquiry_result?;
+        subscription_result?;
         Ok(())
     }
 
@@ -903,7 +916,9 @@ impl RuntimeWorkRpcHandler {
                 )
                 .await?;
             if result["accepted"] != true {
-                return Err(invalid("Cannot suspend Goal continuation; wait preparation will be retried by the host"));
+                return Err(invalid(
+                    "Cannot suspend Goal continuation; wait preparation will be retried by the host",
+                ));
             }
         }
         record["status"] = json!("armed");
@@ -950,6 +965,12 @@ impl RuntimeWorkRpcHandler {
         status: Option<&str>,
         goal: Option<&Value>,
     ) {
+        if let Some(goal) = goal.filter(|goal| goal["status"] == "complete") {
+            if let Err(error) = self.close_completed_goal_inquiries(task, goal) {
+                log_executor_event("Goal inquiry closure failed", &[("code", error.code)]);
+                self.schedule_connection_goal_reconciliation(task);
+            }
+        }
         let identity = goal.map(goal_identity);
         if status == Some("blocked") && identity.is_none() {
             return;

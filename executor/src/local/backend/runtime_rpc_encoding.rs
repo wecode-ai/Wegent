@@ -68,7 +68,10 @@ fn encode_json_response(
 
 // The wire path already owns the serialized result. Keep those bytes for plain
 // responses and replace them only when the result itself requires compression.
-pub(crate) fn serialize_app_ipc_response(response: &mut Value) -> serde_json::Result<Vec<u8>> {
+pub(crate) fn serialize_app_ipc_response(
+    method: &str,
+    response: &mut Value,
+) -> serde_json::Result<Vec<u8>> {
     let Some(result) = response
         .as_object_mut()
         .and_then(|object| object.remove("result"))
@@ -86,7 +89,7 @@ pub(crate) fn serialize_app_ipc_response(response: &mut Value) -> serde_json::Re
     let result = if raw.get().len() > APP_IPC_COMPRESSION_THRESHOLD_BYTES {
         serde_json::value::to_raw_value(&compressed_response(
             "app IPC",
-            "app_ipc_request",
+            method,
             raw.get().as_bytes(),
             APP_IPC_MAX_ENCODED_BYTES,
             "app_ipc",
@@ -107,7 +110,18 @@ fn compressed_response(
     max_encoded_bytes: usize,
     error_prefix: &str,
 ) -> Value {
-    let compressed = match gzip(raw) {
+    // Task inventories are frequently refreshed over the local pipe. Below
+    // half the wire limit their uncompressed size leaves room for base64 and
+    // deflate framing even when the fast compressor finds no matches.
+    let compression = if log_prefix == "app IPC"
+        && method == "runtime.tasks.list"
+        && raw.len() <= max_encoded_bytes / 2
+    {
+        Compression::fast()
+    } else {
+        Compression::default()
+    };
+    let compressed = match gzip(raw, compression) {
         Ok(compressed) => compressed,
         Err(error) => {
             write_executor_error_line(&format_executor_log(
@@ -124,15 +138,19 @@ fn compressed_response(
             );
         }
     };
-    let encoded = BASE64_STANDARD.encode(&compressed);
-    let envelope = json!({
+    let mut envelope = json!({
         "__runtimeRpcEncoding": RUNTIME_RPC_COMPRESSED_ENCODING,
-        "payload": encoded,
+        "payload": "",
         "rawBytes": raw.len(),
         "compressedBytes": compressed.len(),
     });
     let envelope_bytes = serde_json::to_vec(&envelope)
-        .map(|value| value.len())
+        .ok()
+        .and_then(|value| {
+            value
+                .len()
+                .checked_add(base64::encoded_len(compressed.len(), true)?)
+        })
         .unwrap_or(usize::MAX);
 
     if envelope_bytes > max_encoded_bytes {
@@ -160,11 +178,12 @@ fn compressed_response(
             ("encoded_bytes", envelope_bytes.to_string()),
         ],
     ));
+    envelope["payload"] = Value::String(BASE64_STANDARD.encode(&compressed));
     envelope
 }
 
-fn gzip(raw: &[u8]) -> Result<Vec<u8>, std::io::Error> {
-    let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
+fn gzip(raw: &[u8], compression: Compression) -> Result<Vec<u8>, std::io::Error> {
+    let mut encoder = GzEncoder::new(Vec::new(), compression);
     encoder.write_all(raw)?;
     encoder.finish()
 }
@@ -188,15 +207,16 @@ mod tests {
     #[test]
     fn socket_encoding_preserves_the_result_compression_boundary() {
         // Two JSON quotes also count towards the payload threshold.
+        let method = "runtime.tasks.list";
         for length in [
             APP_IPC_COMPRESSION_THRESHOLD_BYTES - 2,
             APP_IPC_COMPRESSION_THRESHOLD_BYTES - 1,
         ] {
             let result = Value::String("a".repeat(length));
-            let expected = encode_app_ipc_response("app_ipc_request", result.clone());
+            let expected = encode_app_ipc_response(method, result.clone());
             let mut response =
                 json!({ "id": "quoted\"id", "type": "response", "ok": true, "result": result });
-            let bytes = serialize_app_ipc_response(&mut response).unwrap();
+            let bytes = serialize_app_ipc_response(method, &mut response).unwrap();
             response["result"] = expected;
             assert_eq!(serde_json::from_slice::<Value>(&bytes).unwrap(), response);
         }

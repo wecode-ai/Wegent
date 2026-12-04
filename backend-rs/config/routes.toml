@@ -75,7 +75,7 @@ path = "/api/users/me/git-accounts/sync-summary"
 methods = ["GET"]
 path = "/api/v1/wework-notifications"
 [[routes]]
-methods = ["GET"]
+methods = ["GET", "POST"]
 path = "/api/v1/stand-in-issue-events"
 [[routes]]
 methods = ["GET", "POST", "PATCH"]
@@ -313,6 +313,9 @@ path = "/api/internal/chat/guidance/:task_id/:subtask_id/consume"
 [[routes]]
 methods = ["POST"]
 path = "/api/internal/chat/guidance/:task_id/:subtask_id/expire"
+[[routes]]
+methods = ["POST"]
+path = "/api/internal/chat/guidance/:task_id/:subtask_id/close-if-empty"
 #[[routes]]
 #methods = ["GET"]
 #path = "/api/knowledge-bases/all-grouped"

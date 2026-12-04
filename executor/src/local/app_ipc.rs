@@ -1530,7 +1530,10 @@ impl AppIpcServer {
                         if let Some(mut response) = outcome {
                             let ok = response.get("ok").and_then(Value::as_bool);
                             let elapsed_ms = started_at.elapsed().as_millis();
-                            let encoded_response = serialize_app_ipc_response(&mut response);
+                            let encoded_response = serialize_app_ipc_response(
+                                method.as_deref().unwrap_or("app_ipc_request"),
+                                &mut response,
+                            );
                             let response_bytes = encoded_response.as_ref().map_or(0, Vec::len);
                             log_app_ipc_request(
                                 "app IPC request finished",

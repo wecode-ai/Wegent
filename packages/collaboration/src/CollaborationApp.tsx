@@ -19,6 +19,7 @@ import { useCollaborationTemplateStore } from './templates/context'
 import { bulkIssueStatus } from './platform/bulkIssueStatus'
 import { runnerEnvironmentError } from './execution-environment/runnerEnvironmentError'
 import { BrowserTaskDrafts } from './issue-detail/BrowserTaskDrafts'
+import { issuePriorityLabels } from './issue-detail/issueEditorSupport'
 import { saveProjectBoardViews } from './project-board/saveProjectBoardViews'
 import { RuntimeConfigurationProvider } from './runtime-profile/RuntimeConfigurationProvider'
 import { useMemo } from 'react'
@@ -294,6 +295,7 @@ export function CollaborationApp({
         emptyLabel={options.emptyLabel ?? messages.noIssues}
         issueLabel={messages.issueTitle}
         statusLabel={messages.issueStatus}
+        priorityColumn={{ label: messages.issuePriority, values: issuePriorityLabels(translate) }}
         assignmentsLabel={messages.assignments}
         executionLabel={messages.executionStatus}
         updatedLabel={messages.updatedAt}
@@ -315,23 +317,8 @@ export function CollaborationApp({
         batchApplyLabel={locale === 'zh-CN' ? '应用' : 'Apply'}
         batchDeleteLabel={locale === 'zh-CN' ? '批量归档' : 'Archive selected'}
         availableStatuses={projectStatuses(project, messages, translate).map(status => status.id)}
-        canDelete={issue => issue.status === 'completed'}
-        onDelete={
-          issueArchiveAvailable
-            ? issue => {
-                if (issue.status === 'completed') requestIssueArchive(issue)
-              }
-            : undefined
-        }
-        onBulkDelete={
-          issueArchiveAvailable
-            ? selectedIssues => {
-                const completedIssues = selectedIssues.filter(issue => issue.status === 'completed')
-                if (completedIssues.length === 0) return
-                appState.requestIssueArchive(completedIssues)
-              }
-            : undefined
-        }
+        onDelete={issueArchiveAvailable ? requestIssueArchive : undefined}
+        onBulkDelete={issueArchiveAvailable ? appState.requestIssueArchive : undefined}
         batchFailedLabel={translate(
           'todo.batch_status_failed',
           '部分任务更新失败，请查看以下原因并重试。'
@@ -842,12 +829,7 @@ export function CollaborationApp({
                       }}
                       onDeleteIssue={issueArchiveAvailable ? requestIssueArchive : undefined}
                       onArchiveCompleted={
-                        issueArchiveAvailable
-                          ? completedIssues => {
-                              if (completedIssues.length === 0) return
-                              appState.requestIssueArchive(completedIssues)
-                            }
-                          : undefined
+                        issueArchiveAvailable ? appState.requestIssueArchive : undefined
                       }
                       onOpenArchive={issueArchiveAvailable ? openArchiveDrawer : undefined}
                       onSaveViews={async (boardViews, settings) => {

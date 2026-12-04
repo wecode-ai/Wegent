@@ -4,10 +4,22 @@ export class ConnectionDependencies {
   constructor(request, satisfies) {
     this.request = request
     this.satisfies = satisfies
+    this.inventoryReads = new Map()
   }
 
-  async inventory() {
-    const response = await this.request('plugin/installed', { cwds: [] })
+  inventory({ localOnly = false } = {}) {
+    const pending = this.inventoryReads.get(localOnly)
+    if (pending) return pending
+    const read = this.readInventory(localOnly).finally(() => this.inventoryReads.delete(localOnly))
+    this.inventoryReads.set(localOnly, read)
+    return read
+  }
+
+  async readInventory(localOnly) {
+    const response = await this.request(
+      'plugin/installed',
+      localOnly ? { cwds: [], localOnly: true } : { cwds: [] }
+    )
     if (!Array.isArray(response.marketplaces) || response.marketplaceLoadErrors?.length) {
       throw new ConnectionError(
         'dependency_catalog_failed',
@@ -26,6 +38,7 @@ export class ConnectionDependencies {
         version: plugin.localVersion ?? plugin.version ?? null,
         marketplacePath: marketplace.path ?? null,
         availability: plugin.availability,
+        ...(plugin.unavailable === true && { unavailable: true }),
       }))
     })
   }
