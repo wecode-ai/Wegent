@@ -23,17 +23,21 @@ NC='\033[0m' # No Color
 
 # Configuration
 GITHUB_REPO="wecode-ai/Wegent"
-EXECUTOR_HOME_DIR="${HOME}/.wegent-executor"
+EXECUTOR_HOME_DIR="${WEGENT_EXECUTOR_HOME:-${HOME}/.wegent-executor}"
 INSTALL_DIR="${EXECUTOR_HOME_DIR}/bin"
 BINARY_NAME="wegent-executor"
 VERSION=""
+DOWNLOAD_URL=""
+FALLBACK_DOWNLOAD_URL=""
+CHECKSUM_URL=""
+INSTALL_ASSET_KIND="binary"
 
 # Claude Code minimum version requirement
 # Claude Code defer requires 2.1.89+.
 MIN_CLAUDE_CODE_VERSION="2.1.89"
-MIN_CODEX_CLI_VERSION="0.142.5"
+MIN_CODEX_CLI_VERSION="0.171.0"
 MIN_NODE_VERSION="18"
-CODEX_CLI_PACKAGE="@openai/codex@0.142.5"
+CODEX_CLI_PACKAGE="@openai/codex@0.171.0"
 
 # Feature flags
 # Claude Code is bundled for Linux and Windows, but not for macOS
@@ -529,22 +533,31 @@ fetch_url() {
 }
 
 resolve_latest_platform_version() {
-    local page=1 releases version status
+    local page=1 releases resolved status
+    local runtime_archive="${BINARY_NAME}-runtime-${PLATFORM}.tar.gz"
+    local binary_asset="${BINARY_NAME}-${PLATFORM}"
     while true; do
         releases="$(fetch_url "https://api.github.com/repos/${GITHUB_REPO}/releases?per_page=100&page=${page}" -)" || return 1
-        if version="$(printf '%s' "$releases" | node -e '
+        if resolved="$(printf '%s' "$releases" | node -e '
             const releases = JSON.parse(require("node:fs").readFileSync(0, "utf8"))
             if (!Array.isArray(releases)) throw new Error("Invalid GitHub releases response")
+            const [binaryAsset, runtimeArchive] = process.argv.slice(1)
+            const checksumAsset = `${runtimeArchive}.sha256`
             const release = releases.find(item => !item.draft && !item.prerelease && /^v\d+\.\d+\.\d+$/.test(item.tag_name))
             if (release) {
-                if (!release.assets?.some(asset => asset.name === process.argv[1])) {
-                    throw new Error(`Platform release ${release.tag_name} has no ${process.argv[1]}`)
+                const names = new Set((release.assets ?? []).map(asset => asset?.name).filter(Boolean))
+                if (names.has(runtimeArchive)) {
+                    const checksum = names.has(checksumAsset) ? checksumAsset : ""
+                    process.stdout.write(`${release.tag_name}\t${runtimeArchive}\t${checksum}`)
+                } else if (names.has(binaryAsset)) {
+                    process.stdout.write(`${release.tag_name}\t${binaryAsset}\t`)
+                } else {
+                    throw new Error(`Platform release ${release.tag_name} has no ${binaryAsset} (or ${runtimeArchive})`)
                 }
-                process.stdout.write(release.tag_name)
             } else if (releases.length < 100) process.exit(3)
-        ' "${BINARY_NAME}-${PLATFORM}")"; then
-            if [[ -n "$version" ]]; then
-                printf '%s' "$version"
+        ' "$binary_asset" "$runtime_archive")"; then
+            if [[ -n "$resolved" ]]; then
+                printf '%s' "$resolved"
                 return 0
             fi
         else
@@ -561,11 +574,33 @@ resolve_latest_platform_version() {
 # Get download URL
 get_download_url() {
     local base_url="https://github.com/${GITHUB_REPO}/releases"
+    local runtime_archive="${BINARY_NAME}-runtime-${PLATFORM}.tar.gz"
+    local binary_asset="${BINARY_NAME}-${PLATFORM}"
+    local resolved="" resolved_asset="" resolved_checksum=""
+
+    FALLBACK_DOWNLOAD_URL=""
+    CHECKSUM_URL=""
+    INSTALL_ASSET_KIND="binary"
 
     if [[ -z "$VERSION" ]]; then
-        VERSION="$(resolve_latest_platform_version)" || return 1
+        resolved="$(resolve_latest_platform_version)" || return 1
+        IFS=$'\t' read -r VERSION resolved_asset resolved_checksum <<< "$resolved"
+        if [[ -z "$resolved_asset" ]]; then
+            resolved_asset="$binary_asset"
+        fi
+        DOWNLOAD_URL="${base_url}/download/${VERSION}/${resolved_asset}"
+        if [[ "$resolved_asset" == "$runtime_archive" ]]; then
+            INSTALL_ASSET_KIND="runtime-archive"
+            if [[ -n "$resolved_checksum" ]]; then
+                CHECKSUM_URL="${base_url}/download/${VERSION}/${resolved_checksum}"
+            fi
+        fi
+    else
+        INSTALL_ASSET_KIND="runtime-archive-or-binary"
+        DOWNLOAD_URL="${base_url}/download/${VERSION}/${runtime_archive}"
+        CHECKSUM_URL="${DOWNLOAD_URL}.sha256"
+        FALLBACK_DOWNLOAD_URL="${base_url}/download/${VERSION}/${binary_asset}"
     fi
-    DOWNLOAD_URL="${base_url}/download/${VERSION}/${BINARY_NAME}-${PLATFORM}"
 
     print_info "Download URL: ${DOWNLOAD_URL}"
 }
@@ -578,36 +613,300 @@ create_install_dir() {
     fi
 }
 
-# Download binary
+verify_archive_checksum() {
+    local archive_path="$1"
+    local checksum_url="$2"
+    local required="${3:-true}"
+    local tmp_checksum expected actual
+
+    tmp_checksum="$(mktemp)"
+    if ! fetch_url "$checksum_url" "$tmp_checksum"; then
+        rm -f "$tmp_checksum"
+        if [[ "$required" == "true" ]]; then
+            print_error "Failed to download checksum from ${checksum_url}"
+            return 1
+        fi
+        print_warning "Checksum file unavailable at ${checksum_url}; skipping SHA-256 verification."
+        return 0
+    fi
+
+    expected="$(awk 'NR==1 { print $1 }' "$tmp_checksum")"
+    rm -f "$tmp_checksum"
+    if [[ ! "$expected" =~ ^[0-9a-fA-F]{64}$ ]]; then
+        print_error "Invalid SHA-256 checksum format from ${checksum_url}"
+        return 1
+    fi
+
+    if command -v sha256sum &> /dev/null; then
+        actual="$(sha256sum "$archive_path" | awk '{ print $1 }')"
+    elif command -v shasum &> /dev/null; then
+        actual="$(shasum -a 256 "$archive_path" | awk '{ print $1 }')"
+    else
+        print_warning "Neither sha256sum nor shasum found; skipping SHA-256 verification."
+        return 0
+    fi
+
+    actual="$(printf '%s' "$actual" | tr '[:upper:]' '[:lower:]')"
+    expected="$(printf '%s' "$expected" | tr '[:upper:]' '[:lower:]')"
+    if [[ "$actual" != "$expected" ]]; then
+        print_error "SHA-256 mismatch for ${archive_path}: expected ${expected}, got ${actual}"
+        return 1
+    fi
+    print_success "Verified SHA-256 checksum"
+}
+
+install_runtime_archive() {
+    local archive_path="$1"
+    local stage_dir staged_bin staged_dws staged_runtime staged_mode staged_release
+    local old_bin old_dws old_runtime old_mode
+    local replaced_runtime=false replaced_bin=false replaced_dws=false
+
+    stage_dir="$(mktemp -d)" || {
+        print_error "Failed to create temporary extraction directory"
+        return 1
+    }
+    if ! tar -xzf "$archive_path" -C "$stage_dir"; then
+        rm -rf "$stage_dir"
+        print_error "Failed to extract runtime bundle ${archive_path}"
+        return 1
+    fi
+
+    if [[ ! -f "${stage_dir}/${BINARY_NAME}" ]] \
+        || [[ ! -s "${stage_dir}/connection-runtime/connection-runtime.json" ]] \
+        || [[ ! -f "${stage_dir}/dws" ]]; then
+        rm -rf "$stage_dir"
+        print_error "Runtime bundle is incomplete (expected ${BINARY_NAME}, dws, and connection-runtime/connection-runtime.json)"
+        return 1
+    fi
+
+    staged_bin="${INSTALL_DIR}/.${BINARY_NAME}.new.$$"
+    staged_dws="${INSTALL_DIR}/.dws.new.$$"
+    staged_runtime="${INSTALL_DIR}/.connection-runtime.new.$$"
+    staged_mode="${INSTALL_DIR}/.install-mode.new.$$"
+    staged_release="${INSTALL_DIR}/.release.json.new.$$"
+    old_bin="${INSTALL_DIR}/.${BINARY_NAME}.old.$$"
+    old_dws="${INSTALL_DIR}/.dws.old.$$"
+    old_runtime="${INSTALL_DIR}/.connection-runtime.old.$$"
+    old_mode="${INSTALL_DIR}/.install-mode.old.$$"
+
+    cleanup_runtime_staging() {
+        rm -rf "$staged_bin" "$staged_dws" "$staged_runtime" "$staged_mode" "$staged_release" "$stage_dir"
+    }
+
+    rollback_runtime_swap() {
+        if [[ "$replaced_dws" == true ]]; then
+            rm -f "${INSTALL_DIR}/dws"
+            if [[ -e "$old_dws" ]]; then
+                mv "$old_dws" "${INSTALL_DIR}/dws" || true
+            fi
+        elif [[ -e "$old_dws" && ! -e "${INSTALL_DIR}/dws" ]]; then
+            mv "$old_dws" "${INSTALL_DIR}/dws" || true
+        fi
+
+        if [[ "$replaced_bin" == true ]]; then
+            rm -f "${INSTALL_DIR}/${BINARY_NAME}"
+            if [[ -e "$old_bin" ]]; then
+                mv "$old_bin" "${INSTALL_DIR}/${BINARY_NAME}" || true
+            fi
+        elif [[ -e "$old_bin" && ! -e "${INSTALL_DIR}/${BINARY_NAME}" ]]; then
+            mv "$old_bin" "${INSTALL_DIR}/${BINARY_NAME}" || true
+        fi
+
+        if [[ "$replaced_runtime" == true ]]; then
+            rm -rf "${INSTALL_DIR}/connection-runtime"
+            if [[ -e "$old_runtime" ]]; then
+                mv "$old_runtime" "${INSTALL_DIR}/connection-runtime" || true
+            fi
+        elif [[ -e "$old_runtime" && ! -e "${INSTALL_DIR}/connection-runtime" ]]; then
+            mv "$old_runtime" "${INSTALL_DIR}/connection-runtime" || true
+        fi
+
+        if [[ -e "$old_mode" && ! -e "${INSTALL_DIR}/.install-mode" ]]; then
+            mv "$old_mode" "${INSTALL_DIR}/.install-mode" || true
+        fi
+        cleanup_runtime_staging
+    }
+
+    rm -rf "$staged_bin" "$staged_dws" "$staged_runtime" "$staged_mode" "$staged_release" \
+        "$old_bin" "$old_dws" "$old_runtime" "$old_mode"
+
+    if ! cp "${stage_dir}/${BINARY_NAME}" "$staged_bin" \
+        || ! chmod 755 "$staged_bin" \
+        || ! cp "${stage_dir}/dws" "$staged_dws" \
+        || ! chmod 755 "$staged_dws" \
+        || ! mv "${stage_dir}/connection-runtime" "$staged_runtime" \
+        || ! printf '%s\n' "runtime-archive" > "$staged_mode"; then
+        cleanup_runtime_staging
+        print_error "Failed to stage runtime bundle files in ${INSTALL_DIR}"
+        return 1
+    fi
+
+    if [[ -f "${stage_dir}/release.json" ]]; then
+        if ! cp "${stage_dir}/release.json" "$staged_release"; then
+            cleanup_runtime_staging
+            print_error "Failed to stage release.json in ${INSTALL_DIR}"
+            return 1
+        fi
+    fi
+
+    if [[ -e "${INSTALL_DIR}/connection-runtime" ]]; then
+        if ! mv "${INSTALL_DIR}/connection-runtime" "$old_runtime"; then
+            rollback_runtime_swap
+            print_error "Failed to back up existing connection-runtime in ${INSTALL_DIR}"
+            return 1
+        fi
+    fi
+    if ! mv "$staged_runtime" "${INSTALL_DIR}/connection-runtime"; then
+        rollback_runtime_swap
+        print_error "Failed to install connection-runtime into ${INSTALL_DIR}"
+        return 1
+    fi
+    replaced_runtime=true
+
+    if [[ -e "${INSTALL_DIR}/${BINARY_NAME}" ]]; then
+        if ! mv "${INSTALL_DIR}/${BINARY_NAME}" "$old_bin"; then
+            rollback_runtime_swap
+            print_error "Failed to back up existing ${BINARY_NAME} in ${INSTALL_DIR}"
+            return 1
+        fi
+    fi
+    if ! mv "$staged_bin" "${INSTALL_DIR}/${BINARY_NAME}"; then
+        rollback_runtime_swap
+        print_error "Failed to install ${BINARY_NAME} into ${INSTALL_DIR}"
+        return 1
+    fi
+    replaced_bin=true
+
+    if [[ -e "${INSTALL_DIR}/dws" ]]; then
+        if ! mv "${INSTALL_DIR}/dws" "$old_dws"; then
+            rollback_runtime_swap
+            print_error "Failed to back up existing dws in ${INSTALL_DIR}"
+            return 1
+        fi
+    fi
+    if ! mv "$staged_dws" "${INSTALL_DIR}/dws"; then
+        rollback_runtime_swap
+        print_error "Failed to install dws into ${INSTALL_DIR}"
+        return 1
+    fi
+    replaced_dws=true
+
+    if [[ -e "${INSTALL_DIR}/.install-mode" ]]; then
+        if ! mv "${INSTALL_DIR}/.install-mode" "$old_mode"; then
+            rollback_runtime_swap
+            print_error "Failed to back up install mode marker in ${INSTALL_DIR}"
+            return 1
+        fi
+    fi
+    if ! mv "$staged_mode" "${INSTALL_DIR}/.install-mode"; then
+        rollback_runtime_swap
+        print_error "Failed to write install mode marker in ${INSTALL_DIR}"
+        return 1
+    fi
+
+    if [[ -f "$staged_release" ]]; then
+        if ! mv -f "$staged_release" "${INSTALL_DIR}/release.json"; then
+            rm -f "$staged_release"
+            print_warning "Failed to update ${INSTALL_DIR}/release.json"
+        fi
+    fi
+
+    rm -rf "$old_bin" "$old_dws" "$old_runtime" "$old_mode" "$stage_dir"
+    print_success "Installed ${BINARY_NAME}, dws, and connection-runtime to ${INSTALL_DIR}"
+}
+
+install_standalone_binary() {
+    local binary_path="$1"
+    local staged_bin="${INSTALL_DIR}/.${BINARY_NAME}.new.$$"
+    local staged_mode="${INSTALL_DIR}/.install-mode.new.$$"
+
+    rm -f "$staged_bin" "$staged_mode"
+    if ! mv "$binary_path" "$staged_bin" \
+        || ! chmod 755 "$staged_bin" \
+        || ! printf '%s\n' "standalone" > "$staged_mode" \
+        || ! mv -f "$staged_bin" "${INSTALL_DIR}/${BINARY_NAME}" \
+        || ! mv -f "$staged_mode" "${INSTALL_DIR}/.install-mode"; then
+        rm -f "$staged_bin" "$staged_mode"
+        print_error "Failed to install standalone ${BINARY_NAME} to ${INSTALL_DIR}"
+        return 1
+    fi
+    print_success "Downloaded ${BINARY_NAME} to ${INSTALL_DIR}/${BINARY_NAME}"
+    print_warning "This release/platform installed only the standalone ${BINARY_NAME} binary without connection-runtime or dws."
+}
+
+# Download binary or runtime bundle
 download_binary() {
     local tmp_file
     tmp_file="$(mktemp)"
 
-    print_info "Downloading ${BINARY_NAME}..."
+    if [[ "$INSTALL_ASSET_KIND" == "runtime-archive" ]]; then
+        print_info "Downloading ${BINARY_NAME} runtime bundle..."
+        if ! fetch_url "$DOWNLOAD_URL" "$tmp_file"; then
+            print_error "Failed to download runtime bundle from ${DOWNLOAD_URL}"
+            rm -f "$tmp_file"
+            exit 1
+        fi
+        if [[ -n "$CHECKSUM_URL" ]]; then
+            if ! verify_archive_checksum "$tmp_file" "$CHECKSUM_URL" true; then
+                rm -f "$tmp_file"
+                exit 1
+            fi
+        fi
+        if ! install_runtime_archive "$tmp_file"; then
+            rm -f "$tmp_file"
+            exit 1
+        fi
+        rm -f "$tmp_file"
+        return 0
+    fi
 
+    if [[ "$INSTALL_ASSET_KIND" == "runtime-archive-or-binary" ]]; then
+        print_info "Downloading ${BINARY_NAME} runtime bundle..."
+        if fetch_url "$DOWNLOAD_URL" "$tmp_file"; then
+            if [[ -n "$CHECKSUM_URL" ]]; then
+                if ! verify_archive_checksum "$tmp_file" "$CHECKSUM_URL" false; then
+                    rm -f "$tmp_file"
+                    exit 1
+                fi
+            fi
+            if ! install_runtime_archive "$tmp_file"; then
+                rm -f "$tmp_file"
+                exit 1
+            fi
+            rm -f "$tmp_file"
+            INSTALL_ASSET_KIND="runtime-archive"
+            return 0
+        fi
+        print_warning "Runtime bundle unavailable at ${DOWNLOAD_URL}; falling back to standalone binary ${FALLBACK_DOWNLOAD_URL}"
+        INSTALL_ASSET_KIND="binary"
+        DOWNLOAD_URL="$FALLBACK_DOWNLOAD_URL"
+    fi
+
+    print_info "Downloading ${BINARY_NAME}..."
     if ! fetch_url "$DOWNLOAD_URL" "$tmp_file"; then
         print_error "Failed to download ${BINARY_NAME}"
         rm -f "$tmp_file"
         exit 1
     fi
-
-    # Move to installation directory
-    mv "$tmp_file" "${INSTALL_DIR}/${BINARY_NAME}"
-
-    # Set executable permission
-    chmod 755 "${INSTALL_DIR}/${BINARY_NAME}"
-
-    print_success "Downloaded ${BINARY_NAME} to ${INSTALL_DIR}/${BINARY_NAME}"
+    if ! install_standalone_binary "$tmp_file"; then
+        rm -f "$tmp_file"
+        exit 1
+    fi
 }
 
 # Verify installation
 verify_installation() {
-    if [[ -x "${INSTALL_DIR}/${BINARY_NAME}" ]]; then
-        print_success "Installation verified successfully"
-    else
-        print_error "Installation verification failed"
+    if [[ ! -x "${INSTALL_DIR}/${BINARY_NAME}" ]]; then
+        print_error "Installation verification failed: ${INSTALL_DIR}/${BINARY_NAME} is not executable"
         exit 1
     fi
+    if [[ "$INSTALL_ASSET_KIND" == "runtime-archive" ]]; then
+        if [[ ! -s "${INSTALL_DIR}/connection-runtime/connection-runtime.json" ]] || [[ ! -x "${INSTALL_DIR}/dws" ]]; then
+            print_error "Installation verification failed: connection-runtime or dws is missing in ${INSTALL_DIR}"
+            exit 1
+        fi
+    fi
+    print_success "Installation verified successfully"
 }
 
 # Print usage instructions
