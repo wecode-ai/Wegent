@@ -92,6 +92,7 @@ struct RuntimeWorkIndex {
     tasks: IndexedTasks,
     #[serde(skip)]
     workspace_tasks: BTreeMap<String, BTreeSet<String>>,
+    workspace_last_unlinked: HashMap<String, i64>,
     #[serde(skip)]
     role_children: BTreeMap<RoleChildKey, BTreeSet<String>>,
     workspaces: HashMap<String, RuntimeWorkspaceLink>,
@@ -104,7 +105,7 @@ struct RuntimeWorkIndex {
     deleted_archived_task_ids: HashMap<String, i64>,
 }
 
-fn workspace_task_key(path: &str) -> String {
+pub(super) fn workspace_task_key(path: &str) -> String {
     if cfg!(windows) {
         return normalize_workspace_path(
             &crate::path_compat::strip_windows_verbatim_prefix(Path::new(path)).to_string_lossy(),
@@ -171,6 +172,8 @@ impl RuntimeWorkIndex {
             entry.get_mut().remove(id);
             if entry.get().is_empty() {
                 entry.remove();
+                self.workspace_last_unlinked
+                    .insert(workspace.to_owned(), current_time_ms());
             }
         }
     }
@@ -194,6 +197,7 @@ impl RuntimeWorkIndex {
 struct PersistedRuntimeWorkIndex {
     version: u64,
     tasks: HashMap<String, PersistedRuntimeTask>,
+    workspace_last_unlinked: HashMap<String, i64>,
     workspaces: HashMap<String, RuntimeWorkspaceLink>,
     issue_conversations: HashMap<String, String>,
     identity_conversations: HashMap<String, String>,
@@ -207,6 +211,7 @@ struct PersistedRuntimeWorkIndex {
 #[derive(Serialize)]
 struct PersistedIndexMetadata<'a> {
     version: u64,
+    workspace_last_unlinked: &'a HashMap<String, i64>,
     workspaces: &'a HashMap<String, RuntimeWorkspaceLink>,
     issue_conversations: &'a HashMap<String, String>,
     identity_conversations: &'a HashMap<String, String>,
@@ -654,15 +659,33 @@ impl RuntimeWorkStore {
         self.index_file.lock().is_ok_and(|file| file.readable)
     }
 
-    pub(super) fn confirms_no_worktree_task(&self, task_id: &str, path: &str) -> bool {
+    pub(super) fn worktree_unlink_times(&self) -> HashMap<String, i64> {
         self.refresh_index_from_disk_if_changed();
-        self.index.lock().is_ok_and(|index| {
-            self.index_file.lock().is_ok_and(|file| file.readable)
-                && index.tasks.get(task_id).is_none()
-                && !index
-                    .workspace_tasks
-                    .contains_key(&workspace_task_key(path))
-        })
+        self.index
+            .lock()
+            .map(|index| index.workspace_last_unlinked.clone())
+            .unwrap_or_default()
+    }
+
+    pub(super) fn with_unowned_worktree<T>(
+        &self,
+        task_id: &str,
+        path: &str,
+        run: impl FnOnce(Option<i64>) -> Result<T, String>,
+    ) -> Result<Option<T>, String> {
+        self.refresh_index_from_disk_if_changed();
+        let index = self
+            .index
+            .lock()
+            .map_err(|_| "Runtime task index lock is unavailable".to_owned())?;
+        if !self.index_file.lock().is_ok_and(|file| file.readable) {
+            return Err("Runtime task index is unreadable".to_owned());
+        }
+        let key = workspace_task_key(path);
+        if index.tasks.get(task_id).is_some() || index.workspace_tasks.contains_key(&key) {
+            return Ok(None);
+        }
+        run(index.workspace_last_unlinked.get(&key).copied()).map(Some)
     }
 
     pub(super) fn background_terminal_count(&self) -> usize {
@@ -1222,6 +1245,10 @@ fn persisted_index_into_runtime(persisted: PersistedRuntimeWorkIndex) -> Runtime
 fn merge_persisted_index(current: &mut RuntimeWorkIndex, persisted: PersistedRuntimeWorkIndex) {
     current.tasks.merge(persisted.tasks);
     current.version = persisted.version;
+    for (path, unlinked_at) in persisted.workspace_last_unlinked {
+        let known = current.workspace_last_unlinked.entry(path).or_default();
+        *known = (*known).max(unlinked_at);
+    }
     current.workspaces = persisted.workspaces;
     current.issue_conversations = persisted.issue_conversations;
     current.identity_conversations = persisted.identity_conversations;
@@ -1233,10 +1260,15 @@ fn merge_persisted_index(current: &mut RuntimeWorkIndex, persisted: PersistedRun
 }
 
 fn serialize_index(index: &mut RuntimeWorkIndex) -> Result<Vec<u8>, serde_json::Error> {
+    let cutoff = current_time_ms() - DELETED_ARCHIVED_TASK_ID_TTL_MS;
+    index
+        .workspace_last_unlinked
+        .retain(|_, time| *time >= cutoff);
     let mut deleted_archived_task_ids = index.deleted_archived_task_ids.clone();
     prune_deleted_archived_task_ids(&mut deleted_archived_task_ids, current_time_ms());
     let mut payload = serde_json::to_vec(&PersistedIndexMetadata {
         version: INDEX_VERSION,
+        workspace_last_unlinked: &index.workspace_last_unlinked,
         workspaces: &index.workspaces,
         issue_conversations: &index.issue_conversations,
         identity_conversations: &index.identity_conversations,

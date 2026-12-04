@@ -8,11 +8,19 @@ use super::*;
 
 const ORPHAN_SNAPSHOT_RETENTION: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 
-pub(super) fn observe_orphaned_snapshot(record: &mut ManagedWorktree, linked: bool, now: i64) {
+pub(super) fn observe_orphaned_snapshot(
+    record: &mut ManagedWorktree,
+    linked: bool,
+    now: i64,
+    unlinked_at: Option<i64>,
+) {
     if linked || snapshot_identity(record).is_none() {
         record.snapshot_orphaned_since = None;
     } else {
-        record.snapshot_orphaned_since.get_or_insert(now);
+        let since = record.snapshot_orphaned_since.get_or_insert(now);
+        if let Some(unlinked_at) = unlinked_at {
+            *since = (*since).max(unlinked_at);
+        }
     }
 }
 
@@ -48,7 +56,7 @@ fn expiration_at(record: &ManagedWorktree) -> Option<i64> {
 }
 
 fn snapshot_identity(record: &ManagedWorktree) -> Option<(&str, &str, &str)> {
-    if record.state != STATE_RESTORABLE || record.permanent {
+    if record.state != STATE_RESTORABLE || record.permanent || record.pending_snapshot.is_some() {
         return None;
     }
     let reference = record.snapshot_ref.as_deref()?;
@@ -74,17 +82,23 @@ impl WorktreeManager {
         let _worktree_guard = worktree_lock
             .lock()
             .map_err(|_| "Worktree operation lock is unavailable".to_owned())?;
-        if !store.confirms_no_worktree_task(&candidate.worktree_id, &candidate.path) {
-            return Ok(None);
-        }
-
         let Some(mut removed) = self.snapshot_to_expire(candidate)? else {
             return Ok(None);
         };
         let Some((common_dir, reference, commit)) = snapshot_identity(&removed) else {
             return Ok(None);
         };
-        if !delete_unchanged_snapshot_ref(Path::new(common_dir), reference, commit)? {
+        let deleted =
+            store.with_unowned_worktree(&removed.worktree_id, &removed.path, |unlinked_at| {
+                if unlinked_at > removed.snapshot_orphaned_since {
+                    return Err(
+                        "Snapshot ownership changed during expiration; recompute its deadline"
+                            .to_owned(),
+                    );
+                }
+                delete_unchanged_snapshot_ref(Path::new(common_dir), reference, commit)
+            })?;
+        if deleted != Some(true) {
             return Ok(None);
         }
 
@@ -152,6 +166,8 @@ fn delete_unchanged_snapshot_ref(
 
 #[cfg(test)]
 mod tests {
+    use serde_json::Value;
+
     use super::*;
 
     #[test]
@@ -176,7 +192,9 @@ mod tests {
         assert!(git_ref_exists(&source, reference).unwrap());
 
         // Old records get a full recovery window starting at first observation.
-        let plan = manager.prune_candidates(&[], true).unwrap();
+        let plan = manager
+            .prune_candidates(&[], true, &HashMap::new())
+            .unwrap();
         assert!(plan.candidates.is_empty());
         assert_eq!(
             plan.next_snapshot_expiration,
@@ -193,7 +211,7 @@ mod tests {
         };
         age_snapshot();
         let due = manager
-            .prune_candidates(&[], true)
+            .prune_candidates(&[], true, &HashMap::new())
             .unwrap()
             .candidates
             .pop()
@@ -214,13 +232,20 @@ mod tests {
             .snapshot_orphaned_since
             .is_none());
 
+        age_snapshot();
         store.delete_task("linked-after-scan");
+        assert!(manager.prune(&store).unwrap().is_empty());
+        assert!(git_ref_exists(&source, reference).unwrap());
+
         age_snapshot();
         let index = fs::read(store.index_path()).unwrap();
         fs::write(store.index_path(), "invalid index").unwrap();
-        assert!(manager.prune(&store).unwrap().is_empty());
+        assert!(manager.prune(&store).is_err());
         assert!(git_ref_exists(&source, reference).unwrap());
-        fs::write(store.index_path(), index).unwrap();
+        let mut index: Value = serde_json::from_slice(&index).unwrap();
+        index["workspace_last_unlinked"][workspace_task_key(&snapshot.path)] = Value::from(1);
+        fs::write(store.index_path(), serde_json::to_vec(&index).unwrap()).unwrap();
+        let store = RuntimeWorkStore::new(store.index_path().to_path_buf());
         let common_dir = Path::new(snapshot.git_common_dir.as_deref().unwrap());
         let original = snapshot.snapshot_commit.as_deref().unwrap();
         git_output(&source, &["update-ref", reference, "HEAD"], None).unwrap();

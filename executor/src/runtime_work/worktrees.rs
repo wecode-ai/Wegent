@@ -25,7 +25,7 @@ use sha2::{Digest, Sha256};
 
 use super::{
     response::RuntimeTaskLink,
-    store::{atomic_write_file, runtime_work_dir, RuntimeWorkStore},
+    store::{atomic_write_file, runtime_work_dir, workspace_task_key, RuntimeWorkStore},
 };
 
 mod cleanup;
@@ -45,6 +45,7 @@ const AUTO_PRUNE_BATCH_SIZE: usize = 1;
 const AUTO_PRUNE_SNAPSHOT_BATCH_SIZE: usize = 16;
 const AUTO_PRUNE_RECENT_UPDATE_MS: i64 = 5 * 60 * 1_000;
 const SNAPSHOT_REF_PREFIX: &str = "refs/wegent/worktree-snapshots/";
+const RETIRED_CHECKOUT_PREFIX: &str = ".wegent-retired-";
 pub(crate) const RUNTIME_WORKTREES_VERSION: u64 = 1;
 static WORKTREE_WRITE_PROBE_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
@@ -200,6 +201,10 @@ pub(crate) struct ManagedWorktree {
     pub snapshot_commit: Option<String>,
     pub snapshot_at: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pending_snapshot: Option<Snapshot>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    retired_checkout: Option<PathBuf>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     snapshot_orphaned_since: Option<i64>,
     pub git_common_dir: Option<String>,
     pub state: String,
@@ -222,6 +227,8 @@ impl Default for ManagedWorktree {
             snapshot_ref: None,
             snapshot_commit: None,
             snapshot_at: None,
+            pending_snapshot: None,
+            retired_checkout: None,
             snapshot_orphaned_since: None,
             git_common_dir: None,
             state: STATE_ACTIVE.to_owned(),
@@ -690,7 +697,7 @@ impl WorktreeManager {
     fn list_with_orphan_tracking(
         &self,
         tasks: &[RuntimeTaskLink],
-        observed_at: Option<i64>,
+        observation: Option<(i64, &HashMap<String, i64>)>,
     ) -> Result<Vec<(ManagedWorktree, Vec<RuntimeTaskLink>)>, String> {
         let _guard = self
             .mutation_lock
@@ -706,7 +713,7 @@ impl WorktreeManager {
                 .or_default()
                 .push(task);
         }
-        let task_ids = observed_at.map(|_| task_ids(tasks));
+        let task_ids = observation.map(|_| task_ids(tasks));
         let mut result = state
             .records
             .values_mut()
@@ -733,11 +740,15 @@ impl WorktreeManager {
                     .copied()
                     .cloned()
                     .collect::<Vec<_>>();
-                if let Some((observed_at, task_ids)) = observed_at.zip(task_ids.as_ref()) {
+                if let Some(((observed_at, unlink_times), task_ids)) =
+                    observation.zip(task_ids.as_ref())
+                {
+                    let unlinked_at = unlink_times.get(&workspace_task_key(&record.path)).copied();
                     snapshot_retention::observe_orphaned_snapshot(
                         record,
                         !linked.is_empty() || task_ids.contains(record.worktree_id.as_str()),
                         observed_at,
+                        unlinked_at,
                     );
                 }
                 (record.clone(), linked)
@@ -769,8 +780,9 @@ impl WorktreeManager {
         &self,
         path: &Path,
         preserve_snapshot: bool,
-        candidate: Option<&WorktreePruneCandidate>,
+        cleanup: Option<(&WorktreePruneCandidate, &RuntimeWorkStore)>,
     ) -> Result<Option<ManagedWorktree>, String> {
+        let candidate = cleanup.map(|(candidate, _)| candidate);
         let worktree_lock = self.worktree_lock(path)?;
         let _worktree_guard = worktree_lock
             .lock()
@@ -835,6 +847,14 @@ impl WorktreeManager {
                     candidate.target == WorktreePruneTarget::OrphanedWorktree
                 }),
                 |record| self.save_worktree_cleanup_record(record, true),
+                |record| match cleanup {
+                    Some((candidate, store))
+                        if candidate.target == WorktreePruneTarget::OrphanedWorktree =>
+                    {
+                        self.retire_orphan_checkout(record, path, store)
+                    }
+                    _ => remove_git_worktree(path).map(|()| true),
+                },
             )?;
             if !removed {
                 return Ok(None);
@@ -843,6 +863,8 @@ impl WorktreeManager {
             return Ok(None);
         }
         if !preserve_snapshot {
+            record.reconcile_pending_snapshot()?;
+            self.remove_retired_checkout(&mut record)?;
             if let (Some(git_common_dir), Some(reference)) = (
                 record.git_common_dir.as_deref(),
                 record.snapshot_ref.as_deref(),
@@ -868,6 +890,51 @@ impl WorktreeManager {
         self.save_worktree_cleanup_record(&record, preserve_snapshot)?;
         remove_empty_worktree_container(path)?;
         Ok(Some(record))
+    }
+
+    fn retire_orphan_checkout(
+        &self,
+        record: &mut ManagedWorktree,
+        path: &Path,
+        store: &RuntimeWorkStore,
+    ) -> Result<bool, String> {
+        let retired =
+            path.with_file_name(format!("{RETIRED_CHECKOUT_PREFIX}{}", uuid::Uuid::new_v4()));
+        let common_dir = git_common_dir(path)?;
+        record.retired_checkout = Some(retired.clone());
+        self.save_worktree_cleanup_record(record, true)?;
+        let moved = store
+            .with_unowned_worktree(&record.worktree_id, &record.path, |_| {
+                let mut command = git_common_dir_command(&common_dir);
+                command.args(["worktree", "move"]).arg(path).arg(&retired);
+                command_result(command.output().map_err(|error| error.to_string())?).map(|_| ())
+            })?
+            .is_some();
+        self.remove_retired_checkout(record)?;
+        self.save_worktree_cleanup_record(record, true)?;
+        Ok(moved)
+    }
+
+    fn remove_retired_checkout(&self, record: &mut ManagedWorktree) -> Result<(), String> {
+        let Some(retired) = record.retired_checkout.as_deref() else {
+            return Ok(());
+        };
+        let retired_id = retired
+            .file_name()
+            .and_then(|name| name.to_str())
+            .and_then(|name| name.strip_prefix(RETIRED_CHECKOUT_PREFIX));
+        if retired.parent() != Path::new(&record.path).parent()
+            || !retired_id.is_some_and(|id| uuid::Uuid::parse_str(id).is_ok())
+        {
+            return Err(worktree_target_conflict("Unexpected retired checkout path"));
+        }
+        if retired.try_exists().map_err(|error| error.to_string())? {
+            ensure_managed_path(retired, &self.load().known_roots)?;
+            validate_record_worktree_identity(record, retired)?;
+            remove_git_worktree(retired)?;
+        }
+        record.retired_checkout = None;
+        Ok(())
     }
 
     fn save_worktree_cleanup_record(
@@ -988,6 +1055,7 @@ impl WorktreeManager {
             validate_record_worktree_identity(&record, path)?;
             record.state = STATE_ACTIVE.to_owned();
         } else {
+            record.reconcile_pending_snapshot()?;
             let reference = record
                 .snapshot_ref
                 .as_deref()
@@ -1029,9 +1097,11 @@ impl WorktreeManager {
             .lock()
             .map_err(|_| "Worktree mutation lock is unavailable".to_owned())?;
         let mut state = self.load();
-        let Some(record) = state.records.remove(&normalized_path_key(path)) else {
+        let Some(mut record) = state.records.remove(&normalized_path_key(path)) else {
             return Ok(false);
         };
+        record.reconcile_pending_snapshot()?;
+        self.remove_retired_checkout(&mut record)?;
         if let (Some(git_common_dir), Some(reference)) = (
             record.git_common_dir.as_deref(),
             record.snapshot_ref.as_deref(),
@@ -1047,6 +1117,7 @@ impl WorktreeManager {
         let plan = self.prune_candidates(
             &store.list_task_summaries(true),
             store.task_index_is_readable(),
+            &store.worktree_unlink_times(),
         )?;
         for candidate in plan.candidates {
             if let Some(record) = self.delete_prune_candidate(&candidate, store)? {
@@ -1061,7 +1132,11 @@ impl WorktreeManager {
         tasks: &[RuntimeTaskLink],
         store: &RuntimeWorkStore,
     ) -> Result<WorktreePruneBatch, String> {
-        let plan = self.prune_candidates(tasks, store.task_index_is_readable())?;
+        let plan = self.prune_candidates(
+            tasks,
+            store.task_index_is_readable(),
+            &store.worktree_unlink_times(),
+        )?;
         let mut batch =
             remove_auto_prune_candidates(plan.candidates, AUTO_PRUNE_BATCH_SIZE, |candidate| {
                 self.delete_prune_candidate(candidate, store)
@@ -1074,25 +1149,51 @@ impl WorktreeManager {
         &self,
         tasks: &[RuntimeTaskLink],
         track_snapshots: bool,
+        unlink_times: &HashMap<String, i64>,
     ) -> Result<WorktreePrunePlan, String> {
         let state = self.load();
         if !state.settings.auto_cleanup_enabled {
             return Ok(WorktreePrunePlan::default());
         }
+        self.finish_retired_checkouts(&state)?;
+        if !track_snapshots {
+            return if state.records.is_empty() {
+                Ok(WorktreePrunePlan::default())
+            } else {
+                Err("Runtime task index is unreadable".to_owned())
+            };
+        }
         let now = now_ms();
-        let listed = self.list_with_orphan_tracking(tasks, track_snapshots.then_some(now))?;
-        let mut plan = if track_snapshots {
-            snapshot_retention::plan_expirations(&listed, now)
-        } else {
-            WorktreePrunePlan::default()
-        };
+        let listed = self.list_with_orphan_tracking(tasks, Some((now, unlink_times)))?;
+        let mut plan = snapshot_retention::plan_expirations(&listed, now);
         plan.candidates.extend(select_auto_prune_candidates(
             listed,
             tasks,
             state.settings.keep_count,
-            track_snapshots,
         ));
         Ok(plan)
+    }
+
+    fn finish_retired_checkouts(&self, state: &WorktreeState) -> Result<(), String> {
+        for record in state
+            .records
+            .values()
+            .filter(|record| record.retired_checkout.is_some())
+        {
+            let path = Path::new(&record.path);
+            let lock = self.worktree_lock(path)?;
+            let _guard = lock
+                .lock()
+                .map_err(|_| "Worktree operation lock is unavailable".to_owned())?;
+            let current = self.load();
+            let Some(mut record) = current.records.get(&normalized_path_key(path)).cloned() else {
+                continue;
+            };
+            self.remove_retired_checkout(&mut record)?;
+            self.save_worktree_cleanup_record(&record, true)?;
+            remove_empty_worktree_container(path)?;
+        }
+        Ok(())
     }
 
     fn delete_prune_candidate(
@@ -1104,9 +1205,11 @@ impl WorktreeManager {
             WorktreePruneTarget::ExpiredSnapshot => {
                 self.expire_orphaned_snapshot(&candidate.record, store)
             }
-            _ => {
-                self.delete_with_candidate(Path::new(&candidate.record.path), true, Some(candidate))
-            }
+            _ => self.delete_with_candidate(
+                Path::new(&candidate.record.path),
+                true,
+                Some((candidate, store)),
+            ),
         }
     }
 
@@ -1149,10 +1252,37 @@ fn initial_worktree_state(state_path: &Path) -> WorktreeState {
     state
 }
 
+#[derive(Clone, Debug, Deserialize, Serialize)]
 struct Snapshot {
     reference: String,
     commit: String,
     git_common_dir: String,
+}
+
+impl ManagedWorktree {
+    fn promote_snapshot(&mut self, snapshot: Snapshot) {
+        self.snapshot_ref = Some(snapshot.reference);
+        self.snapshot_commit = Some(snapshot.commit);
+        self.snapshot_at = Some(now_ms());
+        self.git_common_dir = Some(snapshot.git_common_dir);
+        self.pending_snapshot = None;
+    }
+
+    fn reconcile_pending_snapshot(&mut self) -> Result<(), String> {
+        let Some(snapshot) = self.pending_snapshot.as_ref() else {
+            return Ok(());
+        };
+        let output = git_common_dir_command(Path::new(&snapshot.git_common_dir))
+            .args(["rev-parse", "--verify", "--quiet", &snapshot.reference])
+            .output()
+            .map_err(|error| error.to_string())?;
+        let published =
+            output.status.code() != Some(1) && command_result(output)? == snapshot.commit;
+        if let Some(snapshot) = self.pending_snapshot.take().filter(|_| published) {
+            self.promote_snapshot(snapshot);
+        }
+        Ok(())
+    }
 }
 
 fn snapshot_worktree(path: &Path, snapshot_dir: &Path) -> Result<Snapshot, String> {
@@ -1837,6 +1967,11 @@ fn reconcile_worktree_state(
     let mut reconciled = Vec::new();
     for record in state.records.values_mut() {
         let path = PathBuf::from(&record.path);
+        if record.pending_snapshot.is_some() && !path.exists() {
+            if let Err(error) = record.reconcile_pending_snapshot() {
+                record.last_error = Some(error);
+            }
+        }
         if record.state == STATE_PREPARING {
             let result = if path.exists() {
                 validate_record_worktree_identity(record, &path)
@@ -1893,6 +2028,12 @@ fn canonical_or_normalized(path: &Path) -> String {
 }
 
 fn discover_worktrees(state: &mut WorktreeState, device_id: &str) {
+    let retired = state
+        .records
+        .values()
+        .filter_map(|record| record.retired_checkout.as_deref())
+        .map(normalized_path_key)
+        .collect::<HashSet<_>>();
     let roots = state.known_roots.clone();
     for root in roots {
         let root = PathBuf::from(root);
@@ -1907,6 +2048,9 @@ fn discover_worktrees(state: &mut WorktreeState, device_id: &str) {
             for repository in repositories.flatten().filter(|entry| entry.path().is_dir()) {
                 let path = repository.path();
                 let key = normalized_path_key(&path);
+                if retired.contains(&key) {
+                    continue;
+                }
                 if let std::collections::hash_map::Entry::Vacant(entry) = state.records.entry(key) {
                     if let Some(record) = discovered_worktree_record(&path, device_id) {
                         entry.insert(record);
@@ -2135,14 +2279,13 @@ fn select_auto_prune_candidates(
     listed: Vec<(ManagedWorktree, Vec<RuntimeTaskLink>)>,
     tasks: &[RuntimeTaskLink],
     keep_count: usize,
-    can_confirm_orphans: bool,
 ) -> Vec<WorktreePruneCandidate> {
     let cutoff = now_ms().saturating_sub(AUTO_PRUNE_RECENT_UPDATE_MS);
     let task_ids = task_ids(tasks);
     let protected = tasks
         .iter()
         .filter(|task| task.running || task.updated_at > cutoff)
-        .map(|task| normalized_path_key(Path::new(&task.workspace_path)))
+        .map(|task| association_path_key(&task.workspace_path))
         .collect::<HashSet<_>>();
     let mut busy_repositories = listed
         .iter()
@@ -2153,7 +2296,7 @@ fn select_auto_prune_candidates(
         tasks
             .iter()
             .filter(|task| task.running)
-            .map(|task| normalized_path_key(Path::new(&task.workspace_path))),
+            .map(|task| association_path_key(&task.workspace_path)),
     );
     let mut orphaned = Vec::new();
     let mut archived = Vec::new();
@@ -2164,8 +2307,7 @@ fn select_auto_prune_candidates(
         if linked_tasks.is_empty() {
             // Discovery alone does not establish ownership. A prepared worktree
             // also gets time for its task to publish the resolved workspace path.
-            if can_confirm_orphans
-                && record.git_common_dir.is_some()
+            if record.git_common_dir.is_some()
                 && record.updated_at <= cutoff
                 && !task_ids.contains(record.worktree_id.as_str())
             {
@@ -2184,9 +2326,7 @@ fn select_auto_prune_candidates(
     orphaned
         .into_iter()
         .chain(archived.into_iter().skip(keep_count))
-        .filter(|candidate| {
-            !protected.contains(&normalized_path_key(Path::new(&candidate.record.path)))
-        })
+        .filter(|candidate| !protected.contains(&association_path_key(&candidate.record.path)))
         .filter(|candidate| {
             !repository_identity(&candidate.record)
                 .is_some_and(|repository| busy_repositories.contains(&repository))
@@ -2234,7 +2374,7 @@ fn repository_identity(record: &ManagedWorktree) -> Option<String> {
         .source_path
         .as_deref()
         .or(record.git_common_dir.as_deref())
-        .map(|path| normalized_path_key(Path::new(path)))
+        .map(association_path_key)
 }
 
 fn now_ms() -> i64 {
@@ -2910,6 +3050,16 @@ mod tests {
             .clone()
             .expect("snapshot deletion must retain a restorable reference");
         manager.restore(&path).unwrap();
+        let git_dir = Path::new(snapshotted.git_common_dir.as_deref().unwrap());
+        let ref_lock = git_dir.join(format!("{snapshot_ref}.lock"));
+        fs::write(&ref_lock, "").unwrap();
+        fs::write(path.join("untracked.txt"), "replacement\n").unwrap();
+        assert!(manager.delete(&path, true).is_err());
+        let registered = &manager.load().records[&normalized_path_key(&path)];
+        assert_eq!(registered.snapshot_commit, snapshotted.snapshot_commit);
+        assert!(registered.pending_snapshot.is_some());
+        assert!(path.exists());
+        fs::remove_file(ref_lock).unwrap();
 
         let deleted = manager.delete(&path, false).unwrap();
 
@@ -2968,6 +3118,11 @@ mod tests {
         let recent = manager.prepare(&source, "recent", None, false).unwrap();
         let relocated = manager.prepare(&source, "relocated", None, false).unwrap();
         let ignored = manager.prepare(&source, "ignored", None, false).unwrap();
+        let staged = manager.prepare(&source, "staged", None, false).unwrap();
+        let staged_path = Path::new(&staged.path);
+        fs::write(staged_path.join("tracked.txt"), "only staged\n").unwrap();
+        git_output(staged_path, &["add", "tracked.txt"], None).unwrap();
+        fs::write(staged_path.join("tracked.txt"), "base\n").unwrap();
         let ignored_path = Path::new(&ignored.path);
         fs::write(ignored_path.join(".gitignore"), "local-data\n").unwrap();
         fs::write(ignored_path.join("local-data"), "not in the snapshot\n").unwrap();
@@ -2975,7 +3130,7 @@ mod tests {
         fs::create_dir_all(discovered.parent().unwrap()).unwrap();
         add_git_worktree(&source, &discovered, None).unwrap();
         let mut state = manager.load();
-        for record in [&orphan, &permanent, &relocated, &ignored] {
+        for record in [&orphan, &permanent, &relocated, &ignored, &staged] {
             let key = normalized_path_key(Path::new(&record.path));
             state.records.get_mut(&key).unwrap().updated_at = 1;
         }
@@ -2988,12 +3143,21 @@ mod tests {
         store.upsert_task(owner);
         let tasks = &store.list_task_summaries(true);
         let stale_candidate = manager
-            .prune_candidates(tasks, true)
+            .prune_candidates(tasks, true, &HashMap::new())
             .unwrap()
             .candidates
             .into_iter()
             .find(|candidate| candidate.record.path == orphan.path)
             .unwrap();
+        let mut late_owner = task_link("late-owner");
+        late_owner.workspace_path = orphan.path.clone();
+        store.upsert_task(late_owner);
+        assert!(manager
+            .delete_prune_candidate(&stale_candidate, &store)
+            .unwrap()
+            .is_none());
+        assert!(path.exists());
+        store.delete_task("late-owner");
         let batch = manager.prune_auto_batch(tasks, &store).unwrap();
         assert!(batch.errors.is_empty(), "{:?}", batch.errors);
         assert_eq!(batch.removed.len(), 1);
@@ -3004,6 +3168,7 @@ mod tests {
             Path::new(&recent.path),
             Path::new(&relocated.path),
             ignored_path,
+            staged_path,
             discovered.as_path(),
         ] {
             assert!(retained.exists(), "{}", retained.display());
@@ -3021,6 +3186,10 @@ mod tests {
         assert!(batch.removed.is_empty());
         assert!(batch.errors.is_empty(), "{:?}", batch.errors);
         assert!(ignored_path.join("local-data").exists());
+        assert_eq!(
+            git_output(staged_path, &["show", ":tracked.txt"], None).unwrap(),
+            "only staged"
+        );
     }
 
     #[test]
@@ -3050,7 +3219,7 @@ mod tests {
             (running_b, vec![running_task.clone()]),
         ];
 
-        let selected = select_auto_prune_candidates(listed, &[running_task], 1, true);
+        let selected = select_auto_prune_candidates(listed, &[running_task], 1);
 
         assert_eq!(
             selected
@@ -3086,7 +3255,7 @@ mod tests {
         running.running = true;
         running.workspace_path = source_a.to_owned();
 
-        let selected = select_auto_prune_candidates(listed, &[running], 1, true);
+        let selected = select_auto_prune_candidates(listed, &[running], 1);
 
         assert_eq!(
             selected

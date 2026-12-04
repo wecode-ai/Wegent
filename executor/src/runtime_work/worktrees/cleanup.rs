@@ -10,7 +10,8 @@ pub(super) fn remove_existing_worktree(
     preserve_snapshot: bool,
     snapshot_dir: &Path,
     orphaned: bool,
-    register_snapshot: impl FnOnce(&ManagedWorktree) -> Result<(), String>,
+    register_snapshot: impl Fn(&ManagedWorktree) -> Result<(), String>,
+    remove_checkout: impl FnOnce(&mut ManagedWorktree) -> Result<bool, String>,
 ) -> Result<bool, String> {
     if is_orphaned_worktree_residue(record, path) {
         if orphaned {
@@ -38,19 +39,20 @@ pub(super) fn remove_existing_worktree(
     }
     validated?;
     if orphaned
-        && !git_output(
-            path,
-            &[
-                "ls-files",
-                "--others",
-                "--ignored",
-                "--exclude-standard",
-                "--directory",
-                "--no-empty-directory",
-            ],
-            None,
-        )?
-        .is_empty()
+        && (!git_output(path, &["diff", "--cached", "--name-only", "--"], None)?.is_empty()
+            || !git_output(
+                path,
+                &[
+                    "ls-files",
+                    "--others",
+                    "--ignored",
+                    "--exclude-standard",
+                    "--directory",
+                    "--no-empty-directory",
+                ],
+                None,
+            )?
+            .is_empty())
     {
         return Ok(false);
     }
@@ -58,23 +60,20 @@ pub(super) fn remove_existing_worktree(
         let snapshot = measure_stage(&record.worktree_id, "delete_snapshot", || {
             snapshot_worktree(path, snapshot_dir)
         })?;
-        record.snapshot_ref = Some(snapshot.reference.clone());
-        record.snapshot_commit = Some(snapshot.commit.clone());
-        record.snapshot_at = Some(now_ms());
-        record.git_common_dir = Some(snapshot.git_common_dir);
-        // Register the snapshot before publishing its ref so an interruption
-        // cannot leave a ref that the retention sweep cannot find.
+        record.pending_snapshot = Some(snapshot.clone());
         register_snapshot(record)?;
         git_output(
             path,
             &["update-ref", &snapshot.reference, &snapshot.commit],
             None,
         )?;
+        record.promote_snapshot(snapshot);
+        register_snapshot(record)?;
     }
-    measure_stage(&record.worktree_id, "delete_remove_git_worktree", || {
-        remove_git_worktree(path)
-    })?;
-    Ok(true)
+    let worktree_id = record.worktree_id.clone();
+    measure_stage(&worktree_id, "delete_remove_git_worktree", || {
+        remove_checkout(record)
+    })
 }
 
 fn is_orphaned_worktree_residue(record: &ManagedWorktree, path: &Path) -> bool {
