@@ -103,6 +103,10 @@ pub struct ExecutionApp {
 }
 
 impl ExecutionApp {
+    pub fn needs_authorization(&self) -> bool {
+        !self.available && self.config.auth_type == "oauth2"
+    }
+
     pub fn normalized_endpoint(&self) -> Option<String> {
         let endpoint = mcp_endpoint_key(&self.config.mcp_url);
         (!endpoint.is_empty()).then_some(endpoint)

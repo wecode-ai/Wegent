@@ -1,0 +1,9 @@
+[package]
+name = "wegent-image-mcp"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+description = "Lightweight stdio discovery for the bundled Wework image plugin"
+
+[dependencies]
+serde_json = "1"

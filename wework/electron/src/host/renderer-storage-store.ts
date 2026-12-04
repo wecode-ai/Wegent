@@ -30,6 +30,50 @@ export interface RendererStorageCleanup {
 }
 
 export class RendererStorageStore {
+  private retirements?: Map<string, Map<string, string>>
+
+  private indexRetirement(key: string, value: string | null): void {
+    if (!this.retirements || !key.startsWith('wework.assistant-retirement.')) return
+    // The legacy key embeds a JSON tuple followed by the unescaped role ID.
+    const scope =
+      /^wework\.assistant-retirement\.\["(?:\\.|[^"\\])*",-?\d+,"(?:\\.|[^"\\])*"\]\./.exec(
+        key
+      )?.[0]
+    if (!scope) return
+    const rows = this.retirements.get(scope) ?? new Map<string, string>()
+    if (value === null) rows.delete(key)
+    else rows.set(key, value)
+    if (rows.size) this.retirements.set(scope, rows)
+    else this.retirements.delete(scope)
+  }
+
+  readRetirements(scope: string): Promise<Record<string, string>> {
+    return this.serial(async () => {
+      if (!this.retirements) {
+        const state = await this.readFile()
+        if (this.readFailure) throw this.readFailure
+        this.retirements = new Map()
+        for (const [key, value] of Object.entries(state?.entries ?? this.pendingSeed ?? {}))
+          this.indexRetirement(key, value)
+      }
+      return Object.fromEntries(this.retirements.get(scope) ?? [])
+    })
+  }
+
+  acknowledgeRetirement(key: string, expected: string): Promise<boolean> {
+    return this.write(async () => {
+      if (!key.startsWith('wework.assistant-retirement.')) throw new Error('Invalid retirement key')
+      const state = await this.readFile()
+      if (this.readFailure) throw this.readFailure
+      if (!state || state.entries[key] !== expected) return false
+      delete state.entries[key]
+      await this.writeFile(state)
+      this.indexRetirement(key, null)
+      this.notifyUpdate({ clear: false, changes: { [key]: null } })
+      return true
+    })
+  }
+
   private operation = Promise.resolve()
   private closed = false
   private readFailure: LocalJsonReadError | null = null
@@ -98,6 +142,7 @@ export class RendererStorageStore {
       await atomicReleaseWrite(path, `${JSON.stringify({ version: 1, entries: {} })}\n`)
       this.pendingSeed = null
       this.readFailure = null
+      this.retirements = undefined
       return backup
     })
   }
@@ -142,6 +187,7 @@ export class RendererStorageStore {
         })
         return entries
       }
+      this.retirements = undefined
       this.notifyUpdate({ clear: false, changes: entries })
       return entries
     })
@@ -166,6 +212,9 @@ export class RendererStorageStore {
         }
       }
       await this.writeFile({ version: 1, entries })
+      if (seed) this.retirements = undefined
+      else if (update.clear) this.retirements?.clear()
+      for (const [key, value] of Object.entries(update.changes)) this.indexRetirement(key, value)
       this.notifyUpdate({
         clear: update.clear,
         changes: { ...(!update.clear ? seed : null), ...update.changes },
@@ -176,6 +225,7 @@ export class RendererStorageStore {
   clear(): Promise<void> {
     return this.write(async () => {
       await this.writeFile({ version: 1, entries: {} })
+      this.retirements?.clear()
       await this.writeOriginFile({ version: 1, origins: [] })
     })
   }

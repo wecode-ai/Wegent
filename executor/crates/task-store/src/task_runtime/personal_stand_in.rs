@@ -14,6 +14,7 @@ pub(super) use execution_team::{definition, project_definition};
 mod share_copy;
 #[path = "personal_stand_in_share_sync.rs"]
 mod share_sync;
+pub use super::stand_in_inbox::temporary_assistant_packages;
 pub use share_copy::assistant_share_copy_revision;
 pub use share_sync::AssistantShareCopyReceipt;
 #[path = "personal_stand_in_teams.rs"]
@@ -837,6 +838,54 @@ impl LocalTaskStore {
         self.save_verified_personal_settings(user, device, backend, value, Default::default())
     }
 
+    /// Remove one role from the current device profile without applying a settings draft.
+    pub fn delete_personal_stand_in_role(
+        &self,
+        user: i64,
+        device: &str,
+        backend: Option<&str>,
+        role_id: &str,
+        version: i64,
+    ) -> Result<Value, TaskRuntimeError> {
+        let mut guard = self.connection()?;
+        let connection = guard.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let (previous, _) = personal_snapshot(&connection, user, device)?;
+        if previous["version"] != version {
+            return Err(TaskRuntimeError::VersionConflict);
+        }
+        if previous["lifecycle"]["status"] == "stopping" {
+            return Err(TaskRuntimeError::Invalid(
+                "Stand-in cancellation is incomplete".into(),
+            ));
+        }
+        let mut settings = previous.clone();
+        let roles = settings["roles"].as_array_mut().unwrap();
+        let count = roles.len();
+        roles.retain(|role| role["id"] != role_id);
+        if roles.len() == count {
+            return Ok(settings);
+        }
+        if let Some(enabled) = settings
+            .get_mut("lifecycle")
+            .and_then(|lifecycle| lifecycle.get_mut("enabledRoles"))
+            .and_then(Value::as_array_mut)
+        {
+            enabled.retain(|id| *id != role_id);
+        }
+        let saved = persist_personal_settings(
+            &connection,
+            user,
+            &previous,
+            settings,
+            StandInSaveOptions {
+                workspace_owner: false,
+                backend,
+            },
+        )?;
+        connection.commit()?;
+        Ok(saved)
+    }
+
     pub fn save_verified_personal_settings(
         &self,
         user: i64,
@@ -1090,47 +1139,7 @@ impl LocalTaskStore {
             role["version"] = json!(version + 1);
             stamp_project_enabled(role, before.unwrap_or(&Value::Null));
         }
-        let grants = stand_in_identities(&value)
-            .into_iter()
-            .filter_map(|identity| {
-                let id = identity["teamRef"].as_str()?;
-                (id.starts_with("LA-")
-                    && (options.workspace_owner
-                        || previous["workspaceTeamGrants"]
-                            .as_array()
-                            .is_some_and(|old| old.iter().any(|v| v == id))))
-                .then(|| id.to_owned())
-            })
-            .collect::<std::collections::BTreeSet<_>>();
-        value
-            .as_object_mut()
-            .expect("validated settings")
-            .remove("workspaceTeamGrants");
-        if !grants.is_empty() {
-            value["workspaceTeamGrants"] = json!(grants);
-        }
-        value["userId"] = json!(user);
-        value["version"] = json!(previous["version"].as_i64().unwrap_or(0) + 1);
-        execution_team::bind(&mut value, user)?;
-        execution_team::import_transfer(connection, user, &mut value)?;
-        write_personal(connection, &value)?;
-        super::personal_team_project::refresh_changed_sources(connection, &previous, &value)?;
-        if let Some(backend) = options.backend.filter(|backend| {
-            !backend.is_empty() && share_sync::share_configuration_changed(&previous, &value)
-        }) {
-            share_sync::queue_assistant_share_sync(connection, user, backend, &value)?;
-        }
-        super::stand_in_ghost_proposals::retire_stale_candidates(
-            connection,
-            user,
-            &value["version"],
-        )?;
-        super::stand_in_inbox::queue_removed_git_connections(connection, user, &previous, &value)?;
-        super::stand_in_processing::update_processing_configuration(
-            connection, user, &previous, &value,
-        )?;
-        super::stand_in_telemetry::configuration_changes(connection, user, &previous, &value);
-        Ok(value)
+        persist_personal_settings(connection, user, &previous, value, options)
     }
 
     pub fn all_personal_stand_ins(&self, device: &str) -> Result<Vec<Value>, TaskRuntimeError> {
@@ -1147,6 +1156,59 @@ impl LocalTaskStore {
             .map(|user| self.personal_stand_in(user, device))
             .collect()
     }
+}
+
+fn persist_personal_settings(
+    connection: &Connection,
+    user: i64,
+    previous: &Value,
+    mut value: Value,
+    options: StandInSaveOptions<'_>,
+) -> Result<Value, TaskRuntimeError> {
+    let grants = stand_in_identities(&value)
+        .into_iter()
+        .filter_map(|identity| {
+            let id = identity["teamRef"].as_str()?;
+            (id.starts_with("LA-")
+                && (options.workspace_owner
+                    || previous["workspaceTeamGrants"]
+                        .as_array()
+                        .is_some_and(|old| old.iter().any(|v| v == id))))
+            .then(|| id.to_owned())
+        })
+        .collect::<std::collections::BTreeSet<_>>();
+    value
+        .as_object_mut()
+        .expect("validated settings")
+        .remove("workspaceTeamGrants");
+    if !grants.is_empty() {
+        value["workspaceTeamGrants"] = json!(grants);
+    }
+    value["userId"] = json!(user);
+    value["version"] = json!(previous["version"].as_i64().unwrap_or(0) + 1);
+    execution_team::bind(&mut value, user)?;
+    execution_team::import_transfer(connection, user, &mut value)?;
+    write_personal(connection, &value)?;
+    super::personal_team_project::refresh_changed_sources(connection, previous, &value)?;
+    if let Some(backend) = options.backend.filter(|backend| {
+        !backend.is_empty() && share_sync::share_configuration_changed(previous, &value)
+    }) {
+        share_sync::queue_assistant_share_sync(connection, user, backend, &value)?;
+    }
+    super::stand_in_ghost_proposals::retire_stale_candidates(connection, user, &value["version"])?;
+    super::stand_in_inbox::queue_removed_git_connections(connection, user, previous, &value)?;
+    super::stand_in_inbox::queue_removed_temporary_connections(
+        connection,
+        user,
+        options.backend,
+        previous,
+        &value,
+    )?;
+    super::stand_in_processing::update_processing_configuration(
+        connection, user, previous, &value,
+    )?;
+    super::stand_in_telemetry::configuration_changes(connection, user, previous, &value);
+    Ok(value)
 }
 
 pub(super) fn stamp_stand_in_connections(identity: &mut Value, previous: &Value) {

@@ -29,17 +29,26 @@
     const target = resolveTarget(input)
     if (!target.ok) return failure(action, target, startedAt, warnings)
 
+    const requestedElement = target.element
+    const textAction = action === 'fill' || action === 'type'
+    const edit = textAction ? resolveTextEdit(requestedElement) : null
+    if (edit) target.element = edit.input
+    const surface = edit?.surface ?? requestedElement
     if (!target.summary?.coordinateTarget) {
-      target.element.scrollIntoView?.({ block: 'center', inline: 'center', behavior: 'instant' })
+      const scrollTarget = target.element.isContentEditable ? target.element : surface
+      scrollTarget.scrollIntoView?.({ block: 'center', inline: 'center', behavior: 'instant' })
     }
 
-    const preflight = inspectPreflight(target.element, action)
+    const preflight = inspectPreflight(target.element, action, surface)
     warnings.push(...preflight.warnings)
     if (!preflight.ok) {
       return failure(action, preflight, startedAt, warnings, target, observePage(target.element))
     }
 
-    const risk = classifyActionRisk(action, target.element, input.text || '', preflight.summary)
+    let risk = classifyActionRisk(action, target.element, input.text || '', preflight.summary)
+    if (target.element !== requestedElement && risk.risk !== 'high') {
+      risk = classifyActionRisk(action, requestedElement, input.text || '', preflight.summary)
+    }
     if (risk.risk === 'high' && !input.options?.riskApproved) {
       return approvalRequired(
         action,
@@ -70,7 +79,7 @@
     const before = observePage(target.element)
     if (isExpired()) return expiredFailure()
 
-    const execution = executeAction(action, target.element, input.text || '')
+    const execution = executeAction(action, target.element, input.text || '', edit)
     agent.lastActionAt = performance.now()
     warnings.push(...execution.warnings)
     if (!execution.ok) return failure(action, execution, startedAt, warnings, target, before)
@@ -370,14 +379,17 @@
     }
   }
 
-  function inspectPreflight(element, actionName) {
+  function inspectPreflight(element, actionName, surface) {
     if (!element || !element.isConnected) {
       return errorResult('stale_ref', 'Target element is detached.', 'inspect')
     }
     const summary = summarizeElement(element)
-    const geometry = geometryFor(element)
-    const visibility = visibilityFor(element, geometry)
+    const hitElement = element.isContentEditable ? element : surface
+    const clip = hitElement !== surface ? surface.getBoundingClientRect() : null
+    const geometry = geometryFor(hitElement, clip)
+    const visibility = visibilityFor(hitElement, geometry, clip)
     const states = statesFor(element)
+    if (surface !== element) states.push(...statesFor(surface))
     const preflightWarnings = []
     if (geometry.approximate) {
       preflightWarnings.push(
@@ -417,7 +429,11 @@
         'user_control'
       )
     }
-    if ((actionName === 'type' || actionName === 'fill') && !isEditable(element)) {
+    if (
+      (actionName === 'type' || actionName === 'fill') &&
+      (!isEditable(element) ||
+        [element, surface].some(node => node.getAttribute('aria-readonly') === 'true'))
+    ) {
       return errorResult('element_not_editable', 'Target element is not editable.', 'inspect')
     }
     if (actionName === 'click' && !isClickActionable(element)) {
@@ -459,7 +475,7 @@
     }
   }
 
-  function executeAction(actionName, element, text) {
+  function executeAction(actionName, element, text, edit) {
     if (actionName === 'click') {
       element.focus?.({ preventScroll: true })
       const rect = rectFor(element)
@@ -604,7 +620,9 @@
     }
 
     const fill = actionName === 'fill'
-    const written = writeText(element, text, fill)
+    const written = edit
+      ? writeEditorText(element, String(text), fill)
+      : writeText(element, text, fill)
     return {
       ok: written.ok,
       error: written.error,
@@ -758,78 +776,127 @@
     }
   }
 
+  function resolveTextEdit(surface) {
+    let input = surface
+    if (surface.isContentEditable) {
+      input = surface.closest('[contenteditable]') || surface
+      const doc = input.ownerDocument
+      const scrollport = nearestScrollContainer(input)
+      return {
+        input,
+        surface: scrollport === (doc.scrollingElement || doc.documentElement) ? input : scrollport,
+      }
+    }
+
+    if (surface.matches?.('div, [role="textbox"]')) {
+      const fields = surface.querySelectorAll(
+        ':scope > :is(input, textarea, [contenteditable]), :scope > * > [contenteditable]'
+      )
+      if (fields.length !== 1) return null
+      input = fields[0]
+      if (input.isContentEditable) return { input, surface }
+    }
+
+    // A visual editor can delegate keyboard input to a transparent textarea.
+    const parent = input.parentElement
+    if (input.tagName?.toLowerCase() !== 'textarea' || !parent?.matches('div, [role="textbox"]')) {
+      return null
+    }
+    const style = input.ownerDocument.defaultView.getComputedStyle(input)
+    return !input.hidden &&
+      style.display !== 'none' &&
+      style.visibility === 'visible' &&
+      style.opacity === '0'
+      ? { input, surface: parent }
+      : null
+  }
+
+  function writeEditorText(element, text, replace) {
+    const doc = element.ownerDocument
+    const view = doc.defaultView
+    const rejected = {
+      ok: false,
+      error: errorObject('value_rejected', 'The editor did not handle the text edit.', 'inspect'),
+      warnings: [],
+    }
+    // A background guest can have an active element without matching :focus.
+    const isActive = () => element.getRootNode().activeElement === element
+    element.focus()
+    if (!isActive()) return rejected
+
+    if (replace) {
+      const modifier = /Mac|iPhone|iPad/.test(view.navigator.platform) ? 'Meta' : 'Control'
+      if (!dispatchEditorKey(element, modifier + '+a', 65)) {
+        if (!element.isContentEditable) return rejected
+        const selection = view.getSelection()
+        if (!selection) return rejected
+        selection.selectAllChildren(element)
+      }
+    }
+
+    if (!isActive()) return rejected
+    if (!text && !replace) return { ok: true, warnings: [] }
+
+    if (text) {
+      const clipboardData = new view.DataTransfer()
+      clipboardData.setData('text/plain', text)
+      const paste = new view.ClipboardEvent('paste', {
+        bubbles: true,
+        cancelable: true,
+        composed: true,
+        clipboardData,
+      })
+      if (!element.dispatchEvent(paste)) return { ok: true, warnings: [] }
+    } else if (dispatchEditorKey(element, 'Backspace', 8)) {
+      return { ok: true, warnings: [] }
+    }
+
+    if (!element.isContentEditable || !isActive()) return rejected
+    const inserted = text ? doc.execCommand('insertText', false, text) : doc.execCommand('delete')
+    return inserted ? { ok: true, warnings: [] } : rejected
+  }
+
+  function dispatchEditorKey(element, key, keyCode) {
+    const view = element.ownerDocument.defaultView
+    const init = { ...keyboardEventInit(key), keyCode }
+    const handled = !element.dispatchEvent(new view.KeyboardEvent('keydown', init))
+    element.dispatchEvent(new view.KeyboardEvent('keyup', init))
+    return handled
+  }
+
   function writeText(element, text, replace) {
-    if (inputType(element) === 'file') {
+    element.focus()
+    const oldValue = String(element.value || '')
+    const nextValue = replace ? String(text) : `${oldValue}${text}`
+    setNativeValue(element, nextValue)
+    element.dispatchEvent(
+      new InputEvent('beforeinput', {
+        bubbles: true,
+        cancelable: true,
+        inputType: replace ? 'insertReplacementText' : 'insertText',
+        data: String(text),
+      })
+    )
+    element.dispatchEvent(
+      new InputEvent('input', {
+        bubbles: true,
+        inputType: replace ? 'insertReplacementText' : 'insertText',
+        data: String(text),
+      })
+    )
+    const actualValue = String(element.value || '')
+    if (actualValue === oldValue && nextValue !== oldValue) {
       return {
         ok: false,
-        error: errorObject(
-          'unsupported_file_input',
-          'File input cannot be filled with text.',
-          'user_control'
-        ),
+        error: errorObject('value_rejected', 'Element value did not change.', 'inspect'),
         warnings: [],
       }
     }
-    element.focus()
-    if (isValueElement(element)) {
-      const oldValue = String(element.value || '')
-      const nextValue = replace ? String(text) : `${oldValue}${text}`
-      setNativeValue(element, nextValue)
-      element.dispatchEvent(
-        new InputEvent('beforeinput', {
-          bubbles: true,
-          cancelable: true,
-          inputType: replace ? 'insertReplacementText' : 'insertText',
-          data: String(text),
-        })
-      )
-      element.dispatchEvent(
-        new InputEvent('input', {
-          bubbles: true,
-          inputType: replace ? 'insertReplacementText' : 'insertText',
-          data: String(text),
-        })
-      )
-      const actualValue = String(element.value || '')
-      if (actualValue === oldValue && nextValue !== oldValue) {
-        return {
-          ok: false,
-          error: errorObject('value_rejected', 'Element value did not change.', 'inspect'),
-          warnings: [],
-        }
-      }
-      const actionWarnings =
-        actualValue !== nextValue
-          ? [warning('value_formatted', 'Element value was changed by page logic after input.')]
-          : []
-      return { ok: true, warnings: actionWarnings }
-    }
-
-    if (element.isContentEditable) {
-      if (replace) element.textContent = ''
-      const ok = element.ownerDocument.execCommand?.('insertText', false, String(text))
-      if (!ok) {
-        element.textContent = replace ? String(text) : `${element.textContent || ''}${text}`
-      }
-      element.dispatchEvent(
-        new InputEvent('input', { bubbles: true, inputType: 'insertText', data: String(text) })
-      )
-      return {
-        ok: true,
-        warnings: [
-          warning(
-            'contenteditable_synthetic_input',
-            'contenteditable input used synthetic DOM insertion.'
-          ),
-        ],
-      }
-    }
-
-    return {
-      ok: false,
-      error: errorObject('element_not_editable', 'Target element is not editable.', 'inspect'),
-      warnings: [],
-    }
+    const actionWarnings =
+      actualValue !== nextValue
+        ? [warning('value_formatted', 'Element value was changed by page logic after input.')]
+        : []
+    return { ok: true, warnings: actionWarnings }
   }
 
   function setNativeValue(element, value) {
@@ -1408,7 +1475,7 @@
     return true
   }
 
-  function visibilityFor(element, geometry) {
+  function visibilityFor(element, geometry, clip) {
     const visible = isElementVisible(element, geometry.rect)
     const rect = geometry.viewportRect
     const inViewport =
@@ -1416,7 +1483,7 @@
       rect.y + rect.height >= 0 &&
       rect.x <= window.innerWidth &&
       rect.y <= window.innerHeight
-    const hitTest = hitTestTarget(element)
+    const hitTest = hitTestTarget(element, clip ? geometry.rect : undefined)
     const occluded = visible && inViewport && !hitTest.ok
     return {
       visible,
@@ -1426,9 +1493,8 @@
     }
   }
 
-  function hitTestTarget(element) {
+  function hitTestTarget(element, rect = element.getBoundingClientRect()) {
     const doc = element.ownerDocument
-    const rect = element.getBoundingClientRect()
     if (rect.width <= 0 || rect.height <= 0) {
       return { ok: false, stage: 'target' }
     }
@@ -1466,8 +1532,18 @@
     }
   }
 
-  function geometryFor(element) {
-    const localRect = element.getBoundingClientRect()
+  function geometryFor(element, clip) {
+    const bounds = element.getBoundingClientRect()
+    const x = clip ? Math.max(bounds.x, clip.x) : bounds.x
+    const y = clip ? Math.max(bounds.y, clip.y) : bounds.y
+    const localRect = clip
+      ? {
+          x,
+          y,
+          width: Math.max(0, Math.min(bounds.x + bounds.width, clip.x + clip.width) - x),
+          height: Math.max(0, Math.min(bounds.y + bounds.height, clip.y + clip.height) - y),
+        }
+      : bounds
     const frames = frameChainFor(element)
     const framePath = []
     let originX = 0

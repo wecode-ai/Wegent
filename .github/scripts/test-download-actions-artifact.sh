@@ -36,6 +36,12 @@ const server = createServer((request, response) => {
       response.end(body.slice(0, 22))
       return
     }
+  } else if (pathname.endsWith('/runs/7')) {
+    body = JSON.stringify({
+      head_branch: 'feature/custom-workspace-openers',
+      head_sha: 'target',
+      event: 'pull_request',
+    })
   } else if (pathname.endsWith('/runs/42/artifacts')) {
     body = JSON.stringify({ artifacts: [{ id: 201, name: artifactName }] })
   } else if (pathname.endsWith('/artifacts/201/zip')) {
@@ -99,7 +105,7 @@ case "$url" in
     elif [[ "$TEST_CASE" == "current-wrong-event" ]]; then
       printf '{"head_sha":"target","event":"push"}'
     else
-      printf '{"head_sha":"target","event":"pull_request"}'
+      printf '{"head_branch":"feature/custom-workspace-openers","head_sha":"target","event":"pull_request"}'
     fi
     ;;
   */runs/7/jobs*)
@@ -134,7 +140,10 @@ case "$url" in
     fi
     ;;
   */workflows/e2e-tests.yml/runs*)
-    if [[ "$TEST_CASE" == "queued" && ! -f "$TEST_TEMP_DIR/producer-seen" ]]; then
+    if [[ "$url" != *"branch=feature%2Fcustom-workspace-openers&event=pull_request"* ]]; then
+      printf 'Unexpected workflow run discovery query: %s\n' "$url" >&2
+      exit 1
+    elif [[ "$TEST_CASE" == "queued" && ! -f "$TEST_TEMP_DIR/producer-seen" ]]; then
       touch "$TEST_TEMP_DIR/producer-seen"
       printf '{"workflow_runs":[]}'
     elif [[ "$TEST_CASE" == "wrong-sha" ]]; then

@@ -14,7 +14,11 @@ from sqlalchemy.orm import Session
 
 from app.core.config import settings
 from app.models.kind import Kind
-from app.schemas.installed_plugin import InstalledPlugin, InstalledPluginUpdateRequest
+from app.schemas.installed_plugin import (
+    InstalledPlugin,
+    InstalledPluginUpdateRequest,
+    PluginReleaseConfirmation,
+)
 from app.services.device.plugin_sync_protocol import lock_plugin_sync_state
 from app.services.installed_plugin_service import installed_plugin_service
 from app.services.plugin_marketplace_service import plugin_marketplace_service
@@ -157,11 +161,17 @@ def mutate_local_plugin(
         )
         installed: InstalledPlugin | None = None
         if action == "install":
+            confirmation = (payload or {}).get("confirmedRelease")
             installed = plugin_marketplace_service.install(
                 db,
                 user_id=user_id,
                 plugin_id=target_id,
                 release_id=(payload or {}).get("releaseId"),
+                confirmed_release=(
+                    PluginReleaseConfirmation.model_validate(confirmation)
+                    if confirmation is not None
+                    else None
+                ),
                 restore_deleted=restore_deleted,
                 commit=False,
             )
@@ -182,6 +192,7 @@ def mutate_local_plugin(
                     installed_id=target_id,
                     release_id=request.releaseId,
                     expected_current_release_id=request.expectedCurrentReleaseId,
+                    confirmed_release=request.confirmedRelease,
                     commit=False,
                 )
             else:

@@ -1,4 +1,5 @@
 import { execFile, spawn } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { EventEmitter } from 'node:events'
 import { createRequire } from 'node:module'
 import { cp, lstat, mkdir, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises'
@@ -428,6 +429,34 @@ try {
       }
     }
   )
+
+  test('checks the approved connector digest after native confirmation and before pnpm', async () => {
+    const runCommand = vi.fn(async () => ({ stdout: '', stderr: '' }))
+    const contents = 'Prepared package'
+    const expected = {
+      name: 'dsh-new',
+      version: '1.0.0',
+      sha256: createHash('sha256').update(contents).digest('hex'),
+    }
+    let archive: string
+    const approve = vi.fn(async () => {
+      await writeFile(archive, 'Different package')
+      return true
+    })
+    const fixture = await createFixture({ runCommand, confirmInstall: approve })
+    try {
+      archive = join(fixture.root, 'connection.tgz')
+      await writeFile(archive, contents)
+      await expect(fixture.manager().install(archive, expected)).rejects.toThrow('approved SHA-256')
+      expect(approve).toHaveBeenCalledWith({
+        action: 'install',
+        spec: `dsh-new@1.0.0 SHA-256 ${expected.sha256}`,
+      })
+      expect(runCommand).not.toHaveBeenCalled()
+    } finally {
+      await fixture.remove()
+    }
+  })
 
   test('waits for a fresh native decision before every update and keeps the queue usable', async () => {
     const runCommand = vi.fn(async () => ({ stdout: '', stderr: '' }))

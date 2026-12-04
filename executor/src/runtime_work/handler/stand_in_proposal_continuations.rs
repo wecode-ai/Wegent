@@ -253,11 +253,10 @@ impl RuntimeWorkRpcHandler {
         })
     }
 
-    pub(super) fn propose_stand_in_profile(
+    pub(super) fn owner_identity_conversation(
         &self,
         identity: &StandInMcpIdentity,
-        args: &Value,
-    ) -> Result<Value, AppIpcError> {
+    ) -> Result<RuntimeTaskLink, AppIpcError> {
         let actor = self.local_task_link(&identity.task_id).ok_or_else(denied)?;
         let origin = &actor.runtime_handle["origin"];
         let task = &identity.task_id;
@@ -281,6 +280,16 @@ impl RuntimeWorkRpcHandler {
         {
             return Err(denied());
         }
+        Ok(actor)
+    }
+
+    pub(super) fn propose_stand_in_profile(
+        &self,
+        identity: &StandInMcpIdentity,
+        args: &Value,
+    ) -> Result<Value, AppIpcError> {
+        let actor = self.owner_identity_conversation(identity)?;
+        let task = &identity.task_id;
         if args
             .get("continueCurrentRequest")
             .is_some_and(|value| !value.is_boolean())

@@ -26,6 +26,8 @@ import {
   REVISED,
 } from '../modules/stand-in-self-learning-model.mjs'
 
+import { NEW_CASE, regressionReply } from '../modules/stand-in-historical-regression.mjs'
+
 const USER = 9001
 const ROLE = 'triage-assistant'
 const PROVIDER = '@wegent/dsh-connection-dingtalk/dingtalk'
@@ -66,9 +68,9 @@ function source(name) {
   }
 }
 
-async function publishHistory(root, populated) {
+async function publishHistory(root, populated, demonstrations = DEMONSTRATIONS) {
   const at = Date.now()
-  for (const [suffix, question, answer] of DEMONSTRATIONS) {
+  for (const [suffix, question, answer] of demonstrations) {
     const group = source(suffix).id
     const message = (who, content, time) => ({
       openMessageId: group + '-' + who,
@@ -134,13 +136,13 @@ async function publishHistory(root, populated) {
 export function createDesktopScenario(options) {
   const dingtalk = createStandInDingTalkFixture(options)
   const history = join(options.resultDir, 'training-history')
-  const model = createTrainingModel()
+  let model = createTrainingModel()
   let sequence = 0
   return {
     async prepareApp(context) {
       await dingtalk.prepareApp(context)
       await mkdir(history, { recursive: true })
-      await publishHistory(history, false)
+      await publishHistory(history, false, [...DEMONSTRATIONS, NEW_CASE])
       context.appEnvironment.WEWORK_E2E_DINGTALK_TRAINING_HISTORY = history
     },
     async handleHttp(request, response, url) {
@@ -207,7 +209,7 @@ export function createDesktopScenario(options) {
                   excludedProjects: [],
                   tags: [],
                 },
-                connections: DEMONSTRATIONS.map(([name]) => source(name)),
+                connections: [...DEMONSTRATIONS, NEW_CASE].map(([name]) => source(name)),
               },
             ],
           },
@@ -462,6 +464,41 @@ export function createDesktopScenario(options) {
         )
         assert.equal(role(await profile()).prompt, ORIGINAL)
         await options.captureScreenshot(control, 'learning-report-05-undone.png')
+        // With another owner demonstration, learning must preserve previously validated behavior.
+        model = createTrainingModel([NEW_CASE], regressionReply)
+        await publishHistory(history, true, [NEW_CASE])
+        await rpc('runtime.automations.run_now', { automationId: arrangement.id })
+        const report = await until(
+          () =>
+            rpc('runtime.stand_in.proposal.get', {
+              userId: USER,
+              roleId: ROLE,
+              learningReport: true,
+            }),
+          result => result?.iterations === 2,
+          'Evaluate the new format request alongside a historical triage incident',
+          options.modelResponseTimeoutMs
+        )
+        const judged = report.latest.judgments.filter(row => row.round === 'initial')
+        const oldIds = new Set(pending.training.evaluation.map(row => row.caseId))
+        const newCase = (await rpc('runtime.stand_in.memory.list', { userId: USER })).items.find(
+          row => row.evidence?.trainingCase?.scene === NEW_CASE[1]
+        )
+        assert.ok(newCase, 'The second review must collect the new demonstration')
+        assert.ok(
+          judged.some(row => row.caseId === newCase.id && row.verdict === 'candidate_better')
+        )
+        assert.ok(judged.some(row => oldIds.has(row.caseId) && row.verdict === 'baseline_better'))
+        assert.equal(report.latest.status, 'unchanged')
+        assert.equal(
+          await rpc('runtime.stand_in.proposal.get', { userId: USER, roleId: ROLE }),
+          null
+        )
+        assert.equal(role(await profile()).prompt, ORIGINAL)
+        assert.equal(
+          (await rpc('runtime.stand_in.learning.run', { userId: USER, roleId: ROLE })).status,
+          'already_evaluated'
+        )
       } finally {
         if (arrangement)
           await rpc('runtime.automations.toggle', { automationId: arrangement.id, enabled: false })

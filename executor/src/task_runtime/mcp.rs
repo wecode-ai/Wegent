@@ -152,6 +152,7 @@ pub(crate) struct SpaceMcpRequestContext {
     stand_in_private_conversation: bool,
     stand_in_scheduled_read: Option<stand_in::ScheduledRead>,
     control: Option<crate::workbench_control::ControlContext>,
+    personal_project_catalog: Option<crate::workbench_control::ControlContext>,
     current_device_id: Option<String>,
     principal_id: Option<String>,
     bound_project_store: Option<String>,
@@ -198,6 +199,14 @@ impl SpaceMcpRequestContext {
             && self.principal_id == other.principal_id
             && self.current_device_id == other.current_device_id
             && self.bound_project_store == other.bound_project_store
+            && self
+                .personal_project_catalog
+                .as_ref()
+                .map(|source| &source.task_id)
+                == other
+                    .personal_project_catalog
+                    .as_ref()
+                    .map(|source| &source.task_id)
     }
 
     pub(super) fn shares_control_conversation(&self, other: &Self) -> bool {
@@ -231,6 +240,7 @@ impl SpaceMcpRequestContext {
             stand_in_private_conversation: false,
             stand_in_scheduled_read: None,
             control: None,
+            personal_project_catalog: None,
             current_device_id: None,
             principal_id: None,
             bound_project_store: None,
@@ -253,6 +263,7 @@ impl SpaceMcpRequestContext {
             stand_in_private_conversation: false,
             stand_in_scheduled_read: None,
             control: None,
+            personal_project_catalog: None,
             current_device_id: None,
             principal_id: None,
             bound_project_store: None,
@@ -400,6 +411,10 @@ pub(crate) fn project_space_request_context(
             .filter(|value| !value.trim().is_empty()),
     );
     context.current_device_id = request.device_id.clone();
+    if context.grant.is_none() {
+        context.personal_project_catalog =
+            crate::workbench_control::ControlContext::for_personal_project_catalog(request);
+    }
     context.principal_id = request
         .extra
         .get("user_id")
