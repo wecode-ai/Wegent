@@ -551,6 +551,7 @@ async fn manual_codex_team_keeps_explicit_skill_mcp_on_cloud_and_device() {
             &mut request,
             "",
             &HashSet::new(),
+            &Default::default(),
             has_local_device,
             &mut [],
         )
@@ -1087,6 +1088,7 @@ async fn catalog_and_grant_reads_enforce_identity_visibility_and_no_upstream_pro
         &mut request,
         &message,
         &HashSet::new(),
+        &Default::default(),
         false,
         &mut [],
     )
@@ -1114,6 +1116,8 @@ async fn catalog_and_grant_reads_enforce_identity_visibility_and_no_upstream_pro
         json!({"name": "table", "connector_slug": "dingtalk_aitable", "connector_available": true}),
         json!({"name": "keyword-only", "connector_slug": "dingtalk_aitable"}),
         json!({"name": "disabled", "connector_slug": "disabled"}),
+        json!({"name": "configured-table", "connector_slug": "dingtalk_aitable"}),
+        json!({"name": "shadowed-table", "skill_id": 12, "connector_slug": "dingtalk_aitable"}),
     ];
     manual.preload_skills = vec![json!("table"), json!("keyword-only"), json!("disabled")];
     let mut member_skills = [BotSkills {
@@ -1127,6 +1131,14 @@ async fn catalog_and_grant_reads_enforce_identity_visibility_and_no_upstream_pro
         &mut manual,
         "write a document",
         &HashSet::from(["table", "disabled"]),
+        &MergedGhostCapabilities {
+            skills: vec!["configured-table".into(), "shadowed-table".into()],
+            skill_refs: serde_json::Map::from_iter([(
+                "shadowed-table".into(),
+                json!({"skill_id": 42}),
+            )]),
+            ..Default::default()
+        },
         false,
         &mut member_skills,
     )
@@ -1140,6 +1152,8 @@ async fn catalog_and_grant_reads_enforce_identity_visibility_and_no_upstream_pro
     assert!(manual.skill_configs[1].get("mcpServers").is_none());
     assert!(manual.skill_configs[2].get("mcpServers").is_none());
     assert_eq!(manual.skill_configs[2]["connector_available"], false);
+    assert_eq!(manual.skill_configs[3]["mcpServers"], *servers);
+    assert!(manual.skill_configs[4].get("mcpServers").is_none());
     assert!(manual.mcp_servers.is_empty());
     assert_eq!(manual.bot[0]["mcp_servers"], json!([]));
     assert_eq!(member_skills[0].skills[0]["mcpServers"], *servers);
@@ -1153,6 +1167,7 @@ async fn catalog_and_grant_reads_enforce_identity_visibility_and_no_upstream_pro
         &mut manual,
         "",
         &HashSet::new(),
+        &Default::default(),
         false,
         &mut member_skills,
     )

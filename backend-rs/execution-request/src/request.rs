@@ -1227,6 +1227,7 @@ async fn build_request_with_runtime(
             &mut request,
             input.message,
             &requested_connector_skills,
+            &merged,
             has_local_device,
             &mut member_skill_configs,
         )

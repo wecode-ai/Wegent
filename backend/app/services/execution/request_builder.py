@@ -468,6 +468,12 @@ class TaskRequestBuilder:
             and bot_config
             and bot_config[0].get("shell_type") in {"ClaudeCode", "Codex"}
         )
+        leader_config = bot_config[0] if bot_config else {}
+        leader_refs = leader_config.get("skill_refs") or {}
+        configured_leader_skills = {
+            name: (leader_refs.get(name) or {}).get("skill_id")
+            for name in leader_config.get("skills") or []
+        }
         self._merge_runtime_skills(
             bot_configs=bot_config[:1] if native_coordinate else bot_config,
             resolved_skills=resolved_skills,
@@ -574,6 +580,17 @@ class TaskRequestBuilder:
                                 list(member_refs),
                             )
                         self._prepare_mcp_for_coding_executor(member, member_skills)
+                if manual_codex_team and not has_local_device:
+                    self._attach_selected_connector_skill_servers(
+                        [
+                            skill
+                            for skill in resolved_skills
+                            if "mcpServers" not in skill
+                            and configured_leader_skills.get(skill["name"])
+                            in (None, skill.get("skill_id"))
+                        ],
+                        list(configured_leader_skills),
+                    )
                 self._prepare_mcp_for_coding_executor(bot_config[0], resolved_skills)
                 if not has_local_device and not manual_codex_team:
                     self._attach_connector_mcp_for_coding_shell(

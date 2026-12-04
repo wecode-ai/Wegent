@@ -8,6 +8,7 @@ use std::collections::HashSet;
 use wegent_connector_apps::{ConnectorApp, ExecutionApp as App, ExecutionApps, execution_apps};
 
 use super::dispatch::ExecutionRequest;
+use super::ghost::MergedGhostCapabilities;
 use super::skills::BotSkills;
 use wegent_http_compat::FastApiError;
 use wegent_protocol::dispatch::ConnectorAuthorization;
@@ -17,6 +18,7 @@ pub(super) async fn attach(
     request: &mut ExecutionRequest,
     user_message: &str,
     requested_skills: &HashSet<&str>,
+    ghost: &MergedGhostCapabilities,
     has_local_device: bool,
     member_skills: &mut [BotSkills],
 ) -> Result<(), FastApiError> {
@@ -28,7 +30,7 @@ pub(super) async fn attach(
     let selected = if ambient || has_local_device {
         Vec::new()
     } else {
-        explicit_provider_skill_indices(request, requested_skills)
+        explicit_provider_skill_indices(request, requested_skills, ghost)
     };
     let selected_members = !ambient
         && !has_local_device
@@ -101,13 +103,9 @@ fn attach_explicit_provider_skill(skill: &mut Value, apps: &[App]) {
 fn explicit_provider_skill_indices(
     request: &ExecutionRequest,
     requested_skills: &HashSet<&str>,
+    ghost: &MergedGhostCapabilities,
 ) -> Vec<usize> {
-    let configured: HashSet<_> = request.bot[0]["preload_skills"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(Value::as_str)
-        .collect();
+    let configured: HashSet<_> = ghost.skills.iter().map(String::as_str).collect();
     request
         .skill_configs
         .iter()
@@ -115,7 +113,13 @@ fn explicit_provider_skill_indices(
         .filter(|(_, skill)| {
             needs_scoped_provider(skill)
                 && skill["name"].as_str().is_some_and(|name| {
-                    requested_skills.contains(name) || configured.contains(name)
+                    requested_skills.contains(name)
+                        || (configured.contains(name)
+                            && ghost
+                                .skill_refs
+                                .get(name)
+                                .and_then(|reference| reference["skill_id"].as_i64())
+                                .is_none_or(|id| skill["skill_id"].as_i64() == Some(id)))
                 })
         })
         .map(|(index, _)| index)
