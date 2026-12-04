@@ -97,10 +97,17 @@ impl RuntimeWorkRpcHandler {
             };
 
             if message.get("method").and_then(Value::as_str) == Some("codex/app-server/exited") {
+                let generation = message.process_generation();
+                // A later thread binding must not replay work from a stopped process.
+                self.thread_event_routing
+                    .lock()
+                    .expect("thread event routing lock should not be poisoned")
+                    .pending_notifications
+                    .retain(|pending| pending.message.process_generation() != generation);
                 log_executor_event("runtime work notification router app-server exited", &[]);
                 self.publish_codex_account_event("runtime.codex.app_server.exited", &message);
                 if !self.codex_app_server.executor_shutdown_requested().await {
-                    self.settle_native_transport_exit(message.process_generation());
+                    self.settle_native_transport_exit(generation);
                 }
                 continue;
             }
