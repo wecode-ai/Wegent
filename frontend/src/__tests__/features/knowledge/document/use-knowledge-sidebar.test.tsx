@@ -20,6 +20,13 @@ jest.mock('@/hooks/useTranslation', () => ({ useTranslation: () => ({ t: mockT }
 jest.mock('@/apis/client', () => ({
   __esModule: true,
   default: { getCacheScope: () => mockScope },
+  ApiError: class ApiError extends Error {
+    status: number
+    constructor(message: string, status = 500) {
+      super(message)
+      this.status = status
+    }
+  },
 }))
 
 jest.mock('@/apis/knowledge-base', () => ({
@@ -153,10 +160,12 @@ function dataset(): AllGroupedKnowledgeResponse {
 }
 function pending<T>() {
   let resolve!: (value: T) => void
-  const promise = new Promise<T>(done => {
+  let reject!: (reason: unknown) => void
+  const promise = new Promise<T>((done, fail) => {
     resolve = done
+    reject = fail
   })
-  return { promise, resolve }
+  return { promise, resolve, reject }
 }
 
 describe('relationship navigation and scoped requests', () => {
@@ -186,6 +195,78 @@ describe('relationship navigation and scoped requests', () => {
     act(() => result.current.selectGroup('shared'))
     expect(result.current.filterGroupId).toBeNull()
     expect(result.current.groups.find(group => group.id === 'group-gamma')?.kbCount).toBe(0)
+  })
+  it('clears a revoked catalog-only selection when a refresh revalidates it', async () => {
+    const { ApiError } = jest.requireMock('@/apis/client')
+    mockGetAllGrouped.mockResolvedValue(dataset())
+    const { result } = renderHook(() => useKnowledgeSidebar())
+    await waitFor(() => expect(result.current.hasLoaded).toBe(true))
+    jest.mocked(getKnowledgeBase).mockResolvedValueOnce({ id: 9 } as never)
+    await act(async () => result.current.selectKb({ id: 9, name: 'Catalog only' } as never, true))
+    expect(result.current.selectedKb?.id).toBe(9)
+
+    // A transient failure keeps the selection; a confirmed denial clears it.
+    jest.mocked(getKnowledgeBase).mockRejectedValueOnce(new ApiError('offline', 500))
+    await act(async () => result.current.refreshAll())
+    expect(result.current.selectedKb?.id).toBe(9)
+    jest.mocked(getKnowledgeBase).mockRejectedValueOnce(new ApiError('gone', 404))
+    await act(async () => result.current.refreshAll())
+    expect(result.current.selectedKb).toBeNull()
+    expect(result.current.selectedKbId).toBeNull()
+    // The workspace shows an unavailable state that Retry can redo.
+    expect(result.current.detailRequest).toEqual({ kbId: 9, status: 'error' })
+  })
+  it('finishes grouped loading before a catalog-only revalidation settles', async () => {
+    mockGetAllGrouped.mockResolvedValue(dataset())
+    const { result } = renderHook(() => useKnowledgeSidebar())
+    await waitFor(() => expect(result.current.hasLoaded).toBe(true))
+    jest.mocked(getKnowledgeBase).mockResolvedValueOnce({ id: 9 } as never)
+    await act(async () => result.current.selectKb({ id: 9, name: 'Catalog only' } as never, true))
+    const detail = pending<never>()
+    jest.mocked(getKnowledgeBase).mockReturnValueOnce(detail.promise)
+    await act(async () => result.current.refreshAll())
+    expect(result.current.isGroupsLoading).toBe(false)
+    expect(result.current.selectedKb?.id).toBe(9)
+    await act(async () => detail.resolve({ id: 9 } as never))
+    expect(result.current.selectedKb?.id).toBe(9)
+  })
+  it('ignores a delayed denial from a refresh that predates a newer selection', async () => {
+    const { ApiError } = jest.requireMock('@/apis/client')
+    mockGetAllGrouped.mockResolvedValue(dataset())
+    const { result } = renderHook(() => useKnowledgeSidebar())
+    await waitFor(() => expect(result.current.hasLoaded).toBe(true))
+    jest.mocked(getKnowledgeBase).mockResolvedValue({ id: 9 } as never)
+    await act(async () => result.current.selectKb({ id: 9, name: 'Catalog only' } as never, true))
+    const stale = pending<never>()
+    jest.mocked(getKnowledgeBase).mockReturnValueOnce(stale.promise)
+    await act(async () => result.current.refreshAll())
+    // Select another library and then the first one again before the old
+    // refresh answers.
+    jest.mocked(getKnowledgeBase).mockResolvedValue({ id: 8 } as never)
+    await act(async () => result.current.selectKb({ id: 8, name: 'Other' } as never, true))
+    jest.mocked(getKnowledgeBase).mockResolvedValue({ id: 9 } as never)
+    await act(async () => result.current.selectKb({ id: 9, name: 'Catalog only' } as never, true))
+    await act(async () => stale.reject(Object.assign(new ApiError('gone', 404))))
+    expect(result.current.selectedKb?.id).toBe(9)
+  })
+  it('names the space of a library shared from a group the user has not joined', async () => {
+    const data = dataset()
+    data.personal.shared_with_me.push(
+      row(5, { namespace: 'unjoined', group_id: 'unjoined', group_name: 'Unjoined' })
+    )
+    mockGetAllGrouped.mockResolvedValue(data)
+    const { result } = renderHook(() => useKnowledgeSidebar())
+    await waitFor(() => expect(result.current.hasLoaded).toBe(true))
+    const grouped = result.current.allKnowledgeBasesWithGroupInfo.find(kb => kb.id === 5)
+    expect(grouped).toBeDefined()
+    expect(grouped?.namespace_level ?? null).toBeNull()
+    const supplied = {
+      ...grouped!,
+      namespace_level: 'group' as const,
+      namespace_display_name: 'Unjoined Space',
+    }
+    expect(result.current.getKbGroupInfo(supplied).groupName).toBe('Unjoined Space')
+    expect(result.current.getKbGroupInfo(supplied).groupType).toBe('group')
   })
   it('applies the advanced switch consistently to identity and relationship counts', async () => {
     const data = dataset()

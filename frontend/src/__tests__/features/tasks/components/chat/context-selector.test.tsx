@@ -31,14 +31,20 @@ const mockGetOrganizationNamespace = jest.fn()
 const mockGetFolderTree = jest.fn()
 const mockListDocuments = jest.fn()
 const mockGetBoundKnowledgeBases = jest.fn()
+const mockGetKnowledgeCatalogPage = jest.fn()
 const mockGetDingTalkDocs = jest.fn()
 const mockGetDingTalkSyncStatus = jest.fn()
 const mockGetDingTalkWikispaceNodes = jest.fn()
 const mockGetDingTalkWikispaceSyncStatus = jest.fn()
 let mockIsMobile = false
+let mockCatalogUserId: number | undefined
+
+jest.mock('@/features/common/UserContext', () => ({
+  useUser: () => ({ user: mockCatalogUserId === undefined ? null : { id: mockCatalogUserId } }),
+}))
 
 const mockT = (key: string, options?: { count?: number }) =>
-  key === 'knowledge:picker.selectedCount' ? `${key}:${options?.count ?? 0}` : key
+  options?.count !== undefined ? `${key}:${options.count}` : key
 jest.mock('@/hooks/useTranslation', () => ({
   useTranslation: () => ({
     t: mockT,
@@ -64,6 +70,7 @@ jest.mock('@/apis/knowledge-base', () => ({
 
 jest.mock('@/apis/knowledge', () => ({
   getOrganizationNamespace: (...args: unknown[]) => mockGetOrganizationNamespace(...args),
+  getKnowledgeCatalogPage: (...args: unknown[]) => mockGetKnowledgeCatalogPage(...args),
   getFolderTree: (...args: unknown[]) => mockGetFolderTree(...args),
   listDocuments: (...args: unknown[]) => mockListDocuments(...args),
 }))
@@ -85,15 +92,46 @@ jest.mock('@/apis/dingtalk-doc', () => ({
   },
 }))
 
-jest.mock('@/components/ui/popover', () => ({
-  Popover: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
-  PopoverTrigger: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
-  PopoverContent: ({ children, side }: { children: React.ReactNode; side?: string }) => (
-    <div data-testid="context-selector-popover" data-side={side}>
-      {children}
-    </div>
-  ),
-}))
+jest.mock('@/components/ui/popover', () => {
+  const React = jest.requireActual<typeof import('react')>('react')
+  const PopoverState = React.createContext<{
+    open: boolean
+    setOpen?: (open: boolean) => void
+  }>({ open: false })
+  return {
+    Popover: ({
+      children,
+      open,
+      onOpenChange,
+    }: {
+      children: React.ReactNode
+      open: boolean
+      onOpenChange?: (open: boolean) => void
+    }) => (
+      <PopoverState.Provider value={{ open, setOpen: onOpenChange }}>
+        {children}
+      </PopoverState.Provider>
+    ),
+    PopoverTrigger: ({ children }: { children: React.ReactNode }) => {
+      const { open, setOpen } = React.useContext(PopoverState)
+      return <div onClick={() => setOpen?.(!open)}>{children}</div>
+    },
+    PopoverContent: ({
+      children,
+      side,
+      'data-testid': testId,
+    }: {
+      children: React.ReactNode
+      side?: string
+      'data-testid'?: string
+    }) =>
+      React.useContext(PopoverState).open ? (
+        <div data-testid={testId} data-side={side}>
+          {children}
+        </div>
+      ) : null,
+  }
+})
 
 jest.mock('@/components/ui/drawer', () => ({
   Drawer: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
@@ -206,6 +244,8 @@ function createAllGroupedResponse({
 describe('ContextSelector organization grouping', () => {
   beforeEach(() => {
     mockIsMobile = false
+    mockCatalogUserId = undefined
+    mockGetKnowledgeCatalogPage.mockReset()
     mockListKnowledgeBases.mockResolvedValue({ items: [] })
     mockGetBoundKnowledgeBases.mockResolvedValue({ items: [] })
     mockGetAllGroupedKnowledgeBases.mockResolvedValue(
@@ -264,7 +304,62 @@ describe('ContextSelector organization grouping', () => {
     })
   })
 
-  it('clears the knowledge-base search before showing its documents', async () => {
+  it('lists registered level sources and filters the catalog by level', async () => {
+    registerKnowledgeLevelSources([
+      {
+        key: 'personal',
+        labelKey: 'document.navigation.level.personal',
+        allowedBy: ['personal'],
+      },
+      {
+        key: 'company',
+        labelKey: 'document.navigation.level.company',
+        allowedBy: ['personal', 'group', 'organization'],
+      },
+    ])
+    mockCatalogUserId = 1
+    mockGetKnowledgeCatalogPage.mockResolvedValue({
+      items: [],
+      total: 0,
+      returned_count: 0,
+      limit: 50,
+      offset: 0,
+      has_more: false,
+      space_counts: {},
+      organization_count: 0,
+    })
+    try {
+      render(
+        <ContextSelector
+          open={true}
+          onOpenChange={jest.fn()}
+          selectedContexts={[]}
+          onSelect={jest.fn()}
+          onDeselect={jest.fn()}
+        >
+          <button>trigger</button>
+        </ContextSelector>
+      )
+      await waitFor(() => {
+        expect(screen.getByTestId('knowledge-picker-source-company')).toBeInTheDocument()
+      })
+      expect(screen.queryByTestId('knowledge-picker-source-group')).not.toBeInTheDocument()
+      expect(screen.getByText('document.navigation.level.company')).toBeInTheDocument()
+      fireEvent.click(screen.getByTestId('knowledge-picker-source-company'))
+      await waitFor(() => {
+        expect(mockGetKnowledgeCatalogPage).toHaveBeenCalledWith(
+          expect.objectContaining({ level: 'company' }),
+          expect.anything(),
+          expect.anything()
+        )
+        expect(mockGetKnowledgeCatalogPage.mock.calls[0][0]).not.toHaveProperty('space_level')
+      })
+    } finally {
+      registerKnowledgeLevelSources([])
+    }
+  })
+
+  it('keeps the library query separate from the document query', async () => {
     mockListDocuments.mockResolvedValue({
       items: [
         {
@@ -298,7 +393,8 @@ describe('ContextSelector organization grouping', () => {
     fireEvent.click(await screen.findByTestId('knowledge-picker-kb-1'))
 
     await waitFor(() => {
-      expect(search).toHaveValue('')
+      expect(search).toHaveValue('Org KB')
+      expect(screen.getByTestId('knowledge-picker-document-search')).toHaveValue('')
       expect(screen.getByTestId('knowledge-picker-document-node-document-21')).toBeInTheDocument()
     })
   })
@@ -353,10 +449,11 @@ describe('ContextSelector organization grouping', () => {
       expect(screen.getByTestId('context-selector-drawer')).toBeInTheDocument()
     })
     expect(screen.getByTestId('context-selector-selected-count')).toHaveTextContent(
-      'knowledge:picker.selectedCount:1'
+      'knowledge:picker.selectedDocuments:1'
     )
 
-    fireEvent.click(await screen.findByTestId('knowledge-picker-dingtalk-parent'))
+    fireEvent.click(screen.getByTestId('knowledge-picker-mobile-source'))
+    fireEvent.click(await screen.findByTestId('knowledge-picker-mobile-source-dingtalk'))
     expect(
       screen.getByTestId('knowledge-picker-responsive-dingtalk-wikispace').querySelector('svg')
     ).toHaveClass('lucide-book-open')
@@ -595,65 +692,85 @@ describe('ContextSelector organization grouping', () => {
     })
   })
 
-  it('shows group-chat bound knowledge bases even though they are filtered from normal lists', async () => {
-    const onSelect = jest.fn()
-    mockGetBoundKnowledgeBases.mockResolvedValue({
-      items: [
-        {
-          id: 77,
-          name: 'Bound KB',
-          namespace: 'team-space',
-          display_name: 'Bound KB',
-          description: 'Task bound docs',
-          document_count: 6,
-          bound_by: 'owner',
-          bound_at: '2026-01-01T00:00:00Z',
-        },
-      ],
-    })
-    mockGetAllGroupedKnowledgeBases.mockResolvedValue(
-      createAllGroupedResponse({
-        personal: [
-          createGroupedKnowledgeBase({
+  it.each(['grouped', 'catalog'] as const)(
+    'keeps group-chat bound knowledge bases usable with %s discovery',
+    async source => {
+      const onSelect = jest.fn()
+      let failCatalog: ((error: Error) => void) | undefined
+      if (source === 'catalog') {
+        mockCatalogUserId = 1
+        mockGetKnowledgeCatalogPage.mockImplementationOnce(
+          () =>
+            new Promise((_, reject) => {
+              failCatalog = reject
+            })
+        )
+      }
+      mockGetBoundKnowledgeBases.mockResolvedValue({
+        items: [
+          {
             id: 77,
             name: 'Bound KB',
             namespace: 'team-space',
+            display_name: 'Bound KB',
+            description: 'Task bound docs',
             document_count: 6,
-          }),
+            bound_by: 'owner',
+            bound_at: '2026-01-01T00:00:00Z',
+          },
         ],
       })
-    )
+      mockGetAllGroupedKnowledgeBases.mockResolvedValue(
+        createAllGroupedResponse({
+          personal: [
+            createGroupedKnowledgeBase({
+              id: 77,
+              name: 'Bound KB',
+              namespace: 'team-space',
+              document_count: 6,
+            }),
+          ],
+        })
+      )
 
-    render(
-      <ContextSelector
-        open={true}
-        onOpenChange={jest.fn()}
-        selectedContexts={[]}
-        onSelect={onSelect}
-        onDeselect={jest.fn()}
-        taskId={42}
-        isGroupChat={true}
-      >
-        <button>trigger</button>
-      </ContextSelector>
-    )
+      render(
+        <ContextSelector
+          open={true}
+          onOpenChange={jest.fn()}
+          selectedContexts={[]}
+          onSelect={onSelect}
+          onDeselect={jest.fn()}
+          taskId={42}
+          isGroupChat={true}
+        >
+          <button>trigger</button>
+        </ContextSelector>
+      )
 
-    await waitFor(() => {
-      expect(screen.getByText('picker.boundKnowledgeBases')).toBeInTheDocument()
-    })
-    expect(screen.getByTestId('knowledge-picker-kb-77')).toBeInTheDocument()
-
-    fireEvent.click(screen.getByTestId('knowledge-picker-kb-77'))
-    expect(onSelect).not.toHaveBeenCalled()
-    fireEvent.click(screen.getByTestId('knowledge-picker-kb-select-77'))
-    expect(onSelect).toHaveBeenCalledWith(
-      expect.objectContaining({
-        id: 77,
-        name: 'Bound KB',
-        type: 'knowledge_base',
+      await waitFor(() => {
+        expect(screen.getByText('picker.boundKnowledgeBases')).toBeInTheDocument()
       })
-    )
-  })
+      expect(screen.getByTestId('knowledge-picker-kb-77')).toBeInTheDocument()
+
+      if (source === 'catalog') {
+        await waitFor(() => expect(failCatalog).toBeDefined())
+        expect(screen.getByText('picker.loading')).toBeInTheDocument()
+        await act(async () => failCatalog?.(new Error('catalog offline')))
+        expect(await screen.findByRole('button', { name: 'picker.retry' })).toBeInTheDocument()
+      }
+
+      fireEvent.click(screen.getByTestId('knowledge-picker-kb-77'))
+      expect(onSelect).not.toHaveBeenCalled()
+      fireEvent.click(screen.getByTestId('knowledge-picker-kb-select-77'))
+      expect(onSelect).toHaveBeenCalledWith(
+        expect.objectContaining({
+          id: 77,
+          name: 'Bound KB',
+          type: 'knowledge_base',
+        })
+      )
+    }
+  )
 
   it('falls back to namespace when a group display name is missing', async () => {
     mockGetAllGroupedKnowledgeBases.mockResolvedValue(
@@ -1151,7 +1268,7 @@ describe('ContextSelector organization grouping', () => {
     await waitFor(() => {
       expect(screen.getByTestId('knowledge-picker-document-node-document-101')).toBeInTheDocument()
     })
-    fireEvent.change(screen.getByTestId('context-selector-knowledge-search-input'), {
+    fireEvent.change(screen.getByTestId('knowledge-picker-document-search'), {
       target: { value: 'Specs' },
     })
 
@@ -1223,7 +1340,7 @@ describe('ContextSelector organization grouping', () => {
       screen.getByTestId('knowledge-picker-document-node-document-101').querySelector('svg')
     ).toHaveClass('lucide-file-text', 'text-error')
 
-    fireEvent.change(screen.getByTestId('context-selector-knowledge-search-input'), {
+    fireEvent.change(screen.getByTestId('knowledge-picker-document-search'), {
       target: { value: 'Specs' },
     })
 
@@ -1289,7 +1406,7 @@ describe('ContextSelector organization grouping', () => {
       expect(mockListDocuments).toHaveBeenNthCalledWith(2, 1, { limit: 200, offset: 200 })
     })
 
-    fireEvent.change(screen.getByTestId('context-selector-knowledge-search-input'), {
+    fireEvent.change(screen.getByTestId('knowledge-picker-document-search'), {
       target: { value: 'Beyond' },
     })
 
@@ -1715,3 +1832,4 @@ describe('ContextSelector organization grouping', () => {
     expect(selected).toHaveBeenCalledTimes(1)
   })
 })
+import { registerKnowledgeLevelSources } from '@/features/knowledge/knowledgeLevelSources'

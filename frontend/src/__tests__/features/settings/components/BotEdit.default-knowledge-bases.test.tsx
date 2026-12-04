@@ -9,11 +9,92 @@ import { cloneElement, type ReactNode } from 'react'
 import BotEdit from '@/features/settings/components/BotEdit'
 import { botApis } from '@/apis/bots'
 import { knowledgeBaseApi } from '@/apis/knowledge-base'
+import {
+  getKnowledgeCatalogPage,
+  type KnowledgeCatalogFilters,
+  type KnowledgeCatalogPage,
+  type KnowledgeCatalogRow,
+} from '@/apis/knowledge'
 import { modelApis } from '@/apis/models'
 import { publicResourceApis } from '@/apis/publicResources'
 import { shellApis } from '@/apis/shells'
 import { fetchPublicSkillsList, fetchUnifiedSkillsList } from '@/apis/skills'
 import type { Bot } from '@/types/api'
+import type { AllGroupedKnowledgeResponse } from '@/types/knowledge'
+
+type GroupedLibrary = AllGroupedKnowledgeResponse['personal']['created_by_me'][number]
+
+/** Mirror the catalog contract so editors with a loaded user validate against the same libraries. */
+function toCatalogRows(grouped: AllGroupedKnowledgeResponse): KnowledgeCatalogRow[] {
+  const toRow = (
+    row: GroupedLibrary,
+    level: KnowledgeCatalogRow['namespace_level'],
+    label: string | null
+  ) => ({
+    id: row.id,
+    name: row.name,
+    description: row.description ?? null,
+    user_id: row.user_id,
+    namespace: row.namespace,
+    document_count: row.document_count,
+    created_at: row.created_at,
+    updated_at: row.updated_at,
+    kb_type: row.kb_type ?? 'notebook',
+    namespace_level: level,
+    namespace_display_name: label,
+  })
+  return [
+    ...grouped.personal.created_by_me.map(row => toRow(row, 'personal', null)),
+    ...grouped.personal.shared_with_me.map(row => toRow(row, 'personal', null)),
+    ...grouped.groups.flatMap(group =>
+      group.knowledge_bases.map(row =>
+        toRow(row, 'group', group.group_display_name || group.group_name)
+      )
+    ),
+    ...grouped.organization.knowledge_bases.map(row =>
+      toRow(
+        row,
+        'organization',
+        grouped.organization.display_name || grouped.organization.namespace
+      )
+    ),
+  ]
+}
+
+function catalogPage(
+  all: KnowledgeCatalogRow[],
+  filters: KnowledgeCatalogFilters
+): KnowledgeCatalogPage {
+  const query = filters.query.trim().toLowerCase()
+  const rows = all.filter(
+    row =>
+      (!filters.candidate_ids || filters.candidate_ids.includes(row.id)) &&
+      (!filters.binding_group ||
+        row.namespace === filters.binding_group ||
+        row.namespace_level === 'organization') &&
+      (!filters.space_namespace || row.namespace === filters.space_namespace) &&
+      (!filters.space_level || row.namespace_level === filters.space_level) &&
+      row.name.toLowerCase().includes(query)
+  )
+  const space_counts: Record<string, number> = {}
+  for (const row of rows) space_counts[row.namespace] = (space_counts[row.namespace] ?? 0) + 1
+  return {
+    items: rows,
+    total: rows.length,
+    returned_count: rows.length,
+    limit: 50,
+    offset: 0,
+    has_more: false,
+    space_counts,
+    organization_count: rows.filter(row => row.namespace_level === 'organization').length,
+  }
+}
+
+let mockCatalogUserId: number | undefined
+jest.mock('@/features/common/UserContext', () => ({
+  useUser: () => ({ user: mockCatalogUserId === undefined ? null : { id: mockCatalogUserId } }),
+}))
+jest.mock('@/apis/knowledge', () => ({ getKnowledgeCatalogPage: jest.fn() }))
 
 const mockTranslate = (key: string, options?: { count?: number }) => {
   const translations: Record<string, string> = {
@@ -291,6 +372,7 @@ async function renderBotEdit(
     setBots,
     onClose,
     toast,
+    rerender: () => view.rerender(cloneElement(form)),
     changeGroupName: async (groupName: string) => {
       await act(async () => view.rerender(cloneElement(form, { groupName })))
     },
@@ -299,6 +381,8 @@ async function renderBotEdit(
 
 describe('BotEdit default knowledge bases', () => {
   beforeEach(() => {
+    // Editors render with the current user loaded; the catalog is the candidate source.
+    mockCatalogUserId = 7
     mockedUpdateBot.mockReset()
     mockedCreateBot.mockReset()
     mockedCreateBot.mockResolvedValue({ id: 8 })
@@ -333,7 +417,7 @@ describe('BotEdit default knowledge bases', () => {
     mockedGetPublicModels.mockResolvedValue([{ name: 'gpt-4.1', type: 'public' }])
     mockedFetchUnifiedSkillsList.mockResolvedValue([])
     mockedFetchPublicSkillsList.mockResolvedValue([])
-    mockedKnowledgeBaseGrouped.mockResolvedValue({
+    const grouped: AllGroupedKnowledgeResponse = {
       personal: {
         created_by_me: [
           {
@@ -439,7 +523,13 @@ describe('BotEdit default knowledge bases', () => {
         group_count: 1,
         organization_count: 1,
       },
-    })
+    }
+    mockedKnowledgeBaseGrouped.mockResolvedValue(grouped)
+    const catalogRows = toCatalogRows(grouped)
+    jest
+      .mocked(getKnowledgeCatalogPage)
+      .mockReset()
+      .mockImplementation(filters => Promise.resolve(catalogPage(catalogRows, filters)))
     mockedUpdateBot.mockResolvedValue({
       id: 7,
       name: 'Bot Alpha',
@@ -713,6 +803,7 @@ describe('BotEdit default knowledge bases', () => {
         },
         secondary_model_name: 'planning-llm',
         secondary_model_namespace: 'default',
+        default_knowledge_base_refs: [],
       },
       {
         scope: 'public',
@@ -789,12 +880,13 @@ describe('BotEdit default knowledge bases', () => {
     })
   })
 
-  test('hides knowledge base selector for public Dify bots', async () => {
+  test('hides the knowledge base selector for public Dify bots without bindings', async () => {
     await renderBotEdit(
       {
         shell_name: 'Dify',
         shell_type: 'Dify',
         agent_config: {},
+        default_knowledge_base_refs: [],
       },
       { scope: 'public' }
     )
@@ -805,15 +897,83 @@ describe('BotEdit default knowledge bases', () => {
     expect(screen.queryByTestId('default-knowledge-base-trigger')).not.toBeInTheDocument()
   })
 
+  test.each(['personal', 'public Dify'] as const)(
+    'lets %s editors remove an unavailable binding before saving',
+    async editor => {
+      mockCatalogUserId = 7
+      jest.mocked(getKnowledgeCatalogPage).mockResolvedValue({
+        items: [],
+        total: 0,
+        returned_count: 0,
+        limit: 50,
+        offset: 0,
+        has_more: false,
+        space_counts: {},
+        organization_count: 0,
+      })
+      const dify = editor === 'public Dify'
+      await renderBotEdit(
+        dify
+          ? {
+              shell_name: 'Dify',
+              shell_type: 'Dify',
+              agent_config: {
+                env: {
+                  DIFY_API_KEY: 'dify-test-placeholder',
+                  DIFY_BASE_URL: 'https://example.test',
+                },
+              },
+            }
+          : {},
+        { scope: dify ? 'public' : 'personal' }
+      )
+
+      const chip = await screen.findByTestId('default-knowledge-base-chip-101')
+      await waitFor(() => expect(chip).toHaveTextContent('picker.invalidBinding'))
+      expect(screen.getByTestId('save-button')).toBeDisabled()
+      fireEvent.click(screen.getByTestId('default-knowledge-base-remove-101'))
+      fireEvent.click(screen.getByTestId('save-button'))
+      await waitFor(() =>
+        expect(dify ? mockedUpdatePublicBot : mockedUpdateBot).toHaveBeenCalledWith(
+          7,
+          expect.objectContaining({ default_knowledge_base_refs: [] })
+        )
+      )
+    }
+  )
+
+  test('keeps a successful empty catalog query separate from previous grouped results', async () => {
+    mockCatalogUserId = undefined
+    const { rerender } = await renderBotEdit()
+    fireEvent.click(screen.getByTestId('default-knowledge-base-trigger'))
+    expect(await screen.findByTestId('default-knowledge-base-option-202')).toBeInTheDocument()
+
+    mockCatalogUserId = 7
+    jest.mocked(getKnowledgeCatalogPage).mockResolvedValue({
+      items: [],
+      total: 0,
+      returned_count: 0,
+      limit: 50,
+      offset: 0,
+      has_more: false,
+      space_counts: {},
+      organization_count: 0,
+    })
+    rerender()
+    expect(await screen.findByText('No available knowledge bases')).toBeInTheDocument()
+    expect(screen.queryByTestId('default-knowledge-base-option-202')).not.toBeInTheDocument()
+  })
+
   test('shows only organization knowledge bases for public non-Dify bots', async () => {
     await renderBotEdit({}, { scope: 'public' })
 
     fireEvent.click(await screen.findByTestId('default-knowledge-base-trigger'))
 
-    expect(screen.getByTestId('default-knowledge-base-group-organization')).toBeInTheDocument()
-    expect(screen.queryByTestId('default-knowledge-base-group-personal')).not.toBeInTheDocument()
-    expect(screen.queryByTestId('default-knowledge-base-group-group')).not.toBeInTheDocument()
-    expect(screen.getByText('Company-wide security guidance')).toBeInTheDocument()
+    expect(await screen.findByTestId('default-knowledge-base-option-303')).toBeInTheDocument()
+    expect(screen.queryByTestId('default-knowledge-base-option-101')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('default-knowledge-base-option-404')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('default-knowledge-base-option-202')).not.toBeInTheDocument()
+    expect(await screen.findByText('Company-wide security guidance')).toBeInTheDocument()
   })
 
   test('shows only current group and organization knowledge bases for group bots', async () => {
@@ -827,11 +987,12 @@ describe('BotEdit default knowledge bases', () => {
 
     fireEvent.click(await screen.findByTestId('default-knowledge-base-trigger'))
 
-    expect(screen.queryByTestId('default-knowledge-base-group-personal')).not.toBeInTheDocument()
-    expect(screen.getByTestId('default-knowledge-base-group-group')).toBeInTheDocument()
-    expect(screen.getByTestId('default-knowledge-base-group-organization')).toBeInTheDocument()
-    expect(screen.getByText('Ops guides')).toBeInTheDocument()
-    expect(screen.getByText('Company-wide security guidance')).toBeInTheDocument()
+    expect(await screen.findByTestId('default-knowledge-base-option-202')).toBeInTheDocument()
+    expect(screen.queryByTestId('default-knowledge-base-option-101')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('default-knowledge-base-option-404')).not.toBeInTheDocument()
+    expect(await screen.findByText('Ops guides')).toBeInTheDocument()
+    expect(await screen.findByText('Company-wide security guidance')).toBeInTheDocument()
+    expect(screen.queryByTestId('default-knowledge-base-option-505')).not.toBeInTheDocument()
     expect(screen.queryByText('Growth experiments')).not.toBeInTheDocument()
   })
 
@@ -843,7 +1004,8 @@ describe('BotEdit default knowledge bases', () => {
     'uses creation target $target when cloning from $source',
     async ({ source, scope, target }) => {
       await renderBotEdit(
-        { namespace: source },
+        // A personal binding is invalid for a team target; this case isolates the clone target.
+        { namespace: source, default_knowledge_base_refs: [] },
         { mode: 'clone', scope, groupName: scope === 'group' ? target : undefined }
       )
 
@@ -871,6 +1033,108 @@ describe('BotEdit default knowledge bases', () => {
     })
   })
 
+  test('checks retained knowledge bindings against the existing Bot source group', async () => {
+    mockCatalogUserId = 7
+    jest.mocked(getKnowledgeCatalogPage).mockResolvedValue({
+      items: [],
+      total: 0,
+      returned_count: 0,
+      limit: 50,
+      offset: 0,
+      has_more: false,
+      space_counts: {},
+      organization_count: 0,
+    })
+    await renderBotEdit({ namespace: 'existing-group' }, { scope: 'personal' })
+
+    const chip = await screen.findByTestId('default-knowledge-base-chip-101')
+    await waitFor(() =>
+      expect(getKnowledgeCatalogPage).toHaveBeenCalledWith(
+        expect.objectContaining({ binding_group: 'existing-group', candidate_ids: [101] }),
+        0,
+        expect.any(AbortSignal)
+      )
+    )
+    expect(chip).toHaveTextContent('picker.invalidBinding')
+    expect(screen.getByTestId('save-button')).toBeDisabled()
+    fireEvent.click(screen.getByTestId('default-knowledge-base-remove-101'))
+    await waitFor(() => expect(screen.getByTestId('save-button')).toBeEnabled())
+  })
+
+  test('keeps a retained conflict and blocks save when revalidation fails', async () => {
+    mockCatalogUserId = 7
+    const emptyPage = {
+      items: [],
+      total: 0,
+      returned_count: 0,
+      limit: 50,
+      offset: 0,
+      has_more: false,
+      space_counts: {},
+      organization_count: 0,
+    }
+    const catalog = jest.mocked(getKnowledgeCatalogPage)
+    catalog
+      .mockResolvedValueOnce(emptyPage)
+      .mockRejectedValueOnce(new Error('Catalog temporarily unavailable'))
+      .mockResolvedValue(emptyPage)
+
+    await renderBotEdit({
+      namespace: 'existing-group',
+      default_knowledge_base_refs: [
+        { id: 101, name: 'First' },
+        { id: 102, name: 'Retained' },
+      ],
+    })
+    const retained = await screen.findByTestId('default-knowledge-base-chip-102')
+    await waitFor(() => expect(retained).toHaveTextContent('picker.invalidBinding'))
+    fireEvent.click(screen.getByTestId('default-knowledge-base-remove-101'))
+    expect(retained).toHaveTextContent('picker.invalidBinding')
+    expect(screen.getByTestId('save-button')).toBeDisabled()
+
+    const retry = await screen.findByRole('button', { name: 'common:actions.retry' })
+    expect(screen.getByTestId('save-button')).toBeDisabled()
+    fireEvent.click(retry)
+    await waitFor(() =>
+      expect(catalog).toHaveBeenLastCalledWith(
+        expect.objectContaining({ candidate_ids: [102] }),
+        0,
+        expect.any(AbortSignal)
+      )
+    )
+    await waitFor(() => expect(retry).not.toBeInTheDocument())
+    expect(retained).toHaveTextContent('picker.invalidBinding')
+    expect(screen.getByTestId('save-button')).toBeDisabled()
+    fireEvent.click(screen.getByTestId('default-knowledge-base-remove-102'))
+    await waitFor(() => expect(screen.getByTestId('save-button')).toBeEnabled())
+  })
+
+  test('keeps save blocked until the current user can validate retained bindings', async () => {
+    mockCatalogUserId = undefined
+    jest.mocked(getKnowledgeCatalogPage).mockResolvedValue({
+      items: [],
+      total: 0,
+      returned_count: 0,
+      limit: 50,
+      offset: 0,
+      has_more: false,
+      space_counts: {},
+      organization_count: 0,
+    })
+    const { rerender } = await renderBotEdit()
+    const chip = await screen.findByTestId('default-knowledge-base-chip-101')
+    expect(chip).not.toHaveTextContent('picker.invalidBinding')
+    expect(screen.getByTestId('save-button')).toBeDisabled()
+    expect(getKnowledgeCatalogPage).not.toHaveBeenCalled()
+
+    mockCatalogUserId = 7
+    rerender()
+    await waitFor(() => expect(chip).toHaveTextContent('picker.invalidBinding'))
+    expect(screen.getByTestId('save-button')).toBeDisabled()
+    fireEvent.click(screen.getByTestId('default-knowledge-base-remove-101'))
+    await waitFor(() => expect(screen.getByTestId('save-button')).toBeEnabled())
+  })
+
   test('uses creation scope without a source Bot', async () => {
     await renderBotEdit({}, { mode: 'new', scope: 'group', groupName: 'target-group' })
     expect(mockedFetchUnifiedSkillsList).not.toHaveBeenCalled()
@@ -892,9 +1156,13 @@ describe('BotEdit default knowledge bases', () => {
     expect(screen.getByTestId('default-knowledge-base-popover')).toBeInTheDocument()
     expect(screen.getByTestId('default-knowledge-base-search-input')).toBeInTheDocument()
 
-    expect(screen.getByTestId('default-knowledge-base-group-personal')).toBeInTheDocument()
-    expect(screen.getAllByTestId('default-knowledge-base-group-group')).toHaveLength(2)
-    expect(screen.getByTestId('default-knowledge-base-group-organization')).toBeInTheDocument()
+    expect(await screen.findByTestId('default-knowledge-base-option-303')).toBeInTheDocument()
+    // The catalog list keeps the already-bound library visible but disabled.
+    expect(screen.getAllByTestId(/^default-knowledge-base-option-/)).toHaveLength(5)
+    expect(screen.getByTestId('default-knowledge-base-option-101')).toHaveAttribute(
+      'aria-disabled',
+      'true'
+    )
 
     expect(screen.getByText('Ops guides')).toBeInTheDocument()
     expect(screen.getByText('Company-wide security guidance')).toBeInTheDocument()
@@ -938,6 +1206,8 @@ describe('BotEdit default knowledge bases', () => {
     fireEvent.change(searchInput, { target: { value: 'Runbooks' } })
     fireEvent.click(await screen.findByTestId('default-knowledge-base-option-202'))
 
+    // A newly added binding is revalidated before the save is allowed.
+    await waitFor(() => expect(screen.getByTestId('save-button')).toBeEnabled())
     fireEvent.click(screen.getByTestId('save-button'))
 
     await waitFor(() => {

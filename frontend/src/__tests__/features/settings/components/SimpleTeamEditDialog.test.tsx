@@ -291,6 +291,38 @@ jest.mock('@/features/settings/components/knowledge/KnowledgeBaseMultiSelector',
   ),
 }))
 
+// Saving waits for binding validation, so the editor needs a loaded user and a catalog.
+jest.mock('@/features/common/UserContext', () => ({
+  useUser: () => ({ user: { id: 7, role: 'user', username: 'agent-editor' }, isLoading: false }),
+}))
+jest.mock('@/apis/knowledge', () => ({
+  ...jest.requireActual('@/apis/knowledge'),
+  getKnowledgeCatalogPage: jest.fn(async () => ({
+    items: [
+      {
+        id: 10,
+        name: 'Product Docs',
+        description: null,
+        user_id: 7,
+        namespace: 'default',
+        document_count: 1,
+        kb_type: 'notebook',
+        created_at: '2026-04-02T00:00:00Z',
+        updated_at: '2026-04-02T00:00:00Z',
+        namespace_level: 'personal',
+        namespace_display_name: null,
+      },
+    ],
+    total: 1,
+    returned_count: 1,
+    limit: 50,
+    offset: 0,
+    has_more: false,
+    space_counts: { default: 1 },
+    organization_count: 0,
+  })),
+}))
+
 jest.mock('@/features/settings/components/McpConfigSection', () => {
   function MockMcpConfigSection() {
     return <div data-testid="mcp-config-section" />
@@ -1085,6 +1117,8 @@ describe('Simple TeamEditDialog', () => {
     fireEvent.change(screen.getByTestId('simple-prompt-textarea'), {
       target: { value: 'Answer with context.' },
     })
+    // The added binding is revalidated before Save is allowed.
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Save' })).toBeEnabled())
     fireEvent.click(screen.getByRole('button', { name: 'Save' }))
 
     await waitFor(() => {
@@ -1299,6 +1333,37 @@ describe('Simple TeamEditDialog', () => {
     })
   })
 
+  it('shows a retained binding conflict and opens its removal controls', async () => {
+    const team = makeTeam()
+    const bot = makeBot({
+      default_knowledge_base_refs: [{ id: 11, name: 'Revoked Library' }],
+    })
+
+    render(
+      <TeamEditDialog
+        open
+        onClose={jest.fn()}
+        teams={[team]}
+        setTeams={jest.fn()}
+        editingTeamId={team.id}
+        bots={[bot]}
+        setBots={jest.fn()}
+        toast={jest.fn()}
+      />
+    )
+
+    // The catalog never returns library 11, so the retained binding is invalid.
+    const conflict = await screen.findByRole('alert')
+    expect(conflict).toHaveTextContent(/invalidBinding|Unavailable/)
+    expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled()
+    expect(screen.getByTestId('simple-additional-capabilities-toggle')).toHaveAttribute(
+      'aria-expanded',
+      'true'
+    )
+    // The section content, including the removal controls, is rendered.
+    expect(screen.getByRole('button', { name: 'Add knowledge' })).toBeInTheDocument()
+  })
+
   it('loads writable groups when no group list is provided', async () => {
     const team = makeTeam()
     ;(listGroups as jest.Mock).mockResolvedValueOnce({
@@ -1336,7 +1401,8 @@ describe('Simple TeamEditDialog', () => {
     expect(await screen.findByTestId('capability-scope-group-engineering')).toBeInTheDocument()
     expect(screen.queryByTestId('capability-scope-group-readers')).not.toBeInTheDocument()
 
-    fireEvent.click(screen.getByTestId('capability-scope-group-engineering'))
+    const group = screen.getByTestId('capability-scope-group-engineering')
+    if (group.getAttribute('aria-checked') !== 'true') fireEvent.click(group)
     fireEvent.click(screen.getByRole('button', { name: 'Save' }))
 
     await waitFor(() => {
@@ -1377,7 +1443,12 @@ describe('Simple TeamEditDialog', () => {
       target: { value: 'New group agent' },
     })
     fireEvent.click(screen.getByTestId('capability-scope-team'))
-    fireEvent.click(screen.getByTestId('capability-scope-group-engineering'))
+    const group = screen.getByTestId('capability-scope-group-engineering')
+    expect(group).toHaveAttribute('aria-checked', 'true')
+    fireEvent.click(group)
+    expect(group).toHaveAttribute('aria-checked', 'false')
+    expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled()
+    fireEvent.click(group)
     fireEvent.click(screen.getByRole('button', { name: 'Save' }))
 
     await waitFor(() => {

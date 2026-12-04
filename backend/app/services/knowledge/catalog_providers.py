@@ -1,0 +1,137 @@
+# SPDX-FileCopyrightText: 2025 Weibo, Inc.
+#
+# SPDX-License-Identifier: Apache-2.0
+
+"""Deployment hooks for the native knowledge catalog.
+
+The defaults apply direct-access visibility and namespace levels. A deployment
+with another authorization or level model registers its implementations at
+startup, so the catalog contract stays independent of providers.
+"""
+
+from collections.abc import Callable
+from dataclasses import dataclass
+from typing import Any
+
+from sqlalchemy.orm import Query, Session
+
+from app.schemas.knowledge import ResourceScope
+from app.services.knowledge.namespace_utils import (
+    classify_namespace_level,
+    load_active_namespace_map,
+)
+
+
+@dataclass(frozen=True)
+class CatalogAccess:
+    """Authorized candidate rows plus the context a binding filter needs."""
+
+    query: Query | None
+    context: Any
+    organization_names: frozenset[str]
+
+
+CatalogAccessResolver = Callable[
+    [Session, int, tuple[int, ...], ResourceScope, str | None], CatalogAccess
+]
+BindingGroupFilter = Callable[[Session, Query, CatalogAccess, str], Query]
+CatalogLevel = str
+LevelClassifier = Callable[
+    [Session, list[tuple[int, str]]], dict[int, tuple[CatalogLevel, str | None]]
+]
+
+
+def resolve_direct_access(
+    db: Session,
+    user_id: int,
+    candidate_ids: tuple[int, ...],
+    scope: ResourceScope,
+    group_name: str | None,
+) -> CatalogAccess:
+    # Imported lazily so deployments that replace this default can import the
+    # hooks without the direct-access helpers.
+    from app.services.knowledge.knowledge_visibility_query import (
+        apply_direct_access_filter,
+        build_direct_access_query_context,
+        build_knowledge_base_visibility_query,
+    )
+
+    context = build_direct_access_query_context(db, user_id)
+    query = build_knowledge_base_visibility_query(
+        db,
+        user_id=user_id,
+        scope=scope,
+        group_name=group_name,
+        permission_context=context,
+    )
+    if query is not None:
+        # Visibility predicates use EXISTS and the base query has one row per Kind.
+        query = apply_direct_access_filter(db, query, user_id, context)
+    return CatalogAccess(
+        query=query, context=context, organization_names=context.organization_names
+    )
+
+
+def filter_direct_access_binding_group(
+    db: Session, query: Query, access: CatalogAccess, group_name: str
+) -> Query:
+    from app.services.knowledge.knowledge_visibility_query import (
+        filter_knowledge_bases_for_agent_group,
+    )
+
+    return filter_knowledge_bases_for_agent_group(db, query, access.context, group_name)
+
+
+def classify_namespace_levels(
+    db: Session, rows: list[tuple[int, str]]
+) -> dict[int, tuple[CatalogLevel, str | None]]:
+    namespaces = load_active_namespace_map(db, {namespace for _, namespace in rows})
+    return {
+        knowledge_base_id: (
+            classify_namespace_level(namespace, namespaces.get(namespace)),
+            None,
+        )
+        for knowledge_base_id, namespace in rows
+    }
+
+
+_access_resolver: CatalogAccessResolver = resolve_direct_access
+_binding_group_filter: BindingGroupFilter = filter_direct_access_binding_group
+_level_classifier: LevelClassifier = classify_namespace_levels
+
+
+def register_catalog_access(
+    resolver: CatalogAccessResolver, binding_group_filter: BindingGroupFilter
+) -> None:
+    """Route catalog authorization and group eligibility through a deployment."""
+    global _access_resolver, _binding_group_filter
+    _access_resolver = resolver
+    _binding_group_filter = binding_group_filter
+
+
+def register_catalog_level_classifier(classifier: LevelClassifier) -> None:
+    """Map authorized catalog rows onto the deployment's presentation levels."""
+    global _level_classifier
+    _level_classifier = classifier
+
+
+def resolve_catalog_access(
+    db: Session,
+    user_id: int,
+    candidate_ids: tuple[int, ...],
+    scope: ResourceScope,
+    group_name: str | None,
+) -> CatalogAccess:
+    return _access_resolver(db, user_id, candidate_ids, scope, group_name)
+
+
+def filter_catalog_binding_group(
+    db: Session, query: Query, access: CatalogAccess, group_name: str
+) -> Query:
+    return _binding_group_filter(db, query, access, group_name)
+
+
+def classify_catalog_levels(
+    db: Session, rows: list[tuple[int, str]]
+) -> dict[int, tuple[CatalogLevel, str | None]]:
+    return _level_classifier(db, rows)
