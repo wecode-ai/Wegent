@@ -12,6 +12,7 @@ import { waitForScenarioProgress } from '../modules/scenario-progress.mjs'
 import { createWorkbenchControlCollaboration } from '../modules/workbench-control-collaboration.mjs'
 import {
   findRuntimeWorkTask,
+  waitForCompletedOwnerTaskThread,
   waitForCompletedRuntimeTaskThread,
 } from '../modules/runtime-task-evidence.mjs'
 import {
@@ -40,6 +41,7 @@ const SOURCE_MESSAGE = `${SOURCE}: this conversation owns ${PR}`
 const CONTROLLER = 'WEWORK_CONTROL_CONTROLLER_E2E'
 const CREATED = 'WEWORK_CONTROL_CREATED_E2E'
 const CLOUD_CREATED = 'WEWORK_CONTROL_CLOUD_CREATED_E2E'
+const REMOTE_PROJECT_CREATED = 'WEWORK_CONTROL_REMOTE_PROJECT_CREATED_E2E'
 const CLOUD_FOLLOW_UP = 'WEWORK_CONTROL_CLOUD_FOLLOW_UP_E2E'
 const CLOUD_UI_FOLLOW_UP = 'WEWORK_CONTROL_CLOUD_UI_FOLLOW_UP_E2E'
 const RESOURCE_CONTENT = 'WEWORK_CONTROL_RESOURCE_CONTENT_E2E'
@@ -109,6 +111,7 @@ export function createDesktopScenario({ uiTimeoutMs, modelResponseTimeoutMs }) {
   const remoteIds = []
   const desktopTasks = new Map()
   const remoteOperationIds = new Map()
+  const cloudProjectCreations = []
   const remoteFollowUpRequests = new Map()
   let stage = 0
   let followUpRequests = 0
@@ -131,6 +134,46 @@ export function createDesktopScenario({ uiTimeoutMs, modelResponseTimeoutMs }) {
     return response.json()
   }
   const observed = []
+  const cloudProjectCreation = ({ message, title, options, deviceId, waitForOwner, onCreated }) => [
+    'create_conversation',
+    () => ({
+      message,
+      title,
+      project_space: { space_id: String(cloudProject.id), store: 'backend' },
+      options: options(),
+    }),
+    async value => {
+      const created = findValue(value, item => item.accepted === true && item.conversation_id)
+      assert.ok(created, 'Cloud project creation must return an accepted conversation')
+      assert.equal(created.deviceId, deviceId())
+      const task = await waitForOwner(created)
+      assert.ok(task, 'The owning Executor must retain the created project task')
+      assert.equal(normalize(task.workspacePath), normalize(created.workspacePath))
+      assert.ok(!['failed', 'cancelled'].includes(task.status))
+
+      const query = new URLSearchParams({ device_id: created.deviceId, task_id: created.taskId })
+      const response = await fetch(
+        `${cloud.backendUrl}/api/v1/runtime-tasks/cloud-context?${query}`,
+        {
+          headers: { Authorization: `Bearer ${cloud.authToken}` },
+          signal: AbortSignal.timeout(uiTimeoutMs),
+        }
+      )
+      assert.equal(response.status, 200, 'The Backend must return the owning project binding')
+      const binding = await response.json()
+      assert.ok(binding.id)
+      assert.equal(String(binding.cloud_project_id), String(cloudProject.id))
+      assert.equal(binding.device_id, created.deviceId)
+      assert.equal(binding.task_id, created.taskId)
+      assert.equal(binding.loop_item_id, null, 'A project-only task must not attach to an Issue')
+      cloudProjectCreations.push({
+        bindingId: binding.id,
+        deviceId: created.deviceId,
+        taskId: created.taskId,
+      })
+      await onCreated?.(created)
+    },
+  ]
   const steps = [
     [
       'get_control_context',
@@ -274,30 +317,23 @@ export function createDesktopScenario({ uiTimeoutMs, modelResponseTimeoutMs }) {
         assert.equal(conversation?.model_selection.options.collaborationMode, 'plan')
       },
     ],
-    [
-      'create_conversation',
-      () => ({
-        message: CLOUD_CREATED,
-        title: CLOUD_TITLE,
-        project_space: { space_id: String(cloudProject.id), store: 'backend' },
-        options: { attachmentIds: [attachment.id] },
-      }),
-      async value => {
-        const created = findValue(value, item => item.accepted === true && item.conversation_id)
-        assert.ok(created)
-        assert.equal(created.deviceId, sourceDeviceId)
+    cloudProjectCreation({
+      message: CLOUD_CREATED,
+      title: CLOUD_TITLE,
+      options: () => ({ attachmentIds: [attachment.id] }),
+      deviceId: () => sourceDeviceId,
+      async waitForOwner(created) {
         await waitForCompletedRuntimeTaskThread(
           localControl,
           created.taskId,
           modelResponseTimeoutMs
         )
-        const task = findRuntimeWorkTask(
+        return findRuntimeWorkTask(
           JSON.parse(await localControl.command('getLocalRuntimeWork', 'body')),
           created.taskId
         )
-        assert.ok(task, 'The owning Executor must retain the created APP task')
-        assert.equal(normalize(task.workspacePath), normalize(created.workspacePath))
-        assert.ok(!['failed', 'cancelled'].includes(task.status))
+      },
+      async onCreated(created) {
         cloudCreatedId = created.conversation_id
         cloudCreatedTaskId = created.taskId
         await waitForScenarioProgress(
@@ -307,7 +343,29 @@ export function createDesktopScenario({ uiTimeoutMs, modelResponseTimeoutMs }) {
           modelResponseTimeoutMs
         )
       },
-    ],
+    }),
+    cloudProjectCreation({
+      message: REMOTE_PROJECT_CREATED,
+      title: 'Control cloud project on remote Executor',
+      options: () => ({
+        deviceId: CLOUD_DEVICE_ID,
+        runtime: 'codex',
+        modelSelection: {
+          modelName: CLOUD_PUBLIC_MODEL_NAME,
+          modelType: 'public',
+          options: CLOUD_PUBLIC_MODEL_OPTIONS,
+        },
+      }),
+      deviceId: () => CLOUD_DEVICE_ID,
+      async waitForOwner(created) {
+        await waitForCompletedOwnerTaskThread(
+          id => cloudEnvironment.runtimeTask(id),
+          created.taskId,
+          modelResponseTimeoutMs
+        )
+        return cloudEnvironment.runtimeTask(created.taskId)
+      },
+    }),
     [
       'continue_conversation',
       () => ({
@@ -638,6 +696,8 @@ export function createDesktopScenario({ uiTimeoutMs, modelResponseTimeoutMs }) {
           assert.ok(deviceId, 'Remote continuation must retain its addressed device')
           remoteFollowUpRequests.set(deviceId, (remoteFollowUpRequests.get(deviceId) ?? 0) + 1)
           events = [assistantMessage('WEWORK_CONTROL_REMOTE_RESUMED'), responseCompleted(id)]
+        } else if (serialized.includes(REMOTE_PROJECT_CREATED)) {
+          events = [assistantMessage('WEWORK_CONTROL_REMOTE_PROJECT_READY'), responseCompleted(id)]
         } else if (serialized.includes(REMOTE_CREATED)) {
           events = [assistantMessage('WEWORK_CONTROL_REMOTE_READY'), responseCompleted(id)]
         } else if (serialized.includes(CLOUD_UI_FOLLOW_UP)) {
@@ -888,6 +948,7 @@ export function createDesktopScenario({ uiTimeoutMs, modelResponseTimeoutMs }) {
         scopedConversationId,
         scopedFollowUps,
         remoteIds,
+        cloudProjectCreations,
         stage,
         observed,
         followUpRequests,
