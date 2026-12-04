@@ -1,7 +1,7 @@
 import { gzipSync, strToU8 } from 'fflate'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { installReactNativeAbortGlobals } from '../../test/reactNativeAbortController'
-import { decodeMobileTranscriptGzip } from './mobileTranscriptTransfer'
+import { decodeMobileTranscriptGzip, TRANSCRIPT_TIMEOUT_MS } from './mobileTranscriptTransfer'
 import { RuntimeApi } from './runtimeApi'
 
 const config = {
@@ -38,6 +38,37 @@ afterEach(() => vi.unstubAllGlobals())
 beforeEach(installReactNativeAbortGlobals)
 
 describe('Mobile transcript routing', () => {
+  it('aborts a stalled App history read and lets a new read succeed', async () => {
+    vi.useFakeTimers()
+    try {
+      const fetch = vi.fn(
+        (_url: string, init: RequestInit) =>
+          new Promise<Response>((_resolve, reject) => {
+            init.signal?.addEventListener('abort', () => reject(new Error('aborted')), {
+              once: true,
+            })
+          })
+      )
+      vi.stubGlobal('fetch', fetch)
+      const api = new RuntimeApi(config, undefined, undefined, {
+        executeCommand: vi.fn(),
+        request: vi.fn(),
+        isAppDevice: () => true,
+      })
+      const rejection = expect(api.getTranscript(address)).rejects.toThrow('读取会话记录超时')
+      await vi.advanceTimersByTimeAsync(TRANSCRIPT_TIMEOUT_MS)
+      await rejection
+      expect(fetch.mock.calls[0][1].signal?.aborted).toBe(true)
+
+      fetch.mockResolvedValueOnce(new Response(JSON.stringify(transcript())))
+      const recovered = await api.getTranscript(address)
+      expect(recovered.messages[0]?.content).toBe('子代理完成 🙂')
+      expect(fetch.mock.calls[1][1].signal?.aborted).toBe(false)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('uses the PC Backend endpoint for the latest and older pages of App tasks', async () => {
     const appAddress = { ...address, deviceId: 'app-record-11' }
     const fetch = vi

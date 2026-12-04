@@ -426,15 +426,8 @@ function completeAssistantOutput(
   }
   const blocks = message.blocks || blocksById.size ? [...blocksById.values()] : undefined
   if (content?.trim()) {
-    const id = resolveCompletedAssistantItemId(
-      items,
-      message.subtaskId,
-      itemId,
-      content,
-      item => {
-        const block = item.type === 'block' ? blocksById.get(item.id) : undefined
-        return block?.type === 'text' ? block.content : undefined
-      }
+    const id = resolveCompletedAssistantItemId(items, message.subtaskId, itemId, content, item =>
+      item.type === 'block' ? blocksById.get(item.id) : undefined
     )
     if (id) items = upsertDisplayItem(items, { id, type: 'assistant_text', content })
   }

@@ -3,6 +3,7 @@ import { readRuntimeTranscript } from '../../../packages/chat-core/src/runtime-t
 import { gunzipSync, strFromU8 } from 'fflate'
 
 export const TRANSCRIPT_PAGE_SIZE = 5
+export const TRANSCRIPT_TIMEOUT_MS = 15_000
 
 const crcTable = Uint32Array.from({ length: 256 }, (_, index) => {
   let value = index

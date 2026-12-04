@@ -23,7 +23,11 @@ import type {
   DeviceInfo,
 } from '@/types/runtime'
 import type { RuntimeSessionConfig } from './backendConfig'
-import { readMobileRuntimeTranscript, TRANSCRIPT_PAGE_SIZE } from './mobileTranscriptTransfer'
+import {
+  readMobileRuntimeTranscript,
+  TRANSCRIPT_PAGE_SIZE,
+  TRANSCRIPT_TIMEOUT_MS,
+} from './mobileTranscriptTransfer'
 import { decodeRuntimeResult } from './runtimeRpcResult'
 import { mobileAbortError, throwIfAborted } from './mobileAbort'
 import { isPhoneLocalDeviceId, type LocalRuntime } from './localRuntime'
@@ -35,7 +39,6 @@ import type {
 const RUNTIME_NAMESPACE = '/wework-runtime'
 const RUNTIME_EVENT = 'runtime:event'
 const REQUEST_EVENT = 'runtime:request'
-const TRANSCRIPT_TIMEOUT_MS = 15_000
 const REQUEST_TIMEOUT_MS = 75_000
 
 type Listener = (event: RuntimeStreamEvent) => void

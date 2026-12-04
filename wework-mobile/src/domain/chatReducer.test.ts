@@ -814,6 +814,31 @@ describe('chatReducer', () => {
     ])
   })
 
+  it('renders an independent final reply after a streamed introduction and tool', () => {
+    const send = (
+      state: ReturnType<typeof chatReducer>,
+      name: string,
+      data: Record<string, unknown>
+    ) => stream(state, { name, payload: { subtaskId: 'turn', data } })
+    const introduction = send([], 'response.output_text.delta', {
+      itemId: 'intro',
+      delta: 'Checking.',
+    })
+    const command = send(introduction, 'response.block.created', {
+      block: { id: 'command', type: 'tool', tool_name: 'bash', status: 'done' },
+    })
+    const completion = { itemId: null, value: 'Final answer.' }
+    const completed = send(command, 'response.completed', completion)
+    const [message] = send(completed, 'response.completed', completion)
+
+    expect(message).toMatchObject({ status: 'completed', content: 'Checking.\n\nFinal answer.' })
+    expect(projectAssistantTimeline(message).segments).toMatchObject([
+      { kind: 'content', content: 'Checking.' },
+      { kind: 'processing', blocks: [{ id: 'command', status: 'done' }] },
+      { kind: 'content', content: 'Final answer.' },
+    ])
+  })
+
   it('keeps a running process truthful after turn completion and handles its late exit', () => {
     const command = {
       id: 'command',

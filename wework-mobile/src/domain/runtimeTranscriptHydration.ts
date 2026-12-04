@@ -3,22 +3,25 @@ import {
   eventBase,
   eventResult,
   idField,
+  optionalFiniteNumberField,
   recordField,
   stringField,
 } from '../../../packages/chat-core/src/response-api-decoder'
 import { normalizeBlockStatus, isTerminalBlockStatus } from './mobileProcessingBlocks'
-import { chatReducer, type ChatAction } from './chatReducer'
+import { appendDelta, chatReducer, type ChatAction } from './chatReducer'
 import type { ChatMessage, RuntimeTranscriptResponse } from '@/types/runtime'
 
 export function hydrateRuntimeTranscript(
   previous: ChatMessage[],
   transcript: RuntimeTranscriptResponse,
   buffered: ChatAction[],
-  loaded: boolean
+  loaded: boolean,
+  options: { superseded?: ReadonlySet<string>; changedThread?: boolean } = {}
 ): { messages: ChatMessage[]; resetPagination: boolean } {
-  const superseded = new Set(transcript.supersededTurnIds)
-  previous = previous.filter(message => !message.subtaskId || !superseded.has(message.subtaskId))
-  const snapshot = chatReducer([], { type: 'replace', messages: transcript.messages })
+  const superseded = options.superseded ?? new Set(transcript.supersededTurnIds)
+  previous = excludeSupersededMessages(previous, superseded)
+  const incoming = excludeSupersededMessages(transcript.messages, superseded)
+  const snapshot = chatReducer([], { type: 'replace', messages: incoming })
   const snapshotIds = new Set(snapshot.map(message => message.id))
   // Disjoint pages cannot validate cached history or its pagination cursor.
   const firstOverlap = previous.findIndex(message => snapshotIds.has(message.id))
@@ -41,7 +44,7 @@ export function hydrateRuntimeTranscript(
   )
   let messages = chatReducer(retained, {
     type: 'merge-latest',
-    messages: transcript.messages,
+    messages: incoming,
   })
   const statusByTurn = new Map<string, ChatMessage['status']>()
   const runningCommands = new Map<string, Set<string>>()
@@ -55,23 +58,111 @@ export function hydrateRuntimeTranscript(
       runningCommands.set(message.subtaskId, commands)
     }
   }
+  const observedText = indexAssistantText(previous)
+  const snapshotText = indexAssistantText(snapshot)
   for (const action of buffered) {
     if (action.type === 'stream') {
-      const data = eventResult(action.event.payload)
-      const { subtaskId } = eventBase(action.event.payload, data)
-      if (subtaskId && superseded.has(subtaskId)) continue
+      const { name, payload } = action.event
+      const data = eventResult(payload)
+      const { subtaskId, threadId } = transcriptEventIdentity(action)
+      if (
+        (subtaskId && superseded.has(subtaskId)) ||
+        (threadId && transcript.threadId && threadId !== transcript.threadId) ||
+        (options.changedThread && !threadId && (!subtaskId || !snapshotTurns.has(subtaskId)))
+      )
+        continue
       const turnStatus = subtaskId ? statusByTurn.get(subtaskId) : undefined
       const settled = turnStatus === 'completed' || turnStatus === 'failed'
       if (
         subtaskId &&
         settled &&
-        !completesRunningCommand(action.event.name, data, runningCommands.get(subtaskId))
+        !completesRunningCommand(name, data, runningCommands.get(subtaskId))
       )
         continue
+      if (subtaskId && isTextDelta(name)) {
+        const replay = positionBufferedTextDelta(action, subtaskId, observedText, snapshotText)
+        if (replay) messages = chatReducer(messages, replay)
+        continue
+      }
     }
     messages = chatReducer(messages, action)
   }
   return { messages, resetPagination }
+}
+
+export function transcriptEventIdentity(action: Extract<ChatAction, { type: 'stream' }>) {
+  const { payload } = action.event
+  const data = eventResult(payload)
+  return {
+    subtaskId: eventBase(payload, data).subtaskId,
+    threadId:
+      idField(payload, 'threadId') ??
+      idField(payload, 'thread_id') ??
+      idField(data, 'threadId') ??
+      idField(data, 'thread_id'),
+  }
+}
+
+export function excludeSupersededMessages<
+  T extends { subtaskId?: string | number | null; turnId?: string | number | null },
+>(messages: T[], superseded: ReadonlySet<string>): T[] {
+  if (superseded.size === 0) return messages
+  return messages.filter(
+    message => !superseded.has(String(message.turnId ?? message.subtaskId ?? ''))
+  )
+}
+
+function isTextDelta(name: string): boolean {
+  return name === 'response.output_text.delta' || name === 'response.refusal.delta'
+}
+
+function positionBufferedTextDelta(
+  action: Extract<ChatAction, { type: 'stream' }>,
+  subtaskId: string,
+  observedText: Map<string, string>,
+  snapshotText: ReadonlyMap<string, string>
+): ChatAction | undefined {
+  const { name, payload } = action.event
+  const data = eventResult(payload)
+  const itemId = idField(data, 'itemId') ?? idField(data, 'item_id') ?? `text-${subtaskId}`
+  const key = textKey(subtaskId, itemId)
+  const observed = observedText.get(key)
+  const offset =
+    optionalFiniteNumberField(data, 'block_offset') ??
+    optionalFiniteNumberField(payload, 'offset') ??
+    optionalFiniteNumberField(data, 'offset')
+  const delta = stringField(data, 'delta') ?? ''
+  if (observed !== undefined || offset === 0)
+    observedText.set(key, appendDelta(observed ?? '', delta, offset))
+  if (offset !== undefined || !snapshotText.has(key)) return action
+  // Only the pre-read stream can place an append relative to already persisted text.
+  if (observed === undefined) return undefined
+  return {
+    type: 'stream',
+    event: {
+      name,
+      payload: { ...payload, data: { ...data, block_offset: Array.from(observed).length } },
+    },
+  }
+}
+
+function textKey(turnId: string, itemId: string): string {
+  return JSON.stringify([turnId, itemId])
+}
+
+function indexAssistantText(messages: ChatMessage[]): Map<string, string> {
+  const index = new Map<string, string>()
+  for (const message of messages) {
+    if (message.role !== 'assistant' || !message.subtaskId) continue
+    for (const block of message.blocks ?? []) {
+      if (block.type === 'text') index.set(textKey(message.subtaskId, block.id), block.content)
+    }
+    for (const item of message.runtimeDisplayItems ?? []) {
+      if (item.type === 'assistant_text')
+        index.set(textKey(message.subtaskId, item.id), item.content)
+    }
+  }
+  return index
 }
 
 function completesRunningCommand(

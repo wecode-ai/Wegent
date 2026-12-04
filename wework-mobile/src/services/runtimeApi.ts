@@ -33,7 +33,11 @@ import { loadRuntimeFileChangesDiff } from '../../../packages/chat-core/src/runt
 import type { TurnFileChangesSummary } from '../../../packages/chat-core/src/runtime'
 import type { RuntimeTranscriptResponse as CoreTranscript } from '../../../packages/chat-core/src/runtime'
 import { projectMobileRuntimeTranscript } from '@/domain/runtimeTranscript'
-import { readMobileRuntimeTranscript, TRANSCRIPT_PAGE_SIZE } from './mobileTranscriptTransfer'
+import {
+  readMobileRuntimeTranscript,
+  TRANSCRIPT_PAGE_SIZE,
+  TRANSCRIPT_TIMEOUT_MS,
+} from './mobileTranscriptTransfer'
 import { recordMobileDiagnostic } from './mobileDiagnostics'
 import { mobileAbortError, throwIfAborted } from './mobileAbort'
 import type { RuntimeStream } from './runtimeStream'
@@ -930,16 +934,24 @@ export class RuntimeApi {
     options: { beforeCursor?: string } = {}
   ): Promise<RuntimeTranscriptResponse> {
     if (this.runtime?.isAppDevice?.(address.deviceId)) {
-      const response = await this.readBackendTranscript({
-        ...address,
-        limit: TRANSCRIPT_PAGE_SIZE,
-        ...options,
-      })
-      recordMobileDiagnostic('[MobileTranscript] App page received', {
-        turns: response.turns?.length,
-        before: Boolean(options.beforeCursor),
-      })
-      return projectMobileRuntimeTranscript(response)
+      const controller = new AbortController()
+      const timeout = setTimeout(() => controller.abort(), TRANSCRIPT_TIMEOUT_MS)
+      try {
+        const response = await this.readBackendTranscript(
+          { ...address, limit: TRANSCRIPT_PAGE_SIZE, ...options },
+          controller.signal
+        )
+        recordMobileDiagnostic('[MobileTranscript] App page received', {
+          turns: response.turns?.length,
+          before: Boolean(options.beforeCursor),
+        })
+        return projectMobileRuntimeTranscript(response)
+      } catch (error) {
+        if (controller.signal.aborted) throw new Error('读取会话记录超时')
+        throw error
+      } finally {
+        clearTimeout(timeout)
+      }
     }
     if (!this.runtime?.getTranscript) throw new Error('Runtime connection is unavailable')
     return this.runtime.getTranscript(address, options)

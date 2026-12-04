@@ -68,6 +68,70 @@ describe('mobile conversation snapshots (PC hydration and cache contract)', () =
     })
   }
 
+  it('discards old-thread events and keeps new-thread events across a history read', async () => {
+    getTranscript.mockResolvedValueOnce({ ...page('old'), threadId: 'old-thread' })
+    await load()
+    const pending = deferred<RuntimeTranscriptResponse>()
+    getTranscript.mockReturnValueOnce(pending.promise)
+    let read!: Promise<unknown>
+    await act(() => {
+      read = state.reloadTranscript(first)
+      for (const threadId of ['old-thread', 'new-thread']) {
+        state.dispatchMessages({
+          type: 'stream',
+          event: {
+            name: 'response.output_text.delta',
+            payload: { threadId, subtaskId: threadId, data: { itemId: 'text', delta: threadId } },
+          },
+        })
+      }
+      state.dispatchMessages({
+        type: 'stream',
+        event: {
+          name: 'response.output_text.delta',
+          payload: { subtaskId: 'unidentified-old-turn', data: { delta: 'Late fragment' } },
+        },
+      })
+    })
+    await act(async () => {
+      pending.resolve({ ...page('new'), threadId: 'new-thread' })
+      await read
+    })
+    expect(state.messages.map(message => message.content)).toEqual(['new', 'new-thread'])
+  })
+
+  it('keeps superseded turns out of late older pages and stream updates', async () => {
+    await load()
+    const pending = deferred<RuntimeTranscriptResponse>()
+    getTranscript.mockReturnValueOnce(pending.promise)
+    let older!: Promise<void>
+    await act(() => {
+      older = state.loadMoreMessagesBefore()
+    })
+    getTranscript.mockResolvedValueOnce({
+      ...page('history', 'older'),
+      supersededTurnIds: ['removed'],
+    })
+    await act(async () => {
+      await state.reloadTranscript(first)
+    })
+    await act(async () => {
+      pending.resolve({
+        ...page(''),
+        messages: [{ id: 'stale', subtaskId: 'removed', role: 'assistant', content: 'Old turn' }],
+      })
+      await older
+      state.dispatchMessages({
+        type: 'stream',
+        event: {
+          name: 'response.output_text.delta',
+          payload: { subtaskId: 'removed', data: { itemId: 'text', delta: 'Late' } },
+        },
+      })
+    })
+    expect(state.messages.map(message => message.content)).toEqual(['history'])
+  })
+
   it('retries the failed older page by its own address without replacing the latest history', async () => {
     await load(first)
     getTranscript.mockRejectedValueOnce(new Error('older page failed'))
@@ -331,40 +395,82 @@ describe('mobile conversation snapshots (PC hydration and cache contract)', () =
     expect(state.messages).toMatchObject([{ content: 'Complete', status: 'completed' }])
   })
 
-  it('uses canonical snapshot text item IDs so overlapping deltas do not duplicate text', async () => {
+  it.each([3, undefined])(
+    'keeps canonical text when opening a conversation with a buffered delta (offset %s)',
+    async offset => {
+      const pending = deferred<RuntimeTranscriptResponse>()
+      getTranscript.mockReturnValue(pending.promise)
+      await open()
+      let read!: Promise<unknown>
+      await act(() => {
+        read = state.reloadTranscript(first)
+        state.dispatchMessages({
+          type: 'stream',
+          event: {
+            name: 'response.output_text.delta',
+            payload: { subtaskId: 'turn', data: { itemId: 'item', delta: 'lo', offset } },
+          },
+        })
+      })
+      await act(async () => {
+        pending.resolve({
+          ...page(''),
+          messages: [
+            {
+              id: 'runtime-view:turn:assistant',
+              role: 'assistant',
+              subtaskId: 'turn',
+              content: 'Hello',
+              status: 'streaming',
+              runtimeItems: [{ id: 'item', type: 'assistant_text', content: 'Hello' }],
+            },
+          ],
+        })
+        await read
+      })
+      expect(state.messages).toMatchObject([
+        { content: 'Hello', runtimeDisplayItems: [{ id: 'item', content: 'Hello' }] },
+      ])
+    }
+  )
+
+  it('reconciles unpositioned deltas against the observed text before refreshing', async () => {
+    const latest = (content: string): RuntimeTranscriptResponse => ({
+      ...page(''),
+      running: true,
+      messages: [
+        {
+          id: 'runtime-view:turn:assistant',
+          subtaskId: 'turn',
+          role: 'assistant',
+          status: 'streaming',
+          content,
+          runtimeItems: [{ id: 'reply', type: 'assistant_text', content }],
+        },
+      ],
+    })
+    getTranscript.mockResolvedValueOnce(latest('Hel'))
+    await load()
     const pending = deferred<RuntimeTranscriptResponse>()
-    getTranscript.mockReturnValue(pending.promise)
-    await open()
+    getTranscript.mockReturnValueOnce(pending.promise)
     let read!: Promise<unknown>
     await act(() => {
       read = state.reloadTranscript(first)
-      state.dispatchMessages({
-        type: 'stream',
-        event: {
-          name: 'response.output_text.delta',
-          payload: { subtaskId: 'turn', data: { itemId: 'item', delta: 'lo', offset: 3 } },
-        },
-      })
+      for (const delta of ['lo', '!']) {
+        state.dispatchMessages({
+          type: 'stream',
+          event: {
+            name: 'response.output_text.delta',
+            payload: { subtaskId: 'turn', data: { itemId: 'reply', delta } },
+          },
+        })
+      }
     })
     await act(async () => {
-      pending.resolve({
-        ...page(''),
-        messages: [
-          {
-            id: 'runtime-view:turn:assistant',
-            role: 'assistant',
-            subtaskId: 'turn',
-            content: 'Hello',
-            status: 'streaming',
-            runtimeItems: [{ id: 'item', type: 'assistant_text', content: 'Hello' }],
-          },
-        ],
-      })
+      pending.resolve(latest('Hello'))
       await read
     })
-    expect(state.messages).toMatchObject([
-      { content: 'Hello', runtimeDisplayItems: [{ id: 'item', content: 'Hello' }] },
-    ])
+    expect(state.messages.map(message => message.content)).toEqual(['Hello!'])
   })
 
   it('keeps a user before its streamed reply when a history read resolves during sending', async () => {

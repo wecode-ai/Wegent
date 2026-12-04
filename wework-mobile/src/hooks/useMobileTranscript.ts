@@ -2,7 +2,11 @@ import { useCallback, useEffect, useRef, useState, type RefObject } from 'react'
 
 import { chatReducer, type ChatAction } from '@/domain/chatReducer'
 import { runtimeTaskKey } from '@/domain/runtimeTaskLifecycle'
-import { hydrateRuntimeTranscript } from '@/domain/runtimeTranscriptHydration'
+import {
+  excludeSupersededMessages,
+  hydrateRuntimeTranscript,
+  transcriptEventIdentity,
+} from '@/domain/runtimeTranscriptHydration'
 import { requestUserInputResponseKey } from '../../../packages/chat-core/src/runtime-user-input'
 import type { RuntimeApi } from '@/services/runtimeApi'
 import { recordMobileDiagnostic } from '@/services/mobileDiagnostics'
@@ -21,6 +25,7 @@ interface ConversationSnapshot {
   touchedAt: number
   buffered: ChatAction[]
   paginationGeneration: number
+  supersededTurnIds: Set<string>
   settledInputs: Map<string, ChatAction>
   hydrationMessages?: ChatMessage[]
   pending?: Promise<RuntimeTranscriptResponse | null>
@@ -69,6 +74,7 @@ export function useMobileTranscript(
         touchedAt: Date.now(),
         buffered: [],
         paginationGeneration: 0,
+        supersededTurnIds: new Set(),
         settledInputs: new Map(),
       }
       entries.current.set(key, entry)
@@ -168,6 +174,14 @@ export function useMobileTranscript(
   const dispatchToAddress = useCallback(
     (address: RuntimeTaskAddress, action: ChatAction) => {
       const entry = entryFor(address)
+      if (action.type === 'stream') {
+        const { subtaskId, threadId } = transcriptEventIdentity(action)
+        if (subtaskId && entry.supersededTurnIds.has(subtaskId)) return
+        if (threadId && entry.threadId && threadId !== entry.threadId) {
+          if (entry.pending) entry.buffered.push(action)
+          return
+        }
+      }
       const key =
         action.type === 'user-input-response'
           ? requestUserInputResponseKey(action.response)
@@ -250,16 +264,18 @@ export function useMobileTranscript(
             entry.threadId && transcript.threadId && entry.threadId !== transcript.threadId
           )
           if (changedThread) entry.settledInputs.clear()
+          for (const id of transcript.supersededTurnIds ?? []) entry.supersededTurnIds.add(id)
           const hydrated = hydrateRuntimeTranscript(
             changedThread ? [] : (entry.hydrationMessages ?? entry.messages),
             transcript,
             entry.buffered,
-            entry.loaded
+            entry.loaded,
+            { superseded: entry.supersededTurnIds, changedThread }
           )
           entry.messages = hydrated.messages
           for (const settled of entry.settledInputs.values())
             entry.messages = chatReducer(entry.messages, settled)
-          if (!entry.loaded || hydrated.resetPagination) {
+          if (!entry.loaded || changedThread || hydrated.resetPagination) {
             entry.beforeCursor = transcript.beforeCursor ?? null
             entry.paginationGeneration += 1
             entry.older = undefined
@@ -312,18 +328,26 @@ export function useMobileTranscript(
         .getTranscript(address, { beforeCursor })
         .then(transcript => {
           if (!isCurrentPage()) return
+          if (entry.threadId && transcript.threadId && entry.threadId !== transcript.threadId)
+            return
           receive?.(transcript)
-          entry.messages = chatReducer(entry.messages, {
-            type: 'prepend',
-            messages: transcript.messages,
-          })
+          for (const id of transcript.supersededTurnIds ?? []) entry.supersededTurnIds.add(id)
+          const superseded = entry.supersededTurnIds
+          const prepend = {
+            type: 'prepend' as const,
+            messages: excludeSupersededMessages(transcript.messages, superseded),
+          }
+          entry.messages = chatReducer(
+            excludeSupersededMessages(entry.messages, superseded),
+            prepend
+          )
           for (const settled of entry.settledInputs.values())
             entry.messages = chatReducer(entry.messages, settled)
           if (entry.hydrationMessages) {
-            entry.hydrationMessages = chatReducer(entry.hydrationMessages, {
-              type: 'prepend',
-              messages: transcript.messages,
-            })
+            entry.hydrationMessages = chatReducer(
+              excludeSupersededMessages(entry.hydrationMessages, superseded),
+              prepend
+            )
           }
           entry.beforeCursor = transcript.beforeCursor ?? null
           entry.touchedAt = Date.now()

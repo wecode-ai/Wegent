@@ -262,6 +262,29 @@ test('completion without an item ID extends the streamed reply under its existin
   expect(projectRuntimeConversationTurns(completed)[0].content).toBe(content)
 })
 
+test('completion without an item ID follows the tool that separated it from streamed prose', () => {
+  const turn: RuntimeConversationTurn = {
+    id: 'turn',
+    status: 'streaming',
+    items: [
+      { id: 'intro', type: 'assistant_text', content: 'Checking.', createdAt: '2026-11-02' },
+      {
+        id: 'tool',
+        type: 'block',
+        block: { id: 'tool', type: 'tool', toolName: 'bash', status: 'done', createdAt: 1 },
+      },
+    ],
+  }
+  const completion = { type: 'assistant_done', subtaskId: 'turn', content } as const
+  const completed = reduceRuntimeConversationTurns([turn], completion)
+  const repeated = reduceRuntimeConversationTurns(completed, completion)
+
+  expect(repeated[0].items).toMatchObject([
+    ...turn.items,
+    { type: 'assistant_text', content },
+  ])
+})
+
 test.each(['assistant_chunk', 'assistant_done'] as const)(
   'a late %s process block cannot duplicate a native assistant item',
   type => {
