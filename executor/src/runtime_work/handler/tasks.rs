@@ -1238,19 +1238,19 @@ impl RuntimeWorkRpcHandler {
         let user = payload["userId"].as_i64().ok_or_else(|| {
             AppIpcError::new("permission_denied", "Assistant result has no owner")
         })?;
-        if !self.local_task_link(&task).is_some_and(|link| {
-            super::stand_in_role_delegation::owned_role_task(&link, user, &self.device_id)
+        let Some(parent) = self.local_task_link(&task).filter(|link| {
+            super::stand_in_role_delegation::owned_role_task(link, user, &self.device_id)
                 && !matches!(link.status.as_str(), "archived" | "cancelled")
                 && child.is_none_or(|child| {
                     super::super::stand_in_task_permissions::assistant_child_of(
                         child,
-                        &link,
+                        link,
                         &self.device_id,
                     )
                 })
-        }) {
+        }) else {
             return Ok(json!({"success": false, "accepted": false, "code": "owner_unavailable"}));
-        }
+        };
         let marker = super::stand_in_task_results::ASSISTANT_RESULT_CHILD;
         if let Some(fields) = payload.as_object_mut() {
             fields.remove(marker);
@@ -1265,6 +1265,12 @@ impl RuntimeWorkRpcHandler {
             .await?
         {
             return Ok(receipt);
+        }
+        if let Some(child) = child {
+            self.store
+                .stage_assistant_branch_result(&parent, child, command)
+                .await
+                .map_err(|error| AppIpcError::new("runtime_task_save_failed", error.to_string()))?;
         }
         self.send_message_with_activity_checks(payload, true, None, true, None, None)
             .await
@@ -2100,6 +2106,11 @@ impl RuntimeWorkRpcHandler {
         request.extra.remove(marker);
         if let Some(child) = assistant_result_child {
             request.extra.insert(marker.into(), json!(child));
+        }
+        let primary_result = super::stand_in_task_results::PRIMARY_ASSISTANT_RESULT;
+        request.extra.remove(primary_result);
+        if activity && from_event && payload[primary_result] == true {
+            request.extra.insert(primary_result.into(), json!(true));
         }
         let turn = SpawnTurnRequest {
             // A verified retry already restored its origin and advanced only the attempt.

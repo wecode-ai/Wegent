@@ -8,10 +8,69 @@ use super::turns::{StandInPermissionSource, TurnAdmission};
 use super::*;
 
 pub(super) const RECOVERED_ASSISTANT_OWNER: &str = "recoveredAssistantOwner";
-const ASSISTANT_RECOVERY_DISCONNECTED: &str = "assistant_child_recovery_disconnected";
+pub(super) const ASSISTANT_RECOVERY_DISCONNECTED: &str = "assistant_child_recovery_disconnected";
+
+pub(super) struct AssistantRecoveryConnection {
+    owner: i64,
+    backend_url: Option<String>,
+    auth_token: Option<String>,
+}
+
+impl AssistantRecoveryConnection {
+    pub(super) fn take(request: &mut ExecutionRequest) -> Option<Self> {
+        let owner = request.extra.remove(RECOVERED_ASSISTANT_OWNER)?.as_i64()?;
+        Some(Self {
+            owner,
+            backend_url: request.backend_url.clone(),
+            auth_token: request.auth_token.clone(),
+        })
+    }
+
+    pub(super) fn verify(&self, connection: Option<&ConnectionConfig>) -> Result<(), AppIpcError> {
+        connection
+            .filter(|connection| {
+                RuntimeWorkRpcHandler::local_connection_user(connection).ok() == Some(self.owner)
+                    && self
+                        .backend_url
+                        .as_ref()
+                        .is_none_or(|url| url == &connection.backend_url)
+                    && self
+                        .auth_token
+                        .as_ref()
+                        .is_none_or(|token| token == &connection.auth_token)
+            })
+            .map(|_| ())
+            .ok_or_else(recovery_disconnected)
+    }
+
+    pub(super) fn commit(
+        &self,
+        backend: &Mutex<Option<ConnectionConfig>>,
+        tx: rusqlite::Transaction<'_>,
+    ) -> Result<(), AppIpcError> {
+        let current = backend.lock().map_err(|_| {
+            AppIpcError::new(
+                "backend_connection_unavailable",
+                "Backend connection state is unavailable",
+            )
+        })?;
+        self.verify(current.as_ref())?;
+        tx.commit()
+            .map_err(|error| AppIpcError::new("runtime_queue_failed", error.to_string()))
+    }
+}
 
 fn initial_command_id(task: &str) -> String {
     format!("assistant-child-initial:{task}")
+}
+
+pub(super) fn assistant_child_initial_input(task: &str, request: &ExecutionRequest) -> bool {
+    request
+        .extra
+        .get("runtime_command_id")
+        .and_then(Value::as_str)
+        .and_then(|id| id.strip_prefix("assistant-child-initial:"))
+        == Some(task)
 }
 
 pub(super) fn stamp_initial_command(task: &str, request: &mut ExecutionRequest) {
@@ -142,31 +201,6 @@ impl RuntimeWorkRpcHandler {
         self.spawn_interrupted_assistant_child_recovery();
     }
 
-    pub(super) fn verify_assistant_recovery_connection(
-        &self,
-        request: &ExecutionRequest,
-    ) -> Result<(), AppIpcError> {
-        if let Some(user) = request
-            .extra
-            .get(RECOVERED_ASSISTANT_OWNER)
-            .and_then(Value::as_i64)
-        {
-            self.assistant_recovery_connection(user)
-                .filter(|connection| {
-                    request
-                        .backend_url
-                        .as_ref()
-                        .is_none_or(|url| url == &connection.backend_url)
-                        && request
-                            .auth_token
-                            .as_ref()
-                            .is_none_or(|token| token == &connection.auth_token)
-                })
-                .ok_or_else(recovery_disconnected)?;
-        }
-        Ok(())
-    }
-
     pub(super) fn has_assistant_child_command(&self, task: &str) -> bool {
         self.command_journal
             .lock()
@@ -237,13 +271,15 @@ impl RuntimeWorkRpcHandler {
         &self,
         turn: &SpawnTurnRequest,
     ) -> Result<(), AppIpcError> {
-        if turn
-            .request
-            .extra
-            .get("runtime_command_id")
-            .and_then(Value::as_str)
-            != Some(initial_command_id(&turn.local_task_id).as_str())
-        {
+        self.validate_assistant_child_native_input(&turn.local_task_id, &turn.request)
+    }
+
+    pub(super) fn validate_assistant_child_native_input(
+        &self,
+        task: &str,
+        request: &ExecutionRequest,
+    ) -> Result<(), AppIpcError> {
+        if !assistant_child_initial_input(task, request) {
             return Ok(());
         }
         let denied = || {
@@ -252,10 +288,7 @@ impl RuntimeWorkRpcHandler {
                 "The parent task or its permissions changed before child startup",
             )
         };
-        if self
-            .store
-            .can_start_assistant_child(&turn.local_task_id, &self.device_id)
-        {
+        if self.store.can_start_assistant_child(task, &self.device_id) {
             Ok(())
         } else {
             Err(denied())
@@ -460,28 +493,47 @@ mod tests {
                 StandInPermissionSource::SavedTask
             ));
         }
-        assert!(handler.finish_local_task_execution("parent", execution));
         handler
             .store
             .update_task("parent", |parent| parent.status = "archived".into());
+        assert!(handler.remove_queued_turn("parent").await.unwrap());
         assert!(handler.stand_in_result_delivery(&child).is_none());
+        handler
+            .store
+            .update_task("parent", |parent| parent.status = "active".into());
+        handler.flush_stand_in_task_results().await;
+        let scheduler = handler.turn_scheduler.lock().unwrap();
+        assert_eq!(scheduler.queued_turns.len(), 1);
+        assert_eq!(
+            scheduler.queued_turns[0].request.extra["runtime_command_id"],
+            delivery["commandId"]
+        );
+        drop(scheduler);
+        assert!(handler.finish_local_task_execution("parent", execution));
     }
 
     #[tokio::test]
     async fn assistant_child_outcome_waits_for_each_direct_result_turn() {
         use super::super::stand_in_task_results::{
-            stand_in_result_command, ASSISTANT_RESULT_CHILD,
+            stand_in_result_command, ASSISTANT_RESULT_CHILD, ASSISTANT_RESULT_OUTPUT,
         };
         let (_root, handler) = setup();
         handler
             .store
             .admit_assistant_child(task("grandchild", "child"))
             .unwrap();
+        handler
+            .store
+            .admit_assistant_child(task("sibling", "parent"))
+            .unwrap();
         for id in ["parent", "child"] {
             handler.store.update_task(id, |link| {
                 link.thread_id = Some(format!("{id}-thread"));
                 link.status = "done".into();
                 link.completed_at = Some(2);
+                link.runtime_handle["lastTurnId"] = json!(format!("{id}-original"));
+                link.runtime_handle["standInObservedOutput"] =
+                    json!({"turnId":format!("{id}-original"),"text":format!("{id} original")});
             });
             handler.record_stand_in_completion_outbox(id, "done");
         }
@@ -493,13 +545,23 @@ mod tests {
         let child = handler.local_task_link("child").unwrap();
         assert!(handler.stand_in_result_delivery(&child).is_none());
 
-        handler.store.update_task("grandchild", |link| {
-            link.status = "done".into();
-            link.completed_at = Some(3);
-        });
-        handler.record_stand_in_completion_outbox("grandchild", "done");
+        for id in ["grandchild", "sibling"] {
+            handler.store.update_task(id, |link| {
+                link.status = "done".into();
+                link.completed_at = Some(3);
+                link.runtime_handle["lastTurnId"] = json!(format!("{id}-original"));
+                link.runtime_handle["standInObservedOutput"] =
+                    json!({"turnId":format!("{id}-original"),"text":format!("{id} original")});
+            });
+            handler.record_stand_in_completion_outbox(id, "done");
+        }
         let grandchild = handler.local_task_link("grandchild").unwrap();
         let command = stand_in_result_command(&grandchild, 3, "done");
+        handler
+            .store
+            .stage_assistant_branch_result(&child, &grandchild, &command)
+            .await
+            .unwrap();
         assert!(handler
             .store
             .record_assistant_result_receipt("grandchild", &command, false)
@@ -515,12 +577,21 @@ mod tests {
         });
         handler.record_stand_in_completion_outbox("child", "done");
         let child = handler.local_task_link("child").unwrap();
+        assert_eq!(
+            child.runtime_handle[ASSISTANT_RESULT_OUTPUT]["text"],
+            "child original"
+        );
         let payload = handler.stand_in_result_delivery(&child).unwrap();
         assert_eq!(payload["taskId"], "parent");
         assert_eq!(
             handler.role_completion(&parent, 7).await.unwrap()["status"],
             "running"
         );
+        handler
+            .store
+            .stage_assistant_branch_result(&parent, &child, payload["commandId"].as_str().unwrap())
+            .await
+            .unwrap();
         handler.store.update_task("parent", |link| {
             link.completed_at = Some(5);
             link.runtime_handle["executionRequest"][ASSISTANT_RESULT_CHILD] = json!("child");
@@ -531,8 +602,40 @@ mod tests {
         let parent = handler.local_task_link("parent").unwrap();
         assert_eq!(
             handler.role_completion(&parent, 7).await.unwrap()["status"],
-            "done"
+            "running"
         );
+        let sibling = handler.local_task_link("sibling").unwrap();
+        let receipt = stand_in_result_command(&sibling, 3, "done");
+        handler
+            .store
+            .stage_assistant_branch_result(&parent, &sibling, &receipt)
+            .await
+            .unwrap();
+        handler.store.update_task("parent", |link| {
+            link.completed_at = Some(6);
+            link.runtime_handle["executionRequest"][ASSISTANT_RESULT_CHILD] = json!("sibling");
+            link.runtime_handle["executionRequest"]["runtime_command_id"] = json!(receipt);
+        });
+        handler.record_stand_in_completion_outbox("parent", "done");
+        let parent = handler.local_task_link("parent").unwrap();
+        let outcome = handler.role_completion(&parent, 7).await.unwrap();
+        assert_eq!(outcome["status"], "done");
+        // No result-processing turn produced any assistant text.
+        let outputs = outcome["conclusion"]
+            .as_str()
+            .unwrap()
+            .split("\n\n")
+            .collect::<BTreeSet<_>>();
+        assert_eq!(
+            outputs,
+            BTreeSet::from([
+                "parent original",
+                "child original",
+                "grandchild original",
+                "sibling original"
+            ])
+        );
+        assert_eq!(outcome["branches"].as_array().unwrap().len(), 3);
 
         handler
             .store
@@ -599,8 +702,9 @@ mod tests {
             .extra
             .insert(RECOVERED_ASSISTANT_OWNER.into(), json!(7));
         handler.apply_backend_connection(&mut turn.request);
-        assert!(handler
-            .verify_assistant_recovery_connection(&turn.request)
+        assert!(AssistantRecoveryConnection::take(&mut turn.request.clone())
+            .unwrap()
+            .verify(handler.backend_connection_snapshot().unwrap().as_ref())
             .is_ok());
         *handler.backend_connection.lock().unwrap() = None;
         let error = handler
@@ -617,6 +721,73 @@ mod tests {
             handler.store.pending_assistant_child_starts().get(&7),
             Some(&BTreeSet::from(["child".to_owned()]))
         );
+    }
+
+    #[tokio::test]
+    async fn assistant_child_recovery_rolls_back_staged_queue_on_disconnect() {
+        let (_root, handler) = setup();
+        let connection = ConnectionConfig {
+            backend_url: "http://127.0.0.1".into(),
+            socket_url: String::new(),
+            auth_token: "test-owner".into(),
+            authenticated_user_id: Some(7),
+            authenticated_user_name: None,
+            runtime_auth_token: String::new(),
+        };
+        *handler.backend_connection.lock().unwrap() = Some(connection.clone());
+        let mut turn = restored_initial_turn(&handler.local_task_link("child").unwrap()).unwrap();
+        let key = json!(["child", turn.request.subtask_id, 0]).to_string();
+        turn.request
+            .extra
+            .insert(RECOVERED_ASSISTANT_OWNER.into(), json!(7));
+        handler.apply_backend_connection(&mut turn.request);
+        let recovery = AssistantRecoveryConnection::take(&mut turn.request).unwrap();
+        let command = turn.request.extra["runtime_command_id"].clone();
+        let changes = |turn| turn_queue_store::Changes {
+            queued: vec![(key.clone(), 0, turn)],
+            ..Default::default()
+        };
+        let staged_changes = changes(turn.clone());
+        let (staged, before_commit) = oneshot::channel();
+        let (commit, commit_permission) = oneshot::channel();
+        let writer = tokio::task::spawn_blocking({
+            let backend = handler.backend_connection.clone();
+            let path = handler.turn_queue_path.clone();
+            move || {
+                turn_queue_store::write_with_commit(&path, staged_changes, |tx| {
+                    staged.send(()).unwrap();
+                    commit_permission.blocking_recv().unwrap();
+                    recovery.commit(&backend, tx)
+                })
+                .unwrap()
+            }
+        });
+        before_commit.await.unwrap();
+        *handler.backend_connection.lock().unwrap() = None;
+        commit.send(()).unwrap();
+        assert_eq!(
+            writer.await.unwrap().unwrap_err().code,
+            ASSISTANT_RECOVERY_DISCONNECTED
+        );
+        assert!(turn_queue_store::read(&handler.turn_queue_path)
+            .unwrap()
+            .queued_turns
+            .is_empty());
+
+        *handler.backend_connection.lock().unwrap() = Some(connection);
+        turn.request
+            .extra
+            .insert(RECOVERED_ASSISTANT_OWNER.into(), json!(7));
+        let recovery = AssistantRecoveryConnection::take(&mut turn.request);
+        handler
+            .commit_queue_changes_for_connection(changes(turn), recovery)
+            .await
+            .unwrap();
+        let restored = turn_queue_store::read(&handler.turn_queue_path)
+            .unwrap()
+            .queued_turns;
+        assert_eq!(restored.len(), 1);
+        assert_eq!(restored[0].request.extra["runtime_command_id"], command);
     }
 
     #[tokio::test]
@@ -668,7 +839,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn assistant_child_result_queue_removes_closed_targets_and_excludes_memory_reviews() {
+    async fn assistant_child_result_queue_suspends_archived_targets_and_excludes_memory_reviews() {
         let (_root, handler) = setup();
         for index in 0..40 {
             let mut review = task(&format!("review-{index}"), "parent");
@@ -688,10 +859,64 @@ mod tests {
         let pending = handler.store.pending_stand_in_result_tasks();
         assert_eq!(pending.len(), 1);
         assert_eq!(pending[0].local_task_id, "child");
+        let command = super::stand_in_task_results::stand_in_result_command(&pending[0], 2, "done");
+        handler.flush_stand_in_task_results().await;
+        assert_eq!(handler.store.pending_stand_in_result_tasks().len(), 1);
+        handler
+            .store
+            .update_task("parent", |link| link.status = "active".into());
+        let child = handler.local_task_link("child").unwrap();
+        assert_eq!(
+            handler.stand_in_result_delivery(&child).unwrap()["commandId"],
+            command
+        );
+        handler
+            .store
+            .update_task("parent", |link| link.status = "archived".into());
+        handler
+            .store
+            .mark_deleted_archived_task_ids(["parent".into()])
+            .unwrap();
+        handler.flush_stand_in_task_results().await;
+        assert_eq!(handler.store.pending_stand_in_result_tasks().len(), 1);
+        handler.store.delete_task("parent").unwrap();
         handler.flush_stand_in_task_results().await;
         assert!(handler.store.pending_stand_in_result_tasks().is_empty());
         let child = handler.local_task_link("child").unwrap();
         assert!(child.runtime_handle["standInResultReceipt"].is_null());
-        assert!(child.runtime_handle["standInResultDiscarded"].is_string());
+        assert!(child.runtime_handle["standInResultTargetDeleted"].is_string());
+    }
+
+    #[tokio::test]
+    async fn assistant_child_native_admission_revalidates_after_preparation() {
+        let (_root, handler) = setup();
+        let turn = restored_initial_turn(&handler.local_task_link("child").unwrap()).unwrap();
+        assert!(handler.validate_assistant_child_first_turn(&turn).is_ok());
+        let admit = handler
+            .automatic_input_admission("child", &turn.request)
+            .unwrap();
+        let (release_input, prepared) = oneshot::channel();
+        let native_input = tokio::spawn(async move {
+            prepared.await.unwrap();
+            admit()
+        });
+        handler
+            .store
+            .try_update_task("parent", |link| {
+                link.runtime_handle["taskPermissions"] = json!({"permissionMode":"read-only"});
+            })
+            .unwrap()
+            .unwrap();
+        release_input.send(()).unwrap();
+        assert!(native_input
+            .await
+            .unwrap()
+            .unwrap_err()
+            .starts_with("permission_denied:"));
+        assert!(handler
+            .local_task_link("child")
+            .unwrap()
+            .thread_id
+            .is_none());
     }
 }

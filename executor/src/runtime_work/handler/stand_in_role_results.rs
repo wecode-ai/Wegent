@@ -4,7 +4,7 @@ use super::stand_in_role_delegation::{
 };
 use super::stand_in_task_results::{
     completion_generation, stand_in_result_command, stand_in_result_completion,
-    STAND_IN_RESULT_TURNS,
+    ASSISTANT_RESULT_OUTPUT, PRIMARY_ASSISTANT_RESULT, STAND_IN_RESULT_TURNS,
 };
 use super::*;
 use crate::runtime_work::reader::RuntimeReader;
@@ -298,13 +298,42 @@ impl RuntimeWorkRpcHandler {
             return Ok(json!({"taskId":id,"status":"running"}));
         }
         let recorded = &link.runtime_handle["standInResult"];
-        let conclusion = self.read_assistant_result_conclusion(link).await?;
-        if recorded["turnId"].is_string() || link.runtime_handle[STAND_IN_RESULT_TURNS].is_array() {
+        let original = &link.runtime_handle[ASSISTANT_RESULT_OUTPUT];
+        let mut conclusion = self.read_assistant_result_conclusion(link).await?;
+        let branches = if let Some(epoch) = original["epoch"].as_str() {
+            let store = self.store.clone();
+            let task = id.clone();
+            let owner = super::super::store::assistant_evidence_owner(link).to_owned();
+            let epoch = epoch.to_owned();
+            tokio::task::spawn_blocking(move || {
+                store.assistant_branch_results(&owner, &task, &epoch)
+            })
+            .await
+            .map_err(|error| AppIpcError::new("runtime_task_read_failed", error.to_string()))?
+            .map_err(|error| AppIpcError::new("runtime_task_read_failed", error.to_string()))?
+        } else {
+            Vec::new()
+        };
+        for text in branches
+            .iter()
+            .filter_map(|branch| branch["conclusion"].as_str())
+            .filter(|text| !text.is_empty())
+        {
+            if !conclusion.is_empty() {
+                conclusion.push_str("\n\n");
+            }
+            conclusion.push_str(text);
+        }
+        if recorded["turnId"].is_string()
+            || original.is_object()
+            || link.runtime_handle[STAND_IN_RESULT_TURNS].is_array()
+        {
             // Reading native history can race a retry or cancellation on the target or its child.
             if self.is_busy_local_task(id)
                 || !self.local_task_link(id).is_some_and(|current| {
                     completion_generation(&current.runtime_handle) == recorded["generation"]
                         && current.runtime_handle["standInResult"] == *recorded
+                        && current.runtime_handle[ASSISTANT_RESULT_OUTPUT] == *original
                         && current.runtime_handle[STAND_IN_RESULT_TURNS]
                             == link.runtime_handle[STAND_IN_RESULT_TURNS]
                         && !self.role_task_has_unprocessed_children(&current, user)
@@ -315,7 +344,7 @@ impl RuntimeWorkRpcHandler {
         }
         let receipt = result_command(id, recorded);
         Ok(
-            json!({"taskId":id,"attempt":role_attempt(link),"status":status,"resultId":receipt,"conclusion":conclusion,
+            json!({"taskId":id,"attempt":role_attempt(link),"status":status,"resultId":receipt,"conclusion":conclusion,"branches":branches,
             "errorCode":recorded["errorCode"]}),
         )
     }
@@ -325,6 +354,18 @@ impl RuntimeWorkRpcHandler {
         link: &RuntimeTaskLink,
     ) -> Result<String, AppIpcError> {
         let recorded = &link.runtime_handle["standInResult"];
+        if let Some(original) = link.runtime_handle.get(ASSISTANT_RESULT_OUTPUT) {
+            if let Some(text) = original["text"].as_str() {
+                return Ok(text.to_owned());
+            }
+            let Some(turn) = original["turnId"].as_str() else {
+                return Ok(String::new());
+            };
+            let page = self
+                .transcript(json!({"taskId":link.local_task_id,"limit":24}))
+                .await?;
+            return Ok(role_conclusion(&page, turn));
+        }
         let Some(turns) = link.runtime_handle[STAND_IN_RESULT_TURNS].as_array() else {
             let Some(turn) = recorded["turnId"].as_str() else {
                 return Ok(String::new());
@@ -451,6 +492,25 @@ impl RuntimeWorkRpcHandler {
             owned_role_task(link, user, &self.device_id)
                 && !matches!(link.status.as_str(), "archived" | "cancelled")
         }) else {
+            if intent["roleId"] == "@primary"
+                && self
+                    .store
+                    .read_loaded_task(parent_id, |link| {
+                        owned_role_task(link, user, &self.device_id)
+                    })
+                    .unwrap_or(true)
+                && !self.store.assistant_result_parent_deleted(parent_id)
+            {
+                return store
+                    .record_remote_stand_in_role_result(
+                        id,
+                        user,
+                        attempt,
+                        "waiting_for_parent",
+                        None,
+                    )
+                    .map_err(super::stand_in::settings_error);
+            }
             return store
                 .record_remote_stand_in_role_result(
                     id,
@@ -509,13 +569,25 @@ impl RuntimeWorkRpcHandler {
             owned_role_task(link, user, &self.device_id)
                 && !matches!(link.status.as_str(), "archived" | "cancelled")
         }) else {
+            let will_resume = intent["roleId"] == "@primary"
+                && self
+                    .store
+                    .read_loaded_task(parent_id, |link| {
+                        owned_role_task(link, user, &self.device_id)
+                    })
+                    .unwrap_or(true)
+                && !self.store.assistant_result_parent_deleted(parent_id);
             return store
                 .record_remote_stand_in_role_result(
                     id,
                     user,
                     attempt,
-                    "failed",
-                    Some("parent-unavailable"),
+                    if will_resume {
+                        "waiting_for_parent"
+                    } else {
+                        "failed"
+                    },
+                    (!will_resume).then_some("parent-unavailable"),
                 )
                 .map_err(super::stand_in::settings_error);
         };
@@ -594,7 +666,9 @@ impl RuntimeWorkRpcHandler {
         let accepted = self.send_stand_in_role_result(payload).await?;
         let delivered = accepted["accepted"] == true
             || (accepted["success"] == true && accepted["accepted"] != false);
-        if delivered {
+        let still_queued = intent["roleId"] == "@primary"
+            && (accepted["state"] == "queued" || accepted["status"] == "queued");
+        if delivered && !still_queued {
             record(status, Some(receipt))
         } else {
             record("waiting_for_parent", None)
@@ -723,7 +797,7 @@ fn remote_result_message(
     } else {
         "A specialist task on another device has finished."
     };
-    let outcome = json!({"taskId":result["taskId"],"deviceId":intent["targetDevice"],"roleId":intent["roleId"],"title":title,"status":result["status"],"errorCode":result["errorCode"],"conclusion":result["conclusion"]});
+    let outcome = json!({"taskId":result["taskId"],"deviceId":intent["targetDevice"],"roleId":intent["roleId"],"title":title,"status":result["status"],"errorCode":result["errorCode"],"conclusion":result["conclusion"],"branches":result["branches"]});
     let message = if intent["roleId"] == "@primary" {
         format!("{introduction}\n{outcome}")
     } else if intent["roleDelegation"]["routineIssueOperation"].is_string() {
@@ -737,6 +811,7 @@ fn remote_result_message(
     };
     request["prompt"] = json!(message);
     json!({"taskId":parent.local_task_id,"userId":user,"message":message,"executionRequest":request,
+        PRIMARY_ASSISTANT_RESULT:(intent["roleId"] == "@primary"),
         "commandId":receipt,"clientUserMessageId":receipt,"queueIfBusy":true,"automaticStandIn":true,
         "userMessagePresentation":{"content":format!("委派任务「{title}」已结束"),"source":{"source":"stand_in_activity","taskId":result["taskId"]}}})
 }
@@ -748,6 +823,71 @@ mod followup_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn assistant_child_remote_report_survives_archiving_the_primary_conversation() {
+        let root = tempfile::tempdir().unwrap();
+        let mut handler = {
+            let _guard = crate::test_env::lock();
+            let _home = super::super::tests::ScalarEnv::set(
+                "WEGENT_EXECUTOR_HOME",
+                root.path().to_str().unwrap(),
+            );
+            RuntimeWorkRpcHandler::new("desktop", "unused")
+        };
+        handler.store = RuntimeWorkStore::new(root.path().join("runtime.json"));
+        handler.task_store_path = Arc::new(root.path().join("tasks.sqlite"));
+        let store = LocalTaskStore::open(handler.task_store_path.as_ref()).unwrap();
+        let id = super::super::stand_in_conversations::conversation_task_id(7, None);
+        let mut parent = RuntimeTaskLink::new_pending(
+            id.clone(),
+            root.path().display().to_string(),
+            "Assistant".into(),
+        );
+        parent.thread_id = Some("owner-thread".into());
+        parent.runtime_handle = json!({
+            "origin":{"type":"stand_in_identity","userId":7,"deviceId":"desktop"},
+            "executionRequest":{"user_id":7}
+        });
+        handler.store.upsert_task(parent);
+        let intent = json!({"sourceTaskId":id,"sourceDevice":"desktop","targetDevice":"cloud","roleId":"@primary","roleDelegation":{"root":"root"}});
+        store
+            .reserve_stand_in_role_request("branch", 7, "root", &intent, 1)
+            .unwrap();
+        let result = json!({"taskId":"branch","status":"done","resultId":"stand-in-role-result:branch-complete","conclusion":"Verified"});
+
+        let (cancel, _cancelled) = oneshot::channel();
+        let (_stopped, stopped) = oneshot::channel();
+        let execution = handler.start_local_task_execution(id.clone(), cancel, stopped);
+        for archive in [true, false] {
+            let parent = handler.local_task_link(&id).unwrap();
+            let request = store.stand_in_role_request("branch", 7).unwrap().unwrap();
+            handler
+                .publish_role_result(&store, &parent, 7, "branch", &request, &result)
+                .await
+                .unwrap();
+            let recorded = store.stand_in_role_request("branch", 7).unwrap().unwrap();
+            assert_eq!(recorded["pendingResult"], result);
+            assert!(recorded["resultReceipt"].is_null());
+            if archive {
+                handler
+                    .store
+                    .update_task(&id, |link| link.status = "archived".into());
+                assert!(handler.remove_queued_turn(&id).await.unwrap());
+                handler
+                    .store
+                    .update_task(&id, |link| link.status = "active".into());
+            }
+        }
+        let scheduler = handler.turn_scheduler.lock().unwrap();
+        assert_eq!(scheduler.queued_turns.len(), 1);
+        assert_eq!(
+            scheduler.queued_turns[0].request.extra["runtime_command_id"],
+            result["resultId"]
+        );
+        drop(scheduler);
+        assert!(handler.finish_local_task_execution(&id, execution));
+    }
 
     #[test]
     fn assistant_child_conclusion_preserves_original_and_each_branch_output() {

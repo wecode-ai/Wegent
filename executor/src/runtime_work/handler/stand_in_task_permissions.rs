@@ -125,6 +125,8 @@ impl RuntimeWorkRpcHandler {
         }
         .ok_or_else(super::stand_in_role_delegation::denied)?;
         if current == permissions {
+            self.apply_active_assistant_approval_reviewer(task, &origin, permissions)
+                .await?;
             return Ok(json!({"taskPermissions":current,"snapshotRevision":revision}));
         }
 
@@ -153,7 +155,52 @@ impl RuntimeWorkRpcHandler {
             .filter(|_| saved)
             .ok_or_else(super::stand_in_role_delegation::denied)?;
         emit_runtime_work_changed(&self.event_tx, &self.device_id, task);
+        if current.command_approval != permissions.command_approval {
+            self.apply_active_assistant_approval_reviewer(task, &origin, permissions)
+                .await?;
+        }
         Ok(json!({"taskPermissions":permissions,"snapshotRevision":updated.snapshot_revision}))
+    }
+
+    async fn apply_active_assistant_approval_reviewer(
+        &self,
+        task: &str,
+        origin: &Value,
+        permissions: StandInTaskPermissions,
+    ) -> Result<(), AppIpcError> {
+        if origin["type"] != "stand_in_task" {
+            return Ok(());
+        }
+        let Some(active) = self.active_codex_turn(task) else {
+            return Ok(());
+        };
+        let reviewer = if permissions
+            .command_approval
+            .is_some_and(|mode| mode.as_str() == "ai")
+        {
+            "auto_review"
+        } else {
+            "user"
+        };
+        if let Err(error) = self
+            .codex_app_server
+            .set_active_turn_approval_reviewer(&active.thread_id, &active.turn_id, reviewer)
+            .await
+        {
+            if !self
+                .active_codex_turn(task)
+                .is_some_and(|current| current.turn_id == active.turn_id)
+            {
+                return Ok(());
+            }
+            log_executor_event(
+                "stand-in active reviewer update failed",
+                &[("task_id", task.to_owned()), ("error", error)],
+            );
+            return Err(AppIpcError::new("active_approval_update_failed",
+                "Task permissions were saved, but the current Codex turn did not accept the reviewer update"));
+        }
+        Ok(())
     }
 }
 

@@ -2,6 +2,7 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
+use super::assistant_child_lifecycle::AssistantRecoveryConnection;
 use super::*;
 use crate::agents::{CODEX_APP_SERVER_ACTIVE_GOAL_INTERRUPTED, CODEX_APP_SERVER_EXECUTOR_SHUTDOWN};
 use std::sync::atomic::Ordering;
@@ -290,6 +291,17 @@ impl RuntimeWorkRpcHandler {
         previous: Option<&RuntimeTurnScheduler>,
         starting: &[SpawnTurnRequest],
     ) -> Result<(), AppIpcError> {
+        self.persist_turn_queue_for_connection(turns, previous, starting, None)
+            .await
+    }
+
+    async fn persist_turn_queue_for_connection(
+        &self,
+        turns: VecDeque<SpawnTurnRequest>,
+        previous: Option<&RuntimeTurnScheduler>,
+        starting: &[SpawnTurnRequest],
+        recovery: Option<AssistantRecoveryConnection>,
+    ) -> Result<(), AppIpcError> {
         for turn in starting {
             self.queue_isolation
                 .check(&turn.local_task_id)
@@ -367,8 +379,38 @@ impl RuntimeWorkRpcHandler {
                     .collect()
             }
         };
+        let suspended_results: Vec<_> = journal
+            .values()
+            .filter(|command| {
+                command.state == command_journal::CommandState::Queued
+                    && (command
+                        .turn
+                        .request
+                        .extra
+                        .contains_key(super::stand_in_task_results::ASSISTANT_RESULT_CHILD)
+                        || command
+                            .turn
+                            .request
+                            .extra
+                            .get(super::stand_in_task_results::PRIMARY_ASSISTANT_RESULT)
+                            == Some(&Value::Bool(true)))
+            })
+            .map(command_journal::RuntimeCommand::key)
+            .collect();
         let mut commands = journal;
         command_journal::project_queue(&mut commands, &changed_turns, starting)?;
+        let suspended_results: Vec<_> = suspended_results
+            .into_iter()
+            .filter(|key| {
+                commands.get(key).is_some_and(|command| {
+                    command.state == command_journal::CommandState::Cancelled
+                })
+            })
+            .collect();
+        for key in &suspended_results {
+            commands.remove(key);
+            changes.commands.push((key.clone(), None));
+        }
         changes.removed.extend(old.into_keys());
         // Command-free quota checks leave an encrypted queue record until
         // they are parked again, cancelled, or admitted to the native runner.
@@ -417,7 +459,8 @@ impl RuntimeWorkRpcHandler {
                     .map(|owner| (turn.local_task_id.clone(), owner.clone()))
             })
             .collect();
-        self.commit_queue_changes(changes).await?;
+        self.commit_queue_changes_for_connection(changes, recovery)
+            .await?;
         for turn in starting {
             if turn.request.extra.contains_key(quota_recovery::MARKER) {
                 let durable_dispatch = quota_recovery::recheck_key(turn).is_some()
@@ -440,10 +483,16 @@ impl RuntimeWorkRpcHandler {
             }
         }
         self.queue_reconciled.store(true, Ordering::Release);
-        self.command_journal
-            .lock()
-            .expect("command journal poisoned")
-            .extend(commands);
+        {
+            let mut journal = self
+                .command_journal
+                .lock()
+                .expect("command journal poisoned");
+            for key in suspended_results {
+                journal.remove(&key);
+            }
+            journal.extend(commands);
+        }
         for (task, owner) in &owner_admissions {
             self.record_stand_in_owner_admission(task, owner);
         }
@@ -714,12 +763,6 @@ impl RuntimeWorkRpcHandler {
             && self
                 .resolve_retired_codex_default(&mut turn.request)
                 .await?;
-        // Model selection can await I/O. Do not commit a recovered first turn
-        // if its original account disconnected while it was being prepared.
-        self.verify_assistant_recovery_connection(&turn.request)?;
-        turn.request
-            .extra
-            .remove(super::assistant_child_lifecycle::RECOVERED_ASSISTANT_OWNER);
         if resolved_default {
             self.retain_runtime_model_config(&local_task_id, &turn.request.model_config);
             self.store.update_task(&local_task_id, |link| {
@@ -817,11 +860,12 @@ impl RuntimeWorkRpcHandler {
     /// The caller holds the admission lock across replay checks, reservation and queue persistence.
     pub(super) async fn reserve_authorized_turn(
         &self,
-        turn: SpawnTurnRequest,
+        mut turn: SpawnTurnRequest,
         admission: TurnAdmission,
         queue_only: bool,
         delivery: Option<((String, String), Arc<platform_turns::Delivery>)>,
     ) -> Result<(Option<SpawnTurnRequest>, Option<Value>), AppIpcError> {
+        let recovery = AssistantRecoveryConnection::take(&mut turn.request);
         let local_task_id = turn.local_task_id.clone();
         let (previous, turn_to_start, queued_turns, mut admission_diagnostics) = {
             let mut scheduler = self
@@ -885,8 +929,13 @@ impl RuntimeWorkRpcHandler {
             // projects the queued follow-up onto native execution state.
             diagnostics["ownership"] = self.turn_admission_ownership(&local_task_id);
         }
-        self.commit_reserved_turns(previous, queued_turns, turn_to_start.as_slice())
-            .await?;
+        self.commit_reserved_turns_for_connection(
+            previous,
+            queued_turns,
+            turn_to_start.as_slice(),
+            recovery,
+        )
+        .await?;
         Ok((turn_to_start, admission_diagnostics))
     }
 
@@ -1238,7 +1287,16 @@ impl RuntimeWorkRpcHandler {
 
     pub(super) async fn commit_queue_changes(
         &self,
+        changes: turn_queue_store::Changes,
+    ) -> Result<(), AppIpcError> {
+        self.commit_queue_changes_for_connection(changes, None)
+            .await
+    }
+
+    pub(super) async fn commit_queue_changes_for_connection(
+        &self,
         mut changes: turn_queue_store::Changes,
+        recovery: Option<AssistantRecoveryConnection>,
     ) -> Result<(), AppIpcError> {
         if self.queue_restore_failed {
             return Err(AppIpcError::new(
@@ -1251,12 +1309,21 @@ impl RuntimeWorkRpcHandler {
         }
         changes.isolation = self.queue_isolation.clone();
         let path = self.turn_queue_path.clone();
+        let connection = Arc::clone(&self.backend_connection);
         tokio::task::spawn_blocking(move || {
-            turn_queue_store::write(&path, changes).map_err(|error| error.to_string())
+            if let Some(recovery) = recovery {
+                // Order logout against the commit, after staging the queue changes.
+                turn_queue_store::write_with_commit(&path, changes, |tx| {
+                    recovery.commit(&connection, tx)
+                })
+                .map_err(|error| AppIpcError::new("runtime_queue_failed", error.to_string()))?
+            } else {
+                turn_queue_store::write(&path, changes)
+                    .map_err(|error| AppIpcError::new("runtime_queue_failed", error.to_string()))
+            }
         })
         .await
         .map_err(|error| AppIpcError::new("runtime_queue_failed", error.to_string()))?
-        .map_err(|error| AppIpcError::new("runtime_queue_failed", error))
     }
 
     pub(super) fn set_goal_execution_status(&self, local_task_id: &str, status: Option<&str>) {
@@ -2965,8 +3032,19 @@ impl RuntimeWorkRpcHandler {
         remaining: VecDeque<SpawnTurnRequest>,
         starting: &[SpawnTurnRequest],
     ) -> Result<(), AppIpcError> {
+        self.commit_reserved_turns_for_connection(previous, remaining, starting, None)
+            .await
+    }
+
+    async fn commit_reserved_turns_for_connection(
+        &self,
+        previous: RuntimeTurnScheduler,
+        remaining: VecDeque<SpawnTurnRequest>,
+        starting: &[SpawnTurnRequest],
+        recovery: Option<AssistantRecoveryConnection>,
+    ) -> Result<(), AppIpcError> {
         if let Err(error) = self
-            .persist_turn_queue(remaining, Some(&previous), starting)
+            .persist_turn_queue_for_connection(remaining, Some(&previous), starting, recovery)
             .await
         {
             *self.turn_scheduler.lock().expect("turn scheduler poisoned") = previous;

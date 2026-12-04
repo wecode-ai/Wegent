@@ -16,6 +16,16 @@ impl RuntimeWorkRpcHandler {
         task: &str,
         request: &ExecutionRequest,
     ) -> Option<crate::agents::CodexInputAdmission> {
+        if super::assistant_child_lifecycle::assistant_child_initial_input(task, request) {
+            let handler = self.clone();
+            let task = task.to_owned();
+            let request = request.clone();
+            return Some(Box::new(move || {
+                handler
+                    .validate_assistant_child_native_input(&task, &request)
+                    .map_err(|error| format!("{}: {}", error.code, error.message))
+            }));
+        }
         if !is_automatic_input(request) {
             return None;
         }

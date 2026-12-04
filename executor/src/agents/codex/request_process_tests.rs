@@ -11,6 +11,44 @@ struct Fixture {
 }
 
 #[tokio::test]
+async fn assistant_child_active_reviewer_updates_the_existing_native_turn() {
+    let fixture = Fixture::with_script(
+        r#"#!/bin/sh
+while IFS= read -r line; do
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
+  [ -n "$id" ] || continue
+  case "$line" in
+    *'"method":"turn/settings/update"'*)
+      printf '%s\n' "$line" >> "$(dirname "$0")/updates.jsonl" ;;
+  esac
+  printf '{"id":%s,"result":{}}\n' "$id"
+done
+"#,
+    );
+    fixture.client.ensure_started().await.unwrap();
+    for reviewer in ["auto_review", "user"] {
+        fixture
+            .client
+            .set_active_turn_approval_reviewer("child-thread", "active-turn", reviewer)
+            .await
+            .unwrap();
+    }
+    let updates = fs::read_to_string(fixture._directory.path().join("updates.jsonl")).unwrap();
+    let settings: Vec<Value> = updates
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap()["params"].clone())
+        .collect();
+    fixture.client.restart().await;
+    assert_eq!(
+        settings,
+        [
+            json!({"threadId":"child-thread","turnId":"active-turn","approvalsReviewer":"auto_review"}),
+            json!({"threadId":"child-thread","turnId":"active-turn","approvalsReviewer":"user"}),
+        ]
+    );
+}
+
+#[tokio::test]
 async fn mcp_startup_failure_preserves_turn_completion() {
     let fixture = Fixture::with_script(
         r#"#!/bin/sh

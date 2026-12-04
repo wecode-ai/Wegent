@@ -1187,6 +1187,7 @@ fn runtime_handle_list_payload_key(key: &str) -> bool {
             | "personalPipeline"
             | "assistantChildInitial"
             | "standInResultTurns"
+            | "standInAssistantResult"
             | "messages"
             | "userMessagePresentations"
             | "cachedMessage"

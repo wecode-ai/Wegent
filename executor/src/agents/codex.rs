@@ -562,6 +562,22 @@ impl CodexAppServerClient {
         self.request(method, params).await
     }
 
+    pub(crate) async fn set_active_turn_approval_reviewer(
+        &self,
+        thread: &str,
+        turn: &str,
+        reviewer: &str,
+    ) -> Result<(), String> {
+        self.request_existing(
+            "turn/settings/update",
+            json!({
+                "threadId":thread, "turnId":turn, "approvalsReviewer":reviewer,
+            }),
+        )
+        .await?;
+        Ok(())
+    }
+
     async fn request_for_launch_config(
         &self,
         method: &str,

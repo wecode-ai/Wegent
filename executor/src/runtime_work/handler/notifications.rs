@@ -16,7 +16,7 @@ impl RuntimeWorkRpcHandler {
         };
         let current = self
             .store
-            .read_task(task, |link| {
+            .read_loaded_task(task, |link| {
                 let origin = &link.runtime_handle["origin"];
                 if matches!(link.status.as_str(), "archived" | "cancelled")
                     || origin["deviceId"] != self.device_id
@@ -321,6 +321,14 @@ impl RuntimeWorkRpcHandler {
             self.register_codex_thread_workspace_root(&started_thread_id, &route_request, false);
         }
         drop(routing);
+        if notification.method == "item/commandExecution/requestApproval"
+            && (route_request.stand_in_task_permissions.is_some()
+                || approval_request
+                    .as_ref()
+                    .is_some_and(|request| request.stand_in_task_permissions.is_some()))
+        {
+            self.store.read_task(&local_task_id, |_| ());
+        }
 
         {
             // Claim, persist, and publish under one lock shared with the execution receiver.

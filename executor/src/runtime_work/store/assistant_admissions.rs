@@ -1,15 +1,23 @@
 //! Persist a child admission before publishing it without rewriting unrelated tasks.
 use super::super::handler::stand_in_task_results::{
-    has_result_recipient, stand_in_result_command, stand_in_result_completion,
-    ASSISTANT_RESULT_CHILD,
+    assistant_result_epoch, has_result_recipient, stand_in_result_command,
+    stand_in_result_completion, ASSISTANT_RESULT_CHILD, ASSISTANT_RESULT_OUTPUT,
 };
 use super::super::stand_in_task_permissions::{ASSISTANT_CHILD_CREATION, ASSISTANT_CHILD_INITIAL};
 use super::*;
 use crate::local::app_ipc::AppIpcError;
 use fs2::FileExt;
 use sha2::{Digest, Sha256};
+use std::collections::HashSet;
 
 pub(super) const ASSISTANT_CHILD_PROCESSED_RESULT: &str = "assistantChildProcessedResult";
+pub(in crate::runtime_work) const ASSISTANT_EVIDENCE_OWNER: &str = "standInAssistantEvidenceOwner";
+
+pub(in crate::runtime_work) fn assistant_evidence_owner(link: &RuntimeTaskLink) -> &str {
+    link.runtime_handle[ASSISTANT_EVIDENCE_OWNER]
+        .as_str()
+        .unwrap_or(&link.local_task_id)
+}
 
 fn has_result_command(link: &RuntimeTaskLink, command: &str) -> bool {
     stand_in_result_completion(link).is_some_and(|(status, completed)| {
@@ -46,12 +54,20 @@ pub(super) fn pending_result(link: &RuntimeTaskLink) -> bool {
         && has_result_recipient(link)
         && stand_in_result_completion(link).is_some_and(|(status, completed)| {
             let receipt = &link.runtime_handle["standInResultReceipt"];
-            let discarded = &link.runtime_handle["standInResultDiscarded"];
-            if !receipt.is_string() && !discarded.is_string() {
+            let discarded = &link.runtime_handle["standInResultTargetDeleted"];
+            if !receipt.is_string()
+                && !discarded.is_string()
+                && !link.runtime_handle[ASSISTANT_CHILD_PROCESSED_RESULT].is_string()
+            {
                 return true;
             }
             let command = stand_in_result_command(link, completed, status);
-            *receipt != command && *discarded != command
+            *discarded != command
+                && if link.runtime_handle[ASSISTANT_CHILD_CREATION] == true {
+                    !assistant_result_processed(link)
+                } else {
+                    *receipt != command
+                }
         })
 }
 
@@ -90,6 +106,7 @@ impl RuntimeWorkIndex {
             before.advance(child);
         });
         self.update_role_child_task(&id, previous, None);
+        self.pending_results.remove(&id);
         true
     }
 
@@ -139,6 +156,121 @@ impl AssistantAdmissions {
 }
 
 impl RuntimeWorkStore {
+    pub(in crate::runtime_work) async fn stage_assistant_branch_result(
+        &self,
+        parent: &RuntimeTaskLink,
+        child: &RuntimeTaskLink,
+        receipt: &str,
+    ) -> io::Result<()> {
+        let Some((status, _)) = stand_in_result_completion(child) else {
+            return Err(io::Error::other(
+                "Child completion changed before recording its result",
+            ));
+        };
+        let directory = assistant_result_directory(
+            &self.index_path,
+            assistant_evidence_owner(parent),
+            &parent.local_task_id,
+            &assistant_result_epoch(parent),
+        );
+        let path = directory.join(format!("{:x}.json", Sha256::digest(receipt.as_bytes())));
+        let original = &child.runtime_handle[ASSISTANT_RESULT_OUTPUT];
+        let legacy = &child.runtime_handle["standInResultTurns"][0];
+        let output = original
+            .get("text")
+            .or_else(|| legacy.get("text"))
+            .cloned()
+            .unwrap_or(Value::Null);
+        let evidence = serde_json::json!({
+            "taskId": child.local_task_id, "resultId": receipt,
+            "status": status, "errorCode": child.runtime_handle["standInResult"]["errorCode"],
+            "conclusion": output, "epoch": original["epoch"],
+            "owner": assistant_evidence_owner(child),
+        });
+        tokio::task::spawn_blocking(move || {
+            if path.try_exists()? {
+                return Ok(());
+            }
+            create_durable_directory(&directory)?;
+            atomic_write_file(&path, &serde_json::to_vec(&evidence)?)
+        })
+        .await
+        .map_err(io::Error::other)?
+    }
+
+    pub(in crate::runtime_work) fn assistant_branch_results(
+        &self,
+        owner: &str,
+        task: &str,
+        epoch: &str,
+    ) -> io::Result<Vec<Value>> {
+        let mut pending = vec![assistant_result_directory(
+            &self.index_path,
+            owner,
+            task,
+            epoch,
+        )];
+        let mut visited = HashSet::new();
+        let mut receipts = HashSet::new();
+        let mut results = Vec::new();
+        while let Some(directory) = pending.pop() {
+            if !visited.insert(directory.clone()) {
+                continue;
+            }
+            let entries = match fs::read_dir(directory) {
+                Ok(entries) => entries,
+                Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+                Err(error) => return Err(error),
+            };
+            for entry in entries {
+                let entry = entry?;
+                if entry.path().extension().and_then(|ext| ext.to_str()) != Some("json") {
+                    continue;
+                }
+                let mut result: Value = serde_json::from_reader(fs::File::open(entry.path())?)?;
+                let receipt = result["resultId"]
+                    .as_str()
+                    .ok_or_else(|| io::Error::other("Stored assistant result has no receipt"))?;
+                if !receipts.insert(receipt.to_owned()) {
+                    continue;
+                }
+                if let (Some(owner), Some(task), Some(epoch)) = (
+                    result["owner"].as_str(),
+                    result["taskId"].as_str(),
+                    result["epoch"].as_str(),
+                ) {
+                    pending.push(assistant_result_directory(
+                        &self.index_path,
+                        owner,
+                        task,
+                        epoch,
+                    ));
+                }
+                if let Some(object) = result.as_object_mut() {
+                    object.remove("epoch");
+                    object.remove("owner");
+                }
+                results.push(result);
+            }
+        }
+        Ok(results)
+    }
+
+    pub(super) fn remove_owned_assistant_evidence(&self, task: &RuntimeTaskLink) -> io::Result<()> {
+        if assistant_evidence_owner(task) != task.local_task_id
+            || task.runtime_handle["origin"]["type"] != "stand_in_task"
+        {
+            return Ok(());
+        }
+        match fs::remove_dir_all(assistant_evidence_directory(
+            &self.index_path,
+            &task.local_task_id,
+        )) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+            result => result,
+        }
+    }
+
     pub(super) fn lock_snapshot_publication(&self) -> io::Result<fs::File> {
         let lock = self.index_path.with_extension("snapshot.lock");
         let parent = lock
@@ -249,15 +381,24 @@ impl RuntimeWorkStore {
         let origin = &child.runtime_handle["origin"];
         let parent_id = origin["sourceTaskId"].as_str().ok_or_else(denied)?;
         let device = origin["deviceId"].as_str().ok_or_else(denied)?;
-        self.refresh_task_from_disk(parent_id);
-        let _write = self
-            .write_lock
-            .lock()
-            .map_err(|_| write_failed(poisoned()))?;
         let directory = admission_dir(&self.index_path);
-        let _admission = self.lock_snapshot_publication().map_err(write_failed)?;
+        let (_write, _admission) = loop {
+            self.refresh_task_from_disk(parent_id);
+            let write = self
+                .write_lock
+                .lock()
+                .map_err(|_| write_failed(poisoned()))?;
+            let publication = self.lock_snapshot_publication().map_err(write_failed)?;
+            if self
+                .index_signature
+                .lock()
+                .map_err(|_| write_failed(poisoned()))?
+                .eq(&index_file_signature(&self.index_path))
+            {
+                break (write, publication);
+            }
+        };
         let mut index = self.index.lock().map_err(|_| write_failed(poisoned()))?;
-        self.include_peer_assistant_children(&mut index, None);
         let path = admission_path(&self.index_path, &child.local_task_id);
         if index.tasks.contains_key(&child.local_task_id)
             || index
@@ -273,14 +414,18 @@ impl RuntimeWorkStore {
                 "Assistant child already exists",
             ));
         }
-        let allowed = index.tasks.get(parent_id).is_some_and(|parent| {
-            super::super::stand_in_task_permissions::assistant_child_initial_authorized(
-                &child, parent, device,
-            )
-        });
-        if !allowed {
-            return Err(denied());
-        }
+        let owner = index
+            .tasks
+            .get(parent_id)
+            .filter(|parent| {
+                super::super::stand_in_task_permissions::assistant_child_initial_authorized(
+                    &child, parent, device,
+                )
+            })
+            .map(assistant_evidence_owner)
+            .ok_or_else(denied)?
+            .to_owned();
+        child.runtime_handle[ASSISTANT_EVIDENCE_OWNER] = Value::String(owner);
         let mut admissions = self
             .assistant_admissions
             .lock()
@@ -397,14 +542,10 @@ impl RuntimeWorkStore {
         fs::read_to_string(assistant_receipt_path(&self.index_path, child)).ok()
     }
 
-    pub(in crate::runtime_work) fn assistant_result_parent_closed(&self, parent: &str) -> bool {
-        self.refresh_task_from_disk(parent);
+    pub(in crate::runtime_work) fn assistant_result_parent_deleted(&self, parent: &str) -> bool {
         self.index.lock().is_ok_and(|index| {
-            index
-                .tasks
-                .get(parent)
-                .is_some_and(|link| matches!(link.status.as_str(), "archived" | "cancelled"))
-                || index
+            !index.tasks.contains_key(parent)
+                && index
                     .deleted_archived_task_ids
                     .get(parent)
                     .is_some_and(|at| valid_archive_tombstone(parent, *at, current_time_ms()))
@@ -421,7 +562,7 @@ impl RuntimeWorkStore {
                 &child,
                 |link| {
                     if has_result_command(link, &command) {
-                        link.runtime_handle["standInResultDiscarded"] = Value::String(command);
+                        link.runtime_handle["standInResultTargetDeleted"] = Value::String(command);
                         changed = true;
                     }
                 },
@@ -471,7 +612,6 @@ impl RuntimeWorkStore {
         index.tasks.update(child, |link| {
             link.runtime_handle["standInResultReceipt"] = Value::String(command.to_owned());
         });
-        index.pending_results.remove(child);
         Ok(true)
     }
 
@@ -604,6 +744,19 @@ fn assistant_receipt_path(index_path: &Path, id: &str) -> PathBuf {
     index_path
         .with_extension("assistant-result-receipts")
         .join(format!("{:x}", Sha256::digest(id.as_bytes())))
+}
+
+fn assistant_evidence_directory(index_path: &Path, owner: &str) -> PathBuf {
+    index_path
+        .with_extension("assistant-result-evidence")
+        .join(format!("{:x}", Sha256::digest(owner.as_bytes())))
+}
+
+fn assistant_result_directory(index_path: &Path, owner: &str, task: &str, epoch: &str) -> PathBuf {
+    assistant_evidence_directory(index_path, owner).join(format!(
+        "{:x}",
+        Sha256::digest(serde_json::json!([task, epoch]).to_string())
+    ))
 }
 
 #[cfg(test)]

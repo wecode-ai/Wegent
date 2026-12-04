@@ -195,6 +195,15 @@ fn redact(turn: &mut SpawnTurnRequest) {
 }
 
 pub(super) fn write(path: &Path, changes: Changes) -> StoreResult<()> {
+    write_with_commit(path, changes, |tx| tx.commit())??;
+    Ok(())
+}
+
+pub(super) fn write_with_commit<T>(
+    path: &Path,
+    changes: Changes,
+    commit: impl FnOnce(rusqlite::Transaction<'_>) -> T,
+) -> StoreResult<T> {
     fs::create_dir_all(path.parent().ok_or("Missing queue directory")?)?;
     open_private(path, false)?;
     let mut db = Connection::open(path)?;
@@ -286,8 +295,7 @@ pub(super) fn write(path: &Path, changes: Changes) -> StoreResult<()> {
             codec.delete(&tx, COMMAND, &key)?;
         }
     }
-    tx.commit()?;
-    Ok(())
+    Ok(commit(tx))
 }
 
 pub(super) fn read(path: &Path) -> StoreResult<turns::RuntimeTurnQueueState> {

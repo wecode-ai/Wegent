@@ -397,14 +397,21 @@ sequenceDiagram
     T->>T: Read the saved approval mode when a new high-risk command approval arrives
     loop Each direct child finishes and its result is processed
         C->>T: Record completion for the direct parent
+        T->>T: Store the child's original outcome by completion generation
         T->>T: Queue the result and reload the parent's current task permissions
         T->>C: Read the verified direct child's visible transcript
         T->>T: Record that the parent processed this exact result
     end
-    T->>S: Publish the original turn conclusion and each processed branch conclusion
+    T->>S: Return the original outcomes of the processed branches to the primary assistant
 ```
 
-The shared task index merges per-task permission and lifecycle revisions so it preserves downgrades or archives committed by peer processes. First-turn recovery rechecks the original account connection before queue admission. The result queue skips memory review and remote relay outcomes, removes verified terminal targets in a batch, and retains unresolved parent references.
+Acceptance criteria for nested assistant tasks:
+
+- The cloud task and its descendants can invoke the creation tool under their current identity. A repeated request returns the original child. Verify the direct parent's access and approval modes before sending the first native input. The regression changes the parent's permissions after the initial check and before releasing the native input.
+- Record each processed branch by task and completion generation. The primary assistant receives branch evidence even if an intermediate assistant omits it or emits no answer. A retry or subsequent execution must preserve already acknowledged results.
+- Apply the saved permissions to new high-risk command approvals. Use `turn/settings/update` to change the active native turn's reviewer for subsequent steps. An approval already issued retains its reviewer. Verify the approval action and the native update request.
+- Disconnect the original account after recovery preparation and before the queue transaction. A command that had not committed remains resumable and commits once under its original ID after that account reconnects.
+- Archiving a parent suspends result delivery. Unarchiving resumes delivery of the same result. Remove pending deliveries only after verified permanent deletion, and distinguish these two states in completion checks. Branch evidence belongs to the cloud task and is cleaned up when that task is permanently deleted.
 
 A cloud project binding does not change the dispatch location of a local APP conversation. The existing `/runtime-work/materialize` compiles native or Team intent and checks resource and project execution authority before local Runtime creation or continuation. Both paths share current project/Issue visibility and execute checks; project-only bindings without an Issue also deny Viewer execution. Native credentials remain device-owned; Backend still compiles Team and cloud model configuration. Remote operations retain the APP remote-control policy. An already authorized IM send carries its internal APP messaging grant into original-identity reading, with device ownership still checked; ordinary HTTP reads and sends cannot grant it. Regressions cover authorized IM continuation, ordinary denial, Viewer/revoked/hidden-Issue denial for both creation and continuation, and local APP cloud-project attachment creation, duplicate continuation and UI follow-up.
 

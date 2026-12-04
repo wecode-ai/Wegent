@@ -22,6 +22,7 @@ use super::response::{RuntimeTaskLink, RuntimeWorkspaceLink};
 use super::util::normalize_workspace_path;
 
 mod assistant_admissions;
+pub(in crate::runtime_work) use assistant_admissions::assistant_evidence_owner;
 use assistant_admissions::{assistant_start_owner, pending_result};
 mod indexed_tasks;
 use indexed_tasks::IndexedTasks;
@@ -56,8 +57,10 @@ const PERSISTED_RUNTIME_HANDLE_KEYS: &[&str] = &[
     OWNER_STOPPED_THROUGH,
     "standInResult",
     "standInResultReceipt",
-    "standInResultDiscarded",
+    "standInResultTargetDeleted",
     "standInResultTurns",
+    "standInAssistantResult",
+    assistant_admissions::ASSISTANT_EVIDENCE_OWNER,
     "standInFieldRevisions",
     "standInLifecycleRevision",
     assistant_admissions::ASSISTANT_CHILD_PROCESSED_RESULT,
@@ -518,6 +521,7 @@ fn merge_persisted_runtime_handle(current: &Value, persisted: Value, runtime: &s
         "queuePosition",
         "lastError",
         "lastErrorCode",
+        "standInObservedOutput",
         "collaborationMemberRuntimeProfiles",
         "collaborationCoordinatorIdentity",
     ] {
@@ -568,9 +572,10 @@ const STAND_IN_FIELD_GROUPS: &[&[&str]] = &[
         "lastTurnId",
         "standInResult",
         "standInResultTurns",
+        "standInAssistantResult",
     ],
     &[assistant_admissions::ASSISTANT_CHILD_PROCESSED_RESULT],
-    &["standInResultDiscarded"],
+    &["standInResultTargetDeleted"],
 ];
 
 fn versioned_stand_in_fields(handle: &Value) -> bool {
@@ -1193,8 +1198,16 @@ impl RuntimeWorkStore {
         index.remove_workspace_task(&workspace_task_key(&removed.workspace_path), local_task_id);
         index.update_role_child_task(local_task_id, RoleChildKey::from_task(&removed), None);
         index.update_assistant_task_indexes(local_task_id, assistant_start_owner(&removed));
+        let deleted_by_owner = index.deleted_archived_task_ids.contains_key(local_task_id);
         drop(index);
         self.persist_current_index_excluding(Some(local_task_id));
+        if deleted_by_owner {
+            if let Err(error) = self.remove_owned_assistant_evidence(&removed) {
+                eprintln!(
+                    "[runtime-work-store] failed to remove assistant result evidence: {error}"
+                );
+            }
+        }
         Some(removed)
     }
 

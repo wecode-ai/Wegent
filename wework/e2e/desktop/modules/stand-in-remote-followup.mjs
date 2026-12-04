@@ -77,7 +77,7 @@ export function standInRemoteFollowup(deviceId) {
           grandchildTaskId,
           'remote-grandchild-result',
           grandchildDone,
-          `${childDone} ${grandchildReported} ${grandchildDone}`
+          grandchildReported
         )
       }
       if (childTaskId && latest.includes(`taskId=${childTaskId},`)) {
@@ -85,8 +85,8 @@ export function standInRemoteFollowup(deviceId) {
           body,
           childTaskId,
           'remote-child-result',
-          `${grandchildReported} ${grandchildDone}`,
-          grandchildDone
+          grandchildReported,
+          childDone
         )
       }
       if (siblingTaskId && latest.includes(`taskId=${siblingTaskId},`)) {
@@ -113,8 +113,12 @@ export function standInRemoteFollowup(deviceId) {
       if (outcome.conclusion === nextDone) return [assistantMessage(nextDone)]
       assert.deepEqual(
         new Set(outcome.conclusion.split('\n\n')),
-        new Set([`${firstDone} ${workingDirectory}`, grandchildDone, siblingDone])
+        new Set([`${firstDone} ${workingDirectory}`, childDone, grandchildDone, siblingDone])
       )
+      const branches = new Map(outcome.branches.map(branch => [branch.taskId, branch.conclusion]))
+      assert.equal(branches.get(childTaskId), childDone)
+      assert.equal(branches.get(grandchildTaskId), grandchildDone)
+      assert.equal(branches.get(siblingTaskId), siblingDone)
       return [assistantMessage(`${ownerReported} ${outcome.conclusion}`)]
     }
     if (latest.includes(siblingWork)) return [assistantMessage(siblingDone)]
