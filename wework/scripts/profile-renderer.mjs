@@ -893,7 +893,10 @@ export function createDesktopScenario({
       assert.equal(savedTaskCount, persistedTaskCount, 'The profile must load the saved tasks')
       if (onlyExecutor) {
         await control.command('fill', composer, { value: warmupPrompt })
-        await control.command('press', composer, { key: 'Enter' })
+        await control.command('clickWhenEnabled', pane + ' [data-testid="send-message-button"]', {
+          visible: true,
+          timeoutMs: uiTimeoutMs,
+        })
         await withTimeout(
           warmupModelRequest.promise,
           modelResponseTimeoutMs,
