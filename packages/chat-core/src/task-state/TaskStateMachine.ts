@@ -1063,8 +1063,8 @@ export class TaskStateMachine {
         streamRecovery,
       })
       this.state = result.state
-      if (fullSnapshot && subtasks && this.historyBefore === undefined) {
-        // The initial task detail snapshot contains at most 100 persisted messages.
+      if (fullSnapshot && subtasks?.length && this.historyBefore === undefined) {
+        // An empty snapshot leaves the history boundary unset for a later reconnect.
         this.historyBefore =
           subtasks.length >= TASK_HISTORY_SNAPSHOT_LIMIT ? historyCursorFor(subtasks[0]) : null
       }

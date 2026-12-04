@@ -20,6 +20,30 @@ function createRuntimeActions(overrides: Partial<TaskStateMachineDeps> = {}): Ta
 }
 
 describe('TaskStateMachine', () => {
+  it('makes older history loadable after reconnecting from an empty snapshot', async () => {
+    const recent = Array.from({ length: 100 }, (_, index) => ({
+      id: index + 51,
+      message_id: index + 51,
+      role: 'USER',
+      status: 'COMPLETED',
+      created_at: '2026-01-01T00:00:00',
+    }))
+    const joinTask = vi
+      .fn()
+      .mockResolvedValueOnce({ subtasks: [] })
+      .mockResolvedValueOnce({ subtasks: recent })
+    const machine = new TaskStateMachine(42, createRuntimeActions({ joinTask }))
+
+    await machine.recover({ force: true })
+    await machine.recover({ force: true, reason: 'websocket-reconnect' })
+
+    expect(machine.getState().historyBefore).toEqual({
+      id: 51,
+      message_id: 51,
+      created_at: '2026-01-01T00:00:00',
+    })
+  })
+
   it.each([false, true])('backfills a reconnect gap with a failed first attempt=%s', async failed => {
     const subtask = (id: number, value = 'History') => ({
       id,

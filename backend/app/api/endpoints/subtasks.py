@@ -83,7 +83,7 @@ def list_subtasks(
         return task_kinds_service.get_task_history_page(
             db,
             task_id=task_id,
-            user_id=current_user.id,
+            user_id=account.user.id,
             limit=limit,
             cursor=HistoryCursor(
                 before_message_id, before_created_at, before_subtask_id
