@@ -653,10 +653,10 @@ test("the macOS runner exports complete runtimes after checkpoints on complete b
   );
   assert.equal(uploadThreadTiming.if, threadTiming.if);
   assert(job.steps.indexOf(threadTiming) < job.steps.indexOf(uploadThreadTiming));
-  assert.equal(
-    uploadThreadTiming.with.path,
+  assert.deepEqual(uploadThreadTiming.with.path.trim().split("\n"), [
     "${{ runner.temp }}/wework-renderer-capture/*/renderer-performance-timing.json",
-  );
+    "${{ runner.temp }}/wework-renderer-capture/*/executor-pending.sample.txt",
+  ]);
   const diagnostics = job.steps.find(
     (step) => step.name === "Upload macOS Inspector failure evidence before cleanup",
   );

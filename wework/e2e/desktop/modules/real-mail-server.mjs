@@ -5,7 +5,7 @@ import { once } from 'node:events'
 import { promisify } from 'node:util'
 import { createWriteStream } from 'node:fs'
 import { readFile, writeFile, mkdir } from 'node:fs/promises'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { createRequire } from 'node:module'
 import { createServer, connect } from 'node:net'
 import { until } from './plugin-regression-fixture.mjs'
@@ -14,6 +14,7 @@ import { reservePort } from '../port-reservation.mjs'
 const run = promisify(execFile)
 // GreenMail 2.1.15 fixes APPEND noon timestamps being parsed as midnight.
 const VERSION = '2.1.15'
+const SMTP_STARTUP_TIMEOUT_MS = 15_000
 const SHA256 = '91d58798698cac357f015365240383b936ced2f2a1a9f7db37d9e3e1a31391b1'
 
 async function startImapProxy(port, targetPort) {
@@ -118,12 +119,14 @@ export async function startRealMailServer(directory, runtimeRoot) {
   const smtpPort = await reservePort(undefined, { excludedPorts: [imapPort] })
   const proxyPort = await reservePort(undefined, { excludedPorts: [imapPort, smtpPort] })
   const proxy = await startImapProxy(proxyPort, imapPort)
-  const log = createWriteStream(join(directory, 'greenmail.log'))
+  // Keep the process log next to failure.txt so CI retains it after pruning the fixture.
+  const log = createWriteStream(join(dirname(directory), 'greenmail.log'))
   const child = spawn(
     'java',
     [
       '-Xms16m',
       '-Xmx128m',
+      `-Dgreenmail.startup.timeout=${SMTP_STARTUP_TIMEOUT_MS}`,
       '-Dgreenmail.imaps.hostname=127.0.0.1',
       `-Dgreenmail.imaps.port=${imapPort}`,
       '-Dgreenmail.smtps.hostname=127.0.0.1',
@@ -181,43 +184,41 @@ export async function startRealMailServer(directory, runtimeRoot) {
       greetingTimeout: 10000,
       socketTimeout: 10000,
     })
-  let readinessFailure
   try {
     await once(child, 'spawn')
-    await until(
-      async () => {
-        if (child.exitCode !== null || child.signalCode !== null) {
-          throw new Error(
-            `GreenMail exited before SMTP readiness: ${child.exitCode ?? child.signalCode}`
-          )
-        }
-        const smtp = senderTransport()
-        try {
-          return await smtp.verify()
-        } catch (error) {
-          // GreenMail binds its sockets before it configures the fixture users.
-          if (error.code === 'EAUTH' || error.originalCode === 'ECONNREFUSED') {
-            readinessFailure = error
+    // Authentication becomes available after GreenMail provisions the users.
+    const smtp = senderTransport()
+    let lastFailure
+    try {
+      await until(
+        async () => {
+          if (child.exitCode !== null || child.signalCode !== null) {
+            throw new Error(
+              `GreenMail exited before fixture readiness: ${child.exitCode ?? child.signalCode}`
+            )
+          }
+          try {
+            return await smtp.verify()
+          } catch (error) {
+            if ((error.originalCode ?? error.code) !== 'ECONNREFUSED' && error.responseCode !== 535)
+              throw error
+            lastFailure = error
             return false
           }
-          throw error
-        } finally {
-          smtp.close()
-        }
-      },
-      Boolean,
-      'GreenMail did not accept an authenticated SMTPS connection',
-      15000
-    )
+        },
+        Boolean,
+        'GreenMail did not accept an authenticated SMTPS connection',
+        SMTP_STARTUP_TIMEOUT_MS
+      )
+    } catch (error) {
+      if (lastFailure && !error.cause) error.cause = lastFailure
+      throw error
+    } finally {
+      smtp.close()
+    }
     await imap('owner', () => {})
   } catch (error) {
     await stop()
-    if (
-      readinessFailure &&
-      error.message === 'GreenMail did not accept an authenticated SMTPS connection'
-    ) {
-      throw new Error(`${error.message}: ${readinessFailure.message}`, { cause: readinessFailure })
-    }
     throw error
   }
   return {

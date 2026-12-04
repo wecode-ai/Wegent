@@ -42,6 +42,8 @@
     "save": "保存",
     "cancel": "取消",
     "authorize_connector": "打开应用授权",
+    "continue_connector_request": "授权后继续本次请求",
+    "connector_authorization_pending": "请先完成所需连接器的授权，再继续本次请求。",
     "re_edit": "重新编辑",
     "re_edit_tooltip": "重新编辑",
     "forward": "发送到协作"

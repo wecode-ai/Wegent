@@ -63,7 +63,51 @@ fn encode_json_response(
         return response;
     }
 
-    let compressed = match gzip(&raw) {
+    compressed_response(log_prefix, method, &raw, max_encoded_bytes, error_prefix)
+}
+
+// The wire path already owns the serialized result. Keep those bytes for plain
+// responses and replace them only when the result itself requires compression.
+pub(crate) fn serialize_app_ipc_response(response: &mut Value) -> serde_json::Result<Vec<u8>> {
+    let Some(result) = response
+        .as_object_mut()
+        .and_then(|object| object.remove("result"))
+    else {
+        return serde_json::to_vec(response);
+    };
+    #[derive(serde::Serialize)]
+    struct WireResponse<'a> {
+        #[serde(flatten)]
+        header: &'a Value,
+        result: &'a serde_json::value::RawValue,
+    }
+
+    let raw = serde_json::value::to_raw_value(&result)?;
+    let result = if raw.get().len() > APP_IPC_COMPRESSION_THRESHOLD_BYTES {
+        serde_json::value::to_raw_value(&compressed_response(
+            "app IPC",
+            "app_ipc_request",
+            raw.get().as_bytes(),
+            APP_IPC_MAX_ENCODED_BYTES,
+            "app_ipc",
+        ))?
+    } else {
+        raw
+    };
+    serde_json::to_vec(&WireResponse {
+        header: response,
+        result: &result,
+    })
+}
+
+fn compressed_response(
+    log_prefix: &str,
+    method: &str,
+    raw: &[u8],
+    max_encoded_bytes: usize,
+    error_prefix: &str,
+) -> Value {
+    let compressed = match gzip(raw) {
         Ok(compressed) => compressed,
         Err(error) => {
             write_executor_error_line(&format_executor_log(
@@ -140,6 +184,23 @@ mod tests {
     use flate2::read::GzDecoder;
 
     use super::*;
+
+    #[test]
+    fn socket_encoding_preserves_the_result_compression_boundary() {
+        // Two JSON quotes also count towards the payload threshold.
+        for length in [
+            APP_IPC_COMPRESSION_THRESHOLD_BYTES - 2,
+            APP_IPC_COMPRESSION_THRESHOLD_BYTES - 1,
+        ] {
+            let result = Value::String("a".repeat(length));
+            let expected = encode_app_ipc_response("app_ipc_request", result.clone());
+            let mut response =
+                json!({ "id": "quoted\"id", "type": "response", "ok": true, "result": result });
+            let bytes = serialize_app_ipc_response(&mut response).unwrap();
+            response["result"] = expected;
+            assert_eq!(serde_json::from_slice::<Value>(&bytes).unwrap(), response);
+        }
+    }
 
     #[test]
     fn compresses_large_unicode_responses_losslessly() {

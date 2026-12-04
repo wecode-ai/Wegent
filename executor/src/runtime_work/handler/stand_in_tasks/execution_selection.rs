@@ -62,6 +62,7 @@ impl RuntimeWorkRpcHandler {
             device_id: self.device_id.clone(),
             task_id: task.to_owned(),
             use_runtime_backend: true,
+            task_authority: None,
         }
     }
 

@@ -23,6 +23,7 @@ pub(super) fn target_fingerprint(spec: &PluginSyncSpec, removing: bool) -> Strin
             spec.installed_plugin_id,
             spec.cloud_plugin_id,
             spec.personal_source_owner,
+            spec.connection_bundle,
             spec.enabled,
             spec.version,
             checksum.as_ref().or(spec.checksum.as_ref()),

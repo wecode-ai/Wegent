@@ -629,6 +629,7 @@ pub struct RuntimeWorkRpcHandler {
     archived_delete_tx: mpsc::UnboundedSender<RuntimeTaskLink>,
     automation_store: AutomationStore,
     task_store_path: Arc<PathBuf>,
+    issue_store_pool: Arc<crate::task_runtime::LocalTaskStorePool>,
     store: RuntimeWorkStore,
     worktrees: WorktreeManager,
     worktree_reconciliation_state: Arc<AsyncMutex<WorktreeReconciliationState>>,
@@ -712,6 +713,7 @@ struct ActiveCodexTranscriptItems {
     items: Vec<Value>,
     // Keep settled request IDs until the turn ends so replay cannot reopen them.
     user_input_requests: HashMap<String, bool>,
+    guidance_references: HashMap<String, Value>,
 }
 
 #[derive(Clone)]
@@ -1216,6 +1218,7 @@ impl RuntimeWorkRpcHandler {
             archived_delete_tx,
             automation_store,
             task_store_path: Arc::new(LocalTaskStore::default_path()),
+            issue_store_pool: Arc::default(),
             store,
             worktrees,
             worktree_reconciliation_state: Arc::new(AsyncMutex::new(
@@ -1482,7 +1485,29 @@ impl RuntimeWorkRpcHandler {
         crate::agents::bind_backend_model_gateway(request, &backend_url);
     }
 
-    async fn dispatch(&self, method: &str, payload: Value) -> Result<Value, AppIpcError> {
+    fn dispatch<'a>(
+        &'a self,
+        method: &'a str,
+        payload: Value,
+    ) -> futures_util::future::BoxFuture<'a, Result<Value, AppIpcError>> {
+        self.dispatch_with_personal_control(method, payload, false)
+    }
+
+    fn dispatch_with_personal_control<'a>(
+        &'a self,
+        method: &'a str,
+        payload: Value,
+        personal_control: bool,
+    ) -> futures_util::future::BoxFuture<'a, Result<Value, AppIpcError>> {
+        dispatch::boxed_rpc(move || self.dispatch_inner(method, payload, personal_control))
+    }
+
+    async fn dispatch_inner(
+        &self,
+        method: &str,
+        payload: Value,
+        personal_control: bool,
+    ) -> Result<Value, AppIpcError> {
         if method.starts_with("runtime.codex.plugin.")
             || method.starts_with("runtime.codex.marketplace.")
             || method.starts_with("runtime.connections.dependencies.")
@@ -1506,11 +1531,23 @@ impl RuntimeWorkRpcHandler {
             && !configure_before_startup_recovery
             && should_resume_persisted_turns_before_rpc(method)
         {
-            self.reconcile_and_resume_persisted_turns().await;
+            dispatch::boxed_rpc(|| self.reconcile_and_resume_persisted_turns()).await;
         }
         let stand_in_operation = self.stand_in_operation(method, &payload);
         let receipt = self.conversation_receipt(method, &payload);
-        let result = self.dispatch_method(method, payload).await;
+        let result = match method {
+            "runtime.tasks.create" if personal_control => {
+                dispatch::boxed_rpc(|| async { self.create_personal_control_task(payload).await })
+            }
+            "runtime.tasks.create_from_intent" if personal_control => {
+                dispatch::boxed_rpc(|| async {
+                    let compiled = self.compile_creation_intent(payload).await?;
+                    self.create_personal_control_task(compiled).await
+                })
+            }
+            _ => self.dispatch_method(method, payload),
+        }
+        .await;
         if let Some((user, channel, identity)) = receipt {
             if result.as_ref().is_ok_and(|v| {
                 v["accepted"] != false && v["success"] != false && v["pending"] != true
@@ -1544,7 +1581,7 @@ impl RuntimeWorkRpcHandler {
         if configure_before_startup_recovery && result.is_ok() {
             self.startup_recovery_deferred
                 .store(false, Ordering::Release);
-            self.reconcile_and_resume_persisted_turns().await;
+            dispatch::boxed_rpc(|| self.reconcile_and_resume_persisted_turns()).await;
         }
         result
     }

@@ -1,5 +1,6 @@
 //! Model-armed, device-owned one-shot subscriptions reuse connection collection and turn delivery.
 use super::*;
+use crate::runtime_work::connection_host::{call_scoped, is_temporary_provider, task_scope};
 use wegent_protocol::connection_events::{
     matches_event, timeout_event, wait_deadline, wait_seconds, DEFAULT_WAIT_SECONDS,
 };
@@ -373,15 +374,25 @@ impl RuntimeWorkRpcHandler {
         operation: &str,
         args: Value,
     ) -> Result<Value, AppIpcError> {
+        if operation == "validate_connection_manifest" {
+            return self
+                .connection_call("validateManifest", None, args["manifest"].clone())
+                .await;
+        }
+        let scope = task_scope(&context.task_id);
         if operation == "list_connection_event_providers" {
-            let catalog = self.connection_call("catalog", None, json!({})).await?;
+            let catalog = call_scoped("catalog", None, json!({}), Some(&scope)).await?;
             return connection_event_provider_catalog(catalog, args["provider_id"].as_str());
         }
         if operation == "list_connection_event_resources" {
             let input = json!({"kind":args["kind"],"query":args["query"],"cursor":args["cursor"]});
-            return self
-                .connection_call("listResources", args["provider_id"].as_str(), input)
-                .await;
+            return call_scoped(
+                "listResources",
+                args["provider_id"].as_str(),
+                input,
+                Some(&scope),
+            )
+            .await;
         }
         let task = &context.task_id;
         let link = self
@@ -389,6 +400,16 @@ impl RuntimeWorkRpcHandler {
             .get_task(task)
             .ok_or_else(|| invalid("Conversation not found"))?;
         self.authorize_control_target(context, &link).await?;
+        if operation == "start_temporary_connection" {
+            return self
+                .start_temporary_connection(
+                    task,
+                    &link.workspace_path,
+                    args["package_path"].as_str().unwrap(),
+                    &scope,
+                )
+                .await;
+        }
         let gate = self.task_send_gate(&format!("connection-events:{task}"));
         let _guard = gate.lock().await;
         let records = event_store::read(
@@ -427,6 +448,7 @@ impl RuntimeWorkRpcHandler {
             let _ = self
                 .finish_cloud_connection_cancellation(&id, &mut record)
                 .await;
+            self.stop_unbound_temporary_provider(&record).await?;
             return Ok(json!({"subscription":public_subscription(&record)}));
         }
         let filter = conditions::resolve(&args)?;
@@ -434,6 +456,50 @@ impl RuntimeWorkRpcHandler {
             .arm_event_subscription(&link, &records, &args, key, filter)
             .await?;
         Ok(json!({"subscription":subscription}))
+    }
+
+    async fn stop_unbound_temporary_provider(&self, record: &Value) -> Result<(), AppIpcError> {
+        let Some(provider) = record["source"]["providerId"]
+            .as_str()
+            .filter(|id| is_temporary_provider(id))
+        else {
+            return Ok(());
+        };
+        let Some((package, _)) = provider.split_once('/') else {
+            return Ok(());
+        };
+        let Some(task) = record["task_id"].as_str() else {
+            return Ok(());
+        };
+        let in_use = event_store::read(
+            &self.event_subscription_path(),
+            event_store::Scope::Task(task),
+            |state| {
+                Ok(state["operations"]
+                    .as_object()
+                    .into_iter()
+                    .flat_map(|items| items.values())
+                    .any(|other| {
+                        matches!(
+                            other["status"].as_str(),
+                            Some("preparing" | "armed" | "pending" | "resuming_goal")
+                        ) && other["source"]["providerId"]
+                            .as_str()
+                            .and_then(|id| id.split_once('/'))
+                            .is_some_and(|(id, _)| id == package)
+                    }))
+            },
+        )?;
+        if !in_use {
+            call_scoped(
+                "stopTemporary",
+                Some(provider),
+                Value::Null,
+                Some(&task_scope(task)),
+            )
+            .await?;
+        }
+        Ok(())
     }
 
     async fn prepare_event_subscription(
@@ -803,6 +869,9 @@ impl RuntimeWorkRpcHandler {
         if record["status"] == "resuming_goal" {
             return self.resume_event_goal(id, &mut record).await;
         }
+        if record["status"] == "delivered" {
+            self.stop_unbound_temporary_provider(&record).await?;
+        }
         Ok(())
     }
 
@@ -872,7 +941,7 @@ impl RuntimeWorkRpcHandler {
         }
         record["status"] = json!("delivered");
         self.save_event_subscription(id, record)?;
-        Ok(())
+        self.stop_unbound_temporary_provider(record).await
     }
 
     pub(in crate::runtime_work::handler) fn cancel_connection_goal_waits(

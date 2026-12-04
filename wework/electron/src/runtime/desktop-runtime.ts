@@ -11,6 +11,7 @@ import { resolveDesktopDeviceId } from './desktop-device-id.js'
 import { resolveDesktopDeviceName } from './desktop-device-name.js'
 import {
   CoreDshPluginManager,
+  type CoreDshPackageIdentity,
   type CoreDshDevelopmentPlugin,
   type CoreDshPlugin,
   type CoreDshPluginInstallRequest,
@@ -241,8 +242,8 @@ export class DesktopRuntime {
     this.failedCorePlugins.delete(name)
   }
 
-  installCoreDshPlugin(spec: string): Promise<CoreDshPlugin[]> {
-    return this.requiredCoreDshPlugins().install(spec)
+  installCoreDshPlugin(spec: string, expected?: CoreDshPackageIdentity): Promise<CoreDshPlugin[]> {
+    return this.requiredCoreDshPlugins().install(spec, expected)
   }
 
   updateCoreDshPlugin(name: string): Promise<CoreDshPlugin[]> {

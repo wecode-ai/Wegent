@@ -1,7 +1,7 @@
 import type { RuntimeTaskReminderItem } from '@/features/workbench/runtimeTaskReminders'
 import { isStandInMemoryReviewTask } from '@/lib/runtime-task-visibility'
 import type { TaskSource } from './NotificationTaskSourceContext'
-import type { useIssueHumanInteractions } from './useIssueHumanInteractions'
+import type { createRuntimeInteractionInboxState } from './runtimeInteractionInboxState'
 import type { InteractionHistory, RuntimeInteractionsValue } from './RuntimeInteractionsContext'
 import type { RuntimeInteraction } from './runtimeInteractions'
 import {
@@ -18,7 +18,9 @@ interface PendingProjection {
   errors: Record<string, string>
   submitted: ReadonlySet<string>
   history: InteractionHistory[]
-  issueInteractions: ReturnType<typeof useIssueHumanInteractions>
+  issueInteractions: ReturnType<
+    ReturnType<typeof createRuntimeInteractionInboxState>['getSnapshot']
+  >
   acceptancePrefix: string
   isDismissed: NonNullable<RuntimeInteractionsValue['isDismissed']>
 }
@@ -41,11 +43,13 @@ export function selectPendingRuntimeInteractions({
       .filter(item => !isStandInMemoryReviewTask(item.task))
       .map(item => [item.key, item])
   )
+  const shared = new Set(issueInteractions.items.map(item => item.id))
   const runtime = Object.values(loaded)
     .flat()
     .filter(
       item =>
         !item.answered &&
+        (!item.sharedRequest || shared.has(item.id)) &&
         !isDismissed(item.id, issueQuestionIdentity(item), issueQuestionHandoff(item)) &&
         !isResolvedIssueQuestion(item, issueInteractions.resolved) &&
         !isResolvedIssueQuestion(item, issueInteractions.transferred) &&
@@ -66,14 +70,18 @@ export function selectPendingRuntimeInteractions({
       }
     })
     .sort((a, b) => b.createdAt - a.createdAt)
-  const shared = new Set(issueInteractions.items.map(item => item.id))
   const sharedQuestions = new Set(
     issueInteractions.items.map(issueQuestionIdentity).filter(Boolean)
   )
+  const runtimeQuestions = new Map(
+    runtime.flatMap(item => {
+      const identity = issueQuestionIdentity(item)
+      return identity ? [[identity, item] as const] : []
+    })
+  )
   const sharedItems = issueInteractions.items.map(item => {
     const identity = issueQuestionIdentity(item)
-    const native =
-      identity && runtime.find(candidate => issueQuestionIdentity(candidate) === identity)
+    const native = identity && runtimeQuestions.get(identity)
     return native ? { ...item, source: native.source, task: native.task } : item
   })
   return [

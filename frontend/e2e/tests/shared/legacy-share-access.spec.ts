@@ -80,18 +80,23 @@ test('legacy URLs require existing access while newly issued opaque shares stay 
     `/api/attachments/${fixture.attachment_id}?share_token=${encodeURIComponent(fixture.tokens.Task)}`,
     `/api/tasks/invite/info?token=${encodeURIComponent(fixture.tokens.TaskInvite)}`,
   ]
-  for (const url of reads) {
-    expect((await anonymous.get(url)).status).toBe(401)
-    expect((await viewer.get(url)).status).toBe(403)
-    expect((await owner.get(url)).status).toBe(200)
+  const readStatuses = async (client: ReturnType<typeof createApiClient>) =>
+    Promise.all(reads.map(async url => (await client.get(url)).status))
+
+  const expectPrivateLegacyReads = async () => {
+    const [publicStatuses, viewerStatuses, ownerStatuses] = await Promise.all([
+      readStatuses(anonymous),
+      readStatuses(viewer),
+      readStatuses(owner),
+    ])
+    expect(publicStatuses).toEqual(reads.map(() => 401))
+    expect(viewerStatuses).toEqual(reads.map(() => 403))
+    expect(ownerStatuses).toEqual(reads.map(() => 200))
   }
+  await expectPrivateLegacyReads()
   // Storage compatibility never turns old-writer rows into bearer authority.
   state('old-writer')
-  for (const url of reads) {
-    expect((await anonymous.get(url)).status).toBe(401)
-    expect((await viewer.get(url)).status).toBe(403)
-    expect((await owner.get(url)).status).toBe(200)
-  }
+  await expectPrivateLegacyReads()
   expect((await anonymous.get(`/api/tasks/share/public?token=${prefix}-unrecorded`)).status).toBe(
     400
   )
@@ -120,7 +125,7 @@ test('legacy URLs require existing access while newly issued opaque shares stay 
   expect(new URL(page.url()).searchParams.get('redirect')).toBe(taskUrl)
 
   state('approved')
-  for (const url of reads) expect((await viewer.get(url)).status).toBe(200)
+  expect(await readStatuses(viewer)).toEqual(reads.map(() => 200))
   const existingMember = await viewer.post<{ already_member: boolean }>(
     `/api/tasks/invite/join?token=${encodeURIComponent(fixture.tokens.TaskInvite)}`
   )
@@ -179,7 +184,7 @@ test('legacy URLs require existing access while newly issued opaque shares stay 
   expect((await owner.get(reads[2])).status).toBe(200)
 
   state('rejected')
-  for (const url of reads) expect((await viewer.get(url)).status).toBe(403)
+  expect(await readStatuses(viewer)).toEqual(reads.map(() => 403))
   await page.goto(taskUrl)
   await expect(page.getByTestId('shared-task-access-action')).toBeVisible()
   await expect(page.getByText(fixture.body, { exact: true })).toHaveCount(0)
@@ -219,7 +224,7 @@ test('legacy URLs require existing access while newly issued opaque shares stay 
     ).status
   ).toBe(200)
   state('expired')
-  for (const url of reads) expect([400, 403, 404]).toContain((await owner.get(url)).status)
+  for (const status of await readStatuses(owner)) expect([400, 403, 404]).toContain(status)
   state('revoked')
-  for (const url of reads) expect([400, 403, 404]).toContain((await owner.get(url)).status)
+  for (const status of await readStatuses(owner)) expect([400, 403, 404]).toContain(status)
 })

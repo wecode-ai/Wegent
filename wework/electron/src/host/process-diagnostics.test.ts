@@ -71,6 +71,12 @@ describe('Electron process diagnostics', () => {
         10
       )
     ).toBe('webkit-networking')
+    expect(
+      classifyElectronProcess(
+        processInfo(14, 'WeWork Helper ./mcp/wework-image-generation.mjs'),
+        10
+      )
+    ).toBe('image-generation-mcp')
     expect(classifyElectronProcess(processInfo(13, '/bin/wegent-executor'), 10)).toBe('executor')
   })
 })

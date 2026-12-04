@@ -42,6 +42,8 @@
     "save": "Save",
     "cancel": "Cancel",
     "authorize_connector": "Open app authorization",
+    "continue_connector_request": "Continue after authorizing",
+    "connector_authorization_pending": "Authorize the requested connectors before continuing.",
     "re_edit": "Re-edit",
     "re_edit_tooltip": "Re-edit",
     "forward": "Send to Collaboration"

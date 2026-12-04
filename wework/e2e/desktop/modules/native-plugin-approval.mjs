@@ -13,12 +13,22 @@ const TITLES = [
 let decisionSequence = 0
 
 /** Act as the test user on the real OS dialog; never replace the native decision. */
-export async function withNativePluginDecision(control, operation, { allow = true } = {}) {
+export async function withNativePluginDecision(
+  control,
+  operation,
+  { allow = true, ...options } = {}
+) {
   const pid = control.applicationProcessId
   assert.ok(Number.isSafeInteger(pid) && pid > 0, 'An isolated Electron PID is required')
   await control.command('focusMainWindow', 'body')
   const abort = new AbortController()
-  const decision = clickNativeDecision(pid, allow, abort.signal, control.matrixEvidenceDirectory)
+  const decision = clickNativeDecision(
+    pid,
+    allow,
+    abort.signal,
+    control.matrixEvidenceDirectory,
+    options
+  )
   try {
     const [result] = await Promise.all([operation(), decision])
     return result
@@ -33,7 +43,10 @@ export async function clickNativeDecision(pid, allow, signal, evidenceDirectory,
   if (process.platform === 'darwin') {
     await clickMacosNativeDecision(
       pid,
-      allow ? ['Allow installation', 'Allow update', '允许安装', '允许更新'] : ['Cancel', '取消'],
+      decision.labels ??
+        (allow
+          ? ['Allow installation', 'Allow update', '允许安装', '允许更新']
+          : ['Cancel', '取消']),
       options
     )
     return
@@ -184,10 +197,12 @@ throw 'The isolated app did not display its native Core plugin decision'
   }
   // X11 keyboard input targets only this process's named modal. Cancel is the default.
   const deadline = Date.now() + options.timeout
-  const window = await findLinuxModal(pid, options).catch(async error => {
-    if (!signal.aborted) await recordNativeWindowDiagnostics(pid)
-    throw error
-  })
+  const window = await findLinuxModal(pid, options, decision.titles ?? TITLES).catch(
+    async error => {
+      if (!signal.aborted) await recordNativeWindowDiagnostics(pid)
+      throw error
+    }
+  )
   await recordNativeDecisionDiagnostics(pid, window, allow, evidenceDirectory, {
     ...options,
     timeout: Math.max(1, deadline - Date.now()),
@@ -250,7 +265,7 @@ function isVanishedX11Window(error) {
   return error.code === 1 && /BadWindow \(invalid Window parameter\)/.test(error.stderr ?? '')
 }
 
-async function findLinuxModal(pid, options) {
+async function findLinuxModal(pid, options, acceptedTitles) {
   const deadline = Date.now() + options.timeout
   const remaining = () => {
     options.signal.throwIfAborted()
@@ -286,7 +301,7 @@ async function findLinuxModal(pid, options) {
       })
     )
     const matches = titles
-      .filter(value => value && TITLES.includes(value.title))
+      .filter(value => value && acceptedTitles.includes(value.title))
       .map(value => value.window)
     assert.ok(matches.length < 2, 'Native plugin confirmation must be unambiguous')
     if (matches.length === 1 && Date.now() < deadline) return matches[0]

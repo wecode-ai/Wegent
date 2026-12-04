@@ -516,9 +516,11 @@ export function StandInOverviewPage({
   const cloudProfileOnly = Boolean(
     !state.draft && definition && (profile === 'primary' || profile === 'role')
   )
-  const closeProfile = () => {
+  const closeProfile = (escape = false) => {
     if (bindingPending) return
-    if (panelRef.current) panelRef.current.requestClose()
+    const panel = panelRef.current
+    if (escape && panel?.requestEscape) panel.requestEscape()
+    else if (panel) panel.requestClose()
     else setProfile(null)
   }
   const visibleOverviewError = detailsAnchor ? overviewError : undefined
@@ -745,6 +747,7 @@ export function StandInOverviewPage({
                 sendEphemeral={false}
                 showExecutionTools={false}
                 readOnly
+                allowRequestUserInput
                 expanded
                 active={active}
                 onOpenRuntimeTask={onOpenTask}
@@ -1177,16 +1180,11 @@ export function StandInOverviewPage({
               data-testid="stand-in-profile-backdrop"
               style={{ display: active ? undefined : 'none' }}
               inert={!active}
-              onMouseDown={event => {
-                overview.pressPanel(event.target !== event.currentTarget)
-              }}
-              onClick={event => {
-                const outside = overview.consumeBackdropClick()
-                if (event.target === event.currentTarget && outside) closeProfile()
-              }}
             >
               <DialogSurface
-                onClose={closeProfile}
+                suspended={!active}
+                onClose={() => closeProfile(true)}
+                onOutsidePress={closeProfile}
                 render={
                   <aside
                     aria-label={t(
@@ -1208,7 +1206,10 @@ export function StandInOverviewPage({
                         assistantDefinitionName(definition) || t('standIn.personal.default_role')
                       }
                       disabled={bindingPending}
-                      close={{ testId: 'stand-in-primary-profile-close', onClick: closeProfile }}
+                      close={{
+                        testId: 'stand-in-primary-profile-close',
+                        onClick: () => closeProfile(),
+                      }}
                     />
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <span>{t('standIn.device')}</span>
@@ -1237,6 +1238,7 @@ export function StandInOverviewPage({
                   </section>
                 ) : profile === 'memory' && api && saved ? (
                   <StandInMemoryPanel
+                    inDrawer
                     ref={panelRef}
                     key={saved.executionDeviceId}
                     reviewRoleId={roleId ?? '@primary'}
@@ -1257,6 +1259,7 @@ export function StandInOverviewPage({
                   />
                 ) : profile === 'primary' && state.draft ? (
                   <StandInPrimaryProfile
+                    inDrawer
                     ref={panelRef}
                     shortcuts={shortcuts}
                     onOpenChat={chatAvailable ? () => openChatFromProfile() : undefined}
@@ -1309,6 +1312,7 @@ export function StandInOverviewPage({
                     key={`${profile === 'create' ? '@create' : (roleId ?? '@default')}:${calendarRequest}`}
                     initialCalendar={calendarRequest > 0}
                     {...props}
+                    inDrawer
                     shortcuts={shortcuts}
                     onOpenChat={
                       chatAvailable &&
@@ -1339,6 +1343,7 @@ export function StandInOverviewPage({
                       setProfile(null)
                     }}
                     onCancel={() => setProfile(null)}
+                    onScopeSaved={() => reload()}
                     onSaved={value => {
                       if (profile === 'create') setChooser(undefined)
                       if (value.executionDeviceId && value.executionDeviceId !== deviceId) {

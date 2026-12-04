@@ -395,6 +395,44 @@ describe('WeworkDesktopControlBridge', () => {
     await bridge.stop()
   })
 
+  test('connection package installation preserves the native decision', async () => {
+    const registryDirectory = await mkdtemp(join(tmpdir(), 'wework-control-connection-'))
+    directories.push(registryDirectory)
+    const installPlugin = vi
+      .fn()
+      .mockRejectedValue(new Error('Core plugin installation was cancelled'))
+    const bridge = new WeworkDesktopControlBridge({
+      instanceId: 'main',
+      instanceKind: 'main',
+      displayName: 'Wework',
+      projectRoot: null,
+      registryDirectory,
+      window: () => null,
+      installPlugin,
+    })
+    try {
+      await bridge.start()
+      const [filename] = await readdir(registryDirectory)
+      const record = JSON.parse(await readFile(join(registryDirectory, filename), 'utf8'))
+      const submit = (token: string, projectRoot: string) =>
+        fetch(`http://${record.address}/connection/install`, {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${token}` },
+          body: JSON.stringify({ projectRoot }),
+        })
+      expect((await submit('wrong-token', registryDirectory)).status).toBe(401)
+      expect((await (await submit(record.token, 'relative')).json()).ok).toBe(false)
+      expect(installPlugin).not.toHaveBeenCalled()
+      expect(await (await submit(record.token, registryDirectory)).json()).toEqual({
+        ok: false,
+        error: 'Core plugin installation was cancelled',
+      })
+      expect(installPlugin).toHaveBeenCalledOnce()
+    } finally {
+      await bridge.stop()
+    }
+  })
+
   test('exposes only fixed Smart App verification actions', async () => {
     const registryDirectory = await mkdtemp(join(tmpdir(), 'wework-control-smart-app-'))
     directories.push(registryDirectory)

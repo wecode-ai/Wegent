@@ -61,6 +61,7 @@ import { StandInHomeSetup } from './StandInHomeSetup'
 import { StandInHomeWorkspace } from './StandInHomeWorkspace'
 import { StandInMigration } from './StandInMigration'
 import { StandInOverviewPage } from './StandInOverviewPage'
+import { StoppedStandInRoles } from './StoppedStandInRoles'
 import type { StandInStarterRequest } from './StandInWelcome'
 import { StandInRouteFailure, StandInRouteLoading } from './StandInRouteState'
 import type { StandInSettingsHandle } from './StandInSettingsPage'
@@ -750,6 +751,15 @@ function AccountStandInWorkspace({
           <h2 className="text-heading-sm font-medium">{t('standIn.instance.stopped')}</h2>
           <p className="text-sm text-text-secondary">{t('standIn.instance.bind_help')}</p>
           {renderBindChoices(deviceChoices)}
+          {verifiedStoppedPrimary && (
+            <StoppedStandInRoles
+              key={accountScope}
+              services={assistantServices}
+              userId={ownerId}
+              deviceId={target.deviceId}
+              active={active}
+            />
+          )}
         </section>
       ) : binding.status === 'stopping' ? (
         <section className="space-y-4 p-5" data-testid="stand-in-instance-stopping">

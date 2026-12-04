@@ -4,6 +4,7 @@
 
 import io
 import logging
+from typing import Annotated
 from urllib.parse import quote
 
 from fastapi import (
@@ -50,6 +51,7 @@ from app.schemas.installed_plugin import (
     PluginDeviceSyncResponse,
     PluginMarketplaceInstallResponse,
     PluginMarketplaceItem,
+    PluginReleaseConfirmation,
     PluginReleaseListResponse,
     PluginSubmissionCompleteResponse,
     PluginSubmissionInitRequest,
@@ -118,14 +120,13 @@ def _get_plugin_sync_user(
     return security.get_current_user(token=token, db=db)
 
 
-@router.post("/installed/sync-device", response_model=PluginDeviceSyncResponse)
 async def sync_installed_plugins_to_device(
     device_id: str,
     reconcile: bool = False,
     db: Session = Depends(get_plugin_db),
     current_user: User = Depends(_get_plugin_sync_user),
 ) -> PluginDeviceSyncResponse:
-    """Push account desired plugins to one device and refresh device rows."""
+    """Python reference implementation exercised by source-contract tests."""
     normalized_device_id = device_id.strip()
     if not normalized_device_id:
         raise HTTPException(status_code=400, detail="device_id is required")
@@ -497,11 +498,24 @@ async def install_marketplace_plugin(
     local_intent_order: int | None = None,
     operation_id: str | None = None,
     restore_deleted: bool = False,
+    confirmed_version: Annotated[
+        str | None, Query(min_length=1, max_length=128)
+    ] = None,
+    confirmed_sha256: Annotated[str | None, Query(pattern=r"^[a-f0-9]{64}$")] = None,
     response: Response = None,
     db: Session = Depends(get_plugin_db),
     current_user: User = Depends(security.get_current_user),
 ) -> PluginMarketplaceInstallResponse:
     """Save the account install and synchronize only the requesting device."""
+    confirmation = None
+    if confirmed_version is not None or confirmed_sha256 is not None:
+        if confirmed_version is None or confirmed_sha256 is None or release_id is None:
+            raise HTTPException(
+                422, "Release confirmation requires ID, version and SHA-256"
+            )
+        confirmation = PluginReleaseConfirmation(
+            version=confirmed_version, sha256=confirmed_sha256
+        )
     if validate_local_request(delivery_mode, local_instance_id, operation_id):
         db.close()
         result = await run_plugin_operation(
@@ -517,6 +531,11 @@ async def install_marketplace_plugin(
             target_id=marketplace_id,
             payload={
                 "releaseId": release_id,
+                **(
+                    {"confirmedRelease": confirmation.model_dump()}
+                    if confirmation
+                    else {}
+                ),
                 **({"restoreDeleted": True} if restore_deleted else {}),
             },
         )
@@ -541,6 +560,7 @@ async def install_marketplace_plugin(
         plugin_id=marketplace_id,
         release_id=release_id,
         restore_deleted=restore_deleted,
+        confirmed_release=confirmation,
     )
     sync = await sync_plugin_after_change(
         db,

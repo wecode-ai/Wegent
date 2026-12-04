@@ -90,6 +90,7 @@ def get_current_user(
 class RuntimeAccount:
     user: User
     via_device_key: bool
+    via_control_task: bool = False
 
 
 def get_runtime_account(
@@ -108,6 +109,47 @@ def get_runtime_account(
             headers={"WWW-Authenticate": "Bearer"},
         )
     return RuntimeAccount(user, via_device_key=True)
+
+
+def get_runtime_control_account(
+    account: RuntimeAccount = Depends(get_runtime_account),
+    execution_token: str | None = Header(
+        default=None, alias="X-Wework-Control-Task", include_in_schema=False
+    ),
+) -> RuntimeAccount:
+    """Recognize a personal turn acting through its own device connection."""
+    if not account.via_device_key or execution_token is None:
+        return account
+    from app.services.auth.task_token import verify_task_token
+
+    identity = verify_task_token(execution_token)
+    if (
+        identity is None
+        or identity.user_id != account.user.id
+        or not identity.personal_runtime_control
+        or (identity.task_id, identity.subtask_id) != (0, 0)
+        or not identity.expire_at
+        or identity.project_group_execution
+        or identity.dispatch_id is not None
+        or identity.dispatch_role is not None
+        or identity.manager_agent_id is not None
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="A personal execution for the connected account is required",
+        )
+    return RuntimeAccount(account.user, via_device_key=True, via_control_task=True)
+
+
+def get_runtime_control_user(
+    account: RuntimeAccount = Depends(get_runtime_control_account),
+) -> User:
+    if account.via_device_key and not account.via_control_task:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="A personal execution for the connected account is required",
+        )
+    return account.user
 
 
 def get_model_inference_user(

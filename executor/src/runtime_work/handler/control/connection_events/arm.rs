@@ -153,17 +153,24 @@ impl RuntimeWorkRpcHandler {
         source["enabledAfter"] = json!(chrono::Utc::now().to_rfc3339());
         source["policy"] = json!({"automatic":false,"askBeforeAct":true});
         let provider = source["providerId"].as_str().unwrap().to_owned();
-        self.connection_call("validate", Some(&provider), source.clone())
-            .await?;
+        let scope = is_temporary_provider(&provider).then(|| task_scope(task));
+        call_scoped(
+            "validate",
+            Some(&provider),
+            source.clone(),
+            scope.as_deref(),
+        )
+        .await?;
         // Publish a consumer before maintenance may reclaim its new collector.
         let _activation = self.connection_observation_activations.read().await;
-        let (observation_id, after_sequence, initial_checkpoint) =
-            self.attach_event_observation(&mut source).await?;
+        let (observation_id, after_sequence, initial_checkpoint) = self
+            .attach_event_observation(&mut source, scope.as_deref())
+            .await?;
         let mut record = json!({"subscription_key":key,"task_id":task,"device_id":self.device_id,"session":session,
             "intent":intent,"source":source,"match":intent["match"],"continuation":intent["continuation"],
             "wait_for_event":intent["wait_for_event"],"observation_id":observation_id,"after_sequence":after_sequence,"initial_sequence":after_sequence,"status":if waiting_goal.is_some() { "preparing" } else { "armed" },
             "waiting_goal":waiting_goal});
-        if self.cloud_connection_observations.load(Ordering::Acquire) {
+        if scope.is_none() && self.cloud_connection_observations.load(Ordering::Acquire) {
             let owner = Self::local_connection_user(&self.require_runtime_connection()?)?;
             let device = self.cloud_device_id()?;
             let cloud_id = format!(

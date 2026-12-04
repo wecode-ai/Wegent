@@ -27,6 +27,7 @@ pub(super) async fn handle(
             user_name: &identity.user_name,
             email: identity.email.as_deref(),
             credential_expires_at,
+            personal_device_read: identity.auth_type == "api_key",
         },
         ownership,
         data,
