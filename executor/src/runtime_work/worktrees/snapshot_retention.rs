@@ -56,7 +56,11 @@ fn expiration_at(record: &ManagedWorktree) -> Option<i64> {
 }
 
 fn snapshot_identity(record: &ManagedWorktree) -> Option<(&str, &str, &str)> {
-    if record.state != STATE_RESTORABLE || record.permanent || record.pending_snapshot.is_some() {
+    if record.state != STATE_RESTORABLE
+        || record.permanent
+        || record.pending_snapshot.is_some()
+        || record.retired_checkout.is_some()
+    {
         return None;
     }
     let reference = record.snapshot_ref.as_deref()?;
@@ -88,8 +92,11 @@ impl WorktreeManager {
         let Some((common_dir, reference, commit)) = snapshot_identity(&removed) else {
             return Ok(None);
         };
-        let deleted =
-            store.with_unowned_worktree(&removed.worktree_id, &removed.path, |unlinked_at| {
+        let deleted = store.with_reclaimable_worktree(
+            &removed.worktree_id,
+            &removed.path,
+            false,
+            |unlinked_at| {
                 if unlinked_at > removed.snapshot_orphaned_since {
                     return Err(
                         "Snapshot ownership changed during expiration; recompute its deadline"
@@ -97,7 +104,8 @@ impl WorktreeManager {
                     );
                 }
                 delete_unchanged_snapshot_ref(Path::new(common_dir), reference, commit)
-            })?;
+            },
+        )?;
         if deleted != Some(true) {
             return Ok(None);
         }
@@ -166,6 +174,7 @@ fn delete_unchanged_snapshot_ref(
 
 #[cfg(test)]
 mod tests {
+    use crate::runtime_work::store::workspace_task_key;
     use serde_json::Value;
 
     use super::*;
@@ -238,12 +247,24 @@ mod tests {
         assert!(git_ref_exists(&source, reference).unwrap());
 
         age_snapshot();
+        let mut by_id = RuntimeTaskLink::new_pending(
+            worktree.worktree_id.clone(),
+            source.display().to_string(),
+            "Same worktree ID".to_owned(),
+        );
+        by_id.status = "archived".to_owned();
+        store.upsert_task(by_id);
+        store.delete_task(&worktree.worktree_id);
+        assert!(manager.prune(&store).unwrap().is_empty());
+        assert!(git_ref_exists(&source, reference).unwrap());
+        age_snapshot();
         let index = fs::read(store.index_path()).unwrap();
         fs::write(store.index_path(), "invalid index").unwrap();
         assert!(manager.prune(&store).is_err());
         assert!(git_ref_exists(&source, reference).unwrap());
         let mut index: Value = serde_json::from_slice(&index).unwrap();
         index["workspace_last_unlinked"][workspace_task_key(&snapshot.path)] = Value::from(1);
+        index["workspace_last_unlinked"][format!("\0{}", worktree.worktree_id)] = Value::from(1);
         fs::write(store.index_path(), serde_json::to_vec(&index).unwrap()).unwrap();
         let store = RuntimeWorkStore::new(store.index_path().to_path_buf());
         let common_dir = Path::new(snapshot.git_common_dir.as_deref().unwrap());

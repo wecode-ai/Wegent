@@ -9,12 +9,12 @@ pub(super) fn remove_existing_worktree(
     path: &Path,
     preserve_snapshot: bool,
     snapshot_dir: &Path,
-    orphaned: bool,
+    automatic: bool,
     register_snapshot: impl Fn(&ManagedWorktree) -> Result<(), String>,
     remove_checkout: impl FnOnce(&mut ManagedWorktree) -> Result<bool, String>,
 ) -> Result<bool, String> {
     if is_orphaned_worktree_residue(record, path) {
-        if orphaned {
+        if automatic {
             return Ok(false);
         }
         if preserve_snapshot {
@@ -32,13 +32,13 @@ pub(super) fn remove_existing_worktree(
     let validated = measure_stage(&record.worktree_id, "delete_validate", || {
         validate_record_worktree_identity(record, path)
     });
-    if orphaned
+    if automatic
         && matches!(&validated, Err(error) if error.starts_with("worktree_target_conflict:"))
     {
         return Ok(false);
     }
     validated?;
-    if orphaned
+    if automatic
         && (!git_output(path, &["diff", "--cached", "--name-only", "--"], None)?.is_empty()
             || !git_output(
                 path,
@@ -57,9 +57,12 @@ pub(super) fn remove_existing_worktree(
         return Ok(false);
     }
     if preserve_snapshot {
-        let snapshot = measure_stage(&record.worktree_id, "delete_snapshot", || {
-            snapshot_worktree(path, snapshot_dir)
-        })?;
+        let Some(snapshot) = measure_stage(&record.worktree_id, "delete_snapshot", || {
+            snapshot_worktree(path, snapshot_dir, automatic)
+        })?
+        else {
+            return Ok(false);
+        };
         record.pending_snapshot = Some(snapshot.clone());
         register_snapshot(record)?;
         git_output(

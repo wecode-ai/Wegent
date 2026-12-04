@@ -114,6 +114,22 @@ pub(super) fn workspace_task_key(path: &str) -> String {
     normalize_workspace_path(path)
 }
 
+fn task_unlink_key(task_id: &str) -> String {
+    // A worktree path cannot contain a NUL byte.
+    format!("\0{task_id}")
+}
+
+pub(super) fn last_worktree_unlink(
+    times: &HashMap<String, i64>,
+    task_id: &str,
+    path: &str,
+) -> Option<i64> {
+    times
+        .get(&workspace_task_key(path))
+        .max(times.get(&task_unlink_key(task_id)))
+        .copied()
+}
+
 impl RuntimeWorkIndex {
     fn advance_task_revision(&self, link: &mut RuntimeTaskLink) {
         if let Some(previous) = self.tasks.get(&link.local_task_id) {
@@ -667,10 +683,11 @@ impl RuntimeWorkStore {
             .unwrap_or_default()
     }
 
-    pub(super) fn with_unowned_worktree<T>(
+    pub(super) fn with_reclaimable_worktree<T>(
         &self,
         task_id: &str,
         path: &str,
+        allow_archived: bool,
         run: impl FnOnce(Option<i64>) -> Result<T, String>,
     ) -> Result<Option<T>, String> {
         self.refresh_index_from_disk_if_changed();
@@ -682,10 +699,24 @@ impl RuntimeWorkStore {
             return Err("Runtime task index is unreadable".to_owned());
         }
         let key = workspace_task_key(path);
-        if index.tasks.get(task_id).is_some() || index.workspace_tasks.contains_key(&key) {
+        let prevents_cleanup =
+            |task: &RuntimeTaskLink| !allow_archived || task.running || task.status != "archived";
+        if index.tasks.get(task_id).is_some_and(prevents_cleanup)
+            || index
+                .workspace_tasks
+                .get(&key)
+                .into_iter()
+                .flatten()
+                .any(|id| index.tasks.get(id).is_none_or(prevents_cleanup))
+        {
             return Ok(None);
         }
-        run(index.workspace_last_unlinked.get(&key).copied()).map(Some)
+        run(last_worktree_unlink(
+            &index.workspace_last_unlinked,
+            task_id,
+            path,
+        ))
+        .map(Some)
     }
 
     pub(super) fn background_terminal_count(&self) -> usize {
@@ -973,6 +1004,19 @@ impl RuntimeWorkStore {
         let before = MetadataSnapshot::capture(&updated);
         updater(&mut updated);
         before.advance(&mut updated);
+        let workspace = workspace_task_key(&updated.workspace_path);
+        let unlinked = previous_workspace != workspace
+            && index
+                .workspace_tasks
+                .get(&previous_workspace)
+                .is_some_and(|ids| ids.len() == 1);
+        let previous_unlink = unlinked
+            .then(|| {
+                index
+                    .workspace_last_unlinked
+                    .insert(previous_workspace.clone(), current_time_ms())
+            })
+            .flatten();
 
         // Readers cannot observe the staged task while the index lock is held.
         // Leave the derived indexes untouched until the atomic write succeeds.
@@ -990,14 +1034,19 @@ impl RuntimeWorkStore {
             Ok(payload) => payload,
             Err(error) => {
                 index.tasks.insert(local_task_id.to_owned(), previous);
+                if unlinked {
+                    if let Some(time) = previous_unlink {
+                        index
+                            .workspace_last_unlinked
+                            .insert(previous_workspace, time);
+                    } else {
+                        index.workspace_last_unlinked.remove(&previous_workspace);
+                    }
+                }
                 return Err(error);
             }
         };
-        index.update_workspace_task(
-            local_task_id,
-            Some(previous_workspace),
-            workspace_task_key(&updated.workspace_path),
-        );
+        index.update_workspace_task(local_task_id, Some(previous_workspace), workspace);
         index.update_role_child_task(
             local_task_id,
             previous_role_child,
@@ -1021,6 +1070,11 @@ impl RuntimeWorkStore {
             return None;
         }
         let mut task = index.tasks.remove(local_task_id)?;
+        if local_task_id != new_local_task_id {
+            index
+                .workspace_last_unlinked
+                .insert(task_unlink_key(local_task_id), current_time_ms());
+        }
         index.remove_workspace_task(&workspace_task_key(&task.workspace_path), local_task_id);
         index.update_role_child_task(local_task_id, RoleChildKey::from_task(&task), None);
         let before = MetadataSnapshot::capture(&task);
@@ -1121,6 +1175,9 @@ impl RuntimeWorkStore {
         self.refresh_index_from_disk_if_changed();
         let mut index = self.index.lock().ok()?;
         let removed = index.tasks.remove(local_task_id)?;
+        index
+            .workspace_last_unlinked
+            .insert(task_unlink_key(local_task_id), current_time_ms());
         index.remove_workspace_task(&workspace_task_key(&removed.workspace_path), local_task_id);
         index.update_role_child_task(local_task_id, RoleChildKey::from_task(&removed), None);
         drop(index);
