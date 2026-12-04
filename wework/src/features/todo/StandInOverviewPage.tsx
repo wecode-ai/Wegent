@@ -1434,14 +1434,7 @@ export function StandInOverviewPage({
       onGuideClose={() => setGuideOpen(false)}
       onExampleSelect={text =>
         leavePanel(() => {
-          if (linkedRole && primaryDeviceId) {
-            onSelectLocation?.(primaryDeviceId)
-            return
-          }
-          setRoleId(undefined)
-          setDetailsAnchor(null)
           setProfile(null)
-          setGuideOpen(false)
           overview.draftExample(text)
         })
       }

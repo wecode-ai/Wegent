@@ -465,7 +465,10 @@ export interface StandInExecutorApi {
   ): Promise<void>
   telemetryFacts(userId: number, deviceId: string): Promise<{ items: StandInTelemetryFact[] }>
   acknowledgeTelemetry(userId: number, deviceId: string, ids: string[]): Promise<void>
-  connectionProviders(deviceId: string): Promise<{ items: ConnectionProviderDescriptor[] }>
+  connectionProviders(
+    deviceId: string,
+    options?: { checkAccounts?: boolean; providerId?: string }
+  ): Promise<{ items: ConnectionProviderDescriptor[] }>
   connectionReadiness(
     deviceId: string,
     providerId: string,
@@ -785,7 +788,8 @@ export function createStandInExecutorApi(
     acknowledgeTelemetry: async (userId, deviceId, ids) => {
       await request('runtime.stand_in.telemetry.ack', { userId, ids }, deviceId)
     },
-    connectionProviders: deviceId => request('runtime.connections.catalog', {}, deviceId),
+    connectionProviders: (deviceId, options) =>
+      request('runtime.connections.catalog', options ?? {}, deviceId),
     connectionReadiness: (deviceId, providerId, profile, sources) =>
       request(
         'runtime.connections.readiness',

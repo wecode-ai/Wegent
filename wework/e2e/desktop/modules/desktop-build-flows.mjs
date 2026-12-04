@@ -999,11 +999,13 @@ async function verifyRemoteDeviceOwnerIdentity(cloudEnvironment, deviceKey) {
   const { backendUrl, authToken } = cloudEnvironment
   const request = (path, token) =>
     fetch(`${backendUrl}/api${path}`, { headers: { Authorization: `Bearer ${token}` } })
-  const [session, owner, invalidKey, profile] = await Promise.all([
+  const invalidDeviceKey = 'wg-invalid-e2e-device-key'
+  const [session, owner, invalidOwner, legacyOwner, invalidLegacyOwner] = await Promise.all([
     request('/users/me', authToken),
     request('/devices/runtime-owner', deviceKey),
-    request('/devices/runtime-owner', 'wg-invalid-e2e-device-key'),
+    request('/devices/runtime-owner', invalidDeviceKey),
     request('/users/me', deviceKey),
+    request('/users/me', invalidDeviceKey),
   ])
   assert.equal(session.status, 200)
   assert.equal(owner.status, 200)
@@ -1011,8 +1013,10 @@ async function verifyRemoteDeviceOwnerIdentity(cloudEnvironment, deviceKey) {
   assert.ok(Number.isSafeInteger(ownerId) && ownerId > 0)
   assert.ok(typeof ownerName === 'string' && ownerName.trim())
   assert.deepEqual(await owner.json(), { id: ownerId, user_name: ownerName })
-  assert.equal(invalidKey.status, 401)
-  assert.equal(profile.status, 401)
+  assert.equal(invalidOwner.status, 401)
+  assert.equal(legacyOwner.status, 200)
+  assert.deepEqual(await legacyOwner.json(), { id: ownerId, user_name: ownerName })
+  assert.equal(invalidLegacyOwner.status, 401)
   return ownerId
 }
 

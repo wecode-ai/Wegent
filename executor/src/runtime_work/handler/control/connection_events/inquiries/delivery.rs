@@ -8,7 +8,7 @@ impl RuntimeWorkRpcHandler {
     ) -> Result<(), AppIpcError> {
         let active = event_store::read(
             &self.event_subscription_path(),
-            event_store::Scope::Active,
+            event_store::Scope::InquiryPolling(maintenance),
             |state| {
                 Ok(state["inquiries"]
                     .as_object()

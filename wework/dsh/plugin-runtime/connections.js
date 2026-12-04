@@ -345,14 +345,16 @@ export function dependencyPlan(definition, inventory, satisfies) {
     })
     // Reuse an installed declared source before considering a fresh installation.
     const installed = candidates.find(item => item.installed) ?? candidates[0]
-    const status = !installed?.installed
-      ? 'missing'
-      : !installed.enabled
-        ? 'disabled'
-        : dependency.version !== '*' &&
-            (!installed.version || !satisfies(installed.version, dependency.version))
-          ? 'incompatible'
-          : 'ready'
+    const status = installed?.unavailable
+      ? 'unavailable'
+      : !installed?.installed
+        ? 'missing'
+        : !installed.enabled
+          ? 'disabled'
+          : dependency.version !== '*' &&
+              (!installed.version || !satisfies(installed.version, dependency.version))
+            ? 'incompatible'
+            : 'ready'
     return { alias, ...dependency, status, resolved: installed ?? null }
   })
 }
@@ -363,6 +365,7 @@ export class ConnectionRegistry {
     this.satisfies = satisfies
     this.context = context
     this.entries = new Map()
+    this.accountChecks = new WeakMap()
   }
 
   async register(owner, manifestUrl, implementations) {
@@ -403,18 +406,31 @@ export class ConnectionRegistry {
     return dispose
   }
 
-  async catalog() {
+  checkAccount(entry, dependencies) {
+    const pending = this.accountChecks.get(entry)
+    if (pending) return pending
+    const check = Promise.resolve()
+      .then(() => entry.implementation.check(this.contextFor(entry, dependencies)))
+      .finally(() => this.accountChecks.delete(entry))
+    this.accountChecks.set(entry, check)
+    return check
+  }
+
+  async catalog({ checkAccounts = true, providerId } = {}) {
+    const entries = providerId
+      ? [this.entries.get(providerId)].filter(Boolean)
+      : [...this.entries.values()]
     let inventory = []
     let inventoryError = false
-    if ([...this.entries.values()].some(entry => entry.provider.uses.length)) {
+    if (entries.some(entry => entry.provider.uses.length)) {
       try {
-        inventory = await this.inventory()
+        inventory = await this.inventory({ localOnly: !checkAccounts })
       } catch {
         inventoryError = true
       }
     }
     return Promise.all(
-      [...this.entries.values()].map(async entry => {
+      entries.map(async entry => {
         if (inventoryError && entry.provider.uses.length) {
           return {
             ...entry.provider,
@@ -435,10 +451,10 @@ export class ConnectionRegistry {
           item => entry.provider.uses.includes(item.alias)
         )
         const blocked = dependencies.find(item => item.status !== 'ready')
-        let availability = { status: `dependency_${blocked?.status}` }
-        if (!blocked) {
+        let availability = { status: blocked ? `dependency_${blocked.status}` : 'unchecked' }
+        if (!blocked && checkAccounts) {
           try {
-            availability = await entry.implementation.check(this.contextFor(entry, dependencies))
+            availability = await this.checkAccount(entry, dependencies)
           } catch (error) {
             availability = { status: 'error', code: error.code ?? 'connection_failed' }
           }
