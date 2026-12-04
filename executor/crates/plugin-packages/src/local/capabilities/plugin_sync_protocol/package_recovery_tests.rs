@@ -63,6 +63,109 @@ fn copy_marketplace_sources(store: &GlobalCapabilityStore, spec: &PluginSyncSpec
 
 struct ArchiveProvider(Vec<u8>);
 
+#[tokio::test]
+async fn connection_bundle_activation_requires_confirmed_content_and_device_account() {
+    use crate::local::plugin_import::PluginAccountScope;
+    let (root, fixture) = shared_fixture();
+    let backend = "https://plugins.example";
+    fixture.bind_account_scope(backend, 7).unwrap();
+    let ordinary = fixture
+        .apply_sync(recovery_request(1, true, "wework"))
+        .await
+        .unwrap();
+    assert_eq!(ordinary["success"], true, "{ordinary}");
+    let config_path = root.path().join("codex/config.toml");
+    let key = "alpha@wework";
+    let registered = || fs::read_to_string(&config_path).unwrap().contains(key);
+    assert!(registered());
+    let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    zip.start_file("package.json", zip::write::FileOptions::default())
+        .unwrap();
+    zip.write_all(
+        br#"{"name":"alpha","version":"1.0.0","wework":{"connections":{"apiVersion":1}}}"#,
+    )
+    .unwrap();
+    let bytes = zip.finish().unwrap().into_inner();
+    let checksum = sha256_digest(&bytes);
+    let handler = CapabilitySyncHandler::with_package_provider(
+        "test",
+        fixture.store,
+        ArchiveProvider(bytes),
+        std::sync::Arc::new(crate::NoRunningSessions),
+    );
+    handler.bind_account_scope(backend, 7).unwrap();
+    let account = PluginAccountScope::new(backend, 7).unwrap();
+    let other = PluginAccountScope::new(backend, 8).unwrap();
+    let mut target = plugin("alpha", 1);
+    target["version"] = json!("1.0.0");
+    target["checksum"] = json!(&checksum);
+    target["connection_bundle"] = json!(true);
+    assert!(handler
+        .apply_sync(complete(2, vec![target.clone()]))
+        .await
+        .is_err());
+    assert!(registered());
+    target["confirmed_release"] = json!({"version":"1.0.0", "sha256":&checksum[7..]});
+    let result = handler
+        .apply_sync(complete(3, vec![target.clone()]))
+        .await
+        .unwrap();
+    assert_eq!(result["success"], true, "{result}");
+    assert!(!registered());
+    assert_eq!(
+        handler
+            .store
+            .account_connection_packages(&other, None)
+            .unwrap()["items"],
+        json!([])
+    );
+    let activated = handler
+        .store
+        .account_connection_packages(&account, Some((key, &checksum)))
+        .unwrap();
+    let path = Path::new(activated["root"].as_str().unwrap()).join("package.json");
+    assert!(path.is_file());
+    for (owner, digest, expected) in [
+        (&account, checksum.as_str(), true),
+        (&other, checksum.as_str(), false),
+        (&account, "sha256:unapproved", false),
+    ] {
+        let authorization = handler
+            .store
+            .authorize_account_connection_package(owner, key, digest)
+            .unwrap();
+        assert_eq!(authorization, json!({"authorized": expected}));
+    }
+
+    target["version"] = json!("2.0.0");
+    target["confirmed_release"]["version"] = json!("2.0.0");
+    let result = handler.apply_sync(complete(4, vec![target])).await.unwrap();
+    assert_eq!(result["success"], false, "{result}");
+    fs::write(&path, "{}").unwrap();
+    assert!(handler
+        .store
+        .account_connection_packages(&account, Some((key, &checksum)))
+        .is_err());
+    assert_eq!(
+        handler.apply_sync(complete(5, vec![])).await.unwrap()["success"],
+        true
+    );
+    assert_eq!(
+        handler
+            .store
+            .authorize_account_connection_package(&account, key, &checksum)
+            .unwrap(),
+        json!({"authorized": false})
+    );
+    assert_eq!(
+        handler
+            .store
+            .account_connection_packages(&account, None)
+            .unwrap()["items"],
+        json!([])
+    );
+}
+
 impl CapabilityPackageProvider for ArchiveProvider {
     fn stage_skill<'a>(
         &'a self,

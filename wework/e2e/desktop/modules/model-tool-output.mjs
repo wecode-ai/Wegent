@@ -49,9 +49,13 @@ export function currentSavedAssistantInstructions(body) {
   assert.ok(revision, 'The native model must receive a saved assistant instruction revision')
   // Native history can contain multiple turns with the same revision, including
   // earlier turns before a saved prompt was changed and restored.
-  const current = new Map(
-    parts.filter(part => part[1] === revision).map(part => [Number(part[2]), part[3]])
-  )
+  const current = new Map()
+  for (const [, partRevision, index, content] of parts) {
+    if (partRevision !== revision) continue
+    const previous = current.get(Number(index))
+    if (previous !== undefined) assert.equal(previous, content, 'Conflicting instruction parts')
+    current.set(Number(index), content)
+  }
   const instructions = [...current.keys()]
     .sort((a, b) => a - b)
     .map(part => current.get(part))

@@ -563,6 +563,20 @@ impl AppIpcServer {
                 .handle_connection_read_rpc(method, params, grant)
                 .await;
         }
+        if matches!(
+            method,
+            "runtime.connections.packages" | "runtime.connections.temporary.approved"
+        ) {
+            let handler = self.runtime_work_handler.as_ref().ok_or_else(|| {
+                AppIpcError::new(
+                    "runtime_unavailable",
+                    "Runtime work handler is not available",
+                )
+            })?;
+            return handler
+                .handle_connection_read_rpc(method, params, Value::Null)
+                .await;
+        }
         // Consent settings never enter the remotely dispatched runtime namespace.
         if method == "executor.remote_task_access.get" {
             return crate::runtime_work::remote_task_access::RemoteTaskAccess::from_env().read();

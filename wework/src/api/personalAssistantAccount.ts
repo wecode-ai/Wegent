@@ -147,13 +147,15 @@ export function createPersonalAssistantAccountApi(client: HttpClient) {
       revision: string,
       definitions: Array<
         ReturnType<typeof assistantDefinitionInputs>[number] & { executionDeviceId?: string }
-      >
+      >,
+      retireRoleId?: string
     ) {
       const mutationId = ++nextMutationId
       const assistant = readAssistantAccount(
         await client.patch<AccountResponse>('/v1/personal-assistant', {
           revision,
           desired: { definitions },
+          ...(retireRoleId ? { retireRoleId } : {}),
         })
       )
       if (!assistant) throw new Error('Personal assistant definition was not returned')

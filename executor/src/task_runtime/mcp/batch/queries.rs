@@ -1,4 +1,5 @@
 use super::*;
+use crate::workbench_control::read_budget::ReadBudget;
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 
@@ -87,11 +88,35 @@ pub(super) async fn discovery(
             Err(_) => sources.push(json!({"store":"local","state":"unavailable"})),
         }
     }
-    if let Some((backend_url, auth_token)) = context
-        .backend_url
-        .as_deref()
-        .zip(context.auth_token.as_deref())
-    {
+    let account = if let Some(source) = context.personal_project_catalog.as_ref() {
+        match ReadBudget::catalog()
+            .read(
+                "backend",
+                "projects.account",
+                crate::workbench_control::personal_account_connection(source),
+            )
+            .await
+        {
+            Ok(Some(account)) => Some(account),
+            _ => {
+                sources.push(json!({"store":"backend","state":"unavailable"}));
+                None
+            }
+        }
+    } else {
+        None
+    };
+    let credentials = if context.personal_project_catalog.is_some() {
+        account
+            .as_ref()
+            .map(|account| (account.backend_url.as_str(), account.auth_token.as_str()))
+    } else {
+        context
+            .backend_url
+            .as_deref()
+            .zip(context.auth_token.as_deref())
+    };
+    if let Some((backend_url, auth_token)) = credentials {
         let backend = BackendToolContext {
             backend_url,
             auth_token,

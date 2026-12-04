@@ -753,6 +753,25 @@ impl RuntimeWorkRpcHandler {
             let previous = store
                 .personal_stand_in(user, &self.device_id)
                 .map_err(settings_error)?;
+            if let Some(role_id) = payload.get("deleteRoleId") {
+                let role_id = role_id
+                    .as_str()
+                    .filter(|id| !id.is_empty() && *id != "@primary")
+                    .ok_or_else(|| AppIpcError::new("bad_request", "Invalid role to delete"))?;
+                let version = payload["settings"]["version"].as_i64().ok_or_else(|| {
+                    AppIpcError::new("bad_request", "Settings version is required")
+                })?;
+                let connection = self.backend_connection_snapshot()?;
+                return store
+                    .delete_personal_stand_in_role(
+                        user,
+                        &self.device_id,
+                        connection.as_ref().map(|entry| entry.backend_url.as_str()),
+                        role_id,
+                        version,
+                    )
+                    .map_err(settings_error);
+            }
             let mut settings = payload["settings"].clone();
             if let Some(fields) = settings.as_object_mut() {
                 fields.remove("transferredTeamDefinition");
@@ -823,7 +842,7 @@ impl RuntimeWorkRpcHandler {
             self.prepare_connection_boundaries(&mut settings, &previous)
                 .await?;
             let connection = self.backend_connection_snapshot()?;
-            store
+            let saved = store
                 .save_verified_personal_settings(
                     user,
                     &self.device_id,
@@ -836,7 +855,8 @@ impl RuntimeWorkRpcHandler {
                         copy_team_prompt: payload["copyTeamPrompt"].as_bool(),
                     },
                 )
-                .map_err(settings_error)
+                .map_err(settings_error)?;
+            Ok(saved)
         } else {
             let mut settings = store
                 .read_personal_stand_in(user, &self.device_id)
@@ -893,6 +913,100 @@ impl RuntimeWorkRpcHandler {
             }
             Ok(settings)
         }
+    }
+
+    pub(super) async fn reconcile_temporary_connection_cleanups(
+        &self,
+        store: &LocalTaskStore,
+        user: i64,
+    ) -> Result<(), AppIpcError> {
+        use crate::runtime_work::connection_host::{assistant_scope, call_scoped};
+        use crate::task_runtime::personal_stand_in::temporary_assistant_packages;
+        use tokio::time::{timeout_at, Instant};
+
+        let backend = self.temporary_cleanup_backend(user)?;
+        let pending = store
+            .pending_temporary_connection_cleanups(user, backend.as_deref())
+            .map_err(settings_error)?;
+        if pending.is_empty() {
+            return Ok(());
+        }
+        let saved = store
+            .personal_stand_in(user, &self.device_id)
+            .map_err(settings_error)?;
+        let retained = temporary_assistant_packages(&saved);
+        let deadline = Instant::now() + std::time::Duration::from_secs(5);
+        for row in pending {
+            if Instant::now() >= deadline || self.temporary_cleanup_backend(user)? != backend {
+                break;
+            }
+            let (Some(id), Some(role), Some(package), Some(provider)) = (
+                row["id"].as_str(),
+                row["roleId"].as_str(),
+                row["package"].as_str(),
+                row["providerId"].as_str(),
+            ) else {
+                continue;
+            };
+            let still_bound = retained
+                .get(&(role.to_owned(), package.to_owned()))
+                .is_some_and(|(_, device)| {
+                    device
+                        .as_str()
+                        .filter(|device| !device.is_empty())
+                        .is_none_or(|device| self.stand_in_device_runs_here(device))
+                });
+            let completed = if still_bound || !self.stand_in_role_runs_here(&row) {
+                true
+            } else {
+                let scope = assistant_scope(user, role);
+                let result = timeout_at(
+                    deadline,
+                    call_scoped("stopTemporary", Some(provider), Value::Null, Some(&scope)),
+                )
+                .await;
+                if self.temporary_cleanup_backend(user)? != backend {
+                    break;
+                }
+                match result {
+                    Ok(Ok(receipt)) => receipt["stopped"] == true,
+                    Ok(Err(error)) => {
+                        log_executor_event(
+                            "Temporary assistant connection cleanup deferred",
+                            &[("code", error.code)],
+                        );
+                        false
+                    }
+                    Err(_) => {
+                        log_executor_event(
+                            "Temporary assistant connection cleanup deferred",
+                            &[("code", "request_timeout".to_owned())],
+                        );
+                        false
+                    }
+                }
+            };
+            store
+                .record_temporary_connection_cleanup(id, completed)
+                .map_err(settings_error)?;
+        }
+        Ok(())
+    }
+
+    fn temporary_cleanup_backend(&self, user: i64) -> Result<Option<String>, AppIpcError> {
+        let connected = self.backend_connection_snapshot()?;
+        if connected
+            .as_ref()
+            .and_then(|entry| entry.authenticated_user_id)
+            .unwrap_or(0)
+            == user
+        {
+            return Ok(connected.map(|entry| entry.backend_url));
+        }
+        Err(AppIpcError::new(
+            "permission_denied",
+            "Temporary connection cleanup account has changed",
+        ))
     }
 
     pub(super) async fn prepare_connection_boundaries(
@@ -952,6 +1066,39 @@ impl RuntimeWorkRpcHandler {
                 .into_iter()
                 .flatten()
             {
+                let provider = crate::task_runtime::personal_stand_in::source_provider(source);
+                if crate::runtime_work::connection_host::is_temporary_provider(provider) {
+                    let already_bound = before.is_some_and(|role| {
+                        crate::task_runtime::personal_stand_in::stand_in_collection_connection(
+                            role, source,
+                        )
+                        .is_some()
+                    });
+                    if !already_bound || !preserve && enabled {
+                        let user = previous["userId"].as_i64().ok_or_else(|| {
+                            AppIpcError::new(
+                                "connection_scope_invalid",
+                                "Assistant owner is missing",
+                            )
+                        })?;
+                        let role = id.as_str().ok_or_else(|| {
+                            AppIpcError::new(
+                                "connection_scope_invalid",
+                                "Assistant identity is missing",
+                            )
+                        })?;
+                        let scope =
+                            crate::runtime_work::connection_host::assistant_scope(user, role);
+                        crate::runtime_work::connection_host::call_scoped(
+                            "validate",
+                            Some(provider),
+                            source.clone(),
+                            Some(&scope),
+                        )
+                        .await?;
+                    }
+                    continue;
+                }
                 if crate::task_runtime::personal_stand_in::source_provider(source)
                     != crate::task_runtime::personal_stand_in::EMAIL_PROVIDER
                     && !(crate::task_runtime::personal_stand_in::source_provider(source)

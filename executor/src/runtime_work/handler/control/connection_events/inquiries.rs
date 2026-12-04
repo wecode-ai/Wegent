@@ -692,7 +692,9 @@ impl RuntimeWorkRpcHandler {
             .await?;
         let activation = self.connection_observation_activations.read().await;
         let mut collector_source = inquiry_collector_source(&source);
-        let (observation_id, _, _) = self.attach_event_observation(&mut collector_source).await?;
+        let (observation_id, _, _) = self
+            .attach_event_observation(&mut collector_source, None)
+            .await?;
         collector_source["name"] = source["name"].clone();
         source = collector_source;
         let mut record = json!({"owner_key":key,"user_id":identity.user,"role_id":role["id"],"task_id":identity.task_id,"device_id":self.device_id,"request_id":request,"intent":intent,"source":source,"recipient_id":recipient,"conversation_id":null,"message_id":null,"observation_id":observation_id,"started_at":started,"send_started_at":null,"expires_at":started+TTL_MS,"status":"submitting","feedback":[],"inflight":null,"owning_goal":owning_goal});

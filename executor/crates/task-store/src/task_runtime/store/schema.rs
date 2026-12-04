@@ -80,6 +80,9 @@ pub(super) fn migrate(connection: &Connection) -> Result<(), TaskRuntimeError> {
             ON loop_items(cloud_project_id, path);
         CREATE INDEX IF NOT EXISTS ix_loop_items_resource_type
             ON loop_items(resource_type);
+        CREATE INDEX IF NOT EXISTS ix_temporary_connection_cleanup
+            ON loop_items(json_extract(metadata,'$.userId'), json_extract(metadata,'$.backend'), updated_at, id)
+            WHERE resource_type='stand_in_temporary_connection_cleanup';
         CREATE INDEX IF NOT EXISTS ix_loop_items_project_space
             ON loop_items(project_space);
         CREATE INDEX IF NOT EXISTS ix_loop_items_deleted_at

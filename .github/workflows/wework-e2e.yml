@@ -505,7 +505,7 @@ jobs:
         with:
           setup-toolchain: "false"
 
-      - name: Configure the native log-folder opener
+      - name: Configure the native directory opener
         if: contains(matrix.segments, 'startup-fault-isolation')
         run: |
           command -v file
@@ -1477,7 +1477,7 @@ jobs:
           retention-days: 7
 
       - name: Run Wework desktop memory E2E
-        if: github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'ci:all')
+        if: ${{ !cancelled() && steps.macos-build.outcome == 'success' && github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'ci:all') }}
         env:
           CI: true
         run: |

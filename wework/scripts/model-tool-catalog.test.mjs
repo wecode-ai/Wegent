@@ -126,6 +126,21 @@ test('reads the complete latest saved assistant instructions from retained devel
       input: [...oldMessages, ...currentMessages, ...oldMessages],
     })
   ).toBe(previous)
+  expect(
+    currentSavedAssistantInstructions({
+      input: [...oldMessages, ...currentMessages, ...currentMessages],
+    })
+  ).toBe(current.join(''))
+  const conflictingMessage = structuredClone(currentMessages[0])
+  conflictingMessage.content[0].text = conflictingMessage.content[0].text.replace(
+    current[0],
+    'Corrupted instructions'
+  )
+  expect(() =>
+    currentSavedAssistantInstructions({
+      input: [...oldMessages, conflictingMessage, ...currentMessages],
+    })
+  ).toThrow('Conflicting instruction parts')
   expect(() =>
     currentSavedAssistantInstructions({ input: [...oldMessages, currentMessages[0]] })
   ).toThrow('all bytes of the latest saved assistant instructions')

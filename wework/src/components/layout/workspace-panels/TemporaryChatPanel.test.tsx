@@ -4024,4 +4024,137 @@ describe('TemporaryChatPanel', () => {
     expect(screen.getByTestId('mock-queue-row')).toHaveTextContent('发送附件')
     expect(mocks.sendRuntimePaneMessage).not.toHaveBeenCalled()
   })
+
+  it('allows confirming approvals in readOnly activity preview with error recovery while keeping chat composer hidden', async () => {
+    mocks.conversationMessages = [
+      {
+        id: 'assistant-approval',
+        role: 'assistant',
+        content: '',
+        status: 'done',
+        turnId: 'turn-1',
+        blocks: [
+          {
+            id: 'approval-block',
+            type: 'tool',
+            toolName: 'mcp_server_elicitation',
+            status: 'pending',
+            renderPayload: {
+              kind: 'request_user_input',
+              interactionKind: 'mcp_form',
+              requestId: 0,
+              itemId: 'mcp_server_elicitation',
+              questions: [
+                {
+                  id: '__mcp_approval',
+                  question: 'Confirm external reply',
+                  options: [{ label: 'Allow' }, { label: 'Decline' }],
+                },
+              ],
+            },
+          },
+        ],
+      },
+      {
+        id: 'steered-source',
+        role: 'user',
+        content: 'AI协作试点项目 · 崔嘉琪\n@姚四芳 【另一个无关的消息】',
+        status: 'done',
+        turnId: 'turn-1',
+        runtimeGuidance: true,
+        source: { source: 'connection_work' },
+      },
+    ] as typeof mocks.conversationMessages
+    mocks.sendRuntimePaneMessage
+      .mockImplementationOnce(async (_request, options) => {
+        options?.onError?.('Device offline')
+        return false
+      })
+      .mockResolvedValueOnce(true)
+
+    render(
+      <TemporaryChatPanel
+        currentProject={null}
+        source={null}
+        initialAddress={address}
+        instanceId="stand-in-activity-approval"
+        readOnly
+        allowRequestUserInput
+        active
+      />
+    )
+
+    expect(screen.queryByTestId('mock-composer')).not.toBeInTheDocument()
+    const allowButton = screen.getByTestId('request-user-input-option-__mcp_approval-0')
+    expect(allowButton).toBeEnabled()
+
+    await userEvent.click(allowButton)
+    await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('Device offline'))
+    expect(allowButton).toBeEnabled()
+
+    await userEvent.click(allowButton)
+    await waitFor(() => expect(mocks.sendRuntimePaneMessage).toHaveBeenCalledTimes(2))
+    expect(mocks.sendRuntimePaneMessage).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        address,
+        requestUserInputResponse: expect.objectContaining({
+          requestId: 0,
+          itemId: 'mcp_server_elicitation',
+          answers: { __mcp_approval: { answers: ['Allow'] } },
+        }),
+      }),
+      expect.objectContaining({ onError: expect.any(Function) })
+    )
+  })
+
+  it('restores the approval card with an error when cancel fails in readOnly activity preview', async () => {
+    mocks.conversationMessages = [
+      {
+        id: 'assistant-approval',
+        role: 'assistant',
+        content: '',
+        status: 'done',
+        turnId: 'turn-1',
+        blocks: [
+          {
+            id: 'approval-block',
+            type: 'tool',
+            toolName: 'request_user_input',
+            status: 'pending',
+            renderPayload: {
+              kind: 'request_user_input',
+              interactionKind: 'approval',
+              requestId: 'approval-cancel',
+              itemId: 'approval-cancel',
+              questions: [
+                {
+                  id: '__codex_approval',
+                  question: 'Run command',
+                  options: [{ label: 'allow_once' }, { label: 'decline' }],
+                },
+              ],
+            },
+          },
+        ],
+      },
+    ] as typeof mocks.conversationMessages
+    mocks.cancelRuntimePaneTask.mockRejectedValueOnce(new Error('Cancel failed'))
+
+    render(
+      <TemporaryChatPanel
+        currentProject={null}
+        source={null}
+        initialAddress={address}
+        instanceId="stand-in-activity-cancel-failure"
+        readOnly
+        allowRequestUserInput
+        active
+      />
+    )
+
+    expect(screen.queryByTestId('mock-composer')).not.toBeInTheDocument()
+    await userEvent.click(screen.getByTestId('request-user-input-ignore-button'))
+    await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('Cancel failed'))
+    expect(screen.getByTestId('request-user-input-option-__codex_approval-0')).toBeEnabled()
+  })
 })

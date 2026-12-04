@@ -23,6 +23,7 @@ import {
 } from '../modules/response-protocol.mjs'
 import { shellCommandPollResponse } from '../modules/shell-command-response.mjs'
 import { createStandInDingTalkFixture } from '../modules/stand-in-dingtalk-fixture.mjs'
+import { openStandInSettings } from '../modules/stand-in-profile-navigation.mjs'
 import { createWelcomeMaterialStories } from '../modules/stand-in-welcome-materials.mjs'
 import { createMeetingUserStory } from '../modules/stand-in-meeting-user-story.mjs'
 import { STORY_CHAT, STORY_USER, storyUntil } from '../modules/stand-in-source-story-evidence.mjs'
@@ -58,6 +59,11 @@ const handbookContent = '《产品客服手册》v3 第 2 节：本次验收窗�
 const followUp = '上线组有一项支付回调回归未通过，17:30 复测后需要确认发布窗口。'
 const sourceMessage =
   '回归结果：支付回调还有一条用例未通过，等 17:30 复测。客户成功同事在等是否能承诺今晚发布。'
+const updatedRule = '新规则 v2：被问到版本状态时，直接在原消息下回复「版本 v2.0 已就绪」。'
+const updatedRuleMessageId = 'welcome-launch-rule-v2'
+const updatedRuleQuestion = '现在版本状态怎么样？'
+const updatedRuleReply = '版本 v2.0 已就绪。'
+const updatedRuleResult = '已按新规则 v2 直接在原消息下回复版本状态。'
 
 function dingTalkMessages(messages) {
   return JSON.stringify({
@@ -385,6 +391,115 @@ export function createDesktopScenario(options) {
     )
     assert.ok((await fixture.operations()).includes('selected-group-messages'))
     assert.equal((await fixture.operations()).filter(operation => operation === 'send').length, 1)
+
+    // Update rules and toggle reply confirmation through real settings UI, then verify the
+    // existing reused DingTalk conversation receives the updated rule and replies directly.
+    assert.equal(work.taskId, replied.taskId, 'Second message should reuse the existing thread')
+    await control.command('clickWhenEnabled', byId(`stand-in-overview-role-${roleId}`))
+    await openStandInSettings(control)
+    const promptInput = byId('stand-in-prompt')
+    await control.command('waitFor', promptInput, { visible: true })
+    const updatedPrompt = `${launchAssistant.prompt}\n${updatedRule}`
+    await control.command('fill', promptInput, { value: updatedPrompt })
+    await control.command('clickWhenEnabled', byId('stand-in-connections-open'))
+    await control.command('clickWhenEnabled', byId('stand-in-add-dingtalk-connection'))
+    const scopeOpen = byId('stand-in-dingtalk-open-scope-group-scoped-group')
+    const processingToggle = byId('stand-in-processing-settings-toggle')
+    const policyPrefix = 'stand-in-dingtalk-policy-scoped-group'
+    const confirmSwitch = byId(`${policyPrefix}-confirm-replies`)
+    const authDialog = byId(`${policyPrefix}-authorization-dialog`)
+    const keepConfirm = byId(`${policyPrefix}-keep-confirmation`)
+    const allowReplies = byId(`${policyPrefix}-allow-replies`)
+    await control.command('clickWhenEnabled', scopeOpen)
+    await control.command('clickWhenEnabled', processingToggle)
+    await control.command('waitFor', `${confirmSwitch}[aria-checked="false"]`)
+    await control.command('clickWhenEnabled', confirmSwitch)
+    await control.command('waitFor', `${confirmSwitch}[aria-checked="true"]`)
+    await control.command('clickWhenEnabled', byId('stand-in-save'))
+    await control.command('waitFor', scopeOpen)
+    await control.command('waitFor', byId('stand-in-saved'), {
+      text: '接收范围已保存，其他修改仍需保存',
+      timeoutMs: uiTimeoutMs,
+    })
+    await storyUntil(
+      () => load(control),
+      settings =>
+        settings.roles.find(role => role.id === roleId)?.connections?.[0]?.policy?.askBeforeAct ===
+        true,
+      uiTimeoutMs,
+      'Turning on per-send confirmation in scope view must persist immediately'
+    )
+    await control.command('clickWhenEnabled', scopeOpen)
+    await control.command('clickWhenEnabled', processingToggle)
+    await control.command('clickWhenEnabled', confirmSwitch)
+    await control.command('waitFor', authDialog)
+    const dialogText = await control.command('getText', authDialog)
+    assert.ok(dialogText.includes('关闭发送前逐次确认？'), dialogText)
+    assert.ok(!dialogText.includes('邮箱'), `DingTalk dialog must not mention email: ${dialogText}`)
+    assert.equal(await control.command('getText', keepConfirm), '取消')
+    assert.equal(await control.command('getText', allowReplies), '关闭逐次确认')
+    await control.command('clickWhenEnabled', keepConfirm)
+    await control.command('waitFor', authDialog, { visible: false })
+    await control.command('waitFor', `${confirmSwitch}[aria-checked="true"]`)
+    await control.command('clickWhenEnabled', confirmSwitch)
+    await control.command('clickWhenEnabled', allowReplies)
+    await control.command('waitFor', authDialog, { visible: false })
+    await control.command('waitFor', `${confirmSwitch}[aria-checked="false"]`)
+    await control.command('clickWhenEnabled', byId('stand-in-save'))
+    await control.command('waitFor', scopeOpen)
+    await control.command('clickWhenEnabled', byId('stand-in-connections-back'))
+    await control.command('clickWhenEnabled', byId('stand-in-back'))
+    await control.command('clickWhenEnabled', byId('stand-in-save'))
+    await control.command('waitFor', byId('stand-in-profile-panel'), {
+      visible: false,
+      timeoutMs: uiTimeoutMs,
+    })
+    await storyUntil(
+      () => load(control),
+      settings => {
+        const updated = settings.roles.find(role => role.id === roleId)
+        return (
+          updated?.prompt?.includes(updatedRule) &&
+          updated?.connections?.[0]?.policy?.askBeforeAct === false
+        )
+      },
+      uiTimeoutMs,
+      'Updated rules and disabled confirmation must persist to the executing device'
+    )
+    await control.command('clickWhenEnabled', byId('stand-in-primary-open'))
+
+    await writeFile(
+      messagesPath,
+      dingTalkMessages([
+        knownQuestion,
+        groupMessage(uncertainMessageId, sourceMessage),
+        groupMessage(updatedRuleMessageId, updatedRuleQuestion),
+      ])
+    )
+    await storyUntil(
+      () => fixture.operations(),
+      operations => operations.filter(operation => operation === 'send').length === 2,
+      modelResponseTimeoutMs,
+      'Reused DingTalk thread must apply updated rules and reply directly without confirmation'
+    )
+    const resumedWork = await findWork(
+      updatedRuleQuestion,
+      'Third message must reach the same DingTalk work'
+    )
+    assert.equal(
+      resumedWork.taskId,
+      replied.taskId,
+      'Updated rule verification must run on the existing reused conversation'
+    )
+    await storyUntil(
+      () => rpc(control, 'runtime.tasks.transcript', { taskId: resumedWork.taskId, limit: 30 }),
+      transcript =>
+        transcript.messages?.some(
+          message => message.role === 'assistant' && message.content?.includes(updatedRuleResult)
+        ),
+      modelResponseTimeoutMs,
+      'Reused DingTalk thread must report the direct reply based on updated rules'
+    )
     activeStory = undefined
   }
 
@@ -470,7 +585,34 @@ export function createDesktopScenario(options) {
           'The source policy must be supplied without a policy skill read'
         )
       }
-      if (isFollowUp) {
+      if (event?.includes(updatedRuleMessageId)) {
+        assert.ok(
+          input.includes(updatedRule),
+          'Resumed DingTalk turn must receive updated rules directly in turn input'
+        )
+        assert.ok(
+          input.includes('Continuous direct reply is enabled'),
+          'Resumed DingTalk turn must receive updated continuous-reply authorization policy'
+        )
+        if (!has(body, 'welcome-v2-read_work')) {
+          events = call(body, 'read_work', {}, 'welcome-v2')
+        } else {
+          const messages = read(body, 'welcome-v2-read_work').messages
+          const question = messages.find(message => message.id === updatedRuleMessageId)
+          assert.ok(question?.recordId, 'Use the third group message immutable record ID')
+          if (!has(body, 'welcome-v2-reply')) {
+            events = call(
+              body,
+              'reply',
+              { messageId: question.recordId, text: updatedRuleReply },
+              'welcome-v2'
+            )
+          } else {
+            assert.ok(readMcpToolOutput(body, 'welcome-v2-reply').includes('welcome-rule-v2-reply'))
+            events = [assistantMessage(updatedRuleResult)]
+          }
+        }
+      } else if (isFollowUp) {
         if (!has(body, 'welcome-uncertain-read_work')) {
           events = call(body, 'read_work', {}, 'welcome-uncertain')
         } else {

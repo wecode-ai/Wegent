@@ -800,7 +800,10 @@ async fn two_publishers_with_callback_id_one_do_not_overwrite_each_other() {
 
     for (host, ack) in [
         ("host-a", json!({"success": true, "source": "a"})),
-        ("host-b", json!({"success": true, "source": "b"})),
+        (
+            crate::socketio_emit::host_id(),
+            json!({"success": true, "source": "b"}),
+        ),
     ] {
         let payload = json!({"mode": "replace", "plugins": [], "host": host});
         sink(capability_sync_frame(&sid, host, 1, &payload));
@@ -816,7 +819,7 @@ async fn two_publishers_with_callback_id_one_do_not_overwrite_each_other() {
     assert_eq!(callbacks[0].host_id, "host-a");
     assert_eq!(callbacks[0].id, 1);
     assert_eq!(callbacks[0].ack, json!({"success": true, "source": "a"}));
-    assert_eq!(callbacks[1].host_id, "host-b");
+    assert_eq!(callbacks[1].host_id, crate::socketio_emit::host_id());
     assert_eq!(callbacks[1].id, 1);
     assert_eq!(callbacks[1].ack, json!({"success": true, "source": "b"}));
 
@@ -824,8 +827,7 @@ async fn two_publishers_with_callback_id_one_do_not_overwrite_each_other() {
     let _ = server.handle.await;
 }
 
-/// This process's own published capability-sync frame is an echo, not a second
-/// delivery: it never reaches the local socket and publishes no callback.
+/// Registration already dispatches directly to the local socket.
 #[tokio::test]
 async fn a_capability_sync_self_echo_is_skipped() {
     let server = WireServer::start().await;
@@ -838,7 +840,14 @@ async fn a_capability_sync_self_echo_is_skipped() {
     let sink = runtime.adapter_emit_sink(Arc::clone(&server.emitters));
 
     let payload = json!({"mode": "replace", "plugins": []});
-    let own = capability_sync_frame(&sid, crate::socketio_emit::host_id(), 1, &payload);
+    let own = crate::socketio_emit::emit_message_after_local_dispatch(
+        "device:sync_capabilities",
+        &json!([payload]).to_string(),
+        EXECUTOR_NAMESPACE,
+        &sid,
+        1,
+    );
+    let own = serde_json::from_str(&own).unwrap();
     sink(own);
     assert!(
         matches!(

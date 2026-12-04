@@ -1,6 +1,7 @@
 //! Every connected identity receives source messages under its saved session policy.
 use super::stand_in::settings_error;
 use super::*;
+use crate::runtime_work::connection_host::{assistant_scope, call_scoped, is_temporary_provider};
 use crate::task_runtime::personal_stand_in::{
     requires_dingtalk_delegation, source_collection_namespace, source_provider,
     stand_in_collection_connection, stand_in_connection, stand_in_identities,
@@ -13,7 +14,7 @@ enum ConnectionSubscriber {
     Conversation,
     Observations,
     SidebarLease,
-    GitDisconnects,
+    DisconnectedProviders,
 }
 
 #[derive(Default)]
@@ -62,7 +63,7 @@ impl RuntimeWorkRpcHandler {
             (ConnectionSubscriber::Conversation, true),
             (ConnectionSubscriber::Observations, true),
             (ConnectionSubscriber::SidebarLease, maintenance),
-            (ConnectionSubscriber::GitDisconnects, maintenance),
+            (ConnectionSubscriber::DisconnectedProviders, maintenance),
         ] {
             let index = kind as usize;
             if !enabled
@@ -85,7 +86,9 @@ impl RuntimeWorkRpcHandler {
                         handler.poll_connection_observation_sources().await
                     }
                     ConnectionSubscriber::SidebarLease => handler.poll_ui_observers().await,
-                    ConnectionSubscriber::GitDisconnects => handler.poll_git_disconnections().await,
+                    ConnectionSubscriber::DisconnectedProviders => {
+                        handler.poll_disconnected_providers().await
+                    }
                 };
                 if let Err(error) = result {
                     log_executor_event("Connection subscriber failed", &[("code", error.code)]);
@@ -94,7 +97,7 @@ impl RuntimeWorkRpcHandler {
         }
     }
 
-    async fn poll_git_disconnections(&self) -> Result<(), AppIpcError> {
+    async fn poll_disconnected_providers(&self) -> Result<(), AppIpcError> {
         let store = LocalTaskStore::open(self.task_store_path.as_ref()).map_err(settings_error)?;
         for settings in store
             .all_personal_stand_ins(&self.device_id)
@@ -111,6 +114,19 @@ impl RuntimeWorkRpcHandler {
             if let Err(error) = self.reconcile_git_disconnects(&store, user).await {
                 log_executor_event(
                     "Stand-in Git disconnection reconciliation deferred",
+                    &[("code", error.code)],
+                );
+            }
+            let gate = self.task_send_gate(&format!("stand-in-git-settings:{user}"));
+            let Ok(_guard) = gate.try_lock() else {
+                continue;
+            };
+            if let Err(error) = self
+                .reconcile_temporary_connection_cleanups(&store, user)
+                .await
+            {
+                log_executor_event(
+                    "Temporary assistant connection cleanup deferred",
                     &[("code", error.code)],
                 );
             }
@@ -261,13 +277,25 @@ impl RuntimeWorkRpcHandler {
                 Value::Null
             }
         });
-        let page = self
-            .connection_call(
-                "collectObservation",
-                Some(source_provider(source)),
-                json!({"source":source,"checkpoint":checkpoint}),
-            )
-            .await?;
+        let provider = source_provider(source);
+        let scope = if is_temporary_provider(provider) {
+            let [role] = roles else {
+                return Err(AppIpcError::new(
+                    "connection_scope_invalid",
+                    "Temporary provider requires exactly one bound assistant",
+                ));
+            };
+            role["id"].as_str().map(|role| assistant_scope(user, role))
+        } else {
+            None
+        };
+        let page = call_scoped(
+            "collectObservation",
+            Some(provider),
+            json!({"source":source,"checkpoint":checkpoint}),
+            scope.as_deref(),
+        )
+        .await?;
         let messages = page["events"]
             .as_array()
             .ok_or_else(|| {

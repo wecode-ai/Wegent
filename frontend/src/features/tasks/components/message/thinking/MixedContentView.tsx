@@ -19,6 +19,11 @@ import { SubagentGroupBlock } from './components/SubagentGroupBlock'
 import { GuidanceBlock } from './components/GuidanceBlock'
 import ReasoningDisplay from './ReasoningDisplay'
 import EnhancedMarkdown from '@/components/common/EnhancedMarkdown'
+import {
+  connectorAuthLinkSlugs,
+  renderConnectorAuthLinks,
+  standaloneConnectorAuthBlock,
+} from '@/lib/connectorAuthMarkers'
 import { useTranslation } from '@/hooks/useTranslation'
 import { processCitePatterns } from '../../../utils/processCitePatterns'
 import type { GeminiAnnotation } from '@/types/socket'
@@ -249,6 +254,7 @@ const MixedContentView = memo(function MixedContentView({
             block.image_urls.length > 0) ||
           (block.type === 'video' && !block.is_placeholder && Boolean(block.video_url))
       )
+      const precedingText: string[] = []
       const mapped = nestedBlocks
         .map(block => {
           const featureRenderer = blockRendererRegistry.findRenderer(block)
@@ -285,9 +291,11 @@ const MixedContentView = memo(function MixedContentView({
               }
             }
 
+            const standaloneText = standaloneConnectorAuthBlock(textContent, precedingText)
+            precedingText.push(textContent)
             return {
               type: 'content' as const,
-              content: textContent,
+              content: standaloneText,
               blockId: block.id,
             }
           } else if (block.type === 'thinking') {
@@ -656,6 +664,13 @@ const MixedContentView = memo(function MixedContentView({
     return result
   }, [mixedItems])
 
+  const linkedConnectorSlugs = new Set(
+    mergedItems.flatMap(item =>
+      item?.type === 'content' && typeof item.content === 'string'
+        ? connectorAuthLinkSlugs(item.content)
+        : []
+    )
+  )
   return (
     <div className="space-y-3">
       {mergedItems.map((item, index) => {
@@ -674,9 +689,15 @@ const MixedContentView = memo(function MixedContentView({
             annotations && annotations.length > 0
               ? processCitePatterns(item.content, annotations)
               : item.content
+          const markdown = renderConnectorAuthLinks(
+            textContent,
+            t('actions.authorize_connector'),
+            linkedConnectorSlugs
+          )
+          if (!markdown.trim()) return null
           return (
             <div key={key} className="text-sm">
-              <EnhancedMarkdown source={textContent} theme={theme} />
+              <EnhancedMarkdown source={markdown} theme={theme} />
             </div>
           )
         } else if (item.type === 'video') {

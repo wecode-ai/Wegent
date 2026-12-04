@@ -94,7 +94,7 @@ test('core apps are contributed through wework.app', async () => {
 test('core settings are metadata-driven DSH pages', async () => {
   const { injections, registrations } = await registrationsOf('ui-core-settings')
   assert.deepEqual(injections, ['wework.settings.page'])
-  assert.equal(registrations.length, 15)
+  assert.equal(registrations.length, 16)
   for (const [owner, id] of [
     ['browser-runtime', 'browser'],
     ['ui-plugin-center', 'plugins'],
@@ -111,6 +111,13 @@ test('core settings are metadata-driven DSH pages', async () => {
   assert.equal(registrations.at(-1).descriptor.module, 'plugins/wework-ui-core-settings.js')
   assert.equal('path' in registrations[0].options, false)
   assert.equal('module' in registrations[0].options, false)
+  const openersRegistration = registrations.find(
+    entry => entry.descriptor.path === '/settings/coding/openers'
+  )
+  assert.ok(openersRegistration, 'open-with settings must be registered as a core settings page')
+  assert.equal(openersRegistration.descriptor.labelKey, 'settings_nav_workspace_openers')
+  assert.equal(openersRegistration.descriptor.category, 'coding')
+  assert.equal(openersRegistration.descriptor.desktopOnly, true)
 })
 
 test('first-party routes include independent schedules in sidebar navigation', async () => {

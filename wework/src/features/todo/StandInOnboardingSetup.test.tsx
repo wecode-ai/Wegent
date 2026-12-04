@@ -40,6 +40,7 @@ vi.mock('./StandInConnectionSettings', () => ({
     useImperativeHandle(ref, () => ({
       requestLeave: action => action(false),
       back: () => onDetailTitleChange?.(null, null, null),
+      discardScope: () => onDetailTitleChange?.(null, null, null),
       returnToScopeList: () => onDetailTitleChange?.('Projects', 'projects', null),
     }))
     return (

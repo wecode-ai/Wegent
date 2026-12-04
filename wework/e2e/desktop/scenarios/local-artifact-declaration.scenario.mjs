@@ -119,6 +119,8 @@ export function createDesktopScenario({
       return true
     },
 
+    cleanup: pluginImage.cleanup,
+
     diagnostics() {
       return {
         active,

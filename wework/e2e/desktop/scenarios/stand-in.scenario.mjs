@@ -1,6 +1,7 @@
 import { seedStandInRoleFixture } from '../modules/stand-in-role-fixture.mjs'
 import { waitForStandInSchedulerCycle } from '../modules/stand-in-flows.mjs'
 import {
+  clickStandInProfile,
   openStandInActivity,
   openStandInSettings,
   openStandInMemory,
@@ -1120,15 +1121,15 @@ export async function createDesktopScenario({
       await control.command('waitFor', '[data-testid="stand-in-role-name"]')
       assert.equal(await control.command('getValue', '[data-testid="stand-in-role-name"]'), renamed)
       await control.command('fill', '[data-testid="stand-in-role-name"]', { value: '未保存的名字' })
-      await control.command('click', '[data-testid="stand-in-profile-backdrop"]')
+      await clickStandInProfile()
       await control.command('waitFor', '[data-testid="stand-in-discard"]')
       await control.command('click', '[data-testid="stand-in-keep-editing"]')
       assert.equal(
         await control.command('getValue', '[data-testid="stand-in-role-name"]'),
         '未保存的名字'
       )
-      await control.command('click', '[data-testid="stand-in-profile-backdrop"]')
-      await control.command('click', '[data-testid="stand-in-discard"]')
+      await clickStandInProfile()
+      await control.command('clickWhenEnabled', '[data-testid="stand-in-discard"]')
       await control.command('waitFor', '[data-testid="stand-in-settings"]', { visible: false })
       await openStandInMemory(control)
       await control.command('clickWhenEnabled', '[data-testid="stand-in-memory-add"]')

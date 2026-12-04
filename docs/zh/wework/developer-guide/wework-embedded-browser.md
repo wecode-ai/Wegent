@@ -146,6 +146,8 @@ Agent 面向模型暴露的是浏览器动作工具，而不是底层 Chromium A
 - `browser_take_screenshot`：获取真实浏览器截图。
 - `browser_capabilities`、`browser_native_input_probe`、`browser_ax_probe`、`browser_present_probe`：报告当前 Electron browser view 能力边界和诊断信息。
 
+使用 `browser_fill` 替换代码或富文本编辑器的内容时，可以定位可见编辑区或对应的输入控件。工具会通过编辑器的键盘和粘贴处理替换内容，不会提交表单。编辑区只读或无法确定唯一输入控件时，请根据工具结果重新定位目标。
+
 组合工具可以把高频链路合并为一次模型调用，例如 `browser_open_and_inspect`、`browser_click_and_inspect` 和 `browser_wait_and_inspect`。组合工具必须在 MCP `tools/list` 中暴露，保持协议自描述。
 
 `inspect` 表示结构化页面检查，`screenshot` 表示真实截图。不要复用 `snapshot` 来表示 DOM 结构化结果，避免和真实截图语义混淆。
