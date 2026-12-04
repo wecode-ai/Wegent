@@ -113,7 +113,15 @@ export function DebugPanel({
   } | null>(null)
   const emitMountedVisibility = useCallback(
     (node: HTMLDivElement | null) => {
-      if (node) emitVisibility(expanded)
+      if (!node) return
+      emitVisibility(expanded)
+      if (!expanded) return
+      const timer = window.setInterval(() => {
+        setSnapshot(getWorkbenchDebugSnapshot())
+      }, 500)
+      return () => {
+        window.clearInterval(timer)
+      }
     },
     [expanded, emitVisibility]
   )
