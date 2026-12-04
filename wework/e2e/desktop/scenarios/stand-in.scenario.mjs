@@ -158,7 +158,9 @@ export async function createDesktopScenario({
         }
         const followOutput = toolOutputText(body, FOLLOW_CALL)
         if (!followReceipt && followOutput) {
-          followReceipt = JSON.parse(followOutput).follow
+          assert.doesNotThrow(() => {
+            followReceipt = JSON.parse(followOutput).follow
+          }, `The native follow tool must return a receipt after approval: ${followOutput}`)
           assert.ok(
             followReceipt?.id,
             `The native follow tool must persist its receipt: ${followOutput}`
