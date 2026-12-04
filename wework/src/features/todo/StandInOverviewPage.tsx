@@ -108,7 +108,7 @@ export function StandInOverviewPage({
   pendingStarter?: StandInStarterRequest
   onStarterRequestChange?(request?: StandInStarterRequest): void
   onOpenDashboard?(): void
-  initialWorkView?: 'work' | 'scheduled'
+  initialWorkView?: 'work' | 'scheduled' | 'create'
   settingsRequestKey?: string
   active?: boolean
   ref?: Ref<Pick<StandInSettingsHandle, 'requestLeave'>>
@@ -188,11 +188,14 @@ export function StandInOverviewPage({
     requestNavigation,
   } = overview
   const [review, setReview] = useState<{ proposalId: string } | 'status' | 'work' | null>(null)
-  const [chooser, setChooser] = useState<{
-    mode: 'create' | 'templates' | 'collapsed'
-    trigger?: HTMLElement
-    previousMode?: 'templates' | 'collapsed'
-  }>()
+  const [chooser, setChooser] = useState<
+    | {
+        mode: 'create' | 'templates' | 'collapsed'
+        trigger?: HTMLElement
+        previousMode?: 'templates' | 'collapsed'
+      }
+    | undefined
+  >(() => (initialWorkView === 'create' ? { mode: 'create' } : undefined))
   const [createViaChat, setCreateViaChat] = useState(false)
   const clearStarter = () => {
     onStarterRequestChange?.()
@@ -261,6 +264,11 @@ export function StandInOverviewPage({
         setSelectedTeam(null)
         setSelectedShare(null)
       },
+      openCreateChooser: () =>
+        setChooser(current => ({
+          mode: 'create',
+          previousMode: current?.mode === 'create' ? current.previousMode : current?.mode,
+        })),
     }),
     [
       api,
@@ -286,22 +294,39 @@ export function StandInOverviewPage({
   )
   const view = useSyncExternalStore(subscribe, overview.getSnapshot, overview.getSnapshot)
   const { roleId, profile, calendarRequest, exampleDraft } = view
+  const creatingAssistant = chooser?.mode === 'create'
   const conversationRole = shared ? undefined : team ? teamLead : roleId
   const conversationScope = sharedScope ?? teamScope
+  const primaryDefinition = account?.definitions.find(entry => entry.roleId === '@primary')
   const definition = account?.definitions.find(entry => entry.roleId === (roleId ?? '@primary'))
+  const primaryBoundDevice =
+    primaryDeviceId ?? primaryDefinition?.bot.spec?.execution_policy?.environment_id
   const boundDevice = roleId
     ? definition?.bot.spec?.execution_policy?.environment_id
-    : (primaryDeviceId ?? definition?.bot.spec?.execution_policy?.environment_id)
+    : primaryBoundDevice
+  const primaryConversationDevice =
+    primaryDefinition && deviceId && isKnownAssistantDevice
+      ? resolveAssistantExecutionDevice(
+          primaryBoundDevice,
+          primaryDefinition.bot.spec?.execution_policy?.environment_id,
+          primaryDeviceId ?? deviceId,
+          isKnownAssistantDevice
+        )
+      : primaryBoundDevice || primaryDeviceId || deviceId
   const conversationDevice =
     !conversationScope && definition && deviceId && isKnownAssistantDevice
       ? resolveAssistantExecutionDevice(
           boundDevice,
-          account?.definitions.find(entry => entry.roleId === '@primary')?.bot.spec
-            ?.execution_policy?.environment_id,
+          primaryDefinition?.bot.spec?.execution_policy?.environment_id,
           primaryDeviceId ?? deviceId,
           isKnownAssistantDevice
         )
       : (!conversationScope && boundDevice) || deviceId
+  const activeConversationRole = creatingAssistant ? undefined : conversationRole
+  const activeConversationScope = creatingAssistant ? undefined : conversationScope
+  const activeConversationDevice = creatingAssistant
+    ? primaryConversationDevice
+    : conversationDevice
   const conversationUser = props.userId
   const [bindingPending, setBindingPending] = useState(false)
   const [bindingError, setBindingError] = useState('')
@@ -480,6 +505,7 @@ export function StandInOverviewPage({
     const create = chooser?.mode === 'create'
     setChooser({ mode: 'collapsed' })
     if (create) {
+      setCreateViaChat(true)
       if (primaryDeviceId && (primaryDeviceId !== deviceId || linkedRole) && onSelectLocation) {
         onStarterRequestChange?.({
           id: --transferredDraftSequence,
@@ -492,7 +518,6 @@ export function StandInOverviewPage({
       setSelectedTeam(null)
       setSelectedShare(null)
       setRoleId(undefined)
-      setCreateViaChat(true)
     }
     overview.draftExample(prompt)
   }
@@ -773,6 +798,7 @@ export function StandInOverviewPage({
       : undefined
   const linkedConversationAvailable =
     !linkedRole ||
+    creatingAssistant ||
     (!conversationScope &&
       roleId === linkedRole &&
       conversationDevice === props.initialDeviceId &&
@@ -784,7 +810,7 @@ export function StandInOverviewPage({
     deviceId &&
     linkedConversationAvailable &&
     (state.saved || (!state.loading && !state.error))
-  const chatAvailable = Boolean(conversationAvailable && conversationDevice)
+  const chatAvailable = Boolean(conversationAvailable && activeConversationDevice)
   const transferredDraft =
     pendingStarter && !roleId && !team && !shared && conversationDevice === pendingStarter.deviceId
       ? pendingStarter
@@ -941,7 +967,7 @@ export function StandInOverviewPage({
         {(state.saved || (!state.loading && !state.error)) && (
           <div className="contents">
             {api &&
-            conversationDevice &&
+            activeConversationDevice &&
             linkedConversationAvailable &&
             (team || shared || roleId || !resumeSetup) ? (
               <StandInConversation
@@ -957,11 +983,17 @@ export function StandInOverviewPage({
                 }
                 renderDetails={team || shared ? undefined : renderDetails}
                 timelineItem={
-                  !team && !shared && !viewedProposalId && visibleProposal?.proposal.createdAt
+                  !creatingAssistant &&
+                  !team &&
+                  !shared &&
+                  !viewedProposalId &&
+                  visibleProposal?.proposal.createdAt
                     ? { createdAt: visibleProposal.proposal.createdAt, content: proposalCard }
                     : undefined
                 }
-                contentFooter={!team && !shared && !viewedProposalId && proposalFailure}
+                contentFooter={
+                  !creatingAssistant && !team && !shared && !viewedProposalId && proposalFailure
+                }
                 templates={
                   (!team && !shared) || chooser?.mode === 'create'
                     ? (templateTarget, visible) => (
@@ -1004,7 +1036,24 @@ export function StandInOverviewPage({
                     : undefined
                 }
                 showTemplates={chooser ? chooser.mode !== 'collapsed' : undefined}
-                onSubmitWhileTemplatesOpen={() => setChooser({ mode: 'collapsed' })}
+                onSubmitWhileTemplatesOpen={() => {
+                  const create = chooser?.mode === 'create'
+                  setChooser({ mode: 'collapsed' })
+                  if (create) {
+                    setCreateViaChat(true)
+                    if (
+                      primaryDeviceId &&
+                      (primaryDeviceId !== deviceId || linkedRole) &&
+                      onSelectLocation
+                    ) {
+                      onSelectLocation(primaryDeviceId, '@primary')
+                      return
+                    }
+                    setSelectedTeam(null)
+                    setSelectedShare(null)
+                    setRoleId(undefined)
+                  }
+                }}
                 onOpenTemplates={
                   !team && !shared
                     ? (trigger, expanded) =>
@@ -1022,24 +1071,30 @@ export function StandInOverviewPage({
                 }}
                 active={active}
                 key={JSON.stringify([
-                  conversationDevice,
-                  standInConversationTaskId(conversationUser, conversationRole, conversationScope),
+                  activeConversationDevice,
+                  standInConversationTaskId(
+                    conversationUser,
+                    activeConversationRole,
+                    activeConversationScope
+                  ),
                 ])}
                 api={api}
                 userId={conversationUser}
-                deviceId={conversationDevice}
-                roleId={conversationRole}
-                scope={conversationScope}
+                deviceId={activeConversationDevice}
+                roleId={activeConversationRole}
+                scope={activeConversationScope}
                 definition={
-                  conversationScope
+                  activeConversationScope
                     ? undefined
-                    : account?.definitions.find(item => item.roleId === (roleId ?? '@primary'))
+                    : account?.definitions.find(
+                        item => item.roleId === (activeConversationRole ?? '@primary')
+                      )
                 }
                 settings={
-                  conversationDevice !== deviceId
+                  activeConversationDevice !== deviceId
                     ? undefined
-                    : conversationRole
-                      ? saved?.roles.find(role => role.id === conversationRole)
+                    : activeConversationRole
+                      ? saved?.roles.find(role => role.id === activeConversationRole)
                       : saved?.primary
                 }
                 services={props.services}
@@ -1407,6 +1462,9 @@ export function StandInOverviewPage({
         (!starterHome && deviceId && state.currentDeviceId && deviceId !== state.currentDeviceId) ||
         props.initialProfileId ||
         profile ||
+        chooser?.mode === 'create' ||
+        createViaChat ||
+        Boolean(transferredDraft) ||
         (roleId && primaryDeviceId && primaryDeviceId !== deviceId) ||
         (!saved && state.error)
       )}

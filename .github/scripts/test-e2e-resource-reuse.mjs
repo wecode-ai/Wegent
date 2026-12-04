@@ -617,9 +617,7 @@ test("the macOS runner exports complete runtimes after checkpoints on complete b
     build.with["include-backend"],
     "${{ env.MACOS_COMPLETE_BUILD }}",
   );
-  const rendererGate = job.steps.find(
-    (step) => step.name === "Enforce renderer and executor performance budgets",
-  );
+  const rendererGate = job.steps.find((step) => step.id === "renderer-profile");
   assert(rendererGate);
   assert.equal(
     rendererGate.if,
@@ -628,12 +626,25 @@ test("the macOS runner exports complete runtimes after checkpoints on complete b
   assert.equal(rendererGate.run, "node wework/scripts/profile-renderer.mjs --check");
   assert.equal(rendererGate["continue-on-error"], undefined);
   assert(job.steps.indexOf(build) < job.steps.indexOf(rendererGate));
+  const executorGate = job.steps.find(
+    (step) => step.name === "Enforce Executor performance budgets",
+  );
+  assert(executorGate);
+  assert.equal(
+    executorGate.if,
+    "${{ !cancelled() && steps.macos-build.outcome == 'success' && needs.changes.outputs.wework_desktop_renderer_profile == 'true' }}",
+  );
+  assert.equal(
+    executorGate.run,
+    "node wework/scripts/profile-renderer.mjs --check --executor-only",
+  );
+  assert.equal(executorGate["continue-on-error"], undefined);
+  assert(job.steps.indexOf(rendererGate) < job.steps.indexOf(executorGate));
   const threadTiming = job.steps.find(
     (step) =>
       step.name === "Capture renderer thread timing after performance failure",
   );
   assert(threadTiming);
-  assert.equal(rendererGate.id, "renderer-profile");
   assert.equal(
     threadTiming.if,
     "failure() && steps.renderer-profile.outcome == 'failure'",
@@ -672,12 +683,11 @@ test("the macOS runner exports complete runtimes after checkpoints on complete b
   for (const name of [
     "Run Wework desktop memory E2E",
     "Run Wework desktop macOS Inspector E2E",
-    "Enforce renderer and executor performance budgets",
-  ])
-    assert(
-      job.steps.findIndex((step) => step.name === name) <
-        job.steps.indexOf(describe),
-    );
+  ]) {
+    const index = job.steps.findIndex((step) => step.name === name);
+    assert(index >= 0 && index < job.steps.indexOf(describe));
+  }
+  assert(job.steps.indexOf(executorGate) < job.steps.indexOf(describe));
   for (const [name, artifact, component] of [
     [
       "Upload verified macOS Executor runtime",

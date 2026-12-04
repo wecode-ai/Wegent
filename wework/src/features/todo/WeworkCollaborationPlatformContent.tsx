@@ -920,7 +920,7 @@ export function WeworkCollaborationPlatformContent(props: WeworkCollaborationPla
                 onOpenStandInSettings={(roleId, deviceId) => {
                   const query = new URLSearchParams({
                     profileId: roleId,
-                    deviceId,
+                    ...(roleId !== '@primary' && deviceId ? { deviceId } : {}),
                     settingsRequest: crypto.randomUUID(),
                   })
                   navigateTo(`/stand-in?${query}`)

@@ -6195,6 +6195,7 @@
       "all_projects": "Connect all projects I participate in",
       "all_projects_help": "Include future projects, with individual exclusions.",
       "local": "Local",
+      "local_project_only": "Local device only",
       "cloud": "Cloud",
       "add_tag": "Choose or enter a task tag",
       "tag_too_long": "Tag names cannot exceed 32 characters",
