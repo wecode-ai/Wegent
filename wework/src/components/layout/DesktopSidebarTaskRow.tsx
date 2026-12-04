@@ -11,7 +11,7 @@ import {
 } from './pendingRuntimeTaskArchives'
 import { SidebarConnectionEventStatus } from './SidebarConnectionEventStatus'
 
-import { CompositedSpinner } from '@/components/common/CompositedSpinner'
+import { SteppedDotSpinner } from '@/components/common/SteppedDotSpinner'
 import { TextInputDialog } from '@/components/common/TextInputDialog'
 import {
   AlarmClock,
@@ -23,7 +23,6 @@ import {
   Edit3,
   FolderOpen,
   Laptop,
-  Loader2,
   MessageCircle,
   MessageCircleOff,
   Pause,
@@ -655,13 +654,10 @@ export const RuntimeTaskRow = memo(function RuntimeTaskRow({
                       data-testid={
                         hasActiveGoal ? `runtime-local-task-goal-dot-${task.taskId}` : undefined
                       }
-                      className="relative h-4 w-4 text-[rgb(var(--color-sidebar-text-muted))]"
+                      className="relative inline-flex h-4 w-4 items-center justify-center text-[rgb(var(--color-sidebar-text-muted))]"
                       aria-hidden="true"
                     >
-                      <CompositedSpinner
-                        icon={Loader2}
-                        className="absolute inset-0 h-full w-full"
-                      />
+                      <SteppedDotSpinner className="h-full w-full" />
                       {hasActiveGoal && (
                         <span
                           data-testid={`runtime-local-task-goal-center-${task.taskId}`}

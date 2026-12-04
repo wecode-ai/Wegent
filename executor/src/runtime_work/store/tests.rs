@@ -1,6 +1,44 @@
 use super::*;
 
 #[test]
+fn archived_cleanup_counts_blockers_across_task_updates_and_reload() {
+    let directory = tempfile::tempdir().unwrap();
+    let index_path = directory.path().join("index.json");
+    let store = RuntimeWorkStore::new(index_path.clone());
+    let workspace = "/workspace/shared";
+    for id in ["one", "two"] {
+        store.upsert_task(RuntimeTaskLink::new_pending(
+            id.into(),
+            workspace.into(),
+            id.into(),
+        ));
+    }
+    let can_reclaim = |store: &RuntimeWorkStore| {
+        store
+            .with_reclaimable_worktree("worktree-owner", workspace, true, |_| Ok(()))
+            .unwrap()
+            .is_some()
+    };
+    store.update_task("one", |task| task.status = "archived".into());
+    assert!(!can_reclaim(&store));
+    store
+        .try_update_task("two", |task| {
+            task.status = "archived".into();
+            task.running = true;
+        })
+        .unwrap();
+    assert!(!can_reclaim(&store));
+    store.update_task("two", |task| task.running = false);
+    assert!(can_reclaim(&store));
+    let reopened = RuntimeWorkStore::new(index_path);
+    assert!(can_reclaim(&reopened));
+    reopened.update_task("one", |task| task.status = "active".into());
+    assert!(!can_reclaim(&reopened));
+    reopened.delete_task("one");
+    assert!(can_reclaim(&reopened));
+}
+
+#[test]
 fn workspace_task_lookup_tracks_moves_rekeys_and_persisted_changes() {
     let root = tempfile::tempdir().unwrap();
     let index = root.path().join("index.json");
@@ -130,16 +168,61 @@ fn atomic_write_cleans_up_temp_file_after_replace_failure() {
 }
 
 #[test]
+fn worktree_cleanup_retries_an_unreadable_index_with_the_same_signature() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = RuntimeWorkStore::new(directory.path().join("index.json"));
+    store
+        .try_upsert_task(RuntimeTaskLink::new_pending(
+            "task".into(),
+            directory.path().to_string_lossy().into_owned(),
+            "Task".into(),
+        ))
+        .unwrap();
+    store.index_file.lock().unwrap().readable = false;
+
+    assert!(store.task_index_is_readable());
+    assert!(store.get_task("task").is_some());
+}
+
+#[test]
+fn task_writes_preserve_an_unreadable_or_unsupported_index() {
+    for original in [b"not JSON".as_slice(), b"{\"version\":999}".as_slice()] {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("index.json");
+        fs::write(&path, original).unwrap();
+        let store = RuntimeWorkStore::new(path.clone());
+        let task =
+            RuntimeTaskLink::new_pending("task".into(), "/tmp/worktree".into(), "Task".into());
+
+        store.upsert_task(task.clone());
+        assert!(store.try_upsert_task(task).is_err());
+        assert!(store.try_update_task("task", |_| {}).is_err());
+        assert_eq!(fs::read(&path).unwrap(), original);
+        assert!(!store.task_index_is_readable());
+        assert!(store
+            .with_reclaimable_worktree("unknown", "/tmp/worktree", false, |_| Ok(()))
+            .is_err());
+
+        fs::write(&path, b"{\"version\":1}").unwrap();
+        let task =
+            RuntimeTaskLink::new_pending("task".into(), "/tmp/worktree".into(), "Task".into());
+        store.try_upsert_task(task).unwrap();
+        assert!(store.task_index_is_readable());
+    }
+}
+
+#[test]
 fn failed_store_write_does_not_update_index_signature() {
     let directory = tempfile::tempdir().expect("temporary directory should be created");
     let index_path = directory.path().join("index.json");
     fs::create_dir(&index_path).expect("conflicting index directory should be created");
     fs::write(index_path.join("sentinel"), b"existing index").expect("sentinel should be written");
     let store = RuntimeWorkStore::new(index_path);
-    let signature_before = *store
-        .index_signature
+    let signature_before = store
+        .index_file
         .lock()
-        .expect("index signature lock should be available");
+        .expect("index signature lock should be available")
+        .signature;
 
     assert!(store
         .try_upsert_task(RuntimeTaskLink::new_pending(
@@ -157,10 +240,11 @@ fn failed_store_write_does_not_update_index_signature() {
     ));
 
     assert_eq!(
-        *store
-            .index_signature
+        store
+            .index_file
             .lock()
-            .expect("index signature lock should be available"),
+            .expect("index signature lock should be available")
+            .signature,
         signature_before
     );
     assert!(temporary_files(directory.path()).is_empty());
