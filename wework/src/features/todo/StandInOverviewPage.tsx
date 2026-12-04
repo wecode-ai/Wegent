@@ -617,7 +617,7 @@ export function StandInOverviewPage({
         label: t('standIn.workspace.learning_report.title'),
         content: (
           <StandInGhostRevisionPanel
-            key={JSON.stringify([saved.userId, reportDeviceId, saved.version, roleId])}
+            key={JSON.stringify([saved.userId, reportDeviceId, roleId])}
             api={api}
             userId={saved.userId}
             deviceId={reportDeviceId}

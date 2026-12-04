@@ -6187,6 +6187,7 @@
       "create_title": "Add assistant",
       "create_team_source": "Create a Team or use an existing Team",
       "create_new_team": "Create a new Team",
+      "team_unavailable": "Selected Team unavailable; select again",
       "create_help": "You can talk to this assistant directly or ask the default assistant to delegate work to it.",
       "save_connections": "Save connections",
       "save_receive_scope": "Save scope",

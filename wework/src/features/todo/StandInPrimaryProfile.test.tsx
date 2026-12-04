@@ -166,34 +166,9 @@ test('creating an assistant has no instance stop action', async () => {
   expect(screen.queryByRole('button', { name: 'Stop assistant' })).toBeNull()
 })
 
-test('saving connections during assistant creation transitions to editing without exposing internal teamRef', async () => {
-  const { props } = standInOverviewFixture([newStandInRole('device', 'existing')])
-  const internalTeamRef = 'stand-in-team-eb5c79529a5f9e1654ba470dfb5e3872ce1f44edba'
-  const api = props.services.standInApi!
-  const originalSave = api.personalSave
-  api.personalSave = vi.fn(async (user, value, deviceId, ...rest) => {
-    const withTeam = {
-      ...value,
-      roles: value.roles.map(role => (role.teamRef ? role : { ...role, teamRef: internalTeamRef })),
-    }
-    return originalSave(user, withTeam, deviceId, ...rest)
-  })
-  render(<StandInSettingsPage {...props} initialCreate initialDeviceId="device" />)
-
-  fireEvent.change(await screen.findByTestId('stand-in-role-name'), {
-    target: { value: 'github 仓库助理' },
-  })
-  fireEvent.click(screen.getByTestId('stand-in-connections-open'))
-  fireEvent.click(await screen.findByTestId('stand-in-save'))
-
-  await waitFor(() => expect(screen.getByTestId('stand-in-prompt')).toBeVisible())
-  expect(screen.queryByTestId('stand-in-create-team')).toBeNull()
-  expect(screen.queryByText(/stand-in-team-/)).toBeNull()
-})
-
-test('StandInCreateTeam falls back to new when given a non-bindable internal teamRef', async () => {
+test('StandInCreateTeam hides internal teamRef and marks missing referenced teams unavailable', async () => {
   const { props } = standInOverviewFixture([])
-  render(
+  const { rerender } = render(
     <StandInCreateTeam
       api={props.services.standInApi!}
       userId={7}
@@ -206,6 +181,20 @@ test('StandInCreateTeam falls back to new when given a non-bindable internal tea
   const trigger = await screen.findByTestId('stand-in-create-team')
   expect(trigger).toHaveAttribute('data-value', 'new')
   expect(trigger).not.toHaveTextContent(/stand-in-team-/)
+
+  rerender(
+    <StandInCreateTeam
+      api={props.services.standInApi!}
+      userId={7}
+      deviceId="device"
+      teamRef="LA-missing-team"
+      disabled={false}
+      onSelect={vi.fn()}
+    />
+  )
+  await waitFor(() => expect(trigger).toHaveAttribute('data-value', 'LA-missing-team'))
+  expect(trigger).not.toHaveTextContent(/LA-missing-team/)
+  expect(trigger).toHaveTextContent('已选智能体不可用，请重新选择')
 })
 
 test('closing role settings confirms unsaved role changes after discarding an unfinished project tag', async () => {

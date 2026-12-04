@@ -6176,6 +6176,7 @@
       "create_title": "添加助理",
       "create_team_source": "新建或使用已有智能体",
       "create_new_team": "新建智能体",
+      "team_unavailable": "已选智能体不可用，请重新选择",
       "create_help": "你可以直接找它，也可以让默认助理把相关工作交给它。",
       "save_connections": "保存连接",
       "save_receive_scope": "保存接收范围",

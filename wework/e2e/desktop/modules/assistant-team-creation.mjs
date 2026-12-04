@@ -36,6 +36,24 @@ export async function verifyAssistantTeamCreation(control, rpc, settings, captur
       control,
       teamId ? 'assistant-reference-existing.png' : 'assistant-create-new.png'
     )
+    if (!teamId) {
+      await click('stand-in-connections-open')
+      await click('stand-in-save')
+      await control.command('waitFor', select('stand-in-prompt'), {
+        visible: true,
+        timeoutMs: 5000,
+      })
+      assert.equal(
+        await control.command('getElementCount', select('stand-in-create-team')),
+        '0',
+        'Saving connections during creation must transition to editing and hide the create team selector'
+      )
+      assert.doesNotMatch(
+        await control.command('getText', select('stand-in-settings')),
+        /stand-in-team-/,
+        'Returning from connections save must not expose the internal stand-in-team reference'
+      )
+    }
     await click('stand-in-save')
     await closed()
     const added = (await read()).filter(role => !previous.has(role.id))
