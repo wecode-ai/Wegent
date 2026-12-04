@@ -40,6 +40,44 @@ fn selection(request: &ExecutionRequest, bot: &Value) -> RoleSkills {
     }
 }
 
+fn role_skill_request(request: &ExecutionRequest, bot: &Value) -> ExecutionRequest {
+    let mut member = member_skill_request(request);
+    let Some(additional) = request
+        .extra
+        .get("additional_skills")
+        .and_then(Value::as_array)
+    else {
+        return member;
+    };
+    let names = collect_skill_names_for_deployment(bot, &member);
+    let references = resolve_request_skill_references(bot, &member, &names);
+    let names: BTreeSet<_> = names.iter().map(String::as_str).collect();
+    // A task-level selection supplies the local namespace for a Skill already
+    // granted to this role. An explicit Bot reference keeps its identity.
+    let local: Vec<_> = additional
+        .iter()
+        .filter(|skill| {
+            skill["namespace"].as_str().map(str::trim) == Some("codex")
+                && skill["name"].as_str().map(str::trim).is_some_and(|name| {
+                    names.contains(name)
+                        && references.get(name).is_none_or(|reference| {
+                            value_i64(reference.get("skill_id")).is_none_or(|id| id <= 0)
+                                && reference["namespace"]
+                                    .as_str()
+                                    .is_none_or(|ns| ns == "codex")
+                        })
+                })
+        })
+        .cloned()
+        .collect();
+    if !local.is_empty() {
+        member
+            .extra
+            .insert("additional_skills".into(), json!(local));
+    }
+    member
+}
+
 fn role_home(request: &ExecutionRequest, home: &Path, bot: &Value) -> PathBuf {
     let identity = json!([
         request.task_id,
@@ -70,7 +108,7 @@ async fn prepare_role(request: &ExecutionRequest, bot: &Value, home: &Path) -> R
     if selected.own.is_empty() {
         return Ok(());
     }
-    let member = member_skill_request(request);
+    let member = role_skill_request(request, bot);
     let target = role_home(request, home, bot);
     let staged = HomeSkillsStage::prepare(&target)?;
     if let Some(mut plan) = build_skill_deployment_plan(
@@ -178,16 +216,37 @@ mod tests {
         let request = ExecutionRequest {
             bot: json!([
                 {"skills":["plan"]},
-                {"skills":["plan"]}
+                {"skills":["plan", "remote"], "skill_refs":{"remote":{"skill_id":42,"namespace":"default"}}}
             ]),
             extra: Map::from_iter([(
                 "additional_skills".into(),
-                json!([{"name":"plan","namespace":"codex"}]),
+                json!([
+                    {"name":"plan","namespace":"codex"},
+                    {"name":"remote","namespace":"codex"},
+                    {"name":"lead-only","namespace":"codex"}
+                ]),
             )]),
             ..Default::default()
         };
         let selected = selection(&request, &request.bot[1]);
-        assert_eq!(selected.hidden_leader, ["plan"]);
-        assert_eq!(selected.own, ["plan"]);
+        assert_eq!(selected.hidden_leader, ["lead-only", "plan", "remote"]);
+        assert_eq!(selected.own, ["plan", "remote"]);
+        let member = role_skill_request(&request, &request.bot[1]);
+        let plan = build_skill_deployment_plan(
+            &request.bot[1],
+            &member,
+            SkillDeploymentOptions {
+                skills_dir: PathBuf::from("skills"),
+                clear_cache: false,
+                skip_existing: false,
+            },
+        )
+        .unwrap();
+        assert!(plan.auth_token.is_empty());
+        assert_eq!(
+            plan.skill_namespaces,
+            BTreeMap::from([("plan".into(), "codex".into())])
+        );
+        assert_eq!(plan.resolved_skill_map["remote"].skill_id, 42);
     }
 }
