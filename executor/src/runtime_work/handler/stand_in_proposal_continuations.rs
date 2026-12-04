@@ -2,6 +2,7 @@
 use super::*;
 use crate::runtime_work::store::OWNER_STOPPED_THROUGH;
 use crate::task_runtime::mcp::StandInMcpIdentity;
+use wegent_local_task_store::StandInProfileDraft;
 
 pub(super) const OWNER: &str = "standInOwnerRequest";
 const EXPECTED: &str = "standInExpectedOwnerRequest";
@@ -328,15 +329,33 @@ impl RuntimeWorkRpcHandler {
                 owner["cancelled"] != true
                     && actor.runtime_handle["executionRequest"][OWNER] == *owner
             });
+        let draft = match (args.get("newRole"), args.get("settings"), args.get("editAndCreate")) {
+            (Some(role), None, None) => StandInProfileDraft::CreateRole {
+                version: args["version"].as_i64().ok_or_else(|| {
+                    AppIpcError::new("bad_request", "version from get_profile is required")
+                })?,
+                role: role.clone(),
+            },
+            (None, Some(settings), None | Some(Value::Bool(false))) => {
+                StandInProfileDraft::Edit(settings.clone())
+            }
+            (None, Some(settings), Some(Value::Bool(true))) => {
+                StandInProfileDraft::EditAndCreate(settings.clone())
+            }
+            _ => return Err(AppIpcError::new(
+                "bad_request",
+                "Supply newRole with version or settings. editAndCreate is optional and only applies to settings.",
+            )),
+        };
         let store = LocalTaskStore::open(self.task_store_path.as_ref())
             .map_err(super::stand_in::settings_error)?;
         let mut proposal = store
-            .propose_stand_in_settings_with_continuation(
+            .propose_stand_in_profile(
                 identity.user,
                 &self.device_id,
                 identity.role.as_deref(),
                 args["summary"].as_str().unwrap_or_default(),
-                args["settings"].clone(),
+                draft,
                 continuation.clone(),
             )
             .map_err(super::stand_in::settings_error)?;

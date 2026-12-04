@@ -10,7 +10,7 @@ use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
     net::windows::named_pipe::ClientOptions,
     sync::oneshot,
-    time::timeout,
+    time::{timeout, Instant},
 };
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -54,6 +54,12 @@ async fn named_pipe_health_responds_while_plugin_recovery_is_pending() {
         .expect("plugin recovery worker exited before starting");
 
     let mut waiting_for = "opening the named pipe";
+    let exchange_started = Instant::now();
+    let mut auth_elapsed_ms = None;
+    let mut buffered_after_auth_bytes = 0;
+    let mut health_write_elapsed_ms = None;
+    let mut ready_received = false;
+    let mut frames_before_health = 0;
     let client = timeout(STEP_TIMEOUT, async {
         let pipe = ClientOptions::new()
             .open(&endpoint)
@@ -70,6 +76,8 @@ async fn named_pipe_health_responds_while_plugin_recovery_is_pending() {
         let auth_line = lines.next_line().await.unwrap().unwrap();
         let auth_reply: Value = serde_json::from_str(&auth_line).unwrap();
         assert_eq!(auth_reply["ok"], true, "named pipe authentication failed");
+        auth_elapsed_ms = Some(exchange_started.elapsed().as_millis());
+        buffered_after_auth_bytes = lines.get_ref().buffer().len();
 
         waiting_for = "sending executor.health";
         let health = json!({
@@ -82,6 +90,7 @@ async fn named_pipe_health_responds_while_plugin_recovery_is_pending() {
             .write_all(format!("{health}\n").as_bytes())
             .await
             .unwrap();
+        health_write_elapsed_ms = Some(exchange_started.elapsed().as_millis());
         waiting_for = "receiving executor.health";
         while let Some(line) = lines.next_line().await.unwrap() {
             let reply: Value = serde_json::from_str(&line).unwrap();
@@ -90,11 +99,21 @@ async fn named_pipe_health_responds_while_plugin_recovery_is_pending() {
                 assert_eq!(reply["result"], json!({"status": "healthy"}));
                 return (lines, writer);
             }
+            frames_before_health += 1;
+            ready_received |= reply["event"] == "executor.ready";
         }
         panic!("named pipe closed before replying to executor.health");
     })
     .await
-    .unwrap_or_else(|_| panic!("named pipe timed out while {waiting_for} with recovery pending"));
+    .unwrap_or_else(|_| {
+        panic!(
+            "named pipe timed out while {waiting_for} with recovery pending \
+             (auth_elapsed_ms={auth_elapsed_ms:?}, buffered_after_auth_bytes={buffered_after_auth_bytes}, \
+             health_write_elapsed_ms={health_write_elapsed_ms:?}, ready_received={ready_received}, \
+             frames_before_health={frames_before_health}, server_finished={})",
+            server.is_finished(),
+        )
+    });
 
     assert!(matches!(
         completed.try_recv(),
