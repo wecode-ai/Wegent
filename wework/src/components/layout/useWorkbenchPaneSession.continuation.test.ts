@@ -1097,6 +1097,7 @@ describe('blank pane scope isolation', () => {
       [blankScopeKey]: { attachments: [], uploadingFiles: new Map(), errors: new Map() },
     }
     projectChat.addExistingAttachmentForScope = addExistingAttachmentForScope
+    projectChat.setBlankPaneSelectedModelOption = vi.fn()
     mocks.context.sendCurrentInput = sendCurrentInput
 
     const wrapper = ({ children }: { children: ReactNode }) =>
@@ -1267,5 +1268,155 @@ describe('blank pane scope isolation', () => {
         }),
       })
     )
+  })
+
+  test('records pending blank pane messages before async preparation and recovers on failure or throw', async () => {
+    const blankScopeKey = 'blank:4'
+    const blankAttachment = {
+      id: 104,
+      filename: 'pending-scope.txt',
+      mime_type: 'text/plain',
+      file_extension: '.txt',
+      local_path: '/pending-scope.txt',
+      status: 'ready' as const,
+    }
+    const addExistingAttachmentForScope = vi.fn()
+    let finishSend!: (result: boolean | RuntimeTaskAddress) => void
+    let failSend!: (error: Error) => void
+    let capturedOptions:
+      | {
+          onError?: (error: string) => void
+          onRuntimeTaskOptimisticOpen?: (address: RuntimeTaskAddress) => void
+          optimisticUserMessage?: WorkbenchMessage
+        }
+      | undefined
+    const sendCurrentInput = vi.fn().mockImplementation((_input, options) => {
+      capturedOptions = options
+      return new Promise<boolean | RuntimeTaskAddress>((resolve, reject) => {
+        finishSend = resolve
+        failSend = reject
+      })
+    })
+    const projectChat = mocks.context.projectChat as Record<string, unknown>
+    projectChat.scopeKey = scopeKey
+    projectChat.attachmentStateByScope = {
+      [scopeKey]: { attachments: [attachment], uploadingFiles: new Map(), errors: new Map() },
+      [blankScopeKey]: {
+        attachments: [blankAttachment],
+        uploadingFiles: new Map(),
+        errors: new Map(),
+      },
+    }
+    projectChat.addExistingAttachmentForScope = addExistingAttachmentForScope
+    projectChat.setBlankPaneSelectedModelOption = vi.fn()
+    mocks.context.sendCurrentInput = sendCurrentInput
+
+    const wrapper = ({ children }: { children: ReactNode }) =>
+      createElement(
+        StrictMode,
+        null,
+        createElement(RuntimeTaskLifecycleProvider, { store: lifecycleStore, children })
+      )
+
+    const existingPane = renderHook(
+      () =>
+        useWorkbenchPaneSession({
+          currentRuntimeTask: address,
+          scopeKey,
+          debugSnapshotEnabled: false,
+        }),
+      { wrapper }
+    )
+    const blankPane = renderHook(
+      () =>
+        useWorkbenchPaneSession({
+          currentRuntimeTask: null,
+          scopeKey: blankScopeKey,
+          debugSnapshotEnabled: false,
+        }),
+      { wrapper }
+    )
+    await waitFor(() => expect(existingPane.result.current.transcriptLoading).toBe(false))
+
+    // 1. Blocked preparation keeps the pending message visible after clearing draft, then cleans up on failure.
+    act(() => {
+      blankPane.result.current.setInput('Pending blank message')
+    })
+    let firstSend!: Promise<boolean>
+    act(() => {
+      firstSend = blankPane.result.current.send()
+    })
+    expect(blankPane.result.current.getInput()).toBe('')
+    expect(blankPane.result.current.sending).toBe(true)
+    expect(blankPane.result.current.waitingForAssistant).toBe(true)
+    expect(blankPane.result.current.messages).toEqual([
+      expect.objectContaining({
+        id: capturedOptions?.optimisticUserMessage?.id,
+        role: 'user',
+        content: 'Pending blank message',
+        status: 'pending',
+        attachments: [expect.objectContaining({ id: blankAttachment.id })],
+      }),
+    ])
+    expect(existingPane.result.current.messages).toEqual([])
+
+    await act(async () => {
+      capturedOptions?.onError?.('模型准备已取消')
+      finishSend(false)
+      expect(await firstSend).toBe(false)
+    })
+    expect(blankPane.result.current.messages).toEqual([])
+    expect(blankPane.result.current.sending).toBe(false)
+    expect(blankPane.result.current.waitingForAssistant).toBe(false)
+    expect(blankPane.result.current.getInput()).toBe('Pending blank message')
+    expect(addExistingAttachmentForScope).toHaveBeenCalledWith(blankScopeKey, blankAttachment)
+    expect(mocks.setError).toHaveBeenCalledWith(blankScopeKey, '模型准备已取消')
+    expect(mocks.setError).not.toHaveBeenCalledWith(scopeKey, expect.anything())
+
+    // 2. Direct rejection during preparation clears pending state, restores draft, and reports error.
+    let rejectedSend!: Promise<boolean>
+    act(() => {
+      rejectedSend = blankPane.result.current.send()
+    })
+    expect(blankPane.result.current.messages).toHaveLength(1)
+    expect(blankPane.result.current.messages[0]?.status).toBe('pending')
+    await act(async () => {
+      failSend(new Error('Model preparation crashed'))
+      await expect(rejectedSend).rejects.toThrow('Model preparation crashed')
+    })
+    expect(blankPane.result.current.messages).toEqual([])
+    expect(blankPane.result.current.sending).toBe(false)
+    expect(blankPane.result.current.getInput()).toBe('Pending blank message')
+    expect(mocks.setError).toHaveBeenCalledWith(blankScopeKey, 'Model preparation crashed')
+
+    // 3. Goal blank-pane send also records pending message synchronously and cleans up on failure.
+    await act(async () => {
+      expect(await blankPane.result.current.setCurrentGoal()).toBe(true)
+    })
+    act(() => {
+      blankPane.result.current.setInput('Ship goal while model prepares')
+    })
+    let goalSend!: Promise<boolean>
+    act(() => {
+      goalSend = blankPane.result.current.send()
+    })
+    expect(blankPane.result.current.getInput()).toBe('')
+    expect(blankPane.result.current.sending).toBe(true)
+    expect(blankPane.result.current.messages).toEqual([
+      expect.objectContaining({
+        role: 'user',
+        content: 'Ship goal while model prepares',
+        status: 'pending',
+        runtimeGoalRequest: true,
+      }),
+    ])
+    await act(async () => {
+      finishSend(false)
+      expect(await goalSend).toBe(false)
+    })
+    expect(blankPane.result.current.messages).toEqual([])
+    expect(blankPane.result.current.sending).toBe(false)
+    expect(blankPane.result.current.goalDraftActive).toBe(true)
+    expect(blankPane.result.current.getInput()).toBe('Ship goal while model prepares')
   })
 })

@@ -689,7 +689,12 @@ export function createWorkbenchPaneSessionSource(
       external = next
       accountId ??= next.workbench.state.user?.id
       listeners.add(listener)
-      if (previousInputScope !== currentInputScope()) live.inputRevision += 1
+      if (previousInputScope !== currentInputScope()) {
+        live.inputRevision += 1
+        if (state.draftMessages.length > 0) {
+          state = { ...state, draftMessages: [] }
+        }
+      }
       const chat = next.workbench.projectChat
       const inputScope = currentInputScope()
       const signature = [
