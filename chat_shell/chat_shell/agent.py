@@ -18,7 +18,7 @@ import asyncio
 import json
 import logging
 from dataclasses import dataclass
-from typing import Any, Callable
+from typing import Any, Awaitable, Callable
 
 from langchain_core.tools.base import BaseTool
 
@@ -60,6 +60,7 @@ class AgentConfig:
     enable_deep_thinking: bool = True
     skills: list[dict[str, Any]] | None = None  # All skill configs (with preload field)
     pre_model_hook: Callable[[dict[str, Any]], Any] | None = None
+    should_continue: Callable[[], Awaitable[bool]] | None = None
     on_model_usage: Callable[..., Any] | None = None
 
 
@@ -170,6 +171,7 @@ class ChatAgent:
             tool_registry=tool_registry,
             max_iterations=config.max_iterations,
             pre_model_hook=config.pre_model_hook,
+            should_continue=config.should_continue,
             on_model_usage=config.on_model_usage,
         )
         add_span_event("langgraph_agent_builder_created")

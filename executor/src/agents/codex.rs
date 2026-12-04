@@ -142,7 +142,8 @@ mod marketplace_catalog;
 mod memory_review;
 mod native_provider;
 mod native_roles;
-use native_roles::{coordinate_role_overrides, coordinate_team};
+use native_roles::coordinate_role_overrides;
+pub(super) use native_roles::coordinate_team;
 mod plugin_cache;
 mod provider_migration;
 pub(crate) use provider_migration::{existing_rollout_path, is_rollout_path, read_rollout_header};
@@ -6098,7 +6099,7 @@ fn configure_global_mcps(
         );
         BTreeMap::new()
     });
-    let requested = runtime_capabilities::collect_request_mcp_servers(request);
+    let requested = runtime_capabilities::collect_request_mcp_servers(request)?;
     let mut servers = mcps
         .into_iter()
         // Requested definitions replace matching globals even when unavailable.
@@ -7126,7 +7127,14 @@ impl McpToolApproval {
 fn codex_mcp_tool_approval(request: &ExecutionRequest) -> McpToolApproval {
     if !codex_has_full_access(request) || external_work::applies(request) {
         McpToolApproval::Native
-    } else if request.owner_stand_in_chat {
+    } else if request.owner_stand_in_chat
+        || request
+            .extra
+            .get("origin")
+            .is_some_and(|origin| origin["type"] == "stand_in_identity")
+    {
+        // Explicitly prompted assistant operations, including an outbound
+        // DingTalk inquiry, keep native review in owner and background turns.
         McpToolApproval::AutomaticExceptAssistant
     } else {
         McpToolApproval::Automatic

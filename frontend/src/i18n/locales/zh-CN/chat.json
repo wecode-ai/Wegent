@@ -91,7 +91,7 @@
     "applied": "引导已生效",
     "cancel": "取消引导",
     "send_as_message": "作为消息发送",
-    "status_queued": "引导待发送",
+    "status_queued": "引导已接收，等待应用",
     "status_sending": "引导发送中",
     "status_failed": "引导发送失败",
     "status_expired": "引导已过期",

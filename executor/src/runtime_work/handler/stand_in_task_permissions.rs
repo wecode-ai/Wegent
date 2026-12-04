@@ -1,13 +1,88 @@
 use serde::Deserialize;
 
-use crate::protocol::StandInTaskPermissions;
+use crate::protocol::{StandInPermissionMode, StandInTaskPermissions};
 
 use super::super::stand_in_task_permissions;
 use super::*;
 
 pub(super) use stand_in_task_permissions::{task_permissions, TASK_PERMISSIONS};
 
+pub(super) struct IssueTaskPermissions {
+    pub(super) grant: Option<StandInTaskPermissions>,
+    baseline: StandInPermissionMode,
+}
+
+impl IssueTaskPermissions {
+    fn displayed(&self) -> StandInTaskPermissions {
+        self.grant.unwrap_or(StandInTaskPermissions {
+            permission_mode: self.baseline,
+            command_approval: None,
+        })
+    }
+}
+
 impl RuntimeWorkRpcHandler {
+    pub(super) fn owned_issue_origin<'a>(&self, link: &'a RuntimeTaskLink) -> Option<&'a Value> {
+        let origin = &link.runtime_handle["origin"];
+        let user = origin["userId"].as_i64()?;
+        if !super::super::conversation_sessions::is_stand_in_issue_origin(origin)
+            || !is_codex_runtime(&link.runtime)
+            || link.parent.is_some()
+            || origin["publicConversation"] != true
+            || !super::stand_in_role_delegation::owned_role_task(link, user, &self.device_id)
+        {
+            return None;
+        }
+        Some(origin)
+    }
+
+    pub(super) fn owner_issue_permissions(
+        &self,
+        link: &RuntimeTaskLink,
+    ) -> Option<StandInTaskPermissions> {
+        self.resolve_issue_permissions(
+            &link.local_task_id,
+            self.owned_issue_origin(link)?,
+            task_permissions(link),
+        )
+        .map(|permissions| permissions.displayed())
+    }
+
+    pub(super) fn resolve_issue_permissions(
+        &self,
+        task: &str,
+        origin: &Value,
+        saved: Option<StandInTaskPermissions>,
+    ) -> Option<IssueTaskPermissions> {
+        let user = origin["userId"].as_i64()?;
+        let identity = super::stand_in::stand_in_issue_identity(
+            &json!({"userId":user,"id":origin["standInId"],"projectStore":origin["projectStore"],"projectId":origin["cloudProjectId"]}),
+            &json!({"id":origin["loopItemId"]}),
+        );
+        if self.store.issue_conversation(&identity).as_deref() != Some(task) {
+            return None;
+        }
+
+        let grant = saved.or_else(|| {
+            let store = self.issue_store_pool.open(&self.task_store_path).ok()?;
+            let (permissions, device) = store
+                .stored_assistant_task_permissions(user, origin["standInId"].as_str()?)
+                .ok()??;
+            device
+                .as_deref()
+                .is_none_or(|device| self.stand_in_device_runs_here(device))
+                .then_some(permissions)
+        });
+        Some(IssueTaskPermissions {
+            grant,
+            baseline: if origin["askBeforeAct"] == true {
+                StandInPermissionMode::ReadOnly
+            } else {
+                StandInPermissionMode::WorkspaceWrite
+            },
+        })
+    }
+
     pub(super) async fn set_stand_in_task_permissions(
         &self,
         payload: Value,
@@ -19,23 +94,36 @@ impl RuntimeWorkRpcHandler {
             .map_err(|_| AppIpcError::new("bad_request", "Invalid Stand-in task permissions"))?;
         let gate = self.task_send_gate(task);
         let _guard = gate.lock().await;
-        let owned_permissions = |link: &RuntimeTaskLink| {
-            if link.status != "archived"
-                && super::stand_in_role_delegation::owned_role_task(link, user, &self.device_id)
-            {
-                task_permissions(link)
-            } else {
-                None
-            }
-        };
-        let (current, revision) = self
+        let (origin, issue_origin, stored, revision) = self
             .store
             .read_task(task, |link| {
-                owned_permissions(link)
-                    .map(|permissions| (permissions, link.snapshot_revision.clone()))
+                if link.status == "archived"
+                    || !super::stand_in_role_delegation::owned_role_task(
+                        link,
+                        user,
+                        &self.device_id,
+                    )
+                {
+                    return None;
+                }
+                Some((
+                    link.runtime_handle["origin"].clone(),
+                    self.owned_issue_origin(link).cloned(),
+                    task_permissions(link),
+                    link.snapshot_revision.clone(),
+                ))
             })
             .flatten()
             .ok_or_else(super::stand_in_role_delegation::denied)?;
+        let current = if super::super::conversation_sessions::is_stand_in_issue_origin(&origin) {
+            issue_origin
+                .as_ref()
+                .and_then(|origin| self.resolve_issue_permissions(task, origin, stored))
+                .map(|permissions| permissions.displayed())
+        } else {
+            stored
+        }
+        .ok_or_else(super::stand_in_role_delegation::denied)?;
         if current == permissions {
             return Ok(json!({"taskPermissions":current,"snapshotRevision":revision}));
         }
@@ -44,7 +132,10 @@ impl RuntimeWorkRpcHandler {
         let updated = self
             .store
             .try_update_task(task, |link| {
-                if owned_permissions(link).is_some() {
+                if link.status != "archived"
+                    && link.runtime_handle["origin"] == origin
+                    && super::stand_in_role_delegation::owned_role_task(link, user, &self.device_id)
+                {
                     link.runtime_handle[TASK_PERMISSIONS] = json!(permissions);
                     saved = true;
                 }
@@ -69,6 +160,63 @@ impl RuntimeWorkRpcHandler {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn issue_permission_override_requires_the_owned_durable_binding() {
+        let root = tempfile::tempdir().unwrap();
+        let mut handler = RuntimeWorkRpcHandler::new("mac", "unused");
+        handler.store = RuntimeWorkStore::new(root.path().join("runtime.json"));
+        let identity = super::super::stand_in::stand_in_issue_identity(
+            &json!({"userId":7,"id":"review","projectStore":"cloud","projectId":"p"}),
+            &json!({"id":"issue"}),
+        );
+        let mut task = RuntimeTaskLink::new_pending("issue-chat".into(), "".into(), "Issue".into());
+        task.runtime_handle = json!({
+            "origin":{"type":"issue_dispatch","initiatedBy":"stand_in","publicConversation":true,
+                "deviceId":"mac","userId":7,"standInId":"review","projectStore":"cloud",
+                "cloudProjectId":"p","loopItemId":"issue"},
+            "executionRequest":{"user_id":7}
+        });
+        handler.store.upsert_task(task.clone());
+        let update = |user| {
+            json!({
+                "taskId":"issue-chat","userId":user,"taskPermissions":{"permissionMode":"read-only"}
+            })
+        };
+
+        assert_eq!(
+            handler
+                .set_stand_in_task_permissions(update(7))
+                .await
+                .unwrap_err()
+                .code,
+            "permission_denied"
+        );
+        handler
+            .store
+            .bind_issue_conversation(&identity, "issue-chat")
+            .unwrap();
+        assert_eq!(
+            json!(handler.owner_issue_permissions(&task)),
+            json!({"permissionMode":"workspace-write"})
+        );
+        assert_eq!(
+            handler
+                .set_stand_in_task_permissions(update(8))
+                .await
+                .unwrap_err()
+                .code,
+            "permission_denied"
+        );
+        let updated = handler
+            .set_stand_in_task_permissions(update(7))
+            .await
+            .unwrap();
+        assert_eq!(
+            updated[TASK_PERMISSIONS],
+            json!({"permissionMode":"read-only"})
+        );
+    }
 
     #[tokio::test]
     async fn owner_updates_existing_specialist_permissions_and_keeps_source_work_scoped() {
