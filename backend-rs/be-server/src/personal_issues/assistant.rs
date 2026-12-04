@@ -238,7 +238,7 @@ pub(super) async fn reply(
                     &row,
                     user,
                     body.body.trim(),
-                    Some(record.binding.0.role_name.as_str()),
+                    IssueAssistantIdentity { name: &record.binding.0.role_name, role: &record.binding.0.role_id, device: &body.assignment.device_id, task: &record.binding.0.task_id, binding: &reservation },
                 )
                 .await?;
             }

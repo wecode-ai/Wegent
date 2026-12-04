@@ -101,7 +101,7 @@ impl RuntimeWorkRpcHandler {
             })
             .ok_or_else(denied)?;
         let (issue, config) = self
-            .validated_issue_followup(store, user, &source_role, origin)
+            .validated_issue_followup(store, user, &source_role, origin, true, true)
             .await?;
         if origin["askBeforeAct"] == false && config["handlingPolicy"]["askBeforeAct"] != false {
             return Err(denied());

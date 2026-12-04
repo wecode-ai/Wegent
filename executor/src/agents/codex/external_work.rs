@@ -365,6 +365,9 @@ mod tests {
             false
         );
         let mut launch = CodexLaunchConfig::default();
+        launch
+            .config_overrides
+            .push("mcp_servers.wework_stand_in.url=\"http://127.0.0.1:1/mcp\"".to_owned());
         configure(&request, &mut launch, root.path()).unwrap();
         assert!(launch.config_overrides.contains(
             &"mcp_servers.wework_stand_in.tools.git_read.approval_mode=\"approve\"".to_owned()
