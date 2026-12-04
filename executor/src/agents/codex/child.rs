@@ -37,6 +37,8 @@ pub(super) struct CodexAppServerChild {
     tree: ProcessTreeGuard,
     auth_lease: Option<FileLease>,
     catalog: Option<ProcessCatalog>,
+    #[cfg(windows)]
+    completion: Option<reaper_registry::ReapCompletion<'static>>,
     #[cfg(all(test, windows))]
     reaper_gate: Option<ReaperGate>,
     #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -48,10 +50,39 @@ impl CodexAppServerChild {
         command: &mut Command,
         auth_lease: Option<FileLease>,
     ) -> std::io::Result<Self> {
+        Self::spawn_in_registry(
+            command,
+            auth_lease,
+            #[cfg(windows)]
+            reaper_registry(),
+        )
+        .await
+    }
+
+    async fn spawn_in_registry(
+        command: &mut Command,
+        auth_lease: Option<FileLease>,
+        #[cfg(windows)] registry: &'static reaper_registry::ReaperRegistry,
+    ) -> std::io::Result<Self> {
         let mut tree = ProcessTreeGuard::prepare_child(command)?;
-        let child = command.spawn()?;
+        #[cfg(windows)]
+        let mut completion = registry.register()?;
+        let child = match command.spawn() {
+            Ok(child) => child,
+            Err(error) => {
+                #[cfg(windows)]
+                completion.confirm();
+                return Err(error);
+            }
+        };
         let attached = tree.attach_child(&child);
-        let mut child = Self::with_tree(child, auth_lease, tree);
+        let mut child = Self::with_tree(
+            child,
+            auth_lease,
+            tree,
+            #[cfg(windows)]
+            completion,
+        );
         if let Err(error) = attached {
             // Assignment failed before the child could start any work.
             let _ = child.kill().await;
@@ -62,15 +93,28 @@ impl CodexAppServerChild {
 
     #[cfg(test)]
     pub(super) fn new(child: Child, auth_lease: Option<FileLease>) -> Self {
-        Self::with_tree(child, auth_lease, ProcessTreeGuard::new(None))
+        Self::with_tree(
+            child,
+            auth_lease,
+            ProcessTreeGuard::new(None),
+            #[cfg(windows)]
+            reaper_registry().register().unwrap(),
+        )
     }
 
-    fn with_tree(child: Child, auth_lease: Option<FileLease>, tree: ProcessTreeGuard) -> Self {
+    fn with_tree(
+        child: Child,
+        auth_lease: Option<FileLease>,
+        tree: ProcessTreeGuard,
+        #[cfg(windows)] completion: reaper_registry::ReapCompletion<'static>,
+    ) -> Self {
         Self {
             child: Some(child),
             tree,
             auth_lease,
             catalog: None,
+            #[cfg(windows)]
+            completion: Some(completion),
             #[cfg(all(test, windows))]
             reaper_gate: None,
             #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -99,7 +143,17 @@ impl CodexAppServerChild {
         #[cfg(windows)]
         self.tree.terminate_and_wait().await?;
         signal_codex_app_server_child(self);
-        self.wait().await.map(|_| ())
+        self.wait().await?;
+        #[cfg(windows)]
+        self.confirm_exit();
+        Ok(())
+    }
+
+    #[cfg(windows)]
+    fn confirm_exit(&mut self) {
+        if let Some(mut completion) = self.completion.take() {
+            completion.confirm();
+        }
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -153,10 +207,14 @@ impl Drop for CodexAppServerChild {
         if !self.tree.requires_exit_wait()
             && matches!(self.child.as_mut().unwrap().try_wait(), Ok(Some(_)))
         {
+            self.confirm_exit();
             return;
         }
         #[cfg(windows)]
-        let completion = reaper_registry().register();
+        let completion = self
+            .completion
+            .take()
+            .expect("A live Windows Codex child retains its exit confirmation");
         self.tree.terminate();
         signal_codex_app_server_child(self);
         let Some(mut child) = self.child.take() else {
@@ -270,6 +328,46 @@ impl From<Child> for CodexAppServerChild {
     fn from(child: Child) -> Self {
         Self::new(child, None)
     }
+}
+
+#[cfg(all(test, windows))]
+pub(super) async fn assert_live_child_requires_exit_confirmation() {
+    static LIVE: std::sync::OnceLock<reaper_registry::ReaperRegistry> = std::sync::OnceLock::new();
+    static FAILED: std::sync::OnceLock<reaper_registry::ReaperRegistry> =
+        std::sync::OnceLock::new();
+    let live = LIVE.get_or_init(Default::default);
+    let mut command = Command::new("ping");
+    command
+        .args(["-n", "30", "127.0.0.1"])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    let mut child = CodexAppServerChild::spawn_in_registry(&mut command, None, live)
+        .await
+        .unwrap();
+    assert!(child.try_wait().unwrap().is_none());
+    assert!(live.wait(Duration::ZERO).unwrap_err().contains("Timed out"));
+    tokio::time::timeout(Duration::from_secs(5), child.kill())
+        .await
+        .expect("The live Windows child must confirm full native exit")
+        .unwrap();
+    live.wait(Duration::ZERO).unwrap();
+    drop(child);
+    live.wait(Duration::ZERO).unwrap();
+    assert!(
+        CodexAppServerChild::spawn_in_registry(&mut command, None, live)
+            .await
+            .is_err()
+    );
+
+    let failed = FAILED.get_or_init(Default::default);
+    let mut command = Command::new("wegent-codex-fixture-that-does-not-exist.exe");
+    assert!(
+        CodexAppServerChild::spawn_in_registry(&mut command, None, failed)
+            .await
+            .is_err()
+    );
+    failed.wait(Duration::ZERO).unwrap();
 }
 
 #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]

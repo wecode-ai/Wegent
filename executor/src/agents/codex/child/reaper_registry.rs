@@ -16,6 +16,7 @@ pub(super) struct ReaperRegistry {
 struct ReaperState {
     pending: usize,
     unconfirmed: bool,
+    closed: bool,
 }
 
 pub(super) struct ReapCompletion<'a> {
@@ -24,17 +25,25 @@ pub(super) struct ReapCompletion<'a> {
 }
 
 impl ReaperRegistry {
-    pub(super) fn register(&self) -> ReapCompletion<'_> {
-        self.state.lock().unwrap().pending += 1;
-        ReapCompletion {
+    pub(super) fn register(&self) -> std::io::Result<ReapCompletion<'_>> {
+        let mut state = self.state.lock().unwrap();
+        if state.closed {
+            return Err(std::io::Error::other(
+                "Cannot start a Codex process after executor shutdown",
+            ));
+        }
+        state.pending += 1;
+        Ok(ReapCompletion {
             registry: self,
             confirmed: false,
-        }
+        })
     }
 
     pub(super) fn wait(&self, budget: Duration) -> Result<(), String> {
         let deadline = Instant::now() + budget;
         let mut state = self.state.lock().unwrap();
+        // Seal registration before observing pending work, using the same lock.
+        state.closed = true;
         loop {
             if state.unconfirmed {
                 return Err("Could not confirm a dropped Codex process tree exited".into());
@@ -77,29 +86,37 @@ mod tests {
     #[test]
     fn pending_reapers_require_exit_confirmation_before_shutdown_succeeds() {
         let registry = ReaperRegistry::default();
-        let mut completion = registry.register();
+        let mut completion = registry.register().unwrap();
         assert!(registry
             .wait(Duration::ZERO)
             .unwrap_err()
             .contains("Timed out"));
+        assert!(
+            registry.register().is_err(),
+            "shutdown must close native spawn admission"
+        );
 
         completion.confirm();
         drop(completion);
 
         registry.wait(Duration::ZERO).unwrap();
+        assert!(
+            registry.register().is_err(),
+            "completed shutdown must remain sealed"
+        );
     }
 
     #[test]
     fn failed_or_abandoned_reapers_cannot_be_hidden_by_a_later_success() {
         for explicitly_failed in [false, true] {
             let registry = ReaperRegistry::default();
-            let mut completion = registry.register();
+            let mut completion = registry.register().unwrap();
             if explicitly_failed {
                 completion.fail();
                 completion.confirm();
             }
             drop(completion);
-            let mut later = registry.register();
+            let mut later = registry.register().unwrap();
             later.confirm();
             drop(later);
 

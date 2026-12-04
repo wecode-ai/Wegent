@@ -836,6 +836,13 @@ mod tests {
 
         assert!(error.contains("destination symlink"), "{error}");
         assert_eq!(fs::read_to_string(&external).unwrap(), "keep");
+        assert!(copy_entry(
+            &source.join("SKILL.md"),
+            &destination.join("SKILL.md"),
+            &destination,
+        )
+        .unwrap_err()
+        .contains("destination symlink"));
         assert!(
             copy_entry(&source, &source.join("nested"), &source.join("nested"))
                 .unwrap_err()
@@ -844,6 +851,21 @@ mod tests {
         let alias = root.path().join("alias");
         symlink(&source, &alias).unwrap();
         copy_entry(&source, &alias, &alias).unwrap();
+        let file_alias = destination.join("source.md");
+        symlink(source.join("SKILL.md"), &file_alias).unwrap();
+        copy_entry(&source.join("SKILL.md"), &file_alias, &destination).unwrap();
+        assert!(file_alias.is_symlink());
+        let directory_alias = destination.join("source");
+        symlink(&source, &directory_alias).unwrap();
+        copy_entry(&source, &directory_alias, &destination).unwrap();
+        assert!(directory_alias.is_symlink());
+        assert!(copy_entry(
+            &source.join("SKILL.md"),
+            &directory_alias.join("SKILL.md"),
+            &destination,
+        )
+        .unwrap_err()
+        .contains("destination symlink"));
         assert_eq!(
             fs::read_to_string(source.join("SKILL.md")).unwrap(),
             "imported"

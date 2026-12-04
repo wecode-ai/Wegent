@@ -755,36 +755,110 @@ async fn explicit_unsubscribe_keeps_thread_admission_locked_until_the_native_res
     );
 }
 
-#[test]
-fn terminating_shared_app_servers_releases_every_registered_process() {
-    let _lock = crate::test_env::lock();
-    tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap()
-        .block_on(async {
-            let mut child = spawn_idle_app_server_child();
-            let stdin = child.stdin.take().expect("the child should expose stdin");
-            let state = shared_codex_app_server_state("codex-app-server-termination-test");
-            state.lock().await.process = Some(CodexAppServerProcess {
-                child,
-                stdin: Arc::new(Mutex::new(stdin)),
-                pending: Arc::new(Mutex::new(HashMap::new())),
-                notifications: CodexNotificationHub::new(),
-                reader_task: tokio::spawn(async {}),
-            });
+#[tokio::test]
+async fn terminating_shared_app_servers_releases_every_registered_process() {
+    let _environment = environment::LaunchEnvironment::new();
+    let _activation = crate::services::capability_activation::activate().await;
+    let registry = CodexAppServerStates::default();
+    let root = tempfile::tempdir().unwrap();
+    let node = std::process::Command::new("node")
+        .args(["-p", "process.execPath"])
+        .output()
+        .unwrap();
+    assert!(node.status.success());
+    let binary = String::from_utf8(node.stdout).unwrap().trim().to_owned();
+    let home = root.path().join("existing");
+    let state = registry.state(&binary, Some(home.clone()));
+    let mut child = spawn_idle_app_server_child();
+    let stdin = child.stdin.take().expect("the child should expose stdin");
+    let mut startup_owner = state.lock().await;
+    startup_owner.process = Some(CodexAppServerProcess {
+        child,
+        stdin: Arc::new(Mutex::new(stdin)),
+        pending: Arc::new(Mutex::new(HashMap::new())),
+        notifications: CodexNotificationHub::new(),
+        reader_task: tokio::spawn(async {}),
+    });
+    let shutdown = registry.terminate();
+    tokio::pin!(shutdown);
+    assert!(futures_util::poll!(&mut shutdown).is_pending());
+    drop(startup_owner);
 
-            let terminated = terminate_shared_codex_app_servers().await.unwrap();
+    let terminated = timeout(Duration::from_secs(2), shutdown)
+        .await
+        .expect("Shutdown must finish after the startup owner releases admission")
+        .unwrap();
 
-            assert!(
-                terminated >= 1,
-                "the registered app-server process was not terminated"
-            );
-            assert!(
-                state.lock().await.process.is_none(),
-                "the terminated app-server process stayed registered"
-            );
-        });
+    assert_eq!(
+        terminated, 1,
+        "the registered app-server was not terminated"
+    );
+    assert!(state.lock().await.process.is_none());
+    for (home, private) in [
+        (home.clone(), false),
+        (root.path().join("after-shutdown"), false),
+        (home, true),
+    ] {
+        assert_shutdown_prevents_native_start(&registry, &binary, home, private).await;
+    }
+}
+
+async fn assert_shutdown_prevents_native_start(
+    registry: &CodexAppServerStates,
+    binary: &str,
+    home: PathBuf,
+    private: bool,
+) {
+    fs::create_dir_all(&home).unwrap();
+    let marker = home.join("native-started");
+    fs::write(
+        home.join("app-server"),
+        format!(
+            "require('node:fs').writeFileSync({}, 'started')\n",
+            json!(marker)
+        ),
+    )
+    .unwrap();
+    let client = CodexAppServerClient {
+        binary: binary.to_owned(),
+        state: registry.state(binary, Some(home.clone())),
+        home: Some(home),
+    };
+    client.state.lock().await.private_turn = Some(("shutdown".into(), "admission".into()));
+    let client = if private {
+        let state = client.state.lock().await;
+        private_codex_turn_client(
+            &client,
+            &state,
+            &ExecutionRequest::default(),
+            Default::default(),
+        )
+    } else {
+        client
+    };
+    let launch = CodexLaunchConfig::default();
+    let outcomes = timeout(Duration::from_secs(2), async {
+        vec![
+            client.ensure_process_with_startup().await.map(|_| ()),
+            client
+                .ensure_process_for_launch_config(&launch)
+                .await
+                .map(|_| ()),
+            client
+                .prepare_request_with_process(true, Some(&launch), "model/list", &Value::Null)
+                .await
+                .map(|_| ()),
+        ]
+    })
+    .await
+    .expect("All startup entry points must promptly reject executor shutdown");
+    assert_eq!(
+        outcomes,
+        vec![Err(CODEX_APP_SERVER_EXECUTOR_SHUTDOWN.into()); 3],
+        "shutdown admitted a native process: marker={}",
+        marker.exists()
+    );
+    assert!(!marker.exists(), "shutdown started a native process");
 }
 
 #[tokio::test]
@@ -1436,6 +1510,7 @@ async fn stopping_codex_releases_file_held_by_mcp_after_app_server_exit() {
 async fn stopping_a_dropped_codex_retains_auth_until_its_native_descendants_exit() {
     use fs2::FileExt;
 
+    child::assert_live_child_requires_exit_confirmation().await;
     let root = tempfile::tempdir().unwrap();
     let ownership = root.path().join("ownership.lock");
     let lease = fs::OpenOptions::new()

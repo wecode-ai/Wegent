@@ -21,7 +21,7 @@ impl ImportDestination {
         })
     }
 
-    fn validate(&self, destination: &Path) -> Result<(), String> {
+    fn validate_ancestors(&self, destination: &Path) -> Result<(), String> {
         let relative = destination.strip_prefix(&self.selected).map_err(|_| {
             format!(
                 "Import destination is outside its root: {}",
@@ -29,13 +29,18 @@ impl ImportDestination {
             )
         })?;
         let mut current = self.selected.clone();
-        for component in relative.components() {
+        let mut components = relative.components().peekable();
+        while let Some(component) = components.next() {
             let Component::Normal(name) = component else {
                 return Err(format!(
                     "Invalid import destination: {}",
                     destination.display()
                 ));
             };
+            // The leaf is checked after allowing an existing alias to this exact source.
+            if components.peek().is_none() {
+                break;
+            }
             current.push(name);
             match fs::symlink_metadata(&current) {
                 Ok(metadata) if metadata.file_type().is_symlink() => {
@@ -67,7 +72,7 @@ pub(super) fn copy_entry(source: &Path, destination: &Path, root: &Path) -> Resu
         return Ok(());
     }
     let root = ImportDestination::new(root)?;
-    root.validate(destination)?;
+    root.validate_ancestors(destination)?;
     copy_import_entry(source, destination, &root, &mut BTreeSet::new())
 }
 

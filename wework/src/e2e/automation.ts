@@ -3972,6 +3972,9 @@ async function executeDesktopControlCommand(command: DesktopControlCommand): Pro
             throw new Error('Image diagnostics require an image selector')
           }
           return {
+            ...(command.value === 'includeSource'
+              ? { src: element.getAttribute('src') ?? '' }
+              : {}),
             complete: element.complete,
             naturalWidth: element.naturalWidth,
             naturalHeight: element.naturalHeight,
