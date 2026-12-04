@@ -6,9 +6,15 @@ import {
 } from '../../../scripts/ai-verify-devtools.mjs'
 
 export function summarizeStandInReloadResponses(events) {
+  const wallClockOffsets = new Map()
   const responses = new Map()
   for (const { method, params, timestamp } of events) {
-    if (method === 'Network.responseReceived') {
+    if (method === 'Network.requestWillBeSent') {
+      if (new URL(params.request.url).pathname !== '/wework/executor/v1/rpc') continue
+      if (Number.isFinite(params.wallTime) && Number.isFinite(params.timestamp)) {
+        wallClockOffsets.set(params.requestId, (params.wallTime - params.timestamp) * 1000)
+      }
+    } else if (method === 'Network.responseReceived') {
       const { url, headers, status, responseTime } = params.response
       if (new URL(url).pathname !== '/wework/executor/v1/rpc') continue
       const requestId = Object.entries(headers).find(
@@ -20,19 +26,19 @@ export function summarizeStandInReloadResponses(events) {
         status,
         networkHeadersAt: responseTime,
         protocolHeadersObservedAt: timestamp,
-        responseTimestamp: params.timestamp,
       })
     } else if (method === 'Network.loadingFinished') {
       const response = responses.get(params.requestId)
       if (!response) continue
-      const bodyMs = (params.timestamp - response.responseTimestamp) * 1000
-      response.networkBodyReceivedAt = Number.isFinite(response.networkHeadersAt)
-        ? response.networkHeadersAt + bodyMs
-        : undefined
+      // Response callbacks can be delivered after the body has reached Chromium.
+      // Convert the network timestamp using the request's wall-clock anchor.
+      const wallClockOffset = wallClockOffsets.get(params.requestId)
+      if (wallClockOffset !== undefined && Number.isFinite(params.timestamp))
+        response.networkBodyReceivedAt = wallClockOffset + params.timestamp * 1000
       response.protocolBodyObservedAt = timestamp
     }
   }
-  return [...responses.values()].map(({ responseTimestamp, ...response }) => response)
+  return [...responses.values()]
 }
 
 export async function observeStandInReloadNetwork(resultDir, timeoutMs, reload) {
