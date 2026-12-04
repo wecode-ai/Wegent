@@ -984,7 +984,9 @@ class DockerExecutor(Executor):
         Args:
             executor_image: The executor image to extract binary from
         """
-        from executors.docker.binary_extractor import extract_executor_binary
+        from executor_manager.executors.docker.binary_extractor import (
+            extract_executor_binary,
+        )
 
         try:
             logger.info(f"Checking executor binary for image: {executor_image}")
@@ -1041,7 +1043,9 @@ class DockerExecutor(Executor):
             executor_image: Default executor image
             base_image: Optional custom base image
         """
-        from executors.docker.binary_extractor import EXECUTOR_BINARY_VOLUME
+        from executor_manager.executors.docker.binary_extractor import (
+            EXECUTOR_BINARY_VOLUME,
+        )
 
         task_id = task_info["task_id"]
         subtask_id = task_info["subtask_id"]
