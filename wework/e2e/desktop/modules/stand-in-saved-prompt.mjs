@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { modelRequestTexts } from './model-tool-output.mjs'
+import { currentSavedAssistantInstructions, modelRequestTexts } from './model-tool-output.mjs'
 import { until } from './plugin-regression-fixture.mjs'
 import {
   assistantMessage,
@@ -14,27 +14,6 @@ import {
 const REQUEST = 'STAND_IN_SAVED_PROMPT'
 const ORIGINAL = 'For status updates, answer with STATUS_ORIGINAL.'
 const UPDATED = `For status updates, answer with STATUS_NEW. ${'保留工单编号和后续安排。'.repeat(120)} End with STATUS_NEW_END.`
-
-export function currentSavedAssistantInstructions(body) {
-  const developer = modelRequestTexts(body, 'developer')
-  const parts = [
-    ...developer.matchAll(
-      /<wework\.stand-in\.instructions\.\d+>Current saved assistant instructions \(revision ([a-f\d]+), part (\d+)\)\.[^\n]*\n([\s\S]*?)<\/wework\.stand-in\.instructions\.\d+>/g
-    ),
-  ]
-  const revision = parts.at(-1)?.[1]
-  const byPart = new Map()
-  for (const [, partRevision, index, content] of parts) {
-    if (partRevision !== revision) continue
-    const previous = byPart.get(Number(index))
-    if (previous !== undefined) assert.equal(previous, content, 'Conflicting instruction parts')
-    byPart.set(Number(index), content)
-  }
-  return [...byPart]
-    .sort(([a], [b]) => a - b)
-    .map(([, content]) => content)
-    .join('')
-}
 
 export function createSavedPromptStory({ modelResponseTimeoutMs }) {
   let phase

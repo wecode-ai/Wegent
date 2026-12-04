@@ -172,7 +172,7 @@ Type **#** and select a matching Issue from this project. After switching projec
 
 Open **Milestones** in the project. The Issue-detail selector only associates existing milestones and is not the management page.
 
-Open a milestone and use the dropdown arrow next to **Status**, **Assignments**, or **Tags** to filter linked Issues. Select **All** to clear that filter. **New Issue** preselects the current milestone. Add tags in the properties under the title and enter the description in the body field.
+Open a milestone to see the priority of each linked Issue. Use the dropdown arrow next to **Status**, **Assignments**, or **Tags** to filter linked Issues. Select **All** to clear that filter. **New Issue** preselects the current milestone. Add tags in the properties under the title and enter the description in the body field.
 
 | Feature         | Steps                                                                                                                                                                  |
 | --------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -474,7 +474,7 @@ all tags; switching projects or views resets it. Filtering does not change share
 
 The description area shows a loading message while it fetches the body. If loading fails, select “Retry” to fetch the body again. An editable Issue with a confirmed empty description shows “Add a description with background, goals, or requirements…”; click the description area to start writing. Read-only Issues show “No description yet”. Hints are never saved as description content.
 
-Issue details show status, assignee, milestone (when supported), date range, creator, tags, and participants below the title. Add or remove tags and participants directly; read-only Issues display existing values with editing disabled. Choose **Show more properties** in the same area to view the parent, priority, and assignment details. Select **Parent issue** to search for a parent; choose **No parent issue** to remove the association. Choose **Show fewer properties** to collapse these controls and remove them from the Tab sequence. Tags and participants remain visible. The top-right **Actions** menu provides archival when permitted. Narrow windows prioritize the detail dialog; closing it restores project navigation.
+Issue details show status, priority, assignee, milestone (when supported), date range, creator, tags, and participants below the title. Add or remove tags and participants directly; read-only Issues display existing values with editing disabled. Choose **Show more properties** in the same area to view the parent and assignment details. Select **Parent issue** to search for a parent; choose **No parent issue** to remove the association. Choose **Show fewer properties** to collapse these controls and remove them from the Tab sequence. Tags and participants remain visible. The top-right **Actions** menu provides archival when permitted. Narrow windows prioritize the detail dialog; closing it restores project navigation.
 
 Tags, status, priority, assignee, parent, date range, and milestone save immediately
 for existing Issues. Press Enter or leave the title field to save a title change.
@@ -508,7 +508,7 @@ Use the project-space header to switch among **Board**, **Calendar**, **Gantt**,
 
 - **Calendar** displays tasks by month, week, or day. Multi-day tasks use continuous bars; when a task crosses a week boundary, each row keeps its outer spacing and continues on the next row. Dragging any segment moves the whole task and highlights the destination dates. Calendar does not expose separate start or end resize handles.
 - **Gantt** displays a week, month, quarter, or year timeline. Drag the whole bar to reschedule a task while preserving its duration. Hover the bar and drag either edge to change only the start or end date. Unscheduled tasks appear below the timeline and can be dragged onto a date.
-- **Table** shows title, status, assignee, tags, start date, end date, execution state, and updated time by default. Issue IDs and assignment sources are hidden by default. Select a sortable header to toggle ascending and descending order; status, assignee, and tag headers provide filters. Selecting multiple rows enables bulk status changes and bulk archive, while a single-row archive uses an icon action.
+- **Table** shows title, status, priority, assignee, tags, start date, end date, execution state, and updated time by default. Issue IDs and assignment sources are hidden by default. Select a sortable header to toggle ascending and descending order; status, assignee, and tag headers provide filters. Selecting multiple rows enables bulk status changes and bulk archive, while a single-row archive uses an icon action.
 
 Calendar and Gantt filters, grouping, and sorting are first stored as personal settings on the current device. Choose **Restore project settings** to discard personal changes. Members with project-management permission can choose **Save as project settings** so other members open the project with the same defaults.
 
@@ -718,7 +718,7 @@ If the connection fails during saving, the current form keeps its contents and r
 
 In Issue details, the creator can invite colleagues from **Participants → +** and revoke direct invitations from the participant list. Invited people can read, edit, comment and work on the Issue. Managing invitations and deleting the Issue require the creator. Revoking a direct invitation also clears the person's assignment if they are the assignee. Any access they have through an invited team remains valid. Every subsequent read and write checks the current invitations. Assignees must be the creator or an invited participant.
 
-Independent and project Issues share the list, its **Load more** action, and the detail panel. In an independent Issue, the creator appears below the title. Select **Show more properties** to view the priority. Edit the title, description and status in the detail, and post comments in **Activity**.
+Independent and project Issues share the list, its **Load more** action, and the detail panel. In an independent Issue, the creator and priority appear below the title. Edit the title, description, status, and priority in the detail, and post comments in **Activity**.
 
 Open an Issue to discuss, edit or archive it. **Show archived independent issues** lists archived records for restoration. Only the creator can confirm deletion. Saves require the observed version; a concurrent change preserves the draft and reports a conflict so the current content can be reviewed before resubmitting.
 
