@@ -273,7 +273,7 @@ async function verifyAuthorCloudInstall({ cloud, control, request, recipient, ro
       await control.command('waitFor', testId('plugins-search-input'))
       await control.command('click', testId('plugins-distribution-tab-personal'))
       await control.command('fill', testId('plugins-search-input'), { value: name })
-      await startChat(name)
+      await control.command('clickWhenEnabled', detailRow(name))
       await control.command('clickWhenEnabled', 'button[data-testid^="plugin-detail-actions-"]')
       await control.command(
         'clickWhenEnabled',
@@ -555,8 +555,7 @@ export async function verifyPersonalPluginVersionSubmission({
       snapshot.testIds.includes('plugin-version-submit-notice') &&
       snapshot.testIds.some(id => id.startsWith('plugin-detail-share-')) &&
       skillNames(snapshot).length === marketplaceSkills.length,
-    'The management entry did not open the complete personal plugin detail',
-    10_000
+    `The management entry did not open the complete personal plugin detail with Skills ${JSON.stringify(marketplaceSkills)}`
   )
   assert.deepEqual(
     skillNames(managementDetail),

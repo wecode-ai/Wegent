@@ -232,7 +232,7 @@ mod stand_in_work;
 mod stand_in_workspace;
 mod submitted_model;
 mod supervisor;
-use concurrency::{RuntimeSettings, RuntimeTaskKind, RuntimeTurnScheduler};
+use concurrency::{ReservationOwner, RuntimeSettings, RuntimeTaskKind, RuntimeTurnScheduler};
 
 mod generated_issue_title;
 mod system;
@@ -629,6 +629,7 @@ pub struct RuntimeWorkRpcHandler {
     archived_delete_tx: mpsc::UnboundedSender<RuntimeTaskLink>,
     automation_store: AutomationStore,
     task_store_path: Arc<PathBuf>,
+    issue_store_pool: Arc<crate::task_runtime::LocalTaskStorePool>,
     store: RuntimeWorkStore,
     worktrees: WorktreeManager,
     worktree_reconciliation_state: Arc<AsyncMutex<WorktreeReconciliationState>>,
@@ -712,6 +713,7 @@ struct ActiveCodexTranscriptItems {
     items: Vec<Value>,
     // Keep settled request IDs until the turn ends so replay cannot reopen them.
     user_input_requests: HashMap<String, bool>,
+    guidance_references: HashMap<String, Value>,
 }
 
 #[derive(Clone)]
@@ -752,6 +754,7 @@ struct ScheduledTurnGuard {
     handler: RuntimeWorkRpcHandler,
     local_task_id: String,
     execution_id: u64,
+    reservation_owner: Option<ReservationOwner>,
     disposition: Mutex<TurnDisposition>,
 }
 
@@ -779,6 +782,7 @@ struct PreparedShell<'a> {
     session: String,
     journal_session: String,
     command: Option<String>,
+    reservation_owner: Option<ReservationOwner>,
     platform: Option<Arc<dyn wegent_execution_contracts::ipc::PlatformTurn>>,
     run: ShellLaunch<'a>,
 }
@@ -788,6 +792,7 @@ impl<'a> PreparedShell<'a> {
         session: String,
         journal_session: String,
         command: Option<String>,
+        reservation_owner: Option<ReservationOwner>,
         platform: Option<Arc<dyn wegent_execution_contracts::ipc::PlatformTurn>>,
         prepare: impl FnOnce(u64, oneshot::Receiver<()>, Arc<ScheduledTurnGuard>) -> F + 'a,
     ) -> Self {
@@ -795,6 +800,7 @@ impl<'a> PreparedShell<'a> {
             session,
             journal_session,
             command,
+            reservation_owner,
             platform,
             run: Box::new(move |generation, rx, guard| Box::pin(prepare(generation, rx, guard))),
         }
@@ -827,11 +833,13 @@ impl ScheduledTurnGuard {
         local_task_id: String,
         execution_id: u64,
         command_id: Option<String>,
+        reservation_owner: Option<ReservationOwner>,
     ) -> Self {
         Self {
             handler,
             local_task_id,
             execution_id,
+            reservation_owner,
             disposition: Mutex::new(TurnDisposition {
                 transferred: false,
                 command_id,
@@ -883,6 +891,7 @@ impl Drop for ScheduledTurnGuard {
         let handler = self.handler.clone();
         let local_task_id = self.local_task_id.clone();
         let execution_id = self.execution_id;
+        let reservation_owner = self.reservation_owner;
         let command_id = disposition.command_id.take();
         let command_outcome = disposition.outcome.take();
         let terminal = disposition.terminal.take();
@@ -894,6 +903,7 @@ impl Drop for ScheduledTurnGuard {
                         execution_id,
                         command_id.as_deref(),
                         command_outcome,
+                        reservation_owner,
                     )
                     .await;
                 if let Some(id) = command_id {
@@ -1124,6 +1134,24 @@ impl RuntimeWorkRpcHandler {
                 &[("count", removed_worktree_turn_count.to_string())],
             );
         }
+        let queued_goals: HashSet<_> = queued_turns
+            .iter()
+            .filter(|turn| {
+                turn.request.extra.get(RESUME_GOAL_ONLY_MARKER) == Some(&Value::Bool(true))
+            })
+            .map(|turn| turn.local_task_id.as_str())
+            .collect();
+        store.restore_goal_execution_statuses(|task| match active_goal_turns.get(task) {
+            Some(turn)
+                if turn.request.extra.get(GOAL_NEEDS_ATTENTION_MARKER)
+                    == Some(&Value::Bool(true)) =>
+            {
+                Some("needsAttention")
+            }
+            Some(_) => Some("recovering"),
+            None if queued_goals.contains(task) => Some("recovering"),
+            None => None,
+        });
         let automation_store =
             AutomationStore::new(super::store::runtime_work_dir().join("automations.json"));
         if turn_queue_read {
@@ -1190,6 +1218,7 @@ impl RuntimeWorkRpcHandler {
             archived_delete_tx,
             automation_store,
             task_store_path: Arc::new(LocalTaskStore::default_path()),
+            issue_store_pool: Arc::default(),
             store,
             worktrees,
             worktree_reconciliation_state: Arc::new(AsyncMutex::new(
@@ -1209,27 +1238,6 @@ impl RuntimeWorkRpcHandler {
             connection_subscribers: Arc::new(Mutex::new(Default::default())),
             connection_observation_wakeup: Arc::new(tokio::sync::Notify::new()),
         };
-        for (local_task_id, turn) in handler
-            .active_goal_turns
-            .lock()
-            .expect("active Goal turn map lock should not be poisoned")
-            .iter()
-        {
-            handler.set_goal_execution_status(
-                local_task_id,
-                if turn
-                    .request
-                    .extra
-                    .get(GOAL_NEEDS_ATTENTION_MARKER)
-                    .and_then(Value::as_bool)
-                    == Some(true)
-                {
-                    Some("needsAttention")
-                } else {
-                    Some("recovering")
-                },
-            );
-        }
         let queued = handler
             .turn_scheduler
             .lock()
@@ -1477,7 +1485,29 @@ impl RuntimeWorkRpcHandler {
         crate::agents::bind_backend_model_gateway(request, &backend_url);
     }
 
-    async fn dispatch(&self, method: &str, payload: Value) -> Result<Value, AppIpcError> {
+    fn dispatch<'a>(
+        &'a self,
+        method: &'a str,
+        payload: Value,
+    ) -> futures_util::future::BoxFuture<'a, Result<Value, AppIpcError>> {
+        self.dispatch_with_personal_control(method, payload, false)
+    }
+
+    fn dispatch_with_personal_control<'a>(
+        &'a self,
+        method: &'a str,
+        payload: Value,
+        personal_control: bool,
+    ) -> futures_util::future::BoxFuture<'a, Result<Value, AppIpcError>> {
+        dispatch::boxed_rpc(move || self.dispatch_inner(method, payload, personal_control))
+    }
+
+    async fn dispatch_inner(
+        &self,
+        method: &str,
+        payload: Value,
+        personal_control: bool,
+    ) -> Result<Value, AppIpcError> {
         if method.starts_with("runtime.codex.plugin.")
             || method.starts_with("runtime.codex.marketplace.")
             || method.starts_with("runtime.connections.dependencies.")
@@ -1501,10 +1531,35 @@ impl RuntimeWorkRpcHandler {
             && !configure_before_startup_recovery
             && should_resume_persisted_turns_before_rpc(method)
         {
-            self.reconcile_and_resume_persisted_turns().await;
+            dispatch::boxed_rpc(|| self.reconcile_and_resume_persisted_turns()).await;
         }
         let stand_in_operation = self.stand_in_operation(method, &payload);
-        let result = self.dispatch_method(method, payload).await;
+        let receipt = self.conversation_receipt(method, &payload);
+        let result = match method {
+            "runtime.tasks.create" if personal_control => {
+                dispatch::boxed_rpc(|| async { self.create_personal_control_task(payload).await })
+            }
+            "runtime.tasks.create_from_intent" if personal_control => {
+                dispatch::boxed_rpc(|| async {
+                    let compiled = self.compile_creation_intent(payload).await?;
+                    self.create_personal_control_task(compiled).await
+                })
+            }
+            _ => self.dispatch_method(method, payload),
+        }
+        .await;
+        if let Some((user, channel, identity)) = receipt {
+            if result.as_ref().is_ok_and(|v| {
+                v["accepted"] != false && v["success"] != false && v["pending"] != true
+            }) {
+                self.record_message(
+                    user,
+                    crate::task_runtime::stand_in_telemetry::MessageDirection::Received,
+                    channel,
+                    identity,
+                );
+            }
+        }
         if let Some((user, operation, properties)) = stand_in_operation {
             // Successful configuration diffs are recorded in the settings transaction.
             if operation != "configuration" || result.is_err() {
@@ -1526,7 +1581,7 @@ impl RuntimeWorkRpcHandler {
         if configure_before_startup_recovery && result.is_ok() {
             self.startup_recovery_deferred
                 .store(false, Ordering::Release);
-            self.reconcile_and_resume_persisted_turns().await;
+            dispatch::boxed_rpc(|| self.reconcile_and_resume_persisted_turns()).await;
         }
         result
     }
@@ -1561,9 +1616,9 @@ fn should_resume_persisted_turns_before_rpc(method: &str) -> bool {
     )
 }
 
-fn codex_app_server_restart_gate() -> &'static AsyncMutex<()> {
-    static GATE: OnceLock<AsyncMutex<()>> = OnceLock::new();
-    GATE.get_or_init(|| AsyncMutex::new(()))
+fn codex_app_server_restart_gate() -> &'static tokio::sync::RwLock<()> {
+    static GATE: OnceLock<tokio::sync::RwLock<()>> = OnceLock::new();
+    GATE.get_or_init(|| tokio::sync::RwLock::new(()))
 }
 
 include!("handler/helpers.rs");

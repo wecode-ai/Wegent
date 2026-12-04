@@ -94,7 +94,7 @@ test('core apps are contributed through wework.app', async () => {
 test('core settings are metadata-driven DSH pages', async () => {
   const { injections, registrations } = await registrationsOf('ui-core-settings')
   assert.deepEqual(injections, ['wework.settings.page'])
-  assert.equal(registrations.length, 15)
+  assert.equal(registrations.length, 16)
   for (const [owner, id] of [
     ['browser-runtime', 'browser'],
     ['ui-plugin-center', 'plugins'],
@@ -111,6 +111,13 @@ test('core settings are metadata-driven DSH pages', async () => {
   assert.equal(registrations.at(-1).descriptor.module, 'plugins/wework-ui-core-settings.js')
   assert.equal('path' in registrations[0].options, false)
   assert.equal('module' in registrations[0].options, false)
+  const openersRegistration = registrations.find(
+    entry => entry.descriptor.path === '/settings/coding/openers'
+  )
+  assert.ok(openersRegistration, 'open-with settings must be registered as a core settings page')
+  assert.equal(openersRegistration.descriptor.labelKey, 'settings_nav_workspace_openers')
+  assert.equal(openersRegistration.descriptor.category, 'coding')
+  assert.equal(openersRegistration.descriptor.desktopOnly, true)
 })
 
 test('first-party routes include independent schedules in sidebar navigation', async () => {
@@ -197,7 +204,7 @@ test('Git contributes UI only through generic positional extension points', asyn
   ])
 })
 
-test('outputs contributes the non-Git conversation summary', async () => {
+test('outputs contributes a summary section regardless of Git repository detection', async () => {
   const { injections, registrations } = await registrationsOf('ui-outputs')
   assert.deepEqual(injections, ['wework.conversation.summary'])
   assert.equal(registrations.length, 1)
@@ -209,10 +216,12 @@ test('outputs contributes the non-Git conversation summary', async () => {
   assert.deepEqual(JSON.parse(JSON.stringify(registrations[0].descriptor.requiredHostServices)), [
     'wework.conversation.outputs',
   ])
-  assert.deepEqual(JSON.parse(JSON.stringify(registrations[0].descriptor.when)), {
-    key: 'workspace.isGitRepository',
-    equals: false,
-  })
+  assert.equal(registrations[0].descriptor.presentation, 'section')
+  assert.equal(
+    registrations[0].descriptor.when,
+    undefined,
+    'Outputs must remain eligible when Git repository detection is false, true, or unknown'
+  )
 })
 
 test('workbench modes contribute mutually exclusive home implementations', async () => {

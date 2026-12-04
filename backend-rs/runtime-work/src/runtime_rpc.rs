@@ -240,6 +240,32 @@ pub async fn call(
     allow_app_device_task_reading: bool,
     authenticated_login: Option<(&str, i64)>,
 ) -> Result<Value, CallFailure> {
+    call_with_device_read(
+        app,
+        user_id,
+        submitted_device_id,
+        method,
+        payload,
+        timeout_seconds,
+        allow_app_device_task_reading,
+        authenticated_login,
+        None,
+    )
+    .await
+}
+
+#[allow(clippy::result_large_err, clippy::too_many_arguments)]
+pub(super) async fn call_with_device_read(
+    app: &RuntimeRequestServices<'_>,
+    user_id: i64,
+    submitted_device_id: &str,
+    method: &str,
+    payload: Value,
+    timeout_seconds: i64,
+    allow_app_device_task_reading: bool,
+    authenticated_login: Option<(&str, i64)>,
+    personal_device_read: Option<i64>,
+) -> Result<Value, CallFailure> {
     let normalized_timeout = normalize_timeout(timeout_seconds);
     let route = resolve_route(app, user_id, submitted_device_id).await?;
     if method == "runtime.tasks.permissions.set" && payload["userId"].as_i64() != Some(user_id) {
@@ -326,8 +352,34 @@ pub async fn call(
     let accepts_null_result = accepts_null_result(method, &payload);
     let mut request = runtime_request_envelope(method, payload, user_id, &route.runtime_device_id)
         .map_err(|message| CallFailure::Rpc(rpc_error("bad_request", message)))?;
+    if matches!(
+        method,
+        "runtime.connections.temporary.approval.list"
+            | "runtime.connections.temporary.approval.resolve"
+    ) {
+        if !authenticated_login.is_some_and(|(_, expiry)| expiry > chrono::Utc::now().timestamp())
+            || !REMOTE_RUNTIME_DEVICE_TYPES.contains(&route.device_type)
+        {
+            return Err(CallFailure::Rpc(rpc_error(
+                "permission_denied",
+                "A signed-in owner must confirm the remote package",
+            )));
+        }
+        request["connectionApprovalOwnerId"] = json!(user_id);
+    }
     if let Some(token) = personal_runtime_token {
         request["personalRuntimeToken"] = Value::String(token);
+    }
+    if let Some(owner) = personal_device_read {
+        let guarded_method = match method {
+            "runtime.tasks.transcript" => Some("runtime.device_read.transcript"),
+            "runtime.tasks.transcript.search" => Some("runtime.device_read.transcript.search"),
+            _ => None,
+        };
+        if let Some(guarded_method) = guarded_method {
+            request["method"] = json!(guarded_method);
+            request["personalDeviceReadUserId"] = json!(owner);
+        }
     }
     match grant {
         TaskGrant::ProjectRead => request["appTaskAccessScope"] = json!("project-session"),

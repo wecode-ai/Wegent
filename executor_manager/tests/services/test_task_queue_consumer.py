@@ -7,10 +7,12 @@
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import httpx
+from redis.exceptions import ResponseError
 
 from executor_manager.clients import executor_binding
 from executor_manager.executors.docker.executor import DockerExecutor
 from executor_manager.services.task_queue_consumer import TaskQueueConsumer
+from executor_manager.services.task_queue_service import TaskQueueService
 from executor_manager.tasks.task_processor import TaskProcessor
 
 TASK_ID = 10000000000001
@@ -27,6 +29,30 @@ def _build_consumer() -> TaskQueueConsumer:
 
 def _task() -> dict:
     return {"metadata": {"task_id": TASK_ID, "subtask_id": SUBTASK_ID}}
+
+
+def test_consume_loop_waits_before_retrying_redis_rejection(mocker):
+    consumer = _build_consumer()
+    consumer.queue_service = TaskQueueService(service_pool="online")
+    consumer.running = True
+    redis_client = mocker.patch(
+        "executor_manager.services.task_queue_service.RedisClientFactory.get_sync_client"
+    ).return_value
+    mocker.patch.object(consumer, "_has_capacity", return_value=True)
+    sleep = mocker.patch("executor_manager.services.task_queue_consumer.time.sleep")
+
+    def brpop(_key, *, timeout):
+        if redis_client.brpop.call_count == 1:
+            raise ResponseError("MISCONF Redis is unable to persist an RDB snapshot")
+        consumer.running = False
+        return None
+
+    redis_client.brpop.side_effect = brpop
+
+    consumer._consume_loop()
+
+    sleep.assert_called_once_with(1)
+    assert redis_client.brpop.call_count == 2
 
 
 def test_failed_result_with_executor_name_is_requeued():

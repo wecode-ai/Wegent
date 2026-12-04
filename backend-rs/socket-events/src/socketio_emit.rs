@@ -11,10 +11,12 @@
 //! through it reproduces the same publish so the running server (and the other
 //! workers bound to the same Redis adapter) deliver the event to its rooms.
 
-use std::sync::OnceLock;
+use std::{sync::OnceLock, time::Duration};
 
 /// The manager's channel (`AsyncRedisManager` default).
 pub const SOCKETIO_CHANNEL: &str = "socketio";
+/// The device capability API's acknowledgement budget.
+pub const CAPABILITY_SYNC_ACK_TIMEOUT: Duration = Duration::from_secs(180);
 
 /// `AsyncPubSubManager.host_id`: a process-lifetime `uuid.uuid4().hex`.
 ///
@@ -54,7 +56,19 @@ pub fn emit_message_with_callback(
         Some((sid, id)) => format!("[\"{sid}\", \"{namespace}\", {id}]"),
         None => "null".to_string(),
     };
-    emit_message_with_skip_sid(event, data, namespace, room, "null", callback)
+    emit_message_envelope(event, data, namespace, room, "null", &callback, false)
+}
+
+/// Publish a call that the sender already dispatches through its own socket.
+pub fn emit_message_after_local_dispatch(
+    event: &str,
+    data: &str,
+    namespace: &str,
+    socket_id: &str,
+    callback_id: u64,
+) -> String {
+    let callback = format!("[\"{socket_id}\", \"{namespace}\", {callback_id}]");
+    emit_message_envelope(event, data, namespace, socket_id, "null", &callback, true)
 }
 
 /// `AsyncPubSubManager.emit` with `skip_sid` set to one connection id.
@@ -73,22 +87,28 @@ pub fn emit_message_skipping(
         Some(sid) => format!("\"{sid}\""),
         None => "null".to_string(),
     };
-    emit_message_with_skip_sid(event, data, namespace, room, &skip_sid, "null".to_string())
+    emit_message_envelope(event, data, namespace, room, &skip_sid, "null", false)
 }
 
 /// The shared message envelope with the rendered `skip_sid` and `callback`.
-fn emit_message_with_skip_sid(
+fn emit_message_envelope(
     event: &str,
     data: &str,
     namespace: &str,
     room: &str,
     skip_sid: &str,
-    callback: String,
+    callback: &str,
+    local_dispatch: bool,
 ) -> String {
+    let dispatch = if local_dispatch {
+        ", \"local_dispatch\": true"
+    } else {
+        ""
+    };
     format!(
         "{{\"method\": \"emit\", \"event\": \"{event}\", \"data\": {data}, \"binary\": false, \
          \"namespace\": \"{namespace}\", \"room\": \"{room}\", \"skip_sid\": {skip_sid}, \
-         \"callback\": {callback}, \"host_id\": \"{}\"}}",
+         \"callback\": {callback}, \"host_id\": \"{}\"{dispatch}}}",
         host_id()
     )
 }

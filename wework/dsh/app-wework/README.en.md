@@ -74,16 +74,24 @@ Standalone plugins cannot import private Wework React hooks. Localize visible
 copy with `ctx.wework.localization.translate({ en: '...', 'zh-CN': '...' })`;
 `getLocale()` is available when formatting logic needs the active locale code.
 
-`wework.conversation.summary` is a candidate-contribution list for the lower
-section of the environment panel. The host always renders the workspace paths
-and executor above it. Independent plugins may declare lower-section views with
-generic `when` conditions, and the host renders only the first matching entry.
+`wework.conversation.summary` is a contribution list for the lower section of the
+environment panel. The host always renders the workspace paths and executor above
+it. Contributions without `presentation` remain candidate views: only the first
+matching candidate is rendered. Contributions with `presentation: 'section'` do
+not compete for that selection; all matching sections are appended in contribution
+order, even when no candidate view matches. Both forms follow generic `when`
+conditions, so Git actions, outputs, and sources can coexist without importing
+components across plugins.
+An appended section's load or render failure shows a local retry action without
+affecting other summary contributions.
+
 The slot exposes only generic context, command execution, resource opening, and
-host-service lookup by ID. Domain data such as Git state and conversation
-outputs remains owned by independent host services and is not part of the
-extension-point contract. Contributions should declare the host services they
-consume through `requiredHostServices`, allowing the host to start data loading
-and refresh only while the contribution matches the current `when` context.
+host-service lookup by ID. Domain data such as Git state and conversation outputs
+remains owned by independent host services and is not part of the extension-point
+contract. Both candidate views and appended sections should declare the services
+they consume through `requiredHostServices`, allowing the host to start data
+loading and refresh only while the contribution matches the current `when`
+context. Output sections do not require a Git workspace.
 
 The installable example shipped by the **Wework Plugin Developer** Skill at
 [`../plugin-developer/codex-plugin/skills/develop-wework-plugin/assets/ui-extension-demo`](../plugin-developer/codex-plugin/skills/develop-wework-plugin/assets/ui-extension-demo)

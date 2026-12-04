@@ -1,0 +1,37 @@
+{
+  "schemaVersion": 1,
+  "riskDeclaration": {
+    "externalNetworkAccess": true,
+    "externalDomains": [
+      "api.openai.com",
+      "ark.cn-beijing.volces.com",
+      "developers.openai.com",
+      "docs.volcengine.com",
+      "images.example.com",
+      "example.invalid",
+      "attacker.invalid",
+      "www.apache.org"
+    ],
+    "executesCommands": true,
+    "commandExamples": [
+      "node mcp/wework-image-generation.mjs",
+      "node scripts/settings.mjs start",
+      "sh scripts/settings.sh",
+      "powershell -File scripts/settings.ps1",
+      "open <loopback-settings-page>",
+      "xdg-open <loopback-settings-page>",
+      "rundll32.exe url.dll,FileProtocolHandler <loopback-settings-page>"
+    ],
+    "readsOrWritesLocalFiles": true,
+    "usesCredentials": true,
+    "applicationPermissions": [
+      "Read user-selected local raster images and optional masks for editing, without overwriting originals",
+      "Create generated image files in a requested or configured output directory",
+      "Read and write local image-service settings and private API-key files; read configured credential environment variables",
+      "Start a Node stdio MCP process and a nonce-protected loopback settings server, and open the system browser for local configuration",
+      "Send prompts, provider parameters, and reference-image bytes to the selected configured image service; download its returned images"
+    ],
+    "additionalNotes": "Public bundled endpoints are OpenAI and Volcano Ark. Actual image-service hosts are user-configurable, and returned signed image URLs can use additional provider-selected hosts that cannot be exhaustively listed here. The listed example and attacker domains are synthetic documentation/security-test inputs, not bundled production destinations. Documentation and license URLs are references. Service URLs require HTTPS except loopback development HTTP. Requests and downloads do not follow redirects; downloads receive no provider authentication headers. Plugin configuration uses an independent host action, a random loopback port and a local token. It does not implement a provider OAuth grant. Gateway headers and explicit authentication mode are user-configurable; saved header values are not returned by settings endpoints. Keys stay in local files or environment variables; configuration inspection and tool results do not return them. POSIX-created configuration directories and secret files use 0700/0600; Windows relies on the account directory ACL. This is not a system keychain or cloud credential synchronization. Uninstalling retains local configuration and credentials. Provider calls may incur charges; cancellation or a lost receipt does not automatically resubmit generation. Partial saved images are retained. Configurable private company endpoints and credentials must remain outside the public package."
+  },
+  "testNotes": "Protocol integration tests start real Node MCP and loopback HTTP processes, use real local files, and simulate only external image model responses. Coverage includes ordered multipart originals and masks, public and custom JSON protocols, successful generation and editing, HTTP rejection, retained partial output, signed image download without provider credentials, cancellation without automatic resubmission, and local browser-settings protocol/security checks. These are not live model calls and do not prove external provider entitlement, real model compatibility, a real browser interaction, or installed Wework acceptance. No production credentials or company identity are bundled."
+}

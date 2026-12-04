@@ -13,6 +13,7 @@ source-inputs = ["../../../shared/assets"]
 test-support = []
 
 [dependencies]
+memchr = "2"
 regex = "1.11"
 wegent-runtime-config = { path = "../config" }
 wegent-runtime-logging = { path = "../logging" }

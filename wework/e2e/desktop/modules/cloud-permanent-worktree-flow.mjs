@@ -203,6 +203,14 @@ export async function verifyCloudPermanentWorktree({
     DEFAULT_STEP_TIMEOUT_MS
   )
 
+  // Registration can navigate before the submit handler releases the modal layer.
+  await control.command(
+    'waitFor',
+    `[data-testid="permanent-worktree-name-${projectUiId}-overlay"]`,
+    {
+      visible: false,
+    }
+  )
   await removeCloudPermanentWorktree({ control, cloudEnvironment, projectId, path: checkout.path })
   await waitForValue(
     registeredOnCloudDevice,

@@ -49,7 +49,7 @@ def list_subtasks(
         None, description="Return messages before this message_id (for loading older)"
     ),
     db: Session = Depends(get_db),
-    current_user: User = Depends(security.get_current_user),
+    account: security.RuntimeAccount = Depends(security.get_runtime_account),
 ):
     """Get subtasks for a specific task (paginated)
 
@@ -64,20 +64,20 @@ def list_subtasks(
     items = subtask_service.get_by_task(
         db=db,
         task_id=task_id,
-        user_id=current_user.id,
+        user_id=account.user.id,
         skip=skip,
         limit=limit,
         from_latest=from_latest,
         before_message_id=before_message_id,
     )
     filter_conversation_contexts_on_subtasks(
-        db, subtasks=items, user_id=current_user.id
+        db, subtasks=items, user_id=account.user.id
     )
 
     total = subtask_store.count_by_task_for_user(
         db,
         task_id=task_id,
-        user_id=current_user.id,
+        user_id=account.user.id,
         access_store=task_access_store,
     )
 

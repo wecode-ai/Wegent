@@ -312,6 +312,7 @@ impl RuntimeWorkRpcHandler {
         turn: SpawnTurnRequest,
         binding: Arc<Delivery>,
     ) -> PreparedShell<'_> {
+        let reservation_owner = turn.reservation_owner();
         let handler = self.clone();
         let key = (
             turn.local_task_id,
@@ -338,6 +339,7 @@ impl RuntimeWorkRpcHandler {
             session_key,
             key.0.clone(),
             Some(key.1.clone()),
+            reservation_owner,
             Some(binding.job.clone()),
             move |generation, rx, guard| {
                 binding.generation.store(generation, Ordering::SeqCst);
@@ -414,6 +416,15 @@ impl RuntimeWorkRpcHandler {
                                 settlement.project_assistant_message(link, &request, blocks);
                             });
                             if let Some(link) = updated {
+                                if link.runtime != "codex"
+                                    && matches!(&outcome, crate::runner::ExecutionOutcome::Completed {content} if !content.trim().is_empty())
+                                {
+                                    handler.record_conversation_output(
+                                        &request,
+                                        &control,
+                                        json!(request.subtask_id),
+                                    );
+                                }
                                 if link.runtime == "codex" {
                                     handler.publish_native_execution(&control, &request, link);
                                 } else {

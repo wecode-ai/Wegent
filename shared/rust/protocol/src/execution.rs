@@ -366,6 +366,19 @@ fn value_string(value: Option<&Value>) -> Option<String> {
         .map(ToOwned::to_owned)
 }
 
+/// Native Runtime RPC methods that inspect an owned device without changing it.
+pub fn is_runtime_read_method(method: &str) -> bool {
+    matches!(
+        method,
+        "runtime.tasks.list"
+            | "runtime.tasks.get"
+            | "runtime.runner.catalog"
+            | "runtime.tasks.transcript"
+            | "runtime.tasks.transcript.search"
+            | "runtime.archived_conversations.list"
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::{ExecutionRequest, StandInTaskPermissions};

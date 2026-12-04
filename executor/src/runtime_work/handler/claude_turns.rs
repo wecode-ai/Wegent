@@ -238,8 +238,12 @@ impl RuntimeWorkRpcHandler {
         local_task_id: String,
         mut request: ExecutionRequest,
         restore_startup: Option<Arc<RestoreStartupGate>>,
+        delivered_policy: Option<Value>,
     ) -> Option<PreparedShell<'_>> {
-        // Claude does not deliver Codex additionalContext fragments as turn input.
+        let owner = ReservationOwner::from_request(&request);
+        let delivered_policy = apply_claude_stand_in_policy_update(&mut request)
+            .then_some(delivered_policy)
+            .flatten();
         if let Some(snapshot) = request.extra.get_mut("standInDeliveryContext") {
             snapshot["ghostVersion"] = Value::Null;
         }
@@ -247,7 +251,7 @@ impl RuntimeWorkRpcHandler {
         let backend_connection = match self.backend_connection_snapshot() {
             Ok(connection) => connection,
             Err(error) => {
-                self.fail_local_task_execution_start(&local_task_id, &error);
+                self.fail_local_task_execution_start(&local_task_id, &error, owner);
                 return None;
             }
         };
@@ -261,6 +265,7 @@ impl RuntimeWorkRpcHandler {
                 self.fail_local_task_execution_start(
                     &local_task_id,
                     &AppIpcError::new("invalid_model_configuration", message),
+                    owner,
                 );
                 return None;
             }
@@ -271,6 +276,7 @@ impl RuntimeWorkRpcHandler {
             self.fail_local_task_execution_start(
                 &local_task_id,
                 &AppIpcError::new("invalid_model_configuration", message),
+                owner,
             );
             return None;
         }
@@ -280,6 +286,7 @@ impl RuntimeWorkRpcHandler {
                 self.fail_local_task_execution_start(
                     &local_task_id,
                     &AppIpcError::new("invalid_model_configuration", message),
+                    owner,
                 );
                 return None;
             }
@@ -294,6 +301,7 @@ impl RuntimeWorkRpcHandler {
             session.clone(),
             session,
             command,
+            ReservationOwner::from_request(&request),
             None,
             move |execution_id, cancel_rx, guard| {
                 if let Some(restore_startup) = restore_startup.as_ref() {
@@ -420,6 +428,15 @@ impl RuntimeWorkRpcHandler {
                             .await
                         }
                     };
+                    if matches!(
+                        outcome,
+                        ExecutionOutcome::Completed { .. }
+                            | ExecutionOutcome::WaitingForUserInput { .. }
+                    ) {
+                        if let Some(policy) = delivered_policy.as_ref() {
+                            handler.record_stand_in_delivered_policy(&local_task_id, policy);
+                        }
+                    }
                     if matches!(outcome, ExecutionOutcome::Failed { .. }) {
                         handler.event_goal_admission_failed(&local_task_id, &request);
                     }
@@ -470,9 +487,14 @@ impl RuntimeWorkRpcHandler {
         let Some(settlement) = TurnSettlement::from_outcome(Ok(&outcome)) else {
             return;
         };
-        self.store.update_task_without_snapshot(id, |link| {
+        let published = self.store.update_task_without_snapshot(id, |link| {
             settlement.project_assistant_message(link, request, blocks);
         });
+        if published.is_some()
+            && matches!(&outcome, ExecutionOutcome::Completed {content} if !content.trim().is_empty())
+        {
+            self.record_conversation_output(request, id, json!(request.subtask_id));
+        }
         if self.settle_personal_pipeline(id, request, &outcome) {
             if let ExecutionOutcome::WaitingForUserInput { stop_reason } = &outcome {
                 let _ = sink
@@ -599,6 +621,64 @@ fn is_claude_goal_invocation(request: &ExecutionRequest) -> bool {
         .get("claude_goal_invocation")
         .and_then(Value::as_bool)
         .unwrap_or(false)
+}
+
+fn is_claude_slash_command_prompt(request: &ExecutionRequest) -> bool {
+    if is_claude_goal_invocation(request) {
+        return true;
+    }
+    match &request.prompt {
+        Value::String(text) => text.trim_start().starts_with('/'),
+        Value::Array(blocks) => blocks
+            .first()
+            .and_then(|block| block.get("text"))
+            .and_then(Value::as_str)
+            .is_some_and(|text| text.trim_start().starts_with('/')),
+        _ => false,
+    }
+}
+
+/// Forward resumed stand-in policy updates into `system_prompt` and, for regular
+/// prompts, prepend them to `request.prompt` so resumed Claude CLI sessions cannot
+/// miss updated rules. Returns `false` when a leading slash command (such as
+/// `/goal`) prevents prompt-level injection, allowing callers to defer marking
+/// the policy update as prompt-delivered until the next regular turn.
+fn apply_claude_stand_in_policy_update(request: &mut ExecutionRequest) -> bool {
+    let Some(policy_update) = request
+        .extra
+        .get("additionalContext")
+        .and_then(|context| context.get("wework.stand-in.policy-update"))
+        .and_then(|entry| entry.get("value"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_owned)
+    else {
+        return true;
+    };
+    if request.system_prompt.trim().is_empty() {
+        request.system_prompt = policy_update.clone();
+    } else {
+        request.system_prompt = format!("{}\n\n{policy_update}", request.system_prompt);
+    }
+    if is_claude_slash_command_prompt(request) {
+        return false;
+    }
+    let turn_prefix = format!("[System policy update]\n{policy_update}");
+    match &mut request.prompt {
+        Value::String(text) => {
+            *text = if text.trim().is_empty() {
+                turn_prefix
+            } else {
+                format!("{turn_prefix}\n\n{text}")
+            };
+        }
+        Value::Array(blocks) => {
+            blocks.insert(0, json!({"type": "text", "text": turn_prefix}));
+        }
+        _ => {}
+    }
+    true
 }
 
 fn prepare_claude_model_proxy(

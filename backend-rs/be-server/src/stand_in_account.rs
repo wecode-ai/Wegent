@@ -45,6 +45,7 @@ struct Initialize {
 struct DefinitionChange {
     revision: String,
     desired: Initialize,
+    retire_role_id: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -115,6 +116,14 @@ fn valid_stop_request_id(request_id: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
 }
 
+fn valid_role_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 64
+        && id
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+}
+
 fn stop_intent_states(spec: &Value) -> MysqlResult<StopIntentStates> {
     match spec.get("stopIntentStates") {
         Some(value) => {
@@ -139,12 +148,7 @@ impl Initialize {
             && self.definitions.iter().all(|definition| {
                 let id = definition.role_id.as_str();
                 ids.insert(id)
-                    && (id == "@primary"
-                        || (!id.is_empty()
-                            && id.len() <= 64
-                            && id.bytes().all(|byte| {
-                                byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_')
-                            })))
+                    && (id == "@primary" || valid_role_id(id))
                     && definition
                         .execution_device_id
                         .as_ref()
@@ -346,7 +350,10 @@ async fn insert_documents(
     Ok(())
 }
 
-async fn lock_account_owner(tx: &mut impl MysqlTransaction, user: i64) -> MysqlResult<()> {
+pub(crate) async fn lock_account_owner(
+    tx: &mut impl MysqlTransaction,
+    user: i64,
+) -> MysqlResult<()> {
     let _: (i64,) = tx
         .fetch_optional(
             "SELECT id FROM users WHERE id=? AND is_active=true FOR UPDATE",
@@ -355,6 +362,19 @@ async fn lock_account_owner(tx: &mut impl MysqlTransaction, user: i64) -> MysqlR
         .await?
         .ok_or(MysqlError::RowNotFound)?;
     Ok(())
+}
+
+/// Call under the account owner lock before enabling a personal endpoint.
+pub(crate) async fn role_is_retired(
+    tx: &mut impl MysqlTransaction,
+    user: i64,
+    role: &str,
+) -> MysqlResult<bool> {
+    let found: Option<(i64,)> = tx.fetch_optional(
+        "SELECT 1 FROM kinds WHERE user_id=? AND namespace=? AND kind=? AND name=? AND is_active=true AND JSON_CONTAINS(json, JSON_QUOTE(?), '$.spec.retiredRoleIds')",
+        (user, NAMESPACE, ACCOUNT_KIND, DEFAULT_NAME, role),
+    ).await?;
+    Ok(found.is_some())
 }
 
 #[brz_http_server::get("/api/v1/personal-assistant")]
@@ -495,7 +515,16 @@ async fn update_definition(
     user: i64,
     body: DefinitionChange,
 ) -> Result<Value, FastApiError> {
-    if !body.desired.valid() {
+    if !body.desired.valid()
+        || body.retire_role_id.as_deref().is_some_and(|id| {
+            !valid_role_id(id)
+                || body
+                    .desired
+                    .definitions
+                    .iter()
+                    .any(|definition| definition.role_id == id)
+        })
+    {
         return Err(FastApiError::detail(
             StatusCode::UNPROCESSABLE_ENTITY,
             "Invalid assistant instructions",
@@ -702,9 +731,10 @@ async fn replace_definitions(
         let retained_bots: HashSet<_> = rows.iter().filter(|row| row.kind=="Team" && !retired_teams.contains(row.name.as_str()))
             .flat_map(|row|row.document.0["spec"]["members"].as_array().into_iter().flatten())
             .filter_map(|member|member["botRef"]["name"].as_str()).collect();
+        let mut removed_roles: HashSet<&str> = previous.keys().copied().collect();
+        removed_roles.extend(body.retire_role_id.as_deref());
+        retired.extend(removed_roles.iter().map(|id| (*id).to_owned()));
         for entry in previous.into_values() {
-            let role_id = entry["roleId"].as_str().ok_or(MysqlError::RowNotFound)?;
-            retired.insert(role_id.to_string());
             for resource in ["bot", "ghost", "team"] {
                 if resource != "team" && retained_bots.contains(entry["bot"]["metadata"]["name"].as_str().unwrap_or_default()) {continue;}
                 let document = &entry[resource];
@@ -715,6 +745,7 @@ async fn replace_definitions(
                 ).await?;
             }
         }
+        disable_retired_project_roster_entries(tx, user, removed_roles).await?;
         if !additions.is_empty() {
             insert_documents(tx, user, additions).await?;
         }
@@ -725,6 +756,27 @@ async fn replace_definitions(
         update_document(tx, user, &account.document.0).await?;
         view(&tx.fetch_all(SELECT, (user, NAMESPACE)).await?).map(Some)
     }).await
+}
+
+async fn disable_retired_project_roster_entries(
+    tx: &mut impl MysqlTransaction,
+    user: i64,
+    roles: HashSet<&str>,
+) -> MysqlResult<()> {
+    if roles.is_empty() {
+        return Ok(());
+    }
+    tx.execute(
+        "UPDATE loop_items FORCE INDEX (ix_loop_items_user_id)
+         SET status='disabled',version=version+1,updated_at=UTC_TIMESTAMP(6)
+         WHERE user_id=? AND resource_type='project_assistant_roster' AND status='active'
+         AND (deleted_at IS NULL OR deleted_at IN ('1970-01-01 00:00:00','1970-01-01 00:00:01'))
+         AND metadata->>'$.endpoint_kind' IN ('local_wework','cloud_device')
+         AND JSON_CONTAINS(?, JSON_EXTRACT(metadata,'$.role_id'))",
+        (user, Json(roles)),
+    )
+    .await?;
+    Ok(())
 }
 
 fn document_key(document: &Value) -> MysqlResult<(&str, &str)> {

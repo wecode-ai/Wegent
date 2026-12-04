@@ -1,5 +1,13 @@
 //! Source discovery and bounded reads never grant subscriptions or collect credentials.
 use super::*;
+use crate::runtime_work::connection_host::{assistant_scope, call_scoped};
+
+fn scope(identity: &StandInMcpIdentity) -> String {
+    assistant_scope(
+        identity.user,
+        identity.role.as_deref().unwrap_or("@primary"),
+    )
+}
 
 pub(super) fn read_tool(bound_work: bool) -> Value {
     let mut tool = json!({"name":"read_source","description":"Read an exact source already connected to this identity. First inspect list_connection_providers for the selected provider's read.inputSchema, read.itemSchema and pagination. Supply only that provider's query fields; the plugin defines its query defaults and limits. Follow nextCursor on the same source until hasMore is false before deciding the outcome. Cursors are opaque; omit query on continuation unless preserving the original query exactly. Collection checkpoints and subscription boundaries are not read cursors. Read access does not grant actions or configuration changes. Never invent IDs or broaden scope.","inputSchema":{"type":"object","additionalProperties":false,"properties":{"source":{"type":"object","properties":{"providerId":{"type":"string"},"profile":{"type":"string"},"kind":{"type":"string"},"id":{"type":"string"}},"required":["providerId","profile","kind","id"]},"query":{"type":"object","description":"Provider-defined query from read.inputSchema; no framework business defaults."},"cursor":{"type":"string","minLength":1,"maxLength":8192}},"required":["source"]}});
@@ -109,13 +117,16 @@ fn query_setup_required(schema: &Value, query: &str) -> Option<Value> {
         "nextStep":"Ask a structured question for the missing non-secret connection parameters. Encode the selected values as a JSON object in query and retry connect_source. Do not guess instances or request credentials in chat."}))
 }
 
-pub(super) async fn connect_source(arguments: Value) -> Result<Value, String> {
+pub(super) async fn connect_source(
+    identity: &StandInMcpIdentity,
+    arguments: Value,
+) -> Result<Value, String> {
     let provider = arguments["providerId"]
         .as_str()
         .ok_or("providerId is required")?;
     let kind = arguments["kind"].as_str().ok_or("kind is required")?;
-    let call = crate::runtime_work::connection_host::call;
-    let catalog = call("catalog", None, json!({}))
+    let scope = scope(identity);
+    let catalog = call_scoped("catalog", None, json!({}), Some(&scope))
         .await
         .map_err(|error| format!("{}: {}", error.code, error.message))?;
     let status = provider_status(&catalog, provider, kind)?;
@@ -128,16 +139,31 @@ pub(super) async fn connect_source(arguments: Value) -> Result<Value, String> {
         setup["kind"] = json!(kind);
         return Ok(setup);
     }
-    let resources = call(
+    let resources = call_scoped(
         "listResources",
         Some(provider),
         json!({
             "kind":kind,"query":query
         }),
+        Some(&scope),
     )
     .await
     .map_err(|error| format!("{}: {}", error.code, error.message))?;
     connection_discovery_result(provider, kind, resources)
+}
+
+pub(super) async fn search_connections(
+    identity: &StandInMcpIdentity,
+    arguments: Value,
+) -> Result<Value, String> {
+    call_scoped(
+        "listResources",
+        arguments["providerId"].as_str(),
+        arguments.clone(),
+        Some(&scope(identity)),
+    )
+    .await
+    .map_err(|error| format!("{}: {}", error.code, error.message))
 }
 
 fn connection_discovery_result(
@@ -276,7 +302,7 @@ pub(super) async fn list_providers(identity: &StandInMcpIdentity) -> Result<Valu
     } else {
         Vec::new()
     };
-    let catalog = crate::runtime_work::connection_host::call("catalog", None, json!({}))
+    let catalog = call_scoped("catalog", None, json!({}), Some(&scope(identity)))
         .await
         .map_err(|error| format!("{}: {}", error.code, error.message))?;
     let mut result = if identity.readonly_worker {
@@ -342,10 +368,11 @@ pub(super) async fn read_source(
         authorized_source(&settings, identity, &arguments["source"])?
     };
     let input = source_read_input(source, &arguments)?;
-    crate::runtime_work::connection_host::call(
+    call_scoped(
         "readSource",
         input["source"]["providerId"].as_str(),
         input.clone(),
+        Some(&scope(identity)),
     )
     .await
     .map_err(|error| format!("{}: {}", error.code, error.message))

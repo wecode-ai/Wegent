@@ -10,6 +10,7 @@ import {
 } from '@/components/chat/requestUserInputMessages'
 import { ScrollableMessageArea } from '@/components/chat/ScrollableMessageArea'
 import { PluginWorkspaceConversationResult } from '@/components/plugins/PluginWorkspaceConversationResult'
+import { TemporaryConnectionApprovals } from '@/components/plugins/TemporaryConnectionApprovals'
 import { updateAppPreferences } from '@/desktop/appPreferences'
 import { createConversationMentionReference } from '@/lib/conversation-mentions'
 import { getErrorMessage } from '@/lib/error-message'
@@ -145,7 +146,7 @@ export function DesktopWorkbenchConversationView({
     chatContentResizing,
     activeDeviceId,
     composerWorkspaceTarget,
-    remoteImageTarget,
+    conversationImageTarget,
     selectedHarnessPreference,
     harnessModelOptions,
     selectedHarnessModel,
@@ -335,7 +336,7 @@ export function DesktopWorkbenchConversationView({
                 trackAssistantMessageCopy={hasTask}
                 mcpApp={mcpAppConversationServices}
                 searchActive={paneActive && paneVisible && workbenchVisible}
-                imageTarget={remoteImageTarget}
+                imageTarget={conversationImageTarget}
                 transcript={transcript}
                 loading={paneSession.transcriptLoading}
                 transcriptError={paneSession.transcriptError}
@@ -375,16 +376,26 @@ export function DesktopWorkbenchConversationView({
                   isCreatingWorktree ? (
                     <WorktreeCreationStatus className="py-8" />
                   ) : issueExecutionReadOnly ? null : (
-                    <PluginWorkspaceConversationResult
-                      taskId={currentRuntimeTask?.taskId}
-                      workspacePath={currentRuntimeTask?.workspacePath || runtimeTaskWorkspacePath}
-                      messages={paneMessages}
-                      waiting={paneSession.status.isWaitingForAssistantIndicator}
-                      onOpenFile={path => void openWorkspaceFileFromMessage(path)}
-                      onSendAction={(message, additionalContext) =>
-                        paneSession.send(message, { additionalContext })
-                      }
-                    />
+                    <>
+                      <TemporaryConnectionApprovals
+                        api={services.temporaryConnectionApprovalApi}
+                        address={currentRuntimeTask}
+                        waiting={paneSession.status.isWaitingForAssistantIndicator}
+                        latestMessage={paneMessages.at(-1)}
+                      />
+                      <PluginWorkspaceConversationResult
+                        taskId={currentRuntimeTask?.taskId}
+                        workspacePath={
+                          currentRuntimeTask?.workspacePath || runtimeTaskWorkspacePath
+                        }
+                        messages={paneMessages}
+                        waiting={paneSession.status.isWaitingForAssistantIndicator}
+                        onOpenFile={path => void openWorkspaceFileFromMessage(path)}
+                        onSendAction={(message, additionalContext) =>
+                          paneSession.send(message, { additionalContext })
+                        }
+                      />
+                    </>
                   )
                 }
                 contentFooterClassName={DESKTOP_MESSAGE_LIST_WIDTH_CLASS}

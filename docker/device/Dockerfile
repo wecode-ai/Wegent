@@ -185,9 +185,13 @@ RUN set -e; \
 
 FROM node-runtime AS device-runtime
 
-# Install the agent CLIs from the selected npm registry.
-RUN npm install -g --registry "$NPM_REGISTRY" \
-      @anthropic-ai/claude-code@2.1.310 @openai/codex@0.155.1 \
+# Use the same Codex release as the desktop bundle.
+COPY wework/codex-binaries.lock.json /tmp/wegent-codex-binaries.lock.json
+RUN codex_version="$(node -p 'require("/tmp/wegent-codex-binaries.lock.json").codexVersion')" \
+    && npm install -g --registry "$NPM_REGISTRY" \
+      @anthropic-ai/claude-code@2.1.310 "@openai/codex@$codex_version" \
+    && test "$(codex --version)" = "codex-cli $codex_version" \
+    && rm /tmp/wegent-codex-binaries.lock.json \
     && npm cache clean --force
 
 # Install the GitHub (gh) and GitLab (glab) CLIs used by git hosting features.

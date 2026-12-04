@@ -150,7 +150,7 @@ export function LiveProcessingPreview({
 }: {
   rows: ProcessingDisplayRow[]
   showThinking: boolean
-  thinkingContent: string
+  thinkingContent?: string
   onOpenWorkspaceFile?: (path: string) => void
   fileEditDurations: FileEditDurationsByBlock
   detailStateScopeKey?: string

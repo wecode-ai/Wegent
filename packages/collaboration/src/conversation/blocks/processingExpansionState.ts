@@ -4,6 +4,20 @@ const MAX_STORED_EXPANSION_STATES = 2000;
 const expansionStateByKey = new Map<string, boolean | string>();
 const expansionStateListeners = new Set<() => void>();
 
+let expansionRevision = 0;
+
+function groupSnapshot(keys: readonly string[], matches: (key: string) => boolean, empty: boolean) {
+  let revision = -1;
+  let value = empty;
+  return () => {
+    if (revision !== expansionRevision) {
+      value = keys.length && expansionStateByKey.size ? keys.some(matches) : empty;
+      revision = expansionRevision;
+    }
+    return value;
+  };
+}
+
 type ExpansionUpdate = boolean | ((value: boolean) => boolean);
 type SelectionUpdate =
   | string
@@ -31,9 +45,8 @@ export function usePersistentProcessingExpansion(
     },
     [keys]
   );
-  const getSnapshot = useCallback(
-    () =>
-      keys.length === 0 ? initialValue : keys.some(key => readExpansionState(key, initialValue)),
+  const getSnapshot = useMemo(
+    () => groupSnapshot(keys, key => readExpansionState(key, initialValue), initialValue),
     [initialValue, keys]
   );
   const persistedExpanded = useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
@@ -46,12 +59,12 @@ export function usePersistentProcessingExpansion(
         return;
       }
 
-      const current = keys.some(key => readExpansionState(key, initialValue));
+      const current = getSnapshot();
       const next = typeof update === "function" ? update(current) : update;
       for (const key of keys) rememberExpansionState(key, next);
       emitExpansionStateChange();
     },
-    [initialValue, keys]
+    [getSnapshot, keys]
   );
 
   return [expanded, setPersistentExpanded];
@@ -104,8 +117,8 @@ export function useAnyPersistentProcessingExpansion(
     expansionStateListeners.add(listener);
     return () => expansionStateListeners.delete(listener);
   }, []);
-  const getSnapshot = useCallback(
-    () => keys.some(hasStoredExpansionState),
+  const getSnapshot = useMemo(
+    () => groupSnapshot(keys, hasStoredExpansionState, false),
     [keys],
   );
 
@@ -162,6 +175,7 @@ function rememberExpansionState(key: string, value: boolean | string) {
 }
 
 function emitExpansionStateChange() {
+  expansionRevision++;
   for (const listener of Array.from(expansionStateListeners)) {
     listener();
   }

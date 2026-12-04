@@ -600,12 +600,6 @@ impl RuntimeWorkRpcHandler {
             .map(|message| json!({"recordId":message["recordId"],"source":message["source"]}))
             .collect::<Vec<_>>());
         set_connection_message_presentation(&mut payload, &pending);
-        if let Some(instructions) = instructions {
-            payload["message"] = json!(format!(
-                "{}\n\n{instructions}",
-                payload["message"].as_str().unwrap_or_default()
-            ));
-        }
         store
             .update_stand_in_dispatch(user, work_id, &ids, "sending", None)
             .map_err(settings_error)?;

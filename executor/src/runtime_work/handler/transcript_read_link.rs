@@ -22,6 +22,7 @@ impl RuntimeWorkRpcHandler {
             "workspacePath": link.workspace_path,
             "runtime": link.runtime,
             "origin": link.runtime_handle.get("origin"),
+            "personalRuntimeControl": link.runtime_handle["personalRuntimeControl"] == true,
             "turns": [],
             "messages": [],
             "running": self.is_active_local_task(task_id),

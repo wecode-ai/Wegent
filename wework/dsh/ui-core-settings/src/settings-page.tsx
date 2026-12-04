@@ -13,6 +13,7 @@ import { ModelSettingsPage } from './ModelSettingsPage'
 import { ProxySettingsPage } from './ProxySettingsPage'
 import { QuickPhrasesSettingsPage } from './QuickPhrasesSettingsPage'
 import { RuntimeSettingsPage } from './RuntimeSettingsPage'
+import { WorkspaceOpenersSettingsPage } from '@/components/settings/WorkspaceOpenersSettingsPage'
 import type { WeworkDshSettingsModuleProps } from '@/features/dsh-runtime/DshSettingsSurface'
 
 export default function CoreSettingsPage({
@@ -68,6 +69,8 @@ export default function CoreSettingsPage({
           modelApi={services?.modelApi}
         />
       )
+    case 'workspace-openers':
+      return <WorkspaceOpenersSettingsPage />
     default:
       throw new Error(`Unknown core settings page: ${page.id}`)
   }

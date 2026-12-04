@@ -135,7 +135,6 @@ pub struct PluginReleaseRow {
     #[allow(dead_code)]
     pub storage_key: String,
     #[mysql(rename = "plugin_releases_sha256")]
-    #[allow(dead_code)]
     pub sha256: String,
     #[mysql(rename = "plugin_releases_size_bytes")]
     #[allow(dead_code)]

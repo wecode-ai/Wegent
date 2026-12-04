@@ -417,12 +417,6 @@ impl<'a> TurnTranscriptProjector<'a> {
                 self.assistant_status,
                 self.options,
             )),
-            "commandexecution" => merge_tool_output(
-                &mut self.assistant.blocks,
-                item,
-                self.created_at,
-                self.options,
-            ),
             "functioncall" | "customtoolcall" | "dynamictoolcall" | "mcptoolcall" | "mcpcall"
             | "toolsearchcall" | "websearchcall" | "websearch" | "imagegeneration"
             | "imageview" | "sleep" | "localshellcall" | "shellcall" => {
@@ -438,16 +432,14 @@ impl<'a> TurnTranscriptProjector<'a> {
             }
             "collabagenttoolcall" => self.project_collab_agent_tool_call(item),
             "subagentactivity" => self.project_subagent_activity(item),
-            "functioncalloutput"
+            "commandexecution"
+            | "functioncalloutput"
             | "customtoolcalloutput"
             | "toolsearchoutput"
             | "execcommandend"
-            | "mcptoolcallend" => merge_tool_output(
-                &mut self.assistant.blocks,
-                item,
-                self.created_at,
-                self.options,
-            ),
+            | "mcptoolcallend" => {
+                merge_tool_output(&mut self.assistant, item, self.created_at, self.options)
+            }
             "filechange" => {
                 if !self.options.materialize_artifacts {
                     return;
@@ -488,12 +480,9 @@ impl<'a> TurnTranscriptProjector<'a> {
             }
             "agentmessage" | "agentmessageevent" => {}
             "message" => self.project_role_message(item),
-            _ if is_default_tool_output_item(item) => merge_tool_output(
-                &mut self.assistant.blocks,
-                item,
-                self.created_at,
-                self.options,
-            ),
+            _ if is_default_tool_output_item(item) => {
+                merge_tool_output(&mut self.assistant, item, self.created_at, self.options)
+            }
             _ if is_default_tool_item(item) => self.push_workbench_block(item),
             _ => {}
         }

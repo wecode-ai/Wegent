@@ -102,7 +102,7 @@ impl RuntimeWorkIndex {
     pub(super) fn reconstruct_missing_identity_conversations(&mut self) {
         let mut rotated_by_identity = BTreeMap::<String, BTreeSet<String>>::new();
         let mut verified_by_identity = BTreeMap::<String, BTreeSet<String>>::new();
-        for (id, task) in &self.tasks {
+        for (id, task) in self.tasks.iter() {
             let Some(identity) = verified_stand_in_identity(id, task) else {
                 continue;
             };
