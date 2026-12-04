@@ -50,6 +50,8 @@ const activeTaskAddress: RuntimeTaskAddress = {
 
 const activeTaskSummary: RuntimeTaskSummary = {
   taskId: 'task-left',
+  workspacePath: '/workspace/left',
+  runtime: 'codex',
   title: 'Left existing task',
   status: 'COMPLETED',
   modelSelection: {

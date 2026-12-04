@@ -2,10 +2,16 @@ import assert from 'node:assert/strict'
 import { readRawRequestBody } from '../modules/response-protocol.mjs'
 import { waitForWorkbenchDebugState } from '../modules/workspace-flows.mjs'
 import {
+  DEFAULT_MODEL_ID,
+  DEFAULT_MODEL_LABEL,
   DEFAULT_STEP_TIMEOUT_MS,
   createSingleRootLocalProject,
   selectE2EModel,
 } from '../modules/shared.mjs'
+
+const RIGHT_BLANK_MODEL_ID = 'gpt-6.1-sol'
+const RIGHT_BLANK_MODEL_LABEL = 'GPT-6.1 Sol'
+const RIGHT_BLANK_REASONING_EFFORT = 'high'
 
 const SEED_PROMPT = 'SPLIT_SCOPE_SEED_TASK'
 const LEFT_PLAIN_PROMPT_1 = 'LEFT_ONLY_TEXT_NO_ATTACH_1'
@@ -187,8 +193,12 @@ export function createDesktopScenario({ captureScreenshot, workspacePath, uiTime
       )
       const [seededRecorded] = recordedRequests.get(SEED_PROMPT) ?? []
       assert.ok(seededRecorded, 'Model did not receive the seeded left task prompt')
+      assert.equal(
+        seededRecorded.model,
+        DEFAULT_MODEL_ID,
+        `Seeded left task did not use ${DEFAULT_MODEL_ID} (got ${seededRecorded.model})`
+      )
       const leftBaselineEffort = seededRecorded.reasoningEffort
-      const rightTargetEffort = leftBaselineEffort === 'high' ? 'low' : 'high'
       const leftTask = seededSnapshot.workbench.currentRuntimeTask
       const leftScopeKey = `runtime:${leftTask.deviceId}:${leftTask.taskId}`
       const leftPane = `[data-workbench-pane-host="${leftScopeKey}"]`
@@ -203,8 +213,9 @@ export function createDesktopScenario({ captureScreenshot, workspacePath, uiTime
       // 3. Focus the left existing task so workbench.projectChat.scopeKey points to leftTask.
       await focusExistingTaskPane(control, leftPane, leftTask.taskId, uiTimeoutMs)
 
-      // Change the reasoning option inside the RIGHT blank pane while leftTask is active.
-      // This must bind only to the blank pane's own scope and never mutate leftTask's model options.
+      // Switch both the model and reasoning effort inside the RIGHT blank pane while leftTask is active.
+      // This must bind only to the blank pane's own scope and never mutate leftTask's model or options.
+      await selectE2EModel(control, RIGHT_BLANK_MODEL_ID, RIGHT_BLANK_MODEL_LABEL, rightBlankPane)
       await control.command(
         'clickWhenEnabled',
         `${rightBlankPane} [data-testid="model-selector-button"]`,
@@ -212,12 +223,31 @@ export function createDesktopScenario({ captureScreenshot, workspacePath, uiTime
       )
       await control.command(
         'waitFor',
-        `[data-testid="model-control-reasoning-${rightTargetEffort}"]`,
+        `[data-testid="model-control-reasoning-${RIGHT_BLANK_REASONING_EFFORT}"]`,
         { timeoutMs: uiTimeoutMs, visible: true }
       )
-      await control.command('click', `[data-testid="model-control-reasoning-${rightTargetEffort}"]`)
+      await control.command(
+        'click',
+        `[data-testid="model-control-reasoning-${RIGHT_BLANK_REASONING_EFFORT}"]`
+      )
       await control.command('press', 'body', { key: 'Escape' })
       await focusExistingTaskPane(control, leftPane, leftTask.taskId, uiTimeoutMs)
+      const leftModelLabel = await control.command(
+        'getText',
+        `${leftPane} [data-testid="model-selector-button"]`
+      )
+      assert.ok(
+        leftModelLabel.includes(DEFAULT_MODEL_LABEL) || leftModelLabel.includes('GPT-5.6 Luna'),
+        `Left task model selector changed after right blank pane model switch: ${leftModelLabel}`
+      )
+      const rightModelLabel = await control.command(
+        'getText',
+        `${rightBlankPane} [data-testid="model-selector-button"]`
+      )
+      assert.ok(
+        rightModelLabel.includes(RIGHT_BLANK_MODEL_LABEL),
+        `Right blank pane model selector did not retain ${RIGHT_BLANK_MODEL_LABEL}: ${rightModelLabel}`
+      )
 
       // Upload a file into the RIGHT blank pane while leftTask is active.
       await control.command(
@@ -287,6 +317,11 @@ export function createDesktopScenario({ captureScreenshot, workspacePath, uiTime
             recorded.fullPayload.includes(BLANK_ATTACHMENT_CONTENT),
           false,
           `Left plain-text send (${prompt}) leaked blank pane attachment: ${recorded.fullPayload}`
+        )
+        assert.equal(
+          recorded.model,
+          DEFAULT_MODEL_ID,
+          `Left plain-text send (${prompt}) inherited right blank pane model ${recorded.model} instead of ${DEFAULT_MODEL_ID}`
         )
         assert.equal(
           recorded.reasoningEffort,
@@ -370,9 +405,14 @@ export function createDesktopScenario({ captureScreenshot, workspacePath, uiTime
         `Right blank pane submission did not include both scoped attachments: ${rightRecorded.fullPayload}`
       )
       assert.equal(
+        rightRecorded.model,
+        RIGHT_BLANK_MODEL_ID,
+        `Right blank pane submission did not use its own model ${RIGHT_BLANK_MODEL_ID} (got ${rightRecorded.model})`
+      )
+      assert.equal(
         rightRecorded.reasoningEffort,
-        rightTargetEffort,
-        `Right blank pane submission did not use its own reasoning effort ${rightTargetEffort} (got ${rightRecorded.reasoningEffort})`
+        RIGHT_BLANK_REASONING_EFFORT,
+        `Right blank pane submission did not use its own reasoning effort ${RIGHT_BLANK_REASONING_EFFORT} (got ${rightRecorded.reasoningEffort})`
       )
       const leftTranscriptText = await control.command('getText', leftPane)
       assert.equal(
