@@ -960,6 +960,12 @@ export function createDesktopScenario({
         activeModelStory = undefined
       }
       assert.deepEqual(await readStandInBinding(control, uiTimeoutMs), staleBinding)
+      // The proposal fixture restores settings directly on the Executor. Load the
+      // saved version in the workstation before opening the Stop confirmation.
+      await reloadMainWindow(control)
+      await control.command('waitFor', testId('stand-in-overview'), {
+        timeoutMs: workbenchReadyTimeoutMs,
+      })
       await stop(control)
       await reloadMainWindow(control)
       await control.command('waitFor', testId('stand-in-instance-stopped'))
