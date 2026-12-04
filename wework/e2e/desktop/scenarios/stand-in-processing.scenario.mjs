@@ -109,6 +109,7 @@ export function createDesktopScenario({
   let backgroundContinueAccepted = false
   let intake
   let heldIssueResponse
+  const startedOwnerProbes = new Set()
   const rpc = (control, method, params) => requestExecutor(control, method, params, uiTimeoutMs)
   const meetingStory = createMeetingUserStory({
     rpc,
@@ -287,6 +288,7 @@ export function createDesktopScenario({
         })
         return true
       } else if (issueProbe) {
+        startedOwnerProbes.add(issueProbe.kind)
         if (requestContainsToolOutput(body, issueProbe.command)) {
           events = [assistantMessage(issueProbe.done)]
         } else {
@@ -540,9 +542,12 @@ export function createDesktopScenario({
           const sent = await sendOwnerTurn(method, probe.input, probe.kind, options)
           assert.equal(sent.success, true, `${probe.kind} owner send must succeed`)
           await waitFor(
-            () => rpc(control, 'runtime.tasks.transcript', { taskId, limit: 20 }),
+            () =>
+              startedOwnerProbes.has(probe.kind)
+                ? rpc(control, 'runtime.tasks.transcript', { taskId, limit: 20 })
+                : null,
             transcript =>
-              transcript.messages?.some(message => message.content?.includes(probe.done)),
+              transcript?.messages?.some(message => message.content?.includes(probe.done)),
             modelResponseTimeoutMs,
             `The ${probe.kind} owner turn must finish its command without approval`
           )
