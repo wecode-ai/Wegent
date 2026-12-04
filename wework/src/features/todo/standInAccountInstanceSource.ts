@@ -501,7 +501,10 @@ export function createAccountStandInInstanceSource({
       }
       let profile: PersonalStandInSettings
       try {
-        profile = await api.personalGet(userId, targetDeviceId, { deviceSettingsOnly: true })
+        profile = await api.personalGet(userId, targetDeviceId, {
+          deviceSettingsOnly: true,
+          includeReadinessRevision: true,
+        })
       } catch (cause) {
         if (current()) publishReadFailure(target, pendingStop, cause)
         return
@@ -691,7 +694,10 @@ export function createAccountStandInInstanceSource({
       const profile =
         revision !== undefined && revision === previous.readinessRevision
           ? previous
-          : await api.personalGet(target.userId, target.deviceId, { deviceSettingsOnly: true })
+          : await api.personalGet(target.userId, target.deviceId, {
+              deviceSettingsOnly: true,
+              includeReadinessRevision: true,
+            })
       if (!current()) return
       if (profile.lifecycle?.status || profile.executionDeviceId !== previous.executionDeviceId) {
         await read()

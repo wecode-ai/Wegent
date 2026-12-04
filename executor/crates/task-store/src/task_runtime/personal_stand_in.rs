@@ -838,18 +838,21 @@ impl LocalTaskStore {
         user: i64,
         device: &str,
         route: Option<&str>,
+        include_revision: bool,
     ) -> Result<Value, TaskRuntimeError> {
         let mut readiness = boundaries::OrderedReadiness::new(device, route);
         let mut connection = self.connection()?;
         let transaction = connection.transaction_with_behavior(TransactionBehavior::Deferred)?;
         let (mut settings, _) =
             personal_snapshot_with_readiness(&transaction, user, device, Some(&mut readiness))?;
-        settings["readinessRevision"] = json!(boundaries::readiness_revision(
-            &transaction,
-            user,
-            device,
-            route
-        )?);
+        if include_revision {
+            settings["readinessRevision"] = json!(boundaries::readiness_revision(
+                &transaction,
+                user,
+                device,
+                route
+            )?);
+        }
         transaction.commit()?;
         readiness.apply(&mut settings);
         Ok(settings)

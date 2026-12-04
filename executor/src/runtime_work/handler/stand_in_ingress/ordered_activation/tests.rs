@@ -515,7 +515,7 @@ async fn resumed_git_transfer_uses_confirmed_cursor_until_its_boundary_commits()
     let role = json!({"id":"@primary","executionDeviceId":"mac"});
     let read = || {
         store
-            .read_personal_stand_in_with_readiness(7, "mac", None)
+            .read_personal_stand_in_with_readiness(7, "mac", None, false)
             .unwrap()
     };
     assert_eq!(read()["initializingSources"], json!(["owner/repo"]));

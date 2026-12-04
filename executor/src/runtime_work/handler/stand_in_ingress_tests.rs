@@ -106,10 +106,15 @@ fn resumed_mailbox_retries_initialization_before_collecting_events() {
             .await
             .unwrap();
         assert_eq!(pending["initializingSources"], json!(["Mailbox"]));
-        assert!(pending["readinessRevision"].is_string());
+        assert!(pending.get("readinessRevision").is_none());
+        let with_revision = handler
+            .personal_stand_in_settings(json!({"userId":7,"includeReadinessRevision":true}), false)
+            .await
+            .unwrap();
+        assert!(with_revision["readinessRevision"].is_string());
         assert_eq!(
             before_retry,
-            json!({"readinessRevision":pending["readinessRevision"]})
+            json!({"readinessRevision":with_revision["readinessRevision"]})
         );
         let mut edit = pending;
         edit["primary"]["prompt"] = json!("A new instruction while the mailbox is unavailable");
@@ -143,7 +148,7 @@ fn resumed_mailbox_retries_initialization_before_collecting_events() {
         ));
         assert!(store.stand_in_source_errors(7, &saved).unwrap().is_empty());
         let ready = handler
-            .personal_stand_in_settings(json!({"userId":7}), false)
+            .personal_stand_in_settings(json!({"userId":7,"includeReadinessRevision":true}), false)
             .await
             .unwrap();
         assert!(ready.get("initializingSources").is_none());

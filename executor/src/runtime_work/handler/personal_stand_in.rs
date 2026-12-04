@@ -928,7 +928,12 @@ impl RuntimeWorkRpcHandler {
                 return Ok(json!({"readinessRevision":readiness_revision}));
             }
             let mut settings = store
-                .read_personal_stand_in_with_readiness(user, &self.device_id, route.as_deref())
+                .read_personal_stand_in_with_readiness(
+                    user,
+                    &self.device_id,
+                    route.as_deref(),
+                    payload["includeReadinessRevision"] == true,
+                )
                 .map_err(settings_error)?;
             if payload["checkTeamCopy"] == true {
                 settings["teamCopyVersion"] = json!(1);

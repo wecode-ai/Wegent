@@ -603,6 +603,7 @@ export interface StandInExecutorApi {
     deviceId: string,
     options?: {
       deviceSettingsOnly?: boolean
+      includeReadinessRevision?: boolean
       roleDirectory?: boolean
       includeTeams?: boolean
       promptTeamRoleId?: string
@@ -995,6 +996,7 @@ export function createStandInExecutorApi(
         userId,
         deviceId,
         Boolean(options?.includeTeams),
+        Boolean(options?.includeReadinessRevision),
         options?.promptTeamRoleId,
         options?.exportTeamRoleId,
       ])
@@ -1006,6 +1008,7 @@ export function createStandInExecutorApi(
           userId,
           ...(options?.promptTeamRoleId ? { promptTeamRoleId: options.promptTeamRoleId } : {}),
           ...(options?.includeTeams ? { includeTeams: true } : {}),
+          ...(options?.includeReadinessRevision ? { includeReadinessRevision: true } : {}),
           ...(options?.exportTeamRoleId ? { exportTeamRoleId: options.exportTeamRoleId } : {}),
         },
         deviceId

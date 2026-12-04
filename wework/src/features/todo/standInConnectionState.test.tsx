@@ -6,6 +6,7 @@ import type { PersonalAssistantAccount } from '@/api/personalAssistantAccount'
 import { ApiError } from '@/api/http'
 import { newStandInPrimaryRole, type PersonalStandInSettings } from '@/api/personalStandIn'
 import {
+  createStandInExecutorApi,
   isStandInBindingOwner,
   type StandInExecutorApi,
   type StandInInboxWork,
@@ -136,6 +137,20 @@ it('shows stopped roles assigned to a native alias of the selected Executor', as
   )
   expect(await screen.findByTestId('stand-in-inactive-edit-role-matching')).toBeEnabled()
   expect(screen.queryByTestId('stand-in-inactive-edit-role-other')).not.toBeInTheDocument()
+})
+
+it('keeps ordinary settings reads separate from reads that request readiness metadata', async () => {
+  const request = vi.fn().mockResolvedValue({ version: 4 })
+  const api = createStandInExecutorApi(request)
+  const ordinary = api.personalGet(1, 'local')
+  const readiness = api.personalGet(1, 'local', { includeReadinessRevision: true })
+  expect(api.personalGet(1, 'local')).toBe(ordinary)
+  expect(api.personalGet(1, 'local', { includeReadinessRevision: true })).toBe(readiness)
+  await Promise.all([ordinary, readiness])
+  expect(request.mock.calls).toEqual([
+    ['runtime.stand_in.personal.get', { userId: 1 }, 'local'],
+    ['runtime.stand_in.personal.get', { userId: 1, includeReadinessRevision: true }, 'local'],
+  ])
 })
 
 it.each(['ready', 'stopped', 'moved', 'moved while offline'] as const)(
@@ -1545,7 +1560,10 @@ it('shares offline stopping state across clients, guards stale stops, and recove
     devices: onlineDevices,
   })
   await waitFor(() =>
-    expect(personalGet).toHaveBeenCalledWith(1, 'cloud-2', { deviceSettingsOnly: true })
+    expect(personalGet).toHaveBeenCalledWith(1, 'cloud-2', {
+      deviceSettingsOnly: true,
+      includeReadinessRevision: true,
+    })
   )
   await waitFor(() =>
     expect(afterReload.result.current.binding!.version).toBeGreaterThan(beforeReconnectVersion)
