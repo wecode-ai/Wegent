@@ -134,7 +134,7 @@ impl RuntimeWorkRpcHandler {
         if let Err(error) = self.validate_automatic_turn(&turn).await {
             let _ =
                 self.with_reservation_owner(&turn.local_task_id, turn.reservation_owner(), || {
-                    self.retain_failed_runtime_task(&turn.local_task_id, &error);
+                    self.retain_failed_automatic_result_start(&turn, &error);
                 });
             self.finish_prepared_command(&turn, super::command_journal::CommandState::Failed)
                 .await;
@@ -145,7 +145,7 @@ impl RuntimeWorkRpcHandler {
         {
             let _ =
                 self.with_reservation_owner(&turn.local_task_id, turn.reservation_owner(), || {
-                    self.retain_failed_runtime_task(&turn.local_task_id, &error);
+                    self.retain_failed_automatic_result_start(&turn, &error);
                 });
             self.finish_prepared_command(&turn, super::command_journal::CommandState::Failed)
                 .await;

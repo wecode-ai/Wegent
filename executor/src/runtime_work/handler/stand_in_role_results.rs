@@ -169,11 +169,27 @@ impl<'a> RoleChildrenIndex<'a> {
 }
 
 impl RuntimeWorkRpcHandler {
+    pub(super) fn assistant_task_has_unprocessed_children(
+        &self,
+        task: &RuntimeTaskLink,
+        user: i64,
+    ) -> bool {
+        super::super::stand_in_task_permissions::assistant_child_creation_allowed(
+            task,
+            &self.device_id,
+        ) && self
+            .store
+            .assistant_children_need_results(task, &self.device_id, user)
+    }
+
     pub(super) fn role_task_has_unprocessed_children(
         &self,
         task: &RuntimeTaskLink,
         user: i64,
     ) -> bool {
+        if self.assistant_task_has_unprocessed_children(task, user) {
+            return true;
+        }
         RoleChildrenIndex::new(self, user).has_unprocessed_children(task, |root| {
             LocalTaskStore::open(self.task_store_path.as_ref()).and_then(|store| {
                 store.role_completion_requests_for_roots(user, &self.device_id, &[root])

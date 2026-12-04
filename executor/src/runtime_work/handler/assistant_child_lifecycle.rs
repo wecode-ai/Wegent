@@ -24,10 +24,6 @@ pub(super) fn stamp_initial_command(task: &str, request: &mut ExecutionRequest) 
     );
 }
 
-pub(super) fn has_initial_intent(link: &RuntimeTaskLink) -> bool {
-    link.runtime_handle[ASSISTANT_CHILD_INITIAL].is_object()
-}
-
 fn restored_initial_turn(link: &RuntimeTaskLink) -> Option<SpawnTurnRequest> {
     let initial = &link.runtime_handle[ASSISTANT_CHILD_INITIAL];
     if matches!(link.status.as_str(), "cancelled" | "archived") || link.thread_id.is_some() {
@@ -68,40 +64,59 @@ impl RuntimeWorkRpcHandler {
             // Account initialization can complete after Runtime startup.
             return;
         };
-        let pending = std::mem::take(
-            &mut *self
-                .assistant_child_recovery
-                .lock()
-                .expect("assistant recovery poisoned"),
-        );
+        let Some(pending) = self
+            .assistant_child_recovery
+            .lock()
+            .expect("assistant recovery poisoned")
+            .remove(&user)
+        else {
+            return;
+        };
         let handler = self.clone();
         tokio::spawn(async move {
-            for id in pending {
-                let gate = handler.task_send_gate(&format!("assistant-child:{id}"));
-                let _guard = gate.lock().await;
-                let current_user = handler
-                    .backend_connection_snapshot()
-                    .ok()
-                    .flatten()
-                    .and_then(|current| Self::local_connection_user(&current).ok());
-                if current_user != Some(user) {
-                    // A changed account must never start the old account's work.
-                    break;
-                }
-                if handler.has_assistant_child_command(&id) {
-                    continue;
-                }
-                let Some(child) = handler.local_task_link(&id).filter(|link| {
-                    link.runtime_handle["origin"]["userId"] == user
-                        && restored_initial_turn(link).is_some()
-                }) else {
-                    continue;
-                };
-                if let Err(error) = handler.resume_assistant_child_initial(&child).await {
-                    handler.retain_failed_assistant_child_start(&id, &error);
-                }
-            }
+            handler
+                .recover_interrupted_assistant_children(user, pending)
+                .await;
         });
+    }
+
+    async fn recover_interrupted_assistant_children(&self, user: i64, pending: BTreeSet<String>) {
+        let mut pending = pending.into_iter();
+        while let Some(id) = pending.next() {
+            let gate = self.assistant_child_gate(&id);
+            let _guard = gate.lock().await;
+            let current_user = self
+                .backend_connection_snapshot()
+                .ok()
+                .flatten()
+                .and_then(|current| Self::local_connection_user(&current).ok());
+            if current_user != Some(user) {
+                self.assistant_child_recovery
+                    .lock()
+                    .expect("assistant recovery poisoned")
+                    .entry(user)
+                    .or_default()
+                    .extend(std::iter::once(id).chain(pending));
+                // Recheck after parking so reconnect cannot miss an empty batch.
+                self.spawn_interrupted_assistant_child_recovery();
+                return;
+            }
+            if self.has_assistant_child_command(&id) {
+                continue;
+            }
+            let Some(child) = self
+                .local_task_link(&id)
+                .filter(|link| link.runtime_handle["origin"]["userId"] == user)
+            else {
+                continue;
+            };
+            if restored_initial_turn(&child).is_none() {
+                continue;
+            }
+            if let Err(error) = self.resume_assistant_child_initial(&child).await {
+                self.retain_failed_assistant_child_start(&id, &error);
+            }
+        }
     }
 
     pub(super) fn has_assistant_child_command(&self, task: &str) -> bool {
@@ -277,7 +292,7 @@ mod tests {
         handler.store = RuntimeWorkStore::new(root.path().join("index.json"));
         assert_eq!(
             handler.store.pending_assistant_child_starts(),
-            vec!["child"]
+            BTreeMap::from([(7, BTreeSet::from(["child".to_owned()]))])
         );
         assert!(!handler.has_assistant_child_command("child"));
         let recovered = restored_initial_turn(&handler.local_task_link("child").unwrap()).unwrap();
@@ -366,11 +381,131 @@ mod tests {
                 scheduler.queued_turns[0].request.extra["runtime_command_id"],
                 delivery["commandId"]
             );
+            assert!(matches!(
+                StandInPermissionSource::from_queued_request(&scheduler.queued_turns[0].request),
+                StandInPermissionSource::SavedTask
+            ));
         }
         assert!(handler.finish_local_task_execution("parent", execution));
         handler
             .store
             .update_task("parent", |parent| parent.status = "archived".into());
         assert!(handler.stand_in_result_delivery(&child).is_none());
+    }
+
+    #[tokio::test]
+    async fn assistant_child_outcome_waits_for_each_direct_result_turn() {
+        use super::super::stand_in_task_results::{
+            stand_in_result_command, ASSISTANT_RESULT_CHILD,
+        };
+        let (_root, handler) = setup();
+        handler
+            .store
+            .admit_assistant_child(task("grandchild", "child"))
+            .unwrap();
+        for id in ["parent", "child"] {
+            handler.store.update_task(id, |link| {
+                link.thread_id = Some(format!("{id}-thread"));
+                link.status = "done".into();
+                link.completed_at = Some(2);
+            });
+            handler.record_stand_in_completion_outbox(id, "done");
+        }
+        let parent = handler.local_task_link("parent").unwrap();
+        assert_eq!(
+            handler.role_completion(&parent, 7).await.unwrap()["status"],
+            "running"
+        );
+        let child = handler.local_task_link("child").unwrap();
+        assert!(handler.stand_in_result_delivery(&child).is_none());
+
+        handler.store.update_task("grandchild", |link| {
+            link.status = "done".into();
+            link.completed_at = Some(3);
+        });
+        handler.record_stand_in_completion_outbox("grandchild", "done");
+        let grandchild = handler.local_task_link("grandchild").unwrap();
+        let command = stand_in_result_command(&grandchild, 3, "done");
+        assert!(handler
+            .store
+            .record_assistant_result_receipt("grandchild", &command, false)
+            .unwrap());
+        assert!(
+            handler.stand_in_result_delivery(&child).is_none(),
+            "Queue acceptance alone cannot settle the branch"
+        );
+        handler.store.update_task("child", |link| {
+            link.completed_at = Some(4);
+            link.runtime_handle["executionRequest"][ASSISTANT_RESULT_CHILD] = json!("grandchild");
+            link.runtime_handle["executionRequest"]["runtime_command_id"] = json!(command);
+        });
+        handler.record_stand_in_completion_outbox("child", "done");
+        let child = handler.local_task_link("child").unwrap();
+        let payload = handler.stand_in_result_delivery(&child).unwrap();
+        assert_eq!(payload["taskId"], "parent");
+        assert_eq!(
+            handler.role_completion(&parent, 7).await.unwrap()["status"],
+            "running"
+        );
+        handler.store.update_task("parent", |link| {
+            link.completed_at = Some(5);
+            link.runtime_handle["executionRequest"][ASSISTANT_RESULT_CHILD] = json!("child");
+            link.runtime_handle["executionRequest"]["runtime_command_id"] =
+                payload["commandId"].clone();
+        });
+        handler.record_stand_in_completion_outbox("parent", "done");
+        let parent = handler.local_task_link("parent").unwrap();
+        assert_eq!(
+            handler.role_completion(&parent, 7).await.unwrap()["status"],
+            "done"
+        );
+
+        handler
+            .store
+            .admit_assistant_child(task("late-child", "parent"))
+            .unwrap();
+        handler.store.update_task("late-child", |link| {
+            link.status = "done".into();
+            link.completed_at = Some(6);
+        });
+        let completed = handler.local_task_link("late-child").unwrap();
+        let payload = handler.stand_in_result_delivery(&completed).unwrap();
+        let mut request = runtime_event_request_from_link(&parent);
+        request
+            .extra
+            .insert(ASSISTANT_RESULT_CHILD.into(), json!("late-child"));
+        request
+            .extra
+            .insert("runtime_command_id".into(), payload["commandId"].clone());
+        let turn = SpawnTurnRequest::new("parent".into(), "codex".into(), request);
+        handler.retain_failed_automatic_result_start(
+            &turn,
+            &AppIpcError::new("permission_denied", "Configuration changed"),
+        );
+        let parent = handler.local_task_link("parent").unwrap();
+        let outcome = handler.role_completion(&parent, 7).await.unwrap();
+        assert_eq!(outcome["status"], "failed");
+        assert_eq!(outcome["errorCode"], "permission_denied");
+        assert!(parent.runtime_handle["standInResult"]["turnId"].is_null());
+    }
+
+    #[tokio::test]
+    async fn assistant_child_restart_keeps_unprocessed_tasks_while_disconnected() {
+        let (_root, handler) = setup();
+        handler
+            .store
+            .admit_assistant_child(task("second", "parent"))
+            .unwrap();
+        let mut pending = handler.store.pending_assistant_child_starts();
+        let expected = pending.remove(&7).unwrap();
+        assert_eq!(expected.len(), 2);
+        handler
+            .recover_interrupted_assistant_children(7, expected.clone())
+            .await;
+        assert_eq!(
+            handler.assistant_child_recovery.lock().unwrap().get(&7),
+            Some(&expected)
+        );
+        assert!(!handler.has_assistant_child_command("child"));
     }
 }

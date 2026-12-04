@@ -1,7 +1,113 @@
 //! Persist a child admission before publishing it without rewriting unrelated tasks.
+use super::super::handler::stand_in_task_results::{
+    has_result_recipient, stand_in_result_command, stand_in_result_completion,
+    ASSISTANT_RESULT_CHILD,
+};
+use super::super::stand_in_task_permissions::{ASSISTANT_CHILD_CREATION, ASSISTANT_CHILD_INITIAL};
 use super::*;
 use crate::local::app_ipc::AppIpcError;
+use fs2::FileExt;
 use sha2::{Digest, Sha256};
+
+pub(super) const ASSISTANT_CHILD_PROCESSED_RESULT: &str = "assistantChildProcessedResult";
+
+fn has_result_command(link: &RuntimeTaskLink, command: &str) -> bool {
+    stand_in_result_completion(link).is_some_and(|(status, completed)| {
+        command == stand_in_result_command(link, completed, status)
+    })
+}
+
+pub(super) fn assistant_result_processed(link: &RuntimeTaskLink) -> bool {
+    link.runtime_handle[ASSISTANT_CHILD_PROCESSED_RESULT]
+        .as_str()
+        .is_some_and(|command| has_result_command(link, command))
+}
+
+pub(super) fn assistant_start_owner(link: &RuntimeTaskLink) -> Option<i64> {
+    if link.thread_id.is_some()
+        || matches!(link.status.as_str(), "archived" | "cancelled" | "failed")
+        || !link.runtime_handle[ASSISTANT_CHILD_INITIAL].is_object()
+    {
+        return None;
+    }
+    link.runtime_handle["origin"]["userId"].as_i64()
+}
+
+pub(super) fn pending_result(link: &RuntimeTaskLink) -> bool {
+    link.status != "archived"
+        && link.interaction_status.is_none()
+        && has_result_recipient(link)
+        && stand_in_result_completion(link).is_some_and(|(status, completed)| {
+            !link.runtime_handle["standInResultReceipt"].is_string()
+                || link.runtime_handle["standInResultReceipt"]
+                    != stand_in_result_command(link, completed, status)
+        })
+}
+
+impl RuntimeWorkIndex {
+    pub(super) fn apply_assistant_result_consumption(&mut self, parent_id: &str) -> bool {
+        let Some(parent) = self.tasks.get(parent_id) else {
+            return false;
+        };
+        let request = &parent.runtime_handle["executionRequest"];
+        let Some(id) = request[ASSISTANT_RESULT_CHILD].as_str() else {
+            return false;
+        };
+        let Some(command) = request["runtime_command_id"].as_str() else {
+            return false;
+        };
+        let Some(device) = parent.runtime_handle["origin"]["deviceId"].as_str() else {
+            return false;
+        };
+        let Some(child) = self.tasks.get(id) else {
+            return false;
+        };
+        if stand_in_result_completion(parent).is_none()
+            || parent.runtime_handle["standInResult"]["generation"]["commandId"] != command
+            || child.runtime_handle[ASSISTANT_CHILD_PROCESSED_RESULT] == command
+            || !has_result_command(child, command)
+            || !super::super::stand_in_task_permissions::assistant_child_of(child, parent, device)
+        {
+            return false;
+        }
+        let id = id.to_owned();
+        let command = command.to_owned();
+        let previous = RoleChildKey::from_task(child);
+        self.tasks.update(&id, |child| {
+            let before = MetadataSnapshot::capture(child);
+            child.runtime_handle[ASSISTANT_CHILD_PROCESSED_RESULT] = Value::String(command);
+            before.advance(child);
+        });
+        self.update_role_child_task(&id, previous, None);
+        true
+    }
+
+    pub(super) fn update_assistant_task_indexes(&mut self, id: &str, previous_start: Option<i64>) {
+        let link = self.tasks.get(id);
+        let start = link.and_then(assistant_start_owner);
+        if previous_start != start {
+            if let Some(owner) = previous_start {
+                if let Entry::Occupied(mut entry) = self.assistant_child_starts.entry(owner) {
+                    entry.get_mut().remove(id);
+                    if entry.get().is_empty() {
+                        entry.remove();
+                    }
+                }
+            }
+            if let Some(owner) = start {
+                self.assistant_child_starts
+                    .entry(owner)
+                    .or_default()
+                    .insert(id.to_owned());
+            }
+        }
+        if link.is_some_and(pending_result) {
+            self.pending_results.insert(id.to_owned());
+        } else {
+            self.pending_results.remove(id);
+        }
+    }
+}
 
 #[derive(Default)]
 pub(super) struct AssistantAdmissions {
@@ -22,6 +128,50 @@ impl AssistantAdmissions {
 }
 
 impl RuntimeWorkStore {
+    pub(super) fn lock_snapshot_publication(&self) -> io::Result<fs::File> {
+        let lock = self.index_path.with_extension("snapshot.lock");
+        let parent = lock
+            .parent()
+            .filter(|path| !path.as_os_str().is_empty())
+            .unwrap_or(Path::new("."));
+        create_durable_directory(parent)?;
+        let file = fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(lock)?;
+        FileExt::lock_exclusive(&file)?;
+        Ok(file)
+    }
+
+    pub(super) fn include_peer_assistant_children(
+        &self,
+        index: &mut RuntimeWorkIndex,
+        removed_task: Option<&str>,
+    ) {
+        let signature = index_file_signature(&self.index_path);
+        if self
+            .index_signature
+            .lock()
+            .is_ok_and(|saved| *saved == signature)
+        {
+            return;
+        }
+        // Another Runtime may have compacted a child while this writer was
+        // preparing an unrelated change. Carry those committed children forward.
+        let persisted = read_persisted_index_from_path(&self.index_path);
+        for (id, task) in persisted.tasks {
+            if task.runtime_handle[ASSISTANT_CHILD_CREATION] == true
+                && removed_task != Some(id.as_str())
+                && !index.tasks.contains_key(&id)
+                && !index.deleted_archived_task_ids.contains_key(&id)
+            {
+                index.insert_task(task.into_runtime());
+            }
+        }
+    }
+
     pub(crate) fn admit_assistant_child(
         &self,
         mut child: RuntimeTaskLink,
@@ -43,7 +193,24 @@ impl RuntimeWorkStore {
             .write_lock
             .lock()
             .map_err(|_| write_failed(poisoned()))?;
+        let directory = admission_dir(&self.index_path);
+        let _admission = self.lock_snapshot_publication().map_err(write_failed)?;
         let mut index = self.index.lock().map_err(|_| write_failed(poisoned()))?;
+        let path = admission_path(&self.index_path, &child.local_task_id);
+        if index.tasks.contains_key(&child.local_task_id)
+            || index
+                .deleted_archived_task_ids
+                .contains_key(&child.local_task_id)
+            || path.try_exists().map_err(write_failed)?
+            || compacted_admission_path(&self.index_path, &child.local_task_id)
+                .try_exists()
+                .map_err(write_failed)?
+        {
+            return Err(AppIpcError::new(
+                "conflict",
+                "Assistant child already exists",
+            ));
+        }
         let allowed = index.tasks.get(parent_id).is_some_and(|parent| {
             super::super::stand_in_task_permissions::assistant_child_initial_authorized(
                 &child, parent, device,
@@ -56,32 +223,24 @@ impl RuntimeWorkStore {
             .assistant_admissions
             .lock()
             .map_err(|_| write_failed(poisoned()))?;
+        let was_current = !admissions.changed_on_disk(&self.index_path);
         index.advance_task_revision(&mut child);
         let data = serde_json::to_vec(&PersistedRuntimeTask::from_runtime(&child))
             .map_err(io::Error::from)
             .map_err(write_failed)?;
-        let directory = admission_dir(&self.index_path);
-        if !directory.is_dir() {
-            fs::create_dir_all(&directory).map_err(write_failed)?;
-            let parent = directory
-                .parent()
-                .filter(|path| !path.as_os_str().is_empty());
-            persistence::sync_parent_directory(parent.unwrap_or(Path::new(".")))
-                .map_err(write_failed)?;
-        }
-        atomic_write_file(
-            &admission_path(&self.index_path, &child.local_task_id),
-            &data,
-        )
-        .map_err(write_failed)?;
+        create_durable_directory(&directory).map_err(write_failed)?;
+        atomic_write_file(&path, &data).map_err(write_failed)?;
         admissions.ids.insert(child.local_task_id.clone());
-        // Publishing one record cannot establish the state of the whole
-        // directory when another Runtime may also be admitting children.
-        admissions.invalidate_directory_view();
+        if was_current {
+            admissions.signature = index_file_signature(&directory);
+        } else {
+            admissions.invalidate_directory_view();
+        }
         self.enqueue_stand_in(super::super::stand_in_telemetry::snapshot(&child));
         index.insert_task(child);
         drop(index);
         drop(admissions);
+        drop(_admission);
         drop(_write);
         self.flush_stand_in();
         Ok(())
@@ -140,52 +299,122 @@ impl RuntimeWorkStore {
         })
     }
 
-    pub(crate) fn pending_assistant_child_starts(&self) -> Vec<String> {
+    pub(crate) fn pending_assistant_child_starts(&self) -> BTreeMap<i64, BTreeSet<String>> {
         self.index
             .lock()
             .ok()
-            .map(|index| {
-                index
-                    .tasks
+            .map(|index| index.assistant_child_starts.clone())
+            .unwrap_or_default()
+    }
+
+    pub(in crate::runtime_work) fn pending_stand_in_result_tasks(&self) -> Vec<RuntimeTaskLink> {
+        const BATCH_SIZE: usize = 32;
+        self.refresh_index_state(false);
+        let (Ok(index), Ok(mut cursor)) = (self.index.lock(), self.result_cursor.lock()) else {
+            return Vec::new();
+        };
+        use std::ops::Bound::{Excluded, Unbounded};
+        let from = cursor
+            .as_ref()
+            .map_or(Unbounded, |id| Excluded(id.as_str()));
+        let mut ids = index.pending_results.range::<str, _>((from, Unbounded));
+        let tasks: Vec<_> = ids
+            .by_ref()
+            .take(BATCH_SIZE)
+            .filter_map(|id| index.tasks.get(id).map(RuntimeTaskLink::list_summary))
+            .collect();
+        *cursor = if ids.next().is_some() {
+            tasks.last().map(|task| task.local_task_id.clone())
+        } else {
+            None
+        };
+        tasks
+    }
+
+    pub(in crate::runtime_work) fn assistant_result_receipt(&self, child: &str) -> Option<String> {
+        fs::read_to_string(assistant_receipt_path(&self.index_path, child)).ok()
+    }
+
+    pub(in crate::runtime_work) fn record_assistant_result_receipt(
+        &self,
+        child: &str,
+        command: &str,
+        already_durable: bool,
+    ) -> io::Result<bool> {
+        self.refresh_task_from_disk(child);
+        if !self
+            .read_loaded_task(child, |link| {
+                link.runtime_handle[ASSISTANT_CHILD_CREATION] == true
+                    && has_result_command(link, command)
+            })
+            .unwrap_or(false)
+        {
+            return Ok(false);
+        }
+        if !already_durable {
+            let path = assistant_receipt_path(&self.index_path, child);
+            create_durable_directory(path.parent().expect("result receipt directory"))?;
+            atomic_write_file(&path, command.as_bytes())?;
+        }
+        let mut index = self
+            .index
+            .lock()
+            .map_err(|_| io::Error::other("Runtime index lock is poisoned"))?;
+        let Some(link) = index.tasks.get(child) else {
+            return Ok(false);
+        };
+        if link.runtime_handle[ASSISTANT_CHILD_CREATION] != true
+            || !has_result_command(link, command)
+        {
+            return Ok(false);
+        }
+        index.tasks.update(child, |link| {
+            link.runtime_handle["standInResultReceipt"] = Value::String(command.to_owned());
+        });
+        index.pending_results.remove(child);
+        Ok(true)
+    }
+
+    pub(super) fn admissions_in_snapshot(&self, index: &RuntimeWorkIndex) -> Vec<String> {
+        self.assistant_admissions
+            .lock()
+            .ok()
+            .map(|admissions| {
+                admissions
+                    .ids
                     .iter()
-                    .filter(|(_, link)| {
-                        link.thread_id.is_none()
-                            && !matches!(link.status.as_str(), "archived" | "cancelled")
-                            && link.runtime_handle
-                                [super::super::stand_in_task_permissions::ASSISTANT_CHILD_INITIAL]
-                                .is_object()
-                    })
-                    .map(|(id, _)| id.clone())
+                    .filter(|id| index.tasks.contains_key(id.as_str()))
+                    .cloned()
                     .collect()
             })
             .unwrap_or_default()
     }
 
-    // The writer lock is held, and the snapshot already includes every pending
-    // admission. An interrupted compaction can safely replay its records.
-    pub(super) fn compact_assistant_admissions(&self) {
+    // A reader can discover another admission while the snapshot is being synced.
+    // Compact only those records included in that exact snapshot. The caller
+    // holds the cross-Runtime snapshot publication lock.
+    pub(super) fn compact_assistant_admissions(&self, included: Vec<String>) {
+        if included.is_empty() {
+            return;
+        }
         let Ok(mut admissions) = self.assistant_admissions.lock() else {
             return;
         };
-        if admissions.ids.is_empty() {
-            return;
-        }
-        let removed: Vec<_> = admissions
-            .ids
-            .iter()
-            .filter(
-                |id| match fs::remove_file(admission_path(&self.index_path, id)) {
-                    Ok(()) => true,
-                    Err(error) => error.kind() == io::ErrorKind::NotFound,
-                },
-            )
-            .cloned()
+        let directory = admission_dir(&self.index_path);
+        let was_current = !admissions.changed_on_disk(&self.index_path);
+        let removed: Vec<_> = included
+            .into_iter()
+            .filter(|id| compact_admission_record(&self.index_path, id).is_ok())
             .collect();
         if persistence::sync_parent_directory(&admission_dir(&self.index_path)).is_ok() {
             for id in removed {
                 admissions.ids.remove(&id);
             }
-            admissions.signature = index_file_signature(&admission_dir(&self.index_path));
+            if was_current {
+                admissions.signature = index_file_signature(&directory);
+            } else {
+                admissions.invalidate_directory_view();
+            }
         }
     }
 
@@ -237,6 +466,44 @@ fn admission_dir(index_path: &Path) -> PathBuf {
 
 fn admission_path(index_path: &Path, id: &str) -> PathBuf {
     admission_dir(index_path).join(format!("{:x}.json", Sha256::digest(id.as_bytes())))
+}
+
+fn compacted_admission_path(index_path: &Path, id: &str) -> PathBuf {
+    index_path
+        .with_extension("assistant-creation-claims")
+        .join(format!("{:x}", Sha256::digest(id.as_bytes())))
+}
+
+fn create_durable_directory(directory: &Path) -> io::Result<()> {
+    if !directory.is_dir() {
+        fs::create_dir_all(directory)?;
+        persistence::sync_parent_directory(
+            directory
+                .parent()
+                .filter(|path| !path.as_os_str().is_empty())
+                .unwrap_or(Path::new(".")),
+        )?;
+    }
+    Ok(())
+}
+
+fn compact_admission_record(index_path: &Path, id: &str) -> io::Result<()> {
+    // Keep the task identity reserved across index compaction and journal eviction.
+    let claim = compacted_admission_path(index_path, id);
+    if !claim.try_exists()? {
+        create_durable_directory(claim.parent().expect("creation claim directory"))?;
+        atomic_write_file(&claim, b"")?;
+    }
+    match fs::remove_file(admission_path(index_path, id)) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        result => result,
+    }
+}
+
+fn assistant_receipt_path(index_path: &Path, id: &str) -> PathBuf {
+    index_path
+        .with_extension("assistant-result-receipts")
+        .join(format!("{:x}", Sha256::digest(id.as_bytes())))
 }
 
 #[cfg(test)]
@@ -335,7 +602,32 @@ mod tests {
         );
         assert_eq!(child.runtime_handle["assistantChildCreation"], true);
         reopened.delete_task("child").unwrap();
-        assert!(RuntimeWorkStore::new(path).get_task("child").is_none());
+        let reopened = RuntimeWorkStore::new(path);
+        assert!(reopened.get_task("child").is_none());
+        assert_eq!(
+            reopened
+                .admit_assistant_child(delegated_task("child", "parent"))
+                .unwrap_err()
+                .code,
+            "conflict"
+        );
         assert!(peer.get_task("child").is_none());
+    }
+
+    #[test]
+    fn assistant_child_compaction_survives_an_unrelated_stale_peer_snapshot() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("index.json");
+        let writer = RuntimeWorkStore::new(path.clone());
+        writer.upsert_task(delegated_task("parent", "owner"));
+        let peer = RuntimeWorkStore::new(path.clone());
+        writer
+            .admit_assistant_child(delegated_task("child", "parent"))
+            .unwrap();
+        writer.persist_current_index();
+        assert!(!admission_path(&path, "child").exists());
+        assert!(peer.read_loaded_task("child", |_| ()).is_none());
+        peer.persist_current_index();
+        assert!(RuntimeWorkStore::new(path).get_task("child").is_some());
     }
 }

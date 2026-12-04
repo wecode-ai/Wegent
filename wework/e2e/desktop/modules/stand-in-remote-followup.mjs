@@ -22,6 +22,7 @@ const grandchildWork = 'REMOTE_FOLLOWUP_CONTROL_GRANDCHILD_WORK'
 const grandchildDone = 'REMOTE_FOLLOWUP_CONTROL_GRANDCHILD_DONE'
 const grandchildReported = 'REMOTE_FOLLOWUP_CONTROL_GRANDCHILD_REPORTED'
 const firstDone = 'REMOTE_FOLLOWUP_PWD_DONE'
+const ownerReported = 'REMOTE_FOLLOWUP_OWNER_RECEIVED_GRANDCHILD_RESULT'
 const nextDone = 'REMOTE_FOLLOWUP_LS_DONE'
 
 /** Drive two real turns and compare the execution address and native thread. */
@@ -50,30 +51,55 @@ export function standInRemoteFollowup(deviceId) {
     return { id: receipt.taskId }
   }
 
+  function readChildResult(body, task, call, evidence, conclusion) {
+    if (!requestContainsToolOutput(body, call)) {
+      return mcpToolRequestEvents(body, {
+        toolName: 'read_task',
+        directToolName: 'mcp__wework_stand_in__read_task',
+        argumentsValue: { taskId: task },
+        toolCallId: call,
+        searchCallId: `${call}-search`,
+      }).events
+    }
+    assert.ok(readMcpToolOutput(body, call).includes(evidence))
+    return [assistantMessage(conclusion)]
+  }
+
   function model(body, latest) {
     if (latest.includes('Wework delegated task result:')) {
       if (grandchildTaskId && latest.includes(`taskId=${grandchildTaskId},`)) {
-        const id = 'remote-grandchild-result'
-        if (!requestContainsToolOutput(body, id)) {
-          return mcpToolRequestEvents(body, {
-            toolName: 'read_task',
-            directToolName: 'mcp__wework_stand_in__read_task',
-            argumentsValue: { taskId: grandchildTaskId },
-            toolCallId: id,
-            searchCallId: `${id}-search`,
-          }).events
-        }
-        assert.ok(readMcpToolOutput(body, id).includes(grandchildDone))
-        return [assistantMessage(`${childDone} ${grandchildReported}`)]
+        return readChildResult(
+          body,
+          grandchildTaskId,
+          'remote-grandchild-result',
+          grandchildDone,
+          `${childDone} ${grandchildReported} ${grandchildDone}`
+        )
       }
       if (childTaskId && latest.includes(`taskId=${childTaskId},`)) {
-        return [assistantMessage(firstDone)]
+        return readChildResult(
+          body,
+          childTaskId,
+          'remote-child-result',
+          `${grandchildReported} ${grandchildDone}`,
+          `${firstDone} ${grandchildDone}`
+        )
       }
     }
     if (latest.includes('An assistant task on the selected device has finished.')) {
       if (!taskId || !latest.includes(taskId)) return null
-      assert.match(latest, /REMOTE_FOLLOWUP_(PWD|LS)_DONE/)
-      return [assistantMessage(latest.includes(nextDone) ? nextDone : firstDone)]
+      const { content } = JSON.parse(latest)
+      const message =
+        typeof content === 'string'
+          ? content
+          : content.find(part =>
+              part.text?.includes('An assistant task on the selected device has finished.')
+            )?.text
+      assert.ok(message)
+      const outcome = JSON.parse(message.slice(message.indexOf('\n') + 1))
+      if (outcome.conclusion === nextDone) return [assistantMessage(nextDone)]
+      assert.equal(outcome.conclusion, `${firstDone} ${grandchildDone}`)
+      return [assistantMessage(`${ownerReported} ${grandchildDone}`)]
     }
     if (latest.includes(grandchildWork)) return [assistantMessage(grandchildDone)]
     if (latest.includes(childWork)) {
@@ -196,7 +222,7 @@ export function standInRemoteFollowup(deviceId) {
         () => childTaskId,
         'The child task must request native confirmation to create its own child'
       )
-      await waitForReply(firstDone)
+      await waitForReply(ownerReported)
       const original = await until(
         read,
         task => task.status === 'done',

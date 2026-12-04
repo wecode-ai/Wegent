@@ -868,6 +868,7 @@ impl RuntimeWorkRpcHandler {
             link.runtime_handle[ASSISTANT_CHILD_CREATION] = json!(true);
             link.runtime_handle[ASSISTANT_CHILD_INITIAL] = json!({
                 "subtaskId":request.subtask_id, "prompt":request.prompt,
+                "creationFingerprint":payload["assistantChildCreationFingerprint"],
             });
         }
         store_runtime_execution_request(&mut link.runtime_handle, &request);
@@ -1222,6 +1223,14 @@ impl RuntimeWorkRpcHandler {
         &self,
         payload: Value,
     ) -> Result<Value, AppIpcError> {
+        self.send_assistant_child_result(payload, None).await
+    }
+
+    pub(super) async fn send_assistant_child_result(
+        &self,
+        mut payload: Value,
+        child: Option<&RuntimeTaskLink>,
+    ) -> Result<Value, AppIpcError> {
         let task = runtime_task_id(&payload)
             .ok_or_else(|| AppIpcError::new("bad_request", "taskId is required"))?;
         let gate = self.task_send_gate(&task);
@@ -1232,8 +1241,22 @@ impl RuntimeWorkRpcHandler {
         if !self.local_task_link(&task).is_some_and(|link| {
             super::stand_in_role_delegation::owned_role_task(&link, user, &self.device_id)
                 && !matches!(link.status.as_str(), "archived" | "cancelled")
+                && child.is_none_or(|child| {
+                    super::super::stand_in_task_permissions::assistant_child_of(
+                        child,
+                        &link,
+                        &self.device_id,
+                    )
+                })
         }) {
             return Ok(json!({"success": false, "accepted": false, "code": "owner_unavailable"}));
+        }
+        let marker = super::stand_in_task_results::ASSISTANT_RESULT_CHILD;
+        if let Some(fields) = payload.as_object_mut() {
+            fields.remove(marker);
+            if let Some(child) = child {
+                fields.insert(marker.into(), json!(child.local_task_id));
+            }
         }
         let command = super::stand_in_tasks::required(&payload, "commandId")?;
         // The result ID identifies a single child completion across parent profile changes.
@@ -1531,6 +1554,14 @@ impl RuntimeWorkRpcHandler {
                 .unwrap_or_else(|| json!(uuid::Uuid::new_v4().to_string()));
         }
         let existing_link = self.local_task_link(&local_task_id);
+        let assistant_result_child = (activity && from_event)
+            .then(|| {
+                string_field(
+                    &payload,
+                    super::stand_in_task_results::ASSISTANT_RESULT_CHILD,
+                )
+            })
+            .flatten();
         if existing_link
             .as_ref()
             .is_some_and(|link| link.status == "archived" || self.archived_link_is_deleted(link))
@@ -2060,9 +2091,16 @@ impl RuntimeWorkRpcHandler {
                 StandInPermissionSource::OwnerTurn
             }
             Some(OwnerMessage::Direct) => StandInPermissionSource::SavedTask,
-            _ if role_retry_attempt.is_some() => StandInPermissionSource::SavedTask,
+            _ if role_retry_attempt.is_some() || assistant_result_child.is_some() => {
+                StandInPermissionSource::SavedTask
+            }
             _ => StandInPermissionSource::SourcePolicy,
         };
+        let marker = super::stand_in_task_results::ASSISTANT_RESULT_CHILD;
+        request.extra.remove(marker);
+        if let Some(child) = assistant_result_child {
+            request.extra.insert(marker.into(), json!(child));
+        }
         let turn = SpawnTurnRequest {
             // A verified retry already restored its origin and advanced only the attempt.
             // Rebinding at admission would replace it with the preceding attempt.

@@ -390,12 +390,17 @@ sequenceDiagram
     T->>T: Obtain native confirmation and check persisted permissions
     T->>T: Persist child permissions and first command
     opt Runtime restarts before queue admission
-        T->>T: Recover the same first command by ID
+        T->>T: Recover the same first command after the original account reconnects
     end
     T->>T: Check current parent permissions before starting the queued command
     T->>C: Start child with inherited permissions
-    C->>T: Record completion for the direct parent
-    T->>T: Queue the result in the parent and authorize reading the child transcript
+    loop Each direct child finishes and its result is processed
+        C->>T: Record completion for the direct parent
+        T->>T: Queue the result and reload the parent's current task permissions
+        T->>C: Read the verified direct child's visible transcript
+        T->>T: Record that the parent processed this exact result
+    end
+    T->>S: Publish the cloud task's aggregate outcome
 ```
 
 A cloud project binding does not change the dispatch location of a local APP conversation. The existing `/runtime-work/materialize` compiles native or Team intent and checks resource and project execution authority before local Runtime creation or continuation. Both paths share current project/Issue visibility and execute checks; project-only bindings without an Issue also deny Viewer execution. Native credentials remain device-owned; Backend still compiles Team and cloud model configuration. Remote operations retain the APP remote-control policy. An already authorized IM send carries its internal APP messaging grant into original-identity reading, with device ownership still checked; ordinary HTTP reads and sends cannot grant it. Regressions cover authorized IM continuation, ordinary denial, Viewer/revoked/hidden-Issue denial for both creation and continuation, and local APP cloud-project attachment creation, duplicate continuation and UI follow-up.

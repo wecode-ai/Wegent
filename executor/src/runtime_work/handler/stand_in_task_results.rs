@@ -8,6 +8,8 @@ struct IdentityConversationTarget<'a> {
 }
 use sha2::{Digest, Sha256};
 
+pub(in crate::runtime_work) const ASSISTANT_RESULT_CHILD: &str = "assistantResultChild";
+
 pub(super) fn automatic_result_target(user: i64, origin: &Value) -> (String, Option<&str>) {
     use crate::task_runtime::personal_stand_in::DINGTALK_PROVIDER;
 
@@ -31,7 +33,7 @@ pub(super) fn completion_generation(handle: &Value) -> Value {
         "delegation":request["standInDelegation"],"reportTo":request["standInReportTo"]})
 }
 
-pub(super) fn stand_in_result_command(
+pub(in crate::runtime_work) fn stand_in_result_command(
     child: &RuntimeTaskLink,
     completed: i64,
     status: &str,
@@ -57,7 +59,9 @@ pub(super) fn is_stand_in_result_command(command: &Value) -> bool {
     })
 }
 
-pub(super) fn stand_in_result_completion(child: &RuntimeTaskLink) -> Option<(&str, i64)> {
+pub(in crate::runtime_work) fn stand_in_result_completion(
+    child: &RuntimeTaskLink,
+) -> Option<(&str, i64)> {
     let recorded = &child.runtime_handle["standInResult"];
     let (status, completed) = if let Some(status) = recorded["status"].as_str() {
         // A newer command can exist before Codex publishes its next native turn ID.
@@ -71,7 +75,7 @@ pub(super) fn stand_in_result_completion(child: &RuntimeTaskLink) -> Option<(&st
     matches!(status, "done" | "failed" | "cancelled").then_some((status, completed))
 }
 
-fn has_result_recipient(link: &RuntimeTaskLink) -> bool {
+pub(in crate::runtime_work) fn has_result_recipient(link: &RuntimeTaskLink) -> bool {
     let request = &link.runtime_handle["executionRequest"];
     link.runtime_handle["origin"]["type"] == "stand_in_task"
         || request["standInDelegation"].is_object()
@@ -80,7 +84,39 @@ fn has_result_recipient(link: &RuntimeTaskLink) -> bool {
 
 impl RuntimeWorkRpcHandler {
     pub(super) fn record_stand_in_completion_outbox(&self, id: &str, status: &str) {
-        self.store.update_task(id, |link| {
+        self.record_stand_in_completion(id, status, None);
+    }
+
+    pub(super) fn retain_failed_automatic_result_start(
+        &self,
+        turn: &SpawnTurnRequest,
+        error: &AppIpcError,
+    ) {
+        if !turn.request.extra.contains_key(ASSISTANT_RESULT_CHILD) {
+            self.retain_failed_runtime_task(&turn.local_task_id, error);
+            return;
+        }
+        self.record_stand_in_completion(
+            &turn.local_task_id,
+            "failed",
+            Some((&turn.request, error)),
+        );
+    }
+
+    fn record_stand_in_completion(
+        &self,
+        id: &str,
+        status: &str,
+        rejected_before_start: Option<(&ExecutionRequest, &AppIpcError)>,
+    ) {
+        self.store.record_stand_in_completion(id, |link| {
+            if let Some((request, error)) = rejected_before_start {
+                if matches!(link.status.as_str(), "archived" | "cancelled") {
+                    return;
+                }
+                store_runtime_execution_request(&mut link.runtime_handle, request);
+                apply_local_task_failure(link, error);
+            }
             let request = &link.runtime_handle["executionRequest"];
             if has_result_recipient(link)
                 && link.interaction_status.is_none()
@@ -109,7 +145,7 @@ impl RuntimeWorkRpcHandler {
                 }
                 link.runtime_handle["standInResult"] = json!({
                     "status":status,"completedAt":link.completed_at.unwrap_or_else(now_ms),
-                    "turnId":link.runtime_handle["lastTurnId"],
+                    "turnId":rejected_before_start.is_none().then(|| &link.runtime_handle["lastTurnId"]),
                     "errorCode":link.runtime_handle["lastErrorCode"],
                     "generation":generation
                 });
@@ -284,6 +320,9 @@ impl RuntimeWorkRpcHandler {
                     )
             })
         {
+            return None;
+        }
+        if assistant_child && self.assistant_task_has_unprocessed_children(child, user) {
             return None;
         }
         if role_task {
@@ -491,11 +530,39 @@ impl RuntimeWorkRpcHandler {
         }
     }
 
-    pub(super) async fn flush_stand_in_task_results(&self) {
-        for child in self
+    async fn deliver_assistant_child_result(
+        &self,
+        child: &RuntimeTaskLink,
+        payload: Value,
+    ) -> Result<(), AppIpcError> {
+        let id = &child.local_task_id;
+        let command = payload["commandId"].as_str().expect("result command");
+        let already_durable = self.store.assistant_result_receipt(id).as_deref() == Some(command);
+        if !already_durable {
+            let result =
+                Box::pin(self.send_assistant_child_result(payload.clone(), Some(child))).await?;
+            if result["accepted"] != true {
+                return Err(AppIpcError::new(
+                    "not_accepted",
+                    "The parent did not accept its child result",
+                ));
+            }
+        }
+        if !self
             .store
-            .list_filtered_task_summaries(false, has_result_recipient)
+            .record_assistant_result_receipt(id, command, already_durable)
+            .map_err(|error| AppIpcError::new("runtime_task_save_failed", error.to_string()))?
         {
+            return Err(AppIpcError::new(
+                "conflict",
+                "The child result changed during delivery",
+            ));
+        }
+        Ok(())
+    }
+
+    pub(super) async fn flush_stand_in_task_results(&self) {
+        for child in self.store.pending_stand_in_result_tasks() {
             let Some(payload) = self.stand_in_result_delivery(&child) else {
                 continue;
             };
@@ -539,7 +606,7 @@ impl RuntimeWorkRpcHandler {
                     continue;
                 };
                 if let Err(error) = self
-                    .deliver_local_role_result(&child.local_task_id, current_payload)
+                    .deliver_assistant_child_result(&current, current_payload)
                     .await
                 {
                     log_executor_event(

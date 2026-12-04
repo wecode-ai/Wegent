@@ -639,6 +639,7 @@ fn store_runtime_execution_request(runtime_handle: &mut Value, request: &Executi
                 | "standInOwnerRequest"
                 | "standInReportTo"
                 | "standInRoleResultRoot"
+                | stand_in_task_results::ASSISTANT_RESULT_CHILD
                 | "standInSchedule"
                 | "standInSourceBindings"
                 | "team_id"

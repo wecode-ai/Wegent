@@ -22,6 +22,7 @@ use super::response::{RuntimeTaskLink, RuntimeWorkspaceLink};
 use super::util::normalize_workspace_path;
 
 mod assistant_admissions;
+use assistant_admissions::{assistant_start_owner, pending_result};
 mod indexed_tasks;
 use indexed_tasks::IndexedTasks;
 
@@ -55,6 +56,7 @@ const PERSISTED_RUNTIME_HANDLE_KEYS: &[&str] = &[
     OWNER_STOPPED_THROUGH,
     "standInResult",
     "standInResultReceipt",
+    assistant_admissions::ASSISTANT_CHILD_PROCESSED_RESULT,
     "standInRoleConsumedResults",
     "standInIssueWakeups",
     PENDING_ISSUE_START,
@@ -82,6 +84,7 @@ pub(crate) struct RuntimeWorkStore {
     index_signature: Arc<Mutex<Option<IndexFileSignature>>>,
     write_lock: Arc<Mutex<()>>,
     assistant_admissions: Arc<Mutex<assistant_admissions::AssistantAdmissions>>,
+    result_cursor: Arc<Mutex<Option<String>>>,
     last_written_payload: Arc<Mutex<Option<Vec<u8>>>>,
     #[cfg(test)]
     write_attempts: Arc<AtomicU64>,
@@ -98,6 +101,10 @@ struct RuntimeWorkIndex {
     workspace_tasks: BTreeMap<String, BTreeSet<String>>,
     #[serde(skip)]
     role_children: BTreeMap<RoleChildKey, BTreeSet<String>>,
+    #[serde(skip)]
+    assistant_child_starts: BTreeMap<i64, BTreeSet<String>>,
+    #[serde(skip)]
+    pending_results: BTreeSet<String>,
     workspaces: HashMap<String, RuntimeWorkspaceLink>,
     issue_conversations: HashMap<String, String>,
     identity_conversations: HashMap<String, String>,
@@ -150,11 +157,14 @@ impl RuntimeWorkIndex {
             previous.as_ref().and_then(RoleChildKey::from_task),
             role_child,
         );
+        self.update_assistant_task_indexes(&id, previous.as_ref().and_then(assistant_start_owner));
     }
 
     fn rebuild_task_indexes(&mut self) {
         self.workspace_tasks.clear();
         self.role_children.clear();
+        self.assistant_child_starts.clear();
+        self.pending_results.clear();
         for (id, task) in self.tasks.iter() {
             self.workspace_tasks
                 .entry(workspace_task_key(&task.workspace_path))
@@ -165,6 +175,15 @@ impl RuntimeWorkIndex {
                     .entry(key)
                     .or_default()
                     .insert(id.clone());
+            }
+            if let Some(owner) = assistant_start_owner(task) {
+                self.assistant_child_starts
+                    .entry(owner)
+                    .or_default()
+                    .insert(id.clone());
+            }
+            if pending_result(task) {
+                self.pending_results.insert(id.clone());
             }
         }
         self.reconstruct_missing_identity_conversations();
@@ -585,6 +604,7 @@ impl RuntimeWorkStore {
             index_signature: Arc::new(Mutex::new(index_signature)),
             write_lock: Arc::new(Mutex::new(())),
             assistant_admissions: Arc::new(Mutex::new(admissions)),
+            result_cursor: Arc::default(),
             last_written_payload: Arc::new(Mutex::new(last_written_payload)),
             #[cfg(test)]
             write_attempts: Arc::new(AtomicU64::new(0)),
@@ -899,7 +919,7 @@ impl RuntimeWorkStore {
         local_task_id: &str,
         updater: impl FnOnce(&mut RuntimeTaskLink),
     ) -> Option<RuntimeTaskLink> {
-        self.update_task_with_persistence(local_task_id, updater, true, Clone::clone)
+        self.update_task_with_persistence(local_task_id, updater, true, false, Clone::clone)
     }
 
     /// Mutate metadata without copying the task's in-memory transcript into a discarded result.
@@ -908,7 +928,15 @@ impl RuntimeWorkStore {
         local_task_id: &str,
         updater: impl FnOnce(&mut RuntimeTaskLink),
     ) -> Option<()> {
-        self.update_task_with_persistence(local_task_id, updater, true, |_| ())
+        self.update_task_with_persistence(local_task_id, updater, true, false, |_| ())
+    }
+
+    pub(in crate::runtime_work) fn record_stand_in_completion(
+        &self,
+        id: &str,
+        updater: impl FnOnce(&mut RuntimeTaskLink),
+    ) {
+        self.update_task_with_persistence(id, updater, true, true, |_| ());
     }
 
     /// Commit durable application metadata before making the update visible in memory.
@@ -920,7 +948,9 @@ impl RuntimeWorkStore {
         self.refresh_index_from_disk_if_changed();
         let poisoned = || io::Error::other("Runtime index lock is poisoned");
         let _write_guard = self.write_lock.lock().map_err(|_| poisoned())?;
+        let _publication = self.lock_snapshot_publication()?;
         let mut index = self.index.lock().map_err(|_| poisoned())?;
+        self.include_peer_assistant_children(&mut index, None);
         let Some(mut updated) = index.tasks.get(local_task_id).cloned() else {
             return Ok(None);
         };
@@ -936,6 +966,7 @@ impl RuntimeWorkStore {
             .tasks
             .insert(local_task_id.to_owned(), updated.clone())
             .expect("task still indexed");
+        let included_admissions = self.admissions_in_snapshot(&index);
         let written = serialize_index(&mut index)
             .map_err(io::Error::from)
             .and_then(|payload| {
@@ -959,10 +990,11 @@ impl RuntimeWorkStore {
             previous_role_child,
             RoleChildKey::from_task(&updated),
         );
+        index.update_assistant_task_indexes(local_task_id, assistant_start_owner(&previous));
         drop(index);
         *self.last_written_payload.lock().map_err(|_| poisoned())? = Some(payload);
         self.update_index_signature();
-        self.compact_assistant_admissions();
+        self.compact_assistant_admissions(included_admissions);
         Ok(Some(updated))
     }
 
@@ -981,6 +1013,7 @@ impl RuntimeWorkStore {
         let mut task = index.tasks.remove(local_task_id)?;
         index.remove_workspace_task(&workspace_task_key(&task.workspace_path), local_task_id);
         index.update_role_child_task(local_task_id, RoleChildKey::from_task(&task), None);
+        index.update_assistant_task_indexes(local_task_id, assistant_start_owner(&task));
         let before = MetadataSnapshot::capture(&task);
         updater(&mut task);
         task.local_task_id = new_local_task_id.to_owned();
@@ -988,7 +1021,7 @@ impl RuntimeWorkStore {
         let updated = task.clone();
         index.insert_task(task);
         drop(index);
-        self.persist_current_index();
+        self.persist_current_index_excluding(Some(local_task_id));
         Some(updated)
     }
 
@@ -997,9 +1030,10 @@ impl RuntimeWorkStore {
         local_task_id: &str,
         updater: impl FnOnce(&mut RuntimeTaskLink),
         persist: bool,
+        complete_assistant_result: bool,
         snapshot: impl FnOnce(&RuntimeTaskLink) -> T,
     ) -> Option<T> {
-        self.refresh_index_from_disk_if_changed();
+        self.refresh_task_from_disk(local_task_id);
         let mut index = self.index.lock().ok()?;
         let (
             updated,
@@ -1007,10 +1041,12 @@ impl RuntimeWorkStore {
             workspace,
             previous_role_child,
             role_child,
+            previous_start_owner,
             metadata_changed,
         ) = index.tasks.update(local_task_id, |task| {
             let previous_workspace = workspace_task_key(&task.workspace_path);
             let previous_role_child = RoleChildKey::from_task(task);
+            let previous_start_owner = assistant_start_owner(task);
             let before = MetadataSnapshot::capture(task);
             let revision_before = task
                 .execution_state
@@ -1061,12 +1097,16 @@ impl RuntimeWorkStore {
                 workspace,
                 previous_role_child,
                 role_child,
+                previous_start_owner,
                 metadata_changed,
             )
         })?;
         index.update_workspace_task(local_task_id, Some(previous_workspace), workspace);
         index.update_role_child_task(local_task_id, previous_role_child, role_child);
-        let should_persist = persist && metadata_changed;
+        index.update_assistant_task_indexes(local_task_id, previous_start_owner);
+        let consumed =
+            complete_assistant_result && index.apply_assistant_result_consumption(local_task_id);
+        let should_persist = persist && (metadata_changed || consumed);
         drop(index);
         if should_persist {
             self.persist_current_index();
@@ -1082,21 +1122,34 @@ impl RuntimeWorkStore {
         let removed = index.tasks.remove(local_task_id)?;
         index.remove_workspace_task(&workspace_task_key(&removed.workspace_path), local_task_id);
         index.update_role_child_task(local_task_id, RoleChildKey::from_task(&removed), None);
+        index.update_assistant_task_indexes(local_task_id, assistant_start_owner(&removed));
         drop(index);
-        self.persist_current_index();
+        self.persist_current_index_excluding(Some(local_task_id));
         Some(removed)
     }
 
     fn persist_current_index(&self) {
+        self.persist_current_index_excluding(None);
+    }
+
+    fn persist_current_index_excluding(&self, removed_task: Option<&str>) {
         let Ok(_write_guard) = self.write_lock.lock() else {
             return;
         };
-        let payload = {
+        let _publication = match self.lock_snapshot_publication() {
+            Ok(guard) => guard,
+            Err(error) => {
+                eprintln!("[runtime-work-store] failed to lock snapshot publication: {error}");
+                return;
+            }
+        };
+        let (payload, included_admissions) = {
             let Ok(mut index) = self.index.lock() else {
                 return;
             };
+            self.include_peer_assistant_children(&mut index, removed_task);
             match serialize_index(&mut index) {
-                Ok(payload) => payload,
+                Ok(payload) => (payload, self.admissions_in_snapshot(&index)),
                 Err(error) => {
                     eprintln!(
                         "[runtime-work-store] failed to serialize index {}: {error}",
@@ -1112,7 +1165,7 @@ impl RuntimeWorkStore {
             .ok()
             .is_some_and(|last_payload| last_payload.as_ref() == Some(&payload))
         {
-            self.compact_assistant_admissions();
+            self.compact_assistant_admissions(included_admissions);
             return;
         }
 
@@ -1129,7 +1182,7 @@ impl RuntimeWorkStore {
             *last_payload = Some(payload);
         }
         self.update_index_signature();
-        self.compact_assistant_admissions();
+        self.compact_assistant_admissions(included_admissions);
     }
 
     fn refresh_task_from_disk(&self, task_id: &str) {

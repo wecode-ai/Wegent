@@ -4,7 +4,7 @@ use super::*;
 pub(super) struct RoleChildKey {
     user: i64,
     device: String,
-    root: String,
+    root: Option<String>,
     parent: String,
 }
 
@@ -35,13 +35,25 @@ impl RoleChildKey {
         Self {
             user,
             device: device.to_owned(),
-            root: root.to_owned(),
+            root: Some(root.to_owned()),
             parent: parent.to_owned(),
         }
     }
 
     pub(super) fn from_task(task: &RuntimeTaskLink) -> Option<Self> {
         let origin = &task.runtime_handle["origin"];
+        if task.runtime_handle[super::super::stand_in_task_permissions::ASSISTANT_CHILD_CREATION]
+            == true
+        {
+            return (task.status != "archived"
+                && !super::assistant_admissions::assistant_result_processed(task))
+            .then_some(Self {
+                user: origin["userId"].as_i64()?,
+                device: origin["deviceId"].as_str()?.to_owned(),
+                root: None,
+                parent: origin["sourceTaskId"].as_str()?.to_owned(),
+            });
+        }
         Some(Self::new(
             origin["userId"].as_i64()?,
             origin["deviceId"].as_str()?,
@@ -115,6 +127,25 @@ impl RuntimeWorkIndex {
 }
 
 impl RuntimeWorkStore {
+    pub(in crate::runtime_work) fn assistant_children_need_results(
+        &self,
+        parent: &RuntimeTaskLink,
+        device: &str,
+        user: i64,
+    ) -> bool {
+        self.refresh_index_from_disk_if_changed();
+        let Ok(index) = self.index.lock() else {
+            return true;
+        };
+        let key = RoleChildKey {
+            user,
+            device: device.into(),
+            root: None,
+            parent: parent.local_task_id.clone(),
+        };
+        index.role_children.contains_key(&key)
+    }
+
     /// Role deletion evidence retains its execution identity beyond the UI tombstone TTL.
     pub(in crate::runtime_work) fn deleted_role_attempt(
         &self,

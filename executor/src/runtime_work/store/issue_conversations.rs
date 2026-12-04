@@ -116,15 +116,18 @@ impl RuntimeWorkStore {
             .write_lock
             .lock()
             .map_err(|_| io::Error::other("Runtime index lock is poisoned"))?;
+        let _publication = self.lock_snapshot_publication()?;
         let mut current = self
             .index
             .lock()
             .map_err(|_| io::Error::other("Runtime index lock is poisoned"))?;
+        self.include_peer_assistant_children(&mut current, None);
         let mut next = current.clone();
         if !change(&mut next)? {
             return Ok(());
         }
         let payload = serialize_index(&mut next)?;
+        let included_admissions = self.admissions_in_snapshot(&next);
         atomic_write_file(&self.index_path, &payload)?;
         *current = next;
         drop(current);
@@ -133,7 +136,7 @@ impl RuntimeWorkStore {
             .lock()
             .map_err(|_| io::Error::other("Runtime payload lock is poisoned"))? = Some(payload);
         self.update_index_signature();
-        self.compact_assistant_admissions();
+        self.compact_assistant_admissions(included_admissions);
         Ok(())
     }
 }

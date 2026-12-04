@@ -21,6 +21,10 @@ impl RuntimeWorkRpcHandler {
             return;
         };
         let local_task_id = parent.local_task_id.clone();
+        let approval_root = parent
+            .approval_root
+            .clone()
+            .unwrap_or_else(|| parent_turn.thread_id.clone());
         let mut request = parent.request.clone();
         request.subtask_id = parent_turn.turn_id.clone();
         let event_mapper = parent.event_mapper.clone();
@@ -35,6 +39,7 @@ impl RuntimeWorkRpcHandler {
                 event_mapper,
                 active,
                 nested: true,
+                approval_root: Some(approval_root),
                 generation,
             },
         );
@@ -197,6 +202,22 @@ impl RuntimeWorkRpcHandler {
         let event_mapper = route.event_mapper.clone();
         let route_active = route.active;
         let route_nested = route.nested;
+        let approval_root = route.approval_root.clone();
+        let approval_request = (message.get("method").and_then(Value::as_str)
+            == Some("item/commandExecution/requestApproval"))
+        .then(|| {
+            approval_root.as_ref().and_then(|id| {
+                routing
+                    .routes
+                    .get(id)
+                    .filter(|root| {
+                        root.local_task_id == local_task_id
+                            && Arc::ptr_eq(&root.event_mapper, &event_mapper)
+                    })
+                    .map(|root| root.request.clone())
+            })
+        })
+        .flatten();
         let closed_session = self
             .store
             .read_loaded_task(&local_task_id, |link| {
@@ -256,6 +277,7 @@ impl RuntimeWorkRpcHandler {
                         event_mapper: event_mapper.clone(),
                         active: route_active,
                         nested: true,
+                        approval_root: approval_root.clone().or_else(|| Some(thread_id.clone())),
                         generation,
                     },
                 );
@@ -298,7 +320,9 @@ impl RuntimeWorkRpcHandler {
                     return;
                 }
                 if route_nested
-                    && crate::runtime_work::stand_in_requires_confirmation(&route_request)
+                    && crate::runtime_work::stand_in_requires_confirmation(
+                        approval_request.as_ref().unwrap_or(&route_request),
+                    )
                 {
                     crate::agents::restrict_stand_in_approval(&mut message);
                 }
@@ -310,9 +334,15 @@ impl RuntimeWorkRpcHandler {
                     && stop_requested != Some(true)
                     && (route_nested || (root_turn && stop_requested.is_none()));
                 if routes_command_approval
-                    && self
-                        .codex_app_server
-                        .answer_routed_command_approval(&route_request, &message)
+                    && (if route_nested {
+                        approval_request.as_ref()
+                    } else {
+                        Some(&route_request)
+                    })
+                    .is_some_and(|request| {
+                        self.codex_app_server
+                            .answer_routed_command_approval(request, &message)
+                    })
                 {
                     return;
                 }
@@ -548,6 +578,7 @@ impl RuntimeWorkRpcHandler {
         }
         route.active = route.active || active;
         route.nested = false;
+        route.approval_root = None;
         routing.routes.insert(thread_id.to_owned(), route);
         let pending_replay =
             begin_pending_codex_notification_replays(&mut routing, &[thread_id.to_owned()]);
@@ -711,6 +742,7 @@ impl RuntimeWorkRpcHandler {
             .expect("thread event mapper lock should not be poisoned")
             .observe_root_thread_id(thread_id);
         route.nested = false;
+        route.approval_root = None;
         let local_task_id = route.local_task_id.clone();
         routing.routes.insert(thread_id.to_owned(), route);
         let pending_replay =
