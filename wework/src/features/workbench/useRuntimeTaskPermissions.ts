@@ -12,6 +12,17 @@ type ComposerControls = Pick<ProjectChatControls, 'permissionControls' | 'permis
 const NO_TASK_PERMISSIONS: ComposerControls = {}
 const HIDDEN_TASK_PERMISSIONS: ComposerControls = { permissionControls: null }
 
+export function isAssistantIssueTaskOrigin(origin: unknown): origin is { userId?: number } {
+  return (
+    typeof origin === 'object' &&
+    origin !== null &&
+    'type' in origin &&
+    origin.type === 'issue_dispatch' &&
+    'initiatedBy' in origin &&
+    origin.initiatedBy === 'stand_in'
+  )
+}
+
 interface PermissionMutation {
   scope: string
   pending?: boolean
@@ -53,8 +64,7 @@ export function useRuntimeTaskPermissions(
     origin?.userId !== userId ||
     !api?.setTaskPermissions
   ) {
-    return origin?.type === 'stand_in_task' ||
-      (origin?.type === 'issue_dispatch' && origin.initiatedBy === 'stand_in')
+    return origin?.type === 'stand_in_task' || isAssistantIssueTaskOrigin(origin)
       ? HIDDEN_TASK_PERMISSIONS
       : NO_TASK_PERMISSIONS
   }

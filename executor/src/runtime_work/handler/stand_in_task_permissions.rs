@@ -223,6 +223,9 @@ mod tests {
                 "taskId":"issue-chat","userId":user,"taskPermissions":{"permissionMode":"read-only"}
             })
         };
+        let read_permissions = json!({"taskId":"issue-chat","issuePermissionsOnly":true});
+        let task_before_binding = handler.get_task(&read_permissions).unwrap();
+        assert!(task_before_binding["task"]["runtimeHandle"][TASK_PERMISSIONS].is_null());
 
         assert_eq!(
             handler
@@ -239,6 +242,10 @@ mod tests {
         assert_eq!(
             json!(handler.owner_issue_permissions(&task)),
             json!({"permissionMode":"workspace-write"})
+        );
+        assert_eq!(
+            handler.get_task(&read_permissions).unwrap()["task"]["runtimeHandle"],
+            json!({"taskPermissions":{"permissionMode":"workspace-write"}})
         );
         assert_eq!(
             handler

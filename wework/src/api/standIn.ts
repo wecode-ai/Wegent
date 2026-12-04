@@ -651,7 +651,11 @@ export interface StandInExecutorApi {
   readTask(
     deviceId: string,
     taskId: string,
-    options?: { resolveActiveProvider?: boolean; resolveIdentityConversation?: boolean }
+    options?: {
+      resolveActiveProvider?: boolean
+      resolveIdentityConversation?: boolean
+      issuePermissionsOnly?: boolean
+    }
   ): Promise<{
     success: boolean
     deviceId?: string

@@ -97,6 +97,40 @@ describe('opening an unlisted original task', () => {
     })
   })
 
+  it('loads inherited permissions when opening a listed assistant Issue task', async () => {
+    const origin = { type: 'issue_dispatch', initiatedBy: 'stand_in', userId: 7 }
+    const taskPermissions = { permissionMode: 'full-access', commandApproval: 'ai' }
+    const listed = { ...task, runtimeHandle: { ...task.runtimeHandle, origin } }
+    const response = Promise.withResolvers<unknown>()
+    const readTask = vi.fn(() => response.promise)
+    const { result, state, rerender } = setup(readTask)
+    state.user = { id: 7, user_name: 'owner', email: 'owner@example.com' }
+    state.runtimeWork = {
+      projects: [],
+      chats: [{ deviceId: address.deviceId, workspacePath: task.workspacePath!, tasks: [listed] }],
+      totalTasks: 1,
+    }
+    rerender()
+    const opening = result.current.actions.openRuntimeTask(address)
+    expect(state.currentRuntimeTask).toMatchObject(address)
+    const duplicateOpening = result.current.actions.openRuntimeTask(address)
+    expect(readTask).toHaveBeenCalledOnce()
+    expect(readTask).toHaveBeenCalledWith(address.deviceId, address.taskId, {
+      issuePermissionsOnly: true,
+    })
+    await act(async () => {
+      response.resolve({
+        success: true,
+        task: { ...listed, runtimeHandle: { taskPermissions } },
+      })
+      await Promise.all([opening, duplicateOpening])
+    })
+    expect(state.currentRuntimeTask?.runtimeHandle?.taskPermissions).toEqual(taskPermissions)
+    await act(() => result.current.actions.openRuntimeTask(address))
+    expect(state.currentRuntimeTask?.runtimeHandle?.taskPermissions).toEqual(taskPermissions)
+    expect(readTask).toHaveBeenCalledTimes(1)
+  })
+
   it('preserves the exact popup file owner address when its task is already listed', async () => {
     const { result, state, rerender, dispatch, readTask } = setup()
     state.runtimeWork = {

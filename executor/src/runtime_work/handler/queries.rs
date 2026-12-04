@@ -9,7 +9,8 @@ impl RuntimeWorkRpcHandler {
     pub(super) fn get_task(&self, payload: &Value) -> Result<Value, AppIpcError> {
         let task_id = runtime_task_id(payload)
             .ok_or_else(|| AppIpcError::new("bad_request", "taskId is required"))?;
-        let resolve_identity = payload["resolveIdentityConversation"] == true;
+        let permissions_only = payload["issuePermissionsOnly"] == true;
+        let resolve_identity = !permissions_only && payload["resolveIdentityConversation"] == true;
         let task_id = if resolve_identity {
             self.store.identity_conversation_target(&task_id)
         } else {
@@ -29,7 +30,6 @@ impl RuntimeWorkRpcHandler {
                 "error": "Task not found on the owning Runtime",
             }));
         };
-        log_runtime_archive_link("runtime task get resolved link", &link, false);
         if link.status == "archived" {
             return Ok(json!({
                 "success": false,
@@ -37,6 +37,24 @@ impl RuntimeWorkRpcHandler {
                 "error": "This task has been archived. Restore it from archived tasks before opening it.",
             }));
         }
+        if permissions_only {
+            let mut handle = json!({});
+            if let Some(permissions) = self.owner_issue_permissions(&link) {
+                handle[super::stand_in_task_permissions::TASK_PERMISSIONS] = json!(permissions);
+            }
+            return Ok(json!({
+                "success": true,
+                "deviceId": self.device_id.as_str(),
+                "task": {
+                    "taskId": link.local_task_id,
+                    "workspacePath": link.workspace_path,
+                    "title": link.title,
+                    "runtime": link.runtime,
+                    "runtimeHandle": handle,
+                }
+            }));
+        }
+        log_runtime_archive_link("runtime task get resolved link", &link, false);
         apply_local_execution_state(
             &mut link,
             self.is_active_local_task(&task_id),

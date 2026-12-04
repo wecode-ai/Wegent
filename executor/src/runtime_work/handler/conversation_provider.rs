@@ -14,6 +14,9 @@ impl RuntimeWorkRpcHandler {
         &self,
         payload: &Value,
     ) -> Result<Value, AppIpcError> {
+        if payload["issuePermissionsOnly"] == true {
+            return self.get_task(payload);
+        }
         if payload["resolveIdentityConversation"] == true {
             if let Some(identity) = runtime_task_id(payload) {
                 self.reconcile_failed_archived_identity(&identity).await?;

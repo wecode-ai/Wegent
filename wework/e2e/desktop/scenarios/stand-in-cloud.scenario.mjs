@@ -1,4 +1,8 @@
-import { createStandInProjectTaskApproval } from '../modules/stand-in-project-task-approval.mjs'
+import {
+  createStandInProjectTaskApproval,
+  verifyInheritedAiApproval,
+  withStandInAssistantAiApproval,
+} from '../modules/stand-in-project-task-approval.mjs'
 import { createStandInProjectAgent, saveStandInPrompt } from '../modules/stand-in-project-flows.mjs'
 import { createCloudActionConfirmation } from '../modules/stand-in-cloud-action-confirmation.mjs'
 import { join } from 'node:path'
@@ -641,7 +645,27 @@ export function createDesktopScenario({
           'The completed cloud execution must not offer to start a duplicate personal task'
         )
         await control.command('click', '[data-testid="wework-notifications-button"]')
-        assignmentApprovals = {}
+        const verifyAssistantDefault = (owner, rpc, runtimeDeviceId) =>
+          withStandInAssistantAiApproval(rpc, owner, () =>
+            projectTaskApproval.verify({
+              control,
+              content: CONTENT,
+              owner,
+              runtimeDeviceId,
+              rpc,
+              prompt: `${NOTIFICATION_FOLLOW_UP}_ASSISTANT_DEFAULT_${owner.deviceId}`,
+              completion: '追问已使用所属助理的 AI 审核设置。',
+              configureApproval: verifyInheritedAiApproval,
+            })
+          )
+        assignmentApprovals = {
+          localAssistantDefault: await verifyAssistantDefault(
+            local,
+            localRpc,
+            localIdentity.deviceId
+          ),
+          cloudAssistantDefault: await verifyAssistantDefault(cloud, cloudRpc),
+        }
         assignmentApprovals.local = await projectTaskApproval.verify({
           control,
           content: CONTENT,

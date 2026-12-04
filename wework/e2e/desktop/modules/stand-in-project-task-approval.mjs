@@ -18,6 +18,11 @@ const proofContents = 'This isolated fixture is protected by native AI review.'
 const denial = /denied|reject|not authorized|declined/i
 
 async function selectAiApproval(control, trigger, previous) {
+  assert.notEqual(
+    previous.commandApproval,
+    'ai',
+    'The assignment must start with a different approval mode before selecting AI'
+  )
   await control.command('clickWhenEnabled', trigger)
   if (previous.permissionMode === 'full-access') {
     await control.command('clickWhenEnabled', '[data-testid="command-approval-ai"]')
@@ -25,6 +30,43 @@ async function selectAiApproval(control, trigger, previous) {
     await control.command('clickWhenEnabled', '[data-testid="permission-mode-full-access"]')
     await control.command('clickWhenEnabled', '[data-testid="command-approval-confirm-option-ai"]')
     await control.command('clickWhenEnabled', '[data-testid="full-access-confirm-submit"]')
+  }
+}
+
+export function verifyInheritedAiApproval(_control, _trigger, inherited) {
+  assert.deepEqual(inherited, permissions, 'The Issue task must inherit the assistant grant')
+}
+
+export async function withStandInAssistantAiApproval(rpc, owner, verify) {
+  const { task } = await rpc('runtime.tasks.get', { taskId: owner.taskId })
+  assert.notEqual(
+    task.runtimeHandle.taskPermissions?.commandApproval,
+    'ai',
+    'The assignment must start without AI review before changing the assistant default'
+  )
+  const { userId, standInId } = task.runtimeHandle.origin
+  const before = await rpc('runtime.stand_in.personal.get', { userId })
+  const role = before.roles.find(row => row.id === standInId)
+  assert.ok(role, `The owning Executor must store the assignment's assistant ${standInId}`)
+  const save = (settings, replacement) =>
+    rpc('runtime.stand_in.personal.save', {
+      userId,
+      settings: {
+        ...settings,
+        roles: settings.roles.map(row => (row.id === standInId ? replacement : row)),
+      },
+    })
+  const saved = await save(before, {
+    ...role,
+    enabled: true,
+    collaboration: { ...role.collaboration, enabled: false },
+    taskPermissions: permissions,
+  })
+  try {
+    assert.deepEqual(saved.roles.find(row => row.id === standInId)?.taskPermissions, permissions)
+    return await verify()
+  } finally {
+    await save(await rpc('runtime.stand_in.personal.get', { userId }), role)
   }
 }
 
@@ -94,6 +136,7 @@ export function createStandInProjectTaskApproval({ uiTimeoutMs, modelResponseTim
       rpc,
       prompt,
       completion,
+      configureApproval = selectAiApproval,
     }) {
       const { deviceId, taskId } = owner
       const ownerAddresses = new Set([deviceId, runtimeDeviceId])
@@ -121,18 +164,13 @@ export function createStandInProjectTaskApproval({ uiTimeoutMs, modelResponseTim
 
       const pane = `${content} [data-active-workbench-pane="true"]`
       const trigger = `${pane} [data-testid="permission-mode-menu-button"]`
-      assert.notEqual(
-        before.runtimeHandle.taskPermissions.commandApproval,
-        'ai',
-        'The assignment must start with a different approval mode before selecting AI'
-      )
-      await selectAiApproval(control, trigger, before.runtimeHandle.taskPermissions)
+      await configureApproval(control, trigger, before.runtimeHandle.taskPermissions)
       await until(
         read,
         ({ task }) =>
           task?.runtimeHandle.taskPermissions?.permissionMode === permissions.permissionMode &&
           task.runtimeHandle.taskPermissions.commandApproval === permissions.commandApproval,
-        `The owning executor ${deviceId} must persist the task's AI approval setting`,
+        `The owning Executor ${deviceId} must resolve AI review for task ${taskId}`,
         uiTimeoutMs
       )
       await control.command('waitFor', `${trigger}[aria-label*="AI"]`, { timeoutMs: uiTimeoutMs })

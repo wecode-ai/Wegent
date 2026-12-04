@@ -5,12 +5,14 @@ import {
 import { useCallback, useRef } from 'react'
 import type { Dispatch } from 'react'
 import type { ExecutorClient } from '@/api/executorAccess'
+import type { StandInExecutorApi } from '@/api/standIn'
 import { stripAppBasePath } from '@/config/runtime'
 import { useTranslation } from '@/hooks/useTranslation'
 import { track } from '@/telemetry/client'
 import { buildRuntimeTaskRoute, navigateTo, parseRuntimeTaskRoute } from '@/lib/navigation'
 import { runtimeProjectToProject, runtimeProjectUiId } from '@/lib/runtime-project'
 import { getErrorMessage } from '@/lib/error-message'
+import { reportStandInError } from '@/lib/stand-in-error-message'
 import { logRuntimeTaskCreateStage } from '@/lib/runtime-create-diagnostics'
 import type {
   RuntimeTaskSummary,
@@ -48,6 +50,7 @@ import {
 } from './workbenchRuntimeHelpers'
 import { modelSelectionFromRuntimeHandle } from './runtimeContextUsage'
 import { getRuntimeTaskChatScopeKey } from './workbenchProviderHelpers'
+import { isAssistantIssueTaskOrigin } from './useRuntimeTaskPermissions'
 import type { WorkbenchServices } from './workbenchServices'
 import type {
   ArchiveRuntimeTaskOptions,
@@ -96,6 +99,7 @@ export function useWorkbenchRuntimeTasks({
 }: UseWorkbenchRuntimeTasksOptions) {
   const { t } = useTranslation('common')
   const openedRuntimeTaskKeysRef = useRef<Set<string>>(new Set())
+  const issuePermissionReads = useRef(new Map<string, ReturnType<StandInExecutorApi['readTask']>>())
   const openGeneration = useRef(0)
   const openRuntimeTaskView = useCallback(
     (
@@ -217,17 +221,41 @@ export function useWorkbenchRuntimeTasks({
         : (options?.fallbackProject ?? null)
       const listed = findRuntimeTask(state.runtimeWork, address)
       const cached = listed ?? lifecycleStore.getTask(address)?.task
+      const userId = state.user?.id
+      const listedOrigin = listed?.runtimeHandle?.origin
+      const current = getCurrentRuntimeTask()
+      const isOwnedListedIssue =
+        isAssistantIssueTaskOrigin(listedOrigin) &&
+        userId !== undefined &&
+        listedOrigin.userId === userId
+      const currentPermissions =
+        isOwnedListedIssue && isSameRuntimeTaskIdentity(current, address)
+          ? current?.runtimeHandle?.taskPermissions
+          : undefined
+      const needsIssuePermissions =
+        isOwnedListedIssue &&
+        !listed?.runtimeHandle?.taskPermissions &&
+        !address.runtimeHandle?.taskPermissions &&
+        !currentPermissions
+      const openingAddress =
+        currentPermissions && !address.runtimeHandle?.taskPermissions
+          ? {
+              ...address,
+              runtimeHandle: { ...address.runtimeHandle, taskPermissions: currentPermissions },
+            }
+          : address
 
       writeLastProjectId(ownershipKey, project?.id ?? null)
       openRuntimeTaskView(
-        !listed && cached ? taskAddressWithMetadata(address, cached) : address,
+        !listed && cached ? taskAddressWithMetadata(openingAddress, cached) : openingAddress,
         project,
         {
           markOpened: !openedRuntimeTaskKeysRef.current.has(getRuntimeTaskRouteKey(address)),
           navigate: true,
         }
       )
-      if (listed) return
+      // Task lists omit inherited Issue permissions. Load them after selecting the conversation.
+      if (listed && !needsIssuePermissions) return
       const stillOpening = () => {
         const route = parseRuntimeTaskRoute(
           stripAppBasePath(window.location.pathname),
@@ -241,7 +269,12 @@ export function useWorkbenchRuntimeTasks({
         )
       }
       try {
-        const result = await services.standInApi?.readTask(address.deviceId, address.taskId)
+        const api = services.standInApi
+        if (listed && !api) return
+        const result =
+          listed && api
+            ? await readIssuePermissions(api, address, userId, issuePermissionReads.current)
+            : await api?.readTask(address.deviceId, address.taskId)
         if (!stillOpening()) return
         if (
           !result?.success ||
@@ -252,15 +285,32 @@ export function useWorkbenchRuntimeTasks({
           throw new Error(t('workbench.runtime_task_load_failed'))
         }
         const task = result.task
+        if (listed) {
+          const taskPermissions = task.runtimeHandle?.taskPermissions
+          if (!taskPermissions) return
+          openRuntimeTaskView(
+            {
+              ...openingAddress,
+              runtimeHandle: { ...openingAddress.runtimeHandle, taskPermissions },
+            },
+            project
+          )
+          return
+        }
         if (!lifecycleStore.syncRuntimeTask(address, task)) return
         openRuntimeTaskView(taskAddressWithMetadata(address, task), project, { navigate: true })
-      } catch {
+      } catch (cause) {
         if (!stillOpening()) return
+        if (listed) {
+          reportStandInError('read_issue_task_permissions', cause, address.deviceId)
+          return
+        }
         dispatch({ type: 'error_set', error: t('workbench.runtime_task_load_failed') })
       }
     },
     [
       dispatch,
+      getCurrentRuntimeTask,
       isCurrentRuntimeTask,
       isHeld,
       lifecycleStore,
@@ -268,6 +318,7 @@ export function useWorkbenchRuntimeTasks({
       services.standInApi,
       state.projects,
       state.runtimeWork,
+      state.user?.id,
       t,
       ownershipKey,
     ]
@@ -649,6 +700,22 @@ export function useWorkbenchRuntimeTasks({
     setRuntimeGoal,
     clearRuntimeGoal,
   }
+}
+
+function readIssuePermissions(
+  api: StandInExecutorApi,
+  address: RuntimeTaskAddress,
+  userId: number | undefined,
+  requests: Map<string, ReturnType<StandInExecutorApi['readTask']>>
+) {
+  const key = JSON.stringify([userId, address.deviceId, address.taskId])
+  const pending = requests.get(key)
+  if (pending) return pending
+  const request = api
+    .readTask(address.deviceId, address.taskId, { issuePermissionsOnly: true })
+    .finally(() => requests.delete(key))
+  requests.set(key, request)
+  return request
 }
 
 function taskAddressWithMetadata(
