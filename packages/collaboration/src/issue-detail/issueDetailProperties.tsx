@@ -785,7 +785,7 @@ export function createIssueDetailProperties(model: IssueDetailModel) {
   )
   const completedChildCount = childItems.filter(child => child.status === 'completed').length
   const workspaceProperties =
-    workspacePanel && item ? (
+    workspacePanel && item && (item.cloud_project_id || commentActions?.boardName) ? (
       <section
         className="task-detail-workspace-properties"
         data-testid="cloud-todo-current-assignment"
@@ -809,12 +809,6 @@ export function createIssueDetailProperties(model: IssueDetailModel) {
               </span>
             </RailProp>
           ) : null}
-          <RailProp label={t('todo.issue_priority', '优先级')} control={prioritySelect}>
-            <span className="task-detail-workspace-tag">
-              {t(`todo.priority_${priority}`, priority)}
-              {editable ? <ChevronDown className="h-3 w-3" /> : null}
-            </span>
-          </RailProp>
           {showAssignee && item.cloud_project_id ? (
             item.assignment_history?.length ? (
               <IssueAssignmentHistoryDisclosure
