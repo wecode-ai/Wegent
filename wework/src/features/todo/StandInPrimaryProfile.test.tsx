@@ -17,6 +17,7 @@ import { WorkbenchContext } from '@/features/workbench/useWorkbench'
 import type { WorkbenchContextValue } from '@/features/workbench/workbenchContextTypes'
 import { personalStandInFixture } from './personalStandInSettings.testFixtures'
 import { standInOverviewFixture } from './StandInOverviewPage.testFixtures'
+import { StandInCreateTeam } from './StandInCreateTeam'
 import { StandInPrimaryProfile } from './StandInPrimaryProfile'
 import { StandInSettingsPage } from './StandInSettingsPage'
 import type { StandInSettingsHandle } from './StandInSettingsPage'
@@ -163,6 +164,48 @@ test('creating an assistant has no instance stop action', async () => {
   )
   expect(await screen.findByTestId('stand-in-create-team')).toBeVisible()
   expect(screen.queryByRole('button', { name: 'Stop assistant' })).toBeNull()
+})
+
+test('saving connections during assistant creation transitions to editing without exposing internal teamRef', async () => {
+  const { props } = standInOverviewFixture([newStandInRole('device', 'existing')])
+  const internalTeamRef = 'stand-in-team-eb5c79529a5f9e1654ba470dfb5e3872ce1f44edba'
+  const api = props.services.standInApi!
+  const originalSave = api.personalSave
+  api.personalSave = vi.fn(async (user, value, deviceId, ...rest) => {
+    const withTeam = {
+      ...value,
+      roles: value.roles.map(role => (role.teamRef ? role : { ...role, teamRef: internalTeamRef })),
+    }
+    return originalSave(user, withTeam, deviceId, ...rest)
+  })
+  render(<StandInSettingsPage {...props} initialCreate initialDeviceId="device" />)
+
+  fireEvent.change(await screen.findByTestId('stand-in-role-name'), {
+    target: { value: 'github 仓库助理' },
+  })
+  fireEvent.click(screen.getByTestId('stand-in-connections-open'))
+  fireEvent.click(await screen.findByTestId('stand-in-save'))
+
+  await waitFor(() => expect(screen.getByTestId('stand-in-prompt')).toBeVisible())
+  expect(screen.queryByTestId('stand-in-create-team')).toBeNull()
+  expect(screen.queryByText(/stand-in-team-/)).toBeNull()
+})
+
+test('StandInCreateTeam falls back to new when given a non-bindable internal teamRef', async () => {
+  const { props } = standInOverviewFixture([])
+  render(
+    <StandInCreateTeam
+      api={props.services.standInApi!}
+      userId={7}
+      deviceId="device"
+      teamRef="stand-in-team-eb5c79529a5f9e1654ba470dfb5e3872ce1f44edba"
+      disabled={false}
+      onSelect={vi.fn()}
+    />
+  )
+  const trigger = await screen.findByTestId('stand-in-create-team')
+  expect(trigger).toHaveAttribute('data-value', 'new')
+  expect(trigger).not.toHaveTextContent(/stand-in-team-/)
 })
 
 test('closing role settings confirms unsaved role changes after discarding an unfinished project tag', async () => {
