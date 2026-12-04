@@ -99,7 +99,10 @@ def verify(engine, url):
                 "created_at DATETIME NOT NULL,"
                 "sort_order INTEGER NOT NULL DEFAULT 0,"
                 "user_id INTEGER,"
-                "loop_item_id VARCHAR(64))"
+                "loop_item_id VARCHAR(64),"
+                "task_user_id INTEGER,"
+                "task_id VARCHAR(255),"
+                "device_id VARCHAR(100))"
             )
         command.stamp(config, "f3a7c9e1b2d4")
         tables = set(inspect(engine).get_table_names())
