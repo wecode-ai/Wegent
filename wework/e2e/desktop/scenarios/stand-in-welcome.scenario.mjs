@@ -1,4 +1,3 @@
-import { currentSavedAssistantInstructions } from '../modules/stand-in-saved-prompt.mjs'
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
@@ -7,6 +6,7 @@ import { join } from 'node:path'
 import { accountCommandResult } from '../modules/account-auth-command.mjs'
 import { requestExecutor } from '../modules/executor-rpc.mjs'
 import { readMcpToolOutput } from '../modules/mcp-tool-results.mjs'
+import { currentSavedAssistantInstructions } from '../modules/model-tool-output.mjs'
 import {
   assistantMessage,
   createSse,
@@ -27,6 +27,7 @@ import { openStandInSettings } from '../modules/stand-in-profile-navigation.mjs'
 import { createWelcomeMaterialStories } from '../modules/stand-in-welcome-materials.mjs'
 import { createMeetingUserStory } from '../modules/stand-in-meeting-user-story.mjs'
 import { STORY_CHAT, STORY_USER, storyUntil } from '../modules/stand-in-source-story-evidence.mjs'
+import { CLOUD_MODEL_CASES } from '../modules/shared.mjs'
 
 const { examples, manage_example_prompt: manageExample } = JSON.parse(
   readFileSync(new URL('../../../src/i18n/locales/zh-CN/common.json', import.meta.url), 'utf8')
@@ -234,12 +235,15 @@ export function createDesktopScenario(options) {
     return call(body, 'propose_profile', proposal, 'welcome-add')
   }
 
-  async function verifyDingTalk(control, model) {
+  async function verifyDingTalk(control, cloudModel) {
     await chooseExample(control, 'dingtalk_reply')
     await captureScreenshot(control, '02-dingtalk-editable-draft.png')
     const before = await storyUntil(
       () => load(control),
-      settings => settings.primary?.model?.model_id === model.model_id,
+      settings =>
+        settings.primary?.model?.source === 'cloud' &&
+        settings.primary.model.cloud_model?.name === cloudModel.name &&
+        settings.primary.model.model_id === cloudModel.modelId,
       uiTimeoutMs,
       'Selecting the first template must prepare the default assistant model'
     )
@@ -563,15 +567,19 @@ export function createDesktopScenario(options) {
           revision,
           'The native model must receive all bytes of the current policy'
         )
-        const expected = isFollowUp ? updatedResponsibilities : launchResponsibilities
-        const assistantInstructions = currentSavedAssistantInstructions(body)
-        assert.ok(
-          assistantInstructions.includes(expected),
+        const expected = isFollowUp
+          ? updatedResponsibilities
+          : `${launchResponsibilities} 本地路径：${handbookPath}`
+        const savedInstructions = currentSavedAssistantInstructions(body)
+        assert.equal(
+          savedInstructions,
+          `Current stand-in responsibilities: ${expected}\nUser preferences: `,
           'The native model must receive the current role policy'
         )
         if (isFollowUp) {
           assert.ok(
-            !assistantInstructions.includes(launchResponsibilities),
+            !savedInstructions.includes(launchResponsibilities) &&
+              !sourcePolicy.includes(launchResponsibilities),
             'The current policy must supersede the earlier role policy'
           )
         }
@@ -739,7 +747,11 @@ export function createDesktopScenario(options) {
         await chooseExample(control, id)
         await control.command('fill', input, { value: '' })
       }
-      await verifyDingTalk(control, model)
+      const cloudDefault = CLOUD_MODEL_CASES.find(entry => entry.protocol === 'responses')
+      await verifyDingTalk(control, {
+        name: cloudDefault.optionIds[0],
+        modelId: cloudDefault.modelId,
+      })
 
       await meeting.verify(control, model)
       await materialStories.verify(control, model, async (control, id) => {
@@ -839,11 +851,9 @@ export function createDesktopScenario(options) {
         byId('stand-in-overview-role-' + addedRole.id) + '[aria-current="page"]',
         { timeoutMs: uiTimeoutMs }
       )
-      const newSettings = await load(control)
-      assert.equal(
-        newSettings.roles.find(role => role.id === addedRole.id)?.prompt,
-        '校对用户在对话中提供的发布说明。'
-      )
+      const acceptedRole = (await load(control)).roles.find(role => role.id === addedRole.id)
+      assert.equal(acceptedRole?.prompt, '校对用户在对话中提供的发布说明。')
+      assert.equal(acceptedRole?.taskPermissions?.permissionMode, 'full-access')
       await captureScreenshot(control, '10-new-assistant-open.png')
       await control.command('clickWhenEnabled', `${home} ${byId('stand-in-welcome-advanced')}`)
       const roleName = `${panel} ${byId('stand-in-role-name')}`

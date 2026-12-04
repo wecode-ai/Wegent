@@ -147,6 +147,13 @@ impl RuntimeWorkRpcHandler {
         if name == "propose_profile" {
             return self.propose_stand_in_profile(&identity, &args);
         }
+        if matches!(
+            name,
+            "follow_issue" | "unfollow_issue" | "list_followed_issues" | "resume_issue_feedback"
+        ) {
+            return Box::pin(self.issue_follow_operation(&identity, name, &args, caller_command))
+                .await;
+        }
         if name == "authorize_source_read" {
             return self.authorize_work_source_read(&identity, &args);
         }
@@ -174,6 +181,19 @@ impl RuntimeWorkRpcHandler {
         if matches!(name, "configure_git_webhook" | "git_webhook_plan") {
             return self
                 .configure_git_webhook(&identity, &args, name == "git_webhook_plan")
+                .await;
+        }
+        if matches!(
+            name,
+            "find_dingtalk_inquiry_targets"
+                | "ask_dingtalk"
+                | "list_dingtalk_inquiries"
+                | "close_dingtalk_inquiry"
+                | "resolve_dingtalk_inquiry_reply"
+                | "resume_dingtalk_inquiry"
+        ) {
+            return self
+                .dingtalk_inquiry_operation(&identity, name, &args)
                 .await;
         }
         if name == "search_context" {
@@ -275,8 +295,16 @@ impl RuntimeWorkRpcHandler {
         let id = required(&args, "taskId")?;
         let gate = self.task_send_gate(&format!("stand-in-task-operation:{id}"));
         let _guard = gate.lock().await;
-        let link = self
-            .local_task_link(id)
+        let link = self.local_task_link(id);
+        if name == "continue_task"
+            && actor.runtime_handle["origin"]["type"] == "stand_in_identity"
+            && link.is_none()
+        {
+            return self
+                .continue_remote_primary_task(&identity, &actor, &args, caller_command)
+                .await;
+        }
+        let link = link
             .filter(|link| owns_task(link, identity.user))
             .ok_or_else(|| {
                 AppIpcError::new(

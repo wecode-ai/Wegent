@@ -132,14 +132,17 @@ export function createConnectionSettingsModel(
   let installing = false
   let mutationError: string | null = null
   const listeners = new Set<() => void>()
-  function createCatalog(owner: ConnectionSettingsInput) {
+  function createCatalog(owner: ConnectionSettingsInput, providerId?: string) {
     return createAsyncResource(
-      JSON.stringify(['connection-providers', owner.deviceId, owner.locale]),
+      JSON.stringify(['connection-providers', owner.deviceId, owner.locale, providerId]),
       async () => {
         if (!owner.api) return []
         try {
           const result = await raceWithTimeout(
-            owner.api.connectionProviders(owner.deviceId),
+            owner.api.connectionProviders(
+              owner.deviceId,
+              providerId ? { providerId } : { checkAccounts: false }
+            ),
             15_000,
             () => Object.assign(new Error('App catalog timed out'), { code: 'app_catalog_timeout' })
           )
@@ -154,10 +157,14 @@ export function createConnectionSettingsModel(
   }
   let catalog = createCatalog(input)
   let stopCatalog: (() => void) | undefined
+  let account: ReturnType<typeof createCatalog> | undefined
+  let stopAccount: (() => void) | undefined
   function readSnapshot() {
     const query = catalog.getSnapshot()
+    const accountQuery = account?.getSnapshot()
+    const activeQuery = accountQuery ?? query
     const providers = query.data ?? []
-    const provider = providers.find(item => item.id === view)
+    const provider = (accountQuery?.data ?? providers).find(item => item.id === view)
     const title =
       view === 'time'
         ? input.timeTitle
@@ -169,6 +176,7 @@ export function createConnectionSettingsModel(
       scheduleDirty,
       emailDirty,
       providers,
+      provider,
       title,
       api: input.api,
       deviceId: input.deviceId,
@@ -176,12 +184,14 @@ export function createConnectionSettingsModel(
       loading:
         view !== 'time' &&
         (installing ||
-          Boolean(input.api && (query.status === 'idle' || query.status === 'loading'))),
+          Boolean(
+            input.api && (activeQuery.status === 'idle' || activeQuery.status === 'loading')
+          )),
       error:
         view === 'time'
           ? null
           : (mutationError ??
-            (query.status === 'error' ? getStandInErrorMessage(query.error) : null)),
+            (activeQuery.status === 'error' ? getStandInErrorMessage(activeQuery.error) : null)),
     }
   }
   let snapshot = readSnapshot()
@@ -222,10 +232,20 @@ export function createConnectionSettingsModel(
       stopCatalog = undefined
     } else if (!stopCatalog) stopCatalog = catalog.subscribe(publish)
   }
+  function observeAccount() {
+    stopAccount?.()
+    stopAccount = undefined
+    account = undefined
+    if (view && view !== 'time' && view !== 'projects' && input.api && listeners.size) {
+      account = createCatalog(input, view)
+      stopAccount = account.subscribe(publish)
+    }
+  }
   const reload = () => {
     mutationError = null
     if (view !== 'time' && input.api) void catalog.reload()
     else publish()
+    void account?.reload()
   }
   return {
     getSnapshot: () => snapshot,
@@ -241,6 +261,7 @@ export function createConnectionSettingsModel(
       }
       input = next
       listeners.add(listener)
+      if (changed || listeners.size === 1) observeAccount()
       snapshot = readSnapshot()
       observeCatalog()
       notifyOwner(true)
@@ -253,6 +274,7 @@ export function createConnectionSettingsModel(
           next.onDetailTitleChange?.(null, null, null)
           stopCatalog?.()
           stopCatalog = undefined
+          observeAccount()
         })
       }
     },
@@ -261,6 +283,7 @@ export function createConnectionSettingsModel(
       view = next
       scopeTitle = null
       observeCatalog()
+      observeAccount()
       publish()
     },
     setScopeTitle(next: string | null) {
@@ -294,7 +317,7 @@ export function createConnectionSettingsModel(
             .filter(dependency => dependency.status === 'missing')
             .map(dependency => dependency.alias)
         )
-        if (catalog === source && listeners.size) void catalog.reload()
+        if (catalog === source && listeners.size) reload()
       } catch (cause) {
         if (catalog === source && listeners.size) mutationError = getStandInErrorMessage(cause)
       } finally {

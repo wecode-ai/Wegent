@@ -431,7 +431,8 @@ export function applyRuntimeConversationAction(
   }
   const superseded = supersededTurnIdsByConversation.get(key)
   const measureStart =
-    import.meta.env.VITE_WEWORK_E2E === 'true' && action.type === 'assistant_started'
+    import.meta.env.VITE_WEWORK_E2E === 'true' &&
+    (action.type === 'assistant_started' || action.type === 'assistant_bound')
   const reduceStartedAt = measureStart ? performance.now() : 0
   const reduced = reduceRuntimeConversationTurns(currentTurns, action)
   const nextTurns = superseded?.size
@@ -458,6 +459,7 @@ export function applyRuntimeConversationAction(
     const finishedAt = performance.now()
     if (finishedAt - reduceStartedAt >= 16) {
       logRuntimeTaskCreateStage('slow-assistant-start-projection', {
+        action: action.type,
         reduceStartedAt,
         reduceMs: cacheStartedAt - reduceStartedAt,
         cacheMs: publishStartedAt - cacheStartedAt,

@@ -18,7 +18,10 @@
   "order": 43720,
   "scenario": "./scenarios/stand-in-role-delegation-cross-device.scenario.mjs",
   "scenarioOnly": true,
-  "paths": ["wework/e2e/desktop/modules/cloud-team-member-devices.mjs"],
+  "paths": [
+    "wework/e2e/desktop/modules/cloud-team-member-devices.mjs",
+    "wework/e2e/desktop/modules/stand-in-remote-followup.mjs"
+  ],
   "ci": {
     "cloud": { "order": 43520, "shard": 4, "position": 8200 }
   }

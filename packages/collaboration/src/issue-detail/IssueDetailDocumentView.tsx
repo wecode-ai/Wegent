@@ -131,6 +131,7 @@ export function IssueDetailDocumentView({ model }: { model: IssueDetailViewModel
     activityView,
     twoColumn,
     statusSelect,
+    prioritySelect,
     assigneeSelect,
     notificationSaveLabels,
     scheduleRangeControl,
@@ -276,6 +277,10 @@ export function IssueDetailDocumentView({ model }: { model: IssueDetailViewModel
                     </Tooltip>
                   </dd>
                 </div>
+                <div className="task-detail-property">
+                  <dt>{t('todo.issue_priority', '优先级')}</dt>
+                  <dd>{prioritySelect}</dd>
+                </div>
                 {showAssignee ? (
                   <div className="task-detail-property">
                     <dt>{t('todo.assignee', '负责人')}</dt>
@@ -311,32 +316,34 @@ export function IssueDetailDocumentView({ model }: { model: IssueDetailViewModel
                 ) : null}
                 {railProps}
               </div>
-              <div className="task-detail-expanded-properties">
-                <ControlButton
-                  variant="unstyled"
-                  type="button"
-                  className="task-detail-workspace-properties-toggle"
-                  data-testid="cloud-todo-more-properties"
-                  aria-expanded={propertiesExpanded}
-                  aria-controls={propertiesId}
-                  onClick={() => setPropertiesExpanded(current => !current)}
-                >
-                  {t(propertiesExpanded ? 'todo.collapse_properties' : 'todo.expand_properties')}
-                  <ChevronDown
-                    className={cn('h-3.5 w-3.5', propertiesExpanded && 'rotate-180')}
-                    aria-hidden="true"
-                  />
-                </ControlButton>
-                <div
-                  id={propertiesId}
-                  role="region"
-                  aria-label={t('todo.more_properties', '更多信息')}
-                  data-testid="cloud-todo-more-properties-popover"
-                  hidden={!propertiesExpanded}
-                >
-                  {workspaceProperties}
+              {workspaceProperties ? (
+                <div className="task-detail-expanded-properties">
+                  <ControlButton
+                    variant="unstyled"
+                    type="button"
+                    className="task-detail-workspace-properties-toggle"
+                    data-testid="cloud-todo-more-properties"
+                    aria-expanded={propertiesExpanded}
+                    aria-controls={propertiesId}
+                    onClick={() => setPropertiesExpanded(current => !current)}
+                  >
+                    {t(propertiesExpanded ? 'todo.collapse_properties' : 'todo.expand_properties')}
+                    <ChevronDown
+                      className={cn('h-3.5 w-3.5', propertiesExpanded && 'rotate-180')}
+                      aria-hidden="true"
+                    />
+                  </ControlButton>
+                  <div
+                    id={propertiesId}
+                    role="region"
+                    aria-label={t('todo.more_properties', '更多信息')}
+                    data-testid="cloud-todo-more-properties-popover"
+                    hidden={!propertiesExpanded}
+                  >
+                    {workspaceProperties}
+                  </div>
                 </div>
-              </div>
+              ) : null}
               <div className="task-detail-property-secondary">
                 {item && project?.project_store === 'backend' && canManageIssueSecurity ? (
                   <Tooltip

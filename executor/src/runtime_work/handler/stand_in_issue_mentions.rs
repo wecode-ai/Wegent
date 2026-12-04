@@ -7,53 +7,49 @@ use crate::task_runtime::personal_stand_in::IssueIntakeTrigger;
 #[path = "stand_in_issue_collection_tests.rs"]
 mod collection_tests;
 
+pub(super) struct IssueInbox {
+    pub(super) connection: ConnectionConfig,
+    pub(super) user: i64,
+    pub(super) cursor: i64,
+    source: Value,
+}
+
 impl RuntimeWorkRpcHandler {
-    pub(super) async fn collect_stand_in_issue_events(&self) -> Result<(), AppIpcError> {
-        let Some(connection) = self.backend_connection_snapshot()? else {
-            return Ok(());
-        };
-        let store = LocalTaskStore::open(self.task_store_path.as_ref()).map_err(settings_error)?;
-        let settings = store
-            .all_personal_stand_ins(&self.device_id)
-            .map_err(settings_error)?;
-        let role_needs_issue_events = |user: Option<i64>, role: &Value| {
-            let role_id = role["id"].as_str().unwrap_or_default();
-            role["enabled"] == true
-                && role["collaboration"]["enabled"] == true
-                && super::personal_stand_in::role_has_automatic_collaboration(role)
-                && (self.stand_in_role_runs_here(role)
-                    || (role_id != "@primary"
-                        && self.has_local_cloud_stand_in_issue_task(user, role_id, None)))
-        };
-        if !settings.iter().any(|settings| {
-            settings["lifecycle"]["status"].is_null()
-                && crate::task_runtime::personal_stand_in::stand_in_identities(settings)
-                    .iter()
-                    .any(|role| role_needs_issue_events(settings["userId"].as_i64(), role))
-        }) {
-            return Ok(());
-        }
-        let user = Self::connected_runtime_user(&connection).await?;
-        let candidates: Vec<Value> = settings
+    pub(super) fn issue_inbox_candidates(&self, settings: &[Value], user: i64) -> Vec<Value> {
+        settings
             .iter()
             .filter(|settings| {
                 settings["userId"] == user && settings["lifecycle"]["status"].is_null()
             })
             .flat_map(crate::task_runtime::personal_stand_in::stand_in_identities)
-            .filter(|role| role_needs_issue_events(Some(user), role))
-            .collect();
-        if candidates.is_empty() {
-            return Ok(());
-        }
-        if let Some(account) = self.cloud_assistant_account().await? {
-            if !candidates.iter().any(|role| {
-                self.cloud_account_authorizes_role(&account, role)
-                    || self.cloud_account_allows_existing_issue_continuation(
-                        &account, user, role, None,
-                    )
-            }) {
-                return Ok(());
-            }
+            .filter(|role| {
+                let role_id = role["id"].as_str().unwrap_or_default();
+                role["enabled"] == true
+                    && role["collaboration"]["enabled"] == true
+                    && super::personal_stand_in::role_has_automatic_collaboration(role)
+                    && (self.stand_in_role_runs_here(role)
+                        || (role_id != "@primary"
+                            && self.has_local_cloud_stand_in_issue_task(Some(user), role_id, None)))
+            })
+            .collect()
+    }
+
+    pub(super) fn issue_inbox(
+        &self,
+        store: &LocalTaskStore,
+        connection: ConnectionConfig,
+        user: i64,
+        candidates: &[Value],
+        account: Option<&Value>,
+    ) -> Result<Option<IssueInbox>, AppIpcError> {
+        if !candidates.iter().any(|role| {
+            account.is_none_or(|account| {
+                self.cloud_account_authorizes_role(account, role)
+                    || self
+                        .cloud_account_allows_existing_issue_continuation(account, user, role, None)
+            })
+        }) {
+            return Ok(None);
         }
         let source = json!({"providerId":"wework/issue-events","profile":user.to_string(),"kind":"issue_inbox","id":connection.backend_url});
         let cursor = store
@@ -61,21 +57,77 @@ impl RuntimeWorkRpcHandler {
             .map_err(settings_error)?["cursor"]
             .as_i64()
             .unwrap_or(0);
-        let page = self
-            .runtime_http(
-                reqwest::Method::GET,
-                &format!("/v1/stand-in-issue-events?after={cursor}"),
-                None,
-            )
-            .await?;
+        Ok(Some(IssueInbox {
+            connection,
+            user,
+            cursor,
+            source,
+        }))
+    }
+
+    pub(super) async fn collect_issue_inbox(
+        &self,
+        store: &LocalTaskStore,
+        inbox: &IssueInbox,
+    ) -> Result<(), AppIpcError> {
+        let page = Self::runtime_http_on(
+            &inbox.connection,
+            reqwest::Method::GET,
+            &format!("/v1/stand-in-issue-events?after={}", inbox.cursor),
+            None,
+        )
+        .await?;
+        self.commit_issue_inbox_page(store, inbox, &page)
+    }
+
+    pub(super) fn commit_issue_inbox_page(
+        &self,
+        store: &LocalTaskStore,
+        inbox: &IssueInbox,
+        page: &Value,
+    ) -> Result<(), AppIpcError> {
+        let user = inbox.user;
+        let cursor = inbox.cursor;
+        if self
+            .backend_connection_snapshot()?
+            .as_ref()
+            .is_none_or(|connection| {
+                super::runtime_owner::connection_owner_key(connection)
+                    != super::runtime_owner::connection_owner_key(&inbox.connection)
+            })
+        {
+            return Err(AppIpcError::new(
+                "permission_denied",
+                "The connected account changed",
+            ));
+        }
         let mut next = cursor;
-        for event in page["events"].as_array().into_iter().flatten() {
+        let events = page["events"].as_array().ok_or_else(|| {
+            AppIpcError::new("cloud_response_invalid", "Issue inbox events are missing")
+        })?;
+        for event in events {
+            let sequence = event["sequence"]
+                .as_i64()
+                .filter(|sequence| *sequence > next)
+                .ok_or_else(|| {
+                    AppIpcError::new(
+                        "cloud_response_invalid",
+                        "Issue event cursor did not advance",
+                    )
+                })?;
             let mut payload = event["payload"].clone();
             payload["recipientUserId"] = json!(user);
-            let intent_id = store.queue_stand_in_dispatch(&json!({"backendUrl":connection.backend_url,"deviceId":self.device_id,"userId":user,"notification":payload})).map_err(settings_error)?;
-            next = event["sequence"].as_i64().ok_or_else(|| {
-                AppIpcError::new("cloud_response_invalid", "Issue event sequence is missing")
-            })?;
+            let intent = json!({"backendUrl":inbox.connection.backend_url,"deviceId":self.device_id,"userId":user,"notification":payload});
+            // The UI also forwards project assignments directly. Keep their reconciliation
+            // grace period, while inbox-only events can run in the current collection tick.
+            let intent_id =
+                if payload["personalIssueId"].is_string() || payload["commentId"].is_string() {
+                    store.queue_stand_in_inbox_dispatch(&intent)
+                } else {
+                    store.queue_stand_in_dispatch(&intent)
+                }
+                .map_err(settings_error)?;
+            next = sequence;
             self.log_stand_in_decision(
                 &json!({"userId":user,"projectId":payload["projectId"]}),
                 &json!({"id":payload["itemId"],"human_task_binding":{"assignmentId":payload["assignmentId"]}}),
@@ -85,7 +137,7 @@ impl RuntimeWorkRpcHandler {
         }
         // Queue first: a crash before this checkpoint redelivers the same durable intent.
         store
-            .save_stand_in_source(user, &source, &json!({"cursor":next}))
+            .save_stand_in_source(user, &inbox.source, &json!({"cursor":next}))
             .map_err(settings_error)?;
         if next != cursor {
             log_executor_event(
@@ -178,6 +230,33 @@ impl RuntimeWorkRpcHandler {
             .ok_or_else(|| AppIpcError::new("bad_request", "Mention owner is missing"))?;
         let origin = json!({"cloudProjectId":project,"loopItemId":issue_id,"triggerCommentId":payload["commentId"],"userId":user});
         let comment = self.read_stand_in_issue_mention(&origin).await?;
+        let exact = if comment["generation_source"]
+            .as_str()
+            .is_some_and(|source| source != "human")
+            || comment["reply_to_comment_id"].is_string()
+            || comment["stand_in_reply_to"].is_object()
+        {
+            self.read_exact_issue_comment_event(
+                user,
+                issue_id,
+                payload["commentId"].as_str().unwrap_or_default(),
+            )
+            .await?
+        } else {
+            None
+        };
+        // Historic human comments retain their existing mention path. AI
+        // comments require an authenticated event depth from the shared journal.
+        if comment["generation_source"]
+            .as_str()
+            .is_some_and(|source| source != "human")
+            && exact.is_none()
+        {
+            return Err(AppIpcError::new(
+                "comment_event_unavailable",
+                "Authenticated Issue comment event is unavailable for AI mention",
+            ));
+        }
         let store = LocalTaskStore::open(self.task_store_path.as_ref()).map_err(settings_error)?;
         let settings = store
             .personal_stand_in(user, &self.device_id)
@@ -234,6 +313,28 @@ impl RuntimeWorkRpcHandler {
             {
                 continue;
             }
+            if let Some(event) = &exact {
+                let role = config["id"].as_str().unwrap_or_default();
+                let directed_task = self.directed_reply_task(event, user, role);
+                // An exact, verified publication target must not be redirected
+                // to the canonical conversation of a different role.
+                if event["replyToStandIn"]["taskId"].is_string() && directed_task.is_none() {
+                    continue;
+                }
+                let task = directed_task.unwrap_or_else(|| self.stand_in_task_id(config, &issue));
+                if !super::stand_in_issue_follow::passive::comment_can_wake(
+                    event, user, role, &task, true,
+                ) {
+                    continue;
+                }
+                if self
+                    .queue_legacy_directed_reply(&store, user, config, &issue, event)
+                    .await?
+                    .is_some()
+                {
+                    continue;
+                }
+            }
             let mut config = config.clone();
             config["triggerCommentId"] = payload["commentId"].clone();
             config["triggerMessage"] = comment["body"].clone();
@@ -248,5 +349,36 @@ impl RuntimeWorkRpcHandler {
             &existing,
         )
         .await
+    }
+
+    async fn read_exact_issue_comment_event(
+        &self,
+        user: i64,
+        issue: &str,
+        comment: &str,
+    ) -> Result<Option<Value>, AppIpcError> {
+        self.verify_runtime_user(&json!({"userId":user})).await?;
+        let path = "/v1/stand-in-issue-events";
+        let response = self.runtime_request(reqwest::Method::POST,path,Some(&json!({"comments":{"sources":[{"kind":"issue","id":issue,"after":null,"commentId":comment}],"limit":1}}))).await?;
+        if matches!(
+            response.status(),
+            reqwest::StatusCode::NOT_FOUND | reqwest::StatusCode::METHOD_NOT_ALLOWED
+        ) {
+            return Ok(None);
+        }
+        let value = Self::read_runtime_response(reqwest::Method::POST, path, response).await?;
+        self.verify_runtime_user(&json!({"userId":user})).await?;
+        let value = Self::issue_comment_poll_page(&value)?;
+        Ok(value["sources"]
+            .as_array()
+            .and_then(|sources| sources.first())
+            .filter(|source| source["unavailable"] != true)
+            .and_then(|source| source["events"].as_array())
+            .and_then(|events| {
+                events
+                    .iter()
+                    .find(|event| event["commentId"] == comment && event["issueId"] == issue)
+            })
+            .cloned())
     }
 }
