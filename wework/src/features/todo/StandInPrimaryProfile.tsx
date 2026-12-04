@@ -143,6 +143,7 @@ function StandInPrimaryProfileEditor({
       collaboration: primary.collaboration ?? defaultCollaboration,
       calendar: primary.calendar,
       connections: primary.connections ?? [],
+      routineIssueDelegationRoles: primary.routineIssueDelegationRoles ?? [],
       prompt: separatePrompt ? primary.prompt : '',
       preferences: separatePrompt
         ? primary.preferences
@@ -155,9 +156,7 @@ function StandInPrimaryProfileEditor({
   if (!dequal(baseline, original)) {
     setBaseline(original)
     if (dequal(draft, baseline)) setDraft(original)
-    else if (
-      dequal(draft.routineIssueDelegationRoles ?? [], baseline.routineIssueDelegationRoles ?? [])
-    ) {
+    else if (dequal(draft.routineIssueDelegationRoles, baseline.routineIssueDelegationRoles)) {
       setDraft({ ...draft, routineIssueDelegationRoles: original.routineIssueDelegationRoles })
     }
   }
