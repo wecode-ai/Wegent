@@ -408,26 +408,11 @@ def index_document_task(
                 )
 
             logger.warning(
-                f"[Celery RAG Indexing] Lock retry exhausted, marking failed: "
+                f"[Celery RAG Indexing] Lock retry exhausted, skipping task: "
                 f"task_id={task_id}, document_id={document_id}, "
-                f"index_generation={index_generation}, retries={retry_count}"
+                f"index_generation={index_generation}, retries={retry_count}, "
+                "reason=lock_retry_exhausted"
             )
-            with SessionLocal() as state_db:
-                mark_document_index_failed(
-                    db=state_db,
-                    document_id=document_id,
-                    generation=index_generation,
-                    error=build_processing_error(
-                        stage=DocumentProcessingStage.INDEXING,
-                        code="index_lock_timeout",
-                        message=(
-                            "The document indexing task waited too long. "
-                            "Please retry."
-                        ),
-                        retryable=True,
-                        generation=index_generation,
-                    ),
-                )
             # A task that only ever waited cannot leave a write behind, but a
             # retried cleanup may have lost the lock race: when its document is
             # already gone, still remove the late reference instead of skipping.

@@ -6471,7 +6471,7 @@
       "learning_model_help": "Used for this assistant’s next learning evaluation. The default follows the existing settings.",
       "learning_model_reset": "Restore default",
       "task_permissions": "Default task permissions",
-      "task_permissions_help": "Applies to new Codex tasks this assistant creates for work you initiate.",
+      "task_permissions_help": "Applies to new Codex tasks this assistant creates for work you initiate and to new turns you send in its Issue conversations.",
       "execution_device_help": "New conversations run on the new device. Existing conversations and connection scopes stay on the original device. Set up connection scopes on the new device to receive messages there.",
       "back_to_connections": "Back to connections",
       "connection_projects_empty_all": "No projects are available yet. Projects you join later will be included automatically.",
