@@ -1,3 +1,4 @@
+import { holdChatGptRequest } from './chatgpt-timeout.mjs'
 import { writeSseRegressionResponse } from './sse-regression-response.mjs'
 import { matchesRuntimeControlCommand } from '../../../scripts/desktop-control-queue.mjs'
 import {
@@ -1547,6 +1548,12 @@ class DesktopE2EServer {
       requestDiagnostic.durationMs =
         requestDiagnostic.finishedAtUnixMs - requestDiagnostic.startedAtUnixMs
     })
+    if (holdChatGptRequest(request, url)) {
+      response.once('close', () => {
+        requestDiagnostic.abortedAtUnixMs = Date.now()
+      })
+      return
+    }
     if (await this.handleControlRoute(request, response, url)) return
     let scenarioModelRequest
     try {
