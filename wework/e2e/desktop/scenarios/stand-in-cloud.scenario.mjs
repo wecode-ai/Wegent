@@ -12,6 +12,7 @@ import { openProjectStandIn, waitForStandInSchedulerCycle } from '../modules/sta
 import { openStandInSettings } from '../modules/stand-in-profile-navigation.mjs'
 import { verifyCloudAssignmentReceipts } from '../modules/issue-assignment-receipts.mjs'
 import { verifyStandInAssignmentDelivery } from '../modules/stand-in-assignment-delivery.mjs'
+import { createStandInAssignmentFirstReview } from '../modules/stand-in-assignment-first-review.mjs'
 import { verifyRemoteStandInProjectScope } from '../modules/stand-in-project-connections.mjs'
 import { createRemoteControlAuthProbe } from '../modules/remote-control-auth.mjs'
 import assert from 'node:assert/strict'
@@ -75,6 +76,8 @@ export function createDesktopScenario({
   let agentRequests = 0
   let assignmentDelivery
   let assignmentApprovals
+  let assignmentFirstReviews
+  const assignmentFirstReview = createStandInAssignmentFirstReview()
   const projectTaskApproval = createStandInProjectTaskApproval({
     uiTimeoutMs,
     modelResponseTimeoutMs,
@@ -183,7 +186,8 @@ export function createDesktopScenario({
     prepareRemoteEnvironment({ dockerEnvironment }) {
       dockerEnvironment.WEGENT_AUTH_TOKEN = deviceKey
     },
-    reviewApproval: projectTaskApproval.reviewApproval,
+    reviewApproval: body =>
+      assignmentFirstReview.reviewApproval(body) ?? projectTaskApproval.reviewApproval(body),
     async handleHttp(request, response, url) {
       if (request.method !== 'POST' || !['/responses', '/v1/responses'].includes(url.pathname))
         return false
@@ -203,6 +207,7 @@ export function createDesktopScenario({
         createSse([
           responseCreated(id),
           ...(remoteControlAuth.respond(body) ??
+            assignmentFirstReview.respond(body) ??
             projectTaskApproval.respond(body) ??
             actionEvents ?? [
               assistantMessage(
@@ -579,19 +584,15 @@ export function createDesktopScenario({
           modelResponseTimeoutMs,
           until,
         }
-        const local = await verifyStandInAssignmentDelivery(
-          {
-            label: 'local',
-            rpc: localRpc,
-            deviceId: localIdentity.backendDeviceId,
-            workspace: { projectKey, workspacePath, executionMode: 'current_workspace' },
-          },
-          context
-        )
-        const cloud = await verifyStandInAssignmentDelivery(
-          { label: 'cloud', rpc: cloudRpc, deviceId: CLOUD_DEVICE_ID },
-          context
-        )
+        const localAssignmentExecutor = {
+          label: 'local',
+          rpc: localRpc,
+          deviceId: localIdentity.backendDeviceId,
+          workspace: { projectKey, workspacePath, executionMode: 'current_workspace' },
+        }
+        const cloudAssignmentExecutor = { label: 'cloud', rpc: cloudRpc, deviceId: CLOUD_DEVICE_ID }
+        const local = await verifyStandInAssignmentDelivery(localAssignmentExecutor, context)
+        const cloud = await verifyStandInAssignmentDelivery(cloudAssignmentExecutor, context)
         const cloudIssue = await request(`/v1/loop-items/${cloud.issueId}`)
         const detailTitle = `${CONTENT} [data-testid="cloud-todo-detail-title"]`
         await selectCollaborationProjectView(control, CONTENT, 'board')
@@ -692,6 +693,15 @@ export function createDesktopScenario({
           (await bindings(cloudIssue)).map(row => [row.device_id, row.task_id]),
           [[cloud.deviceId, cloud.taskId]],
           'Following up after a notification must keep the original Issue binding'
+        )
+        assignmentFirstReviews = {}
+        assignmentFirstReviews.local = await assignmentFirstReview.verify(
+          localAssignmentExecutor,
+          context
+        )
+        assignmentFirstReviews.cloud = await assignmentFirstReview.verify(
+          cloudAssignmentExecutor,
+          context
         )
         await remoteControlAuth.verify({
           request,
@@ -997,7 +1007,7 @@ export function createDesktopScenario({
         socket.disconnect()
       }
     },
-    passDiagnostics: () => ({ assignmentApprovals }),
+    passDiagnostics: () => ({ assignmentApprovals, assignmentFirstReviews }),
     diagnostics() {
       return {
         projectId: project?.id,
@@ -1006,6 +1016,7 @@ export function createDesktopScenario({
         agentRequests,
         assignmentDelivery,
         assignmentApprovals,
+        assignmentFirstReviews,
       }
     },
   }
