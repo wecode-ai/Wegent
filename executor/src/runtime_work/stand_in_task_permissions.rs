@@ -13,6 +13,9 @@ pub(super) fn task_permissions(link: &RuntimeTaskLink) -> Option<StandInTaskPerm
     let execution = handle
         .get("executionRequest")
         .or_else(|| handle.get("execution_request"))?;
+    if super::conversation_sessions::is_stand_in_issue_origin(origin) {
+        return StandInTaskPermissions::deserialize(handle.get(TASK_PERMISSIONS)?).ok();
+    }
     let delegation = execution.get("standInDelegation")?;
     if link.ephemeral
         || link.parent.is_some()

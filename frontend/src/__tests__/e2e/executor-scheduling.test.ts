@@ -21,7 +21,7 @@ const independent = new Set([
 ])
 const expectedCounts: Record<string, number> = {
   'tasks/chat-sandbox-connector.spec.ts': 1,
-  'tasks/agent-conversation-regression.spec.ts': 32,
+  'tasks/agent-conversation-regression.spec.ts': 35,
   'tasks/device-artifact-declaration.spec.ts': 3,
   'tasks/device-ide.spec.ts': 1,
   'tasks/claudecode-compaction.spec.ts': 4,
@@ -132,6 +132,11 @@ describe('Executor scheduling boundaries', () => {
         )
       ).toBe(true)
     }
+    expect(
+      identities.has(
+        'tasks/agent-conversation-regression.spec.ts:Chat Shell applies guidance sent during the final model call in the same turn'
+      )
+    ).toBe(true)
     expect(
       identities.has(
         'tasks/agent-conversation-regression.spec.ts:device ClaudeCode preserves streamed text order after completion and reload'

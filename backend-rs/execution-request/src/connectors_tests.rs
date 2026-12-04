@@ -506,6 +506,90 @@ fn chat_mounts_static_and_defers_lazy_without_keywords() {
 }
 
 #[test]
+fn ambient_connectors_require_a_shared_runtime_in_native_codex_teams() {
+    let mut request = request("Codex");
+    request.collaboration_model = "coordinate".into();
+    assert!(allows_ambient_connectors(&request, "Codex"));
+
+    request.bot[0]["capability_mode"] = json!("follow_device");
+    request.bot.as_array_mut().unwrap().push(json!({
+        "shell_type": "Codex",
+        "capability_mode": "manual",
+        "mcp_servers": []
+    }));
+    assert!(!allows_ambient_connectors(&request, "Codex"));
+    assert!(allows_ambient_connectors(&request, "ClaudeCode"));
+
+    request.bot[0]["capability_mode"] = json!("manual");
+    assert!(!allows_ambient_connectors(&request, "Codex"));
+
+    for bot in request.bot.as_array_mut().unwrap() {
+        bot["capability_mode"] = json!("follow_device");
+    }
+    assert!(allows_ambient_connectors(&request, "Codex"));
+}
+
+#[tokio::test]
+async fn manual_codex_team_keeps_explicit_skill_mcp_on_cloud_and_device() {
+    let fixture = MysqlRows::start_results(|sql| panic!("Unexpected connector query: {sql}")).await;
+    let skill = json!({
+        "name": "provider-skill", "connector_slug": "static-app",
+        "mcpServers": {"personal": {"url": "https://personal.invalid"}}
+    });
+    for has_local_device in [false, true] {
+        let mut request = request("Codex");
+        request.collaboration_model = "coordinate".into();
+        request.bot = json!([
+            {"shell_type": "Codex", "capability_mode": "manual", "mcp_servers": []},
+            {"shell_type": "Codex", "capability_mode": "manual", "mcp_servers": []}
+        ]);
+        request.skill_configs = vec![skill.clone()];
+        request.preload_skills = vec![json!("provider-skill")];
+
+        attach(
+            &fixture.mysql,
+            &mut request,
+            "",
+            &HashSet::new(),
+            &Default::default(),
+            has_local_device,
+            &mut [],
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(request.skill_configs, vec![skill.clone()]);
+        assert_eq!(request.bot[0]["mcp_servers"], json!([]));
+    }
+    assert!(fixture.queries().is_empty());
+}
+
+#[test]
+fn selected_static_provider_skill_gets_only_its_scoped_transport() {
+    let mut skill = json!({"name": "review", "connector_slug": "review-app"});
+    attach_explicit_provider_skill(
+        &mut skill,
+        &[
+            app("review-app", "static", true),
+            app("unrelated-app", "static", true),
+        ],
+    );
+    assert_eq!(skill["connector_available"], true);
+    assert_eq!(
+        skill["mcpServers"],
+        json!({"wegent-connector-review-app": {
+            "type": "streamable-http",
+            "url": "${{backend_api_url}}/mcp/connectors/sse",
+            "headers": {
+                "Authorization": "Bearer ${{task_token}}",
+                "X-Connector-App": "review-app"
+            },
+            "timeout": 180
+        }})
+    );
+}
+
+#[test]
 fn cloud_coding_mounts_static_and_compact_lazy_with_preserved_headers() {
     for shell in ["Codex", "ClaudeCode"] {
         let mut request = request(shell);
@@ -1004,7 +1088,9 @@ async fn catalog_and_grant_reads_enforce_identity_visibility_and_no_upstream_pro
         &mut request,
         &message,
         &HashSet::new(),
+        &Default::default(),
         false,
+        &mut [],
     )
     .await
     .unwrap();
@@ -1019,4 +1105,78 @@ async fn catalog_and_grant_reads_enforce_identity_visibility_and_no_upstream_pro
         "published-ai-table"
     );
     assert_eq!(fixture.queries().len(), 6);
+
+    let mut manual = self::request("Codex");
+    manual.collaboration_model = "coordinate".into();
+    manual.bot[0]["capability_mode"] = json!("manual");
+    manual.bot.as_array_mut().unwrap().push(json!({
+        "shell_type": "Codex", "capability_mode": "manual", "mcp_servers": []
+    }));
+    manual.skill_configs = vec![
+        json!({"name": "table", "connector_slug": "dingtalk_aitable", "connector_available": true}),
+        json!({"name": "keyword-only", "connector_slug": "dingtalk_aitable"}),
+        json!({"name": "disabled", "connector_slug": "disabled"}),
+        json!({"name": "configured-table", "connector_slug": "dingtalk_aitable"}),
+        json!({"name": "shadowed-table", "skill_id": 12, "connector_slug": "dingtalk_aitable"}),
+    ];
+    manual.preload_skills = vec![json!("table"), json!("keyword-only"), json!("disabled")];
+    let mut member_skills = [BotSkills {
+        skills: vec![json!({
+            "name": "member-table", "connector_slug": "dingtalk_aitable"
+        })],
+        ..Default::default()
+    }];
+    attach(
+        &fixture.mysql,
+        &mut manual,
+        "write a document",
+        &HashSet::from(["table", "disabled"]),
+        &MergedGhostCapabilities {
+            skills: vec!["configured-table".into(), "shadowed-table".into()],
+            skill_refs: serde_json::Map::from_iter([(
+                "shadowed-table".into(),
+                json!({"skill_id": 42}),
+            )]),
+            ..Default::default()
+        },
+        false,
+        &mut member_skills,
+    )
+    .await
+    .unwrap();
+    let servers = &manual.skill_configs[0]["mcpServers"];
+    let scoped = &servers["wegent-connector-published-ai-table"];
+    assert_eq!(servers.as_object().unwrap().len(), 1);
+    assert_eq!(scoped["headers"]["X-Connector-App"], "published-ai-table");
+    assert_eq!(scoped["headers"]["Authorization"], "Bearer ${{task_token}}");
+    assert!(manual.skill_configs[1].get("mcpServers").is_none());
+    assert!(manual.skill_configs[2].get("mcpServers").is_none());
+    assert_eq!(manual.skill_configs[2]["connector_available"], false);
+    assert_eq!(manual.skill_configs[3]["mcpServers"], *servers);
+    assert!(manual.skill_configs[4].get("mcpServers").is_none());
+    assert!(manual.mcp_servers.is_empty());
+    assert_eq!(manual.bot[0]["mcp_servers"], json!([]));
+    assert_eq!(member_skills[0].skills[0]["mcpServers"], *servers);
+    manual.skill_configs.clear();
+    member_skills[0].skills[0]
+        .as_object_mut()
+        .unwrap()
+        .remove("mcpServers");
+    attach(
+        &fixture.mysql,
+        &mut manual,
+        "",
+        &HashSet::new(),
+        &Default::default(),
+        false,
+        &mut member_skills,
+    )
+    .await
+    .unwrap();
+    assert!(manual.skill_configs.is_empty());
+    assert_eq!(
+        member_skills[0].skills[0]["mcpServers"]["wegent-connector-published-ai-table"]["headers"]
+            ["X-Connector-App"],
+        "published-ai-table"
+    );
 }
