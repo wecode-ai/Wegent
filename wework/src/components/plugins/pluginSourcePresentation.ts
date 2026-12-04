@@ -5,7 +5,33 @@ import {
   installedPluginMarketplaceId,
   marketplaceItemMarketplaceId,
   marketplacePluginDistribution,
+  type PluginDistribution,
 } from './pluginDistribution'
+
+export const PLUGIN_SOURCE_PRESENTATION_ORDER = [
+  'official',
+  'public',
+  'workspace',
+  'personal',
+  'builtin',
+  'external',
+] as const satisfies readonly (PluginDistribution | 'builtin')[]
+
+export type PluginSourcePresentation = (typeof PLUGIN_SOURCE_PRESENTATION_ORDER)[number]
+
+/** Stable source buckets preserve the existing rank within each source. */
+export function orderPluginsByPresentationSource<T>(
+  items: readonly T[],
+  sourceOf: (item: T) => PluginSourcePresentation
+): T[] {
+  const buckets: Partial<Record<PluginSourcePresentation, T[]>> = {}
+  for (const item of items) {
+    const source = sourceOf(item)
+    const bucket = (buckets[source] ??= [])
+    bucket.push(item)
+  }
+  return PLUGIN_SOURCE_PRESENTATION_ORDER.flatMap(source => buckets[source] ?? [])
+}
 
 type BundledDeclaration = Pick<
   NonNullable<ReturnType<typeof getInitializedBundledPluginMarketplace>>,
@@ -34,6 +60,13 @@ export function isBundledInstalledPlugin(plugin: InstalledPlugin): boolean {
     plugin.spec.sourcePayload?.managedByWegent !== true &&
     isBundledPluginIdentity(plugin.spec.source.pluginKey, installedPluginMarketplaceId(plugin))
   )
+}
+
+export function installedPluginPresentationSource(plugin: {
+  raw: InstalledPlugin
+  distribution: PluginDistribution
+}): PluginSourcePresentation {
+  return isBundledInstalledPlugin(plugin.raw) ? 'builtin' : plugin.distribution
 }
 
 export function isBundledMarketplacePlugin(plugin: PluginMarketplaceItem): boolean {

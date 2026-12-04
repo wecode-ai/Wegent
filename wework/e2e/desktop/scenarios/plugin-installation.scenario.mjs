@@ -77,6 +77,73 @@ async function publishPersonalWarningFixture(cloud, slug) {
   return { pluginId: initialized.pluginId, slug }
 }
 
+async function verifyPluginSourceTabs(control) {
+  const order = JSON.parse(
+    await control.command('getTestIdOrder', testId('plugins-market-toolbar'))
+  )
+  assert.deepEqual(
+    order.filter(id => id.startsWith('plugins-distribution-tab-')),
+    ['all', 'official', 'public', 'workspace', 'personal', 'builtin'].map(
+      source => `plugins-distribution-tab-${source}`
+    ),
+    'Marketplace source tabs must keep built-in plugins after personal creations'
+  )
+  const builtin = order.indexOf('plugins-distribution-tab-builtin')
+  assert.ok(
+    order.every((id, index) => !id.startsWith('plugins-marketplace-tab-') || index > builtin),
+    'User-added marketplaces must remain accessible after the shared source tabs'
+  )
+}
+
+async function verifyInstalledPluginSourceOrder(control, fixtureInstalledId) {
+  const timeoutMs = 10_000
+  await control.command('clickWhenEnabled', testId('plugins-manage-button'), { timeoutMs })
+  await control.command('clickWhenEnabled', testId('plugin-management-surface-wework'), {
+    timeoutMs,
+  })
+  const list = testId('plugin-management-installed-list')
+  await control.command('waitFor', list, { timeoutMs })
+  const labels = [
+    ['OpenAI官方', 'OpenAI official'],
+    ['Wework官方', 'Wework official'],
+    ['企业内部', 'Enterprise internal'],
+    ['个人创建', 'Personal creations'],
+    ['内置插件', 'Built-in Plugins'],
+    ['第三方市场', 'Third-party marketplace'],
+  ]
+  const { sources, ranks } = await until(
+    async () => {
+      const order = JSON.parse(await control.command('getTestIdOrder', list, { timeoutMs }))
+      const origins = order.filter(id => id.startsWith('installed-plugin-origin-'))
+      const sources = []
+      for (const id of origins) {
+        sources.push((await control.command('getText', testId(id), { timeoutMs })).trim())
+      }
+      const ranks = sources.map(source => labels.findIndex(variants => variants.includes(source)))
+      return {
+        sources,
+        ranks,
+        fixtureSource: ranks[origins.indexOf(`installed-plugin-origin-${fixtureInstalledId}`)],
+      }
+    },
+    value => value.fixtureSource === 1 && value.ranks.includes(4),
+    'The newly installed Wework official fixture and bundled sources did not reach management',
+    timeoutMs
+  )
+  assert.ok(ranks.includes(1), 'The real Wework official fixture must appear in management')
+  assert.ok(ranks.includes(4), 'Real bundled plugins must appear in management')
+  assert.ok(
+    ranks.every(rank => rank >= 0),
+    `Unknown installed source labels: ${sources}`
+  )
+  assert.ok(
+    ranks.every((rank, index) => index === 0 || rank >= ranks[index - 1]),
+    `Installed plugin sources must follow the marketplace source order: ${sources}`
+  )
+  await control.command('clickWhenEnabled', testId('plugin-management-back-button'), { timeoutMs })
+  await control.command('waitFor', testId('plugins-market-toolbar'), { timeoutMs })
+}
+
 async function verifyWeworkMarketplaceInstall(control, cloud, timeoutMs, visibility) {
   const slug = `official-${visibility}-install-warning-e2e`
   const release = await cloud.publishPluginRelease({
@@ -109,10 +176,10 @@ async function verifyWeworkMarketplaceInstall(control, cloud, timeoutMs, visibil
     await control.command('waitFor', testId(`plugin-marketplace-actions-${release.pluginId}`), {
       timeoutMs,
     })
-    assert.ok(
-      await accountPlugin(cloud, slug),
-      'Official plugin confirmation must install the plugin'
-    )
+    const installed = await accountPlugin(cloud, slug)
+    assert.ok(installed, 'Official plugin confirmation must install the plugin')
+    if (visibility === 'public')
+      await verifyInstalledPluginSourceOrder(control, installed.metadata.labels.id)
   } finally {
     const installed = await accountPlugin(cloud, slug)
     if (installed) {
@@ -171,6 +238,7 @@ async function verifyBundledMarketplaceInstall(control, timeoutMs) {
   )
   assert.ok(bundled.marketplace?.defaultPluginNames.includes(slug))
   await openPlugin(control, { slug })
+  await verifyPluginSourceTabs(control)
   await refreshPluginInventory(control, timeoutMs)
   await verifyBundledCatalogImage(control, slug)
   const listing = JSON.parse(await control.command('snapshot', 'body'))

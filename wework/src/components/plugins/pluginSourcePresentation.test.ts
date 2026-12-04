@@ -6,8 +6,11 @@ import {
   isBundledMarketplacePlugin,
   isBundledPluginIdentity,
   isBundledPluginSource,
+  installedPluginPresentationSource,
+  orderPluginsByPresentationSource,
   pluginCategoryLabel,
   requiresPluginInstallWarning,
+  type PluginSourcePresentation,
 } from './pluginSourcePresentation'
 import { groupMarketplaceItemsByCategory } from '../../../dsh/ui-plugin-center/src/marketplaceCategorySections'
 
@@ -104,4 +107,28 @@ test('only declared packages from the initialized bundle source bypass install w
   ] satisfies Partial<typeof bundled>[]) {
     expect(requiresPluginInstallWarning({ ...bundled, ...overrides })).toBe(true)
   }
+})
+
+test('source buckets retain every item and its source-local rank without mutating inventory', () => {
+  const sources: PluginSourcePresentation[] = [
+    'builtin',
+    'personal',
+    'external',
+    'workspace',
+    'public',
+    'official',
+    'personal',
+    'builtin',
+  ]
+  const items = Object.freeze(sources.map((source, index) => ({ source, index })))
+  const ordered = orderPluginsByPresentationSource(items, item => item.source)
+  expect(ordered.map(item => item.index)).toEqual([5, 4, 3, 1, 6, 0, 7, 2])
+  expect(items.map(item => item.index)).toEqual([0, 1, 2, 3, 4, 5, 6, 7])
+  expect(ordered.every(item => items.includes(item))).toBe(true)
+
+  const bundled = installedItem('bundled@wework-personal', 'wework-personal', 'bundled')
+  const personal = installedItem('personal@wework-personal', 'wework-personal', 'personal')
+  expect(installedPluginPresentationSource(bundled)).toBe('builtin')
+  expect(installedPluginPresentationSource(personal)).toBe('personal')
+  expect(bundled.distribution).toBe('personal')
 })
