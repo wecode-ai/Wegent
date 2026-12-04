@@ -1076,4 +1076,36 @@ async fn catalog_and_grant_reads_enforce_identity_visibility_and_no_upstream_pro
         "published-ai-table"
     );
     assert_eq!(fixture.queries().len(), 6);
+
+    let mut manual = self::request("Codex");
+    manual.collaboration_model = "coordinate".into();
+    manual.bot[0]["capability_mode"] = json!("manual");
+    manual.bot.as_array_mut().unwrap().push(json!({
+        "shell_type": "Codex", "capability_mode": "manual", "mcp_servers": []
+    }));
+    manual.skill_configs = vec![
+        json!({"name": "table", "connector_slug": "dingtalk_aitable", "connector_available": true}),
+        json!({"name": "keyword-only", "connector_slug": "dingtalk_aitable"}),
+        json!({"name": "disabled", "connector_slug": "disabled"}),
+    ];
+    manual.preload_skills = vec![json!("table"), json!("keyword-only"), json!("disabled")];
+    attach(
+        &fixture.mysql,
+        &mut manual,
+        "write a document",
+        &HashSet::from(["table", "disabled"]),
+        false,
+    )
+    .await
+    .unwrap();
+    let servers = &manual.skill_configs[0]["mcpServers"];
+    let scoped = &servers["wegent-connector-published-ai-table"];
+    assert_eq!(servers.as_object().unwrap().len(), 1);
+    assert_eq!(scoped["headers"]["X-Connector-App"], "published-ai-table");
+    assert_eq!(scoped["headers"]["Authorization"], "Bearer ${{task_token}}");
+    assert!(manual.skill_configs[1].get("mcpServers").is_none());
+    assert!(manual.skill_configs[2].get("mcpServers").is_none());
+    assert_eq!(manual.skill_configs[2]["connector_available"], false);
+    assert!(manual.mcp_servers.is_empty());
+    assert_eq!(manual.bot[0]["mcp_servers"], json!([]));
 }

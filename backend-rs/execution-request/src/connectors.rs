@@ -19,10 +19,16 @@ pub(super) async fn attach(
     has_local_device: bool,
 ) -> Result<(), FastApiError> {
     let shell = request.bot[0]["shell_type"].as_str().unwrap_or("Chat");
-    if !matches!(shell, "Chat" | "Codex" | "ClaudeCode")
-        || request.auth_token.is_empty()
-        || !allows_ambient_connectors(request, shell)
-    {
+    if !matches!(shell, "Chat" | "Codex" | "ClaudeCode") || request.auth_token.is_empty() {
+        return Ok(());
+    }
+    let ambient = allows_ambient_connectors(request, shell);
+    let selected = if ambient || has_local_device {
+        Vec::new()
+    } else {
+        explicit_provider_skill_indices(request, requested_skills)
+    };
+    if !ambient && selected.is_empty() {
         return Ok(());
     }
     let apps = match execution_apps(mysql, request.user_id, &request.user_name)
@@ -33,13 +39,19 @@ pub(super) async fn attach(
         ExecutionApps::InactiveCaller => return Err(FastApiError::internal()),
         ExecutionApps::Visible(apps) => apps,
     };
-    assemble(
-        request,
-        &apps,
-        user_message,
-        requested_skills,
-        has_local_device,
-    );
+    if ambient {
+        assemble(
+            request,
+            &apps,
+            user_message,
+            requested_skills,
+            has_local_device,
+        );
+    } else {
+        for index in selected {
+            attach_explicit_provider_skill(&mut request.skill_configs[index], &apps);
+        }
+    }
     tracing::info!(
         user_id = request.user_id,
         visible_apps = apps.len(),
@@ -48,6 +60,47 @@ pub(super) async fn attach(
         "connector execution capabilities assembled"
     );
     Ok(())
+}
+
+fn attach_explicit_provider_skill(skill: &mut Value, apps: &[App]) {
+    let slug = skill["connector_slug"].as_str().unwrap_or_default();
+    let app = scoped_provider_app(apps, slug);
+    skill["connector_available"] = json!(app.is_some_and(|app| app.available));
+    if let Some(app) = app.filter(|app| app.available && app.config.tool_loading_mode == "lazy") {
+        let slug = &app.config.slug;
+        skill["connector_slug"] = json!(slug);
+        set_scoped_skill_mcp(
+            skill,
+            "${{backend_api_url}}/mcp/connectors/sse",
+            "${{task_token}}",
+            slug,
+        );
+    }
+}
+
+fn explicit_provider_skill_indices(
+    request: &ExecutionRequest,
+    requested_skills: &HashSet<&str>,
+) -> Vec<usize> {
+    let configured: HashSet<_> = request.bot[0]["preload_skills"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .collect();
+    request
+        .skill_configs
+        .iter()
+        .enumerate()
+        .filter(|(_, skill)| {
+            skill["connector_slug"].is_string()
+                && skill.get("mcpServers").is_none()
+                && skill["name"].as_str().is_some_and(|name| {
+                    requested_skills.contains(name) || configured.contains(name)
+                })
+        })
+        .map(|(index, _)| index)
+        .collect()
 }
 
 fn allows_ambient_connectors(request: &ExecutionRequest, shell: &str) -> bool {
@@ -215,9 +268,7 @@ fn update_provider_skills(
         let Some(slug) = skill["connector_slug"].as_str() else {
             continue;
         };
-        let app = apps
-            .iter()
-            .find(|app| app.config.slug == slug || app.provider_slug == Some(slug));
+        let app = scoped_provider_app(apps, slug);
         if let Some(app) = app {
             skill["connector_slug"] = json!(app.config.slug);
         }
@@ -231,14 +282,23 @@ fn update_provider_skills(
                 && app.config.tool_loading_mode == "lazy"
             {
                 let slug = &app.config.slug;
-                skill["mcpServers"] = json!({
-                    (format!("wegent-connector-{slug}")): scoped_skill_server(&connector_url, &token, slug)
-                });
+                set_scoped_skill_mcp(skill, &connector_url, &token, slug);
                 explicit.insert(slug.clone());
             }
         }
     }
     explicit
+}
+
+fn scoped_provider_app<'a>(apps: &'a [App], slug: &str) -> Option<&'a App> {
+    apps.iter()
+        .find(|app| app.config.slug == slug || app.provider_slug == Some(slug))
+}
+
+fn set_scoped_skill_mcp(skill: &mut Value, url: &str, token: &str, slug: &str) {
+    skill["mcpServers"] = json!({
+        (format!("wegent-connector-{slug}")): scoped_skill_server(url, token, slug)
+    });
 }
 
 fn server(
