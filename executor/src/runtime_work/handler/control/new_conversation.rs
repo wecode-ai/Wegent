@@ -34,17 +34,16 @@ impl RuntimeWorkRpcHandler {
                     key.to_owned()
                 }
             });
-        let mut intent = self
-            .control_creation_intent(context, &args, request_key.as_deref())
-            .await?;
-        if let Some(selection) = super::super::creation::normalized_selection(&intent)? {
-            intent["modelId"] = selection["modelName"].clone();
-            intent["modelType"] = selection["modelType"].clone();
-            intent["modelOptions"] = selection["options"].clone();
-            intent["modelSelection"] = selection;
+        let device =
+            string_field(&args["options"], "deviceId").unwrap_or_else(|| self.device_id.clone());
+        if permissions.is_none() && args.get("project_space").is_none() {
+            self.control_assert_device_available(context, &device)
+                .await?;
         }
-        let device = intent["deviceId"].as_str().unwrap().to_owned();
-        let task = intent["taskId"].as_str().unwrap().to_owned();
+        let task = match request_key.as_deref() {
+            Some(key) => deterministic_task_id(&device, key),
+            None => format!("runtime-{}", uuid::Uuid::new_v4()),
+        };
         let backend_owned = device != self.device_id;
         let fingerprint = creation_fingerprint(&device, &args);
         if let Some(key) = request_key.as_deref() {
@@ -54,6 +53,28 @@ impl RuntimeWorkRpcHandler {
                 return Ok(existing);
             }
         }
+        let prepared = async {
+            let mut intent = self
+                .control_creation_intent(context, &args, &device, &task)
+                .await?;
+            if let Some(selection) = super::super::creation::normalized_selection(&intent)? {
+                intent["modelId"] = selection["modelName"].clone();
+                intent["modelType"] = selection["modelType"].clone();
+                intent["modelOptions"] = selection["options"].clone();
+                intent["modelSelection"] = selection;
+            }
+            Ok::<_, AppIpcError>(intent)
+        }
+        .await;
+        let mut intent = match prepared {
+            Ok(intent) => intent,
+            Err(error) => {
+                if let Some(key) = request_key.as_deref() {
+                    self.creation_journal_remove(&device, key)?;
+                }
+                return Err(error);
+            }
+        };
         let binding_result = if backend_owned {
             self.control_apply_backend_project_space(&args, &mut intent)
         } else {
@@ -193,22 +214,38 @@ impl RuntimeWorkRpcHandler {
         &self,
         context: &ControlContext,
         args: &Value,
-        request_key: Option<&str>,
+        device: &str,
+        task: &str,
     ) -> Result<Value, AppIpcError> {
-        let source = self.store.get_task(&context.task_id).ok_or_else(|| {
-            AppIpcError::new("not_found", "Calling conversation no longer exists")
-        })?;
+        let not_found = || AppIpcError::new("not_found", "Calling conversation no longer exists");
+        let source = if context.assistant_creation_only() {
+            None
+        } else {
+            Some(
+                self.store
+                    .get_task(&context.task_id)
+                    .ok_or_else(not_found)?,
+            )
+        };
+        let (source_runtime, source_workspace, source_selection) = if let Some(source) = &source {
+            (source.runtime.clone(), source.workspace_path.clone(), None)
+        } else {
+            self.store
+                .read_task(&context.task_id, |link| {
+                    (
+                        link.runtime.clone(),
+                        link.workspace_path.clone(),
+                        link.runtime_handle.get("modelSelection").cloned(),
+                    )
+                })
+                .ok_or_else(not_found)?
+        };
         let mut intent = args.get("options").cloned().unwrap_or(json!({}));
         let explicit_model =
             intent.get("modelSelection").is_some() || intent.get("modelId").is_some();
-        let device = string_field(&intent, "deviceId").unwrap_or_else(|| self.device_id.clone());
-        let runtime = string_field(&intent, "runtime").unwrap_or_else(|| source.runtime.clone());
-        if args.get("project_space").is_none() && !context.assistant_creation_only() {
-            self.control_assert_device_available(context, &device)
-                .await?;
-        }
+        let runtime = string_field(&intent, "runtime").unwrap_or_else(|| source_runtime.clone());
         let inherit_model =
-            !explicit_model && device == self.device_id && runtime == source.runtime;
+            !explicit_model && device == self.device_id && runtime == source_runtime;
         let default_selection = if !inherit_model && !explicit_model {
             Some(
                 self.control_default_model_selection(context, &device, &runtime)
@@ -216,10 +253,6 @@ impl RuntimeWorkRpcHandler {
             )
         } else {
             None
-        };
-        let task = match request_key {
-            Some(key) => deterministic_task_id(&device, key),
-            None => format!("runtime-{}", uuid::Uuid::new_v4()),
         };
         intent["schemaVersion"] = json!(2);
         intent["deviceId"] = json!(device);
@@ -237,10 +270,22 @@ impl RuntimeWorkRpcHandler {
                 .take(80)
                 .collect::<String>())
         });
-        let mut request = if inherit_model {
+        let mut request = if context.assistant_creation_only() {
+            let mut request = creation_identity(&context.request);
+            // The active request already carries the selected model. The gateway
+            // resolves that exact model and checks its grant on each provider call.
+            request.model_config = context.request.model_config.clone();
+            if let Some(selection) = source_selection {
+                intent["modelSelection"] = selection;
+            }
+            intent["inheritModelConfiguration"] = json!(true);
+            request
+        } else if inherit_model {
             let inherited = self
                 .control_execution_payload(
-                    &source,
+                    source
+                        .as_ref()
+                        .expect("source execution for personal control"),
                     args["message"].as_str().unwrap(),
                     &uuid::Uuid::new_v4().to_string(),
                 )
@@ -258,9 +303,6 @@ impl RuntimeWorkRpcHandler {
         };
         if context.assistant_creation_only() {
             let user = &context.request.extra["user_id"];
-            let model_config = request.model_config;
-            request = creation_identity(&context.request);
-            request.model_config = model_config;
             request.extra.insert(
                 "standInDelegation".into(),
                 json!({
@@ -312,7 +354,7 @@ impl RuntimeWorkRpcHandler {
             && intent["standaloneChatWorkspace"] != true
             && device == self.device_id
         {
-            intent["workspacePath"] = json!(source.workspace_path);
+            intent["workspacePath"] = json!(source_workspace);
         } else if device != self.device_id
             && intent.get("runtimeProjectKey").is_none()
             && intent.get("projectId").is_none()
@@ -522,6 +564,44 @@ fn creation_identity(source: &ExecutionRequest) -> ExecutionRequest {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn accepted_creation_replays_without_resolving_unavailable_cloud_model() {
+        let root = tempfile::tempdir().unwrap();
+        let mut handler = RuntimeWorkRpcHandler::new("control-test-device", "/bin/false");
+        handler.store = RuntimeWorkStore::new(root.path().join("runtime.json"));
+        let mut source = super::super::tests::seed(&handler, "caller");
+        source.runtime_handle["modelSelection"] = json!({
+            "modelName":"cloud-model", "modelType":"public",
+            "options":{"weworkCloudModelNamespace":"default","weworkCloudModelResourceUserId":"7"}
+        });
+        handler.store.upsert_task(source);
+        let context = super::super::tests::context("caller");
+        let args = json!({"message":"create a child", "request_key":"stable-key"});
+        let task = deterministic_task_id(&handler.device_id, "stable-key");
+        let receipt = json!({"accepted":true,"taskId":task,"deviceId":handler.device_id});
+        handler
+            .creation_journal_begin(
+                &handler.device_id,
+                &task,
+                "stable-key",
+                &creation_fingerprint(&handler.device_id, &args),
+            )
+            .unwrap();
+        handler
+            .creation_journal_status(
+                &handler.device_id,
+                "stable-key",
+                "accepted",
+                Some(receipt.clone()),
+            )
+            .unwrap();
+        let replay = handler.control_create(&context, args).await.unwrap();
+        assert_eq!(
+            replay,
+            json!({"accepted":true,"taskId":task,"deviceId":handler.device_id,"duplicate":true})
+        );
+    }
 
     #[test]
     fn creation_journal_is_idempotent_and_rejects_argument_drift() {

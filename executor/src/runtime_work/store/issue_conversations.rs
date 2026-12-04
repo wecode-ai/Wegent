@@ -133,6 +133,7 @@ impl RuntimeWorkStore {
             .lock()
             .map_err(|_| io::Error::other("Runtime payload lock is poisoned"))? = Some(payload);
         self.update_index_signature();
+        self.compact_assistant_admissions();
         Ok(())
     }
 }

@@ -955,7 +955,15 @@ impl RuntimeWorkRpcHandler {
             }
         }
         let mut runtime_handle = runtime_handle_json(&link);
-        {
+        if matches!(input, TaskStartInput::AssistantChild) {
+            let store = self.store.clone();
+            tokio::task::spawn_blocking(move || store.admit_assistant_child(link))
+                .await
+                .map_err(|error| {
+                    AppIpcError::new("runtime_task_save_failed", error.to_string())
+                })??;
+            self.retain_runtime_model_config(&local_task_id, &request.model_config);
+        } else {
             // Owner admissions publish under the queue lock and cancellation
             // uses the lifecycle lock, including the preparation fast path.
             let _queue = if owner_request.is_some() {
@@ -971,9 +979,8 @@ impl RuntimeWorkRpcHandler {
             if owner_request.is_some_and(|actor| !self.has_current_stand_in_owner_request(actor)) {
                 return Err(super::stand_in_role_delegation::denied());
             }
-            if matches!(input, TaskStartInput::AssistantChild)
-                || (link.runtime_handle["origin"]["type"] == "stand_in_task"
-                    && link.runtime_handle["origin"]["roleDelegation"].is_object())
+            if link.runtime_handle["origin"]["type"] == "stand_in_task"
+                && link.runtime_handle["origin"]["roleDelegation"].is_object()
             {
                 let link = self.store.try_upsert_task(link).map_err(|error| {
                     log_executor_event(

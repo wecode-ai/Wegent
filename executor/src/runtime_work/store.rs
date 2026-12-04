@@ -21,6 +21,7 @@ use super::local_execution::PersistedLocalExecution;
 use super::response::{RuntimeTaskLink, RuntimeWorkspaceLink};
 use super::util::normalize_workspace_path;
 
+mod assistant_admissions;
 mod indexed_tasks;
 use indexed_tasks::IndexedTasks;
 
@@ -79,6 +80,7 @@ pub(crate) struct RuntimeWorkStore {
     index: Arc<Mutex<RuntimeWorkIndex>>,
     index_signature: Arc<Mutex<Option<IndexFileSignature>>>,
     write_lock: Arc<Mutex<()>>,
+    assistant_admissions: Arc<Mutex<assistant_admissions::AssistantAdmissions>>,
     last_written_payload: Arc<Mutex<Option<Vec<u8>>>>,
     #[cfg(test)]
     write_attempts: Arc<AtomicU64>,
@@ -550,7 +552,7 @@ fn persisted_index_requires_migration(index: &PersistedRuntimeWorkIndex) -> bool
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 struct IndexFileSignature {
     len: u64,
-    modified_ms: u128,
+    modified_ns: u128,
 }
 
 fn provider_thread_ids(link: &RuntimeTaskLink) -> impl Iterator<Item = &str> {
@@ -573,12 +575,15 @@ impl RuntimeWorkStore {
         let last_written_payload = (!migration_required)
             .then(|| serialize_index(&mut index).ok())
             .flatten();
+        let admissions =
+            assistant_admissions::restore_assistant_admissions(&index_path, &mut index);
         let store = Self {
             telemetry: Arc::default(),
             index_path,
             index: Arc::new(Mutex::new(index)),
             index_signature: Arc::new(Mutex::new(index_signature)),
             write_lock: Arc::new(Mutex::new(())),
+            assistant_admissions: Arc::new(Mutex::new(admissions)),
             last_written_payload: Arc::new(Mutex::new(last_written_payload)),
             #[cfg(test)]
             write_attempts: Arc::new(AtomicU64::new(0)),
@@ -956,6 +961,7 @@ impl RuntimeWorkStore {
         drop(index);
         *self.last_written_payload.lock().map_err(|_| poisoned())? = Some(payload);
         self.update_index_signature();
+        self.compact_assistant_admissions();
         Ok(Some(updated))
     }
 
@@ -966,6 +972,7 @@ impl RuntimeWorkStore {
         updater: impl FnOnce(&mut RuntimeTaskLink),
     ) -> Option<RuntimeTaskLink> {
         self.refresh_index_from_disk_if_changed();
+        self.ensure_assistant_admission_compacted(local_task_id)?;
         let mut index = self.index.lock().ok()?;
         if local_task_id != new_local_task_id && index.tasks.contains_key(new_local_task_id) {
             return None;
@@ -1069,6 +1076,7 @@ impl RuntimeWorkStore {
 
     pub fn delete_task(&self, local_task_id: &str) -> Option<RuntimeTaskLink> {
         self.refresh_index_from_disk_if_changed();
+        self.ensure_assistant_admission_compacted(local_task_id)?;
         let mut index = self.index.lock().ok()?;
         let removed = index.tasks.remove(local_task_id)?;
         index.remove_workspace_task(&workspace_task_key(&removed.workspace_path), local_task_id);
@@ -1103,6 +1111,7 @@ impl RuntimeWorkStore {
             .ok()
             .is_some_and(|last_payload| last_payload.as_ref() == Some(&payload))
         {
+            self.compact_assistant_admissions();
             return;
         }
 
@@ -1119,41 +1128,52 @@ impl RuntimeWorkStore {
             *last_payload = Some(payload);
         }
         self.update_index_signature();
+        self.compact_assistant_admissions();
     }
 
     pub(super) fn refresh_index_from_disk_if_changed(&self) {
-        // An unchanged index needs no persistence lock on a startup read.
-        let signature = index_file_signature(&self.index_path);
-        if self
-            .index_signature
-            .lock()
-            .ok()
-            .is_some_and(|saved| *saved == signature)
-        {
+        let admissions_changed = || {
+            self.assistant_admissions
+                .lock()
+                .ok()
+                .is_some_and(|admissions| admissions.changed_on_disk(&self.index_path))
+        };
+        let snapshot_changed = |current| {
+            self.index_signature
+                .lock()
+                .ok()
+                .is_some_and(|saved| *saved != current)
+        };
+        if !snapshot_changed(index_file_signature(&self.index_path)) && !admissions_changed() {
             return;
         }
         let Ok(_write_guard) = self.write_lock.lock() else {
             return;
         };
         let current_signature = index_file_signature(&self.index_path);
-        let changed = self
-            .index_signature
-            .lock()
-            .ok()
-            .is_some_and(|signature| *signature != current_signature);
-        if !changed {
+        let snapshot_changed = snapshot_changed(current_signature);
+        if !snapshot_changed && !admissions_changed() {
             return;
         }
-
-        let persisted_index = read_persisted_index_from_path(&self.index_path);
+        let persisted = snapshot_changed.then(|| read_persisted_index_from_path(&self.index_path));
         if let Ok(mut index) = self.index.lock() {
-            merge_persisted_index(&mut index, persisted_index);
+            if let Some(persisted) = persisted {
+                merge_persisted_index(&mut index, persisted);
+            }
+            if let Ok(mut admissions) = self.assistant_admissions.lock() {
+                *admissions = assistant_admissions::restore_assistant_admissions(
+                    &self.index_path,
+                    &mut index,
+                );
+            }
         }
-        if let Ok(mut last_payload) = self.last_written_payload.lock() {
-            *last_payload = None;
-        }
-        if let Ok(mut signature) = self.index_signature.lock() {
-            *signature = current_signature;
+        if snapshot_changed {
+            if let Ok(mut last_payload) = self.last_written_payload.lock() {
+                *last_payload = None;
+            }
+            if let Ok(mut signature) = self.index_signature.lock() {
+                *signature = current_signature;
+            }
         }
     }
 
@@ -1221,15 +1241,15 @@ fn serialize_index(index: &mut RuntimeWorkIndex) -> Result<Vec<u8>, serde_json::
 
 fn index_file_signature(index_path: &Path) -> Option<IndexFileSignature> {
     let metadata = fs::metadata(index_path).ok()?;
-    let modified_ms = metadata
+    let modified_ns = metadata
         .modified()
         .ok()
         .and_then(|modified| modified.duration_since(UNIX_EPOCH).ok())
-        .map(|duration| duration.as_millis())
+        .map(|duration| duration.as_nanos())
         .unwrap_or_default();
     Some(IndexFileSignature {
         len: metadata.len(),
-        modified_ms,
+        modified_ns,
     })
 }
 
