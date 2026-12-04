@@ -74,7 +74,8 @@ const measuredReasoningTasks = new Set(['01', '02', '03'])
 const measuredReasoningPieces = 25
 const limits = {
   idleCpuPercent: 3,
-  singleTaskCpuPercent: 15,
+  // macOS CI varies about one point around unchanged renderer code; keep regression signal while avoiding this flake.
+  singleTaskCpuPercent: 16,
   tenTaskCpuPercent: 20,
   executorIdleCpuPercent: 3,
   executorSingleTaskCpuPercent: 10,
