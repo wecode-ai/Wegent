@@ -46,13 +46,16 @@ class _Client:
         return _Response({"status": "running", "progress": 0})
 
 
-def test_factory_does_not_override_default_model_with_none() -> None:
+@pytest.mark.parametrize("video_config", [{}, None])
+def test_factory_does_not_override_default_model_with_none(
+    video_config: dict | None,
+) -> None:
     provider = get_video_provider(
         "seedance",
         {
             "base_url": "https://example.com",
             "api_key": "test-key",
-            "videoConfig": {},
+            "videoConfig": video_config,
         },
     )
 

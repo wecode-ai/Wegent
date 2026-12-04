@@ -8,7 +8,10 @@ import type { DeviceInfo } from '@/types/api'
 import { createRequestId } from '@/lib/request-id'
 import { logModelLoading } from '@/lib/model-loading-diagnostics'
 import { deliverRuntimeTransport } from '@/e2e/runtime-transport-gates'
-import { logRuntimeTaskCreateStage } from '@/lib/runtime-create-diagnostics'
+import {
+  logRuntimeTaskCreateStage,
+  runtimeSubscriberSources,
+} from '@/lib/runtime-create-diagnostics'
 
 const EXECUTOR_BASE_PATH = '/wework/executor/v1'
 const executorEventReconnectors = new Set<() => void>()
@@ -183,15 +186,17 @@ async function performDshExecutorRequest<T>(
     })
   }
   const requestBody = JSON.stringify({ id: requestId, method, params })
-  const bodyBytes = new TextEncoder().encode(requestBody).byteLength
+  // The one-second connection heartbeat already has correlated host-side RPC logs.
+  const traceLifecycle = method !== 'executor.backend.status'
+  const bodyBytes = () => new TextEncoder().encode(requestBody).byteLength
   const timeoutFailure = (phase: string) => {
-    transportDiagnostic('deadline_exceeded', { phase, bodyBytes })
+    if (traceLifecycle) transportDiagnostic('deadline_exceeded', { phase, bodyBytes: bodyBytes() })
     return new DshExecutorTransportError(
       'transport_timeout',
       `Executor request ${method} timed out`
     )
   }
-  transportDiagnostic('dispatch', { bodyBytes })
+  if (traceLifecycle) transportDiagnostic('dispatch', { bodyBytes: bodyBytes() })
   const callerSignal = isCancellableRuntimeRead(method) ? options.signal : undefined
   const deadline = AbortSignal.timeout(dshRpcTimeoutMs(method))
   const signal = callerSignal ? AbortSignal.any([callerSignal, deadline]) : deadline
@@ -270,7 +275,7 @@ async function performDshExecutorRequest<T>(
     })
     throw error
   }
-  transportDiagnostic('response_done', { status: response.status })
+  if (traceLifecycle) transportDiagnostic('response_done', { status: response.status })
   return body.result
 }
 
@@ -296,12 +301,7 @@ export function subscribeDshExecutorEvents(
   executorEventSubscribers.set(subscription, listener)
   const e2e = import.meta.env.MODE === 'e2e' || import.meta.env.VITE_WEWORK_E2E === 'true'
   if (e2e) {
-    executorEventSubscriberSources.set(
-      subscription,
-      [...(new Error().stack ?? '').matchAll(/([^/\s()]+\.js):(\d+):(\d+)/g)]
-        .slice(1, 5)
-        .map(match => `${match[1]}:${match[2]}:${match[3]}`)
-    )
+    executorEventSubscriberSources.set(subscription, runtimeSubscriberSources(new Error()))
   }
   if (!disconnectExecutorEventStream) {
     disconnectExecutorEventStream = connectDshExecutorEventStream((event, throughSubscriber) => {

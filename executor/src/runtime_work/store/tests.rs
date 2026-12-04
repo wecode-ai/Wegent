@@ -27,9 +27,10 @@ fn workspace_task_lookup_tracks_moves_rekeys_and_persisted_changes() {
 
     let reopened = RuntimeWorkStore::new(index);
     assert_eq!(task_ids(&reopened, &new), ["task"]);
-    reopened.rekey_task("task", "renamed-task", |_| {}).unwrap();
-    assert_eq!(task_ids(&store, &new), ["renamed-task"]);
-    reopened.delete_task("renamed-task").unwrap();
+    let renamed = "renamed-\"task";
+    reopened.rekey_task("task", renamed, |_| {}).unwrap();
+    assert_eq!(task_ids(&store, &new), [renamed]);
+    reopened.delete_task(renamed).unwrap();
     assert!(task_ids(&store, &new).is_empty());
 }
 
@@ -415,6 +416,31 @@ fn transactional_metadata_updates_advance_the_same_durable_snapshot_revision() {
 }
 
 #[test]
+fn failed_transactional_update_keeps_the_original_task() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("index.json");
+    let store = RuntimeWorkStore::new(path.clone());
+    store.upsert_task(RuntimeTaskLink::new_pending(
+        "task".into(),
+        "/tmp/original".into(),
+        "Task".into(),
+    ));
+    std::fs::remove_file(&path).unwrap();
+    std::fs::create_dir(&path).unwrap();
+    // Keep the loaded task so the failure occurs at atomic replacement.
+    store.update_index_signature();
+
+    let result = store.try_update_task("task", |task| {
+        task.workspace_path = "/tmp/updated".into();
+    });
+    assert!(result.is_err());
+    assert_eq!(
+        store.get_task("task").unwrap().workspace_path,
+        "/tmp/original"
+    );
+}
+
+#[test]
 fn persisted_archive_metadata_restores_without_task_status_fields() {
     let directory = tempfile::tempdir().expect("temporary directory should be created");
     let index_path = directory.path().join("index.json");
@@ -752,6 +778,29 @@ fn claude_restart_never_resurrects_a_running_process() {
     assert_eq!(restored.status, "interrupted");
     assert!(!restored.running);
     assert_eq!(restored.completed_at, None);
+}
+
+#[test]
+fn codex_restart_keeps_async_questions_and_drops_native_input_waits() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("index.json");
+    let store = RuntimeWorkStore::new(path.clone());
+    for status in ["waitingForUserInput", "awaitingUserReply"] {
+        let mut task =
+            RuntimeTaskLink::new_pending(status.into(), "/tmp/task".into(), "Task".into());
+        task.interaction_status = Some(status.into());
+        store.upsert_task(task);
+    }
+    let restored = RuntimeWorkStore::new(path);
+    for (id, expected) in [
+        ("waitingForUserInput", None),
+        ("awaitingUserReply", Some("awaitingUserReply")),
+    ] {
+        assert_eq!(
+            restored.get_task(id).unwrap().interaction_status.as_deref(),
+            expected
+        );
+    }
 }
 
 #[test]

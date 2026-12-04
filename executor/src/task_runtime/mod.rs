@@ -31,4 +31,5 @@ pub use model::{
 };
 pub use router::TaskRuntime;
 pub(crate) use store::milestones::MilestoneInput;
+pub(crate) use store::LocalTaskStorePool;
 pub use store::{IssueHumanRequestScope, LocalTaskStore, TaskRuntimeError};

@@ -381,6 +381,11 @@ class CapabilityPayloadResolver:
             "version": spec.get("version"),
             "source": source,
         }
+        source_payload = spec.get("sourcePayload") or {}
+        if source_payload.get("connectionBundle") is True:
+            release_id_override = None
+            payload["connection_bundle"] = True
+            payload["confirmed_release"] = source_payload.get("confirmedRelease")
         catalog_item_id = spec.get("pluginId") or source.get("catalogItemId")
         if isinstance(catalog_item_id, bool):
             cloud_plugin_id = None

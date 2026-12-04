@@ -509,7 +509,7 @@ function StandInEmailConnectionsContent({
                 name: row.name,
                 testId: `stand-in-email-policy-${row.profile}`,
                 policy: row.policy,
-                outbound: true,
+                outbound: 'email' as const,
                 onChange: policy =>
                   onChange({
                     ...role,

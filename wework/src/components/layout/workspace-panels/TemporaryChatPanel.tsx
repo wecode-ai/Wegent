@@ -59,6 +59,7 @@ import { BufferedChatInput } from '@/components/layout/BufferedChatInput'
 import { retryRuntimeConversation } from '@wegent/collaboration/execution/retryRuntimeConversation'
 import { DESKTOP_MESSAGE_LIST_CLASS } from '@/components/layout/desktopChatLayout'
 import { useWorkbenchPaneContext } from '@/features/workbench/useWorkbench'
+import { TemporaryConnectionApprovals } from '@/components/plugins/TemporaryConnectionApprovals'
 import { useWorkbenchAttachments } from '@/features/workbench/useWorkbenchAttachments'
 import { getDefaultModelOptions, inferModelFamily, normalizeModelOptions } from '@/lib/model-ui'
 import {
@@ -136,6 +137,7 @@ export function TemporaryChatPanel({
   showWorkbenchBackground = false,
   collapseComposerWhenIdle = false,
   readOnly = false,
+  allowRequestUserInput = false,
   projectWork,
   showProjectWorkBar = false,
   projectWorkBarMiddleContext,
@@ -648,6 +650,7 @@ export function TemporaryChatPanel({
           ? { conversationContext: request.conversationContext }
           : {}),
         clientGuidanceId: message.id,
+        ...(request.additionalContext ? { additionalContext: request.additionalContext } : {}),
         ...(request.attachmentIds ? { attachmentIds: request.attachmentIds } : {}),
         ...(request.attachments ? { attachments: request.attachments } : {}),
       })
@@ -835,8 +838,10 @@ export function TemporaryChatPanel({
     }
   }
 
+  const canRespondToRequestUserInput = active && (!readOnly || allowRequestUserInput)
+
   const submitRequestUserInput = async (response: RequestUserInputResponse): Promise<boolean> => {
-    if (!address || !active || readOnly) return false
+    if (!address || !canRespondToRequestUserInput) return false
     const requestKey = requestUserInputResponseKey(response)
     const payload =
       focusedRequest && requestUserInputPayloadKey(focusedRequest) === requestKey
@@ -846,15 +851,6 @@ export function TemporaryChatPanel({
     if (hosted !== undefined) return hosted
     const appendUserMessage = isAsyncRequestUserInputPayload(payload)
     const attachments = requestUserInputResponseAttachments(response)
-    if (appendUserMessage) {
-      return sendRuntimePaneMessage({
-        address,
-        message: requestUserInputResponseText(response),
-        requestUserInputResponse: { ...response, delivery: 'async' },
-        ...(attachments.length ? { attachments } : {}),
-        ...runtimeContext,
-      })
-    }
     const key = submissionKey(requestKey)
     const fallback = t('interactions.failed')
     let submissionError: string | undefined
@@ -865,7 +861,9 @@ export function TemporaryChatPanel({
         {
           address,
           message: requestUserInputResponseText(response),
-          requestUserInputResponse: response,
+          requestUserInputResponse: appendUserMessage
+            ? { ...response, delivery: 'async' }
+            : response,
           ...(attachments.length ? { attachments } : {}),
           ...runtimeContext,
         },
@@ -889,18 +887,31 @@ export function TemporaryChatPanel({
   }
 
   const ignoreRequestUserInput = async (payload: RequestUserInputPayload) => {
-    if (!address || !active || readOnly) return
+    if (!address || !canRespondToRequestUserInput) return
     const key = requestUserInputPayloadKey(payload)
+    const submission = submissionKey(key)
     if (key) {
       setHiddenRequestUserInputIds(current => new Set(current).add(key))
     }
-    const cancelled = await cancelRuntimePaneTask(address)
+    let cancelled = false
+    let cancelError: string | undefined
+    try {
+      cancelled = await cancelRuntimePaneTask(address)
+    } catch (cause) {
+      cancelError = getErrorMessage(cause, t('interactions.failed'))
+    }
     if (!cancelled && key) {
       setHiddenRequestUserInputIds(current => {
         const next = new Set(current)
         next.delete(key)
         return next
       })
+      if (cancelError) {
+        setInputSubmissions(current => ({
+          ...current,
+          [submission]: { pending: false, error: cancelError },
+        }))
+      }
     }
   }
 
@@ -1000,13 +1011,16 @@ export function TemporaryChatPanel({
       onRestoreConversation={onRestoreConversation}
       translate={conversationTranslate}
       composer={
-        readOnly || !active || !scopedHistory.available ? null : (
+        !active ||
+        !scopedHistory.available ||
+        (readOnly && !(allowRequestUserInput && pendingRequest)) ? null : (
           <>
-            {nativeConversation && !pendingRequest && (
+            {!readOnly && nativeConversation && !pendingRequest && (
               <StandInNotificationPrompt scopeKey={lifecycleStore.notificationScope} />
             )}
-            {!pendingRequest && composerHeader}
-            {!pendingRequest &&
+            {!readOnly && !pendingRequest && composerHeader}
+            {!readOnly &&
+              !pendingRequest &&
               !showModelSelector &&
               activeProviderFailed &&
               !explicitNewSession && (
@@ -1022,7 +1036,7 @@ export function TemporaryChatPanel({
                   {t('standIn.reload')}
                 </Button>
               )}
-            {!pendingRequest && recoveryTarget && (
+            {!readOnly && !pendingRequest && recoveryTarget && (
               <>
                 <Button
                   variant="ghost"
@@ -1064,7 +1078,7 @@ export function TemporaryChatPanel({
             <RequestUserInputComposer
               payload={pendingRequest}
               source={address}
-              showComposerWhilePending={showComposerWhilePending}
+              showComposerWhilePending={!readOnly && showComposerWhilePending}
               renderQuestion={onCollapse =>
                 pendingRequest ? (
                   <RequestUserInputCard
@@ -1103,89 +1117,97 @@ export function TemporaryChatPanel({
                 ) : null
               }
             >
-              <ComposerCatalogContext.Provider value={composerCatalog}>
-                <BufferedChatInput
-                  predictionAddress={showWaitingDots ? null : address}
-                  value={input}
-                  replaceDraftKey={replaceDraftKey}
-                  onChange={value => {
-                    // The editor can flush after the conversation view has unsubscribed.
-                    if (draft) draft.onChange(value)
-                    else setInput(value)
-                    return { appliedSynchronously: true }
-                  }}
-                  onDraftEdit={() => {
-                    sessionCommands.noteDraftEdit()
-                    setError(null)
-                  }}
-                  onSubmit={send}
-                  clearOnSubmit={!(nativeConversation && address && draft?.beginSubmission)}
-                  disabled={
-                    (!modelControls && taskModelIdentityPending) || (nativeConversation && sending)
-                  }
-                  submitDisabled={taskModelIdentityPending}
-                  showExecutionTools={showExecutionTools}
-                  contextHeader={
-                    renderStarter && (
-                      <div
-                        className={`grid transition-[grid-template-rows,opacity,visibility] duration-150 motion-reduce:transition-none ${
-                          showStarter
-                            ? 'grid-rows-[1fr] opacity-100'
-                            : 'invisible grid-rows-[0fr] opacity-0'
-                        }`}
-                        inert={!showStarter}
-                        aria-hidden={!showStarter}
-                      >
-                        <div className="min-h-0 overflow-hidden">
-                          <div
-                            ref={setStarterTarget}
-                            data-testid="conversation-composer-starter"
-                            className="mb-1 border-b border-border pb-2"
-                          />
+              {readOnly ? null : (
+                <ComposerCatalogContext.Provider value={composerCatalog}>
+                  <BufferedChatInput
+                    predictionAddress={showWaitingDots ? null : address}
+                    value={input}
+                    replaceDraftKey={replaceDraftKey}
+                    onChange={value => {
+                      // The editor can flush after the conversation view has unsubscribed.
+                      if (draft) draft.onChange(value)
+                      else setInput(value)
+                      return { appliedSynchronously: true }
+                    }}
+                    onDraftEdit={() => {
+                      sessionCommands.noteDraftEdit()
+                      setError(null)
+                    }}
+                    onSubmit={send}
+                    clearOnSubmit={!(nativeConversation && address && draft?.beginSubmission)}
+                    disabled={
+                      (!modelControls && taskModelIdentityPending) ||
+                      (nativeConversation && sending)
+                    }
+                    submitDisabled={taskModelIdentityPending}
+                    showExecutionTools={showExecutionTools}
+                    contextHeader={
+                      renderStarter && (
+                        <div
+                          className={`grid transition-[grid-template-rows,opacity,visibility] duration-150 motion-reduce:transition-none ${
+                            showStarter
+                              ? 'grid-rows-[1fr] opacity-100'
+                              : 'invisible grid-rows-[0fr] opacity-0'
+                          }`}
+                          inert={!showStarter}
+                          aria-hidden={!showStarter}
+                        >
+                          <div className="min-h-0 overflow-hidden">
+                            <div
+                              ref={setStarterTarget}
+                              data-testid="conversation-composer-starter"
+                              className="mb-1 border-b border-border pb-2"
+                            />
+                          </div>
                         </div>
-                      </div>
-                    )
-                  }
-                  toolbarLeadingContext={renderComposerToolbarLeading?.(showStarter)}
-                  showModelSelector={showModelSelector}
-                  pluginPickerIconOnly
-                  requireText={
-                    goalDraftActive || !hasImageMarkupComments(sideChatProjectChat.attachments)
-                  }
-                  error={modelError ?? error}
-                  placeholder={placeholder}
-                  variant="desktop"
-                  collapseWhenIdle={collapseComposerWhenIdle}
-                  projectChat={sideChatProjectChat}
-                  projectWork={projectWork}
-                  showProjectWorkBar={showProjectWorkBar}
-                  projectWorkBarMiddleContext={projectWorkBarMiddleContext}
-                  projectWorkBarTrailingContext={projectWorkBarTrailingContext}
-                  queuedMessages={
-                    historySource
-                      ? queuedMessages.filter(message =>
-                          acceptedSourceMessageIds.includes(message.id)
-                        )
-                      : queuedMessages
-                  }
-                  onCancelQueuedMessage={cancelQueuedMessage}
-                  onSendQueuedAsGuidance={guideQueuedMessage}
-                  onEditQueuedMessage={editQueuedMessage}
-                  isStreaming={busy}
-                  showPauseButton={!isAssistantView || showWaitingDots}
-                  onPause={pause}
-                  goalDraftActive={goalDraftActive}
-                  onSetGoal={
-                    allowInitialGoal && createTask && !address
-                      ? () => {
-                          setGoalDraftActive(true)
-                          setError(null)
-                        }
-                      : undefined
-                  }
-                  onCancelGoalDraft={() => setGoalDraftActive(false)}
-                />
-              </ComposerCatalogContext.Provider>
+                      )
+                    }
+                    toolbarLeadingContext={renderComposerToolbarLeading?.(showStarter)}
+                    showModelSelector={showModelSelector}
+                    pluginPickerIconOnly
+                    requireText={
+                      goalDraftActive || !hasImageMarkupComments(sideChatProjectChat.attachments)
+                    }
+                    error={modelError ?? error}
+                    placeholder={placeholder}
+                    variant="desktop"
+                    collapseWhenIdle={collapseComposerWhenIdle}
+                    projectChat={sideChatProjectChat}
+                    projectWork={projectWork}
+                    conversationMentionSource={
+                      isAssistantView
+                        ? { runtimeWork: state.runtimeWork, currentTask: address }
+                        : undefined
+                    }
+                    showProjectWorkBar={showProjectWorkBar}
+                    projectWorkBarMiddleContext={projectWorkBarMiddleContext}
+                    projectWorkBarTrailingContext={projectWorkBarTrailingContext}
+                    queuedMessages={
+                      historySource
+                        ? queuedMessages.filter(message =>
+                            acceptedSourceMessageIds.includes(message.id)
+                          )
+                        : queuedMessages
+                    }
+                    onCancelQueuedMessage={cancelQueuedMessage}
+                    onSendQueuedAsGuidance={guideQueuedMessage}
+                    onEditQueuedMessage={editQueuedMessage}
+                    isStreaming={busy}
+                    showPauseButton={!isAssistantView || showWaitingDots}
+                    onPause={pause}
+                    goalDraftActive={goalDraftActive}
+                    onSetGoal={
+                      allowInitialGoal && createTask && !address
+                        ? () => {
+                            setGoalDraftActive(true)
+                            setError(null)
+                          }
+                        : undefined
+                    }
+                    onCancelGoalDraft={() => setGoalDraftActive(false)}
+                  />
+                </ComposerCatalogContext.Provider>
+              )}
             </RequestUserInputComposer>
           </>
         )
@@ -1214,7 +1236,17 @@ export function TemporaryChatPanel({
         messageListClassName={`${DESKTOP_MESSAGE_LIST_CLASS} pb-4 pt-5`}
         renderGapAfterMessage={messageGaps && (message => messageGaps.get(message.id))}
         timelineItem={timelineItem}
-        contentFooter={contentFooter}
+        contentFooter={
+          <>
+            <TemporaryConnectionApprovals
+              api={services.temporaryConnectionApprovalApi}
+              address={active && !readOnly ? address : null}
+              waiting={isWaitingForAssistant}
+              latestMessage={presentation.messages.at(-1)}
+            />
+            {contentFooter}
+          </>
+        }
         contentFooterClassName={DESKTOP_MESSAGE_LIST_CLASS}
         scrollTestId="right-workspace-chat-scroll-area"
         onRetryFailedMessage={
@@ -1243,15 +1275,15 @@ export function TemporaryChatPanel({
         }
         onOpenLocalSkillFile={onOpenRuntimeTask ? openRuntimeTask : undefined}
         onRequestUserInputSubmit={
-          address && active && !readOnly ? submitRequestUserInput : undefined
+          address && canRespondToRequestUserInput ? submitRequestUserInput : undefined
         }
         onRequestUserInputIgnore={
-          address && active && !readOnly ? ignoreRequestUserInput : undefined
+          address && canRespondToRequestUserInput ? ignoreRequestUserInput : undefined
         }
         onOpenAssistantPlan={onOpenRuntimeTask ? openRuntimeTask : undefined}
         hiddenRequestUserInputIds={hiddenRequestUserInputIds}
         hideRequestUserInputBlocks={
-          (focusedRequest !== undefined || Boolean(pendingRequest)) && !readOnly
+          (focusedRequest !== undefined || Boolean(pendingRequest)) && canRespondToRequestUserInput
         }
         initialScrollPosition={initialScrollPosition}
       />

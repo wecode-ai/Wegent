@@ -2,6 +2,7 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
+use crate::runtime_work::conversation_sessions::PENDING_ISSUE_START;
 use std::{
     cmp::Reverse,
     collections::{btree_map::Entry, BTreeMap, BTreeSet, HashMap},
@@ -20,12 +21,16 @@ use super::local_execution::PersistedLocalExecution;
 use super::response::{RuntimeTaskLink, RuntimeWorkspaceLink};
 use super::util::normalize_workspace_path;
 
+mod indexed_tasks;
+use indexed_tasks::IndexedTasks;
+
 const INDEX_VERSION: u64 = 1;
 const DELETED_ARCHIVED_TASK_ID_TTL_MS: i64 = 30 * 24 * 60 * 60 * 1_000;
 const DELETED_ARCHIVED_TASK_ID_MAX_COUNT: usize = 2_000;
 const PERSISTED_RUNTIME_HANDLE_KEYS: &[&str] = &[
     "standInIdentityHistorical",
     "answeredAsyncQuestions",
+    "pendingAsyncQuestions",
     "mcpAppContexts",
     "cloudProjectId",
     "cloud_project_id",
@@ -47,6 +52,7 @@ const PERSISTED_RUNTIME_HANDLE_KEYS: &[&str] = &[
     "standInResultReceipt",
     "standInRoleConsumedResults",
     "standInIssueWakeups",
+    PENDING_ISSUE_START,
     "startupFailure",
     "standInPublicTurn",
     "standInIssueReplies",
@@ -81,7 +87,7 @@ pub(crate) struct RuntimeWorkStore {
 #[serde(default)]
 struct RuntimeWorkIndex {
     version: u64,
-    tasks: HashMap<String, RuntimeTaskLink>,
+    tasks: IndexedTasks,
     #[serde(skip)]
     workspace_tasks: BTreeMap<String, BTreeSet<String>>,
     #[serde(skip)]
@@ -143,7 +149,7 @@ impl RuntimeWorkIndex {
     fn rebuild_task_indexes(&mut self) {
         self.workspace_tasks.clear();
         self.role_children.clear();
-        for (id, task) in &self.tasks {
+        for (id, task) in self.tasks.iter() {
             self.workspace_tasks
                 .entry(workspace_task_key(&task.workspace_path))
                 .or_default()
@@ -181,7 +187,7 @@ impl RuntimeWorkIndex {
     }
 }
 
-#[derive(Clone, Default, Deserialize, Serialize)]
+#[derive(Clone, Default, Deserialize)]
 #[serde(default)]
 struct PersistedRuntimeWorkIndex {
     version: u64,
@@ -194,6 +200,18 @@ struct PersistedRuntimeWorkIndex {
     deleted_role_attempts: HashMap<String, DeletedRoleAttempt>,
     #[serde(default, deserialize_with = "deserialize_deleted_archived_task_ids")]
     deleted_archived_task_ids: HashMap<String, i64>,
+}
+
+#[derive(Serialize)]
+struct PersistedIndexMetadata<'a> {
+    version: u64,
+    workspaces: &'a HashMap<String, RuntimeWorkspaceLink>,
+    issue_conversations: &'a HashMap<String, String>,
+    identity_conversations: &'a HashMap<String, String>,
+    identity_conversation_instances: &'a HashMap<String, String>,
+    deleted_issue_wakeups: &'a HashMap<String, Vec<String>>,
+    deleted_role_attempts: &'a HashMap<String, DeletedRoleAttempt>,
+    deleted_archived_task_ids: &'a HashMap<String, i64>,
 }
 
 #[derive(Clone, Default, Deserialize, Serialize)]
@@ -330,6 +348,10 @@ impl PersistedRuntimeTask {
 
     fn into_runtime(self) -> RuntimeTaskLink {
         let execution = self.local_execution.clone();
+        // A native Codex input request belongs to the previous process.
+        let interaction_status = self
+            .interaction_status
+            .filter(|status| self.runtime != "codex" || status != "waitingForUserInput");
         let recency_at = if self.recency_at > 0 {
             self.recency_at
         } else {
@@ -353,7 +375,7 @@ impl PersistedRuntimeTask {
             turn_status: None,
             goal_status: self.goal_status,
             goal_execution_status: self.goal_execution_status,
-            interaction_status: self.interaction_status,
+            interaction_status,
             supervisor: self.supervisor,
             git_info: None,
             created_at: self.created_at,
@@ -528,6 +550,13 @@ struct IndexFileSignature {
     modified_ms: u128,
 }
 
+fn provider_thread_ids(link: &RuntimeTaskLink) -> impl Iterator<Item = &str> {
+    let session = (link.runtime == "claude_code")
+        .then(|| link.runtime_handle["executorSession"]["sessionId"].as_str())
+        .flatten();
+    link.thread_id.as_deref().into_iter().chain(session)
+}
+
 impl RuntimeWorkStore {
     pub(super) fn index_path(&self) -> &Path {
         &self.index_path
@@ -536,10 +565,10 @@ impl RuntimeWorkStore {
     pub fn new(index_path: PathBuf) -> Self {
         let persisted_index = read_persisted_index_from_path(&index_path);
         let migration_required = persisted_index_requires_migration(&persisted_index);
-        let index = persisted_index_into_runtime(persisted_index);
+        let mut index = persisted_index_into_runtime(persisted_index);
         let index_signature = index_file_signature(&index_path);
         let last_written_payload = (!migration_required)
-            .then(|| serialize_index(&index).ok())
+            .then(|| serialize_index(&mut index).ok())
             .flatten();
         let store = Self {
             telemetry: Arc::default(),
@@ -563,6 +592,39 @@ impl RuntimeWorkStore {
         let store = Self::new(default_index_path());
         store.set_telemetry_path(crate::task_runtime::LocalTaskStore::default_path());
         store
+    }
+
+    /// Reconcile the shared index with the Goals this executor actually recovered.
+    pub(super) fn restore_goal_execution_statuses(
+        &self,
+        recovered_status: impl Fn(&str) -> Option<&'static str>,
+    ) {
+        let mut index = self.index.lock().expect("runtime work index poisoned");
+        let changes: Vec<_> = index
+            .tasks
+            .iter()
+            .filter_map(|(id, task)| {
+                let previous = task.goal_execution_status.as_deref();
+                let next = recovered_status(&task.local_task_id).or_else(|| {
+                    (task.goal_status.as_deref() == Some("active")
+                        && super::util::is_codex_runtime(&task.runtime)
+                        && matches!(previous, Some("running" | "recovering")))
+                    .then_some("needsAttention")
+                });
+                next.filter(|status| Some(*status) != previous)
+                    .map(|status| (id.clone(), status))
+            })
+            .collect();
+        for (id, status) in &changes {
+            let task = index.tasks.get_mut(id).expect("Goal task still indexed");
+            task.goal_execution_status = Some((*status).to_owned());
+            task.snapshot_revision =
+                Some(next_snapshot_revision(task.snapshot_revision.as_deref()));
+        }
+        drop(index);
+        if !changes.is_empty() {
+            self.persist_current_index();
+        }
     }
 
     pub fn list_task_summaries(&self, include_archived: bool) -> Vec<RuntimeTaskLink> {
@@ -669,6 +731,42 @@ impl RuntimeWorkStore {
         self.index.lock().ok()?.tasks.get(local_task_id).map(read)
     }
 
+    pub(super) fn read_retained_task<T>(
+        &self,
+        local_task_id: &str,
+        read: impl FnOnce(&RuntimeTaskLink) -> T,
+    ) -> Option<T> {
+        self.refresh_index_from_disk_if_changed();
+        let index = self.index.lock().ok()?;
+        let task = index.tasks.get(local_task_id)?;
+        let now_ms = current_time_ms();
+        let is_deleted = |id: &str| {
+            index
+                .deleted_archived_task_ids
+                .get(id)
+                .is_some_and(|time| valid_archive_tombstone(id, *time, now_ms))
+        };
+        if is_deleted(local_task_id) || task.thread_id.as_deref().is_some_and(is_deleted) {
+            return None;
+        }
+        Some(read(task))
+    }
+
+    pub(super) fn catalog_thread_owners(&self) -> HashMap<String, String> {
+        self.refresh_index_from_disk_if_changed();
+        let mut owners = HashMap::new();
+        if let Ok(index) = self.index.lock() {
+            for (id, link) in index.tasks.iter() {
+                for thread in provider_thread_ids(link) {
+                    owners
+                        .entry(thread.to_owned())
+                        .or_insert_with(|| id.clone());
+                }
+            }
+        }
+        owners
+    }
+
     pub fn find_summary_by_thread_id(&self, thread_id: &str) -> Option<RuntimeTaskLink> {
         self.refresh_index_from_disk_if_changed();
         self.index
@@ -676,23 +774,29 @@ impl RuntimeWorkStore {
             .ok()?
             .tasks
             .values()
-            .find(|link| {
-                link.thread_id.as_deref() == Some(thread_id)
-                    || (link.runtime == "claude_code"
-                        && link.runtime_handle["executorSession"]["sessionId"].as_str()
-                            == Some(thread_id))
-            })
+            .find(|link| provider_thread_ids(link).any(|id| id == thread_id))
             .map(RuntimeTaskLink::list_summary)
     }
 
     pub fn is_deleted_archived_task_id(&self, task_id: &str) -> bool {
+        self.read_deleted_archived_ids(|ids| ids.contains_key(task_id))
+    }
+
+    pub(super) fn deleted_archived_ids(&self) -> std::collections::HashSet<String> {
+        self.read_deleted_archived_ids(|ids| ids.keys().cloned().collect())
+    }
+
+    fn read_deleted_archived_ids<T: Default>(
+        &self,
+        read: impl FnOnce(&HashMap<String, i64>) -> T,
+    ) -> T {
         self.refresh_index_from_disk_if_changed();
         let Some(mut index) = self.index.lock().ok() else {
-            return false;
+            return T::default();
         };
         let before_deleted_count = index.deleted_archived_task_ids.len();
         prune_deleted_archived_task_ids(&mut index.deleted_archived_task_ids, current_time_ms());
-        let deleted = index.deleted_archived_task_ids.contains_key(task_id);
+        let deleted = read(&index.deleted_archived_task_ids);
         let should_persist = index.deleted_archived_task_ids.len() != before_deleted_count;
         drop(index);
         if should_persist {
@@ -797,29 +901,44 @@ impl RuntimeWorkStore {
         let poisoned = || io::Error::other("Runtime index lock is poisoned");
         let _write_guard = self.write_lock.lock().map_err(|_| poisoned())?;
         let mut index = self.index.lock().map_err(|_| poisoned())?;
-        let mut next = index.clone();
-        let Some(task) = next.tasks.get_mut(local_task_id) else {
+        let Some(mut updated) = index.tasks.get(local_task_id).cloned() else {
             return Ok(None);
         };
-        let previous_workspace = workspace_task_key(&task.workspace_path);
-        let previous_role_child = RoleChildKey::from_task(task);
-        let before = MetadataSnapshot::capture(task);
-        updater(task);
-        before.advance(task);
-        let updated = task.clone();
-        next.update_workspace_task(
+        let previous_workspace = workspace_task_key(&updated.workspace_path);
+        let previous_role_child = RoleChildKey::from_task(&updated);
+        let before = MetadataSnapshot::capture(&updated);
+        updater(&mut updated);
+        before.advance(&mut updated);
+
+        // Readers cannot observe the staged task while the index lock is held.
+        // Leave the derived indexes untouched until the atomic write succeeds.
+        let previous = index
+            .tasks
+            .insert(local_task_id.to_owned(), updated.clone())
+            .expect("task still indexed");
+        let written = serialize_index(&mut index)
+            .map_err(io::Error::from)
+            .and_then(|payload| {
+                atomic_write_file(&self.index_path, &payload)?;
+                Ok(payload)
+            });
+        let payload = match written {
+            Ok(payload) => payload,
+            Err(error) => {
+                index.tasks.insert(local_task_id.to_owned(), previous);
+                return Err(error);
+            }
+        };
+        index.update_workspace_task(
             local_task_id,
             Some(previous_workspace),
             workspace_task_key(&updated.workspace_path),
         );
-        next.update_role_child_task(
+        index.update_role_child_task(
             local_task_id,
             previous_role_child,
             RoleChildKey::from_task(&updated),
         );
-        let payload = serialize_index(&next)?;
-        atomic_write_file(&self.index_path, &payload)?;
-        *index = next;
         drop(index);
         *self.last_written_payload.lock().map_err(|_| poisoned())? = Some(payload);
         self.update_index_signature();
@@ -934,10 +1053,10 @@ impl RuntimeWorkStore {
             return;
         };
         let payload = {
-            let Ok(index) = self.index.lock() else {
+            let Ok(mut index) = self.index.lock() else {
                 return;
             };
-            match serialize_index(&index) {
+            match serialize_index(&mut index) {
                 Ok(payload) => payload,
                 Err(error) => {
                     eprintln!(
@@ -1030,38 +1149,13 @@ fn read_persisted_index_from_path(index_path: &Path) -> PersistedRuntimeWorkInde
 }
 
 fn persisted_index_into_runtime(persisted: PersistedRuntimeWorkIndex) -> RuntimeWorkIndex {
-    let mut index = RuntimeWorkIndex {
-        version: persisted.version,
-        workspace_tasks: BTreeMap::new(),
-        role_children: BTreeMap::new(),
-        tasks: persisted
-            .tasks
-            .into_iter()
-            .map(|(task_id, task)| (task_id, task.into_runtime()))
-            .collect(),
-        workspaces: persisted.workspaces,
-        issue_conversations: persisted.issue_conversations,
-        identity_conversations: persisted.identity_conversations,
-        identity_conversation_instances: persisted.identity_conversation_instances,
-        deleted_issue_wakeups: persisted.deleted_issue_wakeups,
-        deleted_role_attempts: persisted.deleted_role_attempts,
-        deleted_archived_task_ids: persisted.deleted_archived_task_ids,
-    };
-    index.rebuild_task_indexes();
+    let mut index = RuntimeWorkIndex::default();
+    merge_persisted_index(&mut index, persisted);
     index
 }
 
 fn merge_persisted_index(current: &mut RuntimeWorkIndex, persisted: PersistedRuntimeWorkIndex) {
-    current
-        .tasks
-        .retain(|task_id, _| persisted.tasks.contains_key(task_id));
-    for (task_id, persisted_task) in persisted.tasks {
-        if let Some(task) = current.tasks.get_mut(&task_id) {
-            persisted_task.apply_to(task);
-        } else {
-            current.tasks.insert(task_id, persisted_task.into_runtime());
-        }
-    }
+    current.tasks.merge(persisted.tasks);
     current.version = persisted.version;
     current.workspaces = persisted.workspaces;
     current.issue_conversations = persisted.issue_conversations;
@@ -1073,24 +1167,26 @@ fn merge_persisted_index(current: &mut RuntimeWorkIndex, persisted: PersistedRun
     current.rebuild_task_indexes();
 }
 
-fn serialize_index(index: &RuntimeWorkIndex) -> Result<Vec<u8>, serde_json::Error> {
+fn serialize_index(index: &mut RuntimeWorkIndex) -> Result<Vec<u8>, serde_json::Error> {
     let mut deleted_archived_task_ids = index.deleted_archived_task_ids.clone();
     prune_deleted_archived_task_ids(&mut deleted_archived_task_ids, current_time_ms());
-    serde_json::to_vec(&PersistedRuntimeWorkIndex {
+    let mut payload = serde_json::to_vec(&PersistedIndexMetadata {
         version: INDEX_VERSION,
-        tasks: index
-            .tasks
-            .iter()
-            .map(|(task_id, task)| (task_id.clone(), PersistedRuntimeTask::from_runtime(task)))
-            .collect(),
-        workspaces: index.workspaces.clone(),
-        issue_conversations: index.issue_conversations.clone(),
-        identity_conversations: index.identity_conversations.clone(),
-        identity_conversation_instances: index.identity_conversation_instances.clone(),
-        deleted_issue_wakeups: index.deleted_issue_wakeups.clone(),
-        deleted_role_attempts: index.deleted_role_attempts.clone(),
-        deleted_archived_task_ids,
-    })
+        workspaces: &index.workspaces,
+        issue_conversations: &index.issue_conversations,
+        identity_conversations: &index.identity_conversations,
+        identity_conversation_instances: &index.identity_conversation_instances,
+        deleted_issue_wakeups: &index.deleted_issue_wakeups,
+        deleted_role_attempts: &index.deleted_role_attempts,
+        deleted_archived_task_ids: &deleted_archived_task_ids,
+    })?;
+    // Append the tasks member to the serialized metadata object. Task entries
+    // already include their escaped JSON keys and serialized values.
+    payload.pop();
+    payload.extend_from_slice(b",\"tasks\":");
+    index.tasks.write_encoded(&mut payload)?;
+    payload.push(b'}');
+    Ok(payload)
 }
 
 fn index_file_signature(index_path: &Path) -> Option<IndexFileSignature> {
@@ -1137,11 +1233,7 @@ fn timestamp_from_value(value: &Value) -> Option<i64> {
 }
 
 fn prune_deleted_archived_task_ids(ids: &mut HashMap<String, i64>, now_ms: i64) {
-    ids.retain(|id, deleted_at| {
-        !id.trim().is_empty()
-            && *deleted_at > 0
-            && now_ms.saturating_sub(*deleted_at) <= DELETED_ARCHIVED_TASK_ID_TTL_MS
-    });
+    ids.retain(|id, deleted_at| valid_archive_tombstone(id, *deleted_at, now_ms));
     if ids.len() <= DELETED_ARCHIVED_TASK_ID_MAX_COUNT {
         return;
     }
@@ -1153,6 +1245,12 @@ fn prune_deleted_archived_task_ids(ids: &mut HashMap<String, i64>, now_ms: i64) 
     newest.sort_by_key(|(_, deleted_at)| Reverse(*deleted_at));
     newest.truncate(DELETED_ARCHIVED_TASK_ID_MAX_COUNT);
     *ids = newest.into_iter().collect();
+}
+
+fn valid_archive_tombstone(id: &str, deleted_at: i64, now_ms: i64) -> bool {
+    !id.trim().is_empty()
+        && deleted_at > 0
+        && now_ms.saturating_sub(deleted_at) <= DELETED_ARCHIVED_TASK_ID_TTL_MS
 }
 
 fn default_index_path() -> PathBuf {

@@ -1,3 +1,4 @@
+import { clickDrawerWithNativeMouse } from './project-create-test-utils.mjs'
 import { createDesktopScenario as createSubagentInterruption } from '../scenarios/streaming-subagent-interruption.scenario.mjs'
 import { waitForRestoredTranscript } from './transcript-restoration.mjs'
 import { resumeBrowserTaskHistory } from '../scenarios/browser-history-resume-regression.mjs'
@@ -689,7 +690,11 @@ async function verifyPluginWorkspacePublication({ cloudEnvironment, control, wor
     timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
   })
   await captureVerificationScreenshot(control, 'cloud-plugin-publication-version.png')
-  await control.command('click', '[data-testid="plugin-publication-overlay"]')
+  await clickDrawerWithNativeMouse(
+    '[data-testid="plugin-publication-overlay"]',
+    '[data-testid="plugin-publication-drawer"]'
+  )
+  await control.command('waitFor', '[data-testid="plugin-publication-drawer"]', { visible: false })
   await control.command('waitFor', '[data-testid="plugin-creator-publish-plugin"]', {
     timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
   })

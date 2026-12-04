@@ -19,6 +19,14 @@ use serde_json::Value;
 use std::{sync::Arc, time::Duration};
 use wegent_job_runtime::{BackgroundJobRegistry, BackgroundJobsClient};
 
+pub type IndexPollCompletion = fn(
+    brz_redis::RedisService,
+    i64,
+    i64,
+) -> std::pin::Pin<
+    Box<dyn std::future::Future<Output = brz_redis::RedisResult<()>> + Send>,
+>;
+
 pub struct VideoJobs {
     pub mysql: brz_mysql::MysqlService,
     pub redis: Option<brz_redis::RedisService>,
@@ -30,6 +38,7 @@ pub struct VideoJobs {
     pub attachment_upload: Arc<dyn wegent_attachments::AttachmentUploadBackend>,
     pub video_extensions: Arc<dyn VideoExtensions>,
     pub model_config: fn(&Value, i64, &str) -> Result<Value>,
+    pub index_poll_completion: IndexPollCompletion,
 }
 
 impl VideoJobs {

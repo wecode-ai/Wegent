@@ -1,12 +1,17 @@
 import assert from 'node:assert/strict'
 import { readFile, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
+import { modelApplicationContextText } from '../modules/application-context-model.mjs'
+import { openAssistantDashboard } from '../modules/collaboration-exp-assistant-entry.mjs'
+import { sendPrompt } from '../modules/conversation-navigation.mjs'
+import { conversationReferenceReadEvents } from '../modules/conversation-reference-model.mjs'
 import { requestExecutor } from '../modules/executor-rpc.mjs'
 import { ensureExperimentalFeaturesEnabled } from '../modules/preferences-automation-flows.mjs'
 import {
   assistantMessage,
   createSse,
   readRequestBody,
+  requestContainsToolOutput,
   responseCompleted,
   responseCreated,
 } from '../modules/response-protocol.mjs'
@@ -25,6 +30,9 @@ const conversationPrompt = 'VERIFY_LOCAL_EXECUTION_AFTER_ASSISTANT_MIGRATION'
 const modelReply = 'LOCAL_EXECUTION_AFTER_ASSISTANT_MIGRATION_CONFIRMED'
 const peerPrompt = 'VERIFY_ASSISTANT_SEND_FROM_OTHER_DESKTOP'
 const peerReply = 'EXECUTED_ON_ASSISTANT_OWNER_DESKTOP'
+const referenceSource = 'ASSISTANT_AT_REFERENCE_SOURCE'
+const referenceEvidence = 'ASSISTANT_AT_HISTORY_EVIDENCE'
+const referenceReadCall = 'read-assistant-reference'
 const primaryTask = 'stand-in-chat-1-primary'
 const composer = '[data-testid="collaboration-exp-assistant-input"]'
 
@@ -51,15 +59,32 @@ export function createDesktopScenario({ uiTimeoutMs, modelResponseTimeoutMs }) {
         return false
       const body = await readRequestBody(req)
       const input = JSON.stringify(body.input ?? [])
-      const reply = input.includes(peerPrompt)
-        ? peerReply
-        : input.includes(conversationPrompt)
-          ? modelReply
-          : null
-      if (!reply) return false
-      const id = reply
+      let events
+      if (requestContainsToolOutput(body, referenceReadCall)) {
+        const historyRead = body.input.find(item =>
+          requestContainsToolOutput({ input: [item] }, referenceReadCall)
+        )
+        assert.ok(
+          JSON.stringify(historyRead).includes(referenceEvidence),
+          'The explicit conversation read did not return the source history'
+        )
+        events = [assistantMessage(modelReply)]
+      } else if (input.includes(conversationPrompt)) {
+        assert.ok(
+          !modelApplicationContextText(body, 'referencedConversations').includes(referenceEvidence),
+          'The reference context unexpectedly contained source history'
+        )
+        events = conversationReferenceReadEvents(body, referenceReadCall)
+      } else if (input.includes(peerPrompt)) {
+        events = [assistantMessage(peerReply)]
+      } else if (input.includes(referenceSource)) {
+        events = [assistantMessage(referenceEvidence)]
+      } else {
+        return false
+      }
+      const id = `assistant-entry-${crypto.randomUUID()}`
       res.writeHead(200, { 'Content-Type': 'text/event-stream' })
-      res.end(createSse([responseCreated(id), assistantMessage(reply), responseCompleted(id)]))
+      res.end(createSse([responseCreated(id), ...events, responseCompleted(id)]))
       return true
     },
     async verify(control) {
@@ -148,8 +173,33 @@ export function createDesktopScenario({ uiTimeoutMs, modelResponseTimeoutMs }) {
         'Importing the profile must not prompt for a second device migration'
       )
 
+      const activeTask = '[data-testid="desktop-workbench-main"][data-active-workbench-pane="true"]'
+      const taskComposer =
+        activeTask + ' [data-testid="chat-message-input"][contenteditable="true"]'
+      await control.command('clickWhenEnabled', '[data-testid="new-chat-button"]', {
+        timeoutMs: uiTimeoutMs,
+      })
+      await control.command('waitFor', taskComposer, { visible: true, timeoutMs: uiTimeoutMs })
+      await selectE2EModel(control, undefined, undefined, activeTask)
+      await sendPrompt(control, taskComposer, referenceSource)
+      await control.command('waitFor', activeTask + ' [data-testid="message-assistant"]', {
+        text: referenceEvidence,
+        timeoutMs: modelResponseTimeoutMs,
+      })
+      await control.command('navigate', 'body', { value: '/stand-in' })
+      await openAssistantDashboard(control)
       await selectE2EModel(control, undefined, undefined, '[data-testid="stand-in-experience"]')
-      await control.command('fill', composer, { value: conversationPrompt })
+      await control.command('fill', composer, {
+        value: `${conversationPrompt} @${referenceSource}`,
+      })
+      const referenceOption = '[data-testid^="conversation-reference-option-"]'
+      await control.command('waitFor', referenceOption, { text: referenceSource, timeoutMs: 8000 })
+      await control.command('clickWhenEnabled', referenceOption, { timeoutMs: 3000 })
+      await control.command(
+        'waitFor',
+        '[data-testid="collaboration-exp-assistant-composer"] [data-testid^="conversation-chip-"]',
+        { text: referenceSource, timeoutMs: 3000 }
+      )
       await control.command(
         'clickWhenEnabled',
         '[data-testid="collaboration-exp-assistant-send"]',

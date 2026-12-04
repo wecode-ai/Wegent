@@ -71,3 +71,28 @@ test('finishes capture when an exited launcher leaves its output pipe open', asy
     await rm(directory, { recursive: true, force: true })
   }
 })
+
+test('finishes log capture with the shutdown error when the application remains alive', async () => {
+  const moduleUrl = pathToFileURL(
+    resolve(import.meta.dirname, '../../e2e/desktop/process-output.mjs')
+  ).href
+  const { appendProcessOutput, abortProcessOutput, flushProcessOutput } = await import(
+    /* @vite-ignore */ moduleUrl
+  )
+  const directory = await mkdtemp(join(tmpdir(), 'wework-process-output-'))
+  const destination = join(directory, 'app.log')
+  const source = new PassThrough()
+  const failure = new Error('Application shutdown failed')
+  try {
+    appendProcessOutput(source, destination)
+    source.write('before shutdown\n')
+    abortProcessOutput(destination, failure)
+    await expect(flushProcessOutput()).rejects.toMatchObject({
+      errors: [{ errors: [failure] }],
+    })
+    expect(await readFile(destination, 'utf8')).toBe('before shutdown\n')
+  } finally {
+    source.destroy()
+    await rm(directory, { recursive: true, force: true })
+  }
+})

@@ -178,6 +178,14 @@ export interface ElectronDesktopServices {
   openRuntimeTask: (taskAddressId: string) => void
   secureStorage: SecureValueStore
   cleanupStaleTemporaryImages: () => Promise<void>
+  approveTemporaryConnection?: (source: string, scope: string, account: string) => Promise<unknown>
+  confirmRemoteTemporaryConnection?: (spec: string) => Promise<boolean>
+  temporaryConnectionApproval?: (
+    action: 'list' | 'restore' | 'revoke',
+    scope: string,
+    account: string,
+    digest?: string
+  ) => Promise<unknown>
   coreDshPlugins: () => CoreDshPluginService | null
   pluginDevelopment: () => PluginDevelopmentService | null
   pendingSchemes: SchemeQueue
@@ -1636,6 +1644,15 @@ export function registerRendererStorageCapabilities(
   router: HostCapabilityRouter,
   rendererStorage: RendererStorageStore
 ): void {
+  router.register('rendererStorage.readRetirements', params =>
+    rendererStorage.readRetirements(stringParam(params, 'scope'))
+  )
+  router.register('rendererStorage.acknowledgeRetirement', params =>
+    rendererStorage.acknowledgeRetirement(
+      stringParam(params, 'key'),
+      stringParam(params, 'expected')
+    )
+  )
   router.register('rendererStorage.initialize', params =>
     rendererStorage.initialize(stringRecordParam(params, 'entries'))
   )
@@ -1893,9 +1910,51 @@ export function registerCoreDshPluginCapabilities(
   router: HostCapabilityRouter,
   services: ElectronDesktopServices
 ): void {
+  router.register('runtime.confirmRemoteTemporaryConnection', params => {
+    const confirm = services.confirmRemoteTemporaryConnection
+    if (!confirm)
+      throw new HostCapabilityError('capability_unavailable', 'Native approval is unavailable')
+    const name = stringParam(params, 'name')
+    const version = stringParam(params, 'version')
+    const sha256 = stringParam(params, 'sha256')
+    const scope = stringParam(params, 'scope')
+    if (!/^[a-f0-9]{64}$/.test(sha256)) return invalidParam('sha256')
+    if (!/^(task|assistant):[^\r\n]+$/.test(scope)) return invalidParam('scope')
+    return confirm(`${name}@${version} SHA-256 ${sha256} (${scope})`)
+  })
   router.register('runtime.listCoreDshPlugins', () =>
     requiredCoreDshPluginService(services).listCoreDshPlugins()
   )
+  router.register('runtime.approveTemporaryConnection', params => {
+    if (!services.approveTemporaryConnection)
+      throw new HostCapabilityError(
+        'capability_unavailable',
+        'Temporary connections are unavailable'
+      )
+    return services.approveTemporaryConnection(
+      stringParam(params, 'source'),
+      stringParam(params, 'scope'),
+      stringParam(params, 'account')
+    )
+  })
+  router.register('runtime.temporaryConnectionApproval', params => {
+    if (!services.temporaryConnectionApproval)
+      throw new HostCapabilityError(
+        'capability_unavailable',
+        'Temporary connections are unavailable'
+      )
+    const action = stringParam(params, 'action')
+    const scope = stringParam(params, 'scope')
+    const account = stringParam(params, 'account')
+    if (action === 'list') return services.temporaryConnectionApproval(action, scope, account)
+    if (action !== 'restore' && action !== 'revoke') return invalidParam('action')
+    return services.temporaryConnectionApproval(
+      action,
+      scope,
+      account,
+      stringParam(params, 'sha256')
+    )
+  })
   router.register('runtime.installCoreDshPlugin', params =>
     requiredCoreDshPluginService(services).installCoreDshPlugin(stringParam(params, 'spec'))
   )

@@ -53,21 +53,25 @@ async fn named_pipe_health_responds_while_plugin_recovery_is_pending() {
         .expect("plugin recovery did not start")
         .expect("plugin recovery worker exited before starting");
 
+    let mut waiting_for = "opening the named pipe";
     let client = timeout(STEP_TIMEOUT, async {
         let pipe = ClientOptions::new()
             .open(&endpoint)
             .expect("the Windows named pipe must accept clients during recovery");
         let (reader, mut writer) = tokio::io::split(pipe);
         let mut lines = BufReader::new(reader).lines();
+        waiting_for = "sending the authentication frame";
         let auth = json!({"type": "authenticate", "protocol_version": 1, "token": OWNER_TOKEN});
         writer
             .write_all(format!("{auth}\n").as_bytes())
             .await
             .unwrap();
+        waiting_for = "receiving the authentication response";
         let auth_line = lines.next_line().await.unwrap().unwrap();
         let auth_reply: Value = serde_json::from_str(&auth_line).unwrap();
         assert_eq!(auth_reply["ok"], true, "named pipe authentication failed");
 
+        waiting_for = "sending executor.health";
         let health = json!({
             "type": "request",
             "id": "health",
@@ -78,6 +82,7 @@ async fn named_pipe_health_responds_while_plugin_recovery_is_pending() {
             .write_all(format!("{health}\n").as_bytes())
             .await
             .unwrap();
+        waiting_for = "receiving executor.health";
         while let Some(line) = lines.next_line().await.unwrap() {
             let reply: Value = serde_json::from_str(&line).unwrap();
             if reply["id"] == "health" {
@@ -89,7 +94,7 @@ async fn named_pipe_health_responds_while_plugin_recovery_is_pending() {
         panic!("named pipe closed before replying to executor.health");
     })
     .await
-    .expect("executor.health must return before plugin recovery is released");
+    .unwrap_or_else(|_| panic!("named pipe timed out while {waiting_for} with recovery pending"));
 
     assert!(matches!(
         completed.try_recv(),

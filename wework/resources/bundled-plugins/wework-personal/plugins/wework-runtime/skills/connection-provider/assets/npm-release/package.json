@@ -1,0 +1,37 @@
+{
+  "name": "wework-connection-npm-release",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "main": "index.js",
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  },
+  "wework": {
+    "connections": {
+      "apiVersion": 1,
+      "providers": [
+        {
+          "id": "release",
+          "displayName": "npm latest release",
+          "uses": [],
+          "collectionModes": [
+            "poll"
+          ],
+          "resourceKinds": [
+            "package"
+          ],
+          "resourceLabels": {
+            "package": "npm package name"
+          },
+          "eventTypes": [
+            "npm.release"
+          ],
+          "versionedEventTypes": []
+        }
+      ]
+    }
+  }
+}

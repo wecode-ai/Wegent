@@ -8,7 +8,11 @@ import { startResourceBudget } from '../resource-budget-report.mjs'
 import { tmpdir } from 'node:os'
 import { appendFile } from 'node:fs/promises'
 import { startAsyncResourceDiagnostics } from '../../../../.github/scripts/node-async-resource-diagnostics.mjs'
-import { closeExitedProcessOutput, flushProcessOutput } from '../process-output.mjs'
+import {
+  abortProcessOutput,
+  closeExitedProcessOutput,
+  flushProcessOutput,
+} from '../process-output.mjs'
 import { processIsAlive } from '../process-lifecycle.mjs'
 import { launchWindowsOwnedApplication } from '../windows-owned-process.mjs'
 import { simulatedDeviceApplicationId } from './simulated-device-identity.mjs'
@@ -347,6 +351,17 @@ const PROJECT_QUICK_PHRASE_TITLE = 'Project constraint review'
 const PROJECT_QUICK_PHRASE_CONTENT = 'Review the project constraints before implementation.'
 const DEFAULT_ISSUE_ADDITIONAL_CONTEXT =
   'WEWORK_DESKTOP_E2E_DEFAULT_ISSUE_CONTEXT: preserve this acceptance criterion.'
+
+function escapeLogPath(filePath) {
+  return filePath
+    .split('\\')
+    .map(segment => segment.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
+    .join('\\\\{1,2}')
+}
+
+function startupFailurePattern(dataFile) {
+  return new RegExp(`\\[startup\\] failure[\\s\\S]{0,4000}?${escapeLogPath(dataFile)}`)
+}
 
 async function waitForLocalExecutorRequestCompletion(control, completedCount, message) {
   const deadline = Date.now() + DEFAULT_STEP_TIMEOUT_MS
@@ -1706,6 +1721,12 @@ async function main() {
     app = await startDesktopAppProcess()
     const restartDesktopApp = async (options = null) => {
       const beforeStart = typeof options === 'function' ? options : options?.afterStop
+      const expectedStartupFailure =
+        typeof options === 'object' && options ? options.expectStartupFailure : undefined
+      const logOffsetBeforeRestart =
+        expectedStartupFailure === undefined
+          ? 0
+          : (await readFile(appLogPath, 'utf8').catch(() => '')).length
       const previousUserDataDirectory =
         activeAppEnvironment.WEWORK_USER_DATA_DIR || electronUserDataDirectory
       const desktopDeviceIdPath = join(previousUserDataDirectory, 'desktop-device-id')
@@ -1747,13 +1768,20 @@ async function main() {
         })
       }
       app = await startDesktopAppProcess(WORKBENCH_READY_TIMEOUT_MS)
-      await withTimeout(
-        control.awaitReadyAfter(readyCountBeforeRestart),
-        ownedApplicationStartupDeadline === null
-          ? WORKBENCH_READY_TIMEOUT_MS
-          : Math.max(0, ownedApplicationStartupDeadline - Date.now()),
-        'The restarted Wework application did not reconnect to the desktop controller'
-      )
+      if (expectedStartupFailure === undefined) {
+        await withTimeout(
+          control.awaitReadyAfter(readyCountBeforeRestart),
+          ownedApplicationStartupDeadline === null
+            ? WORKBENCH_READY_TIMEOUT_MS
+            : Math.max(0, ownedApplicationStartupDeadline - Date.now()),
+          'The restarted Wework application did not reconnect to the desktop controller'
+        )
+      } else {
+        await waitForLogPattern(appLogPath, startupFailurePattern(expectedStartupFailure), {
+          fromOffset: logOffsetBeforeRestart,
+          timeoutMs: WORKBENCH_READY_TIMEOUT_MS,
+        })
+      }
       const nextUserDataDirectory =
         activeAppEnvironment.WEWORK_USER_DATA_DIR || electronUserDataDirectory
       const nextDeviceIdPath = join(nextUserDataDirectory, 'desktop-device-id')
@@ -5076,6 +5104,7 @@ source = ${JSON.stringify(staleBundledMarketplacePath)}`
         console.error('[desktop-e2e-teardown]', {
           label,
           status: 'failed',
+          error,
           elapsedMs: Date.now() - startedAt,
         })
       }
@@ -5099,6 +5128,8 @@ source = ${JSON.stringify(staleBundledMarketplacePath)}`
         await stopDesktopAppProcess(app)
         applicationStopped = true
       } catch (error) {
+        // A live application can keep its pipes open after a failed stop.
+        abortProcessOutput(appLogPath, error)
         shutdownErrors.push(error)
       }
       if (shutdownErrors.length > 1) {

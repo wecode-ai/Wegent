@@ -206,6 +206,11 @@ pub struct MarketplaceItem {
     pub grant_namespace_count: i64,
     #[serde(rename = "latestReleaseId")]
     pub latest_release_id: Option<i64>,
+    #[serde(
+        rename = "connectionReleaseSha256",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub connection_release_sha256: Option<String>,
     #[serde(rename = "listingType")]
     pub listing_type: String,
     pub origin: String,

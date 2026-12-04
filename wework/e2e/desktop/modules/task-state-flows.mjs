@@ -348,6 +348,34 @@ async function verifyBackgroundCompletionRestore({
   await control.command('waitFor', `[data-testid="${taskRowTestId}"]`, {
     timeoutMs: WORKBENCH_READY_TIMEOUT_MS,
   })
+  const firstTask = '[data-sidebar-shortcut-task]:not([inert] *, [aria-hidden="true"] *)'
+  const buttonId = await control.command('getAttribute', firstTask, { value: 'data-testid' })
+  assert.ok(buttonId.startsWith('runtime-local-task-open-'), 'Expected a numbered conversation')
+  const primary = process.platform === 'darwin' ? 'Meta' : 'Control'
+  const viewport = '[data-testid="sidebar-worklists-scroll"]:not([inert] *, [aria-hidden="true"] *)'
+  const timeout = { timeoutMs: DEFAULT_STEP_TIMEOUT_MS }
+  for (const dismiss of ['release', 'blur']) {
+    await control.command('nativeKeyDownOnly', composerSelector, { key: primary })
+    await control.command('waitFor', `${viewport}[data-show-task-numbers]`, timeout)
+    assert.match(
+      await control.command('getComputedStyleValue', firstTask, {
+        target: '::before',
+        value: 'content',
+      }),
+      /counter\(/,
+      'Holding the modifier should display the task position'
+    )
+    if (dismiss === 'blur') await control.command('blurMainWindow', 'body')
+    else await control.command('nativeKeyUp', composerSelector, { key: primary })
+    await control.command('waitFor', `${viewport}:not([data-show-task-numbers])`, timeout)
+    if (dismiss === 'blur') await control.command('nativeKeyUp', composerSelector, { key: primary })
+  }
+  await control.command('nativePress', composerSelector, { key: `${primary}+1` })
+  await control.command('waitFor', `[aria-current="page"] > [data-testid="${buttonId}"]`, {
+    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+  })
+  await control.command('click', newChatSelector)
+  await control.command('waitFor', composerSelector, { timeoutMs: DEFAULT_STEP_TIMEOUT_MS })
 }
 
 async function waitForTaskRowByText(control, expectedText) {

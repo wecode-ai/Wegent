@@ -8,6 +8,7 @@ import {
 } from '@/api/personalStandIn'
 import { StandInTeamCopyDialog } from './StandInTeamCopyDialog'
 import { ConfirmDialog } from '@/components/common/ConfirmDialog'
+import { StandInRoleDeleteDialog } from './StandInRoleDeleteDialog'
 import { useExperimentalFeaturesEnabled } from '@/features/experimental-features/useExperimentalFeaturesEnabled'
 import { useStableEvent } from '@/features/workbench/useStableEvent'
 import type { WorkbenchServices } from '@/features/workbench/workbenchServices'
@@ -76,6 +77,7 @@ type View =
   | StandInSettingsShortcut['id']
 export interface StandInSettingsHandle {
   requestClose(): void
+  requestEscape?(): void
   requestLeave(action: () => void): void
 }
 
@@ -94,9 +96,11 @@ interface StandInSettingsPageProps {
   initialProject?: CollaborationProject
   onCancel?(): void
   onSaved?(settings: WorkspaceStandInSettings): void
+  onScopeSaved?(settings: StandInRole): void
   onDeleted?(): void
   onSavingChange?(saving: boolean): void
   onOpenPersonalSettings?(roleId: string, deviceId: string): void
+  inDrawer?: boolean
   initialCalendar?: boolean
   onCalendarViewChange?(open: boolean): void
   ref?: Ref<StandInSettingsHandle>
@@ -122,9 +126,11 @@ function StandInSettingsEditor({
   initialProject,
   onCancel,
   onSaved,
+  onScopeSaved,
   onDeleted,
   onSavingChange,
   onOpenPersonalSettings,
+  inDrawer = false,
   initialCalendar = false,
   onCalendarViewChange,
   ref,
@@ -176,7 +182,9 @@ function StandInSettingsEditor({
     setView('main')
     setHistory(history.slice(0, -1))
   }
-  const [notice, setNotice] = useState(false)
+  const [notice, setNotice] = useState<
+    'saved' | 'scope_saved' | 'scope_saved_other_unsaved' | null
+  >(null)
   const [roleNameError, setRoleNameError] = useState(false)
   const [initialCreateDraft, setInitialCreateDraft] = useState<{
     roleId: string
@@ -188,7 +196,7 @@ function StandInSettingsEditor({
     setCreatedRoleId(initialRoleCreation.roleId)
     setView('create')
     setRoleNameError(false)
-    setNotice(false)
+    setNotice(null)
   }
   const roleNameInput = useRef<HTMLInputElement>(null)
   useFocusRequest(roleNameInput, view, { enabled: roleNameError })
@@ -289,7 +297,7 @@ function StandInSettingsEditor({
     setRoleNameError(false)
     setHistory(current => [...current, { view, draft }])
     setView(next)
-    setNotice(false)
+    setNotice(null)
   }
   const changeRole = (value: StandInRole) => {
     const baselineRole = saved?.roles.find(row => row.id === value.id) ?? role
@@ -338,6 +346,7 @@ function StandInSettingsEditor({
   }
   useImperativeHandle(ref, () => ({
     requestClose: closeSettings,
+    requestEscape: close,
     requestLeave,
   }))
   const savedRole = saved?.roles.find(row => row.id === role?.id)
@@ -447,10 +456,10 @@ function StandInSettingsEditor({
     if (!result) return
     setCreatedRoleId(undefined)
     if (!scopeView) setHistory([])
-    setNotice(true)
-    if ((initialProject || initialCreate) && ['project', 'main', 'create'].includes(view))
+    if ((initialProject || initialCreate) && ['project', 'main', 'create'].includes(view)) {
+      setNotice('saved')
       onSaved?.(result.roles.find(row => row.id === role.id) ?? result.roles[0])
-    else if (scopeView) {
+    } else if (scopeView) {
       const accepted = result.roles.find(row => row.id === role.id)
       let remainingDraft = result
       if (scopeSettings && savedRole && accepted) {
@@ -471,10 +480,18 @@ function StandInSettingsEditor({
         }
         setDraft(remainingDraft)
       }
+      const hasRemainingEdits = !dequal(remainingDraft, result) || teamPrompt.edited
+      setNotice(hasRemainingEdits ? 'scope_saved_other_unsaved' : 'scope_saved')
       setHistory(entries => entries.map(entry => ({ ...entry, draft: remainingDraft })))
+      if (accepted) onScopeSaved?.(accepted)
       connectionRef.current?.returnToScopeList()
-    } else if (view !== rootView) setView(rootView)
-    else onSaved?.(result.roles.find(row => row.id === role.id) ?? result.roles[0])
+    } else if (view !== rootView) {
+      setNotice('saved')
+      setView(rootView)
+    } else {
+      setNotice('saved')
+      onSaved?.(result.roles.find(row => row.id === role.id) ?? result.roles[0])
+    }
   }
   const createRole = useCallback(() => {
     if (!draft) return
@@ -485,7 +502,7 @@ function StandInSettingsEditor({
     setSelectedId(created.role.id)
     setCreatedRoleId(created.role.id)
     setView('create')
-    setNotice(false)
+    setNotice(null)
   }, [draft, roleDraftRequest, setDraft, view])
   const availableProjects = projects.filter(
     project =>
@@ -516,7 +533,7 @@ function StandInSettingsEditor({
       disabled={saving || moving}
       onChange={value => {
         if (value === role.executionDeviceId) return
-        setNotice(false)
+        setNotice(null)
         updateRole(role.id, current => ({
           ...current,
           executionDeviceId: value,
@@ -534,7 +551,7 @@ function StandInSettingsEditor({
       testId="stand-in-page"
       contentTestId="stand-in-settings"
       onClose={close}
-      active={Boolean(initialCreate || initialProfileId) && !confirmDiscard}
+      active={!inDrawer && Boolean(initialCreate || initialProfileId) && !confirmDiscard}
       embedded={Boolean(initialProject)}
       calendarOpen={calendarOpen}
     >
@@ -873,7 +890,7 @@ function StandInSettingsEditor({
             />
             {notice && (
               <p role="status" data-testid="stand-in-saved" className="text-sm text-text-secondary">
-                {t('standIn.saved')}
+                {t(`standIn.${notice}`)}
               </p>
             )}
             <StandInTeamCopyDialog
@@ -914,7 +931,11 @@ function StandInSettingsEditor({
           )}
           {experimental && (view === 'main' || (view === 'create' && !initialProject)) && (
             <StandInSelfLearningSetting
-              enabled={role.selfLearningEnabled}
+              role={role}
+              services={services}
+              onModelChange={selfLearningModel =>
+                updateRole(role.id, current => ({ ...current, selfLearningModel }))
+              }
               disabled={saving}
               onChange={selfLearningEnabled =>
                 updateRole(role.id, current => ({ ...current, selfLearningEnabled }))
@@ -967,7 +988,7 @@ function StandInSettingsEditor({
                 (view === 'project' && !projectRoleId)
               }
               cancelLabel={scopeView ? t('standIn.personal.discard') : undefined}
-              onCancel={scopeView ? () => connectionRef.current?.back() : cancelView}
+              onCancel={scopeView ? () => connectionRef.current?.discardScope() : cancelView}
               onSave={() => void save(view === 'project' && projectEnabled)}
               saveLabel={t(
                 saving
@@ -1000,41 +1021,17 @@ function StandInSettingsEditor({
             </StandInSettingsActions>
           )}
           {confirmDelete && saved && savedRole && (
-            <ConfirmDialog
-              open
-              destructive
-              pending={saving}
-              title={t('standIn.personal.delete_role')}
-              description={
-                <>
-                  {t(
-                    saved.cloudDefinitionRevision
-                      ? 'standIn.account.delete_role_help'
-                      : 'standIn.personal.delete_role_help',
-                    { name: savedRole.name || t('standIn.personal.unnamed_assistant') }
-                  )}
-                  {state.error && (
-                    <span role="alert" className="mt-2 block text-error">
-                      {state.error}
-                    </span>
-                  )}
-                </>
-              }
-              cancelLabel={t('standIn.cancel')}
-              confirmLabel={t('standIn.personal.confirm_delete_role')}
-              cancelTestId="stand-in-role-delete-cancel"
-              confirmTestId="stand-in-role-delete-confirm"
+            <StandInRoleDeleteDialog
+              role={savedRole}
+              saved={saved}
+              saving={saving}
+              error={state.error}
+              save={state.save}
               onClose={() => setConfirmDelete(false)}
-              onConfirm={async () => {
-                const result = await state.save(
-                  { ...saved, roles: saved.roles.filter(row => row.id !== savedRole.id) },
-                  { kind: 'delete', roleId: savedRole.id }
-                )
-                if (result) {
-                  setConfirmDelete(false)
-                  onDeleted?.()
-                  onCancel?.()
-                }
+              onDeleted={() => {
+                setConfirmDelete(false)
+                onDeleted?.()
+                onCancel?.()
               }}
             />
           )}
