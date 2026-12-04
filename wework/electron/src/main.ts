@@ -201,6 +201,7 @@ import { SystemResumeBridge } from './host/system-resume-bridge.js'
 import {
   prepareDesktopComponents,
   bundledComponentDirectory,
+  bundledPluginsCacheDirectory,
   type DesktopComponentUpdateController,
   type PreparedDesktopComponents,
 } from './runtime/desktop-components.js'
@@ -3823,6 +3824,7 @@ function runningDesktopComponents(): Promise<PreparedDesktopComponents> {
     managerOptions: {
       bundledComponentDirectory: bundledComponentDirectory(process.env, app.getPath('userData')),
       deferBundledExecutorValidation: true,
+      bundledPluginsCache: bundledPluginsCacheDirectory(app.getPath('userData')),
       validateExecutor: path =>
         assertExecutorWorkbenchCompatibility({ ...process.env, WEWORK_EXECUTOR_PATH: path }),
       log: event => appUpdateLogger.info(event),

@@ -195,11 +195,13 @@ pub async fn run_with_shell_environment(
     // outlive this executor, and release the blocking reads parked on their
     // stdio.
     terminate_configuration_process_groups();
-    crate::agents::terminate_agent_processes().await;
+    let stopped = crate::agents::terminate_agent_processes()
+        .await
+        .map_err(AppError::Server);
     if let Some(task) = python_prewarm {
         task.abort();
     }
-    outcome
+    outcome.and(stopped.map(|_| ()))
 }
 
 /// Stop interactive configuration groups before graceful or watchdog exit.
