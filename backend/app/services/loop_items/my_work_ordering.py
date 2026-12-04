@@ -11,7 +11,7 @@ from app.models.loop_item_execution import LoopItemExecution
 
 
 def attention_order(
-    user_id: int, assigned_only: bool, order: str = "attention"
+    user_id: int, assigned_only: bool, order: str, *, mysql: bool
 ) -> tuple[ColumnElement[int], ColumnElement[int], ColumnElement[str]]:
     nodes = LoopItem.__table__.alias("attention_node")
     mine = LoopItem.assignee_user_id == user_id
@@ -134,10 +134,17 @@ def attention_order(
         .scalar_subquery()
     )
     # Execution heartbeat/stream updates are deliberately excluded.
-    activity = case(
-        (comment_at > LoopItem.updated_at, comment_at), else_=LoopItem.updated_at
-    )
-    activity = case((completed_at > activity, completed_at), else_=activity)
+    updated_at = LoopItem.updated_at
+    if mysql:
+        # Each input is a dependent subquery; avoid evaluating it twice per item.
+        activity = func.greatest(
+            updated_at,
+            func.coalesce(comment_at, updated_at),
+            func.coalesce(completed_at, updated_at),
+        )
+    else:
+        activity = case((comment_at > updated_at, comment_at), else_=updated_at)
+        activity = case((completed_at > activity, completed_at), else_=activity)
     if order != "attention":
         rank = case(
             (LoopItem.status.in_(["completed", "cancelled", "archived"]), 4), else_=0
