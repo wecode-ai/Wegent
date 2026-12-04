@@ -117,6 +117,10 @@ Code uses CRD terms. In Chinese UI, `Team` is “智能体” and `Bot` is “�
 
 ## Performance review
 
+Performance optimizations must preserve existing user interactions and UI effects,
+including status feedback and animations. Change those behaviors only when the
+user explicitly requests or approves the change.
+
 When implementing or reviewing a change that affects a performance-sensitive path,
 delegate to the project subagent `performance-review` before completing the task.
 This includes startup and first paint, task or Harness provider initialization,

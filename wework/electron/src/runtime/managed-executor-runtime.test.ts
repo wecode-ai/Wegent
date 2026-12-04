@@ -3,7 +3,7 @@ import { once } from 'node:events'
 import { createServer } from 'node:net'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, beforeEach, describe, expect, test } from 'vitest'
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import {
   ManagedExecutorRuntime,
   executorRequestTimeoutMs,
@@ -468,6 +468,12 @@ describe('managed executor runtime', () => {
                 { timeout: 5_000 }
               )
               .toBe(2)
+            await expect
+              .poll(() => supervisor.state(), {
+                timeout: 2_000,
+                message: 'The replacement executor must finish its owner handshake',
+              })
+              .toBe('ready')
           }
 
           await expect(runtime.stop()).rejects.toThrow('shutdown was not confirmed')
@@ -493,6 +499,38 @@ describe('managed executor runtime', () => {
         await expect(runtime.stop()).resolves.toBeUndefined()
       } finally {
         Object.defineProperty(process, 'platform', platform)
+      }
+    })
+
+    test('recovers a timed-out stop only after the exact graceful child exits zero', async () => {
+      const managed = runtime as unknown as {
+        process: RuntimeSupervisor
+        ownerSocket: { destroy: () => void }
+      }
+      const exactChild = managed.process.current()!
+      const owner = managed.ownerSocket
+      const platform = Object.getOwnPropertyDescriptor(process, 'platform')!
+      const stop = vi
+        .spyOn(managed.process, 'stop')
+        .mockRejectedValueOnce(new Error('synthetic shutdown timeout'))
+      Object.defineProperty(process, 'platform', { value: 'win32' })
+      try {
+        await expect(runtime.stop()).rejects.toThrow('synthetic shutdown timeout')
+        expect(exactChild.exitCode).toBeNull()
+        await expect(runtime.stop()).rejects.toThrow('synthetic shutdown timeout')
+        stop.mockRestore()
+        await managed.process.stop({ request: () => owner.destroy(), timeoutMs: 2_000 })
+        expect(exactChild.exitCode).toBe(0)
+
+        await expect(runtime.stop()).resolves.toBeUndefined()
+      } finally {
+        stop.mockRestore()
+        Object.defineProperty(process, 'platform', platform)
+        if (managed.process.current()) {
+          await managed.process
+            .stop({ request: () => owner.destroy(), timeoutMs: 2_000 })
+            .catch(() => {})
+        }
       }
     })
   })

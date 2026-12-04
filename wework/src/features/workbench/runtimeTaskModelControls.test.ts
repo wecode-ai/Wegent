@@ -1,7 +1,13 @@
 import { describe, expect, it, vi } from 'vitest'
 import type { RuntimeTaskAddress, UnifiedModel } from '@/types/api'
-import { runtimeTaskModelControlOverrides } from './runtimeTaskModelControls'
-import type { RuntimeTaskModelSelectionControls } from './workbenchContextTypes'
+import {
+  blankPaneModelControlOverrides,
+  runtimeTaskModelControlOverrides,
+} from './runtimeTaskModelControls'
+import type {
+  BlankPaneModelSelectionControls,
+  RuntimeTaskModelSelectionControls,
+} from './workbenchContextTypes'
 
 const address: RuntimeTaskAddress = { deviceId: 'device-1', taskId: 'runtime-1' }
 const taskModel: UnifiedModel = {
@@ -83,5 +89,53 @@ describe('runtimeTaskModelControlOverrides', () => {
 
     expect(overrides.isModelSelectionReady).toBe(false)
     expect(overrides.selectedModel).toBe(taskModel)
+  })
+})
+
+describe('blankPaneModelControlOverrides', () => {
+  it('binds blank pane reads, getters, and writes to the pane scope without inheriting active task fields', () => {
+    const blankSelection: BlankPaneModelSelectionControls = {
+      selectionReady: true,
+      selectedModel: taskModel,
+      selectedModelOptions: { reasoning: 'low' },
+    }
+    const blankSource = {
+      resolveBlankPaneModelSelection: vi.fn(() => blankSelection),
+      setBlankPaneSelectedModel: vi.fn(),
+      setBlankPaneSelectedModelAndOptions: vi.fn(),
+      setBlankPaneSelectedModelOption: vi.fn(),
+    }
+
+    const overrides = blankPaneModelControlOverrides(blankSource, 'blank:2', 42, blankSelection)
+
+    expect(overrides).toMatchObject({
+      activeModel: null,
+      supportsModelProviderSwitch: false,
+      selectedModel: taskModel,
+      selectedModelOptions: { reasoning: 'low' },
+      isModelSelectionReady: true,
+    })
+    expect(overrides.getSelectedModel?.()).toBe(taskModel)
+    expect(overrides.getSelectedModelOptions?.()).toEqual({ reasoning: 'low' })
+    expect(blankSource.resolveBlankPaneModelSelection).toHaveBeenCalledWith('blank:2', 42)
+
+    const nextModel = { ...taskModel, name: 'blank-next-model' }
+    overrides.setSelectedModel(nextModel)
+    overrides.setSelectedModelAndOptions?.(nextModel, { reasoning: 'high' })
+    overrides.setSelectedModelOption('reasoning', 'medium')
+
+    expect(blankSource.setBlankPaneSelectedModel).toHaveBeenCalledWith('blank:2', nextModel, 42)
+    expect(blankSource.setBlankPaneSelectedModelAndOptions).toHaveBeenCalledWith(
+      'blank:2',
+      nextModel,
+      { reasoning: 'high' },
+      42
+    )
+    expect(blankSource.setBlankPaneSelectedModelOption).toHaveBeenCalledWith(
+      'blank:2',
+      'reasoning',
+      'medium',
+      42
+    )
   })
 })

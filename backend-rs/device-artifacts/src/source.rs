@@ -31,43 +31,48 @@ pub(super) async fn workspace_root(
     source: &Source,
     task_id: i64,
     subtask_id: i64,
-) -> Result<String, FastApiError> {
+) -> Result<(String, Option<String>), FastApiError> {
     let query = ArtifactQuery::new(source, task_id, subtask_id);
-    let workspace: Workspace = if let Some(device) = source.executor_name.strip_prefix("device-") {
-        let result = wegent_devices::device_command::task_artifact(
-            state.command_services(),
-            user_id,
-            device,
-            serde_json::to_value(&query).map_err(super::internal)?,
-        )
-        .await?;
-        if !result.success {
-            return Err(super::repository::source_unavailable());
-        }
-        serde_json::from_value(result.stdout).map_err(super::internal)?
-    } else {
-        let base = executor_base(state, source).await?;
-        let response = state
-            .attachment_http
-            .get(format!("{base}/filesystem/artifact"))
-            .map_err(|_| super::repository::source_unavailable())?
-            .query(&query)
-            .timeout(Duration::from_secs(15))
-            .send()
-            .await
-            .map_err(|_| source_temporarily_unavailable())?;
-        if !response.status().is_success() {
-            return Err(upstream_unavailable(response.status().as_u16()));
-        }
-        response
-            .json()
-            .await
-            .map_err(|_| super::repository::source_unavailable())?
-    };
+    let (workspace, cloud_base): (Workspace, _) =
+        if let Some(device) = source.executor_name.strip_prefix("device-") {
+            let result = wegent_devices::device_command::task_artifact(
+                state.command_services(),
+                user_id,
+                device,
+                serde_json::to_value(&query).map_err(super::internal)?,
+            )
+            .await?;
+            if !result.success {
+                return Err(super::repository::source_unavailable());
+            }
+            (
+                serde_json::from_value(result.stdout).map_err(super::internal)?,
+                None,
+            )
+        } else {
+            let base = executor_base(state, source).await?;
+            let response = state
+                .attachment_http
+                .get(format!("{base}/filesystem/artifact"))
+                .map_err(|_| super::repository::source_unavailable())?
+                .query(&query)
+                .timeout(Duration::from_secs(15))
+                .send()
+                .await
+                .map_err(|_| source_temporarily_unavailable())?;
+            if !response.status().is_success() {
+                return Err(upstream_unavailable(response.status().as_u16()));
+            }
+            let workspace = response
+                .json()
+                .await
+                .map_err(|_| super::repository::source_unavailable())?;
+            (workspace, Some(base))
+        };
     if !valid_workspace_root(&workspace.workspace_root) {
         return Err(super::repository::source_unavailable());
     }
-    Ok(workspace.workspace_root)
+    Ok((workspace.workspace_root, cloud_base))
 }
 
 #[derive(Deserialize)]

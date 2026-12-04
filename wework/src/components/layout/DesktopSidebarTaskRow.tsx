@@ -11,6 +11,7 @@ import {
 } from './pendingRuntimeTaskArchives'
 import { SidebarConnectionEventStatus } from './SidebarConnectionEventStatus'
 
+import { CompositedSpinner } from '@/components/common/CompositedSpinner'
 import { TextInputDialog } from '@/components/common/TextInputDialog'
 import {
   AlarmClock,
@@ -657,7 +658,10 @@ export const RuntimeTaskRow = memo(function RuntimeTaskRow({
                       className="relative h-4 w-4 text-[rgb(var(--color-sidebar-text-muted))]"
                       aria-hidden="true"
                     >
-                      <Loader2 className="h-full w-full" />
+                      <CompositedSpinner
+                        icon={Loader2}
+                        className="absolute inset-0 h-full w-full"
+                      />
                       {hasActiveGoal && (
                         <span
                           data-testid={`runtime-local-task-goal-center-${task.taskId}`}

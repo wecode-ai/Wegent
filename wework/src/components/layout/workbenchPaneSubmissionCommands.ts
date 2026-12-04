@@ -1,3 +1,4 @@
+import { reduceWorkbenchMessages } from '@wegent/chat-core'
 import { syncRuntimeGoal } from '@/features/workbench/runtimeTaskLifecycle/goalSynchronization'
 import { includeDraftAttachmentGroup } from '@wegent/collaboration/composer'
 
@@ -6,6 +7,8 @@ import i18n from '@/i18n'
 import { isRuntimeTaskBusyError } from '@/features/workbench/runtimePaneStatus'
 import { runtimeTaskLifecycleTransitionChanged } from '@/features/workbench/runtimeTaskLifecycle'
 
+import { resolveAutomaticModel } from '@/features/workbench/runtimeModelSelection'
+import { toSelectionConfig } from '@/features/workbench/workbenchModelSelection'
 import { getRuntimeTaskChatScopeKey } from '@/features/workbench/workbenchProviderHelpers'
 import { persistAttachmentReferences } from '@/lib/attachments'
 
@@ -20,7 +23,7 @@ import { appendConversationMentionContext } from '@/lib/conversation-mentions'
 
 import type { RuntimeTaskAddress } from '@/types/api'
 
-import type { RuntimePaneQueuedMessage } from '@/types/workbench'
+import type { RuntimePaneQueuedMessage, WorkbenchMessage } from '@/types/workbench'
 
 import { createRuntimeUserMessage } from '@/features/workbench/runtimeUserMessage'
 
@@ -39,6 +42,48 @@ import {
 import type { RuntimePaneSendOptions } from './workbenchPaneSessionTypes'
 import type { PaneCommandContext } from './workbenchPaneCommandContext'
 
+function createBlankDraftMessageLifecycle(
+  optimisticMessage: WorkbenchMessage & { role: 'user' },
+  inputScopeKey: string,
+  sessionOwner: PaneCommandContext
+) {
+  const { setDraftMessages } = sessionOwner.actions
+  const pendingMessage: WorkbenchMessage = {
+    ...optimisticMessage,
+    status: 'pending',
+  }
+  return {
+    admit() {
+      setDraftMessages?.(
+        current =>
+          reduceWorkbenchMessages(current, {
+            type: 'user_added',
+            message: pendingMessage,
+          }) as WorkbenchMessage[]
+      )
+    },
+    remove() {
+      setDraftMessages?.(current => current.filter(message => message.id !== optimisticMessage.id))
+    },
+    finalizeLocal() {
+      if (!setDraftMessages) return false
+      setDraftMessages(current => {
+        if (current.some(message => message.id === optimisticMessage.id)) {
+          return current.map(message =>
+            message.id === optimisticMessage.id ? optimisticMessage : message
+          )
+        }
+        if (sessionOwner.live.activeInputScope !== inputScopeKey) return current
+        return reduceWorkbenchMessages(current, {
+          type: 'user_added',
+          message: optimisticMessage,
+        }) as WorkbenchMessage[]
+      })
+      return true
+    },
+  }
+}
+
 export function createPaneSubmissionCommands(sessionOwner: PaneCommandContext) {
   const send: (
     inputOverride?: string,
@@ -56,12 +101,15 @@ export function createPaneSubmissionCommands(sessionOwner: PaneCommandContext) {
       lifecycleStore,
       pendingGoalState,
       addExistingAttachmentForScope,
+      projectChat,
+      projectId,
       queuedMessageBusyBlocks,
       resetAttachments: resetDraftAttachments,
       sendCurrentInput,
+      setGoalDraftActiveForScope,
       setRuntimeGoal,
     } = sessionOwner.frame
-    const { setPendingGoalState, setDraftMessages } = sessionOwner.actions
+    const { setPendingGoalState } = sessionOwner.actions
     const {
       appendLocalUserMessage,
       clearCodeCommentsAfterCommit,
@@ -95,6 +143,29 @@ export function createPaneSubmissionCommands(sessionOwner: PaneCommandContext) {
     ) => {
       if (standalone) return
       attachments.forEach(attachment => addExistingAttachmentForScope(scope, attachment))
+    }
+    const reportScopeError = (scopeKey: string, cause: unknown) => {
+      const message =
+        cause instanceof Error && cause.message.trim()
+          ? cause.message
+          : i18n.t('workbench.project_chat_send_failed')
+      if (setErrorForScope) setErrorForScope(scopeKey, message)
+      else setError(message)
+    }
+    const resolveSubmissionModelSelection = () => {
+      if (Object.prototype.hasOwnProperty.call(options, 'modelSelection')) {
+        return { modelSelection: options.modelSelection }
+      }
+      if (currentRuntimeTask || !projectChat?.resolveBlankPaneModelSelection) {
+        return {}
+      }
+      const blankSelection = projectChat.resolveBlankPaneModelSelection(inputScopeKey, projectId)
+      const effectiveModel =
+        blankSelection.selectedModel ?? resolveAutomaticModel(projectChat.models)
+      if (!effectiveModel) return {}
+      return {
+        modelSelection: toSelectionConfig(effectiveModel, blankSelection.selectedModelOptions),
+      }
     }
     const submittedInput = (inputOverride ?? input).trim()
     const sharedInputRevision = getInputRevisionForScope(inputScopeKey)
@@ -263,68 +334,112 @@ export function createPaneSubmissionCommands(sessionOwner: PaneCommandContext) {
 
       const draftGoal = createPendingRuntimeGoal(submittedInput)
       const initialGoal = runtimeGoalCreateInput(draftGoal)
-      clearSubmittedInput()
-      setPendingGoalState({ goal: draftGoal, targetKey: null, targetIdentityKey: null })
-      setGoalDraftActive(false)
       const optimisticMessage = createRuntimeUserMessage(
         goalMessage.content,
         goalMessage.attachments,
         {
+          id: `runtime-local-pane-${crypto.randomUUID()}`,
           runtimeGoalRequest: true,
         }
       )
+      const draftMessage = createBlankDraftMessageLifecycle(
+        optimisticMessage,
+        inputScopeKey,
+        sessionOwner
+      )
+      // Record the local message synchronously before any async model/workspace preparation.
+      draftMessage.admit()
+      clearSubmittedInput()
+      resetAttachments()
+      setPendingGoalState({ goal: draftGoal, targetKey: null, targetIdentityKey: null })
+      setGoalDraftActive(false)
       let seededGoalAddress: RuntimeTaskAddress | null = null
       let errorScopeKey = inputScopeKey
-      const sent = await sendCurrentInput(goalMessage.content, {
-        attachments: goalMessage.attachments,
-        optimisticUserMessage: optimisticMessage,
-        initialGoal,
-        additionalContext: goalContext,
-        cloudProjectId: options.cloudProjectId,
-        origin: options.origin,
-        initialSupervisor: options.initialSupervisor,
-        ...(options.runtime ? { runtime: options.runtime } : {}),
-        ...(options.runtimeExecutablePath
-          ? { runtimeExecutablePath: options.runtimeExecutablePath }
-          : {}),
-        ...(options.runtimePermissionMode
-          ? { runtimePermissionMode: options.runtimePermissionMode }
-          : {}),
-        ...(options.wegentTeamId ? { wegentTeamId: options.wegentTeamId } : {}),
-        ...(Object.prototype.hasOwnProperty.call(options, 'modelSelection')
-          ? { modelSelection: options.modelSelection }
-          : {}),
-        onError: nextError => setErrorForScope(errorScopeKey, nextError),
-        onRuntimeTaskOptimisticOpen: (address, context) => {
-          errorScopeKey = getRuntimeTaskChatScopeKey(address)
-          options.onRuntimeTaskCreated?.(address)
-          setPendingGoalState(current =>
-            current
-              ? {
-                  ...current,
-                  targetKey: runtimeTranscriptPaneKey(address),
-                  targetIdentityKey: runtimeTranscriptPaneIdentityKey(address),
-                }
-              : current
-          )
-          seedRuntimePaneGoal(address, draftGoal, sessionOwner.ownerKey)
-          seededGoalAddress = address
-          debugRuntimePaneMessageFlow('seed-goal-first-open', {
-            address: runtimeAddressDebug(address),
-            previousAddress: context?.previousAddress
-              ? runtimeAddressDebug(context.previousAddress)
-              : null,
-            seededMessages: summarizeWorkbenchMessages([optimisticMessage]),
-          })
-        },
-      })
+      let submissionScopeKey = inputScopeKey
+      let reportedError = false
+      let sent: boolean | RuntimeTaskAddress
+      try {
+        sent = await sendCurrentInput(goalMessage.content, {
+          forceNewTask: true,
+          attachments: goalMessage.attachments,
+          preserveAttachments: true,
+          optimisticUserMessage: optimisticMessage,
+          initialGoal,
+          additionalContext: goalContext,
+          cloudProjectId: options.cloudProjectId,
+          origin: options.origin,
+          initialSupervisor: options.initialSupervisor,
+          ...(options.runtime ? { runtime: options.runtime } : {}),
+          ...(options.runtimeExecutablePath
+            ? { runtimeExecutablePath: options.runtimeExecutablePath }
+            : {}),
+          ...(options.runtimePermissionMode
+            ? { runtimePermissionMode: options.runtimePermissionMode }
+            : {}),
+          ...(options.wegentTeamId ? { wegentTeamId: options.wegentTeamId } : {}),
+          ...resolveSubmissionModelSelection(),
+          onError: nextError => {
+            reportedError = true
+            setErrorForScope(errorScopeKey, nextError)
+          },
+          onRuntimeTaskOptimisticOpen: (address, context) => {
+            errorScopeKey = getRuntimeTaskChatScopeKey(address)
+            submissionScopeKey = errorScopeKey
+            restoreRevisions.set(submissionScopeKey, {
+              shared: getInputRevisionForScope(submissionScopeKey),
+              edits: sessionOwner.live.draftEditVersions.get(submissionScopeKey) ?? 0,
+            })
+            options.onRuntimeTaskCreated?.(address)
+            setPendingGoalState(current =>
+              current
+                ? {
+                    ...current,
+                    targetKey: runtimeTranscriptPaneKey(address),
+                    targetIdentityKey: runtimeTranscriptPaneIdentityKey(address),
+                  }
+                : current
+            )
+            seedRuntimePaneGoal(address, draftGoal, sessionOwner.ownerKey)
+            seededGoalAddress = address
+            debugRuntimePaneMessageFlow('seed-goal-first-open', {
+              address: runtimeAddressDebug(address),
+              previousAddress: context?.previousAddress
+                ? runtimeAddressDebug(context.previousAddress)
+                : null,
+              seededMessages: summarizeWorkbenchMessages([optimisticMessage]),
+            })
+          },
+          onRuntimeTaskOptimisticRemoved: () => {
+            draftMessage.remove()
+            errorScopeKey = inputScopeKey
+            submissionScopeKey = inputScopeKey
+          },
+        })
+      } catch (error) {
+        draftMessage.remove()
+        if (seededGoalAddress) {
+          clearRuntimePaneGoalSeed(seededGoalAddress, sessionOwner.ownerKey)
+        }
+        restoreSubmittedInput(submissionScopeKey, submittedInput)
+        restoreAttachments(submissionScopeKey, currentAttachments)
+        setGoalDraftActiveForScope(submissionScopeKey, true)
+        setPendingGoalState(null)
+        if (!reportedError) {
+          reportScopeError(errorScopeKey, error)
+        }
+        throw error
+      }
       if (sent) {
         clearSubmittedInput()
         if (!isRuntimeTaskAddress(sent)) {
-          appendLocalUserMessage(goalMessage.content, goalMessage.attachments, {
-            runtimeGoalRequest: true,
-          })
+          if (!draftMessage.finalizeLocal()) {
+            appendLocalUserMessage(goalMessage.content, goalMessage.attachments, {
+              id: optimisticMessage.id,
+              runtimeGoalRequest: true,
+            })
+          }
         } else {
+          draftMessage.remove()
           options.onRuntimeTaskReady?.(sent)
           setPendingGoalState(current =>
             current
@@ -337,11 +452,13 @@ export function createPaneSubmissionCommands(sessionOwner: PaneCommandContext) {
           )
         }
       } else {
+        draftMessage.remove()
         if (seededGoalAddress) {
           clearRuntimePaneGoalSeed(seededGoalAddress, sessionOwner.ownerKey)
         }
-        restoreSubmittedInput(inputScopeKey, submittedInput)
-        setGoalDraftActive(true)
+        restoreSubmittedInput(submissionScopeKey, submittedInput)
+        restoreAttachments(submissionScopeKey, currentAttachments)
+        setGoalDraftActiveForScope(submissionScopeKey, true)
         setPendingGoalState(null)
       }
       return Boolean(sent)
@@ -379,6 +496,9 @@ export function createPaneSubmissionCommands(sessionOwner: PaneCommandContext) {
     const effectiveSubmittedInput = submittedInput || pendingInitialGoal?.objective.trim() || ''
     if (!effectiveSubmittedInput && currentAttachments.length === 0 && !hasCodeComments) {
       void sendCurrentInput('', {
+        ...(!currentRuntimeTask ? { forceNewTask: true } : {}),
+        attachments: [],
+        preserveAttachments: true,
         codeCommentContexts,
         additionalContext: options.additionalContext,
         cloudProjectId: options.cloudProjectId,
@@ -391,9 +511,8 @@ export function createPaneSubmissionCommands(sessionOwner: PaneCommandContext) {
           ? { runtimePermissionMode: options.runtimePermissionMode }
           : {}),
         ...(options.wegentTeamId ? { wegentTeamId: options.wegentTeamId } : {}),
-        ...(Object.prototype.hasOwnProperty.call(options, 'modelSelection')
-          ? { modelSelection: options.modelSelection }
-          : {}),
+        ...resolveSubmissionModelSelection(),
+        onError: nextError => setErrorForScope(inputScopeKey, nextError),
       })
       return true
     }
@@ -411,17 +530,27 @@ export function createPaneSubmissionCommands(sessionOwner: PaneCommandContext) {
       currentAttachments
     )
     if (!currentRuntimeTask) {
-      clearSubmittedInput()
-      resetAttachments()
       let errorScopeKey = inputScopeKey
       let submissionScopeKey = inputScopeKey
+      let reportedError = false
       const optimisticMessage = createRuntimeUserMessage(messageInput, messageAttachments, {
+        id: `runtime-local-pane-${crypto.randomUUID()}`,
         runtimeGoalRequest: Boolean(pendingInitialGoal),
         codeComments: codeCommentContexts,
       })
+      const draftMessage = createBlankDraftMessageLifecycle(
+        optimisticMessage,
+        inputScopeKey,
+        sessionOwner
+      )
+      // Record the local message synchronously before any async model/workspace preparation.
+      draftMessage.admit()
+      clearSubmittedInput()
+      resetAttachments()
       let sent: boolean | RuntimeTaskAddress
       try {
         sent = await sendCurrentInput(messageInput, {
+          forceNewTask: true,
           attachments: messageAttachments,
           preserveAttachments: true,
           optimisticUserMessage: optimisticMessage,
@@ -439,10 +568,11 @@ export function createPaneSubmissionCommands(sessionOwner: PaneCommandContext) {
             ? { runtimePermissionMode: options.runtimePermissionMode }
             : {}),
           ...(options.wegentTeamId ? { wegentTeamId: options.wegentTeamId } : {}),
-          ...(Object.prototype.hasOwnProperty.call(options, 'modelSelection')
-            ? { modelSelection: options.modelSelection }
-            : {}),
-          onError: nextError => setErrorForScope(errorScopeKey, nextError),
+          ...resolveSubmissionModelSelection(),
+          onError: nextError => {
+            reportedError = true
+            setErrorForScope(errorScopeKey, nextError)
+          },
           onRuntimeTaskOptimisticOpen: (address, context) => {
             errorScopeKey = getRuntimeTaskChatScopeKey(address)
             submissionScopeKey = errorScopeKey
@@ -474,22 +604,31 @@ export function createPaneSubmissionCommands(sessionOwner: PaneCommandContext) {
             })
           },
           onRuntimeTaskOptimisticRemoved: () => {
+            draftMessage.remove()
             errorScopeKey = inputScopeKey
             submissionScopeKey = inputScopeKey
           },
         })
       } catch (error) {
+        draftMessage.remove()
         restoreSubmittedInput(submissionScopeKey, visibleSubmittedInput)
         restoreAttachments(submissionScopeKey, currentAttachments)
+        if (!reportedError) {
+          reportScopeError(errorScopeKey, error)
+        }
         throw error
       }
       if (sent) {
         if (!isRuntimeTaskAddress(sent)) {
-          appendLocalUserMessage(messageInput, messageAttachments, {
-            runtimeGoalRequest: Boolean(pendingInitialGoal),
-            codeComments: codeCommentContexts,
-          })
+          if (!draftMessage.finalizeLocal()) {
+            appendLocalUserMessage(messageInput, messageAttachments, {
+              id: optimisticMessage.id,
+              runtimeGoalRequest: Boolean(pendingInitialGoal),
+              codeComments: codeCommentContexts,
+            })
+          }
         } else {
+          draftMessage.remove()
           options.onRuntimeTaskReady?.(sent)
           if (pendingInitialGoal) {
             setPendingGoalState(current =>
@@ -503,11 +642,9 @@ export function createPaneSubmissionCommands(sessionOwner: PaneCommandContext) {
             )
           }
         }
-        if (isRuntimeTaskAddress(sent)) {
-          setDraftMessages([])
-        }
         clearCodeCommentsAfterCommit('send_success', codeCommentContexts)
       } else {
+        draftMessage.remove()
         restoreSubmittedInput(submissionScopeKey, visibleSubmittedInput)
         restoreAttachments(submissionScopeKey, currentAttachments)
       }
