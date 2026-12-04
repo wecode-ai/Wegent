@@ -204,7 +204,12 @@ impl RuntimeWorkRpcHandler {
             || origin["deviceId"] != self.device_id
             || origin["standInId"].as_str() != identity.role.as_deref()
             || origin["workId"].as_str() != identity.work.as_deref()
-            || (origin["type"] == "stand_in_task" || scheduled_history) != identity.readonly_worker
+            || (origin["type"] == "stand_in_task"
+                || scheduled_history
+                || (origin["type"] == "stand_in_identity"
+                    && super::super::stand_in_task_permissions::assistant_child_parent(&actor)
+                        .is_some()))
+                != identity.readonly_worker
         {
             return Err(denied());
         }
@@ -459,7 +464,24 @@ impl RuntimeWorkRpcHandler {
         let work = store
             .stand_in_work(identity.user, identity.work.as_deref().unwrap())
             .map_err(super::stand_in::settings_error)?;
-        if work["taskId"] != identity.task_id {
+        let origin = &actor.runtime_handle["origin"];
+        let scope_root = super::super::stand_in_task_permissions::assistant_scope_root(origin)
+            .filter(|_| {
+                super::super::stand_in_task_permissions::assistant_child_parent(&actor).is_some()
+            })
+            .unwrap_or(&identity.task_id);
+        if work["taskId"] != scope_root
+            || (scope_root != identity.task_id
+                && self.store.read_task(scope_root, |root| {
+                    super::super::stand_in_task_permissions::assistant_child_creation_allowed(
+                        root,
+                        &self.device_id,
+                    ) && super::super::stand_in_task_permissions::same_assistant_source(
+                        origin,
+                        &root.runtime_handle["origin"],
+                    )
+                }) != Some(true))
+        {
             return Err(denied());
         }
         let settings = store
@@ -714,9 +736,7 @@ impl RuntimeWorkRpcHandler {
         identity: &StandInMcpIdentity,
         child: &RuntimeTaskLink,
     ) -> bool {
-        identity.readonly_worker
-            && identity.work.is_none()
-            && identity.device == self.device_id
+        identity.device == self.device_id
             && self
                 .store
                 .read_retained_task(&child.local_task_id, |_| ())

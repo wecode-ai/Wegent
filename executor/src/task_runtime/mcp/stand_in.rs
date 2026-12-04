@@ -255,7 +255,10 @@ pub(crate) fn stand_in_identity(request: &ExecutionRequest) -> Option<StandInMcp
     Some(StandInMcpIdentity {
         review: origin["type"] == "stand_in_schedule" && origin["weeklyReview"] == true,
         memory_review: origin["type"] == "stand_in_schedule" && origin["memoryReview"] == true,
-        readonly_worker: origin["type"] == "stand_in_task" || scheduled_read.is_some(),
+        readonly_worker: origin["type"] == "stand_in_task"
+            || scheduled_read.is_some()
+            || (origin["type"] == "stand_in_identity"
+                && origin["assistantChildScope"]["rootTaskId"].is_string()),
         // Local executions may have no Backend task ID; the host binds their address each turn.
         task_id: request
             .extra

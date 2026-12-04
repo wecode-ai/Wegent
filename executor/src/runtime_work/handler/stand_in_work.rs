@@ -205,8 +205,11 @@ impl RuntimeWorkRpcHandler {
             origin["type"].as_str(),
             Some("dingtalk_work" | "connection_work")
         ) {
-            let confirm =
+            use super::super::stand_in_task_permissions::assistant_scope_root;
+            let live =
                 self.connection_work_confirmation(&store, user, role, local_task_id, request)?;
+            let confirm =
+                live || (assistant_scope_root(origin).is_some() && origin["askBeforeAct"] == true);
             let manual = request.extra.get("standInManualConfirmation") == Some(&Value::Bool(true));
             request.extra.get_mut("origin").unwrap()["askBeforeAct"] = json!(confirm);
             request.extra.get_mut("origin").unwrap()["manual"] = json!(manual);

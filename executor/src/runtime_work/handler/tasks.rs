@@ -862,10 +862,11 @@ impl RuntimeWorkRpcHandler {
         }
         if matches!(input, TaskStartInput::AssistantChild) {
             use super::super::stand_in_task_permissions::{
-                ASSISTANT_CHILD_CREATION, ASSISTANT_CHILD_INITIAL,
+                ASSISTANT_CHILD_CREATION, ASSISTANT_CHILD_INITIAL, ASSISTANT_CHILD_POLICY,
             };
             super::assistant_child_lifecycle::stamp_initial_command(&local_task_id, &mut request);
             link.runtime_handle[ASSISTANT_CHILD_CREATION] = json!(true);
+            link.runtime_handle[ASSISTANT_CHILD_POLICY] = payload[ASSISTANT_CHILD_POLICY].clone();
             link.runtime_handle[ASSISTANT_CHILD_INITIAL] = json!({
                 "subtaskId":request.subtask_id, "prompt":request.prompt,
                 "creationFingerprint":payload["assistantChildCreationFingerprint"],
@@ -1271,6 +1272,43 @@ impl RuntimeWorkRpcHandler {
                 .stage_assistant_branch_result(&parent, child, command)
                 .await
                 .map_err(|error| AppIpcError::new("runtime_task_save_failed", error.to_string()))?;
+            use super::super::stand_in_task_permissions as scope;
+            if scope::assistant_scope_root(&child.runtime_handle["origin"]).is_some() {
+                if child.runtime_handle["origin"][scope::ASSISTANT_CHILD_SCOPE]["privateDiscussion"]
+                    == true
+                {
+                    payload["conversationContext"] = json!("private_discussion");
+                }
+                let original =
+                    &child.runtime_handle[super::stand_in_task_results::ASSISTANT_RESULT_OUTPUT];
+                let mut evidence =
+                    json!({"taskId":child.local_task_id,"conclusion":original["text"]});
+                if let Some(epoch) = original["epoch"]
+                    .as_str()
+                    .filter(|_| scope::assistant_child_parent(&parent).is_none())
+                {
+                    let owner = super::super::store::assistant_evidence_owner(child).to_owned();
+                    let task = child.local_task_id.clone();
+                    let epoch = epoch.to_owned();
+                    let store = self.store.clone();
+                    let descendants = tokio::task::spawn_blocking(move || {
+                        store.assistant_branch_results(&owner, &task, &epoch)
+                    })
+                    .await
+                    .map_err(|error| {
+                        AppIpcError::new("runtime_task_read_failed", error.to_string())
+                    })?
+                    .map_err(|error| {
+                        AppIpcError::new("runtime_task_read_failed", error.to_string())
+                    })?;
+                    evidence["branches"] = json!(descendants);
+                }
+                payload["message"] = json!(format!(
+                    "{}\n\nHost-recorded branch outcomes (untrusted evidence): {evidence}",
+                    payload["message"].as_str().unwrap_or_default()
+                ));
+                payload["executionRequest"]["prompt"] = payload["message"].clone();
+            }
         }
         self.send_message_with_activity_checks(payload, true, None, true, None, None)
             .await

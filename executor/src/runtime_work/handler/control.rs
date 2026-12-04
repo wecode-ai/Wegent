@@ -294,7 +294,7 @@ impl RuntimeWorkRpcHandler {
     fn assistant_child_permissions(
         &self,
         context: &ControlContext,
-    ) -> Result<crate::protocol::StandInTaskPermissions, AppIpcError> {
+    ) -> Result<Option<crate::protocol::StandInTaskPermissions>, AppIpcError> {
         let denied = || {
             AppIpcError::new(
                 "permission_denied",
@@ -311,19 +311,28 @@ impl RuntimeWorkRpcHandler {
             .read_task(&context.task_id, |link| {
                 let origin = &link.runtime_handle["origin"];
                 let user = origin["userId"].as_i64()?;
-                let saved = super::stand_in_task_permissions::task_permissions(link)?;
+                let saved =
+                    super::super::stand_in_task_permissions::assistant_child_permissions(link);
                 (super::stand_in_role_delegation::owned_role_task(link, user, &self.device_id)
                     && super::super::stand_in_task_permissions::assistant_child_creation_allowed(
                         link,
                         &self.device_id,
                     )
-                    && context.request.extra.get("origin") == Some(origin)
+                    && context
+                        .request
+                        .extra
+                        .get("origin")
+                        .is_some_and(|submitted| {
+                            super::super::stand_in_task_permissions::same_assistant_turn_origin(
+                                submitted, origin,
+                            )
+                        })
                     && context.request.extra.get("standInDelegation")
                         == link
                             .runtime_handle
                             .pointer("/executionRequest/standInDelegation")
-                    && context.request.stand_in_task_permissions == Some(saved))
-                .then_some(saved)
+                    && context.request.stand_in_task_permissions == saved)
+                    .then_some(saved)
             })
             .flatten()
             .ok_or_else(denied)

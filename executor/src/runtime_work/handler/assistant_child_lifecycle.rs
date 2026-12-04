@@ -279,20 +279,43 @@ impl RuntimeWorkRpcHandler {
         task: &str,
         request: &ExecutionRequest,
     ) -> Result<(), AppIpcError> {
-        if !assistant_child_initial_input(task, request) {
-            return Ok(());
-        }
         let denied = || {
             AppIpcError::new(
                 "permission_denied",
                 "The parent task or its permissions changed before child startup",
             )
         };
-        if self.store.can_start_assistant_child(task, &self.device_id) {
-            Ok(())
-        } else {
-            Err(denied())
+        if assistant_child_initial_input(task, request)
+            && !self.store.can_start_assistant_child(task, &self.device_id)
+        {
+            return Err(denied());
         }
+        let Some(origin) = request.extra.get("origin") else {
+            return Ok(());
+        };
+        use super::super::stand_in_task_permissions as scope;
+        if let Some(root) = scope::assistant_scope_root(origin) {
+            let admitted = self.store.read_task(task, |link| {
+                let saved = &link.runtime_handle["origin"];
+                scope::assistant_child_parent(link).is_some_and(|parent| {
+                    origin[scope::ASSISTANT_CHILD_SCOPE]["parentTaskId"] == parent
+                }) && scope::assistant_scope_root(saved) == Some(root)
+                    && scope::same_assistant_source(origin, saved)
+            }) == Some(true);
+            if !admitted {
+                return Err(denied());
+            }
+            let valid = self.store.read_task(root, |link| {
+                scope::assistant_child_creation_allowed(link, &self.device_id)
+                    && scope::same_assistant_source(origin, &link.runtime_handle["origin"])
+                    && (link.runtime_handle["origin"]["askBeforeAct"] != true
+                        || origin["askBeforeAct"] == true)
+            }) == Some(true);
+            if !valid {
+                return Err(denied());
+            }
+        }
+        Ok(())
     }
 
     pub(super) fn retain_failed_assistant_child_start(&self, task: &str, error: &AppIpcError) {
@@ -455,6 +478,56 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn assistant_child_of_a_schedule_can_queue_behind_the_scheduled_parent() {
+        use super::super::super::stand_in_task_permissions as scope;
+        let (_root, handler) = setup();
+        handler.store.update_task("parent", |link| {
+            let origin = json!({"type":"stand_in_schedule","initiatedBy":"stand_in",
+                "standInId":"@primary","userId":7,"deviceId":"cloud","askBeforeAct":true});
+            link.runtime_handle = json!({"origin":origin,
+                "executionRequest":{"origin":origin,"user_id":7,
+                "standInSchedule":{"id":"schedule","runId":"scheduled-parent-run"}}});
+        });
+        let parent = handler.local_task_link("parent").unwrap();
+        let mut child = task("scheduled-child", "parent");
+        child.runtime_handle["origin"] = scope::assistant_child_origin(&parent);
+        child.runtime_handle["taskPermissions"] = Value::Null;
+        child.runtime_handle["executionRequest"] =
+            parent.runtime_handle["executionRequest"].clone();
+        child.runtime_handle["executionRequest"]["origin"] = child.runtime_handle["origin"].clone();
+        handler.store.admit_assistant_child(child.clone()).unwrap();
+        let occupied = SpawnTurnRequest::new(
+            parent.local_task_id.clone(),
+            parent.runtime.clone(),
+            runtime_event_request_from_link(&parent),
+        );
+        {
+            let mut scheduler = handler.turn_scheduler.lock().unwrap();
+            *scheduler = RuntimeTurnScheduler::new(RuntimeSettings::uniform(1), VecDeque::new());
+            assert!(scheduler.enqueue(occupied).is_some());
+        }
+        assert_eq!(
+            handler
+                .resume_assistant_child_initial(&child)
+                .await
+                .unwrap()["accepted"],
+            true
+        );
+        let scheduler = handler.turn_scheduler.lock().unwrap();
+        assert_eq!(scheduler.queued_turns.len(), 1);
+        let queued = &scheduler.queued_turns[0];
+        assert_eq!(queued.local_task_id, "scheduled-child");
+        assert_eq!(
+            queued.request.extra["standInSchedule"]["runId"],
+            "scheduled-parent-run"
+        );
+        assert!(handler.validate_assistant_child_first_turn(queued).is_ok());
+        assert!(handler
+            .validate_assistant_child_native_input("forged", &queued.request)
+            .is_err());
+    }
+
+    #[tokio::test]
     async fn assistant_child_result_targets_its_delegated_parent() {
         let (_root, handler) = setup();
         handler.store.update_task("child", |child| {
@@ -514,19 +587,43 @@ mod tests {
 
     #[tokio::test]
     async fn assistant_child_outcome_waits_for_each_direct_result_turn() {
+        assert_branch_results(false).await;
+        assert_branch_results(true).await;
+    }
+
+    async fn assert_branch_results(issue_source: bool) {
         use super::super::stand_in_task_results::{
             stand_in_result_command, ASSISTANT_RESULT_CHILD, ASSISTANT_RESULT_OUTPUT,
         };
         let (_root, handler) = setup();
-        handler
-            .store
-            .admit_assistant_child(task("grandchild", "child"))
-            .unwrap();
-        handler
-            .store
-            .admit_assistant_child(task("sibling", "parent"))
-            .unwrap();
-        for id in ["parent", "child"] {
+        if issue_source {
+            assert!(handler.store.delete_task("child").is_some());
+            handler.store.update_task("parent", |link| {
+                let origin = json!({"type":"issue_dispatch","initiatedBy":"stand_in",
+                    "standInId":"@primary","userId":7,"deviceId":"cloud","runtimeTaskId":"parent",
+                    "projectStore":"local","cloudProjectId":"project","loopItemId":"issue","askBeforeAct":true});
+                link.runtime_handle = json!({"origin":origin,"executionRequest":{"user_id":7,"origin":origin}});
+            });
+        }
+        let admit = |id: &str, parent_id: &str| {
+            let mut child = task(id, parent_id);
+            if issue_source {
+                let parent = handler.local_task_link(parent_id).unwrap();
+                let origin =
+                    super::super::super::stand_in_task_permissions::assistant_child_origin(&parent);
+                child.runtime_handle["origin"] = origin.clone();
+                child.runtime_handle["executionRequest"] = json!({"user_id":7,"origin":origin});
+                child.runtime_handle["taskPermissions"] = Value::Null;
+            }
+            handler.store.admit_assistant_child(child).unwrap();
+        };
+        if issue_source {
+            admit("issue-child", "parent");
+        }
+        let direct_child = if issue_source { "issue-child" } else { "child" };
+        admit("grandchild", direct_child);
+        admit("sibling", "parent");
+        for id in ["parent", direct_child] {
             handler.store.update_task(id, |link| {
                 link.thread_id = Some(format!("{id}-thread"));
                 link.status = "done".into();
@@ -542,7 +639,7 @@ mod tests {
             handler.role_completion(&parent, 7).await.unwrap()["status"],
             "running"
         );
-        let child = handler.local_task_link("child").unwrap();
+        let child = handler.local_task_link(direct_child).unwrap();
         assert!(handler.stand_in_result_delivery(&child).is_none());
 
         for id in ["grandchild", "sibling"] {
@@ -570,16 +667,16 @@ mod tests {
             handler.stand_in_result_delivery(&child).is_none(),
             "Queue acceptance alone cannot settle the branch"
         );
-        handler.store.update_task("child", |link| {
+        handler.store.update_task(direct_child, |link| {
             link.completed_at = Some(4);
             link.runtime_handle["executionRequest"][ASSISTANT_RESULT_CHILD] = json!("grandchild");
             link.runtime_handle["executionRequest"]["runtime_command_id"] = json!(command);
         });
-        handler.record_stand_in_completion_outbox("child", "done");
-        let child = handler.local_task_link("child").unwrap();
+        handler.record_stand_in_completion_outbox(direct_child, "done");
+        let child = handler.local_task_link(direct_child).unwrap();
         assert_eq!(
             child.runtime_handle[ASSISTANT_RESULT_OUTPUT]["text"],
-            "child original"
+            format!("{direct_child} original")
         );
         let payload = handler.stand_in_result_delivery(&child).unwrap();
         assert_eq!(payload["taskId"], "parent");
@@ -594,12 +691,13 @@ mod tests {
             .unwrap();
         handler.store.update_task("parent", |link| {
             link.completed_at = Some(5);
-            link.runtime_handle["executionRequest"][ASSISTANT_RESULT_CHILD] = json!("child");
+            link.runtime_handle["executionRequest"][ASSISTANT_RESULT_CHILD] = json!(direct_child);
             link.runtime_handle["executionRequest"]["runtime_command_id"] =
                 payload["commandId"].clone();
         });
         handler.record_stand_in_completion_outbox("parent", "done");
         let parent = handler.local_task_link("parent").unwrap();
+        let direct_output = format!("{direct_child} original");
         assert_eq!(
             handler.role_completion(&parent, 7).await.unwrap()["status"],
             "running"
@@ -630,17 +728,14 @@ mod tests {
             outputs,
             BTreeSet::from([
                 "parent original",
-                "child original",
+                direct_output.as_str(),
                 "grandchild original",
                 "sibling original"
             ])
         );
         assert_eq!(outcome["branches"].as_array().unwrap().len(), 3);
 
-        handler
-            .store
-            .admit_assistant_child(task("late-child", "parent"))
-            .unwrap();
+        admit("late-child", "parent");
         handler.store.update_task("late-child", |link| {
             link.status = "done".into();
             link.completed_at = Some(6);

@@ -157,7 +157,7 @@ pub(crate) fn apply_runtime_payload_metadata(request: &mut ExecutionRequest, pay
         .cloned()
     {
         // A continued conversation keeps its immutable origin but starts with a new queue claim.
-        if origin["projectStore"] == "local" {
+        if origin["projectStore"] == "local" && !origin["assistantChildScope"].is_object() {
             if let Some(id) = origin["executionId"].as_i64() {
                 request
                     .extra
@@ -391,6 +391,11 @@ pub(crate) fn restore_origin(request: &mut ExecutionRequest, runtime_handle: &Va
     let Some(stored_origin) = runtime_origin(runtime_handle) else {
         return;
     };
+    if stored_origin["assistantChildScope"]["privateDiscussion"] == true {
+        request
+            .extra
+            .insert("conversationContext".into(), json!("private_discussion"));
+    }
     if matches!(
         stored_origin["type"].as_str(),
         Some("dingtalk_work" | "connection_work")
@@ -543,6 +548,7 @@ pub(super) fn private_stand_in_chat(origin: &Value) -> bool {
     origin["type"] == "stand_in_identity"
         && origin["initiatedBy"] == "stand_in_identity"
         && origin["conversationScope"].is_null()
+        && super::stand_in_task_permissions::assistant_scope_root(origin).is_none()
 }
 
 pub(crate) fn stand_in_requires_confirmation(request: &ExecutionRequest) -> bool {

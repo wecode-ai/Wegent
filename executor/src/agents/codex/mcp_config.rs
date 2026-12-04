@@ -89,7 +89,8 @@ pub(super) fn configure_task_mcp(
 
 fn configure_diagnostics_mcp(request: &ExecutionRequest, launch: &mut CodexLaunchConfig) {
     if launch.manager.is_some()
-        || crate::workbench_control::ControlContext::from_request(request).is_none()
+        || crate::workbench_control::ControlContext::from_request(request)
+            .is_none_or(|context| context.assistant_creation_only())
     {
         return;
     }

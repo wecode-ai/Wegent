@@ -3,7 +3,10 @@ use super::super::handler::stand_in_task_results::{
     assistant_result_epoch, has_result_recipient, stand_in_result_command,
     stand_in_result_completion, ASSISTANT_RESULT_CHILD, ASSISTANT_RESULT_OUTPUT,
 };
-use super::super::stand_in_task_permissions::{ASSISTANT_CHILD_CREATION, ASSISTANT_CHILD_INITIAL};
+use super::super::stand_in_task_permissions::{
+    assistant_child_parent, assistant_root_allows, assistant_scope_root, ASSISTANT_CHILD_CREATION,
+    ASSISTANT_CHILD_INITIAL,
+};
 use super::*;
 use crate::local::app_ipc::AppIpcError;
 use fs2::FileExt;
@@ -43,7 +46,8 @@ pub(super) fn assistant_start_owner(link: &RuntimeTaskLink) -> Option<i64> {
 
 pub(super) fn pending_result(link: &RuntimeTaskLink) -> bool {
     let origin = &link.runtime_handle["origin"];
-    let routed_elsewhere = origin["roleDelegation"].is_object()
+    let routed_elsewhere = link.runtime_handle[ASSISTANT_CHILD_CREATION] != true
+        && origin["roleDelegation"].is_object()
         && origin["sourceDeviceId"].is_string()
         && origin["deviceId"].is_string()
         && origin["sourceDeviceId"] != origin["deviceId"];
@@ -258,7 +262,10 @@ impl RuntimeWorkStore {
 
     pub(super) fn remove_owned_assistant_evidence(&self, task: &RuntimeTaskLink) -> io::Result<()> {
         if assistant_evidence_owner(task) != task.local_task_id
-            || task.runtime_handle["origin"]["type"] != "stand_in_task"
+            || (task.runtime_handle["origin"]["type"] != "stand_in_task"
+                && !task.runtime_handle
+                    [super::super::stand_in_task_permissions::ASSISTANT_CHILD_POLICY]
+                    .is_object())
         {
             return Ok(());
         }
@@ -379,11 +386,15 @@ impl RuntimeWorkStore {
             |error: io::Error| AppIpcError::new("runtime_task_save_failed", error.to_string());
         let poisoned = || io::Error::other("Runtime index lock is poisoned");
         let origin = &child.runtime_handle["origin"];
-        let parent_id = origin["sourceTaskId"].as_str().ok_or_else(denied)?;
+        let parent_id = assistant_child_parent(&child).ok_or_else(denied)?;
+        let root_id = assistant_scope_root(origin);
         let device = origin["deviceId"].as_str().ok_or_else(denied)?;
         let directory = admission_dir(&self.index_path);
         let (_write, _admission) = loop {
             self.refresh_task_from_disk(parent_id);
+            if let Some(root) = root_id.filter(|root| *root != parent_id) {
+                self.refresh_task_from_disk(root);
+            }
             let write = self
                 .write_lock
                 .lock()
@@ -425,6 +436,15 @@ impl RuntimeWorkStore {
             .map(assistant_evidence_owner)
             .ok_or_else(denied)?
             .to_owned();
+        if let Some(root) = root_id {
+            if !index
+                .tasks
+                .get(root)
+                .is_some_and(|root| assistant_root_allows(&child, root, device))
+            {
+                return Err(denied());
+            }
+        }
         child.runtime_handle[ASSISTANT_EVIDENCE_OWNER] = Value::String(owner);
         let mut admissions = self
             .assistant_admissions
@@ -482,17 +502,21 @@ impl RuntimeWorkStore {
     }
 
     pub(crate) fn can_start_assistant_child(&self, id: &str, device: &str) -> bool {
-        let Some(parent) = self
+        let Some((parent, root)) = self
             .read_task(id, |child| {
-                child.runtime_handle["origin"]["sourceTaskId"]
-                    .as_str()
-                    .map(str::to_owned)
+                Some((
+                    assistant_child_parent(child)?.to_owned(),
+                    assistant_scope_root(&child.runtime_handle["origin"]).map(str::to_owned),
+                ))
             })
             .flatten()
         else {
             return false;
         };
         self.refresh_task_from_disk(&parent);
+        if let Some(root) = root.as_deref().filter(|root| *root != parent) {
+            self.refresh_task_from_disk(root);
+        }
         self.index.lock().ok().is_some_and(|index| {
             index
                 .tasks
@@ -501,7 +525,12 @@ impl RuntimeWorkStore {
                 .is_some_and(|(child, parent)| {
                     super::super::stand_in_task_permissions::assistant_child_initial_authorized(
                         child, parent, device,
-                    )
+                    ) && root.as_deref().is_none_or(|root| {
+                        index
+                            .tasks
+                            .get(root)
+                            .is_some_and(|root| assistant_root_allows(child, root, device))
+                    })
                 })
         })
     }

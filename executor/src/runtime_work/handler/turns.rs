@@ -596,7 +596,14 @@ impl RuntimeWorkRpcHandler {
         if turn.request.extra.get("standInManualConfirmation") == Some(&Value::Bool(true))
             || refresh_connection_confirmation
         {
-            self.refresh_stand_in_confirmation(&turn.local_task_id, &mut turn.request)?;
+            let source_task = turn
+                .request
+                .extra
+                .get("origin")
+                .and_then(super::super::stand_in_task_permissions::assistant_scope_root)
+                .unwrap_or(&turn.local_task_id)
+                .to_owned();
+            self.refresh_stand_in_confirmation(&source_task, &mut turn.request)?;
         }
         self.apply_project_workspace_roots(&mut turn.request);
         self.submit_turn(turn, admission, None)
@@ -797,7 +804,7 @@ impl RuntimeWorkRpcHandler {
                 )),
             );
         }
-        if turn.request.extra.contains_key("standInSchedule") {
+        if super::stand_in_schedules::is_scheduled_dispatch(&turn.request) {
             let scheduler = self
                 .turn_scheduler
                 .lock()
@@ -1959,15 +1966,36 @@ impl RuntimeWorkRpcHandler {
             });
             return None;
         }
-        if let Err(error) =
-            self.validate_stand_in_schedule_start(&turn.request, &turn.local_task_id)
-        {
-            self.reject_stand_in_schedule_turn(&turn.request, &turn.local_task_id, error);
-            return None;
+        let schedule_error = self
+            .validate_stand_in_schedule_start(&turn.request, &turn.local_task_id)
+            .err();
+        if let Some(error) = schedule_error.as_ref() {
+            if super::stand_in_schedules::is_scheduled_dispatch(&turn.request)
+                || !turn.request.extra.contains_key("standInSchedule")
+            {
+                self.reject_stand_in_schedule_turn(
+                    &turn.request,
+                    &turn.local_task_id,
+                    error.clone(),
+                );
+                return None;
+            }
         }
-        if let Err(error) = self.validate_assistant_child_first_turn(&turn) {
+        let scoped_admission = match schedule_error {
+            Some(error) => Err(AppIpcError::new("permission_denied", error)),
+            None => self.validate_assistant_child_first_turn(&turn),
+        };
+        if let Err(error) = scoped_admission {
             self.with_reservation_owner(&turn.local_task_id, turn.reservation_owner(), || {
-                self.retain_failed_assistant_child_start(&turn.local_task_id, &error);
+                if turn
+                    .request
+                    .extra
+                    .contains_key(super::stand_in_task_results::ASSISTANT_RESULT_CHILD)
+                {
+                    self.retain_failed_automatic_result_start(&turn, &error);
+                } else {
+                    self.retain_failed_assistant_child_start(&turn.local_task_id, &error);
+                }
             });
             let handler = self.clone();
             tokio::spawn(async move {
@@ -2033,9 +2061,58 @@ impl RuntimeWorkRpcHandler {
             } else {
                 (None, false, false, false)
             };
-        turn.request.assistant_child_creation = assistant_child_creation;
+        use super::super::stand_in_task_permissions as child_scope;
+        let scoped_turn = turn.request.extra.get("origin").is_some_and(|origin| {
+            matches!(
+                origin["initiatedBy"].as_str(),
+                Some("stand_in" | "stand_in_identity")
+            )
+        });
+        let (scoped_creation, inherited_policy, previous_policy) = scoped_turn
+            .then(|| {
+                self.store.read_task(&turn.local_task_id, |link| {
+                    let origin = &link.runtime_handle["origin"];
+                    if !turn.request.extra.get("origin").is_some_and(|submitted| {
+                        child_scope::same_assistant_turn_origin(submitted, origin)
+                    }) || (origin["type"] == "stand_in_identity"
+                        && child_scope::assistant_scope_root(origin).is_none()
+                        && turn
+                            .request
+                            .extra
+                            .get("source")
+                            .is_none_or(|source| source["source"] != "im")
+                        && !turn.request.extra.contains_key("standInSchedule")
+                        && !super::automatic_turns::is_automatic_input(&turn.request))
+                    {
+                        return (false, None, None);
+                    }
+                    let allowed =
+                        child_scope::assistant_child_creation_allowed(link, &self.device_id);
+                    let inherited = child_scope::assistant_scope_root(origin)
+                        .filter(|_| allowed)
+                        .map(|_| {
+                            (
+                                child_scope::assistant_child_permissions(link),
+                                link.runtime_handle[child_scope::ASSISTANT_CHILD_POLICY]
+                                    ["ownerIssueTurn"]
+                                    == true,
+                            )
+                        });
+                    let previous = allowed
+                        .then(|| link.runtime_handle[child_scope::ASSISTANT_CHILD_POLICY].clone());
+                    (allowed, inherited, previous)
+                })
+            })
+            .flatten()
+            .unwrap_or_default();
+        let (saved_permissions, owner_issue_turn) =
+            inherited_policy.unwrap_or((saved_permissions, owner_issue_turn));
+        turn.request.assistant_child_creation = assistant_child_creation || scoped_creation;
         turn.request.stand_in_task_permissions = saved_permissions;
         turn.request.owner_stand_in_issue_turn = owner_issue_turn;
+        let changed_policy = (turn.request.assistant_child_creation && inherited_policy.is_none())
+            .then(|| json!({"ownerIssueTurn":owner_issue_turn,"permissions":saved_permissions}))
+            .filter(|policy| previous_policy.as_ref() != Some(policy));
         turn.request.owner_stand_in_chat = private_chat
             && is_codex_runtime(&turn.runtime)
             && !super::automatic_turns::is_automatic_input(&turn.request)
@@ -2069,7 +2146,8 @@ impl RuntimeWorkRpcHandler {
                             )
                     })
             });
-        if turn.request.extra.get("standInAutomatic") != Some(&Value::Bool(true))
+        if (inherited_policy.is_some()
+            || turn.request.extra.get("standInAutomatic") != Some(&Value::Bool(true)))
             && turn.request.extra.contains_key("standInSourceBindings")
             && turn.request.extra.get("origin").is_some_and(|origin| {
                 origin["initiatedBy"] == "stand_in"
@@ -2079,9 +2157,14 @@ impl RuntimeWorkRpcHandler {
                     )
             })
         {
-            if let Err(error) =
-                self.refresh_stand_in_confirmation(&turn.local_task_id, &mut turn.request)
-            {
+            let scope_task = turn
+                .request
+                .extra
+                .get("origin")
+                .and_then(child_scope::assistant_scope_root)
+                .unwrap_or(&turn.local_task_id)
+                .to_owned();
+            if let Err(error) = self.refresh_stand_in_confirmation(&scope_task, &mut turn.request) {
                 let _ = self.with_reservation_owner(
                     &turn.local_task_id,
                     turn.reservation_owner(),
@@ -2125,9 +2208,18 @@ impl RuntimeWorkRpcHandler {
                 &turn.request,
                 payload,
             );
-            self.store.update_task(&turn.local_task_id, |link| {
-                store_runtime_execution_request(&mut link.runtime_handle, &turn.request);
-            });
+            self.store
+                .update_task_without_snapshot(&turn.local_task_id, |link| {
+                    store_runtime_execution_request(&mut link.runtime_handle, &turn.request);
+                    if let Some(policy) = changed_policy {
+                        link.runtime_handle[child_scope::ASSISTANT_CHILD_POLICY] = policy;
+                    }
+                });
+        } else if let Some(policy) = changed_policy {
+            self.store
+                .update_task_without_snapshot(&turn.local_task_id, |link| {
+                    link.runtime_handle[child_scope::ASSISTANT_CHILD_POLICY] = policy;
+                });
         }
         let claude_resumed = is_claude_runtime(&turn.runtime)
             && (self

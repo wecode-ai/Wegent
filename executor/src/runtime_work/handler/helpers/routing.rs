@@ -641,6 +641,7 @@ fn store_runtime_execution_request(runtime_handle: &mut Value, request: &Executi
                 | "standInRoleResultRoot"
                 | stand_in_task_results::ASSISTANT_RESULT_CHILD
                 | "standInSchedule"
+                | "source"
                 | "standInSourceBindings"
                 | "team_id"
                 | "team_name"
@@ -651,6 +652,9 @@ fn store_runtime_execution_request(runtime_handle: &mut Value, request: &Executi
     });
     if request.project_group_execution() {
         persisted.retain_project_group_scope();
+    }
+    if let Some(source) = persisted.extra.get_mut("source") {
+        *source = json!({"source":source["source"]});
     }
     for value in persisted.extra.values_mut() {
         redact_execution_profile_secrets(value);

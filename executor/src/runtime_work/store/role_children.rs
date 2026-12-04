@@ -51,7 +51,8 @@ impl RoleChildKey {
                 user: origin["userId"].as_i64()?,
                 device: origin["deviceId"].as_str()?.to_owned(),
                 root: None,
-                parent: origin["sourceTaskId"].as_str()?.to_owned(),
+                parent: super::super::stand_in_task_permissions::assistant_child_parent(task)?
+                    .to_owned(),
             });
         }
         Some(Self::new(

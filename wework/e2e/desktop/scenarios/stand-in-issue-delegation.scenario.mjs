@@ -10,6 +10,7 @@ import {
   assistantMessage,
   createSse,
   delegatedTaskResultEvents,
+  handleModelMaintenanceRequest,
   isReplyPredictionRequest,
   mcpToolRequestEvents,
   modelMessageText,
@@ -47,12 +48,17 @@ const FILE = 'assigned-issue-fix.cjs'
 const BAD_SOURCE = 'module.exports = (value) => value + 1\n'
 const FIXED_SOURCE = 'module.exports = (value) => value * 2\n'
 const TESTED = 'ASSIGNED_DEVELOPMENT_TEST_PASS'
+const NESTED = `${MARKER}_NESTED_RUNTIME`
+const NESTED_RESULT = '多层任务结果已汇总。'
+const CHILD_OUTPUT = 'Working copy verified'
+const LEAF_OUTPUT = 'Nested test passed'
 
 /** Ordinary assignments delegate without a user asking for subagents. */
 export function createDesktopScenario({ uiTimeoutMs, modelResponseTimeoutMs, workspacePath }) {
   let cloud, environment, user, project, taskId
   let settingUp = false
   let quoteIssue, quoteSchedule, quoteAt
+  let nestedTask, leafTask
   const source = join(workspacePath, FILE)
   const call = (body, id, tool, args, server = 'wework_stand_in') =>
     mcpToolRequestEvents(body, {
@@ -63,6 +69,42 @@ export function createDesktopScenario({ uiTimeoutMs, modelResponseTimeoutMs, wor
       toolCallId: id,
     }).events
   const has = requestContainsToolOutput
+  const nestedModel = body => {
+    const input = body.input ?? []
+    const message = modelMessageText(input.filter(item => item.role === 'user').at(-1)) ?? ''
+    const childCall = 'issue-runtime-create-child'
+    const leafCall = 'issue-runtime-create-leaf'
+    if (leafTask && message.includes(`taskId=${leafTask},`)) {
+      assert.ok(message.includes(LEAF_OUTPUT), 'The direct child receives the leaf result')
+      return []
+    }
+    if (nestedTask && message.includes(`taskId=${nestedTask},`)) {
+      assert.ok(message.includes(CHILD_OUTPUT), 'The Issue receives the direct result')
+      assert.ok(message.includes(LEAF_OUTPUT), 'The Issue receives the descendant result')
+      return [assistantMessage(NESTED_RESULT)]
+    }
+    if (!message.includes(NESTED)) return undefined
+    if (message.includes(' leaf work')) return [assistantMessage(LEAF_OUTPUT)]
+    const child = message.includes(' child work')
+    const operation = child ? leafCall : childCall
+    if (!has(body, operation)) {
+      return call(
+        body,
+        operation,
+        'create_conversation',
+        { message: `${NESTED} ${child ? 'leaf work' : 'child work'}`, request_key: operation },
+        'wework_control'
+      )
+    }
+    const receipt = JSON.parse(readMcpToolOutput(body, operation))
+    assert.ok(
+      receipt.accepted && receipt.taskId,
+      'The Runtime accepted the actual native tool call'
+    )
+    if (child) leafTask = receipt.taskId
+    else nestedTask = receipt.taskId
+    return child ? [assistantMessage(CHILD_OUTPUT)] : []
+  }
   const role = profile => ({
     ...standInRoleFixture(profile.executionDeviceId, ROLE),
     name: ROLE_NAME,
@@ -147,14 +189,19 @@ export function createDesktopScenario({ uiTimeoutMs, modelResponseTimeoutMs, wor
       environment = value
     },
     async handleHttp(req, response, url) {
-      if (
-        !settingUp ||
-        req.method !== 'POST' ||
-        !['/responses', '/v1/responses'].includes(url.pathname)
-      )
+      if (req.method !== 'POST' || !['/responses', '/v1/responses'].includes(url.pathname))
         return model.handleHttp(req, response, url)
       const body = await readRequestBody(req)
       if (isReplyPredictionRequest(body)) return false
+      if (!settingUp) {
+        if (handleModelMaintenanceRequest(body, response)) return true
+        const events = nestedModel(body)
+        if (!events) return model.handleHttp(req, response, url)
+        const id = `issue-runtime-delegation-${Date.now()}`
+        response.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8' })
+        response.end(createSse([responseCreated(id), ...events, responseCompleted(id)]))
+        return true
+      }
       const text = modelMessageText(body.input?.filter(item => item.role === 'user').at(-1))
       let events
       if (text === EXAMPLES.project.prompt) events = [assistantMessage(QUOTE_QUESTION)]
@@ -331,6 +378,21 @@ export function createDesktopScenario({ uiTimeoutMs, modelResponseTimeoutMs, wor
         [ACK, RESULT, SIMPLE, ANSWER]
       )
       await control.command('waitFor', activity, { text: ANSWER })
+      const nested = await request(`/v1/cloud-projects/${project.id}/loop-items`, {
+        title: `${NESTED} 检查多层任务结果`,
+        tags: [MARKER],
+        assignee_user_id: user.id,
+      })
+      const nestedComments = await until(
+        () => request(`/v1/cloud-projects/${project.id}/loop-items/${nested.id}/activity-comments`),
+        rows => rows.some(row => row.body === NESTED_RESULT),
+        'The original Issue must receive the nested Runtime result'
+      )
+      assert.ok(nestedTask && leafTask && nestedTask !== leafTask)
+      assert.deepEqual(
+        nestedComments.map(row => row.body),
+        [NESTED_RESULT]
+      )
       quoteIssue = await request(`/v1/cloud-projects/${project.id}/loop-items`, {
         title: '采购评审的供应商报价',
         description: QUOTE_FACTS,

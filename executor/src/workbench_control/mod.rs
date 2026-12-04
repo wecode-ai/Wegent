@@ -173,8 +173,6 @@ pub(crate) fn is_assistant_creation_delegation(
 
 fn assistant_creation_request(request: &ExecutionRequest) -> bool {
     request.assistant_child_creation
-        && request.stand_in_task_permissions.is_some()
-        && !request.extra.contains_key("resource_event_keys")
         && request
             .extra
             .get("origin")
@@ -202,6 +200,9 @@ pub(crate) fn restricted_origin(origin: Option<&Value>) -> bool {
 
 pub(crate) fn origin_restriction(origin: Option<&Value>) -> Option<&'static str> {
     let origin = origin?;
+    if origin["assistantChildScope"].is_object() {
+        return Some("assistantChildScope");
+    }
     if crate::task_runtime::mcp::is_independent_issue_origin(origin) {
         return Some("projectStore");
     }
