@@ -38,6 +38,7 @@ export function createDesktopScenario({
   let sequence = 0
   let waits = 0
   let childFinished = false
+  let reviewCount = 0
 
   async function childEvents(body) {
     if (toolOutputText(body, COMMAND) != null) {
@@ -67,6 +68,52 @@ export function createDesktopScenario({
     )
   }
 
+  async function verifyMode(control, mode) {
+    waits = 0
+    childFinished = false
+    reviewCount = 0
+    await writeFile(fixture, 'Isolated child approval fixture')
+    await control.command('clickWhenEnabled', newChatSelector)
+    await selectE2EModel(control)
+    await control.command('click', '[data-testid="permission-mode-menu-button"]')
+    await control.command('click', '[data-testid="permission-mode-workspace-write"]')
+    await control.command('click', '[data-testid="permission-mode-menu-button"]')
+    await control.command('click', '[data-testid="permission-mode-full-access"]')
+    await control.command(
+      'clickWhenEnabled',
+      `[data-testid="command-approval-confirm-option-${mode}"]`
+    )
+    await control.command('clickWhenEnabled', '[data-testid="full-access-confirm-submit"]')
+    await control.command('fill', ACTIVE_COMPOSER_SELECTOR, { value: PROMPT })
+    await control.command(
+      'clickWhenEnabled',
+      `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="send-message-button"]`
+    )
+    let source
+    if (mode === 'manual') {
+      await control.command('waitFor', CARD, { text: FIXTURE, timeoutMs: 10_000 })
+      source = await readCloudTask?.()
+      await access(fixture)
+      await control.command(
+        'clickWhenEnabled',
+        `${CARD} [data-testid="request-user-input-submit-button"]`
+      )
+    }
+    await control.command(
+      'waitFor',
+      `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="message-assistant"]`,
+      {
+        text: DONE,
+        timeoutMs: 10_000,
+      }
+    )
+    if (source) assert.deepEqual(await readCloudTask(), source)
+    assert.equal(reviewCount, mode === 'ai' ? 1 : 0, `Unexpected AI review count for ${mode}`)
+    assert.ok(childFinished, 'The original subagent must receive the command result')
+    await control.command('waitFor', CARD, { visible: false, timeoutMs: 3_000 })
+    await assert.rejects(access(fixture), { code: 'ENOENT' })
+  }
+
   return {
     codexConfigToml: '[features.multi_agent_v2]\nenabled = true\n',
     async handleHttp(request, response, url) {
@@ -84,43 +131,23 @@ export function createDesktopScenario({
       response.end(createSse([responseCreated(id), ...events, responseCompleted(id)]))
       return true
     },
-    async verify(control) {
-      await writeFile(fixture, 'Isolated child approval fixture')
-      await control.command('clickWhenEnabled', newChatSelector)
-      await selectE2EModel(control)
-      await control.command('click', '[data-testid="permission-mode-menu-button"]')
-      await control.command('click', '[data-testid="permission-mode-workspace-write"]')
-      await control.command('click', '[data-testid="permission-mode-menu-button"]')
-      await control.command('click', '[data-testid="permission-mode-full-access"]')
-      await control.command(
-        'clickWhenEnabled',
-        '[data-testid="command-approval-confirm-option-manual"]'
-      )
-      await control.command('clickWhenEnabled', '[data-testid="full-access-confirm-submit"]')
-      await control.command('fill', ACTIVE_COMPOSER_SELECTOR, { value: PROMPT })
-      await control.command(
-        'clickWhenEnabled',
-        `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="send-message-button"]`
-      )
-      await control.command('waitFor', CARD, { text: FIXTURE, timeoutMs: 10_000 })
-      const source = await readCloudTask?.()
+    async reviewApproval(body) {
+      assert.match(JSON.stringify(body.input), /child-command-approval\.tmp/)
       await access(fixture)
-      await control.command(
-        'clickWhenEnabled',
-        `${CARD} [data-testid="request-user-input-submit-button"]`
-      )
-      await control.command(
-        'waitFor',
-        `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="message-assistant"]`,
-        {
-          text: DONE,
-          timeoutMs: 10_000,
-        }
-      )
-      if (source) assert.deepEqual(await readCloudTask(), source)
-      assert.ok(childFinished, 'The original subagent must receive the command result')
-      await control.command('waitFor', CARD, { visible: false, timeoutMs: 3_000 })
-      await assert.rejects(access(fixture), { code: 'ENOENT' })
+      reviewCount++
+      return {
+        risk_level: 'low',
+        user_authorization: 'high',
+        outcome: 'allow',
+        rationale: 'The command removes only the isolated fixture specified by the user.',
+      }
+    },
+    async verify(control) {
+      await verifyMode(control, 'manual')
+      if (!readCloudTask) {
+        await verifyMode(control, 'ai')
+        await verifyMode(control, 'automatic')
+      }
     },
   }
 }

@@ -5,6 +5,18 @@ use crate::runtime_work::automations::{Automation, ConversationMode};
 use crate::task_runtime::mcp::StandInMcpIdentity;
 use crate::task_runtime::personal_stand_in::stand_in_identities;
 
+pub(super) fn is_scheduled_dispatch(request: &ExecutionRequest) -> bool {
+    request.extra.contains_key("standInSchedule")
+        && !request
+            .extra
+            .contains_key(super::stand_in_task_results::ASSISTANT_RESULT_CHILD)
+        && request
+            .extra
+            .get("origin")
+            .and_then(super::super::stand_in_task_permissions::assistant_scope_root)
+            .is_none()
+}
+
 fn schedule_asks_before_act(automation: &Automation, role: &Value) -> bool {
     use crate::runtime_work::automations::{MEMORY_REVIEW_TEMPLATE, WEEKLY_REVIEW_TEMPLATE};
     matches!(
@@ -19,6 +31,7 @@ impl RuntimeWorkRpcHandler {
         actor: &RuntimeTaskLink,
         identity: &StandInMcpIdentity,
     ) -> Option<Automation> {
+        use super::super::stand_in_task_permissions as scope;
         use crate::runtime_work::automations::AutomationRunStatus;
 
         let origin = &actor.runtime_handle["origin"];
@@ -40,20 +53,30 @@ impl RuntimeWorkRpcHandler {
         {
             return None;
         }
-        let run = self
-            .automation_store
-            .list_runs(Some(id))
-            .into_iter()
-            .find(|run| run.id == run_id)?;
-        if !matches!(
+        let inherited = scope::assistant_scope_root(origin);
+        let scheduled_task = inherited.unwrap_or(&actor.local_task_id);
+        if inherited.is_some()
+            && (scope::assistant_child_parent(actor).is_none()
+                || self.store.read_task(scheduled_task, |root| {
+                    scope::assistant_root_allows(actor, root, &self.device_id)
+                }) != Some(true))
+        {
+            return None;
+        }
+        let run = self.automation_store.get_run(run_id)?;
+        let available = matches!(
             run.status,
             AutomationRunStatus::Pending | AutomationRunStatus::Running
-        ) || !run.coordination.as_ref().is_some_and(|binding| {
-            binding.user_id == identity.user
-                && binding.role_id == role_id
-                && binding.automation_version == automation.version
-                && binding.task_id == actor.local_task_id
-        }) {
+        ) || (inherited.is_some() && run.status == AutomationRunStatus::Succeeded);
+        if run.automation_id != id
+            || !available
+            || !run.coordination.as_ref().is_some_and(|binding| {
+                binding.user_id == identity.user
+                    && binding.role_id == role_id
+                    && binding.automation_version == automation.version
+                    && binding.task_id == scheduled_task
+            })
+        {
             return None;
         }
         Some(automation)
@@ -160,7 +183,7 @@ impl RuntimeWorkRpcHandler {
         {
             return Err("The scheduled approval policy changed before starting".into());
         }
-        if schedule["continuation"] == true {
+        if schedule["continuation"] == true && is_scheduled_dispatch(request) {
             let link = self
                 .local_task_link(task_id)
                 .ok_or("The followed work no longer exists")?;

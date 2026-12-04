@@ -204,7 +204,12 @@ impl RuntimeWorkRpcHandler {
             || origin["deviceId"] != self.device_id
             || origin["standInId"].as_str() != identity.role.as_deref()
             || origin["workId"].as_str() != identity.work.as_deref()
-            || (origin["type"] == "stand_in_task" || scheduled_history) != identity.readonly_worker
+            || (origin["type"] == "stand_in_task"
+                || scheduled_history
+                || (origin["type"] == "stand_in_identity"
+                    && super::super::stand_in_task_permissions::assistant_child_parent(&actor)
+                        .is_some()))
+                != identity.readonly_worker
         {
             return Err(denied());
         }
@@ -459,7 +464,24 @@ impl RuntimeWorkRpcHandler {
         let work = store
             .stand_in_work(identity.user, identity.work.as_deref().unwrap())
             .map_err(super::stand_in::settings_error)?;
-        if work["taskId"] != identity.task_id {
+        let origin = &actor.runtime_handle["origin"];
+        let scope_root = super::super::stand_in_task_permissions::assistant_scope_root(origin)
+            .filter(|_| {
+                super::super::stand_in_task_permissions::assistant_child_parent(&actor).is_some()
+            })
+            .unwrap_or(&identity.task_id);
+        if work["taskId"] != scope_root
+            || (scope_root != identity.task_id
+                && self.store.read_task(scope_root, |root| {
+                    super::super::stand_in_task_permissions::assistant_child_creation_allowed(
+                        root,
+                        &self.device_id,
+                    ) && super::super::stand_in_task_permissions::same_assistant_source(
+                        origin,
+                        &root.runtime_handle["origin"],
+                    )
+                }) != Some(true))
+        {
             return Err(denied());
         }
         let settings = store
@@ -709,16 +731,41 @@ impl RuntimeWorkRpcHandler {
         )
     }
 
+    fn assistant_history_pair(
+        &self,
+        identity: &StandInMcpIdentity,
+        child: &RuntimeTaskLink,
+    ) -> bool {
+        identity.device == self.device_id
+            && self
+                .store
+                .read_retained_task(&child.local_task_id, |_| ())
+                .is_some()
+            && self.store.read_retained_task(&identity.task_id, |parent| {
+                parent.runtime_handle["origin"]["userId"] == identity.user
+                    && super::super::stand_in_task_permissions::assistant_child_of(
+                        child,
+                        parent,
+                        &self.device_id,
+                    )
+            }) == Some(true)
+    }
+
     pub(super) fn validate_history_delivery(
         &self,
         identity: &StandInMcpIdentity,
         original: &RuntimeTaskLink,
         store: &LocalTaskStore,
     ) -> Result<(), AppIpcError> {
-        let scope = self.conversation_scope(identity, store)?;
         let current = self
             .local_task_link(&original.local_task_id)
             .ok_or_else(denied)?;
+        if self.assistant_history_pair(identity, original)
+            && self.assistant_history_pair(identity, &current)
+        {
+            return Ok(());
+        }
+        let scope = self.conversation_scope(identity, store)?;
         if !self.conversation_visible(original, identity, &scope, store)
             || !self.conversation_visible(&current, identity, &scope, store)
         {
@@ -735,7 +782,18 @@ impl RuntimeWorkRpcHandler {
     ) -> Result<Value, AppIpcError> {
         let store = LocalTaskStore::open(self.task_store_path.as_ref())
             .map_err(super::stand_in::settings_error)?;
-        let scope = self.conversation_scope(identity, &store)?;
+        let direct_child = if name == "read_task" {
+            let id = super::stand_in_tasks::required(args, "taskId")?;
+            self.local_task_link(id)
+                .filter(|link| self.assistant_history_pair(identity, link))
+        } else {
+            None
+        };
+        let scope = if direct_child.is_some() {
+            None
+        } else {
+            Some(self.conversation_scope(identity, &store)?)
+        };
         for key in [
             "cursor",
             "beforeCursor",
@@ -751,7 +809,7 @@ impl RuntimeWorkRpcHandler {
         }
         let mut since = time(args, "since")?;
         let mut until = time(args, "until")?;
-        if let Some((start, end)) = scope.window {
+        if let Some((start, end)) = scope.as_ref().and_then(|scope| scope.window) {
             if since.is_some_and(|at| at < start || at >= end)
                 || until.is_some_and(|at| at > end || at <= start)
             {
@@ -773,9 +831,14 @@ impl RuntimeWorkRpcHandler {
         };
         if name == "read_task" {
             let id = super::stand_in_tasks::required(args, "taskId")?;
-            let link = self
-                .local_task_link(id)
-                .filter(|link| self.conversation_visible(link, identity, &scope, &store))
+            let link = direct_child
+                .or_else(|| {
+                    self.local_task_link(id).filter(|link| {
+                        scope.as_ref().is_some_and(|scope| {
+                            self.conversation_visible(link, identity, scope, &store)
+                        })
+                    })
+                })
                 .ok_or_else(denied)?;
             let mut page = self
                 .read_bounded_history(identity, &link, args, limit, since, until)
@@ -783,7 +846,7 @@ impl RuntimeWorkRpcHandler {
             // Native history can await disk or provider I/O. Recheck the actor
             // and both the original and current source before releasing text.
             self.validate_history_delivery(identity, &link, &store)?;
-            if let Some((start, end)) = scope.window {
+            if let Some((start, end)) = scope.as_ref().and_then(|scope| scope.window) {
                 page["windowStart"] = json!(
                     chrono::DateTime::<chrono::Utc>::from_timestamp_millis(start)
                 );
@@ -792,6 +855,7 @@ impl RuntimeWorkRpcHandler {
             }
             return Ok(page);
         }
+        let scope = scope.ok_or_else(denied)?;
         let mut links: Vec<_> = self
             .local_task_links(true)
             .into_iter()

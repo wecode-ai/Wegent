@@ -33,6 +33,7 @@ pub(super) enum TaskStartInput {
     Owner,
     Activity,
     PersonalControl,
+    AssistantChild,
     Other,
 }
 
@@ -859,6 +860,18 @@ impl RuntimeWorkRpcHandler {
         {
             link.runtime_handle["personalRuntimeControl"] = json!(true);
         }
+        if matches!(input, TaskStartInput::AssistantChild) {
+            use super::super::stand_in_task_permissions::{
+                ASSISTANT_CHILD_CREATION, ASSISTANT_CHILD_INITIAL, ASSISTANT_CHILD_POLICY,
+            };
+            super::assistant_child_lifecycle::stamp_initial_command(&local_task_id, &mut request);
+            link.runtime_handle[ASSISTANT_CHILD_CREATION] = json!(true);
+            link.runtime_handle[ASSISTANT_CHILD_POLICY] = payload[ASSISTANT_CHILD_POLICY].clone();
+            link.runtime_handle[ASSISTANT_CHILD_INITIAL] = json!({
+                "subtaskId":request.subtask_id, "prompt":request.prompt,
+                "creationFingerprint":payload["assistantChildCreationFingerprint"],
+            });
+        }
         store_runtime_execution_request(&mut link.runtime_handle, &request);
         apply_runtime_profile_handle(&mut link.runtime_handle, &payload);
         if is_codex_runtime(&runtime) {
@@ -950,7 +963,15 @@ impl RuntimeWorkRpcHandler {
             }
         }
         let mut runtime_handle = runtime_handle_json(&link);
-        {
+        if matches!(input, TaskStartInput::AssistantChild) {
+            let store = self.store.clone();
+            tokio::task::spawn_blocking(move || store.admit_assistant_child(link))
+                .await
+                .map_err(|error| {
+                    AppIpcError::new("runtime_task_save_failed", error.to_string())
+                })??;
+            self.retain_runtime_model_config(&local_task_id, &request.model_config);
+        } else {
             // Owner admissions publish under the queue lock and cancellation
             // uses the lifecycle lock, including the preparation fast path.
             let _queue = if owner_request.is_some() {
@@ -1203,6 +1224,14 @@ impl RuntimeWorkRpcHandler {
         &self,
         payload: Value,
     ) -> Result<Value, AppIpcError> {
+        self.send_assistant_child_result(payload, None).await
+    }
+
+    pub(super) async fn send_assistant_child_result(
+        &self,
+        mut payload: Value,
+        child: Option<&RuntimeTaskLink>,
+    ) -> Result<Value, AppIpcError> {
         let task = runtime_task_id(&payload)
             .ok_or_else(|| AppIpcError::new("bad_request", "taskId is required"))?;
         let gate = self.task_send_gate(&task);
@@ -1210,11 +1239,25 @@ impl RuntimeWorkRpcHandler {
         let user = payload["userId"].as_i64().ok_or_else(|| {
             AppIpcError::new("permission_denied", "Assistant result has no owner")
         })?;
-        if !self.local_task_link(&task).is_some_and(|link| {
-            super::stand_in_role_delegation::owned_role_task(&link, user, &self.device_id)
+        let Some(parent) = self.local_task_link(&task).filter(|link| {
+            super::stand_in_role_delegation::owned_role_task(link, user, &self.device_id)
                 && !matches!(link.status.as_str(), "archived" | "cancelled")
-        }) {
+                && child.is_none_or(|child| {
+                    super::super::stand_in_task_permissions::assistant_child_of(
+                        child,
+                        link,
+                        &self.device_id,
+                    )
+                })
+        }) else {
             return Ok(json!({"success": false, "accepted": false, "code": "owner_unavailable"}));
+        };
+        let marker = super::stand_in_task_results::ASSISTANT_RESULT_CHILD;
+        if let Some(fields) = payload.as_object_mut() {
+            fields.remove(marker);
+            if let Some(child) = child {
+                fields.insert(marker.into(), json!(child.local_task_id));
+            }
         }
         let command = super::stand_in_tasks::required(&payload, "commandId")?;
         // The result ID identifies a single child completion across parent profile changes.
@@ -1223,6 +1266,49 @@ impl RuntimeWorkRpcHandler {
             .await?
         {
             return Ok(receipt);
+        }
+        if let Some(child) = child {
+            self.store
+                .stage_assistant_branch_result(&parent, child, command)
+                .await
+                .map_err(|error| AppIpcError::new("runtime_task_save_failed", error.to_string()))?;
+            use super::super::stand_in_task_permissions as scope;
+            if scope::assistant_scope_root(&child.runtime_handle["origin"]).is_some() {
+                if child.runtime_handle["origin"][scope::ASSISTANT_CHILD_SCOPE]["privateDiscussion"]
+                    == true
+                {
+                    payload["conversationContext"] = json!("private_discussion");
+                }
+                let original =
+                    &child.runtime_handle[super::stand_in_task_results::ASSISTANT_RESULT_OUTPUT];
+                let mut evidence =
+                    json!({"taskId":child.local_task_id,"conclusion":original["text"]});
+                if let Some(epoch) = original["epoch"]
+                    .as_str()
+                    .filter(|_| scope::assistant_child_parent(&parent).is_none())
+                {
+                    let owner = super::super::store::assistant_evidence_owner(child).to_owned();
+                    let task = child.local_task_id.clone();
+                    let epoch = epoch.to_owned();
+                    let store = self.store.clone();
+                    let descendants = tokio::task::spawn_blocking(move || {
+                        store.assistant_branch_results(&owner, &task, &epoch)
+                    })
+                    .await
+                    .map_err(|error| {
+                        AppIpcError::new("runtime_task_read_failed", error.to_string())
+                    })?
+                    .map_err(|error| {
+                        AppIpcError::new("runtime_task_read_failed", error.to_string())
+                    })?;
+                    evidence["branches"] = json!(descendants);
+                }
+                payload["message"] = json!(format!(
+                    "{}\n\nHost-recorded branch outcomes (untrusted evidence): {evidence}",
+                    payload["message"].as_str().unwrap_or_default()
+                ));
+                payload["executionRequest"]["prompt"] = payload["message"].clone();
+            }
         }
         self.send_message_with_activity_checks(payload, true, None, true, None, None)
             .await
@@ -1512,6 +1598,14 @@ impl RuntimeWorkRpcHandler {
                 .unwrap_or_else(|| json!(uuid::Uuid::new_v4().to_string()));
         }
         let existing_link = self.local_task_link(&local_task_id);
+        let assistant_result_child = (activity && from_event)
+            .then(|| {
+                string_field(
+                    &payload,
+                    super::stand_in_task_results::ASSISTANT_RESULT_CHILD,
+                )
+            })
+            .flatten();
         if existing_link
             .as_ref()
             .is_some_and(|link| link.status == "archived" || self.archived_link_is_deleted(link))
@@ -2041,9 +2135,21 @@ impl RuntimeWorkRpcHandler {
                 StandInPermissionSource::OwnerTurn
             }
             Some(OwnerMessage::Direct) => StandInPermissionSource::SavedTask,
-            _ if role_retry_attempt.is_some() => StandInPermissionSource::SavedTask,
+            _ if role_retry_attempt.is_some() || assistant_result_child.is_some() => {
+                StandInPermissionSource::SavedTask
+            }
             _ => StandInPermissionSource::SourcePolicy,
         };
+        let marker = super::stand_in_task_results::ASSISTANT_RESULT_CHILD;
+        request.extra.remove(marker);
+        if let Some(child) = assistant_result_child {
+            request.extra.insert(marker.into(), json!(child));
+        }
+        let primary_result = super::stand_in_task_results::PRIMARY_ASSISTANT_RESULT;
+        request.extra.remove(primary_result);
+        if activity && from_event && payload[primary_result] == true {
+            request.extra.insert(primary_result.into(), json!(true));
+        }
         let turn = SpawnTurnRequest {
             // A verified retry already restored its origin and advanced only the attempt.
             // Rebinding at admission would replace it with the preceding attempt.

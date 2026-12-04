@@ -171,6 +171,11 @@ test('creating an assistant has no instance stop action', async () => {
   )
   expect(await screen.findByTestId('stand-in-create-team')).toBeVisible()
   expect(screen.queryByRole('button', { name: 'Stop assistant' })).toBeNull()
+
+  fireEvent.click(screen.getByTestId('stand-in-advanced-open'))
+  expect(screen.getByTestId('permission-mode-menu-button')).toHaveAccessibleName(
+    /完整访问.*AI 审核高危命令/
+  )
 })
 
 test('StandInCreateTeam hides internal teamRef and marks missing referenced teams unavailable', async () => {
@@ -426,7 +431,7 @@ test('choosing a learning model preserves the legacy instructions and review mod
   expect(primary?.preferences).toBe('Private context')
 })
 
-test('defaults confirmed assistant full access to automatic command execution', async () => {
+test('defaults confirmed assistant full access to AI review', async () => {
   const user = userEvent.setup()
   const { save } = openPrimaryProfile()
   await user.click(screen.getByTestId('stand-in-primary-execution-toggle'))
@@ -435,10 +440,10 @@ test('defaults confirmed assistant full access to automatic command execution', 
 
   await user.click(trigger)
   await user.click(screen.getByTestId('permission-mode-full-access'))
-  expect(screen.getByTestId('command-approval-confirm-option-automatic')).toBeChecked()
+  expect(screen.getByTestId('command-approval-confirm-option-ai')).toBeChecked()
   await user.click(screen.getByTestId('full-access-confirm-submit'))
   expect(save()).toMatchObject({
-    taskPermissions: { permissionMode: 'full-access', commandApproval: 'automatic' },
+    taskPermissions: { permissionMode: 'full-access', commandApproval: 'ai' },
   })
 })
 

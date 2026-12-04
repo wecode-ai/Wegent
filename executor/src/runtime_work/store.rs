@@ -21,6 +21,9 @@ use super::local_execution::PersistedLocalExecution;
 use super::response::{RuntimeTaskLink, RuntimeWorkspaceLink};
 use super::util::normalize_workspace_path;
 
+mod assistant_admissions;
+pub(in crate::runtime_work) use assistant_admissions::assistant_evidence_owner;
+use assistant_admissions::{assistant_start_owner, pending_result};
 mod indexed_tasks;
 use indexed_tasks::IndexedTasks;
 
@@ -48,10 +51,20 @@ const PERSISTED_RUNTIME_HANDLE_KEYS: &[&str] = &[
     "model_selection",
     "origin",
     super::stand_in_task_permissions::TASK_PERMISSIONS,
+    super::stand_in_task_permissions::ASSISTANT_CHILD_CREATION,
+    super::stand_in_task_permissions::ASSISTANT_CHILD_INITIAL,
+    super::stand_in_task_permissions::ASSISTANT_CHILD_POLICY,
     "standInOwnerRequest",
     OWNER_STOPPED_THROUGH,
     "standInResult",
     "standInResultReceipt",
+    "standInResultTargetDeleted",
+    "standInResultTurns",
+    "standInAssistantResult",
+    assistant_admissions::ASSISTANT_EVIDENCE_OWNER,
+    "standInFieldRevisions",
+    "standInLifecycleRevision",
+    assistant_admissions::ASSISTANT_CHILD_PROCESSED_RESULT,
     "standInRoleConsumedResults",
     "standInIssueWakeups",
     PENDING_ISSUE_START,
@@ -78,6 +91,8 @@ pub(crate) struct RuntimeWorkStore {
     index: Arc<Mutex<RuntimeWorkIndex>>,
     index_signature: Arc<Mutex<Option<IndexFileSignature>>>,
     write_lock: Arc<Mutex<()>>,
+    assistant_admissions: Arc<Mutex<assistant_admissions::AssistantAdmissions>>,
+    result_cursor: Arc<Mutex<Option<String>>>,
     last_written_payload: Arc<Mutex<Option<Vec<u8>>>>,
     #[cfg(test)]
     write_attempts: Arc<AtomicU64>,
@@ -94,6 +109,10 @@ struct RuntimeWorkIndex {
     workspace_tasks: BTreeMap<String, BTreeSet<String>>,
     #[serde(skip)]
     role_children: BTreeMap<RoleChildKey, BTreeSet<String>>,
+    #[serde(skip)]
+    assistant_child_starts: BTreeMap<i64, BTreeSet<String>>,
+    #[serde(skip)]
+    pending_results: BTreeSet<String>,
     workspaces: HashMap<String, RuntimeWorkspaceLink>,
     issue_conversations: HashMap<String, String>,
     identity_conversations: HashMap<String, String>,
@@ -146,11 +165,14 @@ impl RuntimeWorkIndex {
             previous.as_ref().and_then(RoleChildKey::from_task),
             role_child,
         );
+        self.update_assistant_task_indexes(&id, previous.as_ref().and_then(assistant_start_owner));
     }
 
     fn rebuild_task_indexes(&mut self) {
         self.workspace_tasks.clear();
         self.role_children.clear();
+        self.assistant_child_starts.clear();
+        self.pending_results.clear();
         for (id, task) in self.tasks.iter() {
             self.workspace_tasks
                 .entry(workspace_task_key(&task.workspace_path))
@@ -161,6 +183,15 @@ impl RuntimeWorkIndex {
                     .entry(key)
                     .or_default()
                     .insert(id.clone());
+            }
+            if let Some(owner) = assistant_start_owner(task) {
+                self.assistant_child_starts
+                    .entry(owner)
+                    .or_default()
+                    .insert(id.clone());
+            }
+            if pending_result(task) {
+                self.pending_results.insert(id.clone());
             }
         }
         self.reconstruct_missing_identity_conversations();
@@ -410,6 +441,7 @@ impl PersistedRuntimeTask {
     }
 
     fn apply_to(self, task: &mut RuntimeTaskLink) {
+        task.snapshot_revision = self.snapshot_revision;
         task.gateway_binding = self.gateway_binding;
         task.execution_backend = self.execution_backend;
         task.thread_id = self.thread_id;
@@ -490,6 +522,7 @@ fn merge_persisted_runtime_handle(current: &Value, persisted: Value, runtime: &s
         "queuePosition",
         "lastError",
         "lastErrorCode",
+        "standInObservedOutput",
         "collaborationMemberRuntimeProfiles",
         "collaborationCoordinatorIdentity",
     ] {
@@ -519,6 +552,54 @@ fn next_snapshot_revision(previous: Option<&str>) -> String {
 struct MetadataSnapshot {
     fingerprint: Vec<u8>,
     revision: Option<String>,
+    stand_in_fields: Vec<Vec<Option<Value>>>,
+    unavailable: Option<&'static str>,
+}
+
+fn unavailable_stand_in_state(task: &RuntimeTaskLink) -> Option<&'static str> {
+    match task.status.as_str() {
+        "archived" => Some("archived"),
+        "cancelled" => Some("cancelled"),
+        _ => None,
+    }
+}
+
+// Execution metadata and its conclusion share a generation. An independent
+// permission change or consumption receipt must survive a peer's execution update.
+const STAND_IN_FIELD_GROUPS: &[&[&str]] = &[
+    &["taskPermissions"],
+    &[
+        "executionRequest",
+        "lastTurnId",
+        "standInResult",
+        "standInResultTurns",
+        "standInAssistantResult",
+        super::stand_in_task_permissions::ASSISTANT_CHILD_POLICY,
+    ],
+    &[assistant_admissions::ASSISTANT_CHILD_PROCESSED_RESULT],
+    &["standInResultTargetDeleted"],
+];
+
+fn versioned_stand_in_fields(handle: &Value) -> bool {
+    handle["origin"]["initiatedBy"] == "stand_in"
+        || handle.get("taskPermissions").is_some()
+        || handle.get("standInResult").is_some()
+}
+
+fn stand_in_fields(handle: &Value) -> Vec<Vec<Option<Value>>> {
+    if !versioned_stand_in_fields(handle) {
+        return Vec::new();
+    }
+    STAND_IN_FIELD_GROUPS
+        .iter()
+        .map(|group| group.iter().map(|key| handle.get(key).cloned()).collect())
+        .collect()
+}
+
+fn stand_in_field_revision(handle: &Value, group: &[&str]) -> u64 {
+    handle["standInFieldRevisions"][group[0]]
+        .as_u64()
+        .unwrap_or_default()
 }
 
 impl MetadataSnapshot {
@@ -526,6 +607,8 @@ impl MetadataSnapshot {
         Self {
             fingerprint: persisted_task_fingerprint(task),
             revision: task.snapshot_revision.clone(),
+            stand_in_fields: stand_in_fields(&task.runtime_handle),
+            unavailable: unavailable_stand_in_state(task),
         }
     }
 
@@ -536,6 +619,23 @@ impl MetadataSnapshot {
         } else {
             self.revision.clone()
         };
+        if changed {
+            let revision = task
+                .snapshot_revision
+                .as_deref()
+                .and_then(|value| value.parse::<u64>().ok());
+            for (i, values) in stand_in_fields(&task.runtime_handle).iter().enumerate() {
+                if self.stand_in_fields.get(i) != Some(values) {
+                    task.runtime_handle["standInFieldRevisions"][STAND_IN_FIELD_GROUPS[i][0]] =
+                        serde_json::json!(revision);
+                }
+            }
+            if versioned_stand_in_fields(&task.runtime_handle)
+                && self.unavailable != unavailable_stand_in_state(task)
+            {
+                task.runtime_handle["standInLifecycleRevision"] = serde_json::json!(revision);
+            }
+        }
         changed
     }
 }
@@ -549,7 +649,7 @@ fn persisted_index_requires_migration(index: &PersistedRuntimeWorkIndex) -> bool
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 struct IndexFileSignature {
     len: u64,
-    modified_ms: u128,
+    modified_ns: u128,
 }
 
 fn provider_thread_ids(link: &RuntimeTaskLink) -> impl Iterator<Item = &str> {
@@ -572,12 +672,16 @@ impl RuntimeWorkStore {
         let last_written_payload = (!migration_required)
             .then(|| serialize_index(&mut index).ok())
             .flatten();
+        let admissions =
+            assistant_admissions::restore_assistant_admissions(&index_path, &mut index);
         let store = Self {
             telemetry: Arc::default(),
             index_path,
             index: Arc::new(Mutex::new(index)),
             index_signature: Arc::new(Mutex::new(index_signature)),
             write_lock: Arc::new(Mutex::new(())),
+            assistant_admissions: Arc::new(Mutex::new(admissions)),
+            result_cursor: Arc::default(),
             last_written_payload: Arc::new(Mutex::new(last_written_payload)),
             #[cfg(test)]
             write_attempts: Arc::new(AtomicU64::new(0)),
@@ -731,7 +835,7 @@ impl RuntimeWorkStore {
         local_task_id: &str,
         read: impl FnOnce(&RuntimeTaskLink) -> T,
     ) -> Option<T> {
-        self.refresh_index_from_disk_if_changed();
+        self.refresh_task_from_disk(local_task_id);
         self.read_loaded_task(local_task_id, read)
     }
 
@@ -749,7 +853,7 @@ impl RuntimeWorkStore {
         local_task_id: &str,
         read: impl FnOnce(&RuntimeTaskLink) -> T,
     ) -> Option<T> {
-        self.refresh_index_from_disk_if_changed();
+        self.refresh_task_from_disk(local_task_id);
         let index = self.index.lock().ok()?;
         let task = index.tasks.get(local_task_id)?;
         let now_ms = current_time_ms();
@@ -892,7 +996,7 @@ impl RuntimeWorkStore {
         local_task_id: &str,
         updater: impl FnOnce(&mut RuntimeTaskLink),
     ) -> Option<RuntimeTaskLink> {
-        self.update_task_with_persistence(local_task_id, updater, true, Clone::clone)
+        self.update_task_with_persistence(local_task_id, updater, true, false, Clone::clone)
     }
 
     /// Mutate metadata without copying the task's in-memory transcript into a discarded result.
@@ -901,7 +1005,15 @@ impl RuntimeWorkStore {
         local_task_id: &str,
         updater: impl FnOnce(&mut RuntimeTaskLink),
     ) -> Option<()> {
-        self.update_task_with_persistence(local_task_id, updater, true, |_| ())
+        self.update_task_with_persistence(local_task_id, updater, true, false, |_| ())
+    }
+
+    pub(in crate::runtime_work) fn record_stand_in_completion(
+        &self,
+        id: &str,
+        updater: impl FnOnce(&mut RuntimeTaskLink),
+    ) {
+        self.update_task_with_persistence(id, updater, true, true, |_| ());
     }
 
     /// Commit durable application metadata before making the update visible in memory.
@@ -913,7 +1025,9 @@ impl RuntimeWorkStore {
         self.refresh_index_from_disk_if_changed();
         let poisoned = || io::Error::other("Runtime index lock is poisoned");
         let _write_guard = self.write_lock.lock().map_err(|_| poisoned())?;
+        let _publication = self.lock_snapshot_publication()?;
         let mut index = self.index.lock().map_err(|_| poisoned())?;
+        self.include_peer_assistant_children(&mut index, None);
         let Some(mut updated) = index.tasks.get(local_task_id).cloned() else {
             return Ok(None);
         };
@@ -929,6 +1043,7 @@ impl RuntimeWorkStore {
             .tasks
             .insert(local_task_id.to_owned(), updated.clone())
             .expect("task still indexed");
+        let included_admissions = self.admissions_in_snapshot(&index);
         let written = serialize_index(&mut index)
             .map_err(io::Error::from)
             .and_then(|payload| {
@@ -952,9 +1067,11 @@ impl RuntimeWorkStore {
             previous_role_child,
             RoleChildKey::from_task(&updated),
         );
+        index.update_assistant_task_indexes(local_task_id, assistant_start_owner(&previous));
         drop(index);
         *self.last_written_payload.lock().map_err(|_| poisoned())? = Some(payload);
         self.update_index_signature();
+        self.compact_assistant_admissions(included_admissions);
         Ok(Some(updated))
     }
 
@@ -965,6 +1082,7 @@ impl RuntimeWorkStore {
         updater: impl FnOnce(&mut RuntimeTaskLink),
     ) -> Option<RuntimeTaskLink> {
         self.refresh_index_from_disk_if_changed();
+        self.ensure_assistant_admission_compacted(local_task_id)?;
         let mut index = self.index.lock().ok()?;
         if local_task_id != new_local_task_id && index.tasks.contains_key(new_local_task_id) {
             return None;
@@ -972,6 +1090,7 @@ impl RuntimeWorkStore {
         let mut task = index.tasks.remove(local_task_id)?;
         index.remove_workspace_task(&workspace_task_key(&task.workspace_path), local_task_id);
         index.update_role_child_task(local_task_id, RoleChildKey::from_task(&task), None);
+        index.update_assistant_task_indexes(local_task_id, assistant_start_owner(&task));
         let before = MetadataSnapshot::capture(&task);
         updater(&mut task);
         task.local_task_id = new_local_task_id.to_owned();
@@ -979,7 +1098,7 @@ impl RuntimeWorkStore {
         let updated = task.clone();
         index.insert_task(task);
         drop(index);
-        self.persist_current_index();
+        self.persist_current_index_excluding(Some(local_task_id));
         Some(updated)
     }
 
@@ -988,9 +1107,10 @@ impl RuntimeWorkStore {
         local_task_id: &str,
         updater: impl FnOnce(&mut RuntimeTaskLink),
         persist: bool,
+        complete_assistant_result: bool,
         snapshot: impl FnOnce(&RuntimeTaskLink) -> T,
     ) -> Option<T> {
-        self.refresh_index_from_disk_if_changed();
+        self.refresh_task_from_disk(local_task_id);
         let mut index = self.index.lock().ok()?;
         let (
             updated,
@@ -998,10 +1118,12 @@ impl RuntimeWorkStore {
             workspace,
             previous_role_child,
             role_child,
+            previous_start_owner,
             metadata_changed,
         ) = index.tasks.update(local_task_id, |task| {
             let previous_workspace = workspace_task_key(&task.workspace_path);
             let previous_role_child = RoleChildKey::from_task(task);
+            let previous_start_owner = assistant_start_owner(task);
             let before = MetadataSnapshot::capture(task);
             let revision_before = task
                 .execution_state
@@ -1052,12 +1174,16 @@ impl RuntimeWorkStore {
                 workspace,
                 previous_role_child,
                 role_child,
+                previous_start_owner,
                 metadata_changed,
             )
         })?;
         index.update_workspace_task(local_task_id, Some(previous_workspace), workspace);
         index.update_role_child_task(local_task_id, previous_role_child, role_child);
-        let should_persist = persist && metadata_changed;
+        index.update_assistant_task_indexes(local_task_id, previous_start_owner);
+        let consumed =
+            complete_assistant_result && index.apply_assistant_result_consumption(local_task_id);
+        let should_persist = persist && (metadata_changed || consumed);
         drop(index);
         if should_persist {
             self.persist_current_index();
@@ -1068,25 +1194,47 @@ impl RuntimeWorkStore {
 
     pub fn delete_task(&self, local_task_id: &str) -> Option<RuntimeTaskLink> {
         self.refresh_index_from_disk_if_changed();
+        self.ensure_assistant_admission_compacted(local_task_id)?;
         let mut index = self.index.lock().ok()?;
         let removed = index.tasks.remove(local_task_id)?;
         index.remove_workspace_task(&workspace_task_key(&removed.workspace_path), local_task_id);
         index.update_role_child_task(local_task_id, RoleChildKey::from_task(&removed), None);
+        index.update_assistant_task_indexes(local_task_id, assistant_start_owner(&removed));
+        let deleted_by_owner = index.deleted_archived_task_ids.contains_key(local_task_id);
         drop(index);
-        self.persist_current_index();
+        self.persist_current_index_excluding(Some(local_task_id));
+        if deleted_by_owner {
+            if let Err(error) = self.remove_owned_assistant_evidence(&removed) {
+                eprintln!(
+                    "[runtime-work-store] failed to remove assistant result evidence: {error}"
+                );
+            }
+        }
         Some(removed)
     }
 
     fn persist_current_index(&self) {
+        self.persist_current_index_excluding(None);
+    }
+
+    fn persist_current_index_excluding(&self, removed_task: Option<&str>) {
         let Ok(_write_guard) = self.write_lock.lock() else {
             return;
         };
-        let payload = {
+        let _publication = match self.lock_snapshot_publication() {
+            Ok(guard) => guard,
+            Err(error) => {
+                eprintln!("[runtime-work-store] failed to lock snapshot publication: {error}");
+                return;
+            }
+        };
+        let (payload, included_admissions) = {
             let Ok(mut index) = self.index.lock() else {
                 return;
             };
+            self.include_peer_assistant_children(&mut index, removed_task);
             match serialize_index(&mut index) {
-                Ok(payload) => payload,
+                Ok(payload) => (payload, self.admissions_in_snapshot(&index)),
                 Err(error) => {
                     eprintln!(
                         "[runtime-work-store] failed to serialize index {}: {error}",
@@ -1102,6 +1250,7 @@ impl RuntimeWorkStore {
             .ok()
             .is_some_and(|last_payload| last_payload.as_ref() == Some(&payload))
         {
+            self.compact_assistant_admissions(included_admissions);
             return;
         }
 
@@ -1118,41 +1267,67 @@ impl RuntimeWorkStore {
             *last_payload = Some(payload);
         }
         self.update_index_signature();
+        self.compact_assistant_admissions(included_admissions);
+    }
+
+    fn refresh_task_from_disk(&self, task_id: &str) {
+        self.refresh_index_state(false);
+        self.refresh_assistant_admission(task_id);
     }
 
     pub(super) fn refresh_index_from_disk_if_changed(&self) {
-        // An unchanged index needs no persistence lock on a startup read.
-        let signature = index_file_signature(&self.index_path);
-        if self
-            .index_signature
-            .lock()
-            .ok()
-            .is_some_and(|saved| *saved == signature)
-        {
+        self.refresh_index_state(true);
+    }
+
+    fn refresh_index_state(&self, include_admissions: bool) {
+        let admissions_changed = || {
+            include_admissions
+                && self
+                    .assistant_admissions
+                    .lock()
+                    .ok()
+                    .is_some_and(|admissions| admissions.changed_on_disk(&self.index_path))
+        };
+        let snapshot_changed = |current| {
+            self.index_signature
+                .lock()
+                .ok()
+                .is_some_and(|saved| *saved != current)
+        };
+        if !snapshot_changed(index_file_signature(&self.index_path)) && !admissions_changed() {
             return;
         }
         let Ok(_write_guard) = self.write_lock.lock() else {
             return;
         };
         let current_signature = index_file_signature(&self.index_path);
-        let changed = self
-            .index_signature
-            .lock()
-            .ok()
-            .is_some_and(|signature| *signature != current_signature);
-        if !changed {
+        let snapshot_changed = snapshot_changed(current_signature);
+        if !snapshot_changed && !admissions_changed() {
             return;
         }
-
-        let persisted_index = read_persisted_index_from_path(&self.index_path);
+        let persisted = snapshot_changed.then(|| read_persisted_index_from_path(&self.index_path));
         if let Ok(mut index) = self.index.lock() {
-            merge_persisted_index(&mut index, persisted_index);
+            if let Some(persisted) = persisted {
+                merge_persisted_index(&mut index, persisted);
+            }
+            if let Ok(mut admissions) = self.assistant_admissions.lock() {
+                if include_admissions {
+                    *admissions = assistant_admissions::restore_assistant_admissions(
+                        &self.index_path,
+                        &mut index,
+                    );
+                } else if snapshot_changed {
+                    admissions.invalidate_directory_view();
+                }
+            }
         }
-        if let Ok(mut last_payload) = self.last_written_payload.lock() {
-            *last_payload = None;
-        }
-        if let Ok(mut signature) = self.index_signature.lock() {
-            *signature = current_signature;
+        if snapshot_changed {
+            if let Ok(mut last_payload) = self.last_written_payload.lock() {
+                *last_payload = None;
+            }
+            if let Ok(mut signature) = self.index_signature.lock() {
+                *signature = current_signature;
+            }
         }
     }
 
@@ -1220,15 +1395,15 @@ fn serialize_index(index: &mut RuntimeWorkIndex) -> Result<Vec<u8>, serde_json::
 
 fn index_file_signature(index_path: &Path) -> Option<IndexFileSignature> {
     let metadata = fs::metadata(index_path).ok()?;
-    let modified_ms = metadata
+    let modified_ns = metadata
         .modified()
         .ok()
         .and_then(|modified| modified.duration_since(UNIX_EPOCH).ok())
-        .map(|duration| duration.as_millis())
+        .map(|duration| duration.as_nanos())
         .unwrap_or_default();
     Some(IndexFileSignature {
         len: metadata.len(),
-        modified_ms,
+        modified_ns,
     })
 }
 

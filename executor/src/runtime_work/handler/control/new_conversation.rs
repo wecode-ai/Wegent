@@ -9,29 +9,136 @@ impl RuntimeWorkRpcHandler {
         context: &ControlContext,
         args: Value,
     ) -> Result<Value, AppIpcError> {
-        let mut intent = self.control_creation_intent(context, &args).await?;
-        if let Some(selection) = super::super::creation::normalized_selection(&intent)? {
-            intent["modelId"] = selection["modelName"].clone();
-            intent["modelType"] = selection["modelType"].clone();
-            intent["modelOptions"] = selection["options"].clone();
-            intent["modelSelection"] = selection;
-        }
-        let device = intent["deviceId"].as_str().unwrap().to_owned();
-        let task = intent["taskId"].as_str().unwrap().to_owned();
-        let backend_owned = device != self.device_id;
+        let child_creation = context.assistant_creation_only();
+        let permissions = if child_creation {
+            if args.as_object().is_some_and(|fields| {
+                fields.keys().any(|key| {
+                    !workbench_control::ASSISTANT_CHILD_CREATION_FIELDS.contains(&key.as_str())
+                })
+            }) {
+                return Err(AppIpcError::new(
+                    "invalid_creation_options",
+                    "Assistant children inherit their device, workspace, model and permissions",
+                ));
+            }
+            self.assistant_child_permissions(context)?
+        } else {
+            None
+        };
         let request_key = args["request_key"]
             .as_str()
             .filter(|value| !value.is_empty())
-            .map(str::to_owned);
+            .map(|key| {
+                if child_creation {
+                    deterministic_task_id(&context.task_id, key)
+                } else {
+                    key.to_owned()
+                }
+            });
+        let device =
+            string_field(&args["options"], "deviceId").unwrap_or_else(|| self.device_id.clone());
+        if !child_creation && args.get("project_space").is_none() {
+            self.control_assert_device_available(context, &device)
+                .await?;
+        }
+        let task = match request_key.as_deref() {
+            Some(key) => deterministic_task_id(&device, key),
+            None => format!("runtime-{}", uuid::Uuid::new_v4()),
+        };
+        let child_gate = child_creation.then(|| self.assistant_child_gate(&task));
+        let _child_guard = match child_gate.as_ref() {
+            Some(gate) => Some(gate.lock().await),
+            None => None,
+        };
+        let backend_owned = device != self.device_id;
         let fingerprint = creation_fingerprint(&device, &args);
         if let Some(key) = request_key.as_deref() {
-            if let Some(existing) =
-                self.creation_journal_begin(&device, &task, key, &fingerprint)?
+            let existing = self.creation_journal_begin(&device, &task, key, &fingerprint)?;
+            if let Some(receipt) = existing
+                .as_ref()
+                .filter(|receipt| !child_creation || receipt["accepted"] == true)
             {
-                return Ok(existing);
+                return Ok(receipt.clone());
+            }
+            if child_creation {
+                if let Some(child) = self.local_task_link(&task) {
+                    let initial = &child.runtime_handle
+                        [super::super::super::stand_in_task_permissions::ASSISTANT_CHILD_INITIAL];
+                    let matches_fingerprint = initial["creationFingerprint"].as_str().map_or_else(
+                        || {
+                            initial["prompt"] == args["message"]
+                                && args
+                                    .get("title")
+                                    .is_none_or(|title| title == &json!(child.title))
+                        },
+                        |saved| saved == fingerprint,
+                    );
+                    if super::super::super::stand_in_task_permissions::assistant_child_parent(
+                        &child,
+                    ) != Some(context.task_id.as_str())
+                        || child.runtime_handle["origin"]["userId"]
+                            != context.request.extra["user_id"]
+                        || child.runtime_handle["assistantChildCreation"] != true
+                        || !matches_fingerprint
+                    {
+                        if existing.is_none() {
+                            self.creation_journal_remove(&device, key)?;
+                        }
+                        return Err(AppIpcError::new(
+                            "conflict",
+                            "request_key belongs to an existing conversation",
+                        ));
+                    }
+                    let mut receipt = if child.thread_id.is_some() {
+                        json!({"success":true,"accepted":true,"taskId":task,"runtime":child.runtime})
+                    } else {
+                        self.resume_assistant_child_initial(&child).await?
+                    };
+                    receipt["conversation_id"] =
+                        json!(workbench_control::conversation_id(&device, &task));
+                    receipt["device_id"] = json!(device);
+                    receipt["duplicate"] = json!(true);
+                    self.creation_journal_status(&device, key, "accepted", Some(receipt.clone()))?;
+                    return Ok(receipt);
+                }
+                if self.queue_restore_failed || self.has_assistant_child_command(&task) {
+                    return Err(AppIpcError::new(
+                        "command_recovery_required",
+                        "The existing creation outcome could not be confirmed",
+                    ));
+                }
             }
         }
-        let binding_result = if backend_owned {
+        let prepared = async {
+            if child_creation {
+                self.validate_stand_in_issue_request(&context.request)
+                    .await
+                    .map_err(|error| AppIpcError::new("permission_denied", error))?;
+            }
+            let mut intent = self
+                .control_creation_intent(context, &args, &device, &task)
+                .await?;
+            if let Some(selection) = super::super::creation::normalized_selection(&intent)? {
+                intent["modelId"] = selection["modelName"].clone();
+                intent["modelType"] = selection["modelType"].clone();
+                intent["modelOptions"] = selection["options"].clone();
+                intent["modelSelection"] = selection;
+            }
+            Ok::<_, AppIpcError>(intent)
+        }
+        .await;
+        let mut intent = match prepared {
+            Ok(intent) => intent,
+            Err(error) => {
+                if let Some(key) = request_key.as_deref() {
+                    self.creation_journal_remove(&device, key)?;
+                }
+                return Err(error);
+            }
+        };
+        let binding_result = if child_creation {
+            Ok(None)
+        } else if backend_owned {
             self.control_apply_backend_project_space(&args, &mut intent)
         } else {
             self.control_prepare_creation_binding(context, &args, &mut intent)
@@ -68,8 +175,19 @@ impl RuntimeWorkRpcHandler {
                         .control_materialize_local(context, intent, true)
                         .await?;
                 }
-                let intent = self.compile_creation_intent(intent).await?;
-                self.create_task(intent).await
+                let mut intent = self.compile_creation_intent(intent).await?;
+                if child_creation {
+                    intent["assistantChildCreationFingerprint"] = json!(fingerprint);
+                    self.create_task_with_initial_permissions(
+                        intent,
+                        super::super::tasks::TaskStartInput::AssistantChild,
+                        permissions,
+                        None,
+                    )
+                    .await
+                } else {
+                    self.create_task(intent).await
+                }
             }
             .await
         };
@@ -160,21 +278,38 @@ impl RuntimeWorkRpcHandler {
         &self,
         context: &ControlContext,
         args: &Value,
+        device: &str,
+        task: &str,
     ) -> Result<Value, AppIpcError> {
-        let source = self.store.get_task(&context.task_id).ok_or_else(|| {
-            AppIpcError::new("not_found", "Calling conversation no longer exists")
-        })?;
+        let not_found = || AppIpcError::new("not_found", "Calling conversation no longer exists");
+        let source = if context.assistant_creation_only() {
+            None
+        } else {
+            Some(
+                self.store
+                    .get_task(&context.task_id)
+                    .ok_or_else(not_found)?,
+            )
+        };
+        let (source_runtime, source_workspace, source_selection) = if let Some(source) = &source {
+            (source.runtime.clone(), source.workspace_path.clone(), None)
+        } else {
+            self.store
+                .read_task(&context.task_id, |link| {
+                    (
+                        link.runtime.clone(),
+                        link.workspace_path.clone(),
+                        link.runtime_handle.get("modelSelection").cloned(),
+                    )
+                })
+                .ok_or_else(not_found)?
+        };
         let mut intent = args.get("options").cloned().unwrap_or(json!({}));
         let explicit_model =
             intent.get("modelSelection").is_some() || intent.get("modelId").is_some();
-        let device = string_field(&intent, "deviceId").unwrap_or_else(|| self.device_id.clone());
-        let runtime = string_field(&intent, "runtime").unwrap_or_else(|| source.runtime.clone());
-        if args.get("project_space").is_none() {
-            self.control_assert_device_available(context, &device)
-                .await?;
-        }
+        let runtime = string_field(&intent, "runtime").unwrap_or_else(|| source_runtime.clone());
         let inherit_model =
-            !explicit_model && device == self.device_id && runtime == source.runtime;
+            !explicit_model && device == self.device_id && runtime == source_runtime;
         let default_selection = if !inherit_model && !explicit_model {
             Some(
                 self.control_default_model_selection(context, &device, &runtime)
@@ -182,14 +317,6 @@ impl RuntimeWorkRpcHandler {
             )
         } else {
             None
-        };
-        let task = match args
-            .get("request_key")
-            .and_then(Value::as_str)
-            .filter(|value| !value.is_empty())
-        {
-            Some(key) => deterministic_task_id(&device, key),
-            None => format!("runtime-{}", uuid::Uuid::new_v4()),
         };
         intent["schemaVersion"] = json!(2);
         intent["deviceId"] = json!(device);
@@ -207,10 +334,22 @@ impl RuntimeWorkRpcHandler {
                 .take(80)
                 .collect::<String>())
         });
-        let mut request = if inherit_model {
+        let mut request = if context.assistant_creation_only() {
+            let mut request = creation_identity(&context.request);
+            // The active request already carries the selected model. The gateway
+            // resolves that exact model and checks its grant on each provider call.
+            request.model_config = context.request.model_config.clone();
+            if let Some(selection) = source_selection {
+                intent["modelSelection"] = selection;
+            }
+            intent["inheritModelConfiguration"] = json!(true);
+            request
+        } else if inherit_model {
             let inherited = self
                 .control_execution_payload(
-                    &source,
+                    source
+                        .as_ref()
+                        .expect("source execution for personal control"),
                     args["message"].as_str().unwrap(),
                     &uuid::Uuid::new_v4().to_string(),
                 )
@@ -226,6 +365,43 @@ impl RuntimeWorkRpcHandler {
         } else {
             creation_identity(&context.request)
         };
+        if context.assistant_creation_only() {
+            use super::super::super::stand_in_task_permissions::{
+                assistant_child_origin, ASSISTANT_CHILD_POLICY,
+            };
+            let (origin, policy, roots, instructions) = self
+                .store
+                .read_task(&context.task_id, |parent| {
+                    (
+                        assistant_child_origin(parent),
+                        parent.runtime_handle[ASSISTANT_CHILD_POLICY].clone(),
+                        json!(parent.runtime_workspace_roots),
+                        json!(parent.project_instructions),
+                    )
+                })
+                .ok_or_else(not_found)?;
+            intent["origin"] = origin;
+            if context.request.extra["origin"]["askBeforeAct"] == true {
+                intent["origin"]["askBeforeAct"] = json!(true);
+            }
+            if intent["origin"]["assistantChildScope"]["privateDiscussion"] == true {
+                intent["conversationContext"] = json!("private_discussion");
+            }
+            intent[ASSISTANT_CHILD_POLICY] = policy;
+            intent["runtimeWorkspaceRoots"] = roots;
+            intent["projectInstructions"] = instructions;
+            for key in [
+                "standInDelegation",
+                "standInSchedule",
+                "standInSourceBindings",
+                "runtime_permission_profile",
+                "runtime_command_approval",
+            ] {
+                if let Some(value) = context.request.extra.get(key) {
+                    request.extra.insert(key.into(), value.clone());
+                }
+            }
+        }
         if let Some(selection) = default_selection {
             intent["modelSelection"] = selection;
         }
@@ -252,6 +428,13 @@ impl RuntimeWorkRpcHandler {
         ] {
             request.extra.remove(key);
         }
+        if context.assistant_creation_only() {
+            if let Some(plugins) = context.request.extra.get("project_plugin_ids") {
+                request
+                    .extra
+                    .insert("project_plugin_ids".into(), plugins.clone());
+            }
+        }
         request.bot = json!([{"id":0,"shell_type":if runtime == "claude_code" {"ClaudeCode"} else {"Codex"}}]);
         // Remote creation compiles the intent on the target device and cannot
         // recover the shell type from executionRequest.
@@ -266,7 +449,7 @@ impl RuntimeWorkRpcHandler {
             && intent["standaloneChatWorkspace"] != true
             && device == self.device_id
         {
-            intent["workspacePath"] = json!(source.workspace_path);
+            intent["workspacePath"] = json!(source_workspace);
         } else if device != self.device_id
             && intent.get("runtimeProjectKey").is_none()
             && intent.get("projectId").is_none()
@@ -476,6 +659,202 @@ fn creation_identity(source: &ExecutionRequest) -> ExecutionRequest {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn assistant_child_creation_preserves_source_and_policy_across_entries() {
+        use super::super::super::super::stand_in_task_permissions as scope;
+
+        let root = tempfile::tempdir().unwrap();
+        let mut handler = RuntimeWorkRpcHandler::new("control-test-device", "/bin/false");
+        handler.store = RuntimeWorkStore::new(root.path().join("runtime.json"));
+        let issue = json!({"type":"issue_dispatch","cloudProjectId":"project",
+            "loopItemId":"issue","publicConversation":true});
+        let independent = json!({"type":"issue_dispatch","projectStore":"independent",
+            "loopItemId":"issue","publicConversation":true});
+        let bindings =
+            json!({"standInSourceBindings":[{"recordId":"record","source":{"id":"selected"}}]});
+        let role = json!({"userId":7,"sourceTaskId":"owner","roleDelegation":{"roles":["@owner"]}});
+        for (number, (origin, extra, owner_issue, approval)) in [
+            (issue.clone(), json!({}), true, Some("automatic")),
+            (issue, json!({}), false, None),
+            (independent, json!({}), true, Some("ai")),
+            (json!({"type":"connection_work","workId":"work","sourceProvider":"git"}), bindings.clone(), false, None),
+            (json!({"type":"connection_work","workId":"work","sourceProvider":"email"}), bindings.clone(), false, None),
+            (json!({"type":"dingtalk_work","workId":"work","sourceProvider":"dingtalk"}), bindings, false, None),
+            (json!({"type":"stand_in_schedule"}), json!({"standInSchedule":{"id":"scheduled"}}), false, None),
+            (json!({"type":"stand_in_identity","initiatedBy":"stand_in_identity"}), json!({"source":{"source":"im","callback_id":"original-only"}}), false, None),
+            (json!({"type":"stand_in_task","sourceTaskId":"owner","roleDelegation":role["roleDelegation"]}), json!({"standInDelegation":role}), false, Some("manual")),
+        ].into_iter().enumerate() {
+            let root_id = format!("source-{number}");
+            let mut origin = origin;
+            origin["userId"] = json!(7);
+            origin["deviceId"] = json!(handler.device_id);
+            origin["standInId"] = json!("@primary");
+            origin["runtimeTaskId"] = json!(root_id);
+            origin["askBeforeAct"] = json!(true);
+            if origin["initiatedBy"].is_null() {
+                origin["initiatedBy"] = json!("stand_in");
+            }
+            let permissions = approval.map(|mode| json!({
+                "permissionMode":"workspace-write","commandApproval":mode,
+            }));
+            let policy = json!({"ownerIssueTurn":owner_issue,"permissions":permissions});
+            let mut saved = extra;
+            saved["user_id"] = json!(7);
+            saved["origin"] = origin.clone();
+            if owner_issue {
+                saved["conversationContext"] = json!("private_discussion");
+            }
+            let mut parent = super::super::tests::seed(&handler, &root_id);
+            parent.runtime_handle = json!({"origin":origin,"executionRequest":saved,
+                "taskPermissions":permissions, scope::ASSISTANT_CHILD_POLICY:policy});
+            handler.store.upsert_task(parent.clone());
+            assert!(scope::assistant_child_creation_allowed(&parent, &handler.device_id), "{origin}");
+            for depth in 1..=2 {
+                let id = format!("{root_id}-child-{depth}");
+                let mut request = runtime_event_request_from_link(&parent);
+                request.assistant_child_creation = true;
+                request.stand_in_task_permissions = scope::assistant_child_permissions(&parent);
+                crate::runtime_work::api_context::bind_task_identity(
+                    &mut request, &handler.device_id, &parent.local_task_id,
+                );
+                let context = ControlContext::from_request(&request).unwrap();
+                assert!(context.assistant_creation_only());
+                let intent = handler.control_creation_intent(
+                    &context, &json!({"message":"delegate a child"}), &handler.device_id, &id,
+                ).await.unwrap();
+                assert!(scope::same_assistant_source(&intent["origin"], &origin));
+                assert_eq!(scope::assistant_scope_root(&intent["origin"]), Some(root_id.as_str()));
+                assert_eq!(intent["origin"]["askBeforeAct"], true);
+                assert_eq!(intent[scope::ASSISTANT_CHILD_POLICY], policy);
+                assert!(intent["executionRequest"]["source"]["callback_id"].is_null());
+                for key in ["standInSchedule", "standInSourceBindings", "standInDelegation"] {
+                    assert_eq!(intent["executionRequest"][key], saved[key]);
+                }
+                let mut child = RuntimeTaskLink::new_pending(
+                    id.clone(), parent.workspace_path.clone(), id.clone(),
+                );
+                let compiled = handler.compile_creation_intent(intent).await.unwrap();
+                assert_eq!(compiled["executionRequest"]["origin"], compiled["origin"]);
+                assert!(compiled["executionRequest"]["localExecutionClaimId"].is_null());
+                assert_eq!(compiled["executionRequest"]["conversationContext"], saved["conversationContext"]);
+                child.runtime_handle = json!({"origin":compiled["origin"],"executionRequest":compiled["executionRequest"],
+                    "taskPermissions":permissions, scope::ASSISTANT_CHILD_CREATION:true,
+                    scope::ASSISTANT_CHILD_POLICY:policy});
+                handler.store.admit_assistant_child(child.clone()).unwrap();
+                assert_eq!(scope::assistant_child_parent(&child), Some(parent.local_task_id.as_str()));
+                assert_eq!(scope::assistant_child_permissions(&child).map(|value| json!(value)), permissions);
+                parent = child;
+            }
+            assert!(handler.store.can_start_assistant_child(&parent.local_task_id, &handler.device_id));
+            if owner_issue {
+                handler.store.update_task(&root_id, |root| {
+                    root.runtime_handle["taskPermissions"]["permissionMode"] = json!("read-only");
+                });
+                assert!(!handler.store.can_start_assistant_child(&parent.local_task_id, &handler.device_id));
+            }
+            let mut invalid_origin = origin.clone();
+            invalid_origin["dispatchRole"] = json!("manager");
+            assert!(!scope::assistant_source_accepts_children(&invalid_origin, &saved, &root_id));
+        }
+    }
+
+    #[tokio::test]
+    async fn assistant_child_replay_survives_creation_journal_eviction() {
+        let root = tempfile::tempdir().unwrap();
+        let mut handler = RuntimeWorkRpcHandler::new("control-test-device", "/bin/false");
+        handler.store = RuntimeWorkStore::new(root.path().join("runtime.json"));
+        let permissions = json!({"permissionMode":"full-access","commandApproval":"automatic"});
+        let origin = json!({
+            "type":"stand_in_task", "initiatedBy":"stand_in", "standInId":"@primary",
+            "userId":7, "deviceId":handler.device_id, "sourceTaskId":"owner",
+            "sourceDeviceId":"desktop", "roleDelegation":{"roles":["@owner","@primary"]}
+        });
+        let delegation = json!({"userId":7,"sourceTaskId":"owner","sourceDeviceId":"desktop",
+            "roleDelegation":origin["roleDelegation"]});
+        let mut parent = super::super::tests::seed(&handler, "caller");
+        parent.runtime_handle = json!({"origin":origin,"taskPermissions":permissions,
+            "executionRequest":{"user_id":7,"standInDelegation":delegation}});
+        handler.store.upsert_task(parent);
+        let mut request: ExecutionRequest = serde_json::from_value(json!({
+            "user_id":7,"origin":origin,"standInDelegation":delegation
+        }))
+        .unwrap();
+        request.stand_in_task_permissions = serde_json::from_value(permissions).ok();
+        request.assistant_child_creation = true;
+        crate::runtime_work::api_context::bind_task_identity(
+            &mut request,
+            &handler.device_id,
+            "caller",
+        );
+        let context = ControlContext::from_request(&request).unwrap();
+        let key = "stable-key";
+        let args = json!({"message":"create a child","request_key":key});
+        let task = deterministic_task_id(&handler.device_id, &deterministic_task_id("caller", key));
+        let mut child = super::super::tests::seed(&handler, &task);
+        child.thread_id = Some("existing-child-thread".into());
+        child.runtime_handle = json!({
+            "origin":{"userId":7,"sourceTaskId":"caller"},
+            "assistantChildCreation":true,
+            "assistantChildInitial":{"creationFingerprint":creation_fingerprint(&handler.device_id, &args)}
+        });
+        handler.store.upsert_task(child);
+
+        assert_eq!(
+            handler
+                .control_create(&context, json!({"message":"different","request_key":key}))
+                .await
+                .unwrap_err()
+                .code,
+            "conflict"
+        );
+        let receipt = handler.control_create(&context, args).await.unwrap();
+        assert_eq!(receipt["taskId"], task);
+        assert_eq!(receipt["duplicate"], true);
+        assert_eq!(
+            handler.local_task_link(&task).unwrap().thread_id.as_deref(),
+            Some("existing-child-thread")
+        );
+        assert!(!handler.has_assistant_child_command(&task));
+    }
+
+    #[tokio::test]
+    async fn accepted_creation_replays_without_resolving_unavailable_cloud_model() {
+        let root = tempfile::tempdir().unwrap();
+        let mut handler = RuntimeWorkRpcHandler::new("control-test-device", "/bin/false");
+        handler.store = RuntimeWorkStore::new(root.path().join("runtime.json"));
+        let mut source = super::super::tests::seed(&handler, "caller");
+        source.runtime_handle["modelSelection"] = json!({
+            "modelName":"cloud-model", "modelType":"public",
+            "options":{"weworkCloudModelNamespace":"default","weworkCloudModelResourceUserId":"7"}
+        });
+        handler.store.upsert_task(source);
+        let context = super::super::tests::context("caller");
+        let args = json!({"message":"create a child", "request_key":"stable-key"});
+        let task = deterministic_task_id(&handler.device_id, "stable-key");
+        let receipt = json!({"accepted":true,"taskId":task,"deviceId":handler.device_id});
+        handler
+            .creation_journal_begin(
+                &handler.device_id,
+                &task,
+                "stable-key",
+                &creation_fingerprint(&handler.device_id, &args),
+            )
+            .unwrap();
+        handler
+            .creation_journal_status(
+                &handler.device_id,
+                "stable-key",
+                "accepted",
+                Some(receipt.clone()),
+            )
+            .unwrap();
+        let replay = handler.control_create(&context, args).await.unwrap();
+        assert_eq!(
+            replay,
+            json!({"accepted":true,"taskId":task,"deviceId":handler.device_id,"duplicate":true})
+        );
+    }
 
     #[test]
     fn creation_journal_is_idempotent_and_rejects_argument_drift() {

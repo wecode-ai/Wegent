@@ -1084,3 +1084,117 @@ fn backend_failures_keep_the_actionable_detail() {
             server.abort();
         });
 }
+
+#[tokio::test]
+async fn remote_owner_delegation_only_authorizes_child_creation() {
+    let root = tempfile::tempdir().unwrap();
+    let mut handler = RuntimeWorkRpcHandler::new("control-test-device", "unused");
+    handler.store = RuntimeWorkStore::new(root.path().join("runtime.json"));
+    let origin = json!({
+        "type":"stand_in_task","initiatedBy":"stand_in","standInId":"@primary",
+        "userId":7,"deviceId":"control-test-device","sourceDeviceId":"desktop",
+        "sourceTaskId":"owner","roleDelegation":{"roles":["@owner","@primary"]}
+    });
+    let delegation = json!({"userId":7,"sourceDeviceId":"desktop","sourceTaskId":"owner",
+        "roleDelegation":origin["roleDelegation"]});
+    let permissions = json!({"permissionMode":"full-access","commandApproval":"automatic"});
+    let mut link = seed(&handler, "caller");
+    link.runtime_handle = json!({"origin":origin,"taskPermissions":permissions,
+        "executionRequest":{"user_id":7,"standInDelegation":delegation}});
+    handler.store.upsert_task(link);
+    let mut request: ExecutionRequest = serde_json::from_value(json!({
+        "origin":origin,"standInDelegation":delegation,"user_id":7
+    }))
+    .unwrap();
+    request.stand_in_task_permissions = serde_json::from_value(permissions.clone()).unwrap();
+    crate::runtime_work::api_context::bind_task_identity(
+        &mut request,
+        "control-test-device",
+        "caller",
+    );
+    request.assistant_child_creation = true;
+    let ctx = ControlContext::from_request(&request).unwrap();
+    assert_eq!(
+        json!(handler.assistant_child_permissions(&ctx).unwrap()),
+        permissions
+    );
+    assert_eq!(
+        handler
+            .control_operation(&ctx, "list_devices", json!({}))
+            .await
+            .unwrap_err()
+            .code,
+        "permission_denied"
+    );
+    assert_eq!(
+        handler
+            .control_operation(
+                &ctx,
+                "create_conversation",
+                json!({
+                    "message":"child","options":{"modelOptions":{"permissionMode":"full-access"}}
+                })
+            )
+            .await
+            .unwrap_err()
+            .code,
+        "invalid_creation_options"
+    );
+    handler.store.update_task("caller", |link| {
+        link.runtime_handle["taskPermissions"]["commandApproval"] = json!("manual");
+    });
+    assert_eq!(
+        handler.assistant_child_permissions(&ctx).unwrap_err().code,
+        "permission_denied"
+    );
+
+    let child_origin = json!({
+        "type":"stand_in_task","initiatedBy":"stand_in","standInId":"@primary",
+        "deviceId":"control-test-device","userId":7,"sourceTaskId":"caller"
+    });
+    let child_delegation = json!({"userId":7,"sourceTaskId":"caller","askBeforeAct":true});
+    let mut child = seed(&handler, "child");
+    child.runtime_handle = json!({"origin":child_origin,"taskPermissions":permissions,
+        "executionRequest":{"user_id":7,"standInDelegation":child_delegation}});
+    handler.store.upsert_task(child);
+    request.extra.insert("origin".into(), child_origin);
+    request
+        .extra
+        .insert("standInDelegation".into(), child_delegation);
+    crate::runtime_work::api_context::bind_task_identity(
+        &mut request,
+        "control-test-device",
+        "child",
+    );
+    let child_context = ControlContext::from_request(&request).unwrap();
+    assert_eq!(
+        handler
+            .assistant_child_permissions(&child_context)
+            .unwrap_err()
+            .code,
+        "permission_denied"
+    );
+
+    handler.store.update_task("child", |link| {
+        link.runtime_handle
+            [super::super::super::stand_in_task_permissions::ASSISTANT_CHILD_CREATION] =
+            json!(true);
+    });
+    handler.store = RuntimeWorkStore::new(root.path().join("runtime.json"));
+    assert_eq!(
+        json!(handler.assistant_child_permissions(&child_context).unwrap()),
+        permissions
+    );
+
+    handler.store.update_task("child", |link| {
+        link.runtime_handle["executionRequest"]["standInDelegation"]["sourceMessageId"] =
+            json!("external-event");
+    });
+    assert_eq!(
+        handler
+            .assistant_child_permissions(&child_context)
+            .unwrap_err()
+            .code,
+        "permission_denied"
+    );
+}

@@ -58,9 +58,14 @@ impl RuntimeWorkRpcHandler {
         operation: &'a str,
         mut args: Value,
     ) -> futures_util::future::BoxFuture<'a, Result<Value, AppIpcError>> {
-        if let Err(error) = workbench_control::validate_arguments(operation, &args)
-            .and_then(|_| self.validate_control_context(context))
-        {
+        if let Err(error) = workbench_control::validate_arguments(operation, &args).and_then(|_| {
+            if operation == "create_conversation" && context.assistant_creation_only() {
+                // Creation validates the persisted permission snapshot before compiling the intent.
+                Ok(())
+            } else {
+                self.validate_control_context(context)
+            }
+        }) {
             return boxed_rpc(move || async move { Err(error) });
         }
         if operation == "read_conversation" {
@@ -286,6 +291,53 @@ impl RuntimeWorkRpcHandler {
         }
     }
 
+    fn assistant_child_permissions(
+        &self,
+        context: &ControlContext,
+    ) -> Result<Option<crate::protocol::StandInTaskPermissions>, AppIpcError> {
+        let denied = || {
+            AppIpcError::new(
+                "permission_denied",
+                "Invalid assistant child creation context",
+            )
+        };
+        if context.device_id != self.device_id
+            || !context.matches_request()
+            || !context.assistant_creation_only()
+        {
+            return Err(denied());
+        }
+        self.store
+            .read_task(&context.task_id, |link| {
+                let origin = &link.runtime_handle["origin"];
+                let user = origin["userId"].as_i64()?;
+                let saved =
+                    super::super::stand_in_task_permissions::assistant_child_permissions(link);
+                (super::stand_in_role_delegation::owned_role_task(link, user, &self.device_id)
+                    && super::super::stand_in_task_permissions::assistant_child_creation_allowed(
+                        link,
+                        &self.device_id,
+                    )
+                    && context
+                        .request
+                        .extra
+                        .get("origin")
+                        .is_some_and(|submitted| {
+                            super::super::stand_in_task_permissions::same_assistant_turn_origin(
+                                submitted, origin,
+                            )
+                        })
+                    && context.request.extra.get("standInDelegation")
+                        == link
+                            .runtime_handle
+                            .pointer("/executionRequest/standInDelegation")
+                    && context.request.stand_in_task_permissions == saved)
+                    .then_some(saved)
+            })
+            .flatten()
+            .ok_or_else(denied)
+    }
+
     fn validate_control_context(&self, context: &ControlContext) -> Result<(), AppIpcError> {
         if context.device_id != self.device_id || !context.matches_request() {
             return Err(AppIpcError::new(
@@ -308,7 +360,7 @@ impl RuntimeWorkRpcHandler {
             .ok_or_else(|| {
                 AppIpcError::new("not_found", "Calling conversation no longer exists")
             })?;
-        if restricted {
+        if restricted || context.assistant_creation_only() {
             return Err(AppIpcError::new(
                 "permission_denied",
                 "Restricted executions cannot control personal conversations",

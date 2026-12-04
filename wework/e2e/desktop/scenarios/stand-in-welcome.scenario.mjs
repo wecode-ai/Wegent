@@ -853,7 +853,10 @@ export function createDesktopScenario(options) {
       )
       const acceptedRole = (await load(control)).roles.find(role => role.id === addedRole.id)
       assert.equal(acceptedRole?.prompt, '校对用户在对话中提供的发布说明。')
-      assert.equal(acceptedRole?.taskPermissions?.permissionMode, 'full-access')
+      assert.deepEqual(acceptedRole?.taskPermissions, {
+        permissionMode: 'full-access',
+        commandApproval: 'ai',
+      })
       await captureScreenshot(control, '10-new-assistant-open.png')
       await control.command('clickWhenEnabled', `${home} ${byId('stand-in-welcome-advanced')}`)
       const roleName = `${panel} ${byId('stand-in-role-name')}`

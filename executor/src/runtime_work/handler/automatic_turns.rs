@@ -16,11 +16,19 @@ impl RuntimeWorkRpcHandler {
         task: &str,
         request: &ExecutionRequest,
     ) -> Option<crate::agents::CodexInputAdmission> {
-        if !is_automatic_input(request) {
+        let scoped = super::assistant_child_lifecycle::assistant_child_initial_input(task, request)
+            || request
+                .extra
+                .get("origin")
+                .and_then(super::super::stand_in_task_permissions::assistant_scope_root)
+                .is_some();
+        let automatic = is_automatic_input(request);
+        if !scoped && !automatic {
             return None;
         }
         let handler = self.clone();
         let task = task.to_owned();
+        let scoped_request = scoped.then(|| request.clone());
         let source_input = request
             .extra
             .get("resource_event_keys")
@@ -38,6 +46,14 @@ impl RuntimeWorkRpcHandler {
             .contains_key("issueFeedbackId")
             .then(|| request.clone());
         Some(Box::new(move || {
+            if let Some(request) = &scoped_request {
+                handler
+                    .validate_assistant_child_native_input(&task, request)
+                    .map_err(|error| format!("{}: {}", error.code, error.message))?;
+            }
+            if !automatic {
+                return Ok(());
+            }
             let _guard = handler
                 .stand_in_lifecycle_gate
                 .lock()
@@ -134,7 +150,7 @@ impl RuntimeWorkRpcHandler {
         if let Err(error) = self.validate_automatic_turn(&turn).await {
             let _ =
                 self.with_reservation_owner(&turn.local_task_id, turn.reservation_owner(), || {
-                    self.retain_failed_runtime_task(&turn.local_task_id, &error);
+                    self.retain_failed_automatic_result_start(&turn, &error);
                 });
             self.finish_prepared_command(&turn, super::command_journal::CommandState::Failed)
                 .await;
@@ -145,7 +161,7 @@ impl RuntimeWorkRpcHandler {
         {
             let _ =
                 self.with_reservation_owner(&turn.local_task_id, turn.reservation_owner(), || {
-                    self.retain_failed_runtime_task(&turn.local_task_id, &error);
+                    self.retain_failed_automatic_result_start(&turn, &error);
                 });
             self.finish_prepared_command(&turn, super::command_journal::CommandState::Failed)
                 .await;

@@ -85,12 +85,12 @@ fn index_parent(index_path: &Path) -> &Path {
 }
 
 #[cfg(unix)]
-fn sync_parent_directory(parent: &Path) -> io::Result<()> {
+pub(super) fn sync_parent_directory(parent: &Path) -> io::Result<()> {
     fs::File::open(parent)?.sync_all()
 }
 
 #[cfg(not(unix))]
-fn sync_parent_directory(_parent: &Path) -> io::Result<()> {
+pub(super) fn sync_parent_directory(_parent: &Path) -> io::Result<()> {
     Ok(())
 }
 

@@ -1,3 +1,4 @@
+import { DEFAULT_RUNTIME_COMMAND_APPROVAL_MODE } from '@wegent/chat-core/runtime-permission'
 import type { StandInTaskPermissions } from '@/api/personalStandIn'
 import { PermissionModeSelector } from '@/components/chat/composer/PermissionModeSelector'
 import { SettingsRow } from '@/components/settings/settings-ui'
@@ -23,7 +24,9 @@ export function StandInTaskPermissionSettings({
       <PermissionModeSelector
         value={value?.permissionMode ?? 'read-only'}
         commandApproval={value?.commandApproval ?? 'manual'}
-        defaultFullAccessCommandApproval="automatic"
+        defaultFullAccessCommandApproval={
+          value?.commandApproval ?? DEFAULT_RUNTIME_COMMAND_APPROVAL_MODE
+        }
         disabled={disabled}
         showChevron
         onChange={(permissionMode, commandApproval) => {

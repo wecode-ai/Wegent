@@ -4,6 +4,38 @@
 
 use super::*;
 
+pub(super) type TaskSendGates = Mutex<HashMap<String, Weak<TaskSendGate>>>;
+
+pub(super) struct TaskSendGate {
+    key: String,
+    gates: Weak<TaskSendGates>,
+    mutex: AsyncMutex<()>,
+}
+
+impl std::ops::Deref for TaskSendGate {
+    type Target = AsyncMutex<()>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.mutex
+    }
+}
+
+impl Drop for TaskSendGate {
+    fn drop(&mut self) {
+        if let Some(gates) = self.gates.upgrade() {
+            if let Ok(mut gates) = gates.lock() {
+                // A concurrent lookup may already have installed a replacement.
+                if gates
+                    .get(&self.key)
+                    .is_some_and(|gate| std::ptr::eq(gate.as_ptr(), self))
+                {
+                    gates.remove(&self.key);
+                }
+            }
+        }
+    }
+}
+
 mod catalog;
 
 impl RuntimeWorkRpcHandler {
@@ -252,6 +284,23 @@ impl RuntimeWorkRpcHandler {
         }
         let gate = Arc::new(AsyncMutex::new(()));
         gates.insert(canonical_task_id, Arc::downgrade(&gate));
+        gate
+    }
+
+    pub(super) fn assistant_child_gate(&self, task: &str) -> Arc<TaskSendGate> {
+        let mut gates = self
+            .assistant_child_gates
+            .lock()
+            .expect("assistant child gate map poisoned");
+        if let Some(gate) = gates.get(task).and_then(Weak::upgrade) {
+            return gate;
+        }
+        let gate = Arc::new(TaskSendGate {
+            key: task.to_owned(),
+            gates: Arc::downgrade(&self.assistant_child_gates),
+            mutex: AsyncMutex::new(()),
+        });
+        gates.insert(task.to_owned(), Arc::downgrade(&gate));
         gate
     }
 

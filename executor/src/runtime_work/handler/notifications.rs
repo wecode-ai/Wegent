@@ -6,6 +6,35 @@ use super::*;
 use crate::runtime_work::conversation_sessions::PENDING_ISSUE_START;
 
 impl RuntimeWorkRpcHandler {
+    pub(super) fn live_stand_in_command_approval(
+        &self,
+        task: &str,
+        mut request: ExecutionRequest,
+    ) -> Option<ExecutionRequest> {
+        let Some(started) = request.stand_in_task_permissions else {
+            return Some(request);
+        };
+        let current = self
+            .store
+            .read_loaded_task(task, |link| {
+                let origin = &link.runtime_handle["origin"];
+                if matches!(link.status.as_str(), "archived" | "cancelled")
+                    || origin["deviceId"] != self.device_id
+                    || request.extra.get("user_id") != origin.get("userId")
+                {
+                    return None;
+                }
+                super::stand_in_task_permissions::task_permissions(link)
+            })
+            .flatten()?;
+        // A running sandbox cannot gain access in place. The current setting
+        // still controls whether the host may auto-answer its next approval.
+        if started.permission_mode == crate::protocol::StandInPermissionMode::FullAccess {
+            request.stand_in_task_permissions = Some(current);
+        }
+        Some(request)
+    }
+
     pub(super) fn register_scoped_child_route(&self, parent_turn: &ActiveCodexTurn, child: &str) {
         if parent_turn.thread_id == child {
             return;
@@ -21,6 +50,10 @@ impl RuntimeWorkRpcHandler {
             return;
         };
         let local_task_id = parent.local_task_id.clone();
+        let approval_root = parent
+            .approval_root
+            .clone()
+            .unwrap_or_else(|| parent_turn.thread_id.clone());
         let mut request = parent.request.clone();
         request.subtask_id = parent_turn.turn_id.clone();
         let event_mapper = parent.event_mapper.clone();
@@ -35,6 +68,7 @@ impl RuntimeWorkRpcHandler {
                 event_mapper,
                 active,
                 nested: true,
+                approval_root: Some(approval_root),
                 generation,
             },
         );
@@ -197,6 +231,22 @@ impl RuntimeWorkRpcHandler {
         let event_mapper = route.event_mapper.clone();
         let route_active = route.active;
         let route_nested = route.nested;
+        let approval_root = route.approval_root.clone();
+        let approval_request = (message.get("method").and_then(Value::as_str)
+            == Some("item/commandExecution/requestApproval"))
+        .then(|| {
+            approval_root.as_ref().and_then(|id| {
+                routing
+                    .routes
+                    .get(id)
+                    .filter(|root| {
+                        root.local_task_id == local_task_id
+                            && Arc::ptr_eq(&root.event_mapper, &event_mapper)
+                    })
+                    .map(|root| root.request.clone())
+            })
+        })
+        .flatten();
         let closed_session = self
             .store
             .read_loaded_task(&local_task_id, |link| {
@@ -256,6 +306,7 @@ impl RuntimeWorkRpcHandler {
                         event_mapper: event_mapper.clone(),
                         active: route_active,
                         nested: true,
+                        approval_root: approval_root.clone().or_else(|| Some(thread_id.clone())),
                         generation,
                     },
                 );
@@ -270,6 +321,14 @@ impl RuntimeWorkRpcHandler {
             self.register_codex_thread_workspace_root(&started_thread_id, &route_request, false);
         }
         drop(routing);
+        if notification.method == "item/commandExecution/requestApproval"
+            && (route_request.stand_in_task_permissions.is_some()
+                || approval_request
+                    .as_ref()
+                    .is_some_and(|request| request.stand_in_task_permissions.is_some()))
+        {
+            self.store.read_task(&local_task_id, |_| ());
+        }
 
         {
             // Claim, persist, and publish under one lock shared with the execution receiver.
@@ -289,6 +348,9 @@ impl RuntimeWorkRpcHandler {
                     .get(&local_task_id)
                     .map(|execution| execution.stop_requested);
                 let method = codex_notification(&message).method;
+                let approval_request = approval_request.and_then(|request| {
+                    self.live_stand_in_command_approval(&local_task_id, request)
+                });
                 if stop_requested == Some(true)
                     && !command_notification
                     && method.starts_with("item/")
@@ -298,18 +360,40 @@ impl RuntimeWorkRpcHandler {
                     return;
                 }
                 if route_nested
-                    && crate::runtime_work::stand_in_requires_confirmation(&route_request)
+                    && crate::runtime_work::stand_in_requires_confirmation(
+                        approval_request.as_ref().unwrap_or(&route_request),
+                    )
                 {
                     crate::agents::restrict_stand_in_approval(&mut message);
                 }
                 let root_turn =
                     !route_nested && is_root_codex_turn_event(codex_notification(&message).params);
-                // Native Goal turns and their children may outlive the local execution listener.
-                if stop_requested.is_none()
-                    && (root_turn || route_nested)
-                    && self
-                        .codex_app_server
-                        .answer_detached_command_approval(&route_request, &message)
+                // Assistant approvals always use the router, including active
+                // root turns, so the launch snapshot cannot auto-answer them.
+                let routes_command_approval = method == "item/commandExecution/requestApproval"
+                    && stop_requested != Some(true)
+                    && (route_nested
+                        || (root_turn
+                            && (stop_requested.is_none()
+                                || route_request.stand_in_task_permissions.is_some())));
+                if routes_command_approval
+                    && (if route_nested {
+                        approval_request.as_ref()
+                    } else {
+                        Some(&route_request)
+                    })
+                    .is_some_and(|request| {
+                        if route_nested {
+                            self.codex_app_server
+                                .answer_routed_command_approval(request, &message)
+                        } else {
+                            self.live_stand_in_command_approval(&local_task_id, request.clone())
+                                .is_some_and(|current| {
+                                    self.codex_app_server
+                                        .answer_routed_command_approval(&current, &message)
+                                })
+                        }
+                    })
                 {
                     return;
                 }
@@ -545,6 +629,7 @@ impl RuntimeWorkRpcHandler {
         }
         route.active = route.active || active;
         route.nested = false;
+        route.approval_root = None;
         routing.routes.insert(thread_id.to_owned(), route);
         let pending_replay =
             begin_pending_codex_notification_replays(&mut routing, &[thread_id.to_owned()]);
@@ -708,6 +793,7 @@ impl RuntimeWorkRpcHandler {
             .expect("thread event mapper lock should not be poisoned")
             .observe_root_thread_id(thread_id);
         route.nested = false;
+        route.approval_root = None;
         let local_task_id = route.local_task_id.clone();
         routing.routes.insert(thread_id.to_owned(), route);
         let pending_replay =

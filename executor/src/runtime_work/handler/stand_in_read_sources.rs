@@ -275,6 +275,9 @@ mod tests {
 
     #[tokio::test]
     async fn scheduled_source_reads_require_a_running_task_with_a_current_scope() {
+        use super::super::super::stand_in_task_permissions as scope;
+        use crate::runtime_work::automations::AutomationRunStatus;
+
         let (root, mut handler, parent, source) = fixture();
         handler.automation_store = crate::runtime_work::automations::AutomationStore::new(
             root.path().join("automations.json"),
@@ -296,7 +299,7 @@ mod tests {
             local_task_id: child.task_id.clone(),
             status: "running".into(),
             runtime_handle: json!({
-                "origin":{"type":"stand_in_schedule","scheduledSourceRead":true,"automationId":id,
+                "origin":{"type":"stand_in_schedule","initiatedBy":"stand_in","scheduledSourceRead":true,"automationId":id,
                           "userId":7,"standInId":"@primary","deviceId":"mac"},
                 "executionRequest":{"user_id":7},
             }),
@@ -308,13 +311,34 @@ mod tests {
         let mut actor = handler.local_task_link(&child.task_id).unwrap();
         child.task_id = bound.task_id.clone();
         actor.local_task_id = child.task_id.clone();
+        actor.runtime = "codex".into();
         actor.runtime_handle["executionRequest"]["standInSchedule"] = json!({
             "id": id, "runId": run.id, "userId": 7, "roleId": "@primary",
             "version": bound.automation_version,
         });
-        handler.upsert_local_task(actor);
+        handler.upsert_local_task(actor.clone());
         assert_eq!(
             handler.delegated_read_sources(&child).unwrap(),
+            vec![source.clone()]
+        );
+        let mut nested = child.clone();
+        nested.task_id = "scheduled-nested-task".into();
+        let mut nested_link = RuntimeTaskLink::new_pending(
+            nested.task_id.clone(),
+            actor.workspace_path.clone(),
+            "Nested".into(),
+        );
+        nested_link.runtime_handle = actor.runtime_handle.clone();
+        nested_link.runtime_handle["origin"] = scope::assistant_child_origin(&actor);
+        nested_link.runtime_handle[scope::ASSISTANT_CHILD_CREATION] = json!(true);
+        handler.store.admit_assistant_child(nested_link).unwrap();
+        handler
+            .automation_store
+            .settle_coordinated_run(&run.id, AutomationRunStatus::Succeeded, None, None)
+            .unwrap();
+        assert!(handler.delegated_read_sources(&child).is_err());
+        assert_eq!(
+            handler.delegated_read_sources(&nested).unwrap(),
             vec![source]
         );
 
@@ -323,6 +347,7 @@ mod tests {
         settings["primary"]["connections"] = json!([]);
         store.save_personal_stand_in(7, "mac", settings).unwrap();
         assert!(handler.delegated_read_sources(&child).is_err());
+        assert!(handler.delegated_read_sources(&nested).is_err());
     }
 
     fn fixture() -> (

@@ -78,7 +78,8 @@ fn preserve_owner_choices(before: &Value, draft: &mut Value, accepted: bool) {
             }
         }
         if create && role.get("migrationSource").is_none() {
-            role["taskPermissions"] = json!({"permissionMode":"full-access"});
+            role["taskPermissions"] =
+                json!({"permissionMode":"full-access","commandApproval":"ai"});
         }
     }
 }
@@ -561,7 +562,7 @@ mod tests {
         assert!(saved["roles"][0].get("taskPermissions").is_none());
         assert_eq!(
             saved["roles"][1]["taskPermissions"],
-            json!({"permissionMode":"full-access"})
+            json!({"permissionMode":"full-access","commandApproval":"ai"})
         );
         assert_eq!(saved["primary"], previous["primary"]);
         assert_eq!(saved["roles"][0]["name"], previous["roles"][0]["name"]);

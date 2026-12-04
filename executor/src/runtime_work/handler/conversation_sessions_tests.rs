@@ -177,6 +177,7 @@ fn closed_session_child_events_cannot_leak_into_the_current_conversation() {
                 event_mapper: mapper,
                 active: true,
                 nested: true,
+                approval_root: Some("thread-1".into()),
                 generation: 10,
             },
         );

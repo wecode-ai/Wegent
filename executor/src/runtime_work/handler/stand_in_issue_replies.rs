@@ -19,6 +19,9 @@ fn is_cloud_collaboration_issue_origin(origin: &Value) -> bool {
 }
 
 fn is_public_issue_origin(origin: &Value) -> bool {
+    if super::super::stand_in_task_permissions::assistant_scope_root(origin).is_some() {
+        return false;
+    }
     (origin["type"] == "issue_dispatch"
         && origin["initiatedBy"] == "stand_in"
         && origin["publicConversation"] != false)
@@ -162,8 +165,9 @@ impl RuntimeWorkRpcHandler {
             .personal_stand_in(user, &self.device_id)
             .map_err(|error| error.to_string())?;
         let roles = crate::task_runtime::personal_stand_in::stand_in_identities(&settings);
-        let link = self
-            .local_task_link(task)
+        let saved_origin = self
+            .store
+            .read_task(task, |link| link.runtime_handle["origin"].clone())
             .ok_or("Issue conversation is unavailable")?;
         if [
             "type",
@@ -179,7 +183,7 @@ impl RuntimeWorkRpcHandler {
             "feedbackScope",
         ]
         .iter()
-        .any(|key| link.runtime_handle["origin"][key] != origin[key])
+        .any(|key| saved_origin[key] != origin[key])
         {
             return Err("Issue conversation owner does not match".into());
         }

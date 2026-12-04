@@ -2,6 +2,7 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
+use super::assistant_child_lifecycle::AssistantRecoveryConnection;
 use super::*;
 use crate::agents::{CODEX_APP_SERVER_ACTIVE_GOAL_INTERRUPTED, CODEX_APP_SERVER_EXECUTOR_SHUTDOWN};
 use std::sync::atomic::Ordering;
@@ -290,6 +291,17 @@ impl RuntimeWorkRpcHandler {
         previous: Option<&RuntimeTurnScheduler>,
         starting: &[SpawnTurnRequest],
     ) -> Result<(), AppIpcError> {
+        self.persist_turn_queue_for_connection(turns, previous, starting, None)
+            .await
+    }
+
+    async fn persist_turn_queue_for_connection(
+        &self,
+        turns: VecDeque<SpawnTurnRequest>,
+        previous: Option<&RuntimeTurnScheduler>,
+        starting: &[SpawnTurnRequest],
+        recovery: Option<AssistantRecoveryConnection>,
+    ) -> Result<(), AppIpcError> {
         for turn in starting {
             self.queue_isolation
                 .check(&turn.local_task_id)
@@ -367,8 +379,38 @@ impl RuntimeWorkRpcHandler {
                     .collect()
             }
         };
+        let suspended_results: Vec<_> = journal
+            .values()
+            .filter(|command| {
+                command.state == command_journal::CommandState::Queued
+                    && (command
+                        .turn
+                        .request
+                        .extra
+                        .contains_key(super::stand_in_task_results::ASSISTANT_RESULT_CHILD)
+                        || command
+                            .turn
+                            .request
+                            .extra
+                            .get(super::stand_in_task_results::PRIMARY_ASSISTANT_RESULT)
+                            == Some(&Value::Bool(true)))
+            })
+            .map(command_journal::RuntimeCommand::key)
+            .collect();
         let mut commands = journal;
         command_journal::project_queue(&mut commands, &changed_turns, starting)?;
+        let suspended_results: Vec<_> = suspended_results
+            .into_iter()
+            .filter(|key| {
+                commands.get(key).is_some_and(|command| {
+                    command.state == command_journal::CommandState::Cancelled
+                })
+            })
+            .collect();
+        for key in &suspended_results {
+            commands.remove(key);
+            changes.commands.push((key.clone(), None));
+        }
         changes.removed.extend(old.into_keys());
         // Command-free quota checks leave an encrypted queue record until
         // they are parked again, cancelled, or admitted to the native runner.
@@ -417,7 +459,8 @@ impl RuntimeWorkRpcHandler {
                     .map(|owner| (turn.local_task_id.clone(), owner.clone()))
             })
             .collect();
-        self.commit_queue_changes(changes).await?;
+        self.commit_queue_changes_for_connection(changes, recovery)
+            .await?;
         for turn in starting {
             if turn.request.extra.contains_key(quota_recovery::MARKER) {
                 let durable_dispatch = quota_recovery::recheck_key(turn).is_some()
@@ -440,10 +483,16 @@ impl RuntimeWorkRpcHandler {
             }
         }
         self.queue_reconciled.store(true, Ordering::Release);
-        self.command_journal
-            .lock()
-            .expect("command journal poisoned")
-            .extend(commands);
+        {
+            let mut journal = self
+                .command_journal
+                .lock()
+                .expect("command journal poisoned");
+            for key in suspended_results {
+                journal.remove(&key);
+            }
+            journal.extend(commands);
+        }
         for (task, owner) in &owner_admissions {
             self.record_stand_in_owner_admission(task, owner);
         }
@@ -547,7 +596,14 @@ impl RuntimeWorkRpcHandler {
         if turn.request.extra.get("standInManualConfirmation") == Some(&Value::Bool(true))
             || refresh_connection_confirmation
         {
-            self.refresh_stand_in_confirmation(&turn.local_task_id, &mut turn.request)?;
+            let source_task = turn
+                .request
+                .extra
+                .get("origin")
+                .and_then(super::super::stand_in_task_permissions::assistant_scope_root)
+                .unwrap_or(&turn.local_task_id)
+                .to_owned();
+            self.refresh_stand_in_confirmation(&source_task, &mut turn.request)?;
         }
         self.apply_project_workspace_roots(&mut turn.request);
         self.submit_turn(turn, admission, None)
@@ -748,7 +804,7 @@ impl RuntimeWorkRpcHandler {
                 )),
             );
         }
-        if turn.request.extra.contains_key("standInSchedule") {
+        if super::stand_in_schedules::is_scheduled_dispatch(&turn.request) {
             let scheduler = self
                 .turn_scheduler
                 .lock()
@@ -811,11 +867,12 @@ impl RuntimeWorkRpcHandler {
     /// The caller holds the admission lock across replay checks, reservation and queue persistence.
     pub(super) async fn reserve_authorized_turn(
         &self,
-        turn: SpawnTurnRequest,
+        mut turn: SpawnTurnRequest,
         admission: TurnAdmission,
         queue_only: bool,
         delivery: Option<((String, String), Arc<platform_turns::Delivery>)>,
     ) -> Result<(Option<SpawnTurnRequest>, Option<Value>), AppIpcError> {
+        let recovery = AssistantRecoveryConnection::take(&mut turn.request);
         let local_task_id = turn.local_task_id.clone();
         let (previous, turn_to_start, queued_turns, mut admission_diagnostics) = {
             let mut scheduler = self
@@ -879,8 +936,13 @@ impl RuntimeWorkRpcHandler {
             // projects the queued follow-up onto native execution state.
             diagnostics["ownership"] = self.turn_admission_ownership(&local_task_id);
         }
-        self.commit_reserved_turns(previous, queued_turns, turn_to_start.as_slice())
-            .await?;
+        self.commit_reserved_turns_for_connection(
+            previous,
+            queued_turns,
+            turn_to_start.as_slice(),
+            recovery,
+        )
+        .await?;
         Ok((turn_to_start, admission_diagnostics))
     }
 
@@ -1232,7 +1294,16 @@ impl RuntimeWorkRpcHandler {
 
     pub(super) async fn commit_queue_changes(
         &self,
+        changes: turn_queue_store::Changes,
+    ) -> Result<(), AppIpcError> {
+        self.commit_queue_changes_for_connection(changes, None)
+            .await
+    }
+
+    pub(super) async fn commit_queue_changes_for_connection(
+        &self,
         mut changes: turn_queue_store::Changes,
+        recovery: Option<AssistantRecoveryConnection>,
     ) -> Result<(), AppIpcError> {
         if self.queue_restore_failed {
             return Err(AppIpcError::new(
@@ -1245,12 +1316,21 @@ impl RuntimeWorkRpcHandler {
         }
         changes.isolation = self.queue_isolation.clone();
         let path = self.turn_queue_path.clone();
+        let connection = Arc::clone(&self.backend_connection);
         tokio::task::spawn_blocking(move || {
-            turn_queue_store::write(&path, changes).map_err(|error| error.to_string())
+            if let Some(recovery) = recovery {
+                // Order logout against the commit, after staging the queue changes.
+                turn_queue_store::write_with_commit(&path, changes, |tx| {
+                    recovery.commit(&connection, tx)
+                })
+                .map_err(|error| AppIpcError::new("runtime_queue_failed", error.to_string()))?
+            } else {
+                turn_queue_store::write(&path, changes)
+                    .map_err(|error| AppIpcError::new("runtime_queue_failed", error.to_string()))
+            }
         })
         .await
         .map_err(|error| AppIpcError::new("runtime_queue_failed", error.to_string()))?
-        .map_err(|error| AppIpcError::new("runtime_queue_failed", error))
     }
 
     pub(super) fn set_goal_execution_status(&self, local_task_id: &str, status: Option<&str>) {
@@ -1886,25 +1966,59 @@ impl RuntimeWorkRpcHandler {
             });
             return None;
         }
-        if let Err(error) =
-            self.validate_stand_in_schedule_start(&turn.request, &turn.local_task_id)
-        {
-            self.reject_stand_in_schedule_turn(&turn.request, &turn.local_task_id, error);
+        let schedule_error = self
+            .validate_stand_in_schedule_start(&turn.request, &turn.local_task_id)
+            .err();
+        if let Some(error) = schedule_error.as_ref() {
+            if super::stand_in_schedules::is_scheduled_dispatch(&turn.request)
+                || !turn.request.extra.contains_key("standInSchedule")
+            {
+                self.reject_stand_in_schedule_turn(
+                    &turn.request,
+                    &turn.local_task_id,
+                    error.clone(),
+                );
+                return None;
+            }
+        }
+        let scoped_admission = match schedule_error {
+            Some(error) => Err(AppIpcError::new("permission_denied", error)),
+            None => self.validate_assistant_child_first_turn(&turn),
+        };
+        if let Err(error) = scoped_admission {
+            self.with_reservation_owner(&turn.local_task_id, turn.reservation_owner(), || {
+                if turn
+                    .request
+                    .extra
+                    .contains_key(super::stand_in_task_results::ASSISTANT_RESULT_CHILD)
+                {
+                    self.retain_failed_automatic_result_start(&turn, &error);
+                } else {
+                    self.retain_failed_assistant_child_start(&turn.local_task_id, &error);
+                }
+            });
+            let handler = self.clone();
+            tokio::spawn(async move {
+                handler
+                    .finish_prepared_command(&turn, command_journal::CommandState::Failed)
+                    .await;
+            });
             return None;
         }
         let permission_source = StandInPermissionSource::from_queued_request(&turn.request);
         let use_saved_stand_in_permissions = permission_source
             != StandInPermissionSource::SourcePolicy
             && !turn.request.extra.contains_key("resource_event_keys");
-        let (saved_permissions, private_chat, owner_issue_turn) = if use_saved_stand_in_permissions
-        {
-            let direct_issue_turn = permission_source == StandInPermissionSource::OwnerTurn
-                && !super::automatic_turns::is_automatic_input(&turn.request)
-                && !turn.request.extra.contains_key("standInSchedule")
-                && turn.send_payload.as_ref().is_some_and(|payload| {
-                    payload["source"]["source"] != "im" && payload.get("issueCommentId").is_none()
-                });
-            let (saved, private, issue, issue_origin) = self
+        let (saved_permissions, assistant_child_creation, private_chat, owner_issue_turn) =
+            if use_saved_stand_in_permissions {
+                let direct_issue_turn = permission_source == StandInPermissionSource::OwnerTurn
+                    && !super::automatic_turns::is_automatic_input(&turn.request)
+                    && !turn.request.extra.contains_key("standInSchedule")
+                    && turn.send_payload.as_ref().is_some_and(|payload| {
+                        payload["source"]["source"] != "im"
+                            && payload.get("issueCommentId").is_none()
+                    });
+                let (saved, child_creation, private, issue, issue_origin) = self
                 .store
                 .read_task(&turn.local_task_id, |link| {
                     let origin = &link.runtime_handle["origin"];
@@ -1918,6 +2032,11 @@ impl RuntimeWorkRpcHandler {
                         .flatten();
                     (
                         saved,
+                        saved.is_some()
+                            && turn.request.extra.get("origin") == Some(origin)
+                            && super::super::stand_in_task_permissions::assistant_child_creation_allowed(
+                                link, &self.device_id,
+                            ),
                         super::super::util::runtime_origin(&link.runtime_handle)
                             .is_some_and(super::super::util::private_stand_in_chat),
                         issue,
@@ -1925,20 +2044,75 @@ impl RuntimeWorkRpcHandler {
                     )
                 })
                 .unwrap_or_default();
-            let permissions = if issue {
-                issue_origin.and_then(|origin| {
-                    self.resolve_issue_permissions(&turn.local_task_id, &origin, saved)?
-                        .grant
-                })
+                let permissions = if issue {
+                    issue_origin.and_then(|origin| {
+                        self.resolve_issue_permissions(&turn.local_task_id, &origin, saved)?
+                            .grant
+                    })
+                } else {
+                    saved
+                };
+                (
+                    permissions,
+                    child_creation,
+                    private,
+                    issue && permissions.is_some(),
+                )
             } else {
-                saved
+                (None, false, false, false)
             };
-            (permissions, private, issue && permissions.is_some())
-        } else {
-            (None, false, false)
-        };
+        use super::super::stand_in_task_permissions as child_scope;
+        let scoped_turn = turn.request.extra.get("origin").is_some_and(|origin| {
+            matches!(
+                origin["initiatedBy"].as_str(),
+                Some("stand_in" | "stand_in_identity")
+            )
+        });
+        let (scoped_creation, inherited_policy, previous_policy) = scoped_turn
+            .then(|| {
+                self.store.read_task(&turn.local_task_id, |link| {
+                    let origin = &link.runtime_handle["origin"];
+                    if !turn.request.extra.get("origin").is_some_and(|submitted| {
+                        child_scope::same_assistant_turn_origin(submitted, origin)
+                    }) || (origin["type"] == "stand_in_identity"
+                        && child_scope::assistant_scope_root(origin).is_none()
+                        && turn
+                            .request
+                            .extra
+                            .get("source")
+                            .is_none_or(|source| source["source"] != "im")
+                        && !turn.request.extra.contains_key("standInSchedule")
+                        && !super::automatic_turns::is_automatic_input(&turn.request))
+                    {
+                        return (false, None, None);
+                    }
+                    let allowed =
+                        child_scope::assistant_child_creation_allowed(link, &self.device_id);
+                    let inherited = child_scope::assistant_scope_root(origin)
+                        .filter(|_| allowed)
+                        .map(|_| {
+                            (
+                                child_scope::assistant_child_permissions(link),
+                                link.runtime_handle[child_scope::ASSISTANT_CHILD_POLICY]
+                                    ["ownerIssueTurn"]
+                                    == true,
+                            )
+                        });
+                    let previous = allowed
+                        .then(|| link.runtime_handle[child_scope::ASSISTANT_CHILD_POLICY].clone());
+                    (allowed, inherited, previous)
+                })
+            })
+            .flatten()
+            .unwrap_or_default();
+        let (saved_permissions, owner_issue_turn) =
+            inherited_policy.unwrap_or((saved_permissions, owner_issue_turn));
+        turn.request.assistant_child_creation = assistant_child_creation || scoped_creation;
         turn.request.stand_in_task_permissions = saved_permissions;
         turn.request.owner_stand_in_issue_turn = owner_issue_turn;
+        let changed_policy = (turn.request.assistant_child_creation && inherited_policy.is_none())
+            .then(|| json!({"ownerIssueTurn":owner_issue_turn,"permissions":saved_permissions}))
+            .filter(|policy| previous_policy.as_ref() != Some(policy));
         turn.request.owner_stand_in_chat = private_chat
             && is_codex_runtime(&turn.runtime)
             && !super::automatic_turns::is_automatic_input(&turn.request)
@@ -1972,7 +2146,8 @@ impl RuntimeWorkRpcHandler {
                             )
                     })
             });
-        if turn.request.extra.get("standInAutomatic") != Some(&Value::Bool(true))
+        if (inherited_policy.is_some()
+            || turn.request.extra.get("standInAutomatic") != Some(&Value::Bool(true)))
             && turn.request.extra.contains_key("standInSourceBindings")
             && turn.request.extra.get("origin").is_some_and(|origin| {
                 origin["initiatedBy"] == "stand_in"
@@ -1982,9 +2157,14 @@ impl RuntimeWorkRpcHandler {
                     )
             })
         {
-            if let Err(error) =
-                self.refresh_stand_in_confirmation(&turn.local_task_id, &mut turn.request)
-            {
+            let scope_task = turn
+                .request
+                .extra
+                .get("origin")
+                .and_then(child_scope::assistant_scope_root)
+                .unwrap_or(&turn.local_task_id)
+                .to_owned();
+            if let Err(error) = self.refresh_stand_in_confirmation(&scope_task, &mut turn.request) {
                 let _ = self.with_reservation_owner(
                     &turn.local_task_id,
                     turn.reservation_owner(),
@@ -2028,9 +2208,18 @@ impl RuntimeWorkRpcHandler {
                 &turn.request,
                 payload,
             );
-            self.store.update_task(&turn.local_task_id, |link| {
-                store_runtime_execution_request(&mut link.runtime_handle, &turn.request);
-            });
+            self.store
+                .update_task_without_snapshot(&turn.local_task_id, |link| {
+                    store_runtime_execution_request(&mut link.runtime_handle, &turn.request);
+                    if let Some(policy) = changed_policy {
+                        link.runtime_handle[child_scope::ASSISTANT_CHILD_POLICY] = policy;
+                    }
+                });
+        } else if let Some(policy) = changed_policy {
+            self.store
+                .update_task_without_snapshot(&turn.local_task_id, |link| {
+                    link.runtime_handle[child_scope::ASSISTANT_CHILD_POLICY] = policy;
+                });
         }
         let claude_resumed = is_claude_runtime(&turn.runtime)
             && (self
@@ -2534,6 +2723,9 @@ impl RuntimeWorkRpcHandler {
                                 request.clone(),
                                 CodexAppServerTurnOptions {
                                     gateway_credentials,
+                                    runtime_routes_command_approvals: request
+                                        .stand_in_task_permissions
+                                        .is_some(),
                                     input_admission: handler
                                         .automatic_input_admission(&turn_local_task_id, &request),
                                     event_goal,
@@ -2932,8 +3124,19 @@ impl RuntimeWorkRpcHandler {
         remaining: VecDeque<SpawnTurnRequest>,
         starting: &[SpawnTurnRequest],
     ) -> Result<(), AppIpcError> {
+        self.commit_reserved_turns_for_connection(previous, remaining, starting, None)
+            .await
+    }
+
+    async fn commit_reserved_turns_for_connection(
+        &self,
+        previous: RuntimeTurnScheduler,
+        remaining: VecDeque<SpawnTurnRequest>,
+        starting: &[SpawnTurnRequest],
+        recovery: Option<AssistantRecoveryConnection>,
+    ) -> Result<(), AppIpcError> {
         if let Err(error) = self
-            .persist_turn_queue(remaining, Some(&previous), starting)
+            .persist_turn_queue_for_connection(remaining, Some(&previous), starting, recovery)
             .await
         {
             *self.turn_scheduler.lock().expect("turn scheduler poisoned") = previous;

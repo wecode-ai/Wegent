@@ -18,6 +18,7 @@ pub(crate) struct ConversationSession {
 pub(crate) fn is_identity_conversation(link: &RuntimeTaskLink) -> bool {
     link.runtime == "codex"
         && !link.ephemeral
+        && super::stand_in_task_permissions::assistant_child_parent(link).is_none()
         && (matches!(
             link.runtime_handle["origin"]["type"].as_str(),
             Some("stand_in_identity" | "stand_in_coordinator")

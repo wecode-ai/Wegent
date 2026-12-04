@@ -321,6 +321,21 @@ impl RuntimeWorkRpcHandler {
         if !messages.is_empty() {
             self.store
                 .update_task_without_snapshot(local_task_id, |link| {
+                    if super::super::stand_in_task_permissions::assistant_child_creation_allowed(
+                        link,
+                        &self.device_id,
+                    ) && !link.runtime_handle["executionRequest"]
+                        [super::stand_in_task_results::ASSISTANT_RESULT_CHILD]
+                        .is_string()
+                    {
+                        let text = messages
+                            .iter()
+                            .filter_map(|message| message["content"].as_str())
+                            .collect::<Vec<_>>()
+                            .join("\n\n");
+                        link.runtime_handle["standInObservedOutput"] =
+                            json!({"turnId":turn_id,"text":text});
+                    }
                     for incoming in &mut messages {
                         if let Some(cached) = link
                             .runtime_handle

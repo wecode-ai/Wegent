@@ -3,7 +3,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use std::{
-    collections::{HashMap, HashSet, VecDeque},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque},
     env, fs,
     future::Future,
     path::{Path, PathBuf},
@@ -135,6 +135,7 @@ mod bounded_history;
 mod claude_turns;
 mod codex_accounts;
 pub(crate) use codex_accounts::read_codex_auth_status;
+mod assistant_child_lifecycle;
 mod codex_config;
 mod collection;
 mod command_items;
@@ -223,7 +224,7 @@ mod stand_in_share_sync;
 mod stand_in_shared_conversation;
 mod stand_in_source_tasks;
 mod stand_in_task_permissions;
-mod stand_in_task_results;
+pub(super) mod stand_in_task_results;
 mod stand_in_tasks;
 mod stand_in_telemetry;
 mod stand_in_training;
@@ -585,10 +586,12 @@ pub struct RuntimeWorkRpcHandler {
     claude_process_engine: AgentProcessEngine,
     codex_runtime_proxy_config: Arc<AsyncMutex<CodexRuntimeProxyConfig>>,
     startup_recovery_deferred: Arc<AtomicBool>,
+    assistant_child_recovery: Arc<Mutex<BTreeMap<i64, BTreeSet<String>>>>,
     bundled_plugin_marketplace_reconciliation: Arc<AsyncMutex<()>>,
     event_tx: Option<broadcast::Sender<Value>>,
     next_execution_id: Arc<AtomicU64>,
     task_send_gates: Arc<Mutex<HashMap<String, Weak<AsyncMutex<()>>>>>,
+    assistant_child_gates: Arc<collection::TaskSendGates>,
     goal_status_revisions:
         Arc<Mutex<HashMap<String, Weak<Mutex<goal_status::GoalStatusRevision>>>>>,
     cancelled_pending_sends: Arc<Mutex<HashMap<String, HashSet<String>>>>,
@@ -732,6 +735,7 @@ struct RuntimeThreadEventRoute {
     event_mapper: Arc<Mutex<CodexNotificationEventMapper>>,
     active: bool,
     nested: bool,
+    approval_root: Option<String>,
     generation: u64,
 }
 
@@ -952,6 +956,7 @@ impl RuntimeThreadEventRoute {
             event_mapper: Arc::new(Mutex::new(CodexNotificationEventMapper::default())),
             active,
             nested: false,
+            approval_root: None,
             generation,
         }
     }
@@ -1175,10 +1180,12 @@ impl RuntimeWorkRpcHandler {
                 CodexRuntimeProxyConfig::default(),
             )),
             startup_recovery_deferred: Arc::new(AtomicBool::new(false)),
+            assistant_child_recovery: Arc::new(Mutex::new(store.pending_assistant_child_starts())),
             bundled_plugin_marketplace_reconciliation: Arc::new(AsyncMutex::new(())),
             event_tx,
             next_execution_id: Arc::new(AtomicU64::new(1)),
             task_send_gates: Arc::new(Mutex::new(HashMap::new())),
+            assistant_child_gates: Arc::default(),
             goal_status_revisions: Arc::new(Mutex::new(HashMap::new())),
             cancelled_pending_sends: Arc::new(Mutex::new(HashMap::new())),
             stand_in_lifecycle_gate: Arc::new(Mutex::new(())),
@@ -1393,6 +1400,18 @@ impl RuntimeWorkRpcHandler {
                 None
             }
         };
+        self.apply_backend_connection_from(request, connection);
+    }
+
+    fn apply_backend_connection_from(
+        &self,
+        request: &mut ExecutionRequest,
+        connection: Option<ConnectionConfig>,
+    ) {
+        if request.is_local_project() {
+            request.clear_backend_credentials();
+            return;
+        }
         // A saved assistant execution profile keeps its model route without its bearer.
         if let Some(connection) = connection.as_ref() {
             runner_cloud_models::restore_stand_in_gateway_credential(request, connection);

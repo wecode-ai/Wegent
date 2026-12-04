@@ -268,6 +268,18 @@ impl RuntimeWorkRpcHandler {
         if let Some(name) = discovered_name {
             current.authenticated_user_name = Some(name);
         }
+        drop(snapshot);
+        if !self
+            .startup_recovery_deferred
+            .load(std::sync::atomic::Ordering::Acquire)
+            && !self
+                .assistant_child_recovery
+                .lock()
+                .expect("assistant recovery poisoned")
+                .is_empty()
+        {
+            self.spawn_startup_worktree_reconciliation();
+        }
         Ok(owner)
     }
 
