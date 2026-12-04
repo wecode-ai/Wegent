@@ -232,11 +232,7 @@ export function useWorkbenchRuntimeTasks({
         isOwnedListedIssue && isSameRuntimeTaskIdentity(current, address)
           ? current?.runtimeHandle?.taskPermissions
           : undefined
-      const needsIssuePermissions =
-        isOwnedListedIssue &&
-        !listed?.runtimeHandle?.taskPermissions &&
-        !address.runtimeHandle?.taskPermissions &&
-        !currentPermissions
+      const needsIssuePermissions = isOwnedListedIssue && !listed?.runtimeHandle?.taskPermissions
       const openingAddress =
         currentPermissions && !address.runtimeHandle?.taskPermissions
           ? {
@@ -254,7 +250,7 @@ export function useWorkbenchRuntimeTasks({
           navigate: true,
         }
       )
-      // Task lists omit inherited Issue permissions. Load them after selecting the conversation.
+      // Inherited permissions can change at the assistant after opening the conversation.
       if (listed && !needsIssuePermissions) return
       const stillOpening = () => {
         const route = parseRuntimeTaskRoute(

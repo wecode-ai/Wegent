@@ -126,9 +126,20 @@ describe('opening an unlisted original task', () => {
       await Promise.all([opening, duplicateOpening])
     })
     expect(state.currentRuntimeTask?.runtimeHandle?.taskPermissions).toEqual(taskPermissions)
-    await act(() => result.current.actions.openRuntimeTask(address))
+    const restored = { permissionMode: 'workspace-write' }
+    const reopeningResponse = Promise.withResolvers<unknown>()
+    readTask.mockImplementationOnce(() => reopeningResponse.promise)
+    const reopening = result.current.actions.openRuntimeTask(address)
     expect(state.currentRuntimeTask?.runtimeHandle?.taskPermissions).toEqual(taskPermissions)
-    expect(readTask).toHaveBeenCalledTimes(1)
+    expect(readTask).toHaveBeenCalledTimes(2)
+    await act(async () => {
+      reopeningResponse.resolve({
+        success: true,
+        task: { ...listed, runtimeHandle: { taskPermissions: restored } },
+      })
+      await reopening
+    })
+    expect(state.currentRuntimeTask?.runtimeHandle?.taskPermissions).toEqual(restored)
   })
 
   it('preserves the exact popup file owner address when its task is already listed', async () => {
