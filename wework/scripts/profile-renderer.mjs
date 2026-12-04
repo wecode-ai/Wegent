@@ -35,6 +35,7 @@ import {
   writeDiagnosticFile,
 } from './ai-verify-devtools.mjs'
 import {
+  beginIdleGcTrace,
   readRendererCatalogActivity,
   readRendererCpuDiagnostics,
   sanitizeRendererCpuProfile,
@@ -1098,15 +1099,27 @@ export function createDesktopScenario({
         const executorPid = await currentExecutorPid(control)
         assert.ok(executorPid, 'The isolated executor did not report its PID')
         sampleCpu = () => cpuSnapshot(pids, executorPid)
+        const idleGcRecording =
+          enforceBudgets && !capture ? await beginIdleGcTrace(resultDir, target, pids) : undefined
         await mark('idle-start')
-        const idleStart = await sampleCpu()
-        for (let i = 0; i < idleSamples; i++) {
-          await sampleHeap('idle')
-          await delay(sampleIntervalMs)
+        let idleStart
+        let idleEnd
+        let idleEndMetrics
+        let idleGcTrace
+        try {
+          idleStart = await sampleCpu()
+          for (let i = 0; i < idleSamples; i++) {
+            await sampleHeap('idle')
+            await delay(sampleIntervalMs)
+          }
+          idleEnd = await sampleCpu()
+          // The trace markers bracket the host CPU snapshots from outside.
+          await idleGcRecording?.markEnd()
+          await mark('idle-end')
+          idleEndMetrics = await readRendererMetrics?.()
+        } finally {
+          idleGcTrace = await idleGcRecording?.finish()
         }
-        const idleEnd = await sampleCpu()
-        await mark('idle-end')
-        const idleEndMetrics = await readRendererMetrics?.()
         const idleMaintenanceEnd = await readStartupMaintenance(control, readCatalogActivity)
         if (measureProcesses) await sampleProcesses('idle')
         assert.ok(
@@ -1302,6 +1315,8 @@ export function createDesktopScenario({
             start: { ...idleStart, ...idleStartMetrics },
             end: { ...idleEnd, ...idleEndMetrics },
           },
+          idleGcTrace:
+            enforceBudgets && !capture ? (idleGcTrace ?? { status: 'unavailable' }) : undefined,
           singleTaskWindow: {
             start: { ...start, ...singleTaskStartMetrics },
             end: { ...end, ...endMetrics },

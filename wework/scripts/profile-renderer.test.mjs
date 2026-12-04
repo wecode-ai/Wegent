@@ -4,9 +4,35 @@ import { expect, test } from 'vitest'
 import { formatRendererThreadTiming, installTurnUpdateProbe } from './profile-renderer.mjs'
 import { concurrentPercent, parseCpuCounters, peakTenSecondCpu } from './profile-renderer-cpu.mjs'
 import {
+  formatIdleGcTrace,
   readRendererCatalogActivity,
   readRendererCpuDiagnostics,
 } from './renderer-profile-diagnostics.mjs'
+
+test('keeps bounded GC timing for the measured idle renderer and strips trace arguments', () => {
+  const start = { pid: 10, name: 'wework-profile:idle-gc-start', ph: 'I', ts: 100 }
+  const end = { pid: 10, name: 'wework-profile:idle-gc-end', ph: 'I', ts: 200 }
+  const gc = { name: 'V8.GC_SCAVENGER', ph: 'X', pid: 10, tid: 3, ts: 120, dur: 5 }
+  const traceEvents = [
+    { ...start, pid: 20 },
+    start,
+    { ...gc, pid: 20 },
+    { ...gc, ts: 90 },
+    { ...gc, ts: 200 },
+    ...Array.from({ length: 257 }, () => ({ ...gc, args: { private: true } })),
+    end,
+  ]
+  const result = formatIdleGcTrace({ traceEvents }, [10])
+  expect(result).toMatchObject({
+    status: 'recorded',
+    rendererPid: 10,
+    windowUs: { start: 100, end: 200 },
+    eventsTruncated: true,
+  })
+  expect(result.events).toHaveLength(256)
+  expect(result.events[0]).toEqual({ name: gc.name, tid: 3, ts: 120, dur: 5 })
+  expect(formatIdleGcTrace({ traceEvents: [start] }, [10])).toEqual({ status: 'missing-window' })
+})
 
 test('distinguishes disabled CDP counters from reported renderer CPU diagnostics', async () => {
   expect(await readRendererCpuDiagnostics(async () => ({ metrics: [] }))).toMatchObject({

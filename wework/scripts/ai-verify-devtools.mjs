@@ -53,14 +53,23 @@ export async function readLocalSourceMap(
   return readFile(path, 'utf8')
 }
 
-export async function readProtocolStream(command, handle) {
+export async function readProtocolStream(
+  command,
+  handle,
+  { maxBytes = Infinity, maxReads = Infinity } = {}
+) {
   const chunks = []
+  let bytes = 0
   try {
-    for (;;) {
-      const part = await command('IO.read', { handle, size: 1024 * 1024 })
-      chunks.push(Buffer.from(part.data, part.base64Encoded ? 'base64' : 'utf8'))
+    for (let reads = 0; reads < maxReads; reads += 1) {
+      const part = await command('IO.read', { handle, size: Math.min(maxBytes, 1024 * 1024) })
+      const chunk = Buffer.from(part.data, part.base64Encoded ? 'base64' : 'utf8')
+      bytes += chunk.length
+      if (bytes > maxBytes) throw new Error('DevTools stream exceeded its size budget')
+      chunks.push(chunk)
       if (part.eof) return Buffer.concat(chunks).toString('utf8')
     }
+    throw new Error('DevTools stream exceeded its read budget')
   } finally {
     await command('IO.close', { handle })
   }

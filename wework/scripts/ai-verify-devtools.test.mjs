@@ -457,4 +457,22 @@ describe('DevTools evidence analysis', () => {
     ).toBe('hi')
     expect(calls).toEqual(['IO.read', 'IO.close'])
   })
+
+  test.each([
+    ['size', { data: '12345', eof: true }],
+    ['read', { data: '', eof: false }],
+  ])('closes the trace stream when it exceeds the %s budget', async (budget, chunk) => {
+    const calls = []
+    await expect(
+      readProtocolStream(
+        async method => {
+          calls.push(method)
+          return chunk
+        },
+        'trace',
+        { maxBytes: 4, maxReads: 1 }
+      )
+    ).rejects.toThrow(`exceeded its ${budget} budget`)
+    expect(calls).toEqual(['IO.read', 'IO.close'])
+  })
 })
