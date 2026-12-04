@@ -55,9 +55,13 @@ COPY shared /app/shared
 COPY chat_shell /app/chat_shell
 COPY knowledge_engine /app/knowledge_engine
 
-# Copy pyproject.toml and install dependencies
-COPY backend/pyproject.toml /app/backend/pyproject.toml
-RUN cd /app/backend && uv pip install --system --no-cache -r pyproject.toml
+# Install runtime dependencies from the checked-in lockfile.
+COPY backend/pyproject.toml backend/uv.lock /app/backend/
+RUN cd /app/backend \
+    && uv export --frozen --no-dev --no-emit-project --format requirements.txt \
+        --output-file /tmp/backend-runtime-requirements.txt --quiet \
+    && uv pip install --system --no-cache -r /tmp/backend-runtime-requirements.txt \
+    && rm /tmp/backend-runtime-requirements.txt
 
 # Copy application code
 COPY backend /app
