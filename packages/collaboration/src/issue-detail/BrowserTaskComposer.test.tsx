@@ -517,6 +517,7 @@ describe('browser adapter for the PC task composer', () => {
       })
     }
     await openSkills()
+    expect(readCatalog).toHaveBeenCalledWith({ deviceId: 'device-1', taskId: 'task-1' }, true)
     await click('switch')
     await openSkills()
     expect(readCatalog).toHaveBeenLastCalledWith({ deviceId: 'device-1', taskId: 'task-2' }, true)
