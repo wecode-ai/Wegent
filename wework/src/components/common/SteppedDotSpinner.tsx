@@ -207,7 +207,8 @@ function attachSteppedDotSpinner(element: HTMLSpanElement | null) {
 
   return () => {
     observer?.unobserve(element)
-    for (const animation of readOwnedAnimations(spinner)) animation.cancel()
+    spinner.element.dataset.animationRunning = 'false'
+    for (const animation of readOwnedAnimations(spinner)) animation.pause()
     mountedSpinners.delete(element)
     visibleSpinners.delete(element)
     syncClock()
