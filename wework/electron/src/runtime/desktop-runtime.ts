@@ -292,6 +292,7 @@ export class DesktopRuntime {
     if (this.lifecycleGeneration !== generation) return
     try {
       if (this.executorUnavailable) await this.startExecutor(generation)
+      if (this.lifecycleGeneration !== generation) return
       await this.startCoreDsh()
     } catch (error) {
       if (this.lifecycleGeneration === generation) this.coreDsh = null
@@ -324,7 +325,7 @@ export class DesktopRuntime {
 
   private async startExecutor(generation: number): Promise<ManagedExecutorHandle | null> {
     try {
-      const executor = await this.prepareExecutor()
+      const executor = await this.prepareExecutor(generation)
       if (this.lifecycleGeneration !== generation) return null
       if (!executor && this.options.requireExecutor)
         throw new Error('The selected release requires a managed Executor')
@@ -339,11 +340,13 @@ export class DesktopRuntime {
     }
   }
 
-  private async prepareExecutor(): Promise<ManagedExecutorHandle | null> {
-    if (this.executor) throw new Error('The previous managed Executor shutdown is unconfirmed')
+  private async prepareExecutor(generation: number): Promise<ManagedExecutorHandle | null> {
+    if (this.executor) {
+      await this.stopExecutor(this.executor)
+      if (this.lifecycleGeneration !== generation) return null
+    }
     const executorPath = this.options.environment.WEWORK_EXECUTOR_PATH?.trim()
     if (!executorPath) return null
-    const generation = this.lifecycleGeneration
     await assertExecutorWorkbenchCompatibility(this.options.environment)
     if (this.lifecycleGeneration !== generation) return null
     const deviceId = await this.resolveDesktopDeviceId()

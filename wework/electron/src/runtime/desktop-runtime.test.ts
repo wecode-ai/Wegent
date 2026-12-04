@@ -206,6 +206,28 @@ describe('DesktopRuntime lifecycle generation', () => {
     await expect(runtime.stop()).rejects.toThrow('Executor exit was not confirmed')
   })
 
+  test('retries required executor startup after the previous shutdown is confirmed', async () => {
+    const previous = new FakeExecutor()
+    const replacement = new FakeExecutor()
+    const createExecutor = vi.fn().mockReturnValueOnce(previous).mockReturnValue(replacement)
+    const stop = vi.spyOn(previous, 'stop').mockRejectedValue(new Error('Exit is unconfirmed'))
+    const runtime = createRuntime(
+      { ...EXTERNAL_DSH, WEWORK_EXECUTOR_PATH: '/executor' },
+      { createExecutor, requireExecutor: true }
+    )
+    await runtime.start()
+    await expect(runtime.stop()).rejects.toThrow('Exit is unconfirmed')
+    await expect(runtime.start()).rejects.toThrow('Exit is unconfirmed')
+    expect(createExecutor).toHaveBeenCalledOnce()
+
+    stop.mockResolvedValue(undefined)
+    await runtime.start()
+    expect(runtime.state()).toMatchObject({ ready: true })
+    expect(runtime.state().executorUnavailable).toBeUndefined()
+    expect(createExecutor).toHaveBeenCalledTimes(2)
+    await runtime.stop()
+  })
+
   test.each(['pending', 'failed'])(
     'opens Core while initial local model synchronization is %s',
     async state => {

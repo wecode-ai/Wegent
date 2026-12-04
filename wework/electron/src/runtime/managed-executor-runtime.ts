@@ -1,4 +1,5 @@
 import { randomBytes, randomUUID } from 'node:crypto'
+import type { ChildProcess } from 'node:child_process'
 import { homedir } from 'node:os'
 import { rm } from 'node:fs/promises'
 import { createConnection } from 'node:net'
@@ -25,6 +26,7 @@ export class ManagedExecutorRuntime {
   private readonly process: RuntimeSupervisor
   private ownerSocket: Socket | null = null
   private stopPromise: Promise<void> | null = null
+  private gracefulShutdownChild: ChildProcess | null = null
 
   constructor(private readonly options: ManagedExecutorRuntimeOptions) {
     this.endpoint = localExecutorEndpoint()
@@ -96,15 +98,21 @@ export class ManagedExecutorRuntime {
   }
 
   stop(): Promise<void> {
-    // A subsequent release shutdown must still see an unconfirmed exit.
-    this.stopPromise ??= this.stopOwnedProcess()
-    return this.stopPromise
+    if (!this.stopPromise) {
+      this.stopPromise = this.stopOwnedProcess()
+      return this.stopPromise
+    }
+    // Recover from a timed-out wait only if that exact executor confirmed shutdown.
+    return this.gracefulShutdownChild?.exitCode === 0
+      ? this.stopPromise.catch(() => {})
+      : this.stopPromise
   }
 
   private async stopOwnedProcess(): Promise<void> {
     const owner = this.ownerSocket
     this.ownerSocket = null
     if (process.platform === 'win32' && owner) {
+      this.gracefulShutdownChild = this.process.current()
       await this.process.stop({
         request: () => owner.destroy(),
         // Allow the executor's Job wait and Tokio shutdown budgets to elapse.
