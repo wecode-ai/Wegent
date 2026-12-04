@@ -6555,6 +6555,8 @@
       "loading_connections": "Loading available apps…",
       "connection_unavailable": "Connection unavailable. Check the plugin and execution device.",
       "connection_status_unchecked": "Open to check account",
+      "connection_dependency_installed": "Plugin installed",
+      "connection_checking_account": "Checking account…",
       "connection_status_dependency_missing": "Required plugin is not installed",
       "connection_status_dependency_disabled": "Required plugin is disabled",
       "connection_status_dependency_incompatible": "Required plugin version is incompatible",

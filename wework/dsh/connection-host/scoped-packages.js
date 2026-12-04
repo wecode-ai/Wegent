@@ -45,7 +45,12 @@ export function createScopedPackages(providerPrefix = temporaryProviderPrefix) {
         signal: lifetime.signal,
       })
       try {
-        const catalog = await worker.call('catalog', undefined, undefined, lifetime.signal)
+        const catalog = await worker.call(
+          'catalog',
+          undefined,
+          { checkAccounts: false },
+          lifetime.signal
+        )
         if (lifetime.signal.aborted) throw unavailable()
         const prefix = providerPrefix(scope, options.sha256)
         const entries = catalog.map(provider => ({

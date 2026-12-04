@@ -126,9 +126,14 @@ pub(super) async fn connect_source(
         .ok_or("providerId is required")?;
     let kind = arguments["kind"].as_str().ok_or("kind is required")?;
     let scope = scope(identity);
-    let catalog = call_scoped("catalog", None, json!({}), Some(&scope))
-        .await
-        .map_err(|error| format!("{}: {}", error.code, error.message))?;
+    let catalog = call_scoped(
+        "catalog",
+        None,
+        json!({"providerId":provider}),
+        Some(&scope),
+    )
+    .await
+    .map_err(|error| format!("{}: {}", error.code, error.message))?;
     let status = provider_status(&catalog, provider, kind)?;
     if status["status"] != "ready" {
         return Ok(status);
