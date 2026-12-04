@@ -8,7 +8,11 @@ import {
 } from '@/api/personalStandIn'
 import { TemporaryChatPanel } from '@/components/layout/workspace-panels/TemporaryChatPanel'
 import { Tooltip } from '@/components/ui/tooltip'
-import { standInOrigin, standInState } from '@/features/notifications/standInNotifications'
+import {
+  standInIndependentIssueOrigin,
+  standInOrigin,
+  standInState,
+} from '@/features/notifications/standInNotifications'
 import { useStableEvent } from '@/features/workbench/useStableEvent'
 import { useTranslation } from '@/hooks/useTranslation'
 import type { WorkspaceNavigationDetail } from '@/lib/navigation'
@@ -438,14 +442,17 @@ export function StandInOverviewPage({
     work => work.roleId === activityRoleId && (work.messageCount > 0 || work.task)
   )
   const items = mergeStandInWorkItems(taskReminderItems, inbox.items, deviceId, props.projects)
-    .filter(
-      item =>
+    .filter(item => {
+      const issue = standInIndependentIssueOrigin(item) ?? standInOrigin(item)
+      if (typeof issue?.userId === 'number' && issue.userId !== props.userId) return false
+      return (
         standInWorkRole(item) === activityRoleId &&
         (item.address.deviceId === deviceId ||
           (roleId &&
             role?.previousExecutionDevices?.includes(item.address.deviceId) &&
-            standInOrigin(item)?.userId === props.userId))
-    )
+            issue?.userId === props.userId))
+      )
+    })
     .sort((a, b) => standInState(b).updatedAt.localeCompare(standInState(a).updatedAt))
   const identityTaskId = standInConversationTaskId(props.userId, roleId)
   const aliases = getUnambiguousWorkbenchDeviceAliases(props.devices)
@@ -632,7 +639,7 @@ export function StandInOverviewPage({
         label: t('standIn.workspace.learning_report.title'),
         content: (
           <StandInGhostRevisionPanel
-            key={JSON.stringify([saved.userId, reportDeviceId, saved.version, roleId])}
+            key={JSON.stringify([saved.userId, reportDeviceId, roleId])}
             api={api}
             userId={saved.userId}
             deviceId={reportDeviceId}
@@ -1293,7 +1300,7 @@ export function StandInOverviewPage({
                           : 'standIn.workspace.role_profile'
                     )}
                     data-testid="stand-in-profile-panel"
-                    className="absolute inset-y-0 right-0 z-20 w-full overflow-y-auto border-l border-border bg-background shadow-lg md:max-w-lg"
+                    className={`absolute inset-y-0 right-0 z-20 w-full border-l border-border bg-background shadow-lg md:max-w-lg ${(cloudProfileOnly && definition) || (profile === 'memory' && api && saved) ? 'overflow-y-auto' : 'overflow-clip'}`}
                   />
                 }
               >

@@ -131,9 +131,41 @@ export function createAccountPackages(inventory) {
         return owner === accountKey && find(options.providerId) === item ? page : []
       }
       if ((await currentOwner()) !== owner) return []
-      return [...active.values()].flatMap(item =>
-        item.alive() && desired.get(item.key) === item.checksum ? item.catalog : []
+      const current = [...active.values()].filter(
+        item => item.alive() && desired.get(item.key) === item.checksum
       )
+      if (options.checkAccounts === false) return current.flatMap(item => item.catalog)
+      const accountKey = owner
+      const pages = await Promise.all(
+        current.map(async item => {
+          // Preserve the legacy full catalog's activation snapshot without
+          // checking every provider when the account directory is opened.
+          item.checkedCatalog ??= (async () => {
+            if (!(await isAuthorized(item, accountKey))) {
+              await retire(item)
+              return []
+            }
+            const checked = await item.packages.catalog(scope)
+            if (checked.length === item.catalog.length) return checked
+            // Worker failures can leave the checked page incomplete. Keep the
+            // directory entry discoverable and retry the check on the next read.
+            item.checkedCatalog = undefined
+            return item.catalog
+          })().catch(error => {
+            item.checkedCatalog = undefined
+            console.warn('[wework-connections] account package check failed', {
+              code: error.code ?? 'connection_package_unavailable',
+            })
+            return []
+          })
+          const page = await item.checkedCatalog
+          return active.get(item.key) === item && desired.get(item.key) === item.checksum
+            ? page
+            : []
+        })
+      )
+      const authenticatedOwner = await currentOwner()
+      return authenticatedOwner === accountKey && owner === accountKey ? pages.flat() : []
     },
     has: id => Boolean(find(id)),
     async call(id, method, input, signal) {

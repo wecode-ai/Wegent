@@ -192,6 +192,15 @@ function resolveScenarioValue(value: unknown, request: ModelRequest | null): unk
   if (typeof value === 'string') {
     const match = value.match(/^\$scenario\.agent_id:(\d+)$/)
     if (match) return scenarioAgentIds(request)[Number(match[1])] ?? value
+    const skill = value.match(/^\$scenario\.read_configured_skill:([a-z0-9-]+)$/)?.[1]
+    if (skill) {
+      const path = getRequestText(request).match(
+        new RegExp(`For the configured Skill ${skill}, read and follow ("[^"\n]+")`)
+      )?.[1]
+      if (!path) throw new Error(`Configured Skill path missing for ${skill}`)
+      const file: string = JSON.parse(path)
+      return "cat -- '" + file.replaceAll("'", "'\\''") + "'"
+    }
   }
   return value
 }

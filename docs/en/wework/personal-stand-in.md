@@ -96,6 +96,14 @@ Work that depends on earlier results shows **Waiting for prerequisites**. When t
 
 Choose **Cancel branch** to stop one branch and its subtasks while the other branches continue. Choose **Cancel delegation** to stop every unfinished branch in the request. Completed results remain available. If the execution device is offline, the card shows **Waiting for device to confirm cancellation**.
 
+<a id="routine-issue-delegation"></a>
+
+### Routine Issue delegation
+
+In **My assistants → select an assistant → Assistant details → Manage assistant → Execution environment → Routine Issue delegation**, select other enabled assistants (up to 64) and click **Save**. The default assistant and added assistants support this setting. Save a device change before configuring delegation on that device. The assistant owner edits the grant directly.
+
+Connected board Issues can be delegated automatically for summaries, classification, and status summaries. Specialists use tool-free text execution. Other work needs owner intervention. Open the associated Issue conversation from **Tasks and delegations** to see progress and results.
+
 <a id="role-execution-device"></a>
 
 ## Assistant settings
@@ -263,9 +271,9 @@ If the current model is unavailable, select **Reload models** in the chat. When 
 
 ## Assistant task permissions
 
-Open **My assistants → select an assistant → Assistant details → Manage assistant → Execution environment**. Under **Default task permissions**, choose **Read-only**, **Workspace**, or **Full access**, then save. Assistants created through **Add assistant** default to Full access with manual confirmation for risky commands. Manually switching to Full access uses the same confirmation and command approval options as ordinary conversations.
+Open **My assistants → select an assistant → Assistant details → Manage assistant → Execution environment**. Under **Default task permissions**, choose **Read-only**, **Workspace**, or **Full access**, then save. Assistants created through **Add assistant** default to Full access with manual confirmation for risky commands. The Full access confirmation preselects **Run risky commands automatically**. You can choose manual confirmation or AI review before saving.
 
-When an assistant creates a Codex task for work you initiate, the task starts with the assigned assistant’s saved mode. Open the full task conversation to change its mode in the composer. The change takes effect starting with the next turn you submit. Resolve approvals for the current turn in their original cards. Existing delegations without a selection default to read-only. Background follow-ups and work triggered by an Issue, connection, or calendar use their own execution policies.
+When an assistant creates a Codex task for work you initiate, the task starts with the assigned assistant’s saved mode. Open the full task conversation to change its mode in the composer. The change takes effect starting with the next turn you submit. Resolve approvals for the current turn in their original cards. Existing delegations without a selection default to read-only. In an assistant’s Issue conversation, new turns you send use its configured default task permissions unless you set permissions for that conversation. Project assignments, automatic mentions, background follow-ups, and work triggered by connections or calendars use their own execution policies.
 
 Moving an assistant to another execution device resets its default task permissions to Read-only on the receiving device. Save the move, then open the assistant on that device to choose its default task permissions.
 

@@ -133,7 +133,7 @@ fn remove_managed_servers(servers: &mut BTreeMap<String, Value>) {
     servers.retain(|name, _| !is_managed_server(name));
 }
 
-fn is_managed_server(name: &str) -> bool {
+pub(super) fn is_managed_server(name: &str) -> bool {
     matches!(
         name,
         crate::task_runtime::mcp::SPACE_MCP_SERVER_NAME

@@ -144,6 +144,78 @@ fn global_mcp_backend_context_rebinds_without_argv_credentials() {
 }
 
 #[test]
+fn coordinate_manual_team_keeps_explicit_mcp_without_loading_device_registry() {
+    let _environment = environment::LaunchEnvironment::new();
+    let path = crate::local::capabilities::default_manifest_path();
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(
+        path,
+        json!({"version": 2, "mcps": {
+            "device-only": {"server": {"url": "https://example.test/device"}}
+        }})
+        .to_string(),
+    )
+    .unwrap();
+    let root_grant = json!({
+        "name": "team", "url": "https://example.test/team",
+        "headers": {"X-Grant": "lead"}, "default_tools_approval_mode": "prompt"
+    });
+    let member_grant = json!({
+        "name": "team", "url": "https://example.test/member",
+        "defaultToolsApprovalMode": "writes"
+    });
+    let mut request = ExecutionRequest {
+        bot: json!([
+            {"native_capability_scope": "bot", "capability_mode": "manual", "mcp_servers": [root_grant.clone()]},
+            {"name":"planner","capability_mode": "manual", "mcp_servers": [member_grant]},
+            {"name":"reviewer","capability_mode": "manual", "mcp_servers": [root_grant]}
+        ]),
+        mcp_servers: vec![json!({"name":"ambient","url":"https://example.test/ambient"})],
+        ..Default::default()
+    };
+    request.extra.insert("mode".into(), json!("coordinate"));
+
+    let mut launch = CodexLaunchConfig::default();
+    super::mcp_config::configure_task_mcp(&request, &mut launch).unwrap();
+
+    assert!(launch.thread_config.contains_key("mcp_servers.team"));
+    assert!(!launch.thread_config.contains_key("mcp_servers.device-only"));
+    assert!(!launch.thread_config.contains_key("mcp_servers.ambient"));
+    let mut config = launch.thread_config.clone();
+    super::mcp_config::consolidate_thread_config(&mut config);
+    let servers = config["mcp_servers"].as_object().unwrap();
+    let alias = servers.keys().find(|name| name.as_str() != "team").unwrap();
+    assert_eq!(servers.len(), 2);
+    assert_eq!(servers["team"]["http_headers"]["X-Grant"], "lead");
+    assert_eq!(servers["team"]["default_tools_approval_mode"], "prompt");
+    assert_eq!(servers[alias]["url"], "https://example.test/member");
+    assert!(servers[alias].get("http_headers").is_none());
+    assert_eq!(servers[alias]["default_tools_approval_mode"], "writes");
+    let roles = tempfile::tempdir().unwrap();
+    coordinate_role_overrides(&request, roles.path()).unwrap();
+    let planner = fs::read_dir(roles.path().join("wegent-team-roles"))
+        .unwrap()
+        .map(|entry| fs::read_to_string(entry.unwrap().path()).unwrap())
+        .find(|text| text.contains(alias));
+    assert!(planner.is_some());
+
+    // A fresh admission compiles the remaining grants and replaces the whole
+    // native table rather than retaining the removed alias.
+    request.bot[1]["mcp_servers"] = json!([]);
+    let mut resumed = CodexLaunchConfig::default();
+    super::mcp_config::configure_task_mcp(&request, &mut resumed).unwrap();
+    super::mcp_config::consolidate_thread_config(&mut resumed.thread_config);
+    assert_eq!(
+        resumed.thread_config["mcp_servers"]
+            .as_object()
+            .unwrap()
+            .len(),
+        1
+    );
+    assert!(resumed.thread_config["mcp_servers"].get(alias).is_none());
+}
+
+#[test]
 fn provider_switch_boundary_uses_a_trusted_developer_item() {
     let mut request = ExecutionRequest::default();
     request
@@ -2812,10 +2884,60 @@ fn thread_collaboration_mode_update_params_skips_missing_mode() {
 }
 
 #[test]
+fn coordinate_role_overrides_reject_uncompiled_grants_before_writing_roles() {
+    let home = tempfile::tempdir().unwrap();
+    let mut request = ExecutionRequest {
+        bot: json!([
+            {
+                "name": "leader",
+                "mcp_servers": [{"name": "leader-connector", "type": "http"}]
+            },
+            {"id": 7, "name": "planner", "shell_type": "Codex", "mcp_servers": []}
+        ]),
+        ..Default::default()
+    };
+    request.extra.insert("mode".into(), json!("coordinate"));
+
+    let error = coordinate_role_overrides(&request, home.path()).unwrap_err();
+
+    assert!(error.contains("Recompile this Team request"));
+    assert!(!home.path().join("wegent-team-roles").exists());
+}
+
+#[test]
+fn coordinate_role_overrides_reject_exclusive_resource_grants() {
+    let home = tempfile::tempdir().unwrap();
+    let mut request = ExecutionRequest {
+        bot: json!([
+            {"native_capability_scope":"bot"},
+            {"name":"planner","exclusive_resources":["private-mcp"],
+             "mcp_servers":[{"name":"private-mcp","url":"https://example.test/mcp"}]}
+        ]),
+        ..Default::default()
+    };
+    request.extra.insert("mode".into(), json!("coordinate"));
+
+    let error = coordinate_role_overrides(&request, home.path()).unwrap_err();
+    assert!(error.contains("exclusive resources"));
+    assert!(!home.path().join("wegent-team-roles").exists());
+    assert!(runtime_capabilities::collect_request_mcp_servers(&request).is_err());
+}
+
+#[test]
 fn coordinate_roles_keep_their_snapshot_across_model_and_prompt_changes() {
     let home = tempfile::tempdir().unwrap();
     let mut request = ExecutionRequest {
-        bot: json!([{"name":"primary"}, {"id":7, "name":"Code Reviewer", "system_prompt":"first", "shell_type":"Codex", "agent_config":{"env":{"model_id":"review-model"}}}]),
+        bot: json!([
+            {
+                "name":"primary", "native_capability_scope":"bot",
+                "skills":["review", "plan"], "preload_skills":["plan"]
+            },
+            {
+                "id":7, "name":"Code Reviewer", "system_prompt":"first",
+                "shell_type":"Codex", "agent_config":{"env":{"model_id":"review-model"}},
+                "skills":["review", "plan"], "preload_skills":["review", "ungranted"]
+            }
+        ]),
         ..Default::default()
     };
     request.extra.insert("mode".into(), json!("coordinate"));
@@ -2845,6 +2967,9 @@ fn coordinate_roles_keep_their_snapshot_across_model_and_prompt_changes() {
     let initial = contents();
     assert_eq!(initial.len(), 1);
     assert!(initial[0].contains("review-model"));
+    assert!(initial[0].contains("Prioritize these configured Team skills"));
+    assert!(initial[0].contains("- review"));
+    assert!(!initial[0].contains("ungranted"));
     request.bot[1]["system_prompt"] = json!("second");
     assert_ne!(
         coordinate_role_overrides(&request, home.path()).unwrap(),
