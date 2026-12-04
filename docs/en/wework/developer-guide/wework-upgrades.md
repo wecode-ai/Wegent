@@ -190,6 +190,8 @@ Suite v25 selects acceptance using native metadata and observed formats. Every s
 
 `upgrade-edge-result.json` records native storage modes and the required stages. Real model HTTP requests authenticate saved secrets. Cloud credentials must decrypt and produce verifiable device signatures; these do not certify real server login or refresh. Missing stages, legacy mutations, repeated import or failed authentication block production edges. Windows independently verifies `app-rollback`; macOS arm64 runs the complete recovery group and x64 retains architecture equivalence. Personal credentials stay outside snapshots and historical packages remain immutable.
 
+On Windows, the executor assigns each Codex app-server to a Job Object before it runs. Explicit shutdown waits for every process in the job to exit, and Windows terminates those processes if the executor exits unexpectedly. MCP executables running from the old release slot then release their files so preparing another update after rollback can remove the slot.
+
 ## Release lifecycle
 
 ### macOS installation and Dock identity

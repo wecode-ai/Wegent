@@ -101,6 +101,20 @@ impl ProcessTreeGuard {
             kill_windows_process_tree(pid);
         }
     }
+
+    #[cfg(windows)]
+    pub async fn terminate_and_wait(&mut self) -> std::io::Result<()> {
+        let Some(job) = &self.job else {
+            self.terminate();
+            return Ok(());
+        };
+        job.terminate()?;
+        // An exited root does not prove that its descendants released their files.
+        job.wait_until_empty().await?;
+        self.pid = None;
+        self.job = None;
+        Ok(())
+    }
 }
 
 impl Drop for ProcessTreeGuard {

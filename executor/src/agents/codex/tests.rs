@@ -1314,6 +1314,67 @@ fn persistent_app_server_uses_codex_deferred_mcp_tools() {
 }
 
 #[cfg(windows)]
+#[test]
+fn codex_windows_file_holder() {
+    use std::os::windows::fs::OpenOptionsExt;
+
+    let Some(root) = env::var_os("WEWORK_TEST_CODEX_FILE_HOLDER") else {
+        return;
+    };
+    let root = PathBuf::from(root);
+    if env::var_os("WEWORK_TEST_CODEX_HOLD_FILE").is_none() {
+        let _child = std::process::Command::new(env::current_exe().unwrap())
+            .args(["--exact", "agents::codex::tests::codex_windows_file_holder"])
+            .env("WEWORK_TEST_CODEX_HOLD_FILE", "1")
+            .spawn()
+            .unwrap();
+        return;
+    }
+    let _held = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .open(root.join("relay.exe"))
+        .unwrap();
+    fs::write(root.join("held"), []).unwrap();
+    std::thread::park_timeout(Duration::from_secs(15));
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn stopping_codex_releases_file_held_by_mcp_after_app_server_exit() {
+    let root = tempfile::tempdir().unwrap();
+    let relay = root.path().join("relay.exe");
+    fs::write(&relay, []).unwrap();
+    let mut command = Command::new(env::current_exe().unwrap());
+    command
+        .args(["--exact", "agents::codex::tests::codex_windows_file_holder"])
+        .env("WEWORK_TEST_CODEX_FILE_HOLDER", root.path())
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    let mut child = CodexAppServerChild::spawn(&mut command, None)
+        .await
+        .unwrap();
+    let status = timeout(Duration::from_secs(5), child.wait())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(status.success());
+    timeout(Duration::from_secs(5), async {
+        while !root.path().join("held").is_file() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the tool should acquire an exclusive handle after startup");
+    fs::remove_file(&relay).expect_err("the live tool should prevent removing the file");
+
+    child.kill().await.unwrap();
+    fs::remove_file(&relay)
+        .expect("stopping Codex should release the tool's file after the app-server has exited");
+}
+
+#[cfg(windows)]
 #[tokio::test]
 async fn codex_app_server_starts_beyond_windows_max_path() {
     use std::os::windows::ffi::OsStrExt;
@@ -1339,6 +1400,7 @@ async fn codex_app_server_starts_beyond_windows_max_path() {
         &config,
         Some(CodexAuthMode::WeworkRouter),
     )
+    .await
     .unwrap();
     let status = tokio::time::timeout(Duration::from_secs(10), child.wait())
         .await

@@ -153,6 +153,8 @@ Home 显式设置的原生目录保持有效；本机目录不增加常驻进程
 
 `upgrade-edge-result.json` 记录原生存储模式及各阶段结果。真实模型 HTTP 请求验证保存的密钥；云设备凭据须解密并完成可验证签名，但不能替代真实服务器登录/刷新验收。缺少必要阶段、旧文件被改写、重复导入或鉴权失败均阻止正式升级边。Windows 在同一 `app-rollback` 独立验证；macOS arm64 运行完整恢复组，x64 沿用架构等价规则。个人凭据不进入快照，不修改历史交付包。
 
+Windows 上，Executor 在 Codex app-server 开始运行前将它加入 Job Object。显式停止等待 Job 内的进程全部退出，Executor 异常退出时由 Windows 回收 Job 内的进程。这样从旧版本目录运行的 MCP 程序会释放文件，回退后再次准备升级时可以清理旧目录。
+
 ## 三层测试，分别维护
 
 ### macOS 安装路径与 Dock 身份
