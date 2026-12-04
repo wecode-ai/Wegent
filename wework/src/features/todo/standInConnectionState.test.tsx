@@ -30,6 +30,8 @@ import {
 import { useStandInInbox } from './useStandInInbox'
 import { useStandInInstance } from './useStandInInstance'
 import { createStandInInstanceSource } from './standInInstanceSource'
+import { createStandInDeviceCatalog } from './standInAccountDevices'
+import { getStandInAccountStopIntent } from './standInLocalInstanceSource'
 import { effectiveProjectSource, updateProjectSource, type ProjectSource } from './standInProjects'
 import { parseStandInEntry } from './standInEntry'
 import { newStandInRole } from '@/api/personalStandIn'
@@ -264,6 +266,69 @@ const makeAccount = (environmentId?: string, revision = 'rev-1'): PersonalAssist
   ],
 })
 
+it('preserves first stop intent and ambiguous alias matching while indexing the current catalog', () => {
+  const route = (deviceId: string): NonNullable<DeviceInfo['runtime_routes']>[number] => ({
+    kind: 'cloud-relay',
+    device_id: deviceId,
+    runtime_device_id: deviceId,
+    status: 'online',
+  })
+  let listed = [
+    { ...cloudDevice('cloud-1'), runtime_routes: [route('shared'), route('route-only')] },
+    { ...cloudDevice('cloud-2'), runtime_routes: [route('shared')] },
+    { ...cloudDevice('duplicate'), id: 3, runtime_instance_id: 'runtime-3' },
+    { ...cloudDevice('duplicate'), id: 4, runtime_instance_id: 'runtime-4' },
+  ]
+  let currentAccount = {
+    ...makeAccount('cloud-1'),
+    stopIntents: [
+      { deviceId: 'shared', requestId: 'first' },
+      { deviceId: 'cloud-1', requestId: 'second' },
+      { deviceId: 'unknown', requestId: 'unknown' },
+      { deviceId: 'duplicate', requestId: 'ambiguous' },
+    ],
+  }
+  const catalog = createStandInDeviceCatalog()
+  const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+  try {
+    catalog.observe(listed, undefined, 'local')
+    expect(catalog.available('cloud-1')).toBe(true)
+    expect(catalog.available('route-only')).toBe(false)
+    for (const target of [
+      'cloud-1',
+      'cloud-2',
+      'route-only',
+      'shared',
+      'duplicate',
+      'unknown',
+      'missing',
+    ]) {
+      expect(catalog.stopIntent(currentAccount, target)).toBe(
+        getStandInAccountStopIntent(currentAccount, target, listed)
+      )
+    }
+    expect(catalog.stopIntent(currentAccount, 'cloud-1')?.requestId).toBe('first')
+    currentAccount = { ...currentAccount, stopIntents: [...currentAccount.stopIntents].reverse() }
+    expect(catalog.stopIntent(currentAccount, 'cloud-1')).toBe(
+      getStandInAccountStopIntent(currentAccount, 'cloud-1', listed)
+    )
+    const selected = { deviceId: 'cloud-1', configuredDevice: 'cloud-1' }
+    listed = [
+      { ...listed[0], runtime_routes: [...listed[0].runtime_routes!].reverse() },
+      ...listed.slice(1),
+    ]
+    expect(catalog.observe(listed, selected, 'local')).toBe(false)
+    listed = [{ ...listed[0], runtime_routes: [route('route-only')] }, ...listed.slice(1)]
+    expect(catalog.observe(listed, selected, 'local')).toBe(true)
+    expect(catalog.stopIntent(currentAccount, 'cloud-1')).toBe(
+      getStandInAccountStopIntent(currentAccount, 'cloud-1', listed)
+    )
+  } finally {
+    catalog.reset()
+    warn.mockRestore()
+  }
+})
+
 const makeBindingStore = () => {
   const stoppingTargets = new Set<string>()
   const generations: Record<string, number> = {}
@@ -481,6 +546,139 @@ it.each([1, 5])(
       expect(lifecycle).not.toHaveBeenCalled()
     } finally {
       identity.resolve({ deviceId: 'local' })
+      unsubscribe()
+      await Promise.resolve()
+    }
+  }
+)
+
+it('retains the first account read across equivalent and unrelated device catalog notifications', async () => {
+  const currentAccount = makeAccount('cloud-1')
+  const profile = { userId: 1, executionDeviceId: 'cloud-1', version: 1, roles: [] }
+  const pending = Array.from({ length: 3 }, () => Promise.withResolvers<StandInInstanceBinding>())
+  const started = Array.from({ length: 3 }, () => Promise.withResolvers<void>())
+  let reads = 0
+  const lifecycle = vi.fn<StandInExecutorApi['lifecycle']>()
+  const services = {
+    standInApi: {
+      personalGet: async () => profile,
+      lifecycle,
+      binding: async () => {
+        const index = reads++
+        started[index]?.resolve()
+        return pending[index]?.promise ?? { version: 0, status: 'unbound', target: null }
+      },
+    },
+    personalAssistantAccountApi: { get: async () => currentAccount },
+    getLocalRuntimeSidebarIdentity: async () => ({ deviceId: 'local' }),
+  } as unknown as WorkbenchServices
+  const source = createStandInInstanceSource({
+    services,
+    api: services.standInApi,
+    userId: 1,
+    backendUrl: account.backendUrl,
+    accountMode: true,
+    accountNavigationOnly: true,
+  })
+  let observedDevices = [cloudDevice('cloud-1'), cloudDevice('cloud-2')]
+  const owner = () => ({
+    account: currentAccount,
+    active: true,
+    connected: true,
+    devices: observedDevices,
+  })
+  const listener = () => {}
+  let unsubscribe = source.subscribe(owner(), listener)
+  try {
+    await started[0].promise
+    observedDevices = [...observedDevices]
+    unsubscribe()
+    unsubscribe = source.subscribe(owner(), listener)
+    observedDevices = [observedDevices[0], cloudDevice('cloud-2', 'offline')]
+    unsubscribe()
+    unsubscribe = source.subscribe(owner(), listener)
+    pending[0].resolve({ version: 0, status: 'unbound', target: null })
+    await waitFor(() =>
+      expect(source.getSnapshot().binding).toMatchObject({
+        status: 'active',
+        target: { deviceId: 'cloud-1' },
+      })
+    )
+    expect(reads).toBe(1)
+    expect(lifecycle).not.toHaveBeenCalled()
+  } finally {
+    for (const read of pending) read.resolve({ version: 0, status: 'unbound', target: null })
+    unsubscribe()
+    await Promise.resolve()
+  }
+})
+
+it.each(['target-offline', 'configured-device'] as const)(
+  'discards a pending account binding after %s changes',
+  async change => {
+    let currentAccount = makeAccount('cloud-1')
+    let observedDevices = [cloudDevice('cloud-1'), cloudDevice('cloud-2')]
+    const pending = Array.from({ length: 2 }, () => Promise.withResolvers<StandInInstanceBinding>())
+    const started = Array.from({ length: 2 }, () => Promise.withResolvers<void>())
+    let reads = 0
+    const lifecycle = vi.fn<StandInExecutorApi['lifecycle']>()
+    const services = {
+      standInApi: {
+        personalGet: async (_userId: number, deviceId: string) => ({
+          userId: 1,
+          executionDeviceId: deviceId,
+          version: 1,
+          roles: [],
+        }),
+        lifecycle,
+        binding: async () => {
+          const index = reads++
+          started[index]?.resolve()
+          return pending[index]?.promise ?? { version: 0, status: 'unbound', target: null }
+        },
+      },
+      personalAssistantAccountApi: { get: async () => currentAccount },
+      getLocalRuntimeSidebarIdentity: async () => ({ deviceId: 'local' }),
+    } as unknown as WorkbenchServices
+    const source = createStandInInstanceSource({
+      services,
+      api: services.standInApi,
+      userId: 1,
+      backendUrl: account.backendUrl,
+      accountMode: true,
+      accountNavigationOnly: true,
+    })
+    const owner = () => ({
+      account: currentAccount,
+      active: true,
+      connected: true,
+      devices: observedDevices,
+    })
+    const listener = () => {}
+    let unsubscribe = source.subscribe(owner(), listener)
+    try {
+      await started[0].promise
+      if (change === 'target-offline') {
+        observedDevices = [cloudDevice('cloud-1', 'offline'), observedDevices[1]]
+      } else {
+        currentAccount = makeAccount('cloud-2')
+      }
+      unsubscribe()
+      unsubscribe = source.subscribe(owner(), listener)
+      await started[1].promise
+      pending[0].resolve({ version: 0, status: 'unbound', target: null })
+      await Promise.resolve()
+      expect(source.getSnapshot().binding).toBeUndefined()
+      pending[1].resolve({ version: 0, status: 'unbound', target: null })
+      await waitFor(() =>
+        expect(source.getSnapshot().binding).toMatchObject({
+          status: change === 'target-offline' ? 'unavailable' : 'active',
+          target: { deviceId: change === 'target-offline' ? 'cloud-1' : 'cloud-2' },
+        })
+      )
+      expect(lifecycle).not.toHaveBeenCalled()
+    } finally {
+      for (const read of pending) read.resolve({ version: 0, status: 'unbound', target: null })
       unsubscribe()
       await Promise.resolve()
     }

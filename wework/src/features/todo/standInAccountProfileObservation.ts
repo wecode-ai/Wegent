@@ -1,7 +1,50 @@
 import type { PersonalAssistantAccount } from '@/api/personalAssistantAccount'
 import { subscribePersonalStandIn, type PersonalStandInSettings } from '@/api/personalStandIn'
-import type { StandInInstanceBinding } from '@/api/standIn'
+import type { StandInBindingTarget, StandInInstanceBinding } from '@/api/standIn'
 import { configuredPrimaryStandInDevice } from './standInAccountDevices'
+import { sameTarget, type InstanceSnapshot } from './standInLocalInstanceSource'
+
+export const bindingPatch = (
+  snapshot: InstanceSnapshot,
+  binding: StandInInstanceBinding
+): Partial<InstanceSnapshot> => ({
+  binding,
+  ...(binding.status !== 'unbound' ? { setupTarget: undefined, entryFailure: undefined } : {}),
+  ...(binding.status !== 'stopped' || !sameTarget(snapshot.binding?.target, binding.target)
+    ? { stoppedProfile: undefined }
+    : {}),
+})
+
+export const invalidBindingPatch = (
+  cause: unknown,
+  fallback: NonNullable<InstanceSnapshot['error']>['fallback']
+): Partial<InstanceSnapshot> => ({
+  binding: undefined,
+  stoppedProfile: undefined,
+  setupTarget: undefined,
+  entryFailure: undefined,
+  error: { cause, fallback },
+})
+
+export const readFailurePatch = (
+  cause: unknown,
+  status: StandInInstanceBinding['status'],
+  profile: PersonalStandInSettings | undefined
+): Partial<InstanceSnapshot> => ({
+  ...(status === 'stopped' ? { stoppedProfile: profile } : {}),
+  error: { cause, fallback: 'load_settings_failed' },
+})
+
+export const readMutationError = (
+  snapshot: InstanceSnapshot,
+  target: StandInBindingTarget,
+  preserve: boolean
+) =>
+  preserve &&
+  sameTarget(snapshot.binding?.target, target) &&
+  snapshot.error?.fallback === 'save_settings_failed'
+    ? snapshot.error
+    : null
 
 interface ProfileOwner {
   active: boolean
