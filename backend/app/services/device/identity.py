@@ -7,9 +7,11 @@
 from dataclasses import dataclass
 from typing import Any
 
-from sqlalchemy import or_, update
+from sqlalchemy import update
 from sqlalchemy.orm import Query, Session
+from sqlalchemy.orm.exc import NoResultFound
 
+from app.models.device_identity_alias import device_alias_values
 from app.models.kind import Kind
 from app.models.user import User
 from app.schemas.device import DeviceType
@@ -67,12 +69,9 @@ def device_connection_route_id(device: Kind) -> str:
 def device_identity_ids(device: Kind) -> list[str]:
     """Return every persisted identity that refers to one device record."""
 
-    spec = device.json.get("spec", {}) if isinstance(device.json, dict) else {}
     candidates = [
         record_route_id(device),
-        str(device.name or "").strip(),
-        str(spec.get("deviceId") or "").strip(),
-        str(spec.get("appDeviceId") or "").strip(),
+        *device_alias_values(device.name, device.json),
     ]
     return list(dict.fromkeys(candidate for candidate in candidates if candidate))
 
@@ -172,51 +171,39 @@ def owned_device_aliases(db: Session, *, user_id: int, device_id: str) -> set[st
 
 def creation_device_aliases(db: Session, *, user_id: int, device_id: str) -> set[str]:
     """Resolve only Device rows that can collide with a creation address."""
-    query = _owned_devices_query(db, user_id)
-    record_id = record_id_from_route(device_id)
-    device = (
-        resolve_owned_device_alias(db, user_id=user_id, device_id=device_id)
-        if record_id is not None
-        else resolve_device_alias(
-            _creation_alias_candidates(query, [device_id]), device_id
-        )
+    from app.services.device.alias_projection import (
+        require_alias_projection,
+        resolve_projected_record_id,
     )
+
+    submitted = device_id.strip()
+    if not submitted:
+        return {device_id}
+    require_alias_projection(db, user_id)
+
+    record_id = record_id_from_route(submitted)
+    if record_id is not None:
+        device = resolve_owned_device_alias(db, user_id=user_id, device_id=submitted)
+    else:
+        record_id = resolve_projected_record_id(db, user_id, submitted)
+        device = (
+            _owned_devices_query(db, user_id).filter_by(id=record_id).one_or_none()
+            if record_id is not None
+            else None
+        )
     if device is None:
         return {device_id}
-    legacy_aliases = [
-        alias
-        for alias in device_identity_ids(device)
-        if alias != device_id and record_id_from_route(alias) is None
-    ]
-    candidates = _creation_alias_candidates(query, legacy_aliases)
+    result = {device_id}
     if device_kind_type(device) == DeviceType.APP:
-        legacy_aliases_with_route = {device_id, record_route_id(device)}
-    else:
-        legacy_aliases_with_route = {device_id}
-    return legacy_aliases_with_route | {
-        alias
-        for alias in legacy_aliases
-        if (match := resolve_device_alias(candidates, alias)) and match.id == device.id
-    }
-
-
-def _creation_alias_candidates(query: Query[Kind], aliases: list[str]) -> list[Kind]:
-    # Filter candidates in SQL, then keep the same exact, trimmed identity and
-    # duplicate arbitration used for reads. The filter must also admit legacy
-    # names or identifiers padded with non-space whitespace.
-    spec = Kind.json["spec"]
-    if not aliases:
-        return []
-    columns = (Kind.name, spec["deviceId"].as_string(), spec["appDeviceId"].as_string())
-    return query.filter(
-        or_(
-            *(
-                column.contains(alias, autoescape=True)
-                for alias in aliases
-                for column in columns
-            )
-        )
-    ).all()
+        result.add(record_route_id(device))
+    for alias in device_identity_ids(device):
+        if (
+            alias not in result
+            and record_id_from_route(alias) is None
+            and resolve_projected_record_id(db, user_id, alias) == device.id
+        ):
+            result.add(alias)
+    return result
 
 
 def same_owned_device(
@@ -233,19 +220,27 @@ def same_owned_device(
     )
 
 
-def lock_device_owner(db: Session, user_id: int) -> None:
+def lock_device_owner(
+    db: Session, user_id: int, *, require_existing: bool = False
+) -> None:
     """Serialize registration and deletion without a new schema constraint."""
 
     if db.get_bind().dialect.name == "sqlite":
         # SQLite ignores FOR UPDATE; a write reserves its database write lock.
-        db.execute(
+        result = db.execute(
             update(User)
             .where(User.id == user_id)
             .values(id=User.id, updated_at=User.updated_at)
             .execution_options(synchronize_session=False)
         )
+        if require_existing and result.rowcount == 0:
+            raise NoResultFound()
     else:
-        db.query(User.id).filter(User.id == user_id).with_for_update().first()
+        owner = db.query(User.id).filter(User.id == user_id).with_for_update()
+        if require_existing:
+            owner.one()
+        else:
+            owner.first()
 
 
 def lock_online_device_for_binding(

@@ -4,16 +4,29 @@
 
 """Registration identity and schema-independent serialization regressions."""
 
+import json
+import sqlite3
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 from threading import Barrier
 
 import pytest
-from sqlalchemy import create_engine
+from fastapi import HTTPException
+from sqlalchemy import MetaData, create_engine
 from sqlalchemy.orm import Session
 
+from app.models.device_identity_alias import (
+    install_sqlite_alias_projection,
+    remove_sqlite_alias_projection,
+)
 from app.models.kind import Kind
 from app.models.user import User
-from app.services.device.identity import DeviceIdentityConflictError
+from app.services.device.alias_projection import backfill_alias_batch
+from app.services.device.identity import (
+    DeviceIdentityConflictError,
+    creation_device_aliases,
+    record_route_id,
+)
 from app.services.device.local_provider import AppDeviceProvider
 from app.services.device_service import device_service
 
@@ -29,6 +42,109 @@ def register(db, user_id=7, **kwargs):
         app_device_id="electron-app",
         **kwargs,
     )
+
+
+@pytest.mark.parametrize(
+    "legacy_value",
+    [True, 1e-7, float("nan"), ["desktop", True], {"device": None}, "legacy%_\0app"],
+)
+def test_creation_aliases_resolve_legacy_json_values(test_db, legacy_value):
+    app = Kind(
+        user_id=7,
+        namespace="default",
+        kind="Device",
+        name="legacy-app",
+        is_active=True,
+        json={"spec": {"deviceType": "app", "appDeviceId": legacy_value}},
+    )
+    test_db.add(app)
+    test_db.flush()
+    backfill_alias_batch(test_db)
+    submitted = str(legacy_value)
+    assert creation_device_aliases(test_db, user_id=7, device_id=submitted) == {
+        submitted,
+        "legacy-app",
+        record_route_id(app),
+    }
+    padded = f"\t{submitted}\n"
+    assert creation_device_aliases(test_db, user_id=7, device_id=padded) == {
+        padded,
+        submitted,
+        "legacy-app",
+        record_route_id(app),
+    }
+    assert creation_device_aliases(test_db, user_id=8, device_id=submitted) == {
+        submitted
+    }
+
+
+def test_sqlite_creation_aliases_replace_distinct_large_legacy_integers(test_db):
+    former = 10**30
+    replacement = former + 1
+    app = Kind(
+        user_id=7,
+        namespace="default",
+        kind="Device",
+        name="legacy-app",
+        is_active=True,
+        json={"spec": {"deviceType": "app", "deviceId": former}},
+    )
+    test_db.add(app)
+    test_db.flush()
+    backfill_alias_batch(test_db)
+    route = record_route_id(app)
+    assert creation_device_aliases(test_db, user_id=7, device_id=str(former)) == {
+        str(former),
+        route,
+        "legacy-app",
+    }
+
+    app.json = {"spec": {"deviceType": "app", "deviceId": replacement}}
+    test_db.flush()
+    with pytest.raises(HTTPException) as exc:
+        creation_device_aliases(test_db, user_id=7, device_id=str(former))
+    assert exc.value.status_code == 503
+    assert backfill_alias_batch(test_db)
+    assert creation_device_aliases(test_db, user_id=7, device_id=str(former)) == {
+        str(former)
+    }
+    assert creation_device_aliases(test_db, user_id=7, device_id=str(replacement)) == {
+        str(replacement),
+        route,
+        "legacy-app",
+    }
+
+
+@pytest.mark.parametrize("non_app_type", ["local", "app\0suffix"])
+def test_creation_aliases_exclude_ambiguous_legacy_identifiers(test_db, non_app_type):
+    apps = [
+        Kind(
+            user_id=7,
+            namespace="default",
+            kind="Device",
+            name=name,
+            is_active=True,
+            json={"spec": {"deviceType": "app", "deviceId": device_id}},
+        )
+        for name, device_id in [("first", "True"), ("second", True)]
+    ]
+    test_db.add_all(apps)
+    test_db.flush()
+    assert backfill_alias_batch(test_db)
+    assert creation_device_aliases(test_db, user_id=7, device_id="True") == {"True"}
+    route = record_route_id(apps[0])
+    assert creation_device_aliases(test_db, user_id=7, device_id=route) == {
+        route,
+        "first",
+    }
+    apps[1].json = {"spec": {"deviceType": non_app_type, "deviceId": True}}
+    test_db.flush()
+    assert backfill_alias_batch(test_db)
+    assert creation_device_aliases(test_db, user_id=7, device_id="True") == {
+        "True",
+        "first",
+        route,
+    }
 
 
 def test_registration_rejects_reserved_record_route(test_db):
@@ -285,3 +401,220 @@ def test_registration_selects_exact_legacy_installation_and_preserves_others(tes
         app_device_id="electron-unknown",
     )
     assert unknown.id not in {first.id, other.id, duplicate.id}
+
+
+def test_creation_alias_projection_resumes_without_authorizing_partial_backfill(
+    test_db, monkeypatch
+):
+    from app.services.device import alias_projection
+
+    monkeypatch.setattr(alias_projection, "_BATCH_SIZE", 1)
+    first = Kind(
+        user_id=7,
+        kind="Device",
+        namespace="default",
+        name="one",
+        is_active=True,
+        json={"spec": {"deviceId": {"historical": [True, 1.0]}}},
+    )
+    second = Kind(
+        user_id=7,
+        kind="Device",
+        namespace="default",
+        name="two",
+        is_active=True,
+        json={"spec": {"deviceId": ["second"]}},
+    )
+    test_db.add_all([first, second])
+    test_db.commit()
+    assert alias_projection.backfill_alias_batch(test_db)
+    test_db.rollback()
+    with pytest.raises(HTTPException) as rolled_back:
+        creation_device_aliases(test_db, user_id=7, device_id="one")
+    assert rolled_back.value.status_code == 503
+
+    assert alias_projection.backfill_alias_batch(test_db)
+    test_db.commit()
+    with pytest.raises(HTTPException) as partial:
+        creation_device_aliases(test_db, user_id=7, device_id="one")
+    assert partial.value.status_code == 503
+
+    assert alias_projection.backfill_alias_batch(test_db)
+    test_db.commit()
+    assert not alias_projection.backfill_alias_batch(test_db)
+    assert creation_device_aliases(test_db, user_id=7, device_id="one") == {
+        "one",
+        "{'historical': [True, 1.0]}",
+    }
+    assert creation_device_aliases(test_db, user_id=7, device_id="['second']") == {
+        "two",
+        "['second']",
+    }
+
+
+def test_sqlite_old_writer_remains_compatible_after_alias_upgrade(tmp_path):
+    path = tmp_path / "aliases.sqlite3"
+    engine = create_engine(f"sqlite:///{path}")
+    try:
+        Kind.__table__.to_metadata(MetaData()).create(engine)
+        with closing(sqlite3.connect(path)) as old_writer:
+            old_writer.execute(
+                "INSERT INTO kinds (id, user_id, kind, namespace, name, json, is_active) "
+                "VALUES (1, 7, 'Device', 'default', 'legacy-app', ?, 1)",
+                (json.dumps({"spec": {"deviceType": "app", "deviceId": "before"}}),),
+            )
+            old_writer.commit()
+
+            with engine.begin() as connection:
+                install_sqlite_alias_projection(connection)
+            with Session(engine) as reader:
+                assert creation_device_aliases(
+                    reader, user_id=7, device_id="before"
+                ) == {"before", "legacy-app", "app-record-1"}
+
+            old_writer.execute(
+                "UPDATE kinds SET json = ? WHERE id = 1",
+                (json.dumps({"spec": {"deviceType": "app", "deviceId": "after"}}),),
+            )
+            old_writer.commit()
+            with Session(engine) as reader:
+                assert creation_device_aliases(
+                    reader, user_id=7, device_id="before"
+                ) == {"before"}
+                assert creation_device_aliases(
+                    reader, user_id=7, device_id="after"
+                ) == {
+                    "after",
+                    "legacy-app",
+                    "app-record-1",
+                }
+
+            old_writer.execute("UPDATE kinds SET is_active = 0 WHERE id = 1")
+            old_writer.commit()
+            with Session(engine) as reader:
+                assert creation_device_aliases(
+                    reader, user_id=7, device_id="after"
+                ) == {"after"}
+            with engine.begin() as connection:
+                remove_sqlite_alias_projection(connection)
+            old_writer.execute("UPDATE kinds SET is_active = 1 WHERE id = 1")
+            old_writer.commit()
+            with engine.begin() as connection:
+                install_sqlite_alias_projection(connection)
+            with Session(engine) as reader:
+                assert creation_device_aliases(
+                    reader, user_id=7, device_id="after"
+                ) == {
+                    "after",
+                    "legacy-app",
+                    "app-record-1",
+                }
+    finally:
+        engine.dispose()
+
+
+@pytest.mark.parametrize(
+    ("legacy_document", "has_duplicates"),
+    [
+        (
+            '{"spec":{"deviceId":"first","deviceId":"last","deviceType":"local","deviceType":"app"}}',
+            True,
+        ),
+        (r'{"spec":{"\u0064eviceId":"last","\u0064eviceType":"app"}}', False),
+        (
+            r'{"\u0073pec":{"deviceId":"first","deviceType":"local"},"spec":{"deviceId":"last","deviceType":"app"}}',
+            True,
+        ),
+        (r'{"\u0073pec":{"deviceId":"last","deviceType":"app"}}', False),
+    ],
+)
+def test_sqlite_legacy_property_names_follow_python_after_upgrade(
+    tmp_path, legacy_document, has_duplicates
+):
+    path = tmp_path / "legacy-keys.sqlite3"
+    engine = create_engine(f"sqlite:///{path}")
+    try:
+        Kind.__table__.to_metadata(MetaData()).create(engine)
+        with closing(sqlite3.connect(path)) as old_writer:
+            old_writer.executemany(
+                "INSERT INTO kinds (id, user_id, kind, namespace, name, json, is_active) "
+                "VALUES (?, 7, 'Device', 'default', ?, ?, 1)",
+                [
+                    (1, "legacy-app", legacy_document),
+                    (
+                        2,
+                        "ordinary-local",
+                        '{"spec":{"deviceId":"last","deviceType":"local"}}',
+                    ),
+                ],
+            )
+            old_writer.commit()
+            native = old_writer.execute(
+                "SELECT json_extract(json, '$.spec.deviceId'), "
+                "json_extract(json, '$.spec.deviceType') FROM kinds WHERE id = 1"
+            ).fetchone()
+            requires_projection = has_duplicates or native != ("last", "app")
+            with engine.begin() as connection:
+                install_sqlite_alias_projection(connection)
+
+            with Session(engine) as reader:
+                if requires_projection:
+                    with pytest.raises(HTTPException) as exc:
+                        creation_device_aliases(reader, user_id=7, device_id="last")
+                    assert exc.value.status_code == 503
+                assert backfill_alias_batch(reader) is requires_projection
+                reader.commit()
+                assert creation_device_aliases(
+                    reader, user_id=7, device_id="first"
+                ) == {"first"}
+                assert creation_device_aliases(reader, user_id=7, device_id="last") == {
+                    "last",
+                    "legacy-app",
+                    "app-record-1",
+                }
+
+            changed = legacy_document.replace('"last"', '"updated"')
+            old_writer.execute("UPDATE kinds SET json = ? WHERE id = 1", (changed,))
+            old_writer.commit()
+            with Session(engine) as reader:
+                if requires_projection:
+                    with pytest.raises(HTTPException) as exc:
+                        creation_device_aliases(reader, user_id=7, device_id="last")
+                    assert exc.value.status_code == 503
+                assert backfill_alias_batch(reader) is requires_projection
+                assert creation_device_aliases(reader, user_id=7, device_id="last") == {
+                    "last",
+                    "ordinary-local",
+                }
+                assert creation_device_aliases(
+                    reader, user_id=7, device_id="updated"
+                ) == {"updated", "legacy-app", "app-record-1"}
+    finally:
+        engine.dispose()
+
+
+@pytest.mark.parametrize(
+    ("code", "message", "retryable"),
+    [
+        (1054, "Unknown column 'device_alias_missing_legacy'", True),
+        (1176, "Key 'ix_device_alias_lookup_1' doesn't exist in table 'kinds'", True),
+        (1054, "Unknown column 'user_id'", False),
+    ],
+)
+def test_mysql_alias_partial_migration_refuses_lookup_without_a_scan(
+    code, message, retryable
+):
+    from pymysql.err import OperationalError
+    from sqlalchemy.exc import DBAPIError
+
+    from app.services.device.alias_projection import _alias_projection_read
+
+    error = DBAPIError(None, None, OperationalError(code, message))
+    with pytest.raises(HTTPException if retryable else DBAPIError) as raised:
+        with _alias_projection_read():
+            raise error
+
+    if retryable:
+        assert raised.value.status_code == 503
+    else:
+        assert raised.value is error

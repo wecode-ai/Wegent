@@ -98,6 +98,7 @@ from app.schemas.runtime_work import (
 )
 from app.schemas.turn_file_changes import TurnFileChangesSummary
 from app.services.device.command_service import execute_configured_device_command
+from app.services.device.identity import lock_device_owner
 from app.services.device.remote_control_policy import personal_task_devices
 from app.services.device.runtime_route import resolve_runtime_route_identity
 from app.services.device.runtime_rpc_service import (
@@ -1624,7 +1625,7 @@ def _bind_runtime_task_project_space(
         # Both admission transports claim the same owner/device/task identity.
         # Serialize that owner's claims before checking for an existing binding,
         # including first writes for which there is no binding row to lock.
-        db.query(User.id).filter(User.id == user_id).with_for_update().one()
+        lock_device_owner(db, user_id, require_existing=True)
         if space.item_id:
             item = loop_item_service.get(db, space.item_id, user_id)
             if str(item.cloud_project_id) != str(space.space_id):

@@ -62,6 +62,7 @@ RUN cd /app/backend && uv pip install --system --no-cache -r pyproject.toml
 # Copy application code
 COPY backend /app
 COPY backend-rs/migrations/reference/versions /backend-rs/migrations/reference/versions
+COPY backend-rs/migrations/revisions/4d7efc03ab62.json /backend-rs/migrations/revisions/4d7efc03ab62.json
 
 COPY --from=rust-builder /app/backend-rs/target/release/wegent-backend-rs /usr/local/bin/wegent-backend-rs
 COPY backend-rs/config /app/backend-rs/config

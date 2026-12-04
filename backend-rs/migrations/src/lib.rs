@@ -60,7 +60,6 @@ pub async fn upgrade(mysql: &MysqlService) -> Result<()> {
     let graph = graph::Graph::load()?;
     if is_fresh(mysql).await? {
         initialize(mysql, &graph).await?;
-        return Ok(());
     }
     migrate(mysql, &graph, &graph.head, false).await
 }
@@ -82,14 +81,16 @@ async fn initialize(mysql: &MysqlService, graph: &graph::Graph) -> Result<()> {
         tables: Vec<Table>,
     }
     let schema: Schema = serde_json::from_str(include_str!("../schema.json"))?;
-    ensure!(
-        schema.revision == graph.head,
-        "latest schema must be updated together with migration head"
-    );
+    // The snapshot may precede the graph head. Stamp its own revision so that
+    // later migrations can resume if fresh provisioning fails after this point.
+    graph.upgrade(&BTreeSet::from([schema.revision.clone()]), &graph.head)?;
     let tables = schema.tables;
     let existing: Vec<Name> = mysql.fetch_all("SELECT CAST(TABLE_NAME AS CHAR) AS name FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE()", ()).await?;
     let existing: BTreeSet<_> = existing.into_iter().map(|r| r.name).collect();
-    tracing::info!(head = graph.head, "initializing fresh MySQL schema");
+    tracing::info!(
+        revision = schema.revision,
+        "initializing fresh MySQL schema"
+    );
     // DDL can implicitly commit. Never stamp until every table/index succeeded.
     mysql
         .with_transaction(async |tx| {
@@ -104,7 +105,7 @@ async fn initialize(mysql: &MysqlService, graph: &graph::Graph) -> Result<()> {
             tx.execute(VERSION_TABLE, ()).await?;
             tx.execute(
                 "INSERT INTO alembic_version (version_num) VALUES (?)",
-                (graph.head.as_str(),),
+                (schema.revision.as_str(),),
             )
             .await?;
             Ok(())

@@ -1,0 +1,353 @@
+{
+  "revision": "4d7efc03ab62",
+  "parents": [
+    "f49df4b74c7d"
+  ],
+  "source": "20261205_4d7efc03ab62_project_device_aliases.py",
+  "upgrade": [
+    {
+      "when": {
+        "query": "SELECT COUNT(*) AS n FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='kinds' AND COLUMN_NAME IN ('device_alias_legacy_sig_1','device_alias_legacy_hash_1','device_alias_legacy_sig_2','device_alias_legacy_hash_2')",
+        "nonzero": false
+      },
+      "sql": [
+        "ALTER TABLE kinds ADD COLUMN device_alias_legacy_sig_1 BINARY(32) NULL, ADD COLUMN device_alias_legacy_hash_1 BINARY(32) NULL, ADD COLUMN device_alias_legacy_sig_2 BINARY(32) NULL, ADD COLUMN device_alias_legacy_hash_2 BINARY(32) NULL, ALGORITHM=INSTANT"
+      ]
+    },
+    {
+      "when": {
+        "query": "SELECT COUNT(*) AS n FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='kinds' AND COLUMN_NAME IN ('device_alias_legacy_sig_1')",
+        "nonzero": false
+      },
+      "sql": [
+        "ALTER TABLE kinds ADD COLUMN device_alias_legacy_sig_1 BINARY(32) NULL, ALGORITHM=INSTANT"
+      ]
+    },
+    {
+      "when": {
+        "query": "SELECT COUNT(*) AS n FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='kinds' AND COLUMN_NAME IN ('device_alias_legacy_hash_1')",
+        "nonzero": false
+      },
+      "sql": [
+        "ALTER TABLE kinds ADD COLUMN device_alias_legacy_hash_1 BINARY(32) NULL, ALGORITHM=INSTANT"
+      ]
+    },
+    {
+      "when": {
+        "query": "SELECT COUNT(*) AS n FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='kinds' AND COLUMN_NAME IN ('device_alias_legacy_sig_2')",
+        "nonzero": false
+      },
+      "sql": [
+        "ALTER TABLE kinds ADD COLUMN device_alias_legacy_sig_2 BINARY(32) NULL, ALGORITHM=INSTANT"
+      ]
+    },
+    {
+      "when": {
+        "query": "SELECT COUNT(*) AS n FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='kinds' AND COLUMN_NAME IN ('device_alias_legacy_hash_2')",
+        "nonzero": false
+      },
+      "sql": [
+        "ALTER TABLE kinds ADD COLUMN device_alias_legacy_hash_2 BINARY(32) NULL, ALGORITHM=INSTANT"
+      ]
+    },
+    {
+      "when": {
+        "query": "SELECT COUNT(*) AS n FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='kinds' AND COLUMN_NAME IN ('device_alias_active','device_alias_app_rank','device_alias_hash_0','device_alias_source_sig_1','device_alias_hash_1','device_alias_source_sig_2','device_alias_hash_2','device_alias_missing_legacy')",
+        "nonzero": false
+      },
+      "sql": [
+        "ALTER TABLE kinds ADD COLUMN device_alias_active BOOLEAN AS (kind='Device' AND namespace='default' AND (is_active <=> TRUE)) VIRTUAL, ADD COLUMN device_alias_app_rank BOOLEAN AS (BINARY JSON_UNQUOTE(JSON_EXTRACT(json,'$.spec.deviceType')) <=> BINARY 'app') VIRTUAL, ADD COLUMN device_alias_hash_0 BINARY(32) AS (CASE WHEN NOT device_alias_active THEN NULL WHEN JSON_TYPE(JSON_QUOTE(name))='STRING' AND OCTET_LENGTH(REGEXP_REPLACE(JSON_UNQUOTE(JSON_QUOTE(name)), CONVERT(X'5e5b5c707b57686974655f53706163657d5c787b303031437d2d5c787b303031467d5d2b7c5b5c707b57686974655f53706163657d5c787b303031437d2d5c787b303031467d5d2b24' USING utf8mb4), ''))>0 THEN UNHEX(SHA2(REGEXP_REPLACE(JSON_UNQUOTE(JSON_QUOTE(name)), CONVERT(X'5e5b5c707b57686974655f53706163657d5c787b303031437d2d5c787b303031467d5d2b7c5b5c707b57686974655f53706163657d5c787b303031437d2d5c787b303031467d5d2b24' USING utf8mb4), ''),256)) ELSE NULL END) VIRTUAL, ADD COLUMN device_alias_source_sig_1 BINARY(32) AS (CASE WHEN JSON_TYPE(JSON_EXTRACT(json,'$.spec.deviceId')) NOT IN ('STRING','NULL') THEN UNHEX(SHA2(CONCAT(JSON_TYPE(JSON_EXTRACT(json,'$.spec.deviceId')), ':', CAST(JSON_EXTRACT(json,'$.spec.deviceId') AS CHAR CHARACTER SET utf8mb4)),256)) ELSE NULL END) VIRTUAL, ADD COLUMN device_alias_hash_1 BINARY(32) AS (CASE WHEN NOT device_alias_active THEN NULL WHEN JSON_TYPE(JSON_EXTRACT(json,'$.spec.deviceId'))='STRING' AND OCTET_LENGTH(REGEXP_REPLACE(JSON_UNQUOTE(JSON_EXTRACT(json,'$.spec.deviceId')), CONVERT(X'5e5b5c707b57686974655f53706163657d5c787b303031437d2d5c787b303031467d5d2b7c5b5c707b57686974655f53706163657d5c787b303031437d2d5c787b303031467d5d2b24' USING utf8mb4), ''))>0 THEN UNHEX(SHA2(REGEXP_REPLACE(JSON_UNQUOTE(JSON_EXTRACT(json,'$.spec.deviceId')), CONVERT(X'5e5b5c707b57686974655f53706163657d5c787b303031437d2d5c787b303031467d5d2b7c5b5c707b57686974655f53706163657d5c787b303031437d2d5c787b303031467d5d2b24' USING utf8mb4), ''),256)) WHEN device_alias_source_sig_1 IS NOT NULL AND (device_alias_legacy_sig_1 <=> device_alias_source_sig_1) THEN device_alias_legacy_hash_1 ELSE NULL END) VIRTUAL, ADD COLUMN device_alias_source_sig_2 BINARY(32) AS (CASE WHEN JSON_TYPE(JSON_EXTRACT(json,'$.spec.appDeviceId')) NOT IN ('STRING','NULL') THEN UNHEX(SHA2(CONCAT(JSON_TYPE(JSON_EXTRACT(json,'$.spec.appDeviceId')), ':', CAST(JSON_EXTRACT(json,'$.spec.appDeviceId') AS CHAR CHARACTER SET utf8mb4)),256)) ELSE NULL END) VIRTUAL, ADD COLUMN device_alias_hash_2 BINARY(32) AS (CASE WHEN NOT device_alias_active THEN NULL WHEN JSON_TYPE(JSON_EXTRACT(json,'$.spec.appDeviceId'))='STRING' AND OCTET_LENGTH(REGEXP_REPLACE(JSON_UNQUOTE(JSON_EXTRACT(json,'$.spec.appDeviceId')), CONVERT(X'5e5b5c707b57686974655f53706163657d5c787b303031437d2d5c787b303031467d5d2b7c5b5c707b57686974655f53706163657d5c787b303031437d2d5c787b303031467d5d2b24' USING utf8mb4), ''))>0 THEN UNHEX(SHA2(REGEXP_REPLACE(JSON_UNQUOTE(JSON_EXTRACT(json,'$.spec.appDeviceId')), CONVERT(X'5e5b5c707b57686974655f53706163657d5c787b303031437d2d5c787b303031467d5d2b7c5b5c707b57686974655f53706163657d5c787b303031437d2d5c787b303031467d5d2b24' USING utf8mb4), ''),256)) WHEN device_alias_source_sig_2 IS NOT NULL AND (device_alias_legacy_sig_2 <=> device_alias_source_sig_2) THEN device_alias_legacy_hash_2 ELSE NULL END) VIRTUAL, ADD COLUMN device_alias_missing_legacy BOOLEAN AS (device_alias_active AND ((device_alias_source_sig_1 IS NOT NULL AND NOT (device_alias_legacy_sig_1 <=> device_alias_source_sig_1)) OR (device_alias_source_sig_2 IS NOT NULL AND NOT (device_alias_legacy_sig_2 <=> device_alias_source_sig_2)))) VIRTUAL, ALGORITHM=INPLACE, LOCK=NONE"
+      ]
+    },
+    {
+      "when": {
+        "query": "SELECT COUNT(*) AS n FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='kinds' AND COLUMN_NAME IN ('device_alias_active')",
+        "nonzero": false
+      },
+      "sql": [
+        "ALTER TABLE kinds ADD COLUMN device_alias_active BOOLEAN AS (kind='Device' AND namespace='default' AND (is_active <=> TRUE)) VIRTUAL, ALGORITHM=INPLACE, LOCK=NONE"
+      ]
+    },
+    {
+      "when": {
+        "query": "SELECT COUNT(*) AS n FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='kinds' AND COLUMN_NAME IN ('device_alias_app_rank')",
+        "nonzero": false
+      },
+      "sql": [
+        "ALTER TABLE kinds ADD COLUMN device_alias_app_rank BOOLEAN AS (BINARY JSON_UNQUOTE(JSON_EXTRACT(json,'$.spec.deviceType')) <=> BINARY 'app') VIRTUAL, ALGORITHM=INPLACE, LOCK=NONE"
+      ]
+    },
+    {
+      "when": {
+        "query": "SELECT COUNT(*) AS n FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='kinds' AND COLUMN_NAME IN ('device_alias_hash_0')",
+        "nonzero": false
+      },
+      "sql": [
+        "ALTER TABLE kinds ADD COLUMN device_alias_hash_0 BINARY(32) AS (CASE WHEN NOT device_alias_active THEN NULL WHEN JSON_TYPE(JSON_QUOTE(name))='STRING' AND OCTET_LENGTH(REGEXP_REPLACE(JSON_UNQUOTE(JSON_QUOTE(name)), CONVERT(X'5e5b5c707b57686974655f53706163657d5c787b303031437d2d5c787b303031467d5d2b7c5b5c707b57686974655f53706163657d5c787b303031437d2d5c787b303031467d5d2b24' USING utf8mb4), ''))>0 THEN UNHEX(SHA2(REGEXP_REPLACE(JSON_UNQUOTE(JSON_QUOTE(name)), CONVERT(X'5e5b5c707b57686974655f53706163657d5c787b303031437d2d5c787b303031467d5d2b7c5b5c707b57686974655f53706163657d5c787b303031437d2d5c787b303031467d5d2b24' USING utf8mb4), ''),256)) ELSE NULL END) VIRTUAL, ALGORITHM=INPLACE, LOCK=NONE"
+      ]
+    },
+    {
+      "when": {
+        "query": "SELECT COUNT(*) AS n FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='kinds' AND COLUMN_NAME IN ('device_alias_source_sig_1')",
+        "nonzero": false
+      },
+      "sql": [
+        "ALTER TABLE kinds ADD COLUMN device_alias_source_sig_1 BINARY(32) AS (CASE WHEN JSON_TYPE(JSON_EXTRACT(json,'$.spec.deviceId')) NOT IN ('STRING','NULL') THEN UNHEX(SHA2(CONCAT(JSON_TYPE(JSON_EXTRACT(json,'$.spec.deviceId')), ':', CAST(JSON_EXTRACT(json,'$.spec.deviceId') AS CHAR CHARACTER SET utf8mb4)),256)) ELSE NULL END) VIRTUAL, ALGORITHM=INPLACE, LOCK=NONE"
+      ]
+    },
+    {
+      "when": {
+        "query": "SELECT COUNT(*) AS n FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='kinds' AND COLUMN_NAME IN ('device_alias_hash_1')",
+        "nonzero": false
+      },
+      "sql": [
+        "ALTER TABLE kinds ADD COLUMN device_alias_hash_1 BINARY(32) AS (CASE WHEN NOT device_alias_active THEN NULL WHEN JSON_TYPE(JSON_EXTRACT(json,'$.spec.deviceId'))='STRING' AND OCTET_LENGTH(REGEXP_REPLACE(JSON_UNQUOTE(JSON_EXTRACT(json,'$.spec.deviceId')), CONVERT(X'5e5b5c707b57686974655f53706163657d5c787b303031437d2d5c787b303031467d5d2b7c5b5c707b57686974655f53706163657d5c787b303031437d2d5c787b303031467d5d2b24' USING utf8mb4), ''))>0 THEN UNHEX(SHA2(REGEXP_REPLACE(JSON_UNQUOTE(JSON_EXTRACT(json,'$.spec.deviceId')), CONVERT(X'5e5b5c707b57686974655f53706163657d5c787b303031437d2d5c787b303031467d5d2b7c5b5c707b57686974655f53706163657d5c787b303031437d2d5c787b303031467d5d2b24' USING utf8mb4), ''),256)) WHEN device_alias_source_sig_1 IS NOT NULL AND (device_alias_legacy_sig_1 <=> device_alias_source_sig_1) THEN device_alias_legacy_hash_1 ELSE NULL END) VIRTUAL, ALGORITHM=INPLACE, LOCK=NONE"
+      ]
+    },
+    {
+      "when": {
+        "query": "SELECT COUNT(*) AS n FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='kinds' AND COLUMN_NAME IN ('device_alias_source_sig_2')",
+        "nonzero": false
+      },
+      "sql": [
+        "ALTER TABLE kinds ADD COLUMN device_alias_source_sig_2 BINARY(32) AS (CASE WHEN JSON_TYPE(JSON_EXTRACT(json,'$.spec.appDeviceId')) NOT IN ('STRING','NULL') THEN UNHEX(SHA2(CONCAT(JSON_TYPE(JSON_EXTRACT(json,'$.spec.appDeviceId')), ':', CAST(JSON_EXTRACT(json,'$.spec.appDeviceId') AS CHAR CHARACTER SET utf8mb4)),256)) ELSE NULL END) VIRTUAL, ALGORITHM=INPLACE, LOCK=NONE"
+      ]
+    },
+    {
+      "when": {
+        "query": "SELECT COUNT(*) AS n FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='kinds' AND COLUMN_NAME IN ('device_alias_hash_2')",
+        "nonzero": false
+      },
+      "sql": [
+        "ALTER TABLE kinds ADD COLUMN device_alias_hash_2 BINARY(32) AS (CASE WHEN NOT device_alias_active THEN NULL WHEN JSON_TYPE(JSON_EXTRACT(json,'$.spec.appDeviceId'))='STRING' AND OCTET_LENGTH(REGEXP_REPLACE(JSON_UNQUOTE(JSON_EXTRACT(json,'$.spec.appDeviceId')), CONVERT(X'5e5b5c707b57686974655f53706163657d5c787b303031437d2d5c787b303031467d5d2b7c5b5c707b57686974655f53706163657d5c787b303031437d2d5c787b303031467d5d2b24' USING utf8mb4), ''))>0 THEN UNHEX(SHA2(REGEXP_REPLACE(JSON_UNQUOTE(JSON_EXTRACT(json,'$.spec.appDeviceId')), CONVERT(X'5e5b5c707b57686974655f53706163657d5c787b303031437d2d5c787b303031467d5d2b7c5b5c707b57686974655f53706163657d5c787b303031437d2d5c787b303031467d5d2b24' USING utf8mb4), ''),256)) WHEN device_alias_source_sig_2 IS NOT NULL AND (device_alias_legacy_sig_2 <=> device_alias_source_sig_2) THEN device_alias_legacy_hash_2 ELSE NULL END) VIRTUAL, ALGORITHM=INPLACE, LOCK=NONE"
+      ]
+    },
+    {
+      "when": {
+        "query": "SELECT COUNT(*) AS n FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='kinds' AND COLUMN_NAME IN ('device_alias_missing_legacy')",
+        "nonzero": false
+      },
+      "sql": [
+        "ALTER TABLE kinds ADD COLUMN device_alias_missing_legacy BOOLEAN AS (device_alias_active AND ((device_alias_source_sig_1 IS NOT NULL AND NOT (device_alias_legacy_sig_1 <=> device_alias_source_sig_1)) OR (device_alias_source_sig_2 IS NOT NULL AND NOT (device_alias_legacy_sig_2 <=> device_alias_source_sig_2)))) VIRTUAL, ALGORITHM=INPLACE, LOCK=NONE"
+      ]
+    },
+    {
+      "when": {
+        "query": "SELECT COUNT(*) AS n FROM information_schema.STATISTICS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='kinds' AND INDEX_NAME IN ('ix_device_alias_lookup_0','ix_device_alias_lookup_1','ix_device_alias_lookup_2','ix_device_alias_missing_owner','ix_device_alias_missing_global')",
+        "nonzero": false
+      },
+      "sql": [
+        "ALTER TABLE kinds ADD INDEX ix_device_alias_lookup_0 (user_id, device_alias_hash_0, device_alias_app_rank, id), ADD INDEX ix_device_alias_lookup_1 (user_id, device_alias_hash_1, device_alias_app_rank, id), ADD INDEX ix_device_alias_lookup_2 (user_id, device_alias_hash_2, device_alias_app_rank, id), ADD INDEX ix_device_alias_missing_owner (user_id, device_alias_missing_legacy, id), ADD INDEX ix_device_alias_missing_global (device_alias_missing_legacy, id), ALGORITHM=INPLACE, LOCK=NONE"
+      ]
+    },
+    {
+      "when": {
+        "query": "SELECT COUNT(*) AS n FROM information_schema.STATISTICS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='kinds' AND INDEX_NAME IN ('ix_device_alias_lookup_0')",
+        "nonzero": false
+      },
+      "sql": [
+        "ALTER TABLE kinds ADD INDEX ix_device_alias_lookup_0 (user_id, device_alias_hash_0, device_alias_app_rank, id), ALGORITHM=INPLACE, LOCK=NONE"
+      ]
+    },
+    {
+      "when": {
+        "query": "SELECT COUNT(*) AS n FROM information_schema.STATISTICS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='kinds' AND INDEX_NAME IN ('ix_device_alias_lookup_1')",
+        "nonzero": false
+      },
+      "sql": [
+        "ALTER TABLE kinds ADD INDEX ix_device_alias_lookup_1 (user_id, device_alias_hash_1, device_alias_app_rank, id), ALGORITHM=INPLACE, LOCK=NONE"
+      ]
+    },
+    {
+      "when": {
+        "query": "SELECT COUNT(*) AS n FROM information_schema.STATISTICS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='kinds' AND INDEX_NAME IN ('ix_device_alias_lookup_2')",
+        "nonzero": false
+      },
+      "sql": [
+        "ALTER TABLE kinds ADD INDEX ix_device_alias_lookup_2 (user_id, device_alias_hash_2, device_alias_app_rank, id), ALGORITHM=INPLACE, LOCK=NONE"
+      ]
+    },
+    {
+      "when": {
+        "query": "SELECT COUNT(*) AS n FROM information_schema.STATISTICS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='kinds' AND INDEX_NAME IN ('ix_device_alias_missing_owner')",
+        "nonzero": false
+      },
+      "sql": [
+        "ALTER TABLE kinds ADD INDEX ix_device_alias_missing_owner (user_id, device_alias_missing_legacy, id), ALGORITHM=INPLACE, LOCK=NONE"
+      ]
+    },
+    {
+      "when": {
+        "query": "SELECT COUNT(*) AS n FROM information_schema.STATISTICS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='kinds' AND INDEX_NAME IN ('ix_device_alias_missing_global')",
+        "nonzero": false
+      },
+      "sql": [
+        "ALTER TABLE kinds ADD INDEX ix_device_alias_missing_global (device_alias_missing_legacy, id), ALGORITHM=INPLACE, LOCK=NONE"
+      ]
+    }
+  ],
+  "downgrade": [
+    {
+      "when": {
+        "query": "SELECT COUNT(*) AS n FROM information_schema.STATISTICS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='kinds' AND INDEX_NAME IN ('ix_device_alias_missing_global')",
+        "nonzero": true
+      },
+      "sql": [
+        "ALTER TABLE kinds DROP INDEX ix_device_alias_missing_global, ALGORITHM=INPLACE, LOCK=NONE"
+      ]
+    },
+    {
+      "when": {
+        "query": "SELECT COUNT(*) AS n FROM information_schema.STATISTICS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='kinds' AND INDEX_NAME IN ('ix_device_alias_missing_owner')",
+        "nonzero": true
+      },
+      "sql": [
+        "ALTER TABLE kinds DROP INDEX ix_device_alias_missing_owner, ALGORITHM=INPLACE, LOCK=NONE"
+      ]
+    },
+    {
+      "when": {
+        "query": "SELECT COUNT(*) AS n FROM information_schema.STATISTICS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='kinds' AND INDEX_NAME IN ('ix_device_alias_lookup_2')",
+        "nonzero": true
+      },
+      "sql": [
+        "ALTER TABLE kinds DROP INDEX ix_device_alias_lookup_2, ALGORITHM=INPLACE, LOCK=NONE"
+      ]
+    },
+    {
+      "when": {
+        "query": "SELECT COUNT(*) AS n FROM information_schema.STATISTICS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='kinds' AND INDEX_NAME IN ('ix_device_alias_lookup_1')",
+        "nonzero": true
+      },
+      "sql": [
+        "ALTER TABLE kinds DROP INDEX ix_device_alias_lookup_1, ALGORITHM=INPLACE, LOCK=NONE"
+      ]
+    },
+    {
+      "when": {
+        "query": "SELECT COUNT(*) AS n FROM information_schema.STATISTICS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='kinds' AND INDEX_NAME IN ('ix_device_alias_lookup_0')",
+        "nonzero": true
+      },
+      "sql": [
+        "ALTER TABLE kinds DROP INDEX ix_device_alias_lookup_0, ALGORITHM=INPLACE, LOCK=NONE"
+      ]
+    },
+    {
+      "when": {
+        "query": "SELECT COUNT(*) AS n FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='kinds' AND COLUMN_NAME IN ('device_alias_missing_legacy')",
+        "nonzero": true
+      },
+      "sql": [
+        "ALTER TABLE kinds DROP COLUMN device_alias_missing_legacy"
+      ]
+    },
+    {
+      "when": {
+        "query": "SELECT COUNT(*) AS n FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='kinds' AND COLUMN_NAME IN ('device_alias_hash_2')",
+        "nonzero": true
+      },
+      "sql": [
+        "ALTER TABLE kinds DROP COLUMN device_alias_hash_2"
+      ]
+    },
+    {
+      "when": {
+        "query": "SELECT COUNT(*) AS n FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='kinds' AND COLUMN_NAME IN ('device_alias_source_sig_2')",
+        "nonzero": true
+      },
+      "sql": [
+        "ALTER TABLE kinds DROP COLUMN device_alias_source_sig_2"
+      ]
+    },
+    {
+      "when": {
+        "query": "SELECT COUNT(*) AS n FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='kinds' AND COLUMN_NAME IN ('device_alias_hash_1')",
+        "nonzero": true
+      },
+      "sql": [
+        "ALTER TABLE kinds DROP COLUMN device_alias_hash_1"
+      ]
+    },
+    {
+      "when": {
+        "query": "SELECT COUNT(*) AS n FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='kinds' AND COLUMN_NAME IN ('device_alias_source_sig_1')",
+        "nonzero": true
+      },
+      "sql": [
+        "ALTER TABLE kinds DROP COLUMN device_alias_source_sig_1"
+      ]
+    },
+    {
+      "when": {
+        "query": "SELECT COUNT(*) AS n FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='kinds' AND COLUMN_NAME IN ('device_alias_hash_0')",
+        "nonzero": true
+      },
+      "sql": [
+        "ALTER TABLE kinds DROP COLUMN device_alias_hash_0"
+      ]
+    },
+    {
+      "when": {
+        "query": "SELECT COUNT(*) AS n FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='kinds' AND COLUMN_NAME IN ('device_alias_app_rank')",
+        "nonzero": true
+      },
+      "sql": [
+        "ALTER TABLE kinds DROP COLUMN device_alias_app_rank"
+      ]
+    },
+    {
+      "when": {
+        "query": "SELECT COUNT(*) AS n FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='kinds' AND COLUMN_NAME IN ('device_alias_active')",
+        "nonzero": true
+      },
+      "sql": [
+        "ALTER TABLE kinds DROP COLUMN device_alias_active"
+      ]
+    },
+    {
+      "when": {
+        "query": "SELECT COUNT(*) = 4 AS n FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='kinds' AND COLUMN_NAME IN ('device_alias_legacy_sig_1','device_alias_legacy_hash_1','device_alias_legacy_sig_2','device_alias_legacy_hash_2')",
+        "nonzero": true
+      },
+      "sql": [
+        "ALTER TABLE kinds DROP COLUMN device_alias_legacy_sig_1, DROP COLUMN device_alias_legacy_hash_1, DROP COLUMN device_alias_legacy_sig_2, DROP COLUMN device_alias_legacy_hash_2"
+      ]
+    },
+    {
+      "when": {
+        "query": "SELECT COUNT(*) AS n FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='kinds' AND COLUMN_NAME IN ('device_alias_legacy_hash_2')",
+        "nonzero": true
+      },
+      "sql": [
+        "ALTER TABLE kinds DROP COLUMN device_alias_legacy_hash_2"
+      ]
+    },
+    {
+      "when": {
+        "query": "SELECT COUNT(*) AS n FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='kinds' AND COLUMN_NAME IN ('device_alias_legacy_sig_2')",
+        "nonzero": true
+      },
+      "sql": [
+        "ALTER TABLE kinds DROP COLUMN device_alias_legacy_sig_2"
+      ]
+    },
+    {
+      "when": {
+        "query": "SELECT COUNT(*) AS n FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='kinds' AND COLUMN_NAME IN ('device_alias_legacy_hash_1')",
+        "nonzero": true
+      },
+      "sql": [
+        "ALTER TABLE kinds DROP COLUMN device_alias_legacy_hash_1"
+      ]
+    },
+    {
+      "when": {
+        "query": "SELECT COUNT(*) AS n FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='kinds' AND COLUMN_NAME IN ('device_alias_legacy_sig_1')",
+        "nonzero": true
+      },
+      "sql": [
+        "ALTER TABLE kinds DROP COLUMN device_alias_legacy_sig_1"
+      ]
+    }
+  ]
+}

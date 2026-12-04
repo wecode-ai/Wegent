@@ -118,30 +118,25 @@ def _is_fresh_database(connection) -> bool:
     return True
 
 
-def _initialize_fresh_database(connection) -> None:
-    """
-    Initialize a fresh database with all tables and stamp to head.
-
-    For fresh installations (both MySQL and SQLite), this function:
-    1. Creates all tables using SQLAlchemy's Base.metadata.create_all()
-    2. Stamps the database to the current head revision
-
-    This approach:
-    - Bypasses all old MySQL-specific migrations for new installations
-    - Ensures cross-database compatibility (works for both MySQL and SQLite)
-    - Future migrations will work normally since we stamp to head
-    """
-    head_revision = _get_head_revision()
-    logger.info(f"Fresh database detected. Initializing with current schema...")
+def _initialize_fresh_database(connection) -> bool:
+    """Install metadata and return whether migration steps remain."""
+    logger.info("Fresh database detected. Initializing with current schema...")
 
     # Step 1: Create all tables using SQLAlchemy metadata
     # This is cross-database compatible (works for both MySQL and SQLite)
     logger.info("Creating all tables using SQLAlchemy metadata...")
+    mysql = connection.dialect.name == "mysql"
     Base.metadata.create_all(bind=connection, checkfirst=True)
     logger.info("All tables created successfully")
 
-    # Step 2: Create alembic_version table and stamp to head
-    logger.info(f"Stamping database to head revision: {head_revision}")
+    # Record the base before applying guarded MySQL alias DDL. MySQL DDL commits
+    # independently, so an interrupted install must resume through Alembic.
+    if mysql:
+        revision = ScriptDirectory.from_config(config).get_revision("4d7efc03ab62")
+        version = revision.down_revision
+    else:
+        version = _get_head_revision()
+    logger.info("Stamping database to revision: %s", version)
     connection.execute(
         text(
             """
@@ -153,14 +148,13 @@ def _initialize_fresh_database(connection) -> None:
         )
     )
 
-    # Insert the head revision (skip all migrations since tables are already created)
     connection.execute(
         text("INSERT INTO alembic_version (version_num) VALUES (:version)"),
-        {"version": head_revision},
+        {"version": version},
     )
     connection.commit()
 
-    logger.info(f"Database initialized and stamped to head: {head_revision}")
+    return mysql
 
 
 def run_migrations_offline() -> None:
@@ -219,13 +213,10 @@ def run_migrations_online() -> None:
     )
 
     with connectable.connect() as connection:
-        # For fresh databases, create tables and stamp to head
-        # This ensures new users (both MySQL and SQLite) get a working database
-        # without running old MySQL-specific migrations
-        if _is_fresh_database(connection):
-            _initialize_fresh_database(connection)
-            # After initialization, no migrations need to run
-            # since we've already created all tables and stamped to head
+        # Skip legacy migrations already represented in the new database.
+        if _is_fresh_database(connection) and not _initialize_fresh_database(
+            connection
+        ):
             logger.info("Fresh database initialized. No migrations to run.")
             return
 
