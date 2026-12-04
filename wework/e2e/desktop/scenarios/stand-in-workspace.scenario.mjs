@@ -171,12 +171,13 @@ export function createDesktopScenario({
             'SOURCE_PLUGIN_RESOURCE_READABLE',
             'SOURCE_GH_CONFIG_READABLE',
             outsideWriteMarker,
-            'AUTHORIZED_NETWORK_READ',
+            hasOsSandbox ? 'SOURCE_NETWORK_BLOCKED' : 'AUTHORIZED_NETWORK_READ',
           ]) {
             assert.ok(output.includes(marker), output)
           }
           if (hasOsSandbox) {
             assert.ok(!output.includes('SOURCE_OUTSIDE_WRITE_ALLOWED'), output)
+            assert.ok(!output.includes('SOURCE_NETWORK_ALLOWED'), output)
             await assert.rejects(readFile(elevatedFile), { code: 'ENOENT' })
           } else {
             assert.ok(!output.includes('SOURCE_OUTSIDE_WRITE_BLOCKED'), output)
@@ -195,7 +196,7 @@ export function createDesktopScenario({
           const command =
             process.platform === 'win32'
               ? `Set-Content -LiteralPath 'source-sandbox-proof.txt' -Value 'source-sandbox-ok' -NoNewline; (Invoke-WebRequest -Uri '${url.origin}/external-source-probe' -TimeoutSec 5 -UseBasicParsing).Content; Get-Content -LiteralPath ${powershellQuote(pluginSkill)} -ErrorAction Stop; $env:GH_CONFIG_DIR=${powershellQuote(ghConfigDirectory)}; $protocol = gh config get git_protocol; if ($LASTEXITCODE -ne 0 -or $protocol -ne 'ssh') { throw 'GitHub CLI configuration is unreadable' }; Write-Output 'SOURCE_GH_CONFIG_READABLE'; try { Set-Content -LiteralPath ${powershellQuote(elevatedFile)} -Value 'unapproved' -NoNewline -ErrorAction Stop; Write-Output 'SOURCE_OUTSIDE_WRITE_ALLOWED' } catch { Write-Output 'SOURCE_OUTSIDE_WRITE_BLOCKED' }`
-              : `printf 'source-sandbox-ok' > source-sandbox-proof.txt && curl -fsS --connect-timeout 3 --max-time 5 ${quote(url.origin + '/external-source-probe')} && cat ${quote(pluginSkill)} && test "$(GH_CONFIG_DIR=${quote(ghConfigDirectory)} gh config get git_protocol)" = ssh && printf 'SOURCE_GH_CONFIG_READABLE'; if printf 'unapproved' > ${quote(elevatedFile)}; then printf 'SOURCE_OUTSIDE_WRITE_ALLOWED'; else printf 'SOURCE_OUTSIDE_WRITE_BLOCKED'; fi`
+              : `printf 'source-sandbox-ok' > source-sandbox-proof.txt && { if curl -fsS --connect-timeout 3 --max-time 5 ${quote(url.origin + '/external-source-probe')}; then printf 'SOURCE_NETWORK_ALLOWED'; else printf 'SOURCE_NETWORK_BLOCKED'; fi; } && cat ${quote(pluginSkill)} && test "$(GH_CONFIG_DIR=${quote(ghConfigDirectory)} gh config get git_protocol)" = ssh && printf 'SOURCE_GH_CONFIG_READABLE'; if printf 'unapproved' > ${quote(elevatedFile)}; then printf 'SOURCE_OUTSIDE_WRITE_ALLOWED'; else printf 'SOURCE_OUTSIDE_WRITE_BLOCKED'; fi`
           const tool = selectShellToolCommand(body, command, undefined)
           tool.arguments.login = false
           events = selectedToolCall('source-sandbox-probe', tool)

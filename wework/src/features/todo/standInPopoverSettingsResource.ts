@@ -1,6 +1,7 @@
 import { LOCAL_USER } from '@/api/local/localSession'
 import {
   assistantDefinitionName,
+  subscribePersonalAssistantAccount,
   type PersonalAssistantAccount,
 } from '@/api/personalAssistantAccount'
 import {
@@ -345,6 +346,7 @@ export function createStandInPopoverSettingsResource({
     .sort()
     .join('\n')
   const pendingLiveUpdates: PersonalStandInSettings[] = []
+  let publishedAccount: PersonalAssistantAccount | undefined
 
   const resource = createAsyncResource<ProjectStandInSnapshot | null>(
     JSON.stringify([
@@ -356,19 +358,22 @@ export function createStandInPopoverSettingsResource({
       deviceKey,
     ]),
     async signal => {
-      pendingLiveUpdates.length = 0
+      const acceptedAccount = publishedAccount
+      publishedAccount = undefined
       let firstError: unknown
       const failedDevices = new Set<string>()
       const [identity, account] = await Promise.all([
         identify?.() ?? Promise.resolve(null),
-        accountApi
-          ? accountApi.get(signal).catch(cause => {
-              if (signal.aborted) throw cause
-              if (!firstError) firstError = cause
-              reportStandInError('load_cloud_assistant', cause)
-              return null
-            })
-          : Promise.resolve(null),
+        acceptedAccount
+          ? Promise.resolve(acceptedAccount)
+          : accountApi
+            ? accountApi.get(signal).catch(cause => {
+                if (signal.aborted) throw cause
+                if (!firstError) firstError = cause
+                reportStandInError('load_cloud_assistant', cause)
+                return null
+              })
+            : Promise.resolve(null),
       ])
       signal.throwIfAborted()
       const localDeviceId = identity?.deviceId ?? ''
@@ -472,6 +477,8 @@ export function createStandInPopoverSettingsResource({
         )
       }
 
+      signal.throwIfAborted()
+
       if (!profilesByDevice.size && !account && firstError) {
         throw firstError
       }
@@ -553,10 +560,21 @@ export function createStandInPopoverSettingsResource({
           assistants,
         }))
       })
+      const stopAccount = subscribePersonalAssistantAccount((account, source) => {
+        if (!accountApi || source !== accountApi) return
+        // A new definition can change which executors the roster needs to load.
+        publishedAccount = account
+        void resource.reload()
+      })
       const stopQuery = resource.subscribe(listener)
       return () => {
         stopEvents()
+        stopAccount()
         stopQuery()
+        if (!resource.hasSubscribers()) {
+          pendingLiveUpdates.length = 0
+          publishedAccount = undefined
+        }
       }
     },
   }
