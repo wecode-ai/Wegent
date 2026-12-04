@@ -17,11 +17,15 @@ mod share_sync;
 pub use super::stand_in_inbox::temporary_assistant_packages;
 pub use share_copy::assistant_share_copy_revision;
 pub use share_sync::AssistantShareCopyReceipt;
+#[path = "personal_stand_in_boundaries.rs"]
+pub(super) mod boundaries;
+pub use boundaries::{project_stand_in_source_readiness, source_needs_ordered_boundary};
 #[path = "personal_stand_in_teams.rs"]
 mod teams;
 pub use connections::{
-    connection_memory_scope, issue_training_source, source_collection_namespace, source_namespace,
-    source_provider, stand_in_collection_connection, stand_in_connection, training_memory_scope,
+    connection_memory_scope, issue_training_source, ordered_boundary_position,
+    source_collection_namespace, source_namespace, source_provider, source_uses_ordered_boundary,
+    stand_in_collection_connection, stand_in_connection, training_memory_scope,
     training_source_granted,
 };
 pub use teams::{stand_in_team, supports_role_delegation, team_scope_id, StandInTeam};
@@ -208,6 +212,13 @@ pub(super) fn personal_key(user: i64) -> String {
     format!("personal-stand-in:{user}")
 }
 
+fn indexed_profile_state(settings: &Value) -> (&str, i64) {
+    (
+        settings["lifecycle"]["status"].as_str().unwrap_or("active"),
+        settings["version"].as_i64().unwrap_or(0),
+    )
+}
+
 fn bind_personal_device(personal: &mut Value, device: &str) -> bool {
     if device.is_empty() {
         return false;
@@ -230,6 +241,7 @@ pub(super) fn read_personal(
     device: &str,
 ) -> Result<Value, TaskRuntimeError> {
     let (mut settings, _) = read_personal_state(connection, user, device)?;
+    boundaries::project(connection, user, &mut settings, None)?;
     execution_team::bind(&mut settings, user)?;
     Ok(settings)
 }
@@ -239,18 +251,33 @@ pub(super) fn personal_snapshot(
     user: i64,
     device: &str,
 ) -> Result<(Value, bool), TaskRuntimeError> {
+    personal_snapshot_with_readiness(connection, user, device, None)
+}
+
+fn personal_snapshot_with_readiness(
+    connection: &Connection,
+    user: i64,
+    device: &str,
+    readiness: Option<&mut boundaries::OrderedReadiness<'_>>,
+) -> Result<(Value, bool), TaskRuntimeError> {
     let (mut settings, original) = read_personal_state(connection, user, device)?;
     bind_personal_device(&mut settings, device);
     let needs_persistence = match original {
-        Some(original) => original != settings,
+        Some(original) => !original.state_indexed || original.metadata != settings,
         None => settings["roles"].as_array().is_some_and(|roles| {
             roles
                 .iter()
                 .any(|role| role["version"].as_i64().unwrap_or(0) > 0)
         }),
     };
+    boundaries::project(connection, user, &mut settings, readiness)?;
     execution_team::bind(&mut settings, user)?;
     Ok((settings, needs_persistence))
+}
+
+struct StoredPersonalSettings {
+    metadata: Value,
+    state_indexed: bool,
 }
 
 /// Read the account document or project-era rows and normalize their legacy configuration.
@@ -258,16 +285,24 @@ fn read_personal_state(
     connection: &Connection,
     user: i64,
     device: &str,
-) -> Result<(Value, Option<Value>), TaskRuntimeError> {
+) -> Result<(Value, Option<StoredPersonalSettings>), TaskRuntimeError> {
     if let Some(row) = get_item_from(connection, &personal_key(user), "personal_stand_in")? {
         let original = row.metadata;
+        let (status, version) = indexed_profile_state(&original);
+        let state_indexed = row.status.as_deref() == Some(status) && row.version == version;
         let mut settings = original.clone();
         if let Some(fields) = settings.as_object_mut() {
             fields.remove("autoSelect");
             fields.remove("selectionErrors");
         }
         migrate_personal_settings(&mut settings)?;
-        return Ok((settings, Some(original)));
+        return Ok((
+            settings,
+            Some(StoredPersonalSettings {
+                metadata: original,
+                state_indexed,
+            }),
+        ));
     }
     let mut personal = empty_personal(user, device);
     let mut statement = connection.prepare(
@@ -320,10 +355,22 @@ pub(super) fn write_personal(
     let user = value["userId"].as_i64().unwrap();
     let mut value = value.clone();
     execution_team::bind(&mut value, user)?;
+    let (status, version) = indexed_profile_state(&value);
     connection.execute(
-        "INSERT INTO loop_items (id,resource_type,metadata,created_at,updated_at) VALUES (?1,'personal_stand_in',?2,?3,?3) ON CONFLICT(id) DO UPDATE SET metadata=excluded.metadata,updated_at=excluded.updated_at",
-        params![personal_key(user),value.to_string(),now()],
+        "INSERT INTO loop_items (id,resource_type,metadata,status,version,created_at,updated_at)
+         VALUES (?1,'personal_stand_in',?2,?3,?4,?5,?5)
+         ON CONFLICT(id) DO UPDATE SET metadata=excluded.metadata,status=excluded.status,
+          version=excluded.version,updated_at=excluded.updated_at,
+          sequence_number=COALESCE(loop_items.sequence_number,0)+1",
+        params![
+            personal_key(user),
+            value.to_string(),
+            status,
+            version,
+            now()
+        ],
     )?;
+    boundaries::remove_previous_versions(connection, user, &value["version"])?;
     execution_team::persist(connection, &value)?;
     connection.execute("DELETE FROM loop_items WHERE resource_type='stand_in_settings' AND json_extract(metadata,'$.userId')=?1", params![user])?;
     Ok(value)
@@ -760,6 +807,7 @@ pub fn project_policy(role: &Value, project: &str, store: &str) -> Value {
 #[derive(Default)]
 pub struct VerifiedPersonalSettings<'a> {
     pub workspace_owner: bool,
+    pub transfer_role_id: Option<&'a str>,
     pub copy_team_role_id: Option<&'a str>,
     pub copy_team_prompt: Option<bool>,
     pub owned_team: Option<&'a Value>,
@@ -779,10 +827,11 @@ fn retire_dingtalk_delegation(identity: &mut Value) {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Default)]
 pub(super) struct StandInSaveOptions<'a> {
     pub(super) workspace_owner: bool,
     pub(super) backend: Option<&'a str>,
+    pub(super) transfer_role_id: Option<&'a str>,
 }
 
 impl LocalTaskStore {
@@ -840,6 +889,41 @@ impl LocalTaskStore {
         let (settings, _) = personal_snapshot(&transaction, user, device)?;
         transaction.commit()?;
         Ok(settings)
+    }
+
+    pub fn read_personal_stand_in_with_readiness(
+        &self,
+        user: i64,
+        device: &str,
+        route: Option<&str>,
+        include_revision: bool,
+    ) -> Result<Value, TaskRuntimeError> {
+        let mut readiness = boundaries::OrderedReadiness::new(device, route);
+        let mut connection = self.connection()?;
+        let transaction = connection.transaction_with_behavior(TransactionBehavior::Deferred)?;
+        let (mut settings, _) =
+            personal_snapshot_with_readiness(&transaction, user, device, Some(&mut readiness))?;
+        if include_revision {
+            settings["readinessRevision"] = json!(boundaries::readiness_revision(
+                &transaction,
+                user,
+                device,
+                route
+            )?);
+        }
+        transaction.commit()?;
+        readiness.apply(&mut settings);
+        Ok(settings)
+    }
+
+    pub fn stand_in_readiness_revision(
+        &self,
+        user: i64,
+        device: &str,
+        route: Option<&str>,
+    ) -> Result<String, TaskRuntimeError> {
+        let connection = self.connection()?;
+        boundaries::readiness_revision(&connection, user, device, route)
     }
 
     /// Read an explicit grant from the indexed account record.
@@ -968,8 +1052,8 @@ impl LocalTaskStore {
             &previous,
             settings,
             StandInSaveOptions {
-                workspace_owner: false,
                 backend,
+                ..Default::default()
             },
         )?;
         connection.commit()?;
@@ -1017,6 +1101,7 @@ impl LocalTaskStore {
             StandInSaveOptions {
                 workspace_owner: verified.workspace_owner,
                 backend,
+                transfer_role_id: verified.transfer_role_id,
             },
         )?;
         connection.commit()?;
@@ -1077,7 +1162,7 @@ impl LocalTaskStore {
         device: &str,
         value: Value,
     ) -> Result<Value, TaskRuntimeError> {
-        self.validate_personal_settings_for_device_owner(user, device, value, false)
+        self.validate_personal_settings_for_device_owner(user, device, value, false, None)
     }
 
     pub fn validate_personal_settings_for_device_owner(
@@ -1086,6 +1171,7 @@ impl LocalTaskStore {
         device: &str,
         value: Value,
         workspace_owner: bool,
+        transfer_role_id: Option<&str>,
     ) -> Result<Value, TaskRuntimeError> {
         let mut guard = self.connection()?;
         let transaction = guard.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -1097,6 +1183,7 @@ impl LocalTaskStore {
             StandInSaveOptions {
                 workspace_owner,
                 backend: None,
+                transfer_role_id,
             },
         );
         transaction.rollback()?;
@@ -1128,6 +1215,8 @@ impl LocalTaskStore {
             object.remove("teamImportVersion");
             object.remove("portableTeam");
             object.remove("autoSelect");
+            object.remove("initializingSources");
+            object.remove("readinessRevision");
         }
         let roles = value["roles"]
             .as_array()
@@ -1176,10 +1265,14 @@ impl LocalTaskStore {
             }
         }
         let previous = read_personal(connection, user, device)?;
-        super::stand_in_lifecycle::preserve_stopped_import(&previous, &mut value)?;
         if value["version"] != previous["version"] {
             return Err(TaskRuntimeError::VersionConflict);
         }
+        super::stand_in_lifecycle::preserve_lifecycle_on_save(
+            &previous,
+            &mut value,
+            options.transfer_role_id,
+        )?;
         if let Some(routes) = previous.get("delegationRoutes") {
             value["delegationRoutes"] = routes.clone();
         } else if let Some(fields) = value.as_object_mut() {

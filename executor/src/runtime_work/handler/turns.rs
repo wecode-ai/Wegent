@@ -2212,18 +2212,13 @@ impl RuntimeWorkRpcHandler {
                         .refresh_shared_conversation_request(&mut request)
                         .await
                     {
-                        handler.store.update_task(&turn_local_task_id, |link| {
-                            let active = handler
-                                .active_local_executions
-                                .lock()
-                                .expect("active local execution map lock should not be poisoned");
-                            if active
-                                .get(&turn_local_task_id)
-                                .is_some_and(|control| control.execution_id == execution_id)
-                            {
+                        handler.update_current_local_task(
+                            &turn_local_task_id,
+                            execution_id,
+                            |link| {
                                 apply_local_task_failure(link, &error);
-                            }
-                        });
+                            },
+                        );
                         completion.settle(command_journal::CommandState::Failed);
                         return;
                     }

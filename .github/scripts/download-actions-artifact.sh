@@ -19,6 +19,7 @@ if [[ -n "$source_workflow" || -n "$source_job" ]]; then
 fi
 temp_dir="$(mktemp -d)"
 archive="$temp_dir/artifact.zip"
+deadline=$((SECONDS + wait_seconds))
 
 cleanup() {
   rm -rf "$temp_dir"
@@ -27,29 +28,87 @@ trap cleanup EXIT
 
 request() {
   local output="$1" url="$2"
+  shift 2
+  if (($# == 0)); then
+    set -- --fail --retry 5 --retry-all-errors --retry-delay 2
+  fi
   curl \
-    --fail \
     --silent \
     --show-error \
     --location \
-    --retry 5 \
-    --retry-all-errors \
-    --retry-delay 2 \
     --connect-timeout 10 \
     --header "Authorization: Bearer $token" \
     --header "Accept: application/vnd.github+json" \
     --header "Cache-Control: no-cache" \
     --header "X-GitHub-Api-Version: 2022-11-28" \
     --output "$output" \
+    "$@" \
     "$url"
 }
 
 request_json() {
-  local response="$temp_dir/response.json"
-  # curl can truncate a regular output file before retrying an interrupted transfer.
-  # A retried response written to stdout can concatenate partial and complete JSON.
-  request "$response" "$1" || return
-  cat "$response"
+  local response="$temp_dir/response.json" response_info http_status curl_status remaining retry_after quota reset delay
+  local rate_limit_backoff=60
+  local fast_retries_remaining=5
+  while true; do
+    remaining=10
+    if ((wait_seconds > 0)); then
+      remaining=$((deadline - SECONDS))
+      if ((remaining <= 0)); then
+        printf '[actions-artifact] name=%s phase=discovery-request-timeout\n' "$artifact_name" >&2
+        return 28
+      fi
+    fi
+    curl_status=0
+    : >"$response"
+    response_info="$(request "$response" "$1" --fail-with-body --retry 0 --max-time "$remaining" \
+      --write-out '%{http_code}|%header{retry-after}|%header{x-ratelimit-remaining}|%header{x-ratelimit-reset}')" || curl_status=$?
+    if ((curl_status == 0)); then
+      cat "$response"
+      return
+    fi
+    IFS='|' read -r http_status retry_after quota reset <<<"$response_info"
+    if [[ "$quota" != 0 || ! "$reset" =~ ^[0-9]+$ ]]; then reset=''; fi
+    case "$http_status:$curl_status" in
+      403:22|429:22)
+        # Callers without a discovery wait budget must not retry throttling early.
+        if ((wait_seconds == 0)); then return "$curl_status"; fi
+        if [[ -z "$retry_after" && -z "$reset" ]]; then
+          if [[ "$http_status" == 403 ]] && ! node -e '
+const fs = require("node:fs")
+try {
+  const { message } = JSON.parse(fs.readFileSync(process.argv[1], "utf8"))
+  process.exit(typeof message === "string" && /\bsecondary rate limit\b/i.test(message) ? 0 : 1)
+} catch { process.exit(1) }
+' "$response"; then
+            return "$curl_status"
+          fi
+          retry_after="$rate_limit_backoff"
+          rate_limit_backoff=$((rate_limit_backoff * 2))
+        fi
+        ;;
+      5??:22|*:5|*:6|*:7|*:18|*:28|*:52|*:55|*:56) ;;
+      *) return "$curl_status" ;;
+    esac
+    delay=2
+    if [[ -n "$retry_after" || -n "$reset" ]]; then
+      delay="$(node -e '
+const [value, reset, remaining] = process.argv.slice(1)
+const seconds = /^\d+$/.test(value) ? Number(value) : Math.ceil((Date.parse(value) - Date.now()) / 1000)
+const resetDelay = Number(reset) - Math.floor(Date.now() / 1000)
+console.log(Math.min(Number(remaining), Math.max(2, seconds || 0, resetDelay)))
+' -- "$retry_after" "$reset" "$remaining")"
+    fi
+    if ((wait_seconds > 0)); then
+      if ((SECONDS + delay >= deadline)); then return "$curl_status"; fi
+    else
+      if ((fast_retries_remaining == 0)); then return "$curl_status"; fi
+      fast_retries_remaining=$((fast_retries_remaining - 1))
+    fi
+    printf '[actions-artifact] name=%s phase=discovery-request-retry http=%s curl=%s delay=%s\n' \
+      "$artifact_name" "$http_status" "$curl_status" "$delay" >&2
+    sleep "$delay"
+  done
 }
 
 producer_state_for() {
@@ -90,10 +149,10 @@ console.log(run.head_branch)
   source_branch="$(python3 -c 'import sys; import urllib.parse; print(urllib.parse.quote(sys.argv[1], safe=""))' "$source_branch")"
 fi
 
-deadline=$((SECONDS + wait_seconds))
 discovery_started=$SECONDS
 polls=0
 artifact_id=""
+final_poll=false
 while [[ -z "$artifact_id" ]]; do
   polls=$((polls + 1))
   source_run_status=""
@@ -173,11 +232,18 @@ if matches:
     echo "Workflow $source_workflow run $run_id completed without artifact $artifact_name for $source_head_sha" >&2
     exit 1
   fi
-  if ((SECONDS >= deadline)); then
+  remaining=$((deadline - SECONDS))
+  if ((remaining <= 0)) || [[ "$final_poll" == true ]]; then
     echo "Artifact $artifact_name was not available after ${wait_seconds}s" >&2
     exit 1
   fi
-  sleep 2
+  if ((remaining <= 2)); then
+    # Reserve the last second for a final discovery request.
+    final_poll=true
+    if ((remaining > 1)); then sleep "$((remaining - 1))"; fi
+  else
+    sleep 2
+  fi
 done
 
 printf '[actions-artifact] name=%s run=%s id=%s phase=discovery-wait seconds=%s polls=%s\n' \

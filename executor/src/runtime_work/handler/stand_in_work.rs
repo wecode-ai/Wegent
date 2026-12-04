@@ -45,28 +45,27 @@ impl RuntimeWorkRpcHandler {
         let Ok(_guard) = gate.try_lock() else {
             return Ok(());
         };
-        let settings = store
-            .personal_stand_in(user, &self.device_id)
-            .map_err(settings_error)?;
-        let messages = store.stand_in_messages(user, &id).map_err(settings_error)?;
-        let Some(visible) = project_visible_work(&settings, work.clone(), messages) else {
-            return Ok(());
-        };
-        *work = visible.work;
+        let current = store.stand_in_work(user, &id).map_err(settings_error)?;
+        *work = current;
         if work["status"] != "sending" {
             return Ok(());
         }
-        let current = store.stand_in_work(user, &id).map_err(settings_error)?;
-        if current["status"] != "sending" {
-            *work = current;
-            return Ok(());
-        }
-        let ids = visible
-            .messages
+        let settings = store
+            .personal_stand_in(user, &self.device_id)
+            .map_err(settings_error)?;
+        let ids = store
+            .stand_in_active_work_messages(user, &id)
+            .map_err(settings_error)?
             .into_iter()
-            .filter(|message| message["dispatchStatus"] == "sending")
+            .filter(|message| {
+                message["dispatchStatus"] == "sending"
+                    && message_visible_to_account(&settings, &work["roleId"], message)
+            })
             .filter_map(|message| message["recordId"].as_str().map(str::to_owned))
             .collect::<Vec<_>>();
+        if ids.is_empty() {
+            return Ok(());
+        }
         let client_id = dingtalk_client_id(&id, &ids);
         let receipt = self
             .command_journal
@@ -347,7 +346,7 @@ impl RuntimeWorkRpcHandler {
         }
         let identities = stand_in_identities(&settings);
         let errors = store
-            .stand_in_source_errors(user)
+            .stand_in_source_errors(user, &settings)
             .map_err(settings_error)?
             .into_iter()
             .filter(|state| {
@@ -659,17 +658,20 @@ impl RuntimeWorkRpcHandler {
             .personal_stand_in(user, &self.device_id)
             .map_err(settings_error)?;
         let source = &payload["source"];
-        if !stand_in_identities(&settings)
+        let identities = stand_in_identities(&settings);
+        let roles = identities
             .iter()
-            .any(|role| stand_in_collection_connection(role, source).is_some())
-        {
+            .filter(|role| stand_in_collection_connection(role, source).is_some())
+            .filter_map(|role| role["id"].as_str())
+            .collect::<Vec<_>>();
+        if roles.is_empty() {
             return Err(AppIpcError::new(
                 "source_removed",
                 "Source is not connected",
             ));
         }
         store
-            .acknowledge_stand_in_source_error(user, source)
+            .acknowledge_stand_in_source_error(user, &roles, source)
             .map_err(settings_error)?;
         Ok(json!({"success":true}))
     }

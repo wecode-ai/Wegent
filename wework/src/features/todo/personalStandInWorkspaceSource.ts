@@ -16,6 +16,7 @@ interface WorkspaceObservation {
   entry?: { key: string; location?: RoleLocation }
   active: boolean
   embedded: boolean
+  isKnownDevice?(id: string): boolean
   requestLeave(action: () => void): void
 }
 interface WorkspaceSnapshot {
@@ -93,6 +94,7 @@ export function createPersonalStandInWorkspaceSource() {
   }
   return {
     getSnapshot: () => snapshot,
+    isKnownDevice: (id: string) => observation?.isKnownDevice?.(id) ?? false,
     subscribe(owner: WorkspaceObservation, listener: () => void) {
       const previous = observation
       observation = owner

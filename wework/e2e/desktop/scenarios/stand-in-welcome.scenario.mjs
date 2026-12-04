@@ -576,10 +576,13 @@ export function createDesktopScenario(options) {
           `Current stand-in responsibilities: ${expected}\nUser preferences: `,
           'The native model must receive the current role policy'
         )
+        assert.ok(
+          !sourcePolicy.includes(launchResponsibilities),
+          'Saved role instructions must not persist in host policy'
+        )
         if (isFollowUp) {
           assert.ok(
-            !savedInstructions.includes(launchResponsibilities) &&
-              !sourcePolicy.includes(launchResponsibilities),
+            !savedInstructions.includes(launchResponsibilities),
             'The current policy must supersede the earlier role policy'
           )
         }

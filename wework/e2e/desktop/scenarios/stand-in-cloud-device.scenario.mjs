@@ -79,6 +79,7 @@ const testId = id => `[data-testid=${JSON.stringify(id)}]`
 
 // The existing cloud checkpoint owns binding, actual cancellation and offline recovery.
 export function createDesktopScenario({
+  executorHome,
   resultDir,
   uiTimeoutMs,
   workbenchReadyTimeoutMs,
@@ -938,7 +939,10 @@ export function createDesktopScenario({
         completion: REOPEN_COMPLETE,
         reopenAndSend: async message => {
           await reloadMainWindow(control)
-          await control.command('waitFor', testId('stand-in-overview'))
+          // Renderer readiness does not cover reloading the assistant and its device profile.
+          await control.command('waitFor', testId('stand-in-overview'), {
+            timeoutMs: workbenchReadyTimeoutMs,
+          })
           await chat(control, role.id, message)
         },
         modelResponseTimeoutMs,
@@ -978,6 +982,12 @@ export function createDesktopScenario({
         activeModelStory = undefined
       }
       assert.deepEqual(await readStandInBinding(control, uiTimeoutMs), staleBinding)
+      // The proposal fixture restores settings directly on the Executor. Load the
+      // saved version in the workstation before opening the Stop confirmation.
+      await reloadMainWindow(control)
+      await control.command('waitFor', testId('stand-in-overview'), {
+        timeoutMs: workbenchReadyTimeoutMs,
+      })
       await stop(control)
       await reloadMainWindow(control)
       await control.command('waitFor', testId('stand-in-instance-stopped'))
@@ -1056,7 +1066,134 @@ export function createDesktopScenario({
         localDevice,
         'Inventory changes never switch the saved primary device'
       )
+      // The recorded request is visible before the Executor applies the stop.
+      await rpc(control, 'runtime.stand_in.binding', {
+        operation: 'markStoppingWithGeneration',
+        target: { userId: USER, deviceId: localDevice },
+      })
+      await reloadMainWindow(control)
+      await control.command('waitFor', testId('stand-in-instance-stopping'), {
+        timeoutMs: workbenchReadyTimeoutMs,
+      })
+      await control.command('clickWhenEnabled', testId('stand-in-inactive-settings-open'))
+      await control.command('waitFor', testId('stand-in-inactive-settings-reload'), {
+        timeoutMs: uiTimeoutMs,
+      })
+      assert.equal(
+        await control.command('getElementCount', testId('stand-in-inactive-edit-primary')),
+        '0',
+        'An unacknowledged stop must not open device settings for editing'
+      )
+      await control.command('clickWhenEnabled', testId('stand-in-inactive-settings-close'))
       await stop(control)
+      const openInactiveRoleSettings = async () => {
+        await control.command('clickWhenEnabled', testId('stand-in-inactive-settings-open'))
+        await control.command(
+          'clickWhenEnabled',
+          testId(`stand-in-inactive-edit-role-${historyRole.id}`)
+        )
+        await control.command('waitFor', testId('stand-in-role-name'))
+      }
+      // This fixture reproduces the saved state from an incomplete stop. The
+      // actual stop and the subsequent settings save still run through the Executor.
+      const pendingStopTasks = [localCancelled.task.taskId]
+      function updateStopFixture(expectedStatus, expectedVersion, lifecycle) {
+        const store = new DatabaseSync(join(executorHome, 'data/tasks.sqlite'))
+        try {
+          store.exec('PRAGMA busy_timeout = 5000')
+          const updated = store
+            .prepare(
+              "UPDATE loop_items SET status=?, metadata=json_patch(metadata,json(?)) WHERE resource_type='personal_stand_in' AND status=? AND version=? AND json_extract(metadata,'$.userId')=?"
+            )
+            .run(
+              lifecycle.status,
+              JSON.stringify({ lifecycle }),
+              expectedStatus,
+              expectedVersion,
+              USER
+            )
+          assert.equal(updated.changes, 1, 'The stop fixture must match the persisted profile')
+        } finally {
+          store.close()
+        }
+      }
+      const stoppedProfile = readProfile(executorHome, USER)
+      updateStopFixture('stopped', stoppedProfile.version, {
+        status: 'stopping',
+        tasks: pendingStopTasks,
+      })
+      await reloadMainWindow(control)
+      await control.command('waitFor', testId('stand-in-instance-stopping'), {
+        timeoutMs: workbenchReadyTimeoutMs,
+      })
+      await openInactiveRoleSettings()
+      const stoppingRoleName = 'Account-local history while stopping'
+      await control.command('fill', testId('stand-in-role-name'), { value: stoppingRoleName })
+      await control.command('clickWhenEnabled', testId('stand-in-save'))
+      await control.command('waitFor', testId(`stand-in-inactive-edit-role-${historyRole.id}`), {
+        text: stoppingRoleName,
+      })
+      const savedWhileStopping = readProfile(executorHome, USER)
+      assert.equal(savedWhileStopping.lifecycle.status, 'stopping')
+      assert.deepEqual(savedWhileStopping.lifecycle.tasks, pendingStopTasks)
+      assert.equal(
+        savedWhileStopping.roles.find(role => role.id === historyRole.id)?.name,
+        stoppingRoleName
+      )
+      await reloadMainWindow(control)
+      await control.command('waitFor', testId('stand-in-instance-stopping'), {
+        timeoutMs: workbenchReadyTimeoutMs,
+      })
+      await openInactiveRoleSettings()
+      assert.equal(
+        await control.command('getValue', testId('stand-in-role-name')),
+        stoppingRoleName
+      )
+      await control.command('clickWhenEnabled', testId('stand-in-close'))
+      await control.command('clickWhenEnabled', testId('stand-in-inactive-settings-close'))
+      // Remove the injected cancellation state, keeping the actual settings save.
+      updateStopFixture('stopping', savedWhileStopping.version, { status: 'stopped', tasks: null })
+      await reloadMainWindow(control)
+      await control.command('waitFor', testId('stand-in-instance-stopped'), {
+        timeoutMs: workbenchReadyTimeoutMs,
+      })
+
+      const stoppedRoleName = 'Account-local history while stopped'
+      await openInactiveRoleSettings()
+      await control.command('fill', testId('stand-in-role-name'), { value: stoppedRoleName })
+      assert.equal(
+        JSON.parse(
+          await control.command('activateApplicationMenu', 'body', {
+            value: JSON.stringify({ id: 'application.settings' }),
+          })
+        ),
+        true,
+        'The native Settings action must open during stopped assistant editing'
+      )
+      await control.command('waitFor', testId('general-settings-page'), {
+        visible: true,
+        timeoutMs: uiTimeoutMs,
+      })
+      await control.command('waitFor', testId('stand-in-role-name'), {
+        visible: false,
+        timeoutMs: uiTimeoutMs,
+      })
+      await control.command('clickWhenEnabled', testId('settings-back-button'))
+      await control.command('waitFor', testId('stand-in-role-name'), {
+        visible: true,
+        timeoutMs: uiTimeoutMs,
+      })
+      assert.equal(await control.command('getValue', testId('stand-in-role-name')), stoppedRoleName)
+      await control.command('clickWhenEnabled', testId('stand-in-save'))
+      await control.command('waitFor', testId(`stand-in-inactive-edit-role-${historyRole.id}`), {
+        text: stoppedRoleName,
+      })
+      await reloadMainWindow(control)
+      await control.command('waitFor', testId('stand-in-instance-stopped'))
+      await openInactiveRoleSettings()
+      assert.equal(await control.command('getValue', testId('stand-in-role-name')), stoppedRoleName)
+      await control.command('clickWhenEnabled', testId('stand-in-close'))
+      await control.command('clickWhenEnabled', testId('stand-in-inactive-settings-close'))
       await bind(control, USER, CLOUD_DEVICE_ID)
       await peerClient.verify(control, localDevice, {
         cloud,

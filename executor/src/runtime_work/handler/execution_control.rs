@@ -248,11 +248,39 @@ impl RuntimeWorkRpcHandler {
         local_task_id: &str,
         execution_id: u64,
     ) -> bool {
-        self.active_local_executions
+        self.lock_current_local_task_execution(local_task_id, execution_id)
+            .is_some()
+    }
+
+    /// Claim execution ownership before entering the task index.
+    fn lock_current_local_task_execution(
+        &self,
+        local_task_id: &str,
+        execution_id: u64,
+    ) -> Option<std::sync::MutexGuard<'_, HashMap<String, ActiveLocalExecution>>> {
+        let active = self
+            .active_local_executions
             .lock()
-            .expect("active local execution map lock should not be poisoned")
+            .expect("active local execution map lock should not be poisoned");
+        active
             .get(local_task_id)
             .is_some_and(|control| control.execution_id == execution_id)
+            .then_some(active)
+    }
+
+    pub(super) fn update_current_local_task(
+        &self,
+        local_task_id: &str,
+        execution_id: u64,
+        update: impl FnOnce(&mut RuntimeTaskLink),
+    ) -> Option<RuntimeTaskLink> {
+        self.store.refresh_index_from_disk_if_changed();
+        let active = self.lock_current_local_task_execution(local_task_id, execution_id)?;
+        self.store.update_loaded_task(local_task_id, |link| {
+            update(link);
+            // Preserve the claim through mutation and release it before persistence.
+            drop(active);
+        })
     }
 
     pub(super) fn is_local_task_execution_accepting_notifications(
@@ -364,10 +392,11 @@ impl RuntimeWorkRpcHandler {
         &self,
         task_id: &str,
     ) -> Option<LocalExecutionReconciliationGuard> {
+        self.store.refresh_index_from_disk_if_changed();
         let active = self.active_local_executions.lock().ok()?;
         let control = active.get(task_id);
         self.store
-            .read_task(task_id, |link| LocalExecutionReconciliationGuard {
+            .read_loaded_task(task_id, |link| LocalExecutionReconciliationGuard {
                 execution_id: control.map(|control| control.execution_id),
                 codex_turn_id: control
                     .and_then(|control| control.codex_turn.as_ref())
@@ -400,6 +429,7 @@ impl RuntimeWorkRpcHandler {
         {
             return false;
         }
+        self.store.refresh_index_from_disk_if_changed();
         let mut active = self
             .active_local_executions
             .lock()
@@ -414,33 +444,34 @@ impl RuntimeWorkRpcHandler {
             return false;
         }
         let mut settled_status = None;
-        self.store.update_task_without_snapshot(task_id, |link| {
-            use crate::runtime_work::lifecycle::{
-                native_execution_state, project_native_execution, NativeExecutionPhase,
-            };
-            let native = native_execution_state(link);
-            let revision = native.as_ref().map(|state| state.revision.clone());
-            if expected.thread_id.as_deref() != Some(thread_id)
-                || link.thread_id != expected.thread_id
-                || revision != expected.native_revision
-            {
-                return;
-            }
-            if let Some(state) = native.filter(|state| {
-                state.phase == NativeExecutionPhase::Idle
-                    && (state.execution_outcome.is_some() || state.outcome.is_some())
-            }) {
-                // Provider turn metadata cannot rewrite an authoritative execution outcome.
-                project_native_execution(link, &state);
-            } else {
-                settle_local_execution_link(link, None, status);
-            }
-            settled_status = Some(link.status.clone());
-            if let Some(mut control) = active.remove(task_id) {
-                request_execution_stop(&mut control);
-            }
-            drop(active);
-        });
+        self.store
+            .update_loaded_task_without_snapshot(task_id, |link| {
+                use crate::runtime_work::lifecycle::{
+                    native_execution_state, project_native_execution, NativeExecutionPhase,
+                };
+                let native = native_execution_state(link);
+                let revision = native.as_ref().map(|state| state.revision.clone());
+                if expected.thread_id.as_deref() != Some(thread_id)
+                    || link.thread_id != expected.thread_id
+                    || revision != expected.native_revision
+                {
+                    return;
+                }
+                if let Some(state) = native.filter(|state| {
+                    state.phase == NativeExecutionPhase::Idle
+                        && (state.execution_outcome.is_some() || state.outcome.is_some())
+                }) {
+                    // Provider turn metadata cannot rewrite an authoritative execution outcome.
+                    project_native_execution(link, &state);
+                } else {
+                    settle_local_execution_link(link, None, status);
+                }
+                settled_status = Some(link.status.clone());
+                if let Some(mut control) = active.remove(task_id) {
+                    request_execution_stop(&mut control);
+                }
+                drop(active);
+            });
         let Some(settled_status) = settled_status else {
             return false;
         };
@@ -453,6 +484,7 @@ impl RuntimeWorkRpcHandler {
         local_task_id: &str,
         execution_id: u64,
     ) -> bool {
+        self.store.refresh_index_from_disk_if_changed();
         let mut active = self
             .active_local_executions
             .lock()
@@ -463,7 +495,7 @@ impl RuntimeWorkRpcHandler {
         if control.execution_id != execution_id || !control.stop_requested {
             return false;
         }
-        let updated = self.store.update_task(local_task_id, |link| {
+        let updated = self.store.update_loaded_task(local_task_id, |link| {
             link.updated_at = now_ms();
             link.completed_at = Some(link.updated_at);
             link.status = "cancelled".to_owned();
@@ -758,17 +790,12 @@ impl RuntimeWorkRpcHandler {
         status: &str,
         update: impl FnOnce(&mut RuntimeTaskLink),
     ) -> bool {
-        let mut active = self
-            .active_local_executions
-            .lock()
-            .expect("active local execution map lock should not be poisoned");
-        if !active
-            .get(local_task_id)
-            .is_some_and(|control| control.execution_id == execution_id)
-        {
+        self.store.refresh_index_from_disk_if_changed();
+        let Some(mut active) = self.lock_current_local_task_execution(local_task_id, execution_id)
+        else {
             return false;
-        }
-        let updated = self.store.update_task(local_task_id, |link| {
+        };
+        let updated = self.store.update_loaded_task(local_task_id, |link| {
             update(link);
             active.remove(local_task_id);
             // Publish completion before releasing its claim, but release before any telemetry I/O.

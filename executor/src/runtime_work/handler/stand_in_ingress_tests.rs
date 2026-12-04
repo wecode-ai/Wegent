@@ -1,6 +1,317 @@
 use super::*;
 
 #[test]
+fn recovery_pages_automatic_roles_without_waiting_for_a_manual_backlog() {
+    let root = tempfile::tempdir().unwrap();
+    let mut handler = RuntimeWorkRpcHandler::new("mac", "unused");
+    handler.task_store_path = Arc::new(root.path().join("tasks.sqlite"));
+    let store = LocalTaskStore::open(handler.task_store_path.as_ref()).unwrap();
+    let mut settings = store.personal_stand_in(7, "mac").unwrap();
+    let source = json!({"id":"group","name":"Group","kind":"group","profile":"corp",
+        "providerId":crate::task_runtime::personal_stand_in::DINGTALK_PROVIDER});
+    let mut roles = Vec::new();
+    for (id, automatic, count) in [
+        ("a-manual", false, WORK_RECOVERY_BATCH_SIZE + 1),
+        ("b-automatic", true, WORK_RECOVERY_BATCH_SIZE + 3),
+        ("c-automatic", true, 1),
+    ] {
+        let mut role = crate::test_env::stand_in_role("mac");
+        role["id"] = json!(id);
+        role["enabled"] = json!(true);
+        let mut connection = source.clone();
+        connection["policy"] = json!({"automatic":automatic,"askBeforeAct":true});
+        role["connections"] = json!([connection]);
+        roles.push(role);
+        for index in 0..count {
+            let message = json!({"id":format!("{id}-{index}"),"text":"New matter",
+                "at":"2099-01-01T00:00:00Z"});
+            store
+                .ingest_stand_in_message(7, id, &source, &message, None)
+                .unwrap();
+        }
+    }
+    settings["roles"] = json!(roles);
+    let settings = store.save_personal_stand_in(7, "mac", settings).unwrap();
+    let mut cursor = WorkRecoveryCursor::default();
+    handler
+        .enqueue_pending_connection_work(&store, 7, &settings, &mut cursor)
+        .unwrap();
+    let first = store.stand_in_events(7).unwrap();
+    assert_eq!(first.len(), WORK_RECOVERY_BATCH_SIZE / 2 + 1);
+    assert!(first
+        .iter()
+        .any(|event| event["roleIds"] == json!(["c-automatic"])));
+
+    for _ in 0..2 {
+        handler
+            .enqueue_pending_connection_work(&store, 7, &settings, &mut cursor)
+            .unwrap();
+    }
+    let all = store.stand_in_events(7).unwrap();
+    assert_eq!(all.len(), WORK_RECOVERY_BATCH_SIZE + 4);
+    assert!(all
+        .iter()
+        .all(|event| event["roleIds"] != json!(["a-manual"])));
+}
+
+#[test]
+fn empty_role_pages_share_a_bounded_round_robin_probe_budget() {
+    let root = tempfile::tempdir().unwrap();
+    let handler = RuntimeWorkRpcHandler::new("mac", "unused");
+    let store = LocalTaskStore::open(root.path().join("tasks.sqlite")).unwrap();
+    let settings = store.personal_stand_in(7, "mac").unwrap();
+    let mut role = crate::test_env::stand_in_role("mac");
+    role["connections"] = json!([{
+        "providerId":crate::task_runtime::personal_stand_in::DINGTALK_PROVIDER,
+        "id":"group","name":"Group","kind":"group","profile":"corp",
+        "policy":{"automatic":true,"askBeforeAct":true}
+    }]);
+    let roles = (0..=WORK_RECOVERY_BATCH_SIZE)
+        .map(|index| format!("role-{index:03}"))
+        .collect::<Vec<_>>();
+    let automatic_roles = || roles.iter().map(|id| (id.as_str(), &role)).collect();
+    let mut cursor = WorkRecoveryCursor::default();
+    handler
+        .recover_pending_connection_work(&store, 7, &settings, automatic_roles(), &mut cursor)
+        .unwrap();
+    assert_eq!(
+        cursor.last_pending_role,
+        roles[WORK_RECOVERY_BATCH_SIZE - 1]
+    );
+    handler
+        .recover_pending_connection_work(&store, 7, &settings, automatic_roles(), &mut cursor)
+        .unwrap();
+    assert_eq!(
+        cursor.last_pending_role,
+        roles[WORK_RECOVERY_BATCH_SIZE - 2]
+    );
+}
+
+#[test]
+fn resumed_mailbox_retries_initialization_before_collecting_events() {
+    crate::test_env::run_with_executor_home(async {
+        let root = tempfile::tempdir().unwrap();
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let recorded = calls.clone();
+        let initialization_started = Arc::new(tokio::sync::Notify::new());
+        let allow_initialization = Arc::new(tokio::sync::Notify::new());
+        let fail_initial_mailbox = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let started = initialization_started.clone();
+        let proceed = allow_initialization.clone();
+        let app = axum::Router::new().route(
+                "/wework/connections/v1/rpc",
+                axum::routing::post(move |axum::Json(body): axum::Json<Value>| {
+                    let mut recorded = recorded.lock().unwrap();
+                    let method = body["method"].as_str().unwrap().to_owned();
+                    recorded.push(method.clone());
+                    let wait_for_stop = body["input"]["id"] == "HOLD";
+                    let started = started.clone();
+                    let proceed = proceed.clone();
+                    let response = match method.as_str() {
+                        "initialize" if body["input"]["id"] == "INBOX"
+                            && fail_initial_mailbox.swap(false, Ordering::AcqRel) => json!({"ok":false,
+                            "error":{"code":"email_connection_failed","message":"Mailbox unavailable"}}),
+                        "initialize" => json!({"ok":true,"result":{"partition":"mailbox","sequence":50}}),
+                        "collectObservation" => json!({"ok":true,"result":{"events":[],
+                            "nextCheckpoint":{"cursor":51}}}),
+                        _ => panic!("Unexpected connection operation {method}"),
+                    };
+                    async move {
+                        if wait_for_stop {
+                            started.notify_one();
+                            proceed.notified().await;
+                        }
+                        axum::Json(response)
+                    }
+                }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let mut handler = RuntimeWorkRpcHandler::new("mac", "/bin/false");
+        handler.task_store_path = Arc::new(root.path().join("tasks.sqlite"));
+        handler
+            .configure_connection_host(json!({
+                "url":format!("http://{address}/wework/connections/v1/rpc"),"token":"a".repeat(64)
+            }))
+            .unwrap();
+        let store = LocalTaskStore::open(handler.task_store_path.as_ref()).unwrap();
+        let mut settings = store.personal_stand_in(7, "mac").unwrap();
+        let source = json!({"providerId":crate::task_runtime::personal_stand_in::EMAIL_PROVIDER,
+                "profile":"account","kind":"inbox","id":"INBOX","name":"Mailbox",
+                "policy":{"automatic":false,"askBeforeAct":true}});
+        settings["primary"] = json!({"enabled":true,"prompt":"","preferences":"",
+                "connections":[source.clone()]});
+        store.save_personal_stand_in(7, "mac", settings).unwrap();
+        store
+            .transition_personal_stand_in(7, "mac", "stop")
+            .unwrap();
+        let stopped = store
+            .transition_personal_stand_in(7, "mac", "stopped")
+            .unwrap();
+        let target = json!({"userId":7,"deviceId":"mac"});
+        let marked = handler
+            .stand_in_binding(json!({"operation":"markStoppingWithGeneration","target":target}))
+            .unwrap();
+        let start =
+            json!({"userId":7,"operation":"startIfVersion","expectedVersion":stopped["version"]});
+        assert_eq!(
+            handler
+                .personal_stand_in_lifecycle(start.clone())
+                .await
+                .unwrap_err()
+                .code,
+            "version_conflict"
+        );
+        assert!(calls.lock().unwrap().is_empty());
+        handler
+            .stand_in_binding(
+                json!({"operation":"clearStoppingIfGeneration","target":target,
+                "version":marked["stoppingTargetGenerations"]["7:mac"]}),
+            )
+            .unwrap();
+        let started = handler.personal_stand_in_lifecycle(start).await.unwrap();
+        assert_eq!(started["initializingSources"], json!(["Mailbox"]));
+        assert!(calls.lock().unwrap().is_empty());
+        let before_retry = handler
+            .personal_stand_in_settings(json!({"userId":7,"readinessOnly":true}), false)
+            .await
+            .unwrap();
+
+        let profiles = handler.maintenance_stand_in_profiles().unwrap();
+        handler.poll_connection_stand_ins(&profiles).await.unwrap();
+        assert_eq!(*calls.lock().unwrap(), ["initialize"]);
+        let failure = store.stand_in_source_errors(7, &started).unwrap().remove(0);
+        assert_eq!(failure["error"]["code"], "email_connection_failed");
+        assert_eq!(failure["error"]["retryable"], true);
+        assert!(failure.get("checkpoint").is_none());
+        assert!(failure["retryAt"].as_i64().unwrap() > chrono::Utc::now().timestamp_millis());
+        handler.poll_connection_stand_ins(&profiles).await.unwrap();
+        assert_eq!(*calls.lock().unwrap(), ["initialize"]);
+        let pending = handler
+            .personal_stand_in_settings(json!({"userId":7}), false)
+            .await
+            .unwrap();
+        assert_eq!(pending["initializingSources"], json!(["Mailbox"]));
+        assert!(pending.get("readinessRevision").is_none());
+        let with_revision = handler
+            .personal_stand_in_settings(json!({"userId":7,"includeReadinessRevision":true}), false)
+            .await
+            .unwrap();
+        assert!(with_revision["readinessRevision"].is_string());
+        assert_eq!(
+            before_retry,
+            json!({"readinessRevision":with_revision["readinessRevision"]})
+        );
+        let mut edit = pending;
+        edit["primary"]["prompt"] = json!("A new instruction while the mailbox is unavailable");
+        let edit = handler
+            .personal_stand_in_settings(json!({"userId": 7, "settings": edit}), true)
+            .await
+            .unwrap();
+        assert_eq!(*calls.lock().unwrap(), ["initialize"]);
+        let before_ready = handler
+            .personal_stand_in_settings(json!({"userId":7,"readinessOnly":true}), false)
+            .await
+            .unwrap();
+        assert_ne!(before_retry, before_ready);
+
+        let profiles = handler.maintenance_stand_in_profiles().unwrap();
+        handler.poll_connection_stand_ins(&profiles).await.unwrap();
+        assert_eq!(
+            *calls.lock().unwrap(),
+            ["initialize", "initialize", "collectObservation"]
+        );
+        let saved = store.read_personal_stand_in(7, "mac").unwrap();
+        assert_eq!(saved["version"], edit["version"]);
+        let grant = &saved["primary"]["connections"][0];
+        assert!(source_accepts_message(
+            grant,
+            &json!({"position":{"partition":"mailbox","sequence":51}})
+        ));
+        assert!(!source_accepts_message(
+            grant,
+            &json!({"position":{"partition":"mailbox","sequence":50}})
+        ));
+        assert!(store.stand_in_source_errors(7, &saved).unwrap().is_empty());
+        let ready = handler
+            .personal_stand_in_settings(json!({"userId":7,"includeReadinessRevision":true}), false)
+            .await
+            .unwrap();
+        assert!(ready.get("initializingSources").is_none());
+        assert!(ready["readinessRevision"].is_string());
+        assert_ne!(
+            ready["readinessRevision"],
+            before_ready["readinessRevision"]
+        );
+        assert_eq!(
+            handler
+                .personal_stand_in_settings(json!({"userId":7,"readinessOnly":true}), false)
+                .await
+                .unwrap(),
+            json!({"readinessRevision":ready["readinessRevision"]})
+        );
+
+        let mut edit = edit;
+        edit["primary"]["prompt"] = json!("The draft opened before readiness still saves");
+        let mut settings = handler
+            .personal_stand_in_settings(json!({"userId": 7, "settings": edit}), true)
+            .await
+            .unwrap();
+        assert_eq!(
+            settings["primary"]["connections"][0]["boundary"]["sequence"],
+            50
+        );
+        let mut held_source = source.clone();
+        held_source["id"] = json!("HOLD");
+        let mut second_source = source;
+        second_source["id"] = json!("NEXT");
+        settings["primary"]["connections"] = json!([held_source, second_source]);
+        store.save_personal_stand_in(7, "mac", settings).unwrap();
+        calls.lock().unwrap().clear();
+        let activation = {
+            let handler = handler.clone();
+            let profiles = handler.maintenance_stand_in_profiles().unwrap();
+            tokio::spawn(async move { handler.poll_connection_stand_ins(&profiles).await })
+        };
+        tokio::time::timeout(Duration::from_secs(5), initialization_started.notified())
+            .await
+            .expect("The first source must begin initializing");
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let current = store.read_personal_stand_in(7, "mac").unwrap();
+                if current["primary"]["connections"][1]["boundary"]["sequence"] == 50 {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("The second source must become ready while the first is blocked");
+        let stop = handler.personal_stand_in_lifecycle(json!({"userId":7,"operation":"stop"}));
+        let stopped = tokio::time::timeout(Duration::from_secs(2), stop)
+            .await
+            .expect("Stop must complete while the source is still initializing")
+            .unwrap();
+        assert_eq!(stopped["lifecycle"]["status"], "stopped");
+        allow_initialization.notify_one();
+        activation.await.unwrap().unwrap();
+        let mut operations = calls.lock().unwrap().clone();
+        operations.sort();
+        assert_eq!(
+            operations,
+            ["collectObservation", "initialize", "initialize"]
+        );
+        let persisted = store.read_personal_stand_in(7, "mac").unwrap();
+        assert_eq!(persisted["version"], stopped["version"]);
+        assert!(persisted["primary"]["connections"][0]
+            .get("boundary")
+            .is_none());
+        server.abort();
+    });
+}
+
+#[test]
 fn every_collection_failure_resumes_without_editing_settings_or_discarding_progress() {
     let root = tempfile::tempdir().unwrap();
     let store = LocalTaskStore::open(root.path().join("tasks.sqlite")).unwrap();
@@ -624,17 +935,17 @@ fn stand_in_collection_uses_the_stored_settings_version_without_role_selection_m
     let mut settings = store.personal_stand_in(7, "mac").unwrap();
     settings["roles"] = json!([crate::test_env::stand_in_role("mac")]);
     let version = settings["version"].clone();
-    assert!(validate_collection_version(&store, 7, "mac", &version).is_ok());
+    assert!(validate_collection_version(&store, 7, &version).is_ok());
     settings["roles"][0]["prompt"] = json!("New instructions");
     let updated = store.save_personal_stand_in(7, "mac", settings).unwrap();
     assert_ne!(updated["version"], version);
     assert_eq!(
-        validate_collection_version(&store, 7, "mac", &version)
+        validate_collection_version(&store, 7, &version)
             .unwrap_err()
             .code,
         "connection_configuration_changed"
     );
-    assert!(validate_collection_version(&store, 7, "mac", &updated["version"]).is_ok());
+    assert!(validate_collection_version(&store, 7, &updated["version"]).is_ok());
 }
 
 #[test]
@@ -811,11 +1122,15 @@ async fn collection_partitions_isolate_role_intake_and_durable_cursors_without_c
     let groups = collection_sources(&roles);
     assert_eq!(groups.len(), 2);
     assert_eq!(
-        groups.values().map(|(_, roles)| roles.len()).sum::<usize>(),
+        groups
+            .values()
+            .map(|group| group.ready.as_ref().unwrap().1.len())
+            .sum::<usize>(),
         3
     );
     let store = LocalTaskStore::open(handler.task_store_path.as_ref()).unwrap();
-    for (collected, grouped_roles) in groups.values() {
+    for group in groups.values() {
+        let (collected, grouped_roles) = group.ready.as_ref().unwrap();
         let partition = collected["collectionKey"].as_str().unwrap_or("all");
         assert_eq!(grouped_roles.len(), if partition == "all" { 1 } else { 2 });
         let message = json!({"id":partition,"text":"A new change","at":"2026-11-05T00:00:00Z"});
@@ -937,7 +1252,7 @@ async fn dingtalk_blacklist_filters_shared_pages_per_role_for_manual_and_automat
                 1,
                 "Blacklist edits must not duplicate polling"
             );
-            let (source, receiving) = sources.values().next().unwrap();
+            let (source, receiving) = sources.values().next().unwrap().ready.as_ref().unwrap();
             let messages = ["blocked", "allowed"].map(|id| json!({"id":id,"text":"New matter","at":"2099-01-01T00:00:00Z","resource":{"kind":kind,"id":id,"name":id}}));
             let checkpoint = json!({"checkpoint":{"after":"2099-01-01T00:00:00Z","cursor":"0"}});
             assert_eq!(

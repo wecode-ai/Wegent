@@ -45,6 +45,7 @@ import {
   useSyncExternalStore,
 } from 'react'
 import { createLocalWorkspaceApi } from './localWorkspaceApi'
+import { InactiveStandInSettings } from './InactiveStandInSettings'
 import { StandInMigrationError } from './migrateStandIn'
 import { PersonalAssistantAccountSetup } from './PersonalAssistantAccountSetup'
 import {
@@ -229,11 +230,11 @@ function AccountStandInWorkspace({
             readAccount,
             publishAccount,
             backendUrl,
-            isKnownAssistantDevice,
+            workspaceSource.isKnownDevice,
             deviceId
           )
         : services,
-    [services, readAccount, publishAccount, backendUrl, isKnownAssistantDevice, deviceId]
+    [services, readAccount, publishAccount, backendUrl, workspaceSource, deviceId]
   )
   const configuredDeviceOffline = findWorkbenchDevice(devices, deviceId)?.status === 'offline'
   const assistantServices = cloudAssistantServices
@@ -401,12 +402,22 @@ function AccountStandInWorkspace({
           active,
           embedded,
           entry: routeLocation,
+          isKnownDevice: isKnownAssistantDevice,
           requestLeave: action =>
             overview.current ? overview.current.requestLeave(action) : action(),
         },
         listener
       ),
-    [workspaceSource, api, accountScope, target, active, embedded, routeLocation]
+    [
+      workspaceSource,
+      api,
+      accountScope,
+      target,
+      active,
+      embedded,
+      routeLocation,
+      isKnownAssistantDevice,
+    ]
   )
   const view = useSyncExternalStore(
     subscribe,
@@ -490,6 +501,19 @@ function AccountStandInWorkspace({
     ...availableDevices.map(device => ({ userId, deviceId: device.device_id, name: device.name })),
   ]
   const alternateDevices = deviceChoices.filter(value => value.deviceId !== deviceId)
+  const settingsScope = target ? accountScope : null
+  const [openSettingsScope, setOpenSettingsScope] = useState<string | null>(null)
+  const inactiveSettingsAction = settingsScope && api && assistantServices.standInApi && (
+    <Button
+      type="button"
+      variant="outline"
+      className="min-h-11 md:min-h-8"
+      data-testid="stand-in-inactive-settings-open"
+      onClick={() => setOpenSettingsScope(settingsScope)}
+    >
+      {t('standIn.workspace.details_manage')}
+    </Button>
+  )
   const bindDevice = (device: string) => instance.bind({ userId, backendUrl, deviceId: device })
   const renderBindChoices = (choices: typeof deviceChoices) => (
     <div className="flex flex-wrap gap-2">
@@ -597,6 +621,17 @@ function AccountStandInWorkspace({
   })
   return (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col" data-testid="personal-stand-in-workspace">
+      {active && binding?.status === 'active' && Boolean(instance.initializingSources?.length) && (
+        <p
+          role="status"
+          data-testid="stand-in-sources-initializing"
+          className="shrink-0 px-5 py-2 text-sm text-text-secondary"
+        >
+          {t('standIn.instance.sources_initializing', {
+            sources: new Intl.ListFormat(i18n.language).format(instance.initializingSources ?? []),
+          })}
+        </p>
+      )}
       {failure && !entryError && (
         <div
           role="alert"
@@ -752,6 +787,7 @@ function AccountStandInWorkspace({
         <section className="space-y-4 p-5" data-testid="stand-in-instance-stopped">
           <h2 className="text-heading-sm font-medium">{t('standIn.instance.stopped')}</h2>
           <p className="text-sm text-text-secondary">{t('standIn.instance.bind_help')}</p>
+          {inactiveSettingsAction}
           {renderBindChoices(deviceChoices)}
           {verifiedStoppedPrimary && (
             <StoppedStandInRoles
@@ -771,6 +807,7 @@ function AccountStandInWorkspace({
             </p>
             {actions}
           </div>
+          {inactiveSettingsAction}
           {alternateDevices.length > 0 && renderBindChoices(alternateDevices)}
         </section>
       ) : binding.status === 'unavailable' || binding.status === 'activating' ? (
@@ -958,6 +995,20 @@ function AccountStandInWorkspace({
         <p role="alert" className="p-5 text-sm">
           {t('standIn.errors.backend_connection_unavailable')}
         </p>
+      )}
+      {api && target && settingsScope && openSettingsScope === settingsScope && (
+        <InactiveStandInSettings
+          key={settingsScope}
+          suspended={!active}
+          api={api}
+          projects={projects}
+          services={assistantServices}
+          devices={devices}
+          userId={ownerId}
+          deviceId={target.deviceId}
+          localDeviceId={localDeviceId ?? ''}
+          onClose={() => setOpenSettingsScope(null)}
+        />
       )}
       <ConfirmDialog
         open={

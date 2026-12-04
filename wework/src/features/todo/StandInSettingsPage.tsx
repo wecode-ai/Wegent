@@ -76,6 +76,7 @@ interface StandInSettingsPageProps {
   initialDeviceId?: string
   initialProfileId?: string
   initialCreate?: boolean
+  suspended?: boolean
   onCancel?(): void
   onSaved?(settings: WorkspaceStandInSettings): void
   onScopeSaved?(settings: StandInRole): void
@@ -104,6 +105,7 @@ function StandInSettingsEditor({
   initialDeviceId,
   initialProfileId,
   initialCreate = false,
+  suspended,
   onCancel,
   onSaved,
   onScopeSaved,
@@ -437,7 +439,7 @@ function StandInSettingsEditor({
       value={role.executionDeviceId}
       currentDeviceId={state.currentDeviceId}
       devices={userId === 0 ? [] : devices}
-      disabled={saving || moving}
+      disabled={saving || moving || Boolean(previousRole && saved?.lifecycle)}
       onChange={value => {
         if (value === role.executionDeviceId) return
         setNotice(null)
@@ -521,6 +523,7 @@ function StandInSettingsEditor({
       contentTestId="stand-in-settings"
       onClose={close}
       active={!inDrawer && Boolean(initialCreate || initialProfileId) && !confirmDiscard}
+      suspended={suspended}
       calendarOpen={calendarOpen}
       actions={actions}
     >
@@ -809,7 +812,7 @@ function StandInSettingsEditor({
               </p>
             )}
             <StandInTeamCopyDialog
-              open={pendingTeamCopy}
+              open={pendingTeamCopy && !suspended}
               onClose={() => setPendingTeamCopy(false)}
               onConfirm={() => {
                 setPendingTeamCopy(false)
@@ -817,7 +820,7 @@ function StandInSettingsEditor({
               }}
             />
             <ConfirmDialog
-              open={confirmDiscard}
+              open={confirmDiscard && !suspended}
               destructive
               title={t('standIn.personal.discard_help')}
               description={t('standIn.personal.discard_description')}
@@ -865,6 +868,7 @@ function StandInSettingsEditor({
           {shortcutPage?.content}
           {confirmDelete && saved && savedRole && (
             <StandInRoleDeleteDialog
+              open={!suspended}
               role={savedRole}
               saved={saved}
               saving={saving}

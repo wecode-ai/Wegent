@@ -1,5 +1,8 @@
 //! Durable source cursors, message deduplication and role-owned work associations.
-use super::personal_stand_in::{source_collection_namespace, source_namespace};
+use super::personal_stand_in::{
+    boundaries::{clear_retry_records, BOUNDARY_TYPE},
+    personal_key, source_collection_namespace, source_namespace,
+};
 use super::*;
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
@@ -14,6 +17,27 @@ fn stand_in_source_key(user: i64, source: &Value) -> String {
             source["id"]
         ]),
     )
+}
+
+pub(super) fn rewind_stand_in_webhook_checkpoint(
+    connection: &Connection,
+    user: i64,
+    source: &Value,
+    boundary: &Value,
+) -> Result<(), TaskRuntimeError> {
+    connection.execute(
+        "UPDATE loop_items
+         SET metadata=json_set(json_remove(metadata,'$.checkpoint.nextCheckAt'),'$.checkpoint.sequence',?2)
+         WHERE id=?1 AND resource_type='stand_in_source'
+           AND json_extract(metadata,'$.checkpoint.partition')=?3
+           AND json_extract(metadata,'$.checkpoint.sequence')>?2",
+        params![
+            stand_in_source_key(user, source),
+            boundary["sequence"].as_i64(),
+            boundary["partition"].as_str(),
+        ],
+    )?;
+    Ok(())
 }
 
 enum MessageGrouping<'a> {
@@ -413,19 +437,39 @@ pub(super) fn queue_removed_git_connections(
             else {
                 continue;
             };
-            let id = stand_in_record_key(
-                "git-disconnect",
-                &json!([user, subscription, source["generation"]]),
-            );
-            write_record(
-                connection,
-                &id,
-                "stand_in_git_disconnect",
-                &json!({"id":id,"userId":user,"subscriptionId":subscription,"generation":source["generation"]}),
-            )?;
+            queue_git_disconnect(connection, user, subscription, &source["generation"])?;
         }
     }
     Ok(())
+}
+
+fn queue_git_disconnect(
+    connection: &Connection,
+    user: i64,
+    subscription: &str,
+    generation: &Value,
+) -> Result<(), TaskRuntimeError> {
+    let id = stand_in_record_key("git-disconnect", &json!([user, subscription, generation]));
+    write_record(
+        connection,
+        &id,
+        "stand_in_git_disconnect",
+        &json!({"id":id,"userId":user,"subscriptionId":subscription,"generation":generation}),
+    )
+}
+
+impl LocalTaskStore {
+    pub fn queue_unbound_git_connection(
+        &self,
+        user: i64,
+        source: &Value,
+    ) -> Result<(), TaskRuntimeError> {
+        let subscription = source["subscriptionId"].as_str().ok_or_else(|| {
+            TaskRuntimeError::Invalid("Missing Git subscription identifier".into())
+        })?;
+        let connection = self.connection()?;
+        queue_git_disconnect(&connection, user, subscription, &source["generation"])
+    }
 }
 
 pub fn temporary_assistant_packages(
@@ -738,20 +782,72 @@ impl LocalTaskStore {
             .collect()
     }
 
-    pub fn stand_in_source_errors(&self, user: i64) -> Result<Vec<Value>, TaskRuntimeError> {
+    pub fn stand_in_source_errors(
+        &self,
+        user: i64,
+        settings: &Value,
+    ) -> Result<Vec<Value>, TaskRuntimeError> {
+        let active_version = settings["lifecycle"]["status"]
+            .is_null()
+            .then(|| settings["version"].as_i64())
+            .flatten();
         let connection = self.connection()?;
         let mut statement = connection.prepare(
-            "SELECT metadata FROM loop_items WHERE resource_type='stand_in_source'
+            "SELECT metadata, updated_at, 0 FROM loop_items WHERE resource_type='stand_in_source'
              AND json_extract(metadata,'$.userId')=?1
              AND json_extract(metadata,'$.error') IS NOT NULL
+             UNION ALL
+             SELECT metadata, updated_at, 1 FROM loop_items
+              WHERE parent_id=?2 AND resource_type=?3 AND version=?4
+              AND json_type(metadata,'$.error')='object'
              ORDER BY updated_at DESC",
         )?;
-        let rows = statement.query_map(params![user], |row| row.get::<_, String>(0))?;
-        rows.map(|row| {
-            serde_json::from_str(&row?)
-                .map_err(|error| TaskRuntimeError::Invalid(error.to_string()))
-        })
-        .collect()
+        let rows = statement.query_map(
+            params![user, personal_key(user), BOUNDARY_TYPE, active_version],
+            |row| Ok((row.get::<_, String>(0)?, row.get::<_, bool>(2)?)),
+        )?;
+        let mut seen = std::collections::HashSet::new();
+        let mut pending_grants = None;
+        let mut errors = Vec::new();
+        for row in rows {
+            let (metadata, ordered) = row?;
+            let state: Value = serde_json::from_str(&metadata)
+                .map_err(|error| TaskRuntimeError::Invalid(error.to_string()))?;
+            if ordered {
+                let grants = pending_grants.get_or_insert_with(|| {
+                    settings["roles"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|role| Some((role["id"].as_str()?, role)))
+                        .chain(std::iter::once(("@primary", &settings["primary"])))
+                        .filter(|(_, role)| role["enabled"] == true)
+                        .map(|(id, role)| {
+                            let grants = role["connections"]
+                                .as_array()
+                                .into_iter()
+                                .flatten()
+                                .filter(|source| {
+                                    super::personal_stand_in::source_needs_ordered_boundary(source)
+                                })
+                                .collect::<std::collections::HashSet<_>>();
+                            (id, grants)
+                        })
+                        .collect::<std::collections::HashMap<_, _>>()
+                });
+                if !state["roleId"]
+                    .as_str()
+                    .and_then(|role| grants.get(role))
+                    .is_some_and(|grants| grants.contains(&state["source"]))
+                {
+                    continue;
+                }
+            }
+            if seen.insert(stand_in_source_key(user, &state["source"])) {
+                errors.push(state);
+            }
+        }
+        Ok(errors)
     }
     pub fn stand_in_source(&self, user: i64, source: &Value) -> Result<Value, TaskRuntimeError> {
         let key = stand_in_source_key(user, source);
@@ -776,6 +872,7 @@ impl LocalTaskStore {
     pub fn acknowledge_stand_in_source_error(
         &self,
         user: i64,
+        roles: &[&str],
         source: &Value,
     ) -> Result<(), TaskRuntimeError> {
         let key = stand_in_source_key(user, source);
@@ -787,6 +884,7 @@ impl LocalTaskStore {
             }
             write_record(&transaction, &key, "stand_in_source", &current)?;
         }
+        clear_retry_records(&transaction, user, roles, source)?;
         transaction.commit()?;
         Ok(())
     }
@@ -825,26 +923,91 @@ impl LocalTaskStore {
         Ok(messages)
     }
 
-    /// Authorization is projected by the caller from the complete history of
-    /// each candidate; settled work without pending messages cannot dispatch.
-    pub fn stand_in_dispatch_candidates(&self, user: i64) -> Result<Vec<Value>, TaskRuntimeError> {
-        super::stand_in_processing_queries::query_values(
-            &*self.connection()?,
-            "WITH candidates(id) AS (
-                SELECT id FROM loop_items WHERE resource_type='stand_in_work'
-                  AND CASE WHEN json_valid(metadata) THEN json_extract(metadata,'$.status')='sending' ELSE 0 END
-                  AND json_extract(metadata,'$.userId')=?1
-                UNION
-                SELECT json_extract(metadata,'$.workId') FROM loop_items WHERE resource_type='stand_in_message'
-                  AND CASE WHEN json_valid(metadata) THEN json_extract(metadata,'$.dispatchStatus')='pending' ELSE 0 END
-                  AND json_extract(metadata,'$.userId')=?1
-             )
-             SELECT work.metadata FROM candidates CROSS JOIN loop_items AS work ON work.id=candidates.id
-              WHERE work.resource_type='stand_in_work' AND json_valid(work.metadata)
-                AND json_extract(work.metadata,'$.userId')=?1
-              ORDER BY work.updated_at DESC",
-            [user],
-        )
+    /// Recovery only needs records that can dispatch or block a dispatch.
+    pub fn stand_in_active_work_messages(
+        &self,
+        user: i64,
+        work: &str,
+    ) -> Result<Vec<Value>, TaskRuntimeError> {
+        let connection = self.connection()?;
+        let snapshot = connection.unchecked_transaction()?;
+        let Some(record) = read_record(&snapshot, work, "stand_in_work")?
+            .filter(|record| record["userId"] == user)
+        else {
+            return Ok(Vec::new());
+        };
+        if record["status"] == "sending" {
+            // Check for missing or invalid rows in the same snapshot. Settled
+            // messages only contribute to the count and are never deserialized.
+            let count = snapshot
+                .prepare_cached(
+                    "SELECT count(*) FROM loop_items INDEXED BY ix_stand_in_work_messages
+                 WHERE resource_type='stand_in_message' AND json_valid(metadata)
+                 AND json_extract(metadata,'$.userId')=?1 AND json_extract(metadata,'$.workId')=?2",
+                )?
+                .query_row(params![user, work], |row| row.get(0))?;
+            check_sending_message_count(&record, count, 0)?;
+        }
+        let messages = super::stand_in_processing_queries::query_values(
+            &snapshot,
+            "SELECT metadata FROM loop_items INDEXED BY ix_stand_in_active_work_messages
+             WHERE resource_type='stand_in_message' AND CASE WHEN json_valid(metadata)
+               THEN json_extract(metadata,'$.dispatchStatus') IN ('pending','sending','needs_grouping') ELSE 0 END
+             AND json_extract(metadata,'$.userId')=?1 AND json_extract(metadata,'$.workId')=?2
+             ORDER BY created_at,id",
+            params![user, work],
+        )?;
+        snapshot.commit()?;
+        Ok(messages)
+    }
+
+    /// Page by immutable work ID. A role selects pending work for dispatch, while
+    /// receipt recovery also visits sending work belonging to disabled roles.
+    pub fn stand_in_work_recovery_page(
+        &self,
+        user: i64,
+        role: Option<&str>,
+        after: &str,
+        limit: usize,
+    ) -> Result<Vec<(String, Option<Value>)>, TaskRuntimeError> {
+        let connection = self.connection()?;
+        let sql = if role.is_some() {
+            // A grouping message from another source can mask pending messages
+            // in the stored summary. Probe the pending index once per work.
+            // Unary + removes the column affinity so SQLite seeks both index keys.
+            "SELECT work.id, CASE WHEN EXISTS (
+               SELECT 1 FROM loop_items pending INDEXED BY ix_stand_in_pending_messages
+               WHERE pending.resource_type='stand_in_message' AND CASE WHEN json_valid(pending.metadata)
+                 THEN json_extract(pending.metadata,'$.dispatchStatus')='pending' ELSE 0 END
+               AND json_extract(pending.metadata,'$.userId')=?1
+               AND json_extract(pending.metadata,'$.workId')=+work.id
+             ) THEN work.metadata END
+             FROM loop_items work INDEXED BY ix_stand_in_pending_role_work
+             WHERE work.resource_type='stand_in_work' AND CASE WHEN json_valid(work.metadata)
+               THEN json_extract(work.metadata,'$.status') IN ('pending','needs_grouping') ELSE 0 END
+             AND json_extract(work.metadata,'$.userId')=?1
+             AND json_extract(work.metadata,'$.roleId')=?4 AND work.id>?2
+             ORDER BY work.id LIMIT ?3"
+        } else {
+            "SELECT id, metadata FROM loop_items INDEXED BY ix_stand_in_sending_work_page
+             WHERE resource_type='stand_in_work' AND CASE WHEN json_valid(metadata)
+               THEN json_extract(metadata,'$.status')='sending' ELSE 0 END
+             AND json_extract(metadata,'$.userId')=?1 AND id>?2 AND ?4 IS NULL
+             ORDER BY id LIMIT ?3"
+        };
+        let mut statement = connection.prepare_cached(sql)?;
+        let rows = statement.query_map(params![user, after, limit, role], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?))
+        })?;
+        rows.map(|row| {
+            let (id, raw) = row?;
+            let work = raw
+                .map(|raw| serde_json::from_str(&raw))
+                .transpose()
+                .map_err(|error| TaskRuntimeError::Invalid(error.to_string()))?;
+            Ok((id, work))
+        })
+        .collect()
     }
 
     pub fn known_stand_in_message(
@@ -1140,10 +1303,9 @@ fn same_delegated_scope(left: &Value, right: &Value) -> bool {
 #[cfg(test)]
 mod organization_tests {
     use super::*;
-    use std::collections::BTreeSet;
 
     #[test]
-    fn dispatch_candidates_skip_settled_history_and_tolerate_invalid_legacy_rows() {
+    fn recovery_pages_skip_settled_history_and_tolerate_invalid_legacy_rows() {
         let root = tempfile::tempdir().unwrap();
         let path = root.path().join("tasks.sqlite");
         let store = LocalTaskStore::open(&path).unwrap();
@@ -1152,7 +1314,11 @@ mod organization_tests {
             .execute_batch(
                 "DROP INDEX ix_stand_in_work_messages;
              DROP INDEX ix_stand_in_pending_messages;
-             DROP INDEX ix_stand_in_sending_work;
+             DROP INDEX ix_stand_in_sending_work_page;
+             CREATE INDEX ix_stand_in_sending_work
+             ON loop_items(json_extract(metadata,'$.userId'))
+             WHERE resource_type='stand_in_work' AND
+               CASE WHEN json_valid(metadata) THEN json_extract(metadata,'$.status')='sending' ELSE 0 END;
              INSERT INTO loop_items(id,resource_type,metadata,created_at,updated_at)
              VALUES ('broken-work','stand_in_work','{broken','1','1'),
                     ('broken-message','stand_in_message','{broken','1','1');",
@@ -1169,7 +1335,7 @@ mod organization_tests {
                 id,
                 "stand_in_work",
                 &json!({
-                    "id":id,"userId":user,"status":work_status
+                    "id":id,"userId":user,"roleId":"review","status":work_status
                 }),
             )
             .unwrap();
@@ -1187,12 +1353,25 @@ mod organization_tests {
         drop(store);
 
         let store = LocalTaskStore::open(path).unwrap();
-        let candidates = store.stand_in_dispatch_candidates(7).unwrap();
-        let ids: BTreeSet<_> = candidates
-            .iter()
-            .filter_map(|work| work["id"].as_str())
-            .collect();
-        assert_eq!(ids, BTreeSet::from(["pending", "sending"]));
+        let sending = store.stand_in_work_recovery_page(7, None, "", 2).unwrap();
+        let pending = store
+            .stand_in_work_recovery_page(7, Some("review"), "", 2)
+            .unwrap();
+        assert_eq!(sending.len(), 1);
+        assert_eq!(sending[0].0, "sending");
+        assert_eq!(pending.len(), 1);
+        assert_eq!(pending[0].0, "pending");
+        assert!(pending[0].1.is_some());
+        let old_index_exists: bool = store
+            .connection()
+            .unwrap()
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name='ix_stand_in_sending_work')",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert!(!old_index_exists);
         assert_eq!(store.stand_in_messages(7, "settled").unwrap().len(), 1);
     }
 
@@ -1234,6 +1413,10 @@ mod organization_tests {
                 .unwrap();
             assert!(matches!(
                 store.stand_in_messages(7, work),
+                Err(TaskRuntimeError::StandInIncompleteDispatch)
+            ));
+            assert!(matches!(
+                store.stand_in_active_work_messages(7, work),
                 Err(TaskRuntimeError::StandInIncompleteDispatch)
             ));
             assert!(matches!(
@@ -1279,7 +1462,105 @@ mod organization_tests {
                 store.stand_in_messages(user, healthy).unwrap()[0]["dispatchStatus"],
                 "sending"
             );
+            assert_eq!(
+                store.stand_in_active_work_messages(user, healthy).unwrap()[0]["dispatchStatus"],
+                "sending"
+            );
         }
+    }
+
+    #[test]
+    fn recovery_selects_sending_work_and_pending_messages_without_completed_history() {
+        let root = tempfile::tempdir().unwrap();
+        let store = LocalTaskStore::open(root.path().join("tasks.sqlite")).unwrap();
+        {
+            let connection = store.connection().unwrap();
+            for (id, user, role, status) in [
+                ("sending", 7, "disabled", "sending"),
+                ("masked", 7, "enabled", "needs_grouping"),
+                ("blocked", 7, "enabled", "needs_grouping"),
+                ("disabled", 7, "disabled", "pending"),
+                ("completed", 7, "enabled", "sent"),
+                ("other-user", 8, "enabled", "sending"),
+            ] {
+                write_record(
+                    &connection,
+                    id,
+                    "stand_in_work",
+                    &json!({"id":id,"userId":user,"roleId":role,"status":status,"messageCount":1}),
+                )
+                .unwrap();
+            }
+            for (id, user, work, status) in [
+                ("pending", 7, "masked", "pending"),
+                ("also-pending", 7, "masked", "pending"),
+                ("grouping", 7, "masked", "needs_grouping"),
+                ("blocked-grouping", 7, "blocked", "needs_grouping"),
+                ("disabled-pending", 7, "disabled", "pending"),
+                ("other-account", 8, "masked", "pending"),
+                ("in-flight", 7, "sending", "sending"),
+                ("sent", 7, "completed", "sent"),
+                ("unrelated", 8, "completed", "pending"),
+                ("cross-owner-reference", 7, "other-user", "pending"),
+            ] {
+                write_record(
+                    &connection,
+                    id,
+                    "stand_in_message",
+                    &json!({"userId":user,"workId":work,"dispatchStatus":status}),
+                )
+                .unwrap();
+            }
+            for index in 0..128 {
+                write_record(
+                    &connection,
+                    &format!("history-{index}"),
+                    "stand_in_message",
+                    &json!({"userId":7,"workId":"masked","dispatchStatus":"sent"}),
+                )
+                .unwrap();
+            }
+        }
+        let sending = store.stand_in_work_recovery_page(7, None, "", 1).unwrap();
+        assert_eq!(sending.len(), 1);
+        assert_eq!(sending[0].0, "sending");
+        assert_eq!(sending[0].1.as_ref().unwrap()["roleId"], "disabled");
+        assert!(store
+            .stand_in_work_recovery_page(7, None, "sending", 1)
+            .unwrap()
+            .is_empty());
+        let first = store
+            .stand_in_work_recovery_page(7, Some("enabled"), "", 1)
+            .unwrap();
+        assert_eq!(first, vec![("blocked".to_owned(), None)]);
+        let second = store
+            .stand_in_work_recovery_page(7, Some("enabled"), &first[0].0, 1)
+            .unwrap();
+        assert_eq!(second.len(), 1);
+        assert_eq!(second[0].0, "masked");
+        assert_eq!(second[0].1.as_ref().unwrap()["status"], "needs_grouping");
+        assert!(store
+            .stand_in_work_recovery_page(7, Some("enabled"), &second[0].0, 1)
+            .unwrap()
+            .is_empty());
+        let active = store.stand_in_active_work_messages(7, "masked").unwrap();
+        assert_eq!(active.len(), 3);
+        assert!(active.iter().all(|message| message["userId"] == 7));
+        assert_eq!(
+            active
+                .iter()
+                .filter(|row| row["dispatchStatus"] == "pending")
+                .count(),
+            2
+        );
+        assert_eq!(
+            store.stand_in_active_work_messages(7, "sending").unwrap()[0]["dispatchStatus"],
+            "sending"
+        );
+        assert!(store
+            .stand_in_active_work_messages(7, "other-user")
+            .unwrap()
+            .is_empty());
     }
 
     #[test]

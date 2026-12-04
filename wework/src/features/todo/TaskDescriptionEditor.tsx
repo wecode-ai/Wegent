@@ -287,7 +287,36 @@ function isAllowedLinkHref(href: string): boolean {
   )
 }
 
-export function TaskDescriptionEditor({
+export function TaskDescriptionEditor(props: TaskDescriptionEditorProps) {
+  const {
+    value,
+    disabled,
+    testId = 'cloud-todo-detail-description',
+    ariaLabel = '任务描述',
+    placeholder = '添加任务描述，输入 / 使用 Markdown…',
+    className,
+  } = props
+
+  if (disabled && !normalizeTaskDescription(value).trim()) {
+    return (
+      <div
+        aria-label={ariaLabel}
+        aria-readonly="true"
+        className={cn('task-description-editor relative', className)}
+        data-testid={testId}
+        role="textbox"
+      >
+        <p data-testid={`${testId}-empty`} className="m-0 text-sm leading-7 text-text-muted">
+          {placeholder}
+        </p>
+      </div>
+    )
+  }
+
+  return <BlockNoteDescriptionEditor {...props} />
+}
+
+function BlockNoteDescriptionEditor({
   value,
   onChange,
   onPasteFiles,
@@ -519,14 +548,6 @@ export function TaskDescriptionEditor({
       onCompositionStartCapture={handleCompositionStartCapture}
       onCompositionEndCapture={handleCompositionEndCapture}
     >
-      {disabled && !normalizeTaskDescription(value).trim() ? (
-        <p
-          data-testid={`${testId}-empty`}
-          className="pointer-events-none absolute inset-x-0 top-0 m-0 text-sm leading-7 text-text-muted"
-        >
-          {placeholder}
-        </p>
-      ) : null}
       <AttachmentImageServicesContext.Provider value={{ readAttachment }}>
         <BlockNoteSdkProvider>
           <BlockNoteViewRaw

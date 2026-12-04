@@ -113,7 +113,7 @@ impl RuntimeWorkRpcHandler {
                 .stand_in_lifecycle_gate
                 .lock()
                 .expect("stand-in lifecycle gate poisoned");
-            let settings = store
+            let mut settings = store
                 .transition_personal_stand_in_with_version(
                     user,
                     &self.device_id,
@@ -122,7 +122,15 @@ impl RuntimeWorkRpcHandler {
                     self.stand_in_binding_instance(),
                 )
                 .map_err(settings_error)?;
-            if operation == "start" || settings["lifecycle"]["status"] == "stopped" {
+            if operation == "start" {
+                crate::task_runtime::personal_stand_in::project_stand_in_source_readiness(
+                    &mut settings,
+                    &self.device_id,
+                    self.cloud_device_id().ok().as_deref(),
+                );
+                return Ok(settings);
+            }
+            if settings["lifecycle"]["status"] == "stopped" {
                 return Ok(settings);
             }
             let tasks = self
@@ -359,7 +367,9 @@ mod tests {
         let mut forged = second.clone();
         forged.as_object_mut().unwrap().remove("lifecycle");
         forged["primary"]["enabled"] = json!(true);
-        assert!(store.save_personal_stand_in(7, "mac", forged).is_err());
+        let saved = store.save_personal_stand_in(7, "mac", forged).unwrap();
+        assert_eq!(saved["lifecycle"]["status"], "stopped");
+        assert_eq!(saved["primary"]["enabled"], false);
         assert!(handler
             .personal_stand_in_lifecycle(json!({"userId":7,"operation":"start"}))
             .await

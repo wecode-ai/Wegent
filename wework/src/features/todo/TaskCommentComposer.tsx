@@ -15,7 +15,7 @@ import {
 } from '@/features/workbench/runtimePermissionMode'
 import type { CollaborationTranslate } from '@wegent/collaboration'
 import { useTranslation } from '@/hooks/useTranslation'
-import { WorkbenchContext } from '@/features/workbench/workbenchContexts'
+import { ComposerPreferencesContext } from '@/features/workbench/workbenchContexts'
 import { ReplyPredictionProvider } from '@/features/reply-predictions/ReplyPredictionProvider'
 
 export function TaskCommentComposer({
@@ -56,8 +56,7 @@ export function TaskCommentComposer({
   predictionAddress?: import('@/types/api').RuntimeTaskAddress | null
 }) {
   const { t } = useTranslation('common')
-  const workbench = useContext(WorkbenchContext)
-  const sendKey = workbench?.state?.user?.preferences?.send_key ?? 'enter'
+  const { send_key: sendKey } = useContext(ComposerPreferencesContext)
   return (
     <ReplyPredictionProvider
       address={predictionAddress}

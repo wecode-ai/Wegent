@@ -22,6 +22,9 @@ export {
 } from '@wegent/chat-core/runtime-device-identity'
 export type WorkbenchDeviceResolver = SharedWorkbenchDeviceResolver<DeviceInfo>
 
+// Device discovery publishes a new array when identities or status change.
+const deviceResolvers = new WeakMap<DeviceInfo[], WorkbenchDeviceResolver>()
+
 /** Logical alias used by CLI open and local IPC routing before the real executor id is known. */
 export const LOCAL_WORKBENCH_DEVICE_ALIAS = 'local-device'
 
@@ -101,7 +104,12 @@ export function findWorkbenchDevice(devices: DeviceInfo[], deviceId: string | nu
 
   let resolved: DeviceInfo | null
   try {
-    resolved = createWorkbenchDeviceResolver(devices).resolve(deviceId.trim())
+    let resolver = deviceResolvers.get(devices)
+    if (!resolver) {
+      resolver = createWorkbenchDeviceResolver(devices)
+      deviceResolvers.set(devices, resolver)
+    }
+    resolved = resolver.resolve(deviceId.trim())
   } catch (error) {
     // Ambiguous addresses are unavailable in the UI; writes keep the strict resolver.
     if (error instanceof AmbiguousExecutorIdentityError) return null

@@ -458,9 +458,14 @@ export function createDesktopScenario(options) {
         await control.command('waitFor', testId('stand-in-learning-report'), {
           text: '已撤回本轮改进',
         })
-        assert.equal(
-          await control.command('getText', testId('stand-in-learning-current_score')),
-          '0'
+        await until(
+          () =>
+            control.command('getText', testId('stand-in-learning-current_score'), {
+              visible: true,
+            }),
+          score => score === '0',
+          'The learning report must show a current duty score of 0 after undo',
+          5000
         )
         assert.equal(role(await profile()).prompt, ORIGINAL)
         await options.captureScreenshot(control, 'learning-report-05-undone.png')

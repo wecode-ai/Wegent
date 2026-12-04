@@ -6,7 +6,7 @@ import { buildRefinedPluginPrompt, buildTrialTemplatePrompt } from '@/features/p
 import type { PluginTrialRefinementRequest } from '@/features/plugins/usePluginTrialPromptRefinement'
 import { ReplyPredictionProvider } from '@/features/reply-predictions/ReplyPredictionProvider'
 import { requiresNewConversationForModelSwitch } from '@/features/workbench/runtimeModelSelection'
-import { WorkbenchContext } from '@/features/workbench/workbenchContexts'
+import { ComposerPreferencesContext } from '@/features/workbench/workbenchContexts'
 import { useIsMobile } from '@/hooks/useIsMobile'
 import { useTranslation } from '@/hooks/useTranslation'
 import {
@@ -417,9 +417,9 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
   const { t } = useTranslation('common')
   const isMobile = useIsMobile()
   const { t: tChat } = useTranslation('chat')
-  const workbench = useContext(WorkbenchContext)
-  const sendKey = workbench?.state?.user?.preferences?.send_key ?? 'enter'
-  const followUpBehavior = workbench?.state?.user?.preferences?.follow_up_behavior ?? 'queue'
+  const { send_key: sendKey, follow_up_behavior: followUpBehavior } = useContext(
+    ComposerPreferencesContext
+  )
   const [pendingQueuedSend, setPendingQueuedSend] = useState<PendingQueuedSend | null>(null)
   const [pendingModelSelection, setPendingModelSelection] = useState<PendingModelSelection | null>(
     null

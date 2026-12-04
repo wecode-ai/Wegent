@@ -19,6 +19,8 @@ let latestUsageTitle: string | null = null
 let latestUsageTooltip: string | null = null
 let latestNotificationUnreadCount = 0
 let lastRequestedState: ReturnType<typeof getTrayMenuState> | null = null
+let desiredState: ReturnType<typeof getTrayMenuState> | null = null
+let sendingTrayState = false
 
 function getTrayLanguage(language?: string): string {
   return language?.toLowerCase().startsWith('en') ? 'en' : 'zh-CN'
@@ -52,14 +54,26 @@ export function syncTrayMenuState(
   }
 
   const state = getTrayMenuState(language)
-  if (dequal(lastRequestedState, state)) return
+  if (!dequal(desiredState, state)) desiredState = state
+  sendLatestTrayState()
+}
+
+function sendLatestTrayState() {
+  const state = desiredState
+  if (sendingTrayState || !state || dequal(lastRequestedState, state)) return
+  sendingTrayState = true
   lastRequestedState = state
   void invokeDesktopHost('tray.setState', {
     state,
-  }).catch(error => {
-    if (lastRequestedState === state) lastRequestedState = null
-    console.error('[Wework] Failed to sync tray menu state', error)
   })
+    .catch(error => {
+      lastRequestedState = null
+      console.error('[Wework] Failed to sync tray menu state', error)
+    })
+    .finally(() => {
+      sendingTrayState = false
+      if (desiredState !== state) sendLatestTrayState()
+    })
 }
 
 export function installTraySettingsNavigation() {

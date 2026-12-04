@@ -68,6 +68,8 @@ export interface StandInIdentity extends Partial<
   Pick<WorkspaceStandInSettings, 'model' | 'modelOptions' | 'workspace'>
 > {
   enabled: boolean
+  /** Optional desired enablement for a settings write while intake is stopped. */
+  configuredEnabled?: boolean
   teamRef?: string | null
   selfLearningEnabled?: boolean
   selfLearningModel?: Pick<WorkspaceStandInSettings, 'model' | 'modelOptions'>
@@ -93,6 +95,8 @@ export function primaryWithConnectionMode<T extends StandInIdentity>(
 }
 
 export interface StandInRole extends WorkspaceStandInSettings {
+  /** Optional desired enablement for a settings write while intake is stopped. */
+  configuredEnabled?: boolean
   teamRef?: string | null
   id: string
   selfLearningEnabled?: boolean
@@ -213,6 +217,8 @@ export interface PersonalStandInSettings {
   }
   bindableTeams?: { id: string; name: string }[]
   cloudDefinitionRevision?: string
+  initializingSources?: string[]
+  readinessRevision?: string
   userId: number
   executionDeviceId: string
   version: number

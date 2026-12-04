@@ -2,10 +2,47 @@
 use super::stand_in::settings_error;
 use super::*;
 use crate::task_runtime::personal_stand_in::{
-    collaboration_scope_tags, project_role, role_project_matches,
-    role_receives_participating_issues, stand_in_identities, IssueIntakeTrigger,
-    VerifiedPersonalSettings,
+    collaboration_scope_tags, ordered_boundary_position, project_role, role_project_matches,
+    role_receives_participating_issues, source_provider, source_uses_ordered_boundary,
+    stand_in_identities, IssueIntakeTrigger, VerifiedPersonalSettings,
 };
+
+fn inactive_settings_keep_grants(payload: &Value, previous: &Value) -> bool {
+    let settings = &payload["settings"];
+    if previous["lifecycle"]["status"].is_null()
+        || settings["version"] != previous["version"]
+        || settings["executionDeviceId"] != previous["executionDeviceId"]
+        || payload.get("deleteRoleId").is_some()
+        || payload.get("transferRoleId").is_some()
+        || payload.get("ownedTeam").is_some()
+        || payload.get("copyTeamRoleId").is_some()
+    {
+        return false;
+    }
+    let same_grants = |before: &Value, after: &Value| {
+        before["executionDeviceId"] == after["executionDeviceId"]
+            && before["connections"] == after["connections"]
+    };
+    let Some((before, after)) = previous["roles"]
+        .as_array()
+        .zip(settings["roles"].as_array())
+    else {
+        return false;
+    };
+    if before.len() != after.len() || !same_grants(&previous["primary"], &settings["primary"]) {
+        return false;
+    }
+    let mut roles: std::collections::HashMap<_, _> = before
+        .iter()
+        .filter_map(|role| Some((role["id"].as_str()?, role)))
+        .collect();
+    after.iter().all(|role| {
+        role["id"]
+            .as_str()
+            .and_then(|id| roles.remove(id))
+            .is_some_and(|before| same_grants(before, role))
+    })
+}
 
 pub(super) fn issue_role_config(
     role: &Value,
@@ -747,12 +784,23 @@ impl RuntimeWorkRpcHandler {
                     .map_err(settings_error);
             }
             let git_settings = self.task_send_gate(&format!("stand-in-git-settings:{user}"));
-            let _git_settings = git_settings.lock().await;
+            let mut git_guard = git_settings.try_lock().ok();
             let gate = self.task_send_gate(&format!("stand-in-processing:{user}"));
-            let _guard = gate.lock().await;
-            let previous = store
+            let mut processing = gate.lock().await;
+            let mut previous = store
                 .personal_stand_in(user, &self.device_id)
                 .map_err(settings_error)?;
+            if git_guard.is_none() && !inactive_settings_keep_grants(&payload, &previous) {
+                // Only local edits of an inactive profile can overlap receiver operations.
+                // Never wait for the Git gate while holding the processing gate.
+                drop(processing);
+                git_guard = Some(git_settings.lock().await);
+                processing = gate.lock().await;
+                previous = store
+                    .personal_stand_in(user, &self.device_id)
+                    .map_err(settings_error)?;
+            }
+            let (_git_guard, _processing) = (git_guard, processing);
             if let Some(role_id) = payload.get("deleteRoleId") {
                 let role_id = role_id
                     .as_str()
@@ -777,13 +825,20 @@ impl RuntimeWorkRpcHandler {
                 fields.remove("transferredTeamDefinition");
                 fields.remove("portableTeam");
             }
-            if let Some(transfer) = payload.get("transferRoleId") {
+            let transfer_role_id = payload
+                .get("transferRoleId")
+                .map(|transfer| {
+                    let invalid =
+                        || AppIpcError::new("bad_request", "Invalid transferred stand-in role");
+                    transfer
+                        .as_str()
+                        .filter(|id| !id.is_empty())
+                        .ok_or_else(invalid)
+                })
+                .transpose()?;
+            if let Some(id) = transfer_role_id {
                 let invalid =
                     || AppIpcError::new("bad_request", "Invalid transferred stand-in role");
-                let id = transfer
-                    .as_str()
-                    .filter(|id| !id.is_empty())
-                    .ok_or_else(invalid)?;
                 let role = settings["roles"]
                     .as_array_mut()
                     .and_then(|roles| roles.iter_mut().find(|role| role["id"] == id))
@@ -836,8 +891,14 @@ impl RuntimeWorkRpcHandler {
                     &self.device_id,
                     settings.clone(),
                     workspace_owner,
+                    transfer_role_id,
                 )
                 .map_err(settings_error)?;
+            super::git_connections::retain_established_receiver_bindings(
+                &mut settings,
+                &previous,
+                transfer_role_id,
+            );
             self.preflight_git_connections(&settings, &previous).await?;
             self.prepare_connection_boundaries(&mut settings, &previous)
                 .await?;
@@ -850,6 +911,7 @@ impl RuntimeWorkRpcHandler {
                     settings,
                     VerifiedPersonalSettings {
                         workspace_owner,
+                        transfer_role_id,
                         owned_team,
                         copy_team_role_id,
                         copy_team_prompt: payload["copyTeamPrompt"].as_bool(),
@@ -858,8 +920,20 @@ impl RuntimeWorkRpcHandler {
                 .map_err(settings_error)?;
             Ok(saved)
         } else {
+            let route = self.cloud_device_id().ok();
+            if payload["readinessOnly"] == true {
+                let readiness_revision = store
+                    .stand_in_readiness_revision(user, &self.device_id, route.as_deref())
+                    .map_err(settings_error)?;
+                return Ok(json!({"readinessRevision":readiness_revision}));
+            }
             let mut settings = store
-                .read_personal_stand_in(user, &self.device_id)
+                .read_personal_stand_in_with_readiness(
+                    user,
+                    &self.device_id,
+                    route.as_deref(),
+                    payload["includeReadinessRevision"] == true,
+                )
                 .map_err(settings_error)?;
             if payload["checkTeamCopy"] == true {
                 settings["teamCopyVersion"] = json!(1);
@@ -1024,7 +1098,7 @@ impl RuntimeWorkRpcHandler {
                         })
                     })
                 });
-                if has_git {
+                if previous["lifecycle"]["status"].is_null() && has_git {
                     AppIpcError::new("git_connection_save_incomplete", format!("Cloud connection changes may be partially applied; retry this draft or recover existing receivers ({})", error.code))
                 } else {
                     error
@@ -1037,6 +1111,7 @@ impl RuntimeWorkRpcHandler {
         settings: &mut Value,
         previous: &Value,
     ) -> Result<(), AppIpcError> {
+        let stopped = !previous["lifecycle"]["status"].is_null();
         let previous_identities =
             crate::task_runtime::personal_stand_in::stand_in_identities(previous);
         let mut identities = settings["roles"]
@@ -1058,15 +1133,15 @@ impl RuntimeWorkRpcHandler {
                 identity["id"].clone()
             };
             let before = previous_identities.iter().find(|row| row["id"] == id);
-            let preserve = before.is_some_and(|row| row["enabled"] == identity["enabled"]);
             let enabled = identity["enabled"] == true;
+            let preserve = before.is_some_and(|row| row["enabled"] == identity["enabled"]);
             for source in identity
                 .get_mut("connections")
                 .and_then(Value::as_array_mut)
                 .into_iter()
                 .flatten()
             {
-                let provider = crate::task_runtime::personal_stand_in::source_provider(source);
+                let provider = source_provider(source);
                 if crate::runtime_work::connection_host::is_temporary_provider(provider) {
                     let already_bound = before.is_some_and(|role| {
                         crate::task_runtime::personal_stand_in::stand_in_collection_connection(
@@ -1074,7 +1149,7 @@ impl RuntimeWorkRpcHandler {
                         )
                         .is_some()
                     });
-                    if !already_bound || !preserve && enabled {
+                    if !already_bound || !stopped && !preserve && enabled {
                         let user = previous["userId"].as_i64().ok_or_else(|| {
                             AppIpcError::new(
                                 "connection_scope_invalid",
@@ -1099,50 +1174,35 @@ impl RuntimeWorkRpcHandler {
                     }
                     continue;
                 }
-                if crate::task_runtime::personal_stand_in::source_provider(source)
-                    != crate::task_runtime::personal_stand_in::EMAIL_PROVIDER
-                    && !(crate::task_runtime::personal_stand_in::source_provider(source)
-                        .starts_with(super::super::git_connections::PACKAGE)
-                        && super::super::git_connections::uses_webhook(source))
-                {
+                if stopped || !source_uses_ordered_boundary(source) {
                     continue;
-                }
-                if crate::task_runtime::personal_stand_in::source_provider(source)
-                    .starts_with(super::super::git_connections::PACKAGE)
-                {
-                    self.prepare_git_connection(source).await?;
                 }
                 let existing = before.and_then(|row| {
                     crate::task_runtime::personal_stand_in::stand_in_collection_connection(
                         row, source,
                     )
                 });
-                let boundary = existing
-                    .filter(|row| {
-                        preserve
-                            && row["generation"] == source["generation"]
-                            && row["subscriptionId"] == source["subscriptionId"]
-                    })
-                    .map(|row| row["boundary"].clone())
-                    .filter(Value::is_object);
-                source.as_object_mut().unwrap().remove("boundary");
-                if let Some(boundary) = boundary {
-                    source["boundary"] = boundary;
-                } else if enabled {
-                    let boundary = self
-                        .connection_call(
-                            "initialize",
-                            source["providerId"].as_str(),
-                            source.clone(),
-                        )
-                        .await?;
-                    if !boundary["partition"].is_string() || !boundary["sequence"].is_u64() {
-                        return Err(AppIpcError::new(
-                            "connection_response_invalid",
-                            "Missing ordered connection boundary",
-                        ));
+                let fields = source.as_object_mut().unwrap();
+                fields.remove("boundary");
+                if let Some(existing) = existing.filter(|row| {
+                    preserve
+                        && row["id"] == source["id"]
+                        && row["generation"] == source["generation"]
+                        && row["subscriptionId"] == source["subscriptionId"]
+                        && row["pendingTakeover"] == source["pendingTakeover"]
+                }) {
+                    // Pending connections remain the responsibility of the background worker.
+                    if ordered_boundary_position(&existing["boundary"]).is_some() {
+                        copy_ordered_source_field(source, existing, "boundary");
                     }
-                    source["boundary"] = boundary;
+                    copy_ordered_source_field(source, existing, "resumePending");
+                } else {
+                    self.prepare_ordered_connection_transport(source).await?;
+                    if !enabled {
+                        continue;
+                    }
+                    source["boundary"] = self.initialize_ordered_connection(source).await?;
+                    source.as_object_mut().unwrap().remove("resumePending");
                 }
             }
         }
@@ -1151,6 +1211,40 @@ impl RuntimeWorkRpcHandler {
         }
         settings["roles"] = json!(identities);
         Ok(())
+    }
+
+    pub(super) async fn prepare_ordered_connection_transport(
+        &self,
+        source: &mut Value,
+    ) -> Result<(), AppIpcError> {
+        if source_provider(source).starts_with(super::super::git_connections::PACKAGE) {
+            self.prepare_git_connection(source).await?;
+        }
+        Ok(())
+    }
+
+    pub(super) async fn initialize_ordered_connection(
+        &self,
+        source: &Value,
+    ) -> Result<Value, AppIpcError> {
+        let boundary = self
+            .connection_call("initialize", Some(source_provider(source)), source.clone())
+            .await?;
+        ordered_boundary_position(&boundary).ok_or_else(|| {
+            AppIpcError::new(
+                "connection_response_invalid",
+                "Missing ordered connection boundary",
+            )
+        })?;
+        Ok(boundary)
+    }
+}
+
+pub(super) fn copy_ordered_source_field(source: &mut Value, saved: &Value, key: &str) {
+    if let Some(value) = saved.get(key) {
+        source[key] = value.clone();
+    } else {
+        source.as_object_mut().unwrap().remove(key);
     }
 }
 

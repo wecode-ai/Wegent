@@ -27,6 +27,7 @@ import {
   getWorkbenchDeviceIds,
   mergeDeviceLists,
   workbenchDevicesShareRuntimeIdentity,
+  type WorkbenchDeviceResolver,
 } from '@/lib/workbench-device'
 import { mergeRuntimeWorkLists as mergeRuntimeWorkPair } from '@/features/workbench/runtimeWorkMerge'
 import { createBackendWorkbenchServices } from '@/api/backend/backendServices'
@@ -488,6 +489,8 @@ export function createHybridWorkbenchServices(
   const localRuntimeProjectKeys = new Set<string>()
   let rememberedCloudDevices: DeviceInfo[] = []
   let rememberedAppDeviceRegistrations: DeviceInfo[] = []
+  let runtimeDeviceResolver: WorkbenchDeviceResolver | undefined
+  let appRegistrationIndex: { devices: DeviceInfo[]; aliases: Set<string> } | undefined
   let rememberedCloudDevicesRevision = 0
   let nextCloudDevicesRevision = 1
   let unscopedLocalDevicesRequest: Promise<DeviceInfo[]> | null = null
@@ -511,12 +514,19 @@ export function createHybridWorkbenchServices(
   const cloudArchiveRequests = new Map<string, Promise<void>>()
   const cloudArchiveFetchedAt = new Map<string, number>()
   const projectDevicePluginApis = new Map<string, ProjectDevicePluginApi>()
-  const observeProjectPluginDevices = () => {
-    const resolver = createWorkbenchDeviceResolver([
+  const invalidateDeviceRouting = () => {
+    runtimeDeviceResolver = undefined
+    appRegistrationIndex = undefined
+  }
+  const knownRuntimeDeviceResolver = () =>
+    (runtimeDeviceResolver ??= createWorkbenchDeviceResolver([
       ...rememberedLocalDevices,
       ...currentAppDeviceRegistrations(),
       ...rememberedCloudDevices,
-    ])
+    ]))
+  const observeProjectPluginDevices = () => {
+    if (!projectDevicePluginApis.size) return
+    const resolver = knownRuntimeDeviceResolver()
     const localResolver = createWorkbenchDeviceResolver(rememberedLocalDevices)
     projectDevicePluginApis.forEach((api, id) => {
       const localSource = localResolver.resolve(id)
@@ -538,6 +548,7 @@ export function createHybridWorkbenchServices(
       localRuntimeProjectKeys.clear()
     }
     rememberedLocalDevices = devices
+    invalidateDeviceRouting()
     localDeviceIds.clear()
     localDeviceIds.add(LOCAL_DEVICE_ID)
     localRuntimeInstanceIds.clear()
@@ -551,6 +562,7 @@ export function createHybridWorkbenchServices(
   }
   const revokeLocalRuntimeIdentity = () => {
     rememberedLocalDevices = []
+    invalidateDeviceRouting()
     localDeviceIds.clear()
     localDeviceIds.add(LOCAL_DEVICE_ID)
     localRuntimeInstanceIds.clear()
@@ -589,6 +601,7 @@ export function createHybridWorkbenchServices(
       cloudAutomationTargetsKey(rememberedCloudDevices) !== cloudAutomationTargetsKey(devices)
     rememberedCloudDevices = devices
     rememberedAppDeviceRegistrations = appDeviceRegistrations
+    invalidateDeviceRouting()
     rememberedCloudDevicesRevision = revision
     observeProjectPluginDevices()
     if (automationTargetsChanged) notifyWorkbenchAutomationsChanged()
@@ -604,16 +617,22 @@ export function createHybridWorkbenchServices(
   }
   const deviceMatchesId = (device: RuntimeDeviceInfo, deviceId: string) =>
     getWorkbenchDeviceIds(device).includes(deviceId)
-  const currentAppDeviceRegistrations = () =>
-    rememberedAppDeviceRegistrations.filter(device =>
-      rememberedLocalDevices.some(local => workbenchDevicesShareRuntimeIdentity(local, device))
-    )
+  const currentAppRegistrationIndex = () => {
+    if (!appRegistrationIndex) {
+      const devices = rememberedAppDeviceRegistrations.filter(device =>
+        rememberedLocalDevices.some(local => workbenchDevicesShareRuntimeIdentity(local, device))
+      )
+      appRegistrationIndex = { devices, aliases: new Set(devices.flatMap(getWorkbenchDeviceIds)) }
+    }
+    return appRegistrationIndex
+  }
+  const currentAppDeviceRegistrations = () => currentAppRegistrationIndex().devices
   const isLocalDeviceId = (deviceId?: string | null) =>
     Boolean(
       deviceId &&
       (deviceId === 'local-device' ||
         localDeviceIds.has(deviceId) ||
-        currentAppDeviceRegistrations().some(device => deviceMatchesId(device, deviceId)))
+        currentAppRegistrationIndex().aliases.has(deviceId))
     )
   const isKnownCloudDeviceId = (deviceId?: string | null) =>
     Boolean(deviceId && rememberedCloudDevices.some(device => deviceMatchesId(device, deviceId)))
@@ -816,18 +835,16 @@ export function createHybridWorkbenchServices(
     observeProjectPluginDevices()
     return api
   }
-  const runtimeApiForDevice = async (deviceId?: string | null, { refreshOffline = false } = {}) => {
+  const resolveRuntimeApiTarget = async (
+    deviceId?: string | null,
+    { refreshOffline = false } = {}
+  ) => {
     const normalizedDeviceId = deviceId?.trim()
     if (!normalizedDeviceId) {
       throw new Error('executor-not-found:missing-device-id')
     }
 
-    const resolveDevice = () =>
-      createWorkbenchDeviceResolver([
-        ...rememberedLocalDevices,
-        ...currentAppDeviceRegistrations(),
-        ...rememberedCloudDevices,
-      ]).resolve(normalizedDeviceId)
+    const resolveDevice = () => knownRuntimeDeviceResolver().resolve(normalizedDeviceId)
     let device = resolveDevice()
     if (!device) {
       await listLocalDevices()
@@ -843,12 +860,18 @@ export function createHybridWorkbenchServices(
     if (!isUsableDevice(device)) {
       throw new Error(`executor-offline:${normalizedDeviceId}`)
     }
-    if (device.device_type === 'local' || isLocalDeviceId(normalizedDeviceId))
-      return localServices.runtimeWorkApi!
-    if (isRemoteTaskDevice(device)) {
-      return cloudRuntimeApi(device.device_id)
+    if (device.device_type === 'local' || isLocalDeviceId(normalizedDeviceId)) {
+      return { deviceId: device.device_id, local: true }
     }
+    if (isRemoteTaskDevice(device)) return { deviceId: device.device_id, local: false }
     throw new Error(`executor-not-found:${normalizedDeviceId}`)
+  }
+  const runtimeApiForDevice = async (
+    deviceId?: string | null,
+    options?: { refreshOffline?: boolean }
+  ) => {
+    const target = await resolveRuntimeApiTarget(deviceId, options)
+    return target.local ? localServices.runtimeWorkApi! : cloudRuntimeApi(target.deviceId)
   }
   const mergeKnownDevices = (
     localDevices: DeviceInfo[],
@@ -1142,10 +1165,8 @@ export function createHybridWorkbenchServices(
   }
 
   const standInApiForDevice = async (deviceId: string, refreshOffline = false) => {
-    const api =
-      (await runtimeApiForDevice(deviceId, { refreshOffline })) === localServices.runtimeWorkApi
-        ? localServices.standInApi
-        : cloudServices.standInApi
+    const target = await resolveRuntimeApiTarget(deviceId, { refreshOffline })
+    const api = target.local ? localServices.standInApi : cloudServices.standInApi
     if (!api) throw new Error('Executor settings are unavailable')
     return api
   }
@@ -2184,6 +2205,9 @@ export function createHybridWorkbenchServices(
       },
       async personalGet(userId, deviceId, options) {
         return (await standInApiForDevice(deviceId)).personalGet(userId, deviceId, options)
+      },
+      async personalReadiness(userId, deviceId) {
+        return (await standInApiForDevice(deviceId)).personalReadiness(userId, deviceId)
       },
       async personalSave(
         userId,

@@ -41,6 +41,7 @@ import { availableStandInDevices } from './standInDevices'
 
 const accountAccessDeniedOrMissing = (cause: unknown) =>
   cause instanceof ApiError && [401, 403, 404].includes(cause.status)
+const readinessAccountCheckIntervalMs = 30_000
 
 export const isLocalDesktopDeviceId = (deviceId: string) =>
   isLocalWorkbenchDeviceAlias(deviceId) || deviceId.trim().startsWith('electron-')
@@ -158,13 +159,43 @@ export function createAccountStandInInstanceSource({
     | undefined
   let abandonedActivation: { deviceId: string; binding: StandInInstanceBinding } | undefined
   let pendingSetup: Promise<void> | undefined
+  let readinessRefresh: ReturnType<typeof setTimeout> | undefined
+  let readinessError: NonNullable<InstanceSnapshot['error']> | undefined
+  let readinessAccountError: NonNullable<InstanceSnapshot['error']> | undefined
+  let nextReadinessAccountCheck = 0
+  let activeRead: number | undefined
+  const scheduleReadinessRefresh = () => {
+    clearTimeout(readinessRefresh)
+    readinessRefresh = undefined
+    if (
+      listeners.size &&
+      observation?.active &&
+      activeRead === undefined &&
+      !snapshot.busy &&
+      snapshot.binding?.status === 'active' &&
+      (snapshot.initializingSources?.length || readinessAccountError)
+    ) {
+      const remoteAccountUnavailable =
+        readinessAccountError && snapshot.binding.target?.deviceId !== snapshot.localDeviceId
+      const delay =
+        snapshot.initializingSources?.length && !remoteAccountUnavailable
+          ? 5_000
+          : Math.max(0, nextReadinessAccountCheck - Date.now())
+      readinessRefresh = setTimeout(() => void refreshReadiness(), delay)
+    }
+  }
   const publish = (patch: Partial<InstanceSnapshot>) => {
     snapshot = { ...snapshot, ...patch }
+    scheduleReadinessRefresh()
     for (const listener of listeners) listener()
   }
   const publishBinding = (binding: StandInInstanceBinding) =>
     publish({
       binding,
+      initializingSources:
+        binding.status === 'active' && binding.target
+          ? profileFor(binding.target)?.initializingSources
+          : undefined,
       ...(binding.status !== 'unbound' ? { setupTarget: undefined, entryFailure: undefined } : {}),
       ...(binding.status !== 'stopped' || !sameTarget(snapshot.binding?.target, binding.target)
         ? { stoppedProfile: undefined }
@@ -234,10 +265,12 @@ export function createAccountStandInInstanceSource({
     if (snapshot.binding?.status !== status || !sameTarget(snapshot.binding.target, target)) {
       publishBinding({ version: ++version, status, target })
     }
+    const error = { cause, fallback: 'load_settings_failed' as const }
     publish({
       ...(status === 'stopped' ? { stoppedProfile: profileFor(target) } : {}),
-      error: { cause, fallback: 'load_settings_failed' },
+      error,
     })
+    return error
   }
   const observed = (revision: number, deviceId?: string) =>
     listeners.size > 0 &&
@@ -292,6 +325,17 @@ export function createAccountStandInInstanceSource({
     if (!account) throw new ApiError('Personal assistant account is unavailable', 404)
     return account
   }
+  const accountForObservation = (owner: InstanceObservation, latest?: PersonalAssistantAccount) => {
+    const observed = owner.readAccount?.() ?? owner.account
+    if (
+      latest &&
+      (latest.revision !== observed?.revision ||
+        configuredPrimaryStandInDevice(latest) !== configuredPrimaryStandInDevice(observed))
+    ) {
+      owner.publishAccount?.(latest)
+    }
+    return latest ?? observed
+  }
   const clearStopIntent = async (
     localDeviceId: string,
     target: StandInBindingTarget,
@@ -319,10 +363,12 @@ export function createAccountStandInInstanceSource({
       })
     return stopped
   }
-  const read = async (preserveMutationError = true) => {
+  const beginRead = () => {
     const owner = observation
     if (!owner?.active || !listeners.size || snapshot.busy) return
     const revision = ++readRevision
+    activeRead = revision
+    scheduleReadinessRefresh()
     const epoch = activation
     const ownerRevision = lifetime
     const current = () =>
@@ -330,6 +376,19 @@ export function createAccountStandInInstanceSource({
       observation?.active &&
       epoch === activation &&
       revision === readRevision
+    const finish = () => {
+      if (activeRead === revision) {
+        activeRead = undefined
+        scheduleReadinessRefresh()
+      }
+    }
+    return { owner, current, finish }
+  }
+  const read = async (preserveMutationError = true, checkedAccount?: PersonalAssistantAccount) => {
+    const attempt = beginRead()
+    if (!attempt) return
+    readinessAccountError = undefined
+    const { owner, current, finish } = attempt
     try {
       // A new subscriber must not adopt a durable preparation while its previous
       // owner is still deciding whether to activate or cancel it.
@@ -356,7 +415,9 @@ export function createAccountStandInInstanceSource({
             : {}),
         })
       }
-      const { account: stopAccount, error: accountError } = await loadStopAccount().then(
+      const { account: stopAccount, error: accountError } = await (
+        checkedAccount ? Promise.resolve(checkedAccount) : loadStopAccount()
+      ).then(
         account => ({ account, error: null }),
         (cause: unknown) => ({
           account: undefined,
@@ -368,16 +429,8 @@ export function createAccountStandInInstanceSource({
         invalidateAccountBinding(accountError.cause, accountError.fallback)
         return
       }
-      const observedAccount = owner.readAccount?.() ?? owner.account
-      const activeAccount = stopAccount ?? observedAccount
-      if (
-        stopAccount &&
-        (stopAccount.revision !== observedAccount?.revision ||
-          configuredPrimaryStandInDevice(stopAccount) !==
-            configuredPrimaryStandInDevice(observedAccount))
-      ) {
-        owner.publishAccount?.(stopAccount)
-      }
+      if (stopAccount) nextReadinessAccountCheck = Date.now() + readinessAccountCheckIntervalMs
+      const activeAccount = accountForObservation(owner, stopAccount)
       const configured = configuredPrimaryStandInDevice(activeAccount)
       if (accountNavigationOnly && !configured) {
         pinnedSelection = undefined
@@ -448,7 +501,10 @@ export function createAccountStandInInstanceSource({
       }
       let profile: PersonalStandInSettings
       try {
-        profile = await api.personalGet(userId, targetDeviceId, { deviceSettingsOnly: true })
+        profile = await api.personalGet(userId, targetDeviceId, {
+          deviceSettingsOnly: true,
+          includeReadinessRevision: true,
+        })
       } catch (cause) {
         if (current()) publishReadFailure(target, pendingStop, cause)
         return
@@ -569,9 +625,114 @@ export function createAccountStandInInstanceSource({
       ) {
         publishBinding({ version: ++version, status, target })
       }
-      publish({ error: accountError ?? mutationError })
+      if (status === 'active' && accountError) {
+        readinessError = accountError
+        readinessAccountError = accountError
+        nextReadinessAccountCheck = Date.now() + readinessAccountCheckIntervalMs
+      }
+      publish({
+        error: accountError ?? mutationError,
+        initializingSources: status === 'active' ? profile.initializingSources : undefined,
+      })
     } catch (cause) {
       if (current()) publish({ error: { cause, fallback: 'load_settings_failed' } })
+    } finally {
+      finish()
+    }
+  }
+  async function refreshReadiness() {
+    const binding = snapshot.binding
+    if (!api || binding?.status !== 'active' || !binding.target || activeRead !== undefined) return
+    const { target } = binding
+    const previous = profileFor(target)
+    if (!previous) return read()
+    const attempt = beginRead()
+    if (!attempt) return
+    const { owner, current, finish } = attempt
+    const accountChangesTarget = (account: PersonalAssistantAccount | undefined) =>
+      Boolean(sharedStopIntent(account, target.deviceId)) ||
+      pinnedSelection?.scope !==
+        selectionScope(
+          configuredPrimaryStandInDevice(account),
+          snapshot.localDeviceId,
+          owner.devices,
+          owner.connected
+        )
+    const accountReadDenied = (cause: unknown) =>
+      accountAccessDeniedOrMissing(cause) ||
+      (cause instanceof Error && accountAccessDeniedOrMissing(cause.cause))
+    const verifyAccount = async () => {
+      // Another client can edit the account without updating this window's snapshot.
+      let latest: PersonalAssistantAccount | undefined
+      try {
+        latest = await loadStopAccount()
+      } catch (cause) {
+        if (!current()) return false
+        if (accountReadDenied(cause)) {
+          readinessAccountError = undefined
+          invalidateAccountBinding(cause, 'load_settings_failed')
+          return false
+        }
+        nextReadinessAccountCheck = Date.now() + readinessAccountCheckIntervalMs
+        readinessAccountError = { cause, fallback: 'load_settings_failed' }
+        if (target.deviceId !== snapshot.localDeviceId) throw cause
+        return true
+      }
+      if (!current()) return false
+      nextReadinessAccountCheck = Date.now() + readinessAccountCheckIntervalMs
+      readinessAccountError = undefined
+      if (latest && accountChangesTarget(latest)) {
+        await read(true, latest)
+        return false
+      }
+      if (latest) accountForObservation(owner, latest)
+      return current()
+    }
+    try {
+      if (Date.now() >= nextReadinessAccountCheck) {
+        if (!(await verifyAccount())) return
+      }
+      const revision = previous.readinessRevision
+        ? (await api.personalReadiness(target.userId, target.deviceId)).readinessRevision
+        : undefined
+      if (!current()) return
+      const profile =
+        revision !== undefined && revision === previous.readinessRevision
+          ? previous
+          : await api.personalGet(target.userId, target.deviceId, {
+              deviceSettingsOnly: true,
+              includeReadinessRevision: true,
+            })
+      if (!current()) return
+      if (profile.lifecycle?.status || profile.executionDeviceId !== previous.executionDeviceId) {
+        await read()
+        return
+      }
+      if (
+        !profile.initializingSources?.length &&
+        !readinessAccountError &&
+        !(await verifyAccount())
+      )
+        return
+      const error =
+        readinessAccountError ?? (snapshot.error === readinessError ? null : snapshot.error)
+      if (profile === previous && error === snapshot.error) return
+      verifiedProfile = { target, profile }
+      if (profile.version !== previous.version) publishBinding({ ...binding, version: ++version })
+      publish({
+        initializingSources: profile.initializingSources,
+        error,
+      })
+      readinessError = readinessAccountError
+    } catch (cause) {
+      if (!current()) return
+      if (accountReadDenied(cause)) {
+        await read()
+      } else {
+        readinessError = publishReadFailure(target, false, cause)
+      }
+    } finally {
+      finish()
     }
   }
   const mutate = async (
@@ -1003,6 +1164,7 @@ export function createAccountStandInInstanceSource({
         stopStateChanged
       if (!previous || previous.active !== owner.active || previous.entry !== owner.entry)
         activation++
+      scheduleReadinessRefresh()
       if (changed) {
         readRevision++
         if (owner.active && !snapshot.busy) void read()
@@ -1011,6 +1173,7 @@ export function createAccountStandInInstanceSource({
       }
       return () => {
         listeners.delete(listener)
+        if (!listeners.size) scheduleReadinessRefresh()
         queueMicrotask(() => {
           if (listeners.size) return
           readRevision++
@@ -1018,6 +1181,8 @@ export function createAccountStandInInstanceSource({
           activation++
           observation = undefined
           refreshAfterMutation = false
+          readinessError = undefined
+          readinessAccountError = undefined
           publish({ busy: false })
         })
       }

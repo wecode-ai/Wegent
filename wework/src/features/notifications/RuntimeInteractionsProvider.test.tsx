@@ -4,7 +4,7 @@ import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 
 import { RuntimeInteractionsProvider } from './RuntimeInteractionsProvider'
-import { useRuntimeInteractions } from './RuntimeInteractionsContext'
+import { useRuntimeInteractions, useRuntimeInteractionViews } from './RuntimeInteractionsContext'
 import { createIssueHumanInteractionSource } from './issueHumanInteractionSource'
 
 import {
@@ -19,6 +19,33 @@ import {
   interactionTranscript,
 } from './runtimeInteractions.fixtures'
 describe('unified human response', () => {
+  it('keeps conversation view readers stable when only an interaction draft changes', () => {
+    const rendered = vi.fn()
+    function ConversationView() {
+      rendered(useRuntimeInteractionViews())
+      return null
+    }
+    function Draft() {
+      const interactions = useRuntimeInteractions()!
+      return (
+        <button type="button" onClick={() => interactions.setDraft('test', 'draft')}>
+          {interactions.drafts.test ?? 'Edit draft'}
+        </button>
+      )
+    }
+    render(
+      <RuntimeInteractionsProvider accountKey="stable-conversation-view">
+        <ConversationView />
+        <Draft />
+      </RuntimeInteractionsProvider>
+    )
+    expect(rendered.mock.lastCall?.[0]?.registerView).toBeTypeOf('function')
+    rendered.mockClear()
+    fireEvent.click(screen.getByRole('button', { name: 'Edit draft' }))
+    expect(screen.getByRole('button', { name: 'draft' })).toBeInTheDocument()
+    expect(rendered).not.toHaveBeenCalled()
+  })
+
   it('keeps the shared inbox snapshot stable across empty polls', async () => {
     const source = createIssueHumanInteractionSource(
       {

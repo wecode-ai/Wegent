@@ -21,7 +21,7 @@ import { useQuestionDiscussionPanels } from '@/features/notifications/questionDi
 import { useMcpAppPanels } from '@/features/mcp-apps/workspacePanels'
 import { useCallback, useId, useMemo, useState, useSyncExternalStore } from 'react'
 import type { ProjectChatControls } from '@/components/chat/ChatInput'
-import { useRuntimeInteractions } from '@/features/notifications/RuntimeInteractionsContext'
+import { useRuntimeInteractionViews } from '@/features/notifications/RuntimeInteractionsContext'
 import { getPopoutComposerPlaceholder } from '@/features/workbench/popoutWorkspaceContext'
 import {
   findNativeLocalWorkbenchDevice,
@@ -415,29 +415,29 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
     pendingRequestUserInputCandidate?.expiresAtUnixMs
   )
   const pendingRequestUserInput = pendingRequestExpired ? null : pendingRequestUserInputCandidate
-  const interactions = useRuntimeInteractions()
+  const interactions = useRuntimeInteractionViews()
   const interactionViewOwner = useId()
   const registerInteractionView = interactions?.registerView
   const pendingRequestUserInputKey = requestUserInputPayloadKey(pendingRequestUserInput)
-  const viewedInteraction = interactions?.pending
-    .filter(
-      item =>
-        pendingRequestUserInputKey !== null &&
-        item.task.address.deviceId === paneContext.currentRuntimeTask?.deviceId &&
-        item.task.address.taskId === paneContext.currentRuntimeTask?.taskId &&
-        (requestUserInputPayloadKey(item.payload) === pendingRequestUserInputKey ||
-          (pendingRequestUserInput &&
-            !pendingRequestUserInput.interactionScope &&
-            (item.payload.requestId ??
-              item.payload.request_id ??
-              item.payload.itemId ??
-              item.payload.item_id) ===
-              (pendingRequestUserInput.requestId ??
-                pendingRequestUserInput.request_id ??
-                pendingRequestUserInput.itemId ??
-                pendingRequestUserInput.item_id)))
-    )
-    .at(-1)
+  const viewedInteraction =
+    pendingRequestUserInputKey === null
+      ? undefined
+      : interactions?.pending.findLast(
+          item =>
+            item.task.address.deviceId === paneContext.currentRuntimeTask?.deviceId &&
+            item.task.address.taskId === paneContext.currentRuntimeTask?.taskId &&
+            (requestUserInputPayloadKey(item.payload) === pendingRequestUserInputKey ||
+              (pendingRequestUserInput &&
+                !pendingRequestUserInput.interactionScope &&
+                (item.payload.requestId ??
+                  item.payload.request_id ??
+                  item.payload.itemId ??
+                  item.payload.item_id) ===
+                  (pendingRequestUserInput.requestId ??
+                    pendingRequestUserInput.request_id ??
+                    pendingRequestUserInput.itemId ??
+                    pendingRequestUserInput.item_id)))
+        )
   const selectedAssistantPlanContent = findSelectedAssistantPlanContent(
     paneMessages,
     panelSnapshot.selectedAssistantPlan

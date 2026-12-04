@@ -4,6 +4,7 @@ import { describe, expect, test, vi } from 'vitest'
 import type { DeviceInfo } from '@/types/api'
 import {
   createWorkbenchDeviceResolver,
+  findWorkbenchDevice,
   mergeDeviceLists,
   workbenchDevicesShareRuntimeIdentity,
 } from './workbench-device'
@@ -19,6 +20,23 @@ const device = (overrides: Partial<DeviceInfo>): DeviceInfo => ({
 })
 
 describe('device identity resolution', () => {
+  test('reads unchanged inventory once and uses new connection status when it is replaced', () => {
+    const current = [device({ socket_device_id: 'relay' })]
+    const unrelatedId = vi.fn(() => 'unrelated')
+    const unrelated = device({ id: 2 })
+    Object.defineProperty(unrelated, 'device_id', { enumerable: true, get: unrelatedId })
+    current.push(unrelated)
+
+    expect(findWorkbenchDevice(current, 'relay')?.status).toBe('online')
+    expect(unrelatedId).toHaveBeenCalled()
+    unrelatedId.mockClear()
+    expect(findWorkbenchDevice(current, 'relay')?.status).toBe('online')
+    expect(unrelatedId).not.toHaveBeenCalled()
+
+    const next = [device({ socket_device_id: 'relay', status: 'offline' }), unrelated]
+    expect(findWorkbenchDevice(next, 'relay')?.status).toBe('offline')
+  })
+
   test('preserves independent source groups with malformed record ids and rejects their shared alias', () => {
     const one = device({
       id: undefined as never,

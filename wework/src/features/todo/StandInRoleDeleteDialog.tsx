@@ -4,6 +4,7 @@ import { useTranslation } from '@/hooks/useTranslation'
 import type { usePersonalStandIn } from './usePersonalStandIn'
 
 export function StandInRoleDeleteDialog({
+  open = true,
   role,
   name,
   saved,
@@ -13,6 +14,7 @@ export function StandInRoleDeleteDialog({
   onClose,
   onDeleted,
 }: Pick<ReturnType<typeof usePersonalStandIn>, 'saving' | 'error' | 'save'> & {
+  open?: boolean
   role: StandInRole
   name?: string
   saved: PersonalStandInSettings
@@ -22,7 +24,7 @@ export function StandInRoleDeleteDialog({
   const { t } = useTranslation('common')
   return (
     <ConfirmDialog
-      open
+      open={open}
       destructive
       pending={saving}
       title={t('standIn.personal.delete_role')}

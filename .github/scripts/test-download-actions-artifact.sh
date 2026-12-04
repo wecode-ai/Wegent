@@ -97,6 +97,39 @@ for argument in "$@"; do
   previous="$argument"
 done
 : "${output:?curl response output is required}"
+if [[ "$url" == */runs/42/jobs\?* ]]; then
+  case "$TEST_CASE" in
+    producer-502|producer-403-throttled|producer-primary-limit)
+      if [[ ! -f "$TEST_TEMP_DIR/seen-$TEST_CASE" ]]; then
+        touch "$TEST_TEMP_DIR/seen-$TEST_CASE"
+        case "$TEST_CASE" in
+          producer-403-throttled) printf '403|1' ;;
+          producer-primary-limit) printf '403||0|%s' "$(( $(date +%s) + 1 ))" ;;
+          producer-502) printf '502' ;;
+        esac
+        exit 22
+      fi
+      ;;
+    producer-403) printf 403; exit 22 ;;
+    producer-secondary-limit)
+      count_file="$TEST_TEMP_DIR/secondary-limit-count"
+      count=0
+      if [[ -f "$count_file" ]]; then read -r count <"$count_file"; fi
+      if ((count < 2)); then
+        printf '%s\n' "$((count + 1))" >"$count_file"
+        printf '{"message":"You have exceeded a secondary rate limit."}' >"$output"
+        printf '403||12|%s' "$(( $(date +%s) + 600 ))"
+        exit 22
+      fi
+      ;;
+    producer-rate-limited) printf '429|60'; exit 22 ;;
+    producer-reset-too-late) printf '403||0|%s' "$(( $(date +%s) + 60 ))"; exit 22 ;;
+  esac
+fi
+if [[ "$url" == */runs/7 && "$TEST_CASE" == "metadata-still-502" ]]; then
+  printf 502
+  exit 22
+fi
 if [[ "$url" != */zip ]]; then exec >"$output"; fi
 case "$url" in
   */runs/7)
@@ -222,6 +255,11 @@ for artifact_spec in executor-e2e-binary:wegent-executor backend-rs-e2e-runtime:
     exit 1
   fi
 
+  rm -f "$temp_dir/producer-seen"
+  TEST_CASE=queued ACTIONS_ARTIFACT_WAIT_SECONDS=2 \
+    "$script_dir/download-actions-artifact.sh" "$TEST_ARTIFACT_NAME" "$destination/final-poll"
+  cmp "$temp_dir/fixture/$binary" "$destination/final-poll/$binary"
+
   TEST_CASE=producer-skipped ACTIONS_ARTIFACT_JOB="$TEST_PRODUCER_JOB" \
     "$script_dir/download-actions-artifact.sh" "$TEST_ARTIFACT_NAME" "$destination/eligible-run"
   cmp "$temp_dir/fixture/$binary" "$destination/eligible-run/$binary"
@@ -254,6 +292,69 @@ for artifact_spec in executor-e2e-binary:wegent-executor backend-rs-e2e-runtime:
   fi
   grep -Fq 'ACTIONS_ARTIFACT_HEAD_SHA is required' "$temp_dir/error"
 done
+
+export TEST_ARTIFACT_NAME=executor-e2e-binary
+export ACTIONS_ARTIFACT_JOB='Prepare Executor E2E Runtime'
+rm -f "$temp_dir/requests"
+TEST_CASE=producer-502 ACTIONS_ARTIFACT_WAIT_SECONDS=30 \
+  "$script_dir/download-actions-artifact.sh" "$TEST_ARTIFACT_NAME" "$temp_dir/producer-recovered" \
+  2>"$temp_dir/gateway-timing"
+cmp "$temp_dir/fixture/wegent-executor" "$temp_dir/producer-recovered/wegent-executor"
+test "$(grep -Fc '/runs/42/jobs?' "$temp_dir/requests")" = 2
+grep -Fq 'phase=discovery-request-retry http=502 curl=22' "$temp_dir/gateway-timing"
+for throttle_case in producer-403-throttled producer-primary-limit; do
+  rm -f "$temp_dir/requests"
+  TEST_CASE="$throttle_case" ACTIONS_ARTIFACT_WAIT_SECONDS=30 \
+    "$script_dir/download-actions-artifact.sh" "$TEST_ARTIFACT_NAME" "$temp_dir/$throttle_case" \
+    2>"$temp_dir/throttle-timing"
+  cmp "$temp_dir/fixture/wegent-executor" "$temp_dir/$throttle_case/wegent-executor"
+  test "$(grep -Fc '/runs/42/jobs?' "$temp_dir/requests")" = 2
+  grep -Fq 'phase=discovery-request-retry http=403 curl=22 delay=2' "$temp_dir/throttle-timing"
+done
+mkdir "$temp_dir/backoff-bin"
+cat >"$temp_dir/backoff-bin/sleep" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$1" >>"$TEST_TEMP_DIR/throttle-sleeps"
+EOF
+chmod 0755 "$temp_dir/backoff-bin/sleep"
+rm -f "$temp_dir/requests"
+PATH="$temp_dir/backoff-bin:$PATH" TEST_CASE=producer-secondary-limit ACTIONS_ARTIFACT_WAIT_SECONDS=200 \
+  "$script_dir/download-actions-artifact.sh" "$TEST_ARTIFACT_NAME" "$temp_dir/secondary-limit" \
+  2>"$temp_dir/throttle-timing"
+cmp "$temp_dir/fixture/wegent-executor" "$temp_dir/secondary-limit/wegent-executor"
+test "$(grep -Fc '/runs/42/jobs?' "$temp_dir/requests")" = 3
+printf '60\n120\n' | cmp - "$temp_dir/throttle-sleeps"
+rm -f "$temp_dir/secondary-limit-count"
+for failure_case in producer-403 producer-rate-limited producer-reset-too-late producer-secondary-limit; do
+  rm -f "$temp_dir/requests"
+  if TEST_CASE="$failure_case" ACTIONS_ARTIFACT_WAIT_SECONDS=30 \
+    "$script_dir/download-actions-artifact.sh" "$TEST_ARTIFACT_NAME" "$temp_dir/$failure_case" \
+    >"$temp_dir/error" 2>&1; then
+    echo "Downloader unexpectedly accepted $failure_case" >&2
+    exit 1
+  fi
+  test "$(grep -Fc '/runs/42/jobs?' "$temp_dir/requests")" = 1
+  test ! -e "$temp_dir/$failure_case/wegent-executor"
+done
+rm -f "$temp_dir/requests" "$temp_dir/secondary-limit-count"
+if TEST_CASE=producer-secondary-limit ACTIONS_ARTIFACT_WAIT_SECONDS=0 \
+  "$script_dir/download-actions-artifact.sh" "$TEST_ARTIFACT_NAME" "$temp_dir/no-wait-throttled" \
+  >"$temp_dir/error" 2>&1; then
+  echo "Downloader unexpectedly retried secondary throttling with no wait budget" >&2
+  exit 1
+fi
+test "$(grep -Fc '/runs/42/jobs?' "$temp_dir/requests")" = 1
+test ! -e "$temp_dir/no-wait-throttled/wegent-executor"
+
+rm -f "$temp_dir/requests"
+if TEST_CASE=metadata-still-502 ACTIONS_ARTIFACT_WORKFLOW= ACTIONS_ARTIFACT_WAIT_SECONDS=2 \
+  "$script_dir/download-actions-artifact.sh" "$TEST_ARTIFACT_NAME" "$temp_dir/discovery-expired" \
+  >"$temp_dir/error" 2>&1; then
+  echo "Downloader unexpectedly accepted a failed metadata lookup after the wait budget ran out" >&2
+  exit 1
+fi
+test "$(grep -Fc '/runs/7' "$temp_dir/requests")" = 1
+test ! -e "$temp_dir/discovery-expired/wegent-executor"
 
 unset ACTIONS_ARTIFACT_WORKFLOW
 export TEST_ARTIFACT_NAME=frontend-next-build
