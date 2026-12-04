@@ -97,6 +97,7 @@ export function createDesktopScenario({ workspacePath, uiTimeoutMs, modelRespons
     address: null,
     firstThread: null,
     receipt: null,
+    replayOperationId: null,
   }))
   const steps = targets.flatMap(target => [
     { target, duplicate: false },
@@ -117,6 +118,7 @@ export function createDesktopScenario({ workspacePath, uiTimeoutMs, modelRespons
       assert.equal(receipt.operation.conversation_id, target.arguments.conversation_id)
       if (duplicate) {
         assert.deepEqual(receipt.operation, target.receipt)
+        target.replayOperationId = receipt.operation.operation_id
       } else {
         target.receipt = receipt.operation
       }
@@ -249,35 +251,45 @@ export function createDesktopScenario({ workspacePath, uiTimeoutMs, modelRespons
         const transcript = await target.strategy.request(control, 'runtime.tasks.transcript', {
           address: target.address,
         })
+        const committedMessages = transcript.messages.filter(
+          message =>
+            message.role === 'user' && JSON.stringify(message).includes(target.arguments.message)
+        ).length
         assert.equal(
-          transcript.messages.filter(
-            message =>
-              message.role === 'user' && JSON.stringify(message).includes(target.arguments.message)
-          ).length,
+          committedMessages,
           1,
           'The owning transcript must contain the replayed input exactly once'
         )
-        const snapshot = JSON.parse(await control.command('getWorkbenchDebugSnapshot', 'body'))
-        assert.equal(snapshot.workbench.currentRuntimeTask.taskId, target.address.taskId)
-        assert.ok(
-          !snapshot.pane?.queuedMessages?.some(
-            message => message.content === target.arguments.message
-          ),
+        const snapshot = await waitForWorkbenchDebugState(
+          control,
+          state =>
+            state.workbench?.currentRuntimeTask?.taskId === target.address.taskId &&
+            state.pane?.currentRuntimeTask?.taskId === target.address.taskId &&
+            Array.isArray(state.pane?.queuedMessages),
+          'The reopened target did not expose its queue',
+          uiTimeoutMs
+        )
+        const queuedMessages = snapshot.pane.queuedMessages.filter(
+          message => message.content === target.arguments.message
+        ).length
+        assert.equal(
+          queuedMessages,
+          0,
           'No duplicate continuation may remain queued in the reopened conversation'
         )
         assert.equal(target.followUpRequests, 1, 'A replay must not start another native turn')
+        diagnostics ??= {}
+        diagnostics[target.route] = {
+          ...target.address,
+          firstThreadId: target.firstThread,
+          threadId,
+          operationId: target.receipt.operation_id,
+          replayOperationId: target.replayOperationId,
+          requests: target.followUpRequests,
+          committedMessages,
+          queuedMessages,
+        }
       }
-      diagnostics = Object.fromEntries(
-        targets.map(target => [
-          target.route,
-          {
-            ...target.address,
-            threadId: target.firstThread,
-            operationId: target.receipt.operation_id,
-            requests: target.followUpRequests,
-          },
-        ])
-      )
     },
     passDiagnostics: () => ({ continuationReplay: diagnostics }),
   }
