@@ -1973,6 +1973,14 @@ source = ${JSON.stringify(staleBundledMarketplacePath)}`
       if (DESKTOP_SEGMENT === 'local-harness') {
         await writeLocalHarnessDiagnostics(control, resultDir)
       }
+      const diagnostics = desktopScenario.passDiagnostics?.()
+      if (diagnostics) {
+        await writeFile(
+          join(resultDir, 'scenario-pass.json'),
+          `${JSON.stringify({ checkpoint: DESKTOP_SEGMENT, diagnostics }, null, 2)}\n`,
+          'utf8'
+        )
+      }
       await writeFile(
         join(resultDir, 'model-requests.json'),
         `${JSON.stringify(control.modelRequests, null, 2)}\n`,

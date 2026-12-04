@@ -997,6 +997,7 @@ export function createDesktopScenario({
         socket.disconnect()
       }
     },
+    passDiagnostics: () => ({ assignmentApprovals }),
     diagnostics() {
       return {
         projectId: project?.id,

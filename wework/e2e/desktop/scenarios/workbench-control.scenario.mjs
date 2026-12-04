@@ -951,6 +951,7 @@ export function createDesktopScenario({ uiTimeoutMs, modelResponseTimeoutMs }) {
       await httpProxy?.stop()
     },
 
+    passDiagnostics: () => ({ cloudProjectCreations }),
     diagnostics() {
       return {
         collaboration: collaboration.diagnostics(),
