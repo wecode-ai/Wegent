@@ -360,8 +360,14 @@ export async function createDesktopScenario(options) {
           }
         )
         try {
-          await preparation
+          await Promise.race([
+            preparation,
+            control.fatalErrorPromise.then(() => {
+              throw new Error('Source preparation interrupted before completion')
+            }),
+          ])
         } catch (error) {
+          if (preparation.child?.pid) await stopProcessGroup(preparation.child).catch(() => {})
           await writeFile(
             join(resultDir, 'source-preparation.log'),
             `${error.stdout ?? ''}\n${error.stderr ?? ''}`
