@@ -644,10 +644,8 @@ export function createDesktopScenario({
         userId: user.id,
         taskId: routineParent,
       })
-      assert.ok(
-        branchBefore.items.some(row => row.taskId === routineTaskId),
-        'The branch must belong to the original Issue conversation'
-      )
+      const routineBranch = branchBefore.items.find(row => row.taskId === routineTaskId)
+      assert.ok(routineBranch, 'The branch must belong to the original Issue conversation')
       reply(heldRoutine, [assistantMessage(ROUTINE_RESULT)])
       heldRoutine = null
       await until(
@@ -663,10 +661,19 @@ export function createDesktopScenario({
         'clickWhenEnabled',
         `[data-testid="stand-in-details-task-${routineParent}"]`
       )
-      await control.command('waitFor', '[data-testid="stand-in-issue-delegated-work"]', {
-        visible: true,
-        timeoutMs: uiTimeoutMs,
-      })
+      const delegatedGroup = `[data-testid="stand-in-issue-delegated-work"] [data-delegation-root=${JSON.stringify(routineBranch.root)}]`
+      await control.command(
+        'clickWhenEnabled',
+        `${delegatedGroup} [data-testid="stand-in-delegated-work-toggle"]`
+      )
+      await control.command(
+        'waitFor',
+        `${delegatedGroup} [data-testid="stand-in-delegated-work-branch-${routineTaskId}"]`,
+        {
+          visible: true,
+          timeoutMs: uiTimeoutMs,
+        }
+      )
       await control.command('click', '[data-testid="stand-in-details-back"]')
       await control.command('click', '[data-testid="stand-in-details-open"]')
       const beforeIndependence = await rpc('runtime.stand_in.personal.get', { userId: user.id })

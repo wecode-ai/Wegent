@@ -208,6 +208,7 @@ export function StandInDelegatedWork({
             return (
               <li
                 key={taskId}
+                data-testid={`stand-in-delegated-work-branch-${taskId}`}
                 className="py-1"
                 style={{ paddingInlineStart: Math.max(0, Math.min(ancestors.length - 1, 3)) * 12 }}
               >
