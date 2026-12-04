@@ -24,6 +24,8 @@ export class ManagedExecutorRuntime {
   private readonly ownerToken = randomBytes(32).toString('base64url')
   private readonly process: RuntimeSupervisor
   private ownerSocket: Socket | null = null
+  private started = false
+  private stopPromise: Promise<void> | null = null
 
   constructor(private readonly options: ManagedExecutorRuntimeOptions) {
     this.endpoint = localExecutorEndpoint()
@@ -68,6 +70,7 @@ export class ManagedExecutorRuntime {
 
   async start(): Promise<void> {
     await this.process.start()
+    this.started = true
   }
 
   environment(): NodeJS.ProcessEnv {
@@ -89,9 +92,27 @@ export class ManagedExecutorRuntime {
     return requestExecutor<Result>(this.endpoint, this.token, method, params, signal)
   }
 
-  async stop(): Promise<void> {
+  stop(): Promise<void> {
+    // A subsequent release shutdown must still see an unconfirmed exit.
+    this.stopPromise ??= this.stopOwnedProcess()
+    return this.stopPromise
+  }
+
+  private disconnectOwner(): void {
     this.ownerSocket?.destroy()
     this.ownerSocket = null
+  }
+
+  private async stopOwnedProcess(): Promise<void> {
+    if (process.platform === 'win32' && (this.started || this.ownerSocket)) {
+      await this.process.stop({
+        request: () => this.disconnectOwner(),
+        // Allow the executor's Job wait and Tokio shutdown budgets to elapse.
+        timeoutMs: 10_000,
+      })
+      return
+    }
+    this.disconnectOwner()
     await this.process.stop()
     if (process.platform !== 'win32') {
       await rm(this.endpoint, { force: true })

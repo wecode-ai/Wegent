@@ -1671,7 +1671,7 @@ fn codex_app_server_state(
 /// agents it was driving must stop with it. Leaving them alive also strands a
 /// parked stdio read on the blocking pool, and Tokio's runtime shutdown waits
 /// for blocking tasks without a timeout.
-pub(crate) async fn terminate_shared_codex_app_servers() -> usize {
+pub(crate) async fn terminate_shared_codex_app_servers() -> Result<usize, String> {
     let states = {
         let states = shared_codex_app_server_states()
             .lock()
@@ -1681,17 +1681,21 @@ pub(crate) async fn terminate_shared_codex_app_servers() -> usize {
     let results = futures_util::future::join_all(states.into_iter().map(|state| async move {
         let mut state = state.lock().await;
         state.executor_shutdown_requested = true;
-        stop_codex_app_server_process(&mut state, None).await
+        let stopped = stop_codex_app_server_process(&mut state, None).await;
+        (stopped, state.unconfirmed_process_exit)
     }))
     .await;
-    let terminated = results.into_iter().filter(|stopped| *stopped).count();
+    let terminated = results.iter().filter(|(stopped, _)| *stopped).count();
     if terminated > 0 {
         log_executor_event(
             "codex app-server processes terminated",
             &[("count", terminated.to_string())],
         );
     }
-    terminated
+    if results.iter().any(|(_, unconfirmed)| *unconfirmed) {
+        return Err("Could not confirm that all Codex app-server processes exited".into());
+    }
+    Ok(terminated)
 }
 
 fn is_codex_cloud_config_error(error: &str) -> bool {
@@ -1706,6 +1710,7 @@ struct CodexAppServerSharedState {
     process: Option<CodexAppServerProcess>,
     runtime_notifications: RuntimeNotificationSubscribers,
     executor_shutdown_requested: bool,
+    unconfirmed_process_exit: bool,
     next_id: u64,
     auth_mode: CodexAuthMode,
     active_threads: HashMap<String, usize>,
@@ -1759,6 +1764,8 @@ async fn stop_codex_app_server_process(
     let terminated = terminate_codex_app_server_child(&mut process.child).await;
     if terminated {
         checkpoint("child_terminated");
+    } else {
+        state.unconfirmed_process_exit = true;
     }
     state.thread_activity_changed.notify_waiters();
     terminated
@@ -1771,6 +1778,7 @@ impl Default for CodexAppServerSharedState {
             process: None,
             runtime_notifications: Arc::new(StdMutex::new(Vec::new())),
             executor_shutdown_requested: false,
+            unconfirmed_process_exit: false,
             next_id: 1,
             auth_mode: CodexAuthMode::default(),
             active_threads: HashMap::new(),

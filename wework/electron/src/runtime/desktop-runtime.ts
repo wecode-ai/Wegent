@@ -141,7 +141,11 @@ export class DesktopRuntime {
       if (this.lifecycleGeneration !== generation) return
       this.started = true
     } catch (error) {
-      if (this.lifecycleGeneration === generation) await this.stop()
+      if (this.lifecycleGeneration === generation) {
+        await this.stop().catch(stopError => {
+          console.warn('[DesktopRuntime] Failed to stop after startup error', stopError)
+        })
+      }
       throw error
     }
   }
@@ -300,9 +304,14 @@ export class DesktopRuntime {
     const executor = this.executor
     this.coreDsh = null
     this.coreDshPlugins = null
-    this.executor = null
     this.executorUnavailable = false
-    await Promise.allSettled([this.workbench.stop(), coreDsh?.stop(), executor?.stop()])
+    const [, , executorResult] = await Promise.allSettled([
+      this.workbench.stop(),
+      coreDsh?.stop(),
+      executor?.stop(),
+    ])
+    if (executorResult.status === 'rejected') throw executorResult.reason
+    if (this.executor === executor) this.executor = null
   }
 
   private async startExecutor(generation: number): Promise<ManagedExecutorHandle | null> {

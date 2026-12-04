@@ -702,7 +702,7 @@ fn terminating_shared_app_servers_releases_every_registered_process() {
                 reader_task: tokio::spawn(async {}),
             });
 
-            let terminated = terminate_shared_codex_app_servers().await;
+            let terminated = terminate_shared_codex_app_servers().await.unwrap();
 
             assert!(
                 terminated >= 1,
