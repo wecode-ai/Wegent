@@ -12,9 +12,12 @@ from app.services.execution.request_builder import TaskRequestBuilder
 from shared.models.db import User
 
 
-@pytest.mark.parametrize("shell_type", ["ClaudeCode", "Codex"])
+@pytest.mark.parametrize(
+    ("shell_type", "member_connector"),
+    [("ClaudeCode", False), ("Codex", False), ("Codex", True)],
+)
 def test_coordinate_request_preserves_member_capabilities_after_late_preload(
-    test_db, mocker, shell_type
+    test_db, mocker, shell_type, member_connector
 ):
     builder = TaskRequestBuilder(test_db)
     test_db.add(User(id=7, user_name="alice", password_hash="unused"))
@@ -73,6 +76,16 @@ def test_coordinate_request_preserves_member_capabilities_after_late_preload(
     find_skill = mocker.patch.object(
         builder, "_find_attached_skill_by_ref", return_value=member_skill
     )
+    if member_connector:
+        mocker.patch.object(
+            builder,
+            "_build_skill_data",
+            return_value={
+                "name": "review",
+                "connector_slug": "review-app",
+                "connector_available": True,
+            },
+        )
 
     result = builder.build(
         subtask=SimpleNamespace(id=2, message_id=33),
@@ -87,10 +100,21 @@ def test_coordinate_request_preserves_member_capabilities_after_late_preload(
     assert result.bot[0]["skills"] == []
     assert result.bot[1]["skills"] == ["review"]
     assert result.bot[0]["mcp_servers"] == []
-    assert result.bot[1]["mcp_servers"] == [
-        member_mcp,
-        {"name": "review", "command": "review-mcp", "type": "stdio"},
-    ]
+    member_servers = result.bot[1]["mcp_servers"]
+    assert len(member_servers) == 2
+    assert member_servers[0] == member_mcp
+    if member_connector:
+        assert member_servers[1]["headers"] == {
+            "Authorization": "Bearer ${{task_token}}",
+            "X-Connector-App": "review-app",
+        }
+        assert member_servers[1]["url"] == "${{backend_api_url}}/mcp/connectors/sse"
+    else:
+        assert member_servers[1] == {
+            "name": "review",
+            "command": "review-mcp",
+            "type": "stdio",
+        }
     expected_ref = {
         "skill_id": 42,
         "namespace": "default",
@@ -128,7 +152,4 @@ def test_coordinate_request_preserves_member_capabilities_after_late_preload(
     assert result.bot[1]["skill_refs"]["review"] == expected_ref
     assert "review" not in result.skill_refs
     assert result.bot[0]["mcp_servers"] == []
-    assert result.bot[1]["mcp_servers"] == [
-        member_mcp,
-        {"name": "review", "command": "review-mcp", "type": "stdio"},
-    ]
+    assert result.bot[1]["mcp_servers"] == member_servers

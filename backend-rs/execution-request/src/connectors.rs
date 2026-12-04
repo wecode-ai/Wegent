@@ -8,6 +8,7 @@ use std::collections::HashSet;
 use wegent_connector_apps::{ConnectorApp, ExecutionApp as App, ExecutionApps, execution_apps};
 
 use super::dispatch::ExecutionRequest;
+use super::skills::BotSkills;
 use wegent_http_compat::FastApiError;
 use wegent_protocol::dispatch::ConnectorAuthorization;
 
@@ -17,6 +18,7 @@ pub(super) async fn attach(
     user_message: &str,
     requested_skills: &HashSet<&str>,
     has_local_device: bool,
+    member_skills: &mut [BotSkills],
 ) -> Result<(), FastApiError> {
     let shell = request.bot[0]["shell_type"].as_str().unwrap_or("Chat");
     if !matches!(shell, "Chat" | "Codex" | "ClaudeCode") || request.auth_token.is_empty() {
@@ -28,7 +30,12 @@ pub(super) async fn attach(
     } else {
         explicit_provider_skill_indices(request, requested_skills)
     };
-    if !ambient && selected.is_empty() {
+    let selected_members = !ambient
+        && !has_local_device
+        && member_skills
+            .iter()
+            .any(|member| member.skills.iter().any(needs_scoped_provider));
+    if !ambient && selected.is_empty() && !selected_members {
         return Ok(());
     }
     let apps = match execution_apps(mysql, request.user_id, &request.user_name)
@@ -51,6 +58,15 @@ pub(super) async fn attach(
         for index in selected {
             attach_explicit_provider_skill(&mut request.skill_configs[index], &apps);
         }
+        for member in member_skills {
+            for skill in member
+                .skills
+                .iter_mut()
+                .filter(|skill| needs_scoped_provider(skill))
+            {
+                attach_explicit_provider_skill(skill, &apps);
+            }
+        }
     }
     tracing::info!(
         user_id = request.user_id,
@@ -60,6 +76,10 @@ pub(super) async fn attach(
         "connector execution capabilities assembled"
     );
     Ok(())
+}
+
+fn needs_scoped_provider(skill: &Value) -> bool {
+    skill["connector_slug"].is_string() && skill.get("mcpServers").is_none()
 }
 
 fn attach_explicit_provider_skill(skill: &mut Value, apps: &[App]) {
@@ -93,8 +113,7 @@ fn explicit_provider_skill_indices(
         .iter()
         .enumerate()
         .filter(|(_, skill)| {
-            skill["connector_slug"].is_string()
-                && skill.get("mcpServers").is_none()
+            needs_scoped_provider(skill)
                 && skill["name"].as_str().is_some_and(|name| {
                     requested_skills.contains(name) || configured.contains(name)
                 })

@@ -552,6 +552,7 @@ async fn manual_codex_team_keeps_explicit_skill_mcp_on_cloud_and_device() {
             "",
             &HashSet::new(),
             has_local_device,
+            &mut [],
         )
         .await
         .unwrap();
@@ -1087,6 +1088,7 @@ async fn catalog_and_grant_reads_enforce_identity_visibility_and_no_upstream_pro
         &message,
         &HashSet::new(),
         false,
+        &mut [],
     )
     .await
     .unwrap();
@@ -1114,12 +1116,19 @@ async fn catalog_and_grant_reads_enforce_identity_visibility_and_no_upstream_pro
         json!({"name": "disabled", "connector_slug": "disabled"}),
     ];
     manual.preload_skills = vec![json!("table"), json!("keyword-only"), json!("disabled")];
+    let mut member_skills = [BotSkills {
+        skills: vec![json!({
+            "name": "member-table", "connector_slug": "dingtalk_aitable"
+        })],
+        ..Default::default()
+    }];
     attach(
         &fixture.mysql,
         &mut manual,
         "write a document",
         &HashSet::from(["table", "disabled"]),
         false,
+        &mut member_skills,
     )
     .await
     .unwrap();
@@ -1133,4 +1142,26 @@ async fn catalog_and_grant_reads_enforce_identity_visibility_and_no_upstream_pro
     assert_eq!(manual.skill_configs[2]["connector_available"], false);
     assert!(manual.mcp_servers.is_empty());
     assert_eq!(manual.bot[0]["mcp_servers"], json!([]));
+    assert_eq!(member_skills[0].skills[0]["mcpServers"], *servers);
+    manual.skill_configs.clear();
+    member_skills[0].skills[0]
+        .as_object_mut()
+        .unwrap()
+        .remove("mcpServers");
+    attach(
+        &fixture.mysql,
+        &mut manual,
+        "",
+        &HashSet::new(),
+        false,
+        &mut member_skills,
+    )
+    .await
+    .unwrap();
+    assert!(manual.skill_configs.is_empty());
+    assert_eq!(
+        member_skills[0].skills[0]["mcpServers"]["wegent-connector-published-ai-table"]["headers"]
+            ["X-Connector-App"],
+        "published-ai-table"
+    );
 }

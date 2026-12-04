@@ -542,6 +542,15 @@ class TaskRequestBuilder:
         if bot_config:
             shell_type = bot_config[0].get("shell_type", "")
             if shell_type in {"ClaudeCode", "Codex"}:
+                manual_codex_team = (
+                    shell_type == "Codex"
+                    and native_coordinate
+                    and len(bot_config) > 1
+                    and any(
+                        config.get("capability_mode") != "follow_device"
+                        for config in bot_config
+                    )
+                )
                 if native_coordinate:
                     bot_config[0]["native_capability_scope"] = "bot"
                     for member in bot_config[1:]:
@@ -555,17 +564,17 @@ class TaskRequestBuilder:
                             user=user,
                         )
                         self._sync_skill_refs_to_bot_configs([member], member_refs)
+                        if manual_codex_team and not has_local_device:
+                            self._attach_selected_connector_skill_servers(
+                                [
+                                    skill
+                                    for skill in member_skills
+                                    if "mcpServers" not in skill
+                                ],
+                                list(member_refs),
+                            )
                         self._prepare_mcp_for_coding_executor(member, member_skills)
                 self._prepare_mcp_for_coding_executor(bot_config[0], resolved_skills)
-                manual_codex_team = (
-                    shell_type == "Codex"
-                    and native_coordinate
-                    and len(bot_config) > 1
-                    and any(
-                        config.get("capability_mode") != "follow_device"
-                        for config in bot_config
-                    )
-                )
                 if not has_local_device and not manual_codex_team:
                     self._attach_connector_mcp_for_coding_shell(
                         bot_config[0],
