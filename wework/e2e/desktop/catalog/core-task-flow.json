@@ -32,6 +32,7 @@
     "packages/collaboration/src/markdown/AssistantMarkdown.tsx",
     "packages/collaboration/src/markdown/MarkdownServices.tsx",
     "wework/e2e/desktop/modules/goal-flows.mjs",
+    "wework/e2e/desktop/modules/workspace-path-mentions.mjs",
     "wework/e2e/desktop/modules/markdown-file-preview.mjs"
   ]
 }

@@ -21,6 +21,8 @@
   "paths": [
     "wework/e2e/desktop/scenarios/remote-task-access.scenario.mjs",
     "wework/e2e/desktop/scenarios/remote-worktree-access.scenario.mjs",
+    "wework/e2e/desktop/modules/conversation-menu-mutations.mjs",
+    "wework/e2e/desktop/modules/mobile-project-management.mjs",
     "backend/app/services/device/remote_control_policy.py",
     "backend-rs/src/socketio/runtime_rpc_policy.rs",
     "executor/src/runtime_work/handler/system.rs",

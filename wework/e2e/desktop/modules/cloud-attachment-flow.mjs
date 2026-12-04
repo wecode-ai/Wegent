@@ -1,3 +1,4 @@
+import { insertWorkspacePathMention } from './workspace-path-mentions.mjs'
 import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { dirname } from 'node:path'
 import { verifySideChatImageSubmission } from './path-attachment-flows.mjs'
@@ -244,13 +245,10 @@ export async function verifyCloudWorkspacePathMentions(
   await control.command('click', '[data-testid="new-chat-button"]')
   await control.command('waitFor', composerSelector, { timeoutMs: WORKBENCH_READY_TIMEOUT_MS })
   await prepareConversation?.()
-  await control.command('fill', composerSelector, { value: `@${folderName}` })
-  await control.command('clickElementWithText', '[data-testid^="workspace-mention-option-"]', {
-    text: folderName,
-  })
-  const folderChipSelector = `[data-testid="composer-path-chip-${folderName}"]`
-  await control.command('waitFor', folderChipSelector, {
-    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+  const folderChipSelector = await insertWorkspacePathMention(control, composerSelector, {
+    query: folderName,
+    name: folderName,
+    chip: folderName,
   })
   assert.equal(
     await control.command('getAttribute', folderChipSelector, {
@@ -260,13 +258,10 @@ export async function verifyCloudWorkspacePathMentions(
     'The cloud workspace folder mention was not rendered as a folder reference'
   )
 
-  await control.command('fill', composerSelector, { value: '@auth' })
-  await control.command('clickElementWithText', '[data-testid^="workspace-mention-option-"]', {
-    text: 'auth.ts',
-  })
-  const fileChipSelector = '[data-testid="composer-path-chip-auth-ts"]'
-  await control.command('waitFor', fileChipSelector, {
-    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+  const fileChipSelector = await insertWorkspacePathMention(control, composerSelector, {
+    query: 'auth',
+    name: 'auth.ts',
+    chip: 'auth-ts',
   })
   assert.equal(
     await control.command('getAttribute', fileChipSelector, {

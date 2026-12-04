@@ -1,3 +1,4 @@
+import { insertWorkspacePathMention } from './workspace-path-mentions.mjs'
 import {
   RealCloudEnvironment,
   verifyLocalExecutorUsesCloudSocketUrl,
@@ -3350,12 +3351,10 @@ source = ${JSON.stringify(staleBundledMarketplacePath)}`
       })
 
       phase = 'workspace-mention'
-      await control.command('fill', composerSelector, { value: '@auth' })
-      await control.command('clickElementWithText', '[data-testid^="workspace-mention-option-"]', {
-        text: 'auth.ts',
-      })
-      await control.command('waitFor', '[data-testid="composer-path-chip-auth-ts"]', {
-        timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+      await insertWorkspacePathMention(control, composerSelector, {
+        query: 'auth',
+        name: 'auth.ts',
+        chip: 'auth-ts',
       })
       await control.command('fill', composerSelector, { value: '' })
 

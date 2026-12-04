@@ -1,3 +1,4 @@
+import { verifyConversationMenuMutations } from './conversation-menu-mutations.mjs'
 import { CLOUD_DEVICE_ID, DEFAULT_STEP_TIMEOUT_MS, assert, fetchJson } from './shared.mjs'
 import { withCloudRuntimeRequest } from './cloud-runtime-request.mjs'
 import { findOwnedRuntimeProject, findOwnedRuntimeTask } from './workspace-attachment-evidence.mjs'
@@ -42,57 +43,72 @@ export async function verifyCloudConversationMenu({ cloudEnvironment, address, w
   const taskAddress = { ...address, runtime: initial.task.runtime }
 
   await withCloudRuntimeRequest(cloudEnvironment, async runtimeRequest => {
-    const pinned = await runtimeRequest(
-      'runtime.sidebar.tasks.pin',
-      { ...pinTarget, pinned: true },
-      pinTarget.deviceId
-    )
-    assert.equal(pinned.accepted, true, pinned.error || 'Pinning the conversation failed')
-    assert.equal((await readTask())?.task.pinned, true, 'A fresh work list must retain the pin')
-
+    const accepted = async (method, params, deviceId, failure) => {
+      const result = await runtimeRequest(method, params, deviceId)
+      assert.equal(result.accepted, true, result.error || failure)
+    }
     const title = `Mobile conversation menu ${address.taskId}`
-    const renamed = await runtimeRequest(
-      'runtime.tasks.rename',
-      { address: taskAddress, title },
-      address.deviceId
-    )
-    assert.equal(renamed.accepted, true, renamed.error || 'Renaming the conversation failed')
-    const afterRename = await readTask()
-    assert.equal(afterRename?.task.title, title, 'A fresh work list must retain the new title')
-    assert.equal(afterRename?.task.pinned, true, 'Renaming must preserve the pin')
-
-    const unpinned = await runtimeRequest(
-      'runtime.sidebar.tasks.pin',
-      { ...pinTarget, pinned: false },
-      pinTarget.deviceId
-    )
-    assert.equal(unpinned.accepted, true, unpinned.error || 'Unpinning the conversation failed')
-    assert.equal((await readTask())?.task.pinned, false, 'A fresh work list must retain the unpin')
-
-    const archived = await runtimeRequest('runtime.tasks.archive', taskAddress, address.deviceId)
-    assert.equal(archived.accepted, true, archived.error || 'Archiving the conversation failed')
-    assert.equal(
-      await readTask(),
-      undefined,
-      'Archived conversations must leave the active work list'
-    )
-    // PC reads the cloud archive catalog through Backend's cross-device aggregation.
-    const catalog = await fetchJson(
-      `${cloudEnvironment.backendUrl}/api/runtime-work/archived-conversations/list`,
-      {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${cloudEnvironment.authToken}`,
-          'Content-Type': 'application/json',
-        },
-        signal: AbortSignal.timeout(DEFAULT_STEP_TIMEOUT_MS),
-        body: JSON.stringify({ deviceId: address.deviceId, workspacePath, source: 'cloud' }),
-      }
-    )
-    const item = catalog.items.find(
-      value => value.deviceId === address.deviceId && value.taskId === address.taskId
-    )
-    assert.ok(item, 'The archive catalog must contain the exact cloud conversation')
+    const item = await verifyConversationMenuMutations({
+      title,
+      setPinned: pinned =>
+        accepted(
+          'runtime.sidebar.tasks.pin',
+          { ...pinTarget, pinned },
+          pinTarget.deviceId,
+          pinned ? 'Pinning the conversation failed' : 'Unpinning the conversation failed'
+        ),
+      rename: title =>
+        accepted(
+          'runtime.tasks.rename',
+          { address: taskAddress, title },
+          address.deviceId,
+          'Renaming the conversation failed'
+        ),
+      archive: () =>
+        accepted(
+          'runtime.tasks.archive',
+          taskAddress,
+          address.deviceId,
+          'Archiving the conversation failed'
+        ),
+      readConversation: async () => (await readTask())?.task,
+      verifyPinned: async () =>
+        assert.equal(
+          (await readTask())?.task.pinned,
+          true,
+          'A fresh work list must retain the pin'
+        ),
+      verifyUnpinned: async () =>
+        assert.equal(
+          (await readTask())?.task.pinned,
+          false,
+          'A fresh work list must retain the unpin'
+        ),
+      verifyRemovedFromWork: async () =>
+        assert.equal(
+          await readTask(),
+          undefined,
+          'Archived conversations must leave the active work list'
+        ),
+      async readArchivedConversation() {
+        // PC reads the cloud archive catalog through Backend's cross-device aggregation.
+        const catalog = await fetchJson(
+          `${cloudEnvironment.backendUrl}/api/runtime-work/archived-conversations/list`,
+          {
+            method: 'POST',
+            headers: {
+              Authorization: `Bearer ${cloudEnvironment.authToken}`,
+              'Content-Type': 'application/json',
+            },
+            signal: AbortSignal.timeout(DEFAULT_STEP_TIMEOUT_MS),
+            body: JSON.stringify({ deviceId: address.deviceId, workspacePath, source: 'cloud' }),
+          }
+        )
+        return catalog.items.find(
+          value => value.deviceId === address.deviceId && value.taskId === address.taskId
+        )
+      },
+    })
     assert.equal(item.title, title, 'The archive catalog must preserve the renamed title')
     assert.equal(item.workspacePath, workspacePath, 'Archiving must preserve workspace ownership')
   })

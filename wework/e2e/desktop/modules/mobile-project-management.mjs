@@ -4,6 +4,7 @@ import { access } from 'node:fs/promises'
 import { join } from 'node:path'
 import { gunzipSync } from 'node:zlib'
 import { loadMobileLocalPayloadBuilders } from './mobile-local-payload-builders.mjs'
+import { verifyConversationMenuMutations } from './conversation-menu-mutations.mjs'
 import { until } from './plugin-regression-fixture.mjs'
 
 export const PERSONAL_MANAGEMENT_METHODS = [
@@ -64,18 +65,21 @@ export async function verifyMobileProjectManagement({ rpc, sourcePath, route, ti
     .find(item => !item.running && item.address.threadId)
   assert.ok(conversation, 'The existing checkpoint did not leave a completed conversation')
   const address = conversation.address
-  const threadId = address.threadId
-  await call('runtime.sidebar.tasks.pin', { deviceId: route, threadId, pinned: true })
-  await call('runtime.tasks.rename', { address, title: 'Managed from mobile' })
-  const renamed = builders
-    .flattenConversations(await read())
-    .find(item => item.address.taskId === address.taskId)
-  assert.equal(renamed?.title, 'Managed from mobile')
-  assert.equal(renamed?.pinned, true)
-  await call('runtime.sidebar.tasks.pin', { deviceId: route, threadId, pinned: false })
-  await call('runtime.tasks.archive', { ...address, cleanupWorktree: true })
-  const archived = await call('runtime.archived_conversations.list', {})
-  assert.ok(archived.items.some(item => item.taskId === address.taskId && item.deviceId === route))
+  await verifyConversationMenuMutations({
+    title: 'Managed from mobile',
+    setPinned: pinned =>
+      call('runtime.sidebar.tasks.pin', { deviceId: route, threadId: address.threadId, pinned }),
+    rename: title => call('runtime.tasks.rename', { address, title }),
+    archive: () => call('runtime.tasks.archive', { ...address, cleanupWorktree: true }),
+    readConversation: async () =>
+      builders
+        .flattenConversations(await read())
+        .find(item => item.address.taskId === address.taskId),
+    readArchivedConversation: async () =>
+      (await call('runtime.archived_conversations.list', {})).items.find(
+        item => item.taskId === address.taskId && item.deviceId === route
+      ),
+  })
   await call('runtime.archived_conversations.unarchive', address)
   assert.ok(
     builders.flattenConversations(await read()).some(item => item.address.taskId === address.taskId)
