@@ -1040,6 +1040,8 @@ export function createDesktopScenario({
       await captureScreenshot(control, '12-assigned-independent-issue-assistant-reply.png')
 
       await click(control, selector('independent-issue-close'))
+      await click(control, selector('collaboration-primary-home'))
+      await wait(control, selector('personal-home'), { visible: true })
       await click(control, selector('personal-home-tab-stand-in'))
       await click(control, selector('personal-home-assistant-view-toggle'))
       await wait(control, selector(`personal-home-role-${reviewer.id}`), {
