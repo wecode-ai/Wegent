@@ -40,6 +40,12 @@ from app.services.workspaces.storage import (
     workspace_kind_payload,
 )
 from tests.utils.collaboration import authorize_project
+from tests.utils.mysql_assignments import install_assignment_history_migration
+
+
+def _create_current_fixture_schema(engine: sa.Engine) -> None:
+    Base.metadata.create_all(engine)
+    install_assignment_history_migration(engine)
 
 
 @pytest.mark.asyncio
@@ -58,7 +64,7 @@ async def test_transcript_continuation_observes_committed_permission_changes(
     )
 
     engine = sa.create_engine(mysql_url, isolation_level="REPEATABLE READ")
-    Base.metadata.create_all(engine)
+    _create_current_fixture_schema(engine)
 
     @contextmanager
     def read_session() -> Iterator[Session]:
@@ -155,7 +161,7 @@ def test_my_work_legacy_and_explicit_ordering_page_on_mysql(mysql_url: str) -> N
     from tests.services.test_my_work_pagination import add_items
 
     engine = sa.create_engine(mysql_url)
-    Base.metadata.create_all(engine)
+    _create_current_fixture_schema(engine)
     try:
         with Session(engine, expire_on_commit=False) as db:
             owner = User(user_name="my-work-owner", password_hash="unused")
@@ -208,7 +214,7 @@ def test_issue_comment_journal_uses_database_clock_in_utc_session(
         connect_args={"init_command": "SET time_zone = '+00:00'"},
     )
     try:
-        Base.metadata.create_all(engine)
+        _create_current_fixture_schema(engine)
         if legacy_dates:
             with engine.begin() as connection:
                 connection.exec_driver_sql(
@@ -351,7 +357,7 @@ def test_manager_decision_completes_dispatch_after_concurrent_heartbeat(
     monkeypatch.setattr("app.core.async_utils.schedule_async_task", lambda *args: None)
     engine = sa.create_engine(mysql_url, isolation_level="REPEATABLE READ")
     try:
-        Base.metadata.create_all(engine)
+        _create_current_fixture_schema(engine)
         with Session(engine, expire_on_commit=False) as db:
             owner = User(user_name="manager-owner", password_hash="unused")
             db.add(owner)
@@ -410,7 +416,7 @@ def test_concurrent_issue_creation_refreshes_preloaded_project_sequence(
 ) -> None:
     engine = sa.create_engine(mysql_url, isolation_level="REPEATABLE READ")
     try:
-        Base.metadata.create_all(engine)
+        _create_current_fixture_schema(engine)
         with Session(engine) as db:
             db.add(User(id=1, user_name="project-owner", password_hash="unused"))
             db.add(
@@ -467,7 +473,7 @@ def test_independent_issues_initialize_assignments_without_gap_locks(
 ) -> None:
     engine = sa.create_engine(mysql_url, isolation_level="REPEATABLE READ")
     try:
-        Base.metadata.create_all(engine)
+        _create_current_fixture_schema(engine)
         with Session(engine) as db:
             db.add(User(id=1, user_name="project-owner", password_hash="unused"))
             db.add(
@@ -556,7 +562,7 @@ def test_existing_issue_assignments_refresh_prelock_repeatable_read_snapshot(
 ) -> None:
     engine = sa.create_engine(mysql_url, isolation_level="REPEATABLE READ")
     try:
-        Base.metadata.create_all(engine)
+        _create_current_fixture_schema(engine)
         with Session(engine) as db:
             db.add_all(
                 User(id=key, user_name=f"member-{key}", password_hash="unused")
@@ -650,7 +656,7 @@ def test_independent_project_creation_does_not_lock_absent_parent_grants(
     mysql_url: str,
 ) -> None:
     engine = sa.create_engine(mysql_url, isolation_level="REPEATABLE READ")
-    Base.metadata.create_all(engine)
+    _create_current_fixture_schema(engine)
     with Session(engine) as db:
         db.add(User(id=1, user_name="project-owner", password_hash="unused"))
         for workspace_id in (11, 12):
@@ -733,7 +739,7 @@ def test_initial_assignments_in_independent_projects_do_not_lock_empty_ranges(
     mysql_url: str,
 ) -> None:
     engine = sa.create_engine(mysql_url, isolation_level="REPEATABLE READ")
-    Base.metadata.create_all(engine)
+    _create_current_fixture_schema(engine)
     with Session(engine) as db:
         owner = User(id=1, user_name="assignment-owner", password_hash="unused")
         db.add(owner)

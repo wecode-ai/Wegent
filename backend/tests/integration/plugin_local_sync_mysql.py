@@ -80,7 +80,7 @@ def verify(engine, url):
     with patch.object(
         settings, "DATABASE_URL", url.render_as_string(hide_password=False)
     ):
-        # Provide the tables consumed by migrations after the fixture's revision.
+        # Provide the historical columns consumed by migrations after the stamp.
         User.__table__.create(engine)
         Kind.__table__.create(engine)
         create_legacy_share_links(engine)
@@ -97,6 +97,8 @@ def verify(engine, url):
                 "parent_id VARCHAR(64),"
                 "resource_type VARCHAR(24) NOT NULL,"
                 "created_at DATETIME NOT NULL,"
+                "deleted_at DATETIME NULL,"
+                "metadata JSON NULL,"
                 "sort_order INTEGER NOT NULL DEFAULT 0,"
                 "user_id INTEGER,"
                 "loop_item_id VARCHAR(64),"

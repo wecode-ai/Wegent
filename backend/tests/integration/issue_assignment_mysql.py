@@ -7,11 +7,10 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from threading import Barrier
 
-from alembic.config import Config
-from alembic.script import ScriptDirectory
 from sqlalchemy import create_engine, event, text
 from sqlalchemy.engine import Engine, make_url
 from sqlalchemy.orm import Session
+from tests.utils.mysql_assignments import install_assignment_history_migration
 
 
 def seed(engine: Engine) -> None:
@@ -32,11 +31,7 @@ def seed(engine: Engine) -> None:
             LoopNode.__table__,
         ],
     )
-    migration = ScriptDirectory.from_config(Config("alembic.ini")).get_revision(
-        "e2bc368ac419"
-    )
-    with engine.begin() as connection:
-        migration.module.install_mysql_assignment_history_index(connection)
+    install_assignment_history_migration(engine)
     with Session(engine) as db:
         db.add_all(
             User(id=index, user_name=f"member-{index}", password_hash="unused")
