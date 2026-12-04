@@ -201,8 +201,14 @@ export async function selectDesktopControlChoice(
     const closed = await selectionAgent.act({
       steps: [{ ref: target.ref, action: 'setOpen', args: [false] }],
     })
-    if (element.isConnected && element.getAttribute('aria-expanded') === 'true') {
+    if (!closed.ok) {
       throw new Error(closed.error?.message ?? 'Unable to close selection target')
+    }
+    const closeDeadline = performance.now() + timeoutMs
+    while (element.isConnected && element.getAttribute('aria-expanded') === 'true') {
+      const remaining = closeDeadline - performance.now()
+      if (remaining <= 0) throw new Error('Selection target did not close before setting its value')
+      await waitForDomChange(element.ownerDocument.documentElement, Math.min(16, remaining))
     }
   }
   const result = await selectionAgent.act({

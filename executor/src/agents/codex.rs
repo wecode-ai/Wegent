@@ -142,7 +142,8 @@ mod marketplace_catalog;
 mod memory_review;
 mod native_provider;
 mod native_roles;
-use native_roles::{coordinate_role_overrides, coordinate_team};
+use native_roles::coordinate_role_overrides;
+pub(super) use native_roles::coordinate_team;
 mod plugin_cache;
 mod provider_migration;
 pub(crate) use provider_migration::{existing_rollout_path, is_rollout_path, read_rollout_header};
@@ -2697,9 +2698,12 @@ pub(crate) enum CodexTurnConnection<'a> {
 impl CodexTurnConnection<'_> {
     pub(crate) async fn run(
         self,
-        request: ExecutionRequest,
+        mut request: ExecutionRequest,
         options: CodexAppServerTurnOptions,
     ) -> Result<CodexAppServerTurn, String> {
+        if external_work::routine_issue_worker(&request) {
+            request.extra.insert("enable_tools".into(), json!(false));
+        }
         let client = match self {
             Self::Shared(client) => client,
             Self::Private(binary) => {
@@ -4990,6 +4994,16 @@ fn build_codex_launch_config_with_route_scope(
 
     if request.extra.get("enable_tools").and_then(Value::as_bool) == Some(false) {
         configure_text_generation(&mut launch_config);
+        if external_work::routine_issue_worker(request) {
+            let registration = launch_config
+                .local_proxy_registration
+                .as_deref()
+                .ok_or_else(|| {
+                    "Routine Issue delegation requires a text-only model proxy route".to_owned()
+                })?;
+            local_model_proxy::require_text_only(&registration.0)?;
+            external_work::configure_permission_profile(request, &mut launch_config);
+        }
     } else {
         external_work::configure(request, &mut launch_config, &codex_home)?;
     }
@@ -6098,7 +6112,7 @@ fn configure_global_mcps(
         );
         BTreeMap::new()
     });
-    let requested = runtime_capabilities::collect_request_mcp_servers(request);
+    let requested = runtime_capabilities::collect_request_mcp_servers(request)?;
     let mut servers = mcps
         .into_iter()
         // Requested definitions replace matching globals even when unavailable.
@@ -7126,7 +7140,14 @@ impl McpToolApproval {
 fn codex_mcp_tool_approval(request: &ExecutionRequest) -> McpToolApproval {
     if !codex_has_full_access(request) || external_work::applies(request) {
         McpToolApproval::Native
-    } else if request.owner_stand_in_chat {
+    } else if request.owner_stand_in_chat
+        || request
+            .extra
+            .get("origin")
+            .is_some_and(|origin| origin["type"] == "stand_in_identity")
+    {
+        // Explicitly prompted assistant operations, including an outbound
+        // DingTalk inquiry, keep native review in owner and background turns.
         McpToolApproval::AutomaticExceptAssistant
     } else {
         McpToolApproval::Automatic
@@ -7154,8 +7175,17 @@ fn codex_full_access_command_approval(request: &ExecutionRequest) -> Option<&str
     }
 }
 
+pub(crate) fn validate_routine_issue_model_route(request: &ExecutionRequest) -> Result<(), String> {
+    provider_routing::request_upstream(request)?
+        .map(|_| ())
+        .ok_or_else(|| "Routine Issue delegation requires a text-only model proxy route".to_owned())
+}
+
 fn codex_auto_approve_commands(request: &ExecutionRequest) -> bool {
-    codex_full_access_command_approval(request) == Some("automatic")
+    !external_work::assistant_issue(request)
+        && !external_work::routine_issue_worker(request)
+        && !external_work::git_work(request)
+        && codex_full_access_command_approval(request) == Some("automatic")
         && (request.stand_in_task_permissions.is_some()
             || stand_in_approval::native_reviewer(request).is_none())
 }

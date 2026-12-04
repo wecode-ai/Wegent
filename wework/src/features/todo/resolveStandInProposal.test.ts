@@ -553,6 +553,7 @@ describe('resolveStandInProposal cross-device transfers', () => {
       enabled: true,
       selfLearningEnabled: true,
       migrationSource: 'orig-source',
+      routineIssueDelegationRoles: ['review'],
       model: { runtime: 'codex' as const, provider: 'openai', model_id: 'gpt-5' },
       workspace: { projectKey: 'cloud-1-notes', executionMode: 'current_workspace' as const },
       connections: [oldConnection],
@@ -640,6 +641,7 @@ describe('resolveStandInProposal cross-device transfers', () => {
     expect(moved?.connections).toEqual([expect.objectContaining({ id: 'group-new' })])
     expect(moved?.model).toBeUndefined()
     expect(moved?.workspace).toBeUndefined()
+    expect(moved?.routineIssueDelegationRoles).toBeUndefined()
   })
 
   it('rejects a concurrent local edit made during preflight without overwriting it', async () => {

@@ -22,6 +22,25 @@ pub(super) fn text(request: &ExecutionRequest, launch_config: &CodexLaunchConfig
         )
     };
     if request.extra.get("enable_tools").and_then(Value::as_bool) != Some(false) {
+        if super::native_roles::coordinate_team(request) {
+            let roles = request
+                .bot
+                .as_array()
+                .into_iter()
+                .flatten()
+                .skip(1)
+                .map(crate::agents::runtime_capabilities::native_role_name)
+                .collect::<Vec<_>>();
+            instructions.push_str(&format!(
+                "\n\nCodex Team coordination:\n\
+                 Only the root Team lead coordinates this roster. A delegated subagent performs its assigned work and returns its result to the lead.\n\
+                 Assign work to every configured Team member using native subagents. Team roles: {}.\n\
+                 Schedule work according to its dependencies. Use the native wait tools and verify each member's actual returned results before finalizing. A successful spawn only confirms delegation.\n\
+                 If a member cannot finish, report the affected member, unfinished work, and reason in a progress update. Follow up or retry when useful and authorized, and continue independent work.\n\
+                 In the final answer, report every member still unfinished, its remaining work, and the reason if known. Include results already delivered and distinguish them from unfinished work.",
+                roles.join(", ")
+            ));
+        }
         let mut contributions: Vec<_> = runtime_context(request)
             .into_iter()
             .flatten()

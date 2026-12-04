@@ -49,12 +49,13 @@ impl RuntimeWorkRpcHandler {
         operation: impl FnOnce() -> Result<T, TaskRuntimeError>,
     ) -> Result<T, AppIpcError> {
         let owner = supports_role_delegation(&actor.runtime_handle["origin"]);
-        let _queue = if owner {
+        let routine = supports_routine_issue_delegation(&actor.runtime_handle["origin"]);
+        let _queue = if owner || routine {
             Some(self.turn_queue_operation.lock().await)
         } else {
             None
         };
-        let _lifecycle = owner.then(|| {
+        let _lifecycle = (owner || routine).then(|| {
             self.stand_in_lifecycle_gate
                 .lock()
                 .expect("stand-in lifecycle gate poisoned")

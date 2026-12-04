@@ -28,6 +28,7 @@ import { StandInConnectionSettings } from './StandInConnectionSettings'
 import { StandInDeviceSelect } from './StandInDeviceSelect'
 import { StandInSelfLearningSetting } from './StandInSelfLearningSetting'
 import { StandInTaskPermissionSettings } from './StandInTaskPermissionSettings'
+import { StandInRoutineIssueDelegationSettings } from './StandInRoutineIssueDelegationSettings'
 import {
   StandInSettingsActions,
   StandInSettingsEntry,
@@ -142,6 +143,7 @@ function StandInPrimaryProfileEditor({
       collaboration: primary.collaboration ?? defaultCollaboration,
       calendar: primary.calendar,
       connections: primary.connections ?? [],
+      routineIssueDelegationRoles: primary.routineIssueDelegationRoles ?? [],
       prompt: separatePrompt ? primary.prompt : '',
       preferences: separatePrompt
         ? primary.preferences
@@ -154,6 +156,9 @@ function StandInPrimaryProfileEditor({
   if (!dequal(baseline, original)) {
     setBaseline(original)
     if (dequal(draft, baseline)) setDraft(original)
+    else if (dequal(draft.routineIssueDelegationRoles, baseline.routineIssueDelegationRoles)) {
+      setDraft({ ...draft, routineIssueDelegationRoles: original.routineIssueDelegationRoles })
+    }
   }
   const [view, setView] = useState<
     'main' | 'connections' | 'advanced' | StandInSettingsShortcut['id']
@@ -290,6 +295,51 @@ function StandInPrimaryProfileEditor({
   }
   const requestEscape = view === 'main' ? close : back
   useImperativeHandle(ref, () => ({ requestClose: close, requestEscape, requestLeave }))
+  const actions = !scheduleDirty && !scheduleEditorOpen && !shortcutPage && (
+    <StandInSettingsActions
+      prefix="stand-in-primary"
+      leading={connectionDetailOpen ? undefined : footerLeading}
+      busy={blocked}
+      saveLabel={
+        saving
+          ? t('standIn.saving')
+          : loading
+            ? t('standIn.loading')
+            : scopeView
+              ? t('standIn.personal.save_receive_scope')
+              : undefined
+      }
+      disabled={blocked}
+      saveDisabled={
+        blocked ||
+        scheduleDirty ||
+        connectionDraftDirty ||
+        !(scopeView ? hasConnectionDraft(draft, original, scopeView) : profileDirty)
+      }
+      cancelLabel={scopeView ? t('standIn.personal.discard') : undefined}
+      onCancel={scopeView ? () => connectionRef.current?.discardScope() : close}
+      onSave={() => {
+        void savePrimary()
+      }}
+    >
+      {error && (
+        <div className="w-full">
+          <StandInSettingsError
+            error={error}
+            retry={
+              onReload
+                ? {
+                    testId: 'stand-in-primary-settings-retry',
+                    disabled: blocked,
+                    onClick: () => requestLeave(reload),
+                  }
+                : undefined
+            }
+          />
+        </div>
+      )}
+    </StandInSettingsActions>
+  )
   return (
     <StandInSettingsPanel
       testId="stand-in-primary-profile"
@@ -297,6 +347,7 @@ function StandInPrimaryProfileEditor({
       onClose={requestEscape}
       suspended={discard}
       calendarOpen={calendarOpen}
+      actions={actions}
     >
       <StandInSettingsHeader
         path={[
@@ -516,6 +567,15 @@ function StandInPrimaryProfileEditor({
             disabled={blocked}
             onChange={taskPermissions => setDraft(current => ({ ...current, taskPermissions }))}
           />
+          <StandInRoutineIssueDelegationSettings
+            sourceId="@primary"
+            roles={settings.roles}
+            value={draft.routineIssueDelegationRoles}
+            disabled={blocked}
+            onChange={routineIssueDelegationRoles =>
+              setDraft(current => ({ ...current, routineIssueDelegationRoles }))
+            }
+          />
           <p className="text-xs text-text-secondary">
             {t('standIn.workspace.execution_device_help')}
           </p>
@@ -569,51 +629,6 @@ function StandInPrimaryProfileEditor({
           report={shortcuts?.find(shortcut => shortcut.id === 'revision')}
           onOpenReport={() => setView('revision')}
         />
-      )}
-      {!scheduleDirty && !scheduleEditorOpen && !shortcutPage && (
-        <StandInSettingsActions
-          prefix="stand-in-primary"
-          leading={connectionDetailOpen ? undefined : footerLeading}
-          busy={blocked}
-          saveLabel={
-            saving
-              ? t('standIn.saving')
-              : loading
-                ? t('standIn.loading')
-                : scopeView
-                  ? t('standIn.personal.save_receive_scope')
-                  : undefined
-          }
-          disabled={blocked}
-          saveDisabled={
-            blocked ||
-            scheduleDirty ||
-            connectionDraftDirty ||
-            !(scopeView ? hasConnectionDraft(draft, original, scopeView) : profileDirty)
-          }
-          cancelLabel={scopeView ? t('standIn.personal.discard') : undefined}
-          onCancel={scopeView ? () => connectionRef.current?.discardScope() : close}
-          onSave={() => {
-            void savePrimary()
-          }}
-        >
-          {error && (
-            <div className="w-full">
-              <StandInSettingsError
-                error={error}
-                retry={
-                  onReload
-                    ? {
-                        testId: 'stand-in-primary-settings-retry',
-                        disabled: blocked,
-                        onClick: () => requestLeave(reload),
-                      }
-                    : undefined
-                }
-              />
-            </div>
-          )}
-        </StandInSettingsActions>
       )}
     </StandInSettingsPanel>
   )

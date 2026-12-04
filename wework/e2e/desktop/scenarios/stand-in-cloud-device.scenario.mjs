@@ -1123,6 +1123,10 @@ export function createDesktopScenario({
         activeModelStory = undefined
       }
       assert.deepEqual(await readStandInBinding(control, uiTimeoutMs), staleBinding)
+      // The proposal regression restores workspace settings through the owning Runtime.
+      // Refresh that new revision before the next explicit lifecycle action.
+      await reloadMainWindow(control)
+      await control.command('waitFor', testId('stand-in-overview'))
       await stop(control)
       await reloadMainWindow(control)
       await control.command('waitFor', testId('stand-in-instance-stopped'))
