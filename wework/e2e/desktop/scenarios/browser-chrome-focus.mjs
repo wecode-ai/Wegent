@@ -112,6 +112,50 @@ function withChromeRenderer(inspect) {
   })
 }
 
+async function recordSearchPaintFailure({
+  command,
+  read,
+  resultDir,
+  point,
+  pageBounds,
+  lastPixel,
+}) {
+  try {
+    const host = await read(`(() => {
+      const point = ${JSON.stringify(point)}
+      const guest = document.querySelector(
+        '[data-active-workbench-pane="true"] [data-testid="workspace-browser-electron-webview-placeholder"]'
+      )
+      return {
+        focused: document.hasFocus(),
+        viewport: {width: innerWidth, height: innerHeight, pixelRatio: devicePixelRatio},
+        placeholderBounds: guest?.getBoundingClientRect().toJSON(),
+        elements: document.elementsFromPoint(point.x, point.y).slice(0, 8).map(element => {
+          const style = getComputedStyle(element)
+          return {
+            name: element.localName,
+            testId: element.getAttribute('data-testid'),
+            opacity: style.opacity,
+            background: style.backgroundColor,
+            bounds: element.getBoundingClientRect().toJSON(),
+          }
+        }),
+      }
+    })()`)
+    await writeFile(
+      join(resultDir, 'search-fixture-paint-failure.json'),
+      JSON.stringify({ point, pageBounds, lastPixel, host }, null, 2)
+    )
+    const { data } = await command('Page.captureScreenshot', { format: 'png', fromSurface: true })
+    await writeFile(
+      join(resultDir, 'search-fixture-paint-failure.png'),
+      Buffer.from(data, 'base64')
+    )
+  } catch (error) {
+    console.info('[search-fixture-paint-failure]', { captureError: String(error) })
+  }
+}
+
 async function verifySearchOverlay(
   { control, bridgeCall, address, resultDir, command, read },
   inspectDialog
@@ -161,17 +205,24 @@ async function verifySearchOverlay(
   )
   const pageBounds = await read(`document.querySelector(${JSON.stringify(address)})
       .closest('[data-active-workbench-pane]').querySelector('[data-testid="workspace-browser-electron-webview-placeholder"]').getBoundingClientRect().toJSON()`)
+  const point = {
+    x: Math.floor(pageBounds.x + pageBounds.width / 2),
+    y: Math.floor(pageBounds.y + pageBounds.height / 2),
+  }
+  let lastPixel
   // Wait for the fixture's opaque paint; a transitional frame may already look magenta.
   const pagePixel = await waitForValue(
-    () =>
-      capturePixel(command, read, {
-        x: Math.floor(pageBounds.x + pageBounds.width / 2),
-        y: Math.floor(pageBounds.y + pageBounds.height / 2),
-      }),
+    async () => {
+      lastPixel = await capturePixel(command, read, point)
+      return lastPixel
+    },
     isSearchFixturePixel,
     'The magenta fixture must be painted before opening search',
     5_000
-  )
+  ).catch(async error => {
+    await recordSearchPaintFailure({ command, read, resultDir, point, pageBounds, lastPixel })
+    throw error
+  })
   const trigger = await read(`(() => {
       const button = document.querySelector('[data-testid="runtime-search-button"]')
       const rect = button.getBoundingClientRect()

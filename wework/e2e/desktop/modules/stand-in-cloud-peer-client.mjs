@@ -142,7 +142,9 @@ export function createStandInCloudPeerClient({
           operation: 'start',
         })
         await reloadMainWindow(control)
-        await control.command('waitFor', testId('stand-in-overview'))
+        await control.command('waitFor', testId('stand-in-overview'), {
+          timeoutMs: CLOUD_ASSISTANT_READY_TIMEOUT_MS,
+        })
         assert.equal(await readPrimaryDevice(), localDevice)
         // Both current sha256 and legacy UUID desktop electron-* IDs from another client must fall back
         // cleanly on this client without overwriting the saved cloud setting.
