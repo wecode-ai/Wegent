@@ -286,6 +286,22 @@ let debugLogSequence = 0
 let originalDebug: ConsoleDebug | null = null
 let workbenchSnapshot: WorkbenchDebugSnapshot['workbench'] = null
 let paneSnapshot: RuntimePaneDebugSnapshot | null = null
+type WorkbenchDebugSnapshotInput = {
+  state: WorkbenchState
+  lifecycle: RuntimeTaskLifecycleStoreSnapshot
+  taskReminders: Pick<RuntimeTaskReminderState, 'unreadCount'>
+  cloudWorkStatus: CloudWorkStatus
+  composer?: WorkbenchComposerDebugSnapshot | null
+}
+export type RuntimePaneDebugSnapshotInput = Omit<
+  RuntimePaneDebugSnapshot,
+  'updatedAt' | 'currentRuntimeTask' | 'status'
+> & {
+  currentRuntimeTask: RuntimeTaskAddress | null
+  status: RuntimePaneStatus
+}
+let workbenchSnapshotProvider: (() => WorkbenchDebugSnapshotInput | null) | null = null
+let paneSnapshotProvider: (() => RuntimePaneDebugSnapshotInput | null) | null = null
 const debugLogs: DebugLogEntry[] = []
 const sanitizedRuntimeWorkspaces = new WeakMap<
   RuntimeDeviceWorkspace,
@@ -303,19 +319,13 @@ export function installDebugPanelLogCapture() {
   }
 }
 
-export function updateWorkbenchDebugSnapshot({
+function buildWorkbenchDebugSnapshot({
   state,
   lifecycle,
   taskReminders,
   cloudWorkStatus,
   composer = null,
-}: {
-  state: WorkbenchState
-  lifecycle: RuntimeTaskLifecycleStoreSnapshot
-  taskReminders: Pick<RuntimeTaskReminderState, 'unreadCount'>
-  cloudWorkStatus: CloudWorkStatus
-  composer?: WorkbenchComposerDebugSnapshot | null
-}) {
+}: WorkbenchDebugSnapshotInput): NonNullable<WorkbenchDebugSnapshot['workbench']> {
   const activeWorkspace = findRuntimeWorkspace(state.runtimeWork, state.currentRuntimeTask)
   const activeTask =
     activeWorkspace?.tasks.find(task => task.taskId === state.currentRuntimeTask?.taskId) ?? null
@@ -323,7 +333,7 @@ export function updateWorkbenchDebugSnapshot({
     ? lifecycle.tasks.get(getRuntimeTaskLifecycleKey(state.currentRuntimeTask))
     : null
   const lifecycleCurrentTaskRunning = activeLifecycle?.derived.isRunning ?? false
-  workbenchSnapshot = {
+  return {
     publishedAt: new Date().toISOString(),
     isBootstrapping: state.isBootstrapping,
     error: state.error,
@@ -372,16 +382,29 @@ export function updateWorkbenchDebugSnapshot({
   }
 }
 
-export function updateRuntimePaneDebugSnapshot(
-  snapshot: Omit<RuntimePaneDebugSnapshot, 'updatedAt' | 'currentRuntimeTask' | 'status'> & {
-    currentRuntimeTask: RuntimeTaskAddress | null
-    status: RuntimePaneStatus
-  },
-  options?: { enabled?: boolean }
-) {
-  if (options?.enabled === false) return
+export function updateWorkbenchDebugSnapshot(input: WorkbenchDebugSnapshotInput) {
+  workbenchSnapshotProvider = null
+  workbenchSnapshot = buildWorkbenchDebugSnapshot(input)
+}
 
-  paneSnapshot = {
+export function registerWorkbenchDebugSnapshotProvider(
+  provider: () => WorkbenchDebugSnapshotInput | null
+) {
+  workbenchSnapshotProvider = provider
+}
+
+export function unregisterWorkbenchDebugSnapshotProvider(
+  provider: () => WorkbenchDebugSnapshotInput | null
+) {
+  if (workbenchSnapshotProvider === provider) {
+    workbenchSnapshotProvider = null
+  }
+}
+
+function buildRuntimePaneDebugSnapshot(
+  snapshot: RuntimePaneDebugSnapshotInput
+): RuntimePaneDebugSnapshot {
+  return {
     ...snapshot,
     status: {
       ...snapshot.status,
@@ -392,7 +415,49 @@ export function updateRuntimePaneDebugSnapshot(
     currentRuntimeTask: sanitizeRuntimeTaskAddress(snapshot.currentRuntimeTask),
     updatedAt: new Date().toISOString(),
   }
+}
+
+export function updateRuntimePaneDebugSnapshot(
+  snapshot: RuntimePaneDebugSnapshotInput,
+  options?: { enabled?: boolean }
+) {
+  if (options?.enabled === false) return
+
+  paneSnapshotProvider = null
+  paneSnapshot = buildRuntimePaneDebugSnapshot(snapshot)
   recordRuntimePaneTransition(paneSnapshot)
+}
+
+export function registerRuntimePaneDebugSnapshotProvider(
+  provider: () => RuntimePaneDebugSnapshotInput | null
+) {
+  paneSnapshotProvider = provider
+}
+
+export function unregisterRuntimePaneDebugSnapshotProvider(
+  provider: () => RuntimePaneDebugSnapshotInput | null
+) {
+  if (paneSnapshotProvider === provider) {
+    paneSnapshotProvider = null
+  }
+}
+
+export function recordRuntimePaneLifecycleTransition(
+  currentRuntimeTask: RuntimeTaskAddress | null,
+  status: RuntimePaneStatus,
+  messages: WorkbenchMessage[]
+) {
+  recordRuntimePaneTransition({
+    updatedAt: new Date().toISOString(),
+    currentRuntimeTask: sanitizeRuntimeTaskAddress(currentRuntimeTask),
+    status: {
+      ...status,
+      activeAssistantMessage: status.activeAssistantMessage
+        ? createMessageSummaryItem(status.activeAssistantMessage)
+        : null,
+    },
+    messageSummary: summarizeMessages(messages),
+  } as RuntimePaneDebugSnapshot)
 }
 
 export function clearWorkbenchDebugLogs() {
@@ -401,11 +466,15 @@ export function clearWorkbenchDebugLogs() {
 }
 
 export function getWorkbenchDebugSnapshot(): WorkbenchDebugSnapshot {
+  const workbenchInput = workbenchSnapshotProvider?.() ?? null
+  const workbench = workbenchInput ? buildWorkbenchDebugSnapshot(workbenchInput) : workbenchSnapshot
+  const paneInput = paneSnapshotProvider?.() ?? null
+  const pane = paneInput ? buildRuntimePaneDebugSnapshot(paneInput) : paneSnapshot
   return {
     idleTasks: getIdleTaskSchedulerDiagnostics(),
     updatedAt: new Date().toISOString(),
-    workbench: workbenchSnapshot,
-    pane: paneSnapshot,
+    workbench,
+    pane,
     logs: [...debugLogs],
     logLimit: DEBUG_LOG_LIMIT,
     paneTransitions: getRuntimePaneTransitions(),
