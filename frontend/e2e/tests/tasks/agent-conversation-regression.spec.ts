@@ -1477,14 +1477,14 @@ test.describe('Agent conversation regression', () => {
       ])
       await configureToolScenario(
         request,
-        assignment,
+        `For the configured Skill ${worker.name}, read and follow `,
         [
           {
             toolCalls: [
               {
                 toolName: 'exec_command',
                 arguments: {
-                  cmd: `find -L "$CODEX_HOME/wegent-role-skills" -path '*/skills/${worker.name}/SKILL.md' -exec cat {} \\; -quit`,
+                  cmd: `$scenario.read_configured_skill:${worker.name}`,
                 },
               },
             ],
