@@ -94,3 +94,34 @@ test('retains a failed permission save error through a newer task summary', asyn
   act(() => result.current.permissionError?.dismiss())
   expect(result.current.permissionError).toBeUndefined()
 })
+
+test('uses the owning permission projection instead of the cached Issue task and prior save', async () => {
+  const task = taskSnapshot('1', 'full-access')
+  task.runtimeHandle!.origin = { type: 'issue_dispatch', initiatedBy: 'stand_in', userId: 7 }
+  task.runtimeHandle!.taskPermissions = { permissionMode: 'full-access', commandApproval: 'ai' }
+  const api = {
+    setTaskPermissions: vi.fn().mockResolvedValue({
+      snapshotRevision: '2',
+      taskPermissions: { permissionMode: 'full-access', commandApproval: 'ai' },
+    }),
+  } as WorkbenchServices['standInApi']
+  const refresh = vi.fn().mockResolvedValue(undefined)
+  const { result, rerender } = renderHook(
+    (taskPermissions: StandInTaskPermissions | null) =>
+      useRuntimeTaskPermissions(
+        { ...address, runtimeHandle: { taskPermissions } },
+        task,
+        7,
+        api,
+        refresh
+      ),
+    { initialProps: { permissionMode: 'read-only' } as StandInTaskPermissions | null }
+  )
+  await act(async () => result.current.permissionControls?.onChange('full-access', 'ai'))
+  expect(result.current.permissionControls?.value).toBe('full-access')
+  rerender(null)
+  expect(result.current.permissionControls).toBeNull()
+
+  rerender({ permissionMode: 'workspace-write' })
+  expect(result.current.permissionControls?.value).toBe('workspace-write')
+})

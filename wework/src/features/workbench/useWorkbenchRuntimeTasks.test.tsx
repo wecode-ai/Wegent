@@ -100,7 +100,7 @@ describe('opening an unlisted original task', () => {
   it('loads inherited permissions when opening a listed assistant Issue task', async () => {
     const origin = { type: 'issue_dispatch', initiatedBy: 'stand_in', userId: 7 }
     const taskPermissions = { permissionMode: 'full-access', commandApproval: 'ai' }
-    const listed = { ...task, runtimeHandle: { ...task.runtimeHandle, origin } }
+    const listed = { ...task, runtimeHandle: { ...task.runtimeHandle, origin, taskPermissions } }
     const response = Promise.withResolvers<unknown>()
     const readTask = vi.fn(() => response.promise)
     const { result, state, rerender } = setup(readTask)

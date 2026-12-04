@@ -223,11 +223,10 @@ export function useWorkbenchRuntimeTasks({
       const cached = listed ?? lifecycleStore.getTask(address)?.task
       const userId = state.user?.id
       const listedOrigin = listed?.runtimeHandle?.origin
-      const isOwnedListedIssue =
+      const needsIssuePermissions =
         isAssistantIssueTaskOrigin(listedOrigin) &&
         userId !== undefined &&
         listedOrigin.userId === userId
-      const needsIssuePermissions = isOwnedListedIssue && !listed?.runtimeHandle?.taskPermissions
       // Do not present controls for a previous assistant policy while the owner is refreshed.
       const openingAddress = needsIssuePermissions
         ? {
@@ -282,7 +281,11 @@ export function useWorkbenchRuntimeTasks({
           openRuntimeTaskView(
             {
               ...openingAddress,
-              runtimeHandle: { ...openingAddress.runtimeHandle, taskPermissions },
+              runtimeHandle: {
+                ...openingAddress.runtimeHandle,
+                taskPermissions,
+                taskPermissionsSnapshotRevision: task.snapshotRevision,
+              },
             },
             project
           )

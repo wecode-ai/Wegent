@@ -50,6 +50,7 @@ impl RuntimeWorkRpcHandler {
                     "workspacePath": link.workspace_path,
                     "title": link.title,
                     "runtime": link.runtime,
+                    "snapshotRevision": link.snapshot_revision,
                     "runtimeHandle": handle,
                 }
             }));
