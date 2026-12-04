@@ -59,6 +59,7 @@ export function createPaneSubmissionCommands(sessionOwner: PaneCommandContext) {
       queuedMessageBusyBlocks,
       resetAttachments: resetDraftAttachments,
       sendCurrentInput,
+      setGoalDraftActiveForScope,
       setRuntimeGoal,
     } = sessionOwner.frame
     const { setPendingGoalState, setDraftMessages } = sessionOwner.actions
@@ -339,7 +340,7 @@ export function createPaneSubmissionCommands(sessionOwner: PaneCommandContext) {
         }
         restoreSubmittedInput(submissionScopeKey, submittedInput)
         restoreAttachments(submissionScopeKey, currentAttachments)
-        setGoalDraftActive(true)
+        setGoalDraftActiveForScope(submissionScopeKey, true)
         setPendingGoalState(null)
         throw error
       }
@@ -367,7 +368,7 @@ export function createPaneSubmissionCommands(sessionOwner: PaneCommandContext) {
         }
         restoreSubmittedInput(submissionScopeKey, submittedInput)
         restoreAttachments(submissionScopeKey, currentAttachments)
-        setGoalDraftActive(true)
+        setGoalDraftActiveForScope(submissionScopeKey, true)
         setPendingGoalState(null)
       }
       return Boolean(sent)

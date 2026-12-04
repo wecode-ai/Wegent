@@ -148,8 +148,6 @@ export function useDesktopPaneContext({
     if (!currentRuntimeTask) {
       if (
         !projectChat.activeModel &&
-        !projectChat.activeModelSelection &&
-        !projectChat.activeModelProvider &&
         !projectChat.supportsModelProviderSwitch &&
         !projectChat.hasConversationContext &&
         projectChat.contextUsage === undefined &&
@@ -160,8 +158,6 @@ export function useDesktopPaneContext({
       return {
         ...projectChat,
         activeModel: null,
-        activeModelSelection: null,
-        activeModelProvider: null,
         supportsModelProviderSwitch: false,
         hasConversationContext: false,
         contextUsage: undefined,
