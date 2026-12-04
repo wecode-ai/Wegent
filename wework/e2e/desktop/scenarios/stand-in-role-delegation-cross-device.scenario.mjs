@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { createCloudTeamMemberStory } from '../modules/cloud-team-member-devices.mjs'
-import { openStandInManualCreate } from '../modules/stand-in-profile-navigation.mjs'
+import { createStandInRole } from '../modules/stand-in-instance-flows.mjs'
 import { readFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { withCloudRuntimeRequest } from '../modules/cloud-runtime-request.mjs'
@@ -374,19 +374,24 @@ export function createDesktopScenario({
       await control.command('waitFor', CHAT)
       const language = await control.command('getAttribute', 'html', { value: 'lang' })
       const english = language?.startsWith('en')
-      await openStandInManualCreate(control)
-      await control.command('waitFor', testId('stand-in-role-device'))
-      await control.command('select', testId('stand-in-role-device'), { value: CLOUD_DEVICE_ID })
-      await control.command('fill', testId('stand-in-role-name'), { value: '跨设备发布工程' })
-      await control.command('clickWhenEnabled', testId('stand-in-save'))
-      await control.command('waitFor', testId('stand-in-profile-panel'), { visible: false })
-      const source = await rpc('runtime.stand_in.personal.get', { userId })
-      assert.deepEqual(source.roles, original.roles, 'Remote creation must preserve local roles')
-      const role = source.delegationRoutes?.find(role => role.name === '跨设备发布工程')
-      assert.ok(
-        role,
-        'The original device must retain the role address before the target goes offline'
-      )
+      const { role } = await createStandInRole(control, {
+        name: '跨设备发布工程',
+        deviceId: CLOUD_DEVICE_ID,
+        readProfile: () => rpc('runtime.stand_in.personal.get', { userId }),
+        findRole(source, name) {
+          assert.deepEqual(
+            source.roles,
+            original.roles,
+            'Remote creation must preserve local roles'
+          )
+          const route = source.delegationRoutes?.find(row => row.name === name)
+          assert.ok(
+            route,
+            'The original device must retain the role address before the target goes offline'
+          )
+          return route
+        },
+      })
       assert.equal(role.executionDeviceId, CLOUD_DEVICE_ID)
       roleId = role.id
       const input = `${CHAT} ${testId('chat-message-input')}`

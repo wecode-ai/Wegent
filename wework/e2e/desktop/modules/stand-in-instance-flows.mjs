@@ -124,7 +124,15 @@ export async function verifyStandInDeviceTurn(
   return { turnId, threadId: transcript.threadId }
 }
 
-export async function createStandInRole(control, { name, deviceId, readProfile }) {
+export async function createStandInRole(
+  control,
+  {
+    name,
+    deviceId,
+    readProfile,
+    findRole = (profile, name) => profile.roles.find(role => role.name === name),
+  }
+) {
   await openStandInManualCreate(control)
   assert.equal(
     await control.command('getElementCount', testId('stand-in-device')),
@@ -137,7 +145,7 @@ export async function createStandInRole(control, { name, deviceId, readProfile }
   await control.command('clickWhenEnabled', testId('stand-in-save'))
   await control.command('waitFor', testId('stand-in-profile-panel'), { visible: false })
   const profile = await readProfile()
-  const role = profile.roles.find(row => row.name === name)
+  const role = findRole(profile, name)
   assert.ok(role, `The owning Executor must persist the role ${name}`)
   return { profile, role }
 }
