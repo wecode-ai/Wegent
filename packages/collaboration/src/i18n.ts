@@ -840,9 +840,8 @@ const sharedMessages: Record<
     "todo.archive_issue_restore_hint": "归档后可从当前项目的归档箱恢复。",
     "todo.archive_issue_failed_count": "{{count}} 个任务归档失败，请重试。",
     "todo.archive_completed_tasks": "归档已完成任务",
-    "todo.archive_completed_tasks_title": "归档已完成任务？",
-    "todo.archive_completed_tasks_description":
-      "将从看板中归档 {{count}} 个已完成任务。",
+    "todo.archive_selected_issues_title": "归档所选任务？",
+    "todo.archive_selected_issues_description": "将归档 {{count}} 个任务及其子任务。",
     "todo.archiving": "归档中…",
     "todo.confirm_archive": "确认归档",
     "todo.archive_box": "已归档",
@@ -1530,9 +1529,9 @@ const sharedMessages: Record<
     "todo.archive_issue_failed_count":
       "{{count}} issues could not be archived. Try again.",
     "todo.archive_completed_tasks": "Archive completed issues",
-    "todo.archive_completed_tasks_title": "Archive completed issues?",
-    "todo.archive_completed_tasks_description":
-      "Archive {{count}} completed issues from the board.",
+    "todo.archive_selected_issues_title": "Archive selected issues?",
+    "todo.archive_selected_issues_description":
+      "Archive {{count}} issues and their child issues.",
     "todo.archiving": "Archiving…",
     "todo.confirm_archive": "Archive",
     "todo.archive_box": "Archived",

@@ -6208,6 +6208,7 @@
       "keep_editing": "Keep editing",
       "current_project": "Current project: {{project}}",
       "project_title": "Project stand-in",
+      "no_project_stand_ins": "No existing assistants are available for this project.",
       "project_description": "Your stand-in handles tasks assigned to you in this project.",
       "use_stand_in": "Choose a stand-in",
       "choose_stand_in": "Choose a stand-in",

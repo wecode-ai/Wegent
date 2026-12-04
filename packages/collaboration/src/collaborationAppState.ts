@@ -7,7 +7,7 @@ import {
   type CollaborationProjectViewNavigationReceipt,
 } from './project-shell/projectViewResolution'
 import { projectStatuses } from './board'
-import { prepareIssueArchiveSubtree } from './issue-archive/prepareIssueArchive'
+import { createIssueArchivePreparation, issueArchiveRoots } from './issue-archive/prepareIssueArchive'
 import type { createCollaborationTranslator, collaborationMessages } from './i18n'
 import type { SharedWorkspaceApi } from './ports/SharedWorkspaceApi'
 import { scheduleViewConfigFromOptions, type ScheduleViewOptions } from './project-schedule/model'
@@ -164,7 +164,10 @@ export function createCollaborationAppState(initial: CollaborationAppInput) {
     },
     requestIssueArchive(targets: CollaborationIssue[]) {
       dialogGeneration += 1
-      publish({ archiveIssueTargets: targets, archiveIssueError: null })
+      publish({
+        archiveIssueTargets: issueArchiveRoots(input.issues, targets),
+        archiveIssueError: null,
+      })
     },
     closeIssueArchive() {
       dialogGeneration += 1
@@ -177,18 +180,15 @@ export function createCollaborationAppState(initial: CollaborationAppInput) {
       const version = generation
       const dialog = dialogGeneration
       publish({ archiveIssueBusy: true, archiveIssueError: null })
+      const prepareArchive = onPrepareIssueArchive
+        ? createIssueArchivePreparation(issues, async target => {
+            if (!active(version)) throw new Error('Archive scope is no longer active')
+            await onPrepareIssueArchive(target)
+          })
+        : undefined
       const results = await Promise.allSettled(
         targets.map(async issue => {
-          await prepareIssueArchiveSubtree(
-            issues,
-            issue,
-            onPrepareIssueArchive
-              ? async target => {
-                  if (!active(version)) throw new Error('Archive scope is no longer active')
-                  await onPrepareIssueArchive(target)
-                }
-              : undefined
-          )
+          await prepareArchive?.(issue)
           if (!active(version)) return null
           const archived = await commands.archiveIssue(issue.id, { throwOnError: true })
           if (!archived) throw new Error('Issue could not be archived')
