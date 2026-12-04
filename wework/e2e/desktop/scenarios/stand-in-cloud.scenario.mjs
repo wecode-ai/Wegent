@@ -1,12 +1,10 @@
+import { createStandInProjectTaskApproval } from '../modules/stand-in-project-task-approval.mjs'
+import { createStandInProjectAgent, saveStandInPrompt } from '../modules/stand-in-project-flows.mjs'
 import { createCloudActionConfirmation } from '../modules/stand-in-cloud-action-confirmation.mjs'
 import { join } from 'node:path'
 import { verifyArchivedStandInNotification } from '../modules/stand-in-archived-notification.mjs'
 import { seedStandInRoleFixture } from '../modules/stand-in-role-fixture.mjs'
-import {
-  openProjectStandIn,
-  sendStandInNotificationFollowUp,
-  waitForStandInSchedulerCycle,
-} from '../modules/stand-in-flows.mjs'
+import { openProjectStandIn, waitForStandInSchedulerCycle } from '../modules/stand-in-flows.mjs'
 import { openStandInSettings } from '../modules/stand-in-profile-navigation.mjs'
 import { verifyCloudAssignmentReceipts } from '../modules/issue-assignment-receipts.mjs'
 import { verifyStandInAssignmentDelivery } from '../modules/stand-in-assignment-delivery.mjs'
@@ -19,7 +17,6 @@ import { requestExecutor } from '../modules/executor-rpc.mjs'
 import {
   assertStandInAccountDevice,
   chooseStandInExecutionDevice,
-  verifyStandInDeviceTurn,
 } from '../modules/stand-in-instance-flows.mjs'
 import { ensureExperimentalFeaturesEnabled } from '../modules/preferences-automation-flows.mjs'
 import {
@@ -28,8 +25,6 @@ import {
   selectCollaborationDomain,
   configureFirstProjectExecutionEnvironment,
   selectCollaborationProjectView,
-  currentRuntimeTaskFromDebugSnapshot,
-  waitForWorkbenchDebugState,
 } from '../modules/workspace-flows.mjs'
 import {
   assistantMessage,
@@ -75,6 +70,11 @@ export function createDesktopScenario({
   let requests = 0
   let agentRequests = 0
   let assignmentDelivery
+  let assignmentApprovals
+  const projectTaskApproval = createStandInProjectTaskApproval({
+    uiTimeoutMs,
+    modelResponseTimeoutMs,
+  })
   let actionConfirmation
   let user
   let project
@@ -179,6 +179,7 @@ export function createDesktopScenario({
     prepareRemoteEnvironment({ dockerEnvironment }) {
       dockerEnvironment.WEGENT_AUTH_TOKEN = deviceKey
     },
+    reviewApproval: projectTaskApproval.reviewApproval,
     async handleHttp(request, response, url) {
       if (request.method !== 'POST' || !['/responses', '/v1/responses'].includes(url.pathname))
         return false
@@ -198,6 +199,7 @@ export function createDesktopScenario({
         createSse([
           responseCreated(id),
           ...(remoteControlAuth.respond(body) ??
+            projectTaskApproval.respond(body) ??
             actionEvents ?? [
               assistantMessage(
                 latestModelInputText(body).includes(NOTIFICATION_FOLLOW_UP)
@@ -277,21 +279,16 @@ export function createDesktopScenario({
           ),
           `Remote device must have an active project authorization: ${JSON.stringify(authorized.items.map(row => ({ device_key: row.device_key, app_device_id: row.app_device_id, can_use: row.can_use, status: row.status })))}`
         )
-        await request(`/v1/cloud-projects/${project.id}/chat-agents`, {
-          name: '云端助理助手',
-          runtime: 'codex',
-          system_prompt: `${MARKER}_AGENT`,
-          execution_policy: { mode: 'fixed', environment_id: String(remote.id) },
-          model_policy: {
-            mode: 'fixed',
-            model: {
-              runtime: model.runtime,
-              provider: model.provider,
-              model_id: model.model_id,
-              source: 'native',
-            },
-          },
-        })
+        await createStandInProjectAgent(
+          agent => request(`/v1/cloud-projects/${project.id}/chat-agents`, agent),
+          {
+            name: '云端助理助手',
+            prompt: `${MARKER}_AGENT`,
+            environmentId: String(remote.id),
+            model,
+            modelSource: 'native',
+          }
+        )
         const historical = await createIssue('启用云端助理前已分配')
         // The real inbox must resolve the stored assigner, without additional inbox lookups.
         const beforeStandIn = await request('/v1/wework-notifications?category=collaboration')
@@ -364,12 +361,9 @@ export function createDesktopScenario({
           await control.command('getElementCount', '[data-testid="stand-in-agent"]'),
           '0'
         )
-        await control.command('waitFor', '[data-testid="stand-in-prompt"]')
-        await control.command('fill', '[data-testid="stand-in-prompt"]', { value: MARKER })
-        await control.command('clickWhenEnabled', '[data-testid="stand-in-save"]')
-        await control.command('waitFor', '[data-testid="stand-in-settings"]', { visible: false })
-        const remoteSettings = await rpc('runtime.stand_in.get', settingsParams())
-        assert.equal(remoteSettings.enabled, true)
+        const remoteSettings = await saveStandInPrompt(control, MARKER, () =>
+          rpc('runtime.stand_in.get', settingsParams())
+        )
         assert.equal(Object.hasOwn(remoteSettings, 'agentId'), false)
         assert.equal(Object.hasOwn(remoteSettings, 'agentResourceId'), false)
         assert.equal(Object.hasOwn(remoteSettings, 'agentProject'), false)
@@ -647,40 +641,29 @@ export function createDesktopScenario({
           'The completed cloud execution must not offer to start a duplicate personal task'
         )
         await control.command('click', '[data-testid="wework-notifications-button"]')
-        const before = (await cloudRpc('runtime.tasks.get', { taskId: cloud.taskId })).task
-        assert.ok(before.threadId, 'The assigned cloud task must already have a native thread')
-        // Dispatch native notification activation with the same task deep link used by the host.
-        const taskLink = [cloud.deviceId, cloud.taskId].map(encodeURIComponent).join('/')
-        await control.command('activateSystemNotification', 'body', {
-          value: 'wework://tasks/' + taskLink,
-        })
-        await waitForWorkbenchDebugState(
+        assignmentApprovals = {}
+        assignmentApprovals.local = await projectTaskApproval.verify({
           control,
-          snapshot => {
-            const current = currentRuntimeTaskFromDebugSnapshot(snapshot)
-            return current?.taskId === cloud.taskId && current.deviceId === cloud.deviceId
-          },
-          'The notification did not open the original task on its cloud executor',
-          uiTimeoutMs
-        )
-        await sendStandInNotificationFollowUp(control, CONTENT, NOTIFICATION_FOLLOW_UP)
-        await control.command('waitFor', CONTENT + ' [data-testid="message-assistant"]', {
-          text: NOTIFICATION_REPLY,
-          timeoutMs: modelResponseTimeoutMs,
+          content: CONTENT,
+          owner: local,
+          runtimeDeviceId: localIdentity.deviceId,
+          rpc: localRpc,
+          prompt: NOTIFICATION_FOLLOW_UP + '_LOCAL',
+          completion: '本机原任务已收到追问。',
         })
-        const { threadId } = await verifyStandInDeviceTurn(
-          cloudRpc,
-          cloud.taskId,
-          NOTIFICATION_FOLLOW_UP,
-          NOTIFICATION_REPLY,
-          CLOUD_DEVICE_ID,
-          modelResponseTimeoutMs
+        assert.deepEqual(
+          (await bindings({ id: local.issueId })).map(row => [row.device_id, row.task_id]),
+          [[local.deviceId, local.taskId]],
+          'The local follow-up must also keep the original Issue binding'
         )
-        assert.equal(
-          threadId,
-          before.threadId,
-          'The follow-up must reuse the original cloud thread'
-        )
+        assignmentApprovals.cloud = await projectTaskApproval.verify({
+          control,
+          content: CONTENT,
+          owner: cloud,
+          rpc: cloudRpc,
+          prompt: NOTIFICATION_FOLLOW_UP,
+          completion: NOTIFICATION_REPLY,
+        })
         assert.deepEqual(
           (await bindings(cloudIssue)).map(row => [row.device_id, row.task_id]),
           [[cloud.deviceId, cloud.taskId]],
@@ -997,6 +980,7 @@ export function createDesktopScenario({
         requests,
         agentRequests,
         assignmentDelivery,
+        assignmentApprovals,
       }
     },
   }

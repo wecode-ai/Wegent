@@ -423,13 +423,6 @@ export function createHybridWorkbenchServices(
     apiKey: options.token,
     ...(options.backendUrl ? { backendUrl: options.backendUrl } : {}),
   }
-  const localProjectServices = createLocalAppServices({
-    cloudModelGateway,
-    listCloudModels: () => cloudServices.agentResourceApi!.listModels(),
-    resolveCloudModel: (name, type) =>
-      cloudServices.modelApi.getModel!(name, type, 'wework', 'llm'),
-    user: options.user,
-  })
   const connectionDependencyProfile = { apiBaseUrl: options.apiBaseUrl, token: options.token }
   const connectionDependencyPlugins = createLocalDevicePluginApi(
     createPluginApi(
@@ -660,11 +653,39 @@ export function createHybridWorkbenchServices(
     )
     const cached = cloudRuntimeApis.get(logicalDeviceId)
     if (cached?.isAppDevice === isAppDevice) return cached.api
+    const guideThroughRelay =
+      (guide: NonNullable<WorkbenchServices['runtimeWorkApi']>['guideRuntimeTask']): typeof guide =>
+      data =>
+        // The Backend issues the download grant for uploads crossing the relay.
+        data.attachmentIds?.length
+          ? cloudServices.runtimeWorkApi!.guideRuntimeTask({ ...data, attachments: undefined })
+          : guide(data)
+    const createThroughRelay =
+      (
+        create: NonNullable<WorkbenchServices['runtimeWorkApi']>['createRuntimeTask']
+      ): typeof create =>
+      async (data, beforeDispatch) => {
+        if (!data.wegentTeamId) return create(data, beforeDispatch)
+        try {
+          // The Backend owns the Team's execution grants and project binding.
+          return await cloudServices.runtimeWorkApi!.createRuntimeTask(
+            { ...data, schemaVersion: 3 },
+            beforeDispatch
+          )
+        } catch (error) {
+          if (rejectsRuntimeTaskCreateV3(error)) {
+            throw new Error(REMOTE_TEAM_BACKEND_UNSUPPORTED, { cause: error })
+          }
+          throw error
+        }
+      }
     if (isAppDevice) {
       // Personal App tasks use the same Backend task contract as Mobile. The
       // target keeps its own model catalog and installation-local settings.
       const api = {
         ...cloudServices.runtimeWorkApi!,
+        createRuntimeTask: createThroughRelay(cloudServices.runtimeWorkApi!.createRuntimeTask),
+        guideRuntimeTask: guideThroughRelay(cloudServices.runtimeWorkApi!.guideRuntimeTask),
         listRuntimeWork: (requestOptions?: RuntimeWorkListRequestOptions) =>
           cloudServices.runtimeWorkApi!.listRuntimeWork({
             ...requestOptions,
@@ -680,7 +701,7 @@ export function createHybridWorkbenchServices(
       cloudRuntimeApis.set(logicalDeviceId, { isAppDevice, api })
       return api
     }
-    const api = createRuntimeWorkApiFromIpc(
+    const runtimeRpcApi = createRuntimeWorkApiFromIpc(
       (method, params) =>
         method === 'runtime.tasks.transcript'
           ? cloudRuntimeIpc.request(
@@ -702,6 +723,11 @@ export function createHybridWorkbenchServices(
           rememberedCloudDevices.find(device => device.device_id === deviceId)?.name,
       }
     ) as unknown as NonNullable<WorkbenchServices['runtimeWorkApi']>
+    const api: NonNullable<WorkbenchServices['runtimeWorkApi']> = {
+      ...runtimeRpcApi,
+      createRuntimeTask: createThroughRelay(runtimeRpcApi.createRuntimeTask),
+      guideRuntimeTask: guideThroughRelay(runtimeRpcApi.guideRuntimeTask),
+    }
     cloudRuntimeApis.set(logicalDeviceId, { isAppDevice, api })
     return api
   }
@@ -1262,25 +1288,9 @@ export function createHybridWorkbenchServices(
       return routeByAddress(data.address).revertRuntimeFileChanges(data)
     },
     sendRuntimeMessage(data: RuntimeSendRequest) {
-      if (
-        isLocalDeviceId(data.address.deviceId) &&
-        (data.origin?.projectStore === 'local' ||
-          (data.address.runtimeHandle?.origin as { projectStore?: string } | undefined)
-            ?.projectStore === 'local')
-      ) {
-        return localProjectServices.runtimeWorkApi!.sendRuntimeMessage(data)
-      }
       return routeByAddress(data.address).sendRuntimeMessage(data)
     },
     interruptAndSendRuntimeMessage(data) {
-      if (
-        isLocalDeviceId(data.address.deviceId) &&
-        (data.origin?.projectStore === 'local' ||
-          (data.address.runtimeHandle?.origin as { projectStore?: string } | undefined)
-            ?.projectStore === 'local')
-      ) {
-        return localProjectServices.runtimeWorkApi!.interruptAndSendRuntimeMessage(data)
-      }
       return routeByAddress(data.address).interruptAndSendRuntimeMessage(data)
     },
     rollbackRuntimeTask(data: RuntimeRollbackRequest) {
@@ -1311,10 +1321,6 @@ export function createHybridWorkbenchServices(
       return api.cleanRuntimeBackgroundTerminals(address)
     },
     guideRuntimeTask(data) {
-      // The backend authorizes uploaded files and issues the executor download token.
-      if (data.attachmentIds?.length && !isLocalDeviceId(data.address.deviceId)) {
-        return cloudServices.runtimeWorkApi!.guideRuntimeTask({ ...data, attachments: undefined })
-      }
       return routeByAddress(data.address).guideRuntimeTask(data)
     },
     getRuntimeGoal(data) {
@@ -1539,9 +1545,7 @@ export function createHybridWorkbenchServices(
       data: RuntimeTaskCreateRequest,
       ...dispatchHooks: [beforeDispatch?: () => Promise<void>]
     ) {
-      if (data.origin?.projectStore === 'local') {
-        return localProjectServices.runtimeWorkApi!.createRuntimeTask(data, ...dispatchHooks)
-      }
+      const localProject = data.origin?.projectStore === 'local'
       const startedAt = Date.now()
       logRuntimeTaskCreateStage('hybrid-create-started', {
         taskId: data.taskId ?? null,
@@ -1549,40 +1553,24 @@ export function createHybridWorkbenchServices(
         runtime: data.runtime,
       })
       try {
-        const { api, route } = await runtimeApiForCreate(data.deviceId, data.taskId)
+        const { api, route } = localProject
+          ? { api: localServices.runtimeWorkApi!, route: 'local' }
+          : await runtimeApiForCreate(data.deviceId, data.taskId)
         logRuntimeTaskCreateStage('hybrid-create-forwarded', {
           taskId: data.taskId ?? null,
           deviceId: data.deviceId ?? null,
           elapsedMs: Date.now() - startedAt,
         })
-        const request =
-          route === 'local'
-            ? {
-                ...data,
-                executionDeviceId:
-                  data.cloudProjectId || data.origin?.cloudProjectId
-                    ? await registeredCloudDeviceId(data.deviceId ?? LOCAL_DEVICE_ID, deviceId =>
-                        localServices.standInApi!.deviceIdentity(deviceId)
-                      )
-                    : data.deviceId,
-              }
-            : data.wegentTeamId
-              ? { ...data, schemaVersion: 3 as const }
-              : data
-        let response
-        try {
-          response =
-            data.wegentTeamId && route === 'cloud'
-              ? await cloudServices.runtimeWorkApi!.createRuntimeTask(request, ...dispatchHooks)
-              : await api.createRuntimeTask(request, ...dispatchHooks)
-        } catch (error) {
-          if (data.wegentTeamId && route === 'cloud' && rejectsRuntimeTaskCreateV3(error)) {
-            throw new Error(REMOTE_TEAM_BACKEND_UNSUPPORTED, {
-              cause: error,
-            })
-          }
-          throw error
+        const request = { ...data }
+        if (!localProject && route === 'local') {
+          request.executionDeviceId =
+            data.cloudProjectId || data.origin?.cloudProjectId
+              ? await registeredCloudDeviceId(data.deviceId ?? LOCAL_DEVICE_ID, deviceId =>
+                  localServices.standInApi!.deviceIdentity(deviceId)
+                )
+              : data.deviceId
         }
+        const response = await api.createRuntimeTask(request, ...dispatchHooks)
         logRuntimeTaskCreateStage('hybrid-create-resolved', {
           taskId: response.taskId || data.taskId || null,
           deviceId: response.deviceId || data.deviceId || null,
@@ -1777,7 +1765,7 @@ export function createHybridWorkbenchServices(
     },
   }
   const cloudProjectSpaceApi = createCloudProjectSpaceApi(cloudServices.deliveryApi!)
-  const localProjectSpaceDetailServices = localProjectServices.projectSpaceDetailServices?.local
+  const localProjectSpaceDetailServices = localServices.projectSpaceDetailServices?.local
   const projectPluginApi: NonNullable<WorkbenchServices['pluginApi']> = {
     async listPlugins(deviceId: string) {
       const cloudPlugins = (
@@ -1829,8 +1817,7 @@ export function createHybridWorkbenchServices(
     },
     aitableApi: localServices.aitableApi,
     dwsApi: localServices.dwsApi,
-    localExecutionServices: localProjectServices,
-    localProjectChatAgentApi: localProjectServices.localProjectChatAgentApi,
+    localProjectChatAgentApi: localServices.localProjectChatAgentApi,
     localLoopItemExecutionApi: localServices.localLoopItemExecutionApi,
     localHarnessModelApi: localServices.localHarnessModelApi,
     localDecisionRouterApi: localServices.localDecisionRouterApi,
@@ -1856,10 +1843,7 @@ export function createHybridWorkbenchServices(
           ...cloudServices.agentResourceApi,
           listNativeModels: (environment, projectId) =>
             isLocalDeviceId(environment.device_key)
-              ? localProjectServices.localProjectChatAgentApi!.listNativeModels(
-                  environment,
-                  projectId
-                )
+              ? localServices.localProjectChatAgentApi!.listNativeModels(environment, projectId)
               : cloudServices.agentResourceApi!.listNativeModels(environment, projectId),
         }
       : undefined,

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { reloadMainWindow } from '../modules/workspace-flows.mjs'
+import { createStandInTeamFlow } from '../modules/stand-in-team-flows.mjs'
 import { verifyTeamWriteRecovery } from '../modules/stand-in-team-storage-story.mjs'
 import { requestExecutor } from '../modules/executor-rpc.mjs'
 import { ensureExperimentalFeaturesEnabled } from '../modules/preferences-automation-flows.mjs'
@@ -112,8 +113,35 @@ export function createDesktopScenario({
           roles,
         },
       })
-      const click = id =>
-        control.command('clickWhenEnabled', testId(id), { timeoutMs: uiTimeoutMs })
+      const assistantMessages = `${CHAT} ${testId('assistant-message-content')}`
+      const waitForReply = reply =>
+        control.command('waitFor', assistantMessages, {
+          text: reply,
+          visible: true,
+          timeoutMs: modelResponseTimeoutMs,
+        })
+      const teamFlow = createStandInTeamFlow({
+        control,
+        readProfile: read,
+        request: rpc,
+        userId: USER,
+        modelResponseTimeoutMs,
+        chat: CHAT,
+        uiTimeoutMs,
+        composer: `${CHAT} ${testId('chat-message-input')}[contenteditable="true"]`,
+      })
+      const { click } = teamFlow
+      const send = (team, story) =>
+        teamFlow.send(story.request, async () => {
+          const rendered = await waitForReply(story.reply)
+          const turn = await teamFlow.verifyTurn(
+            team,
+            story.request,
+            story.reply,
+            'Local team executor'
+          )
+          return { rendered, ...turn }
+        })
       const fill = (id, value) =>
         control.command('fill', testId(id), { value, timeoutMs: uiTimeoutMs })
       const failedWrite = action =>
@@ -157,8 +185,7 @@ export function createDesktopScenario({
             testId('stand-in-teams-dialog')
           )
         }
-        await click('stand-in-team-save')
-        const { teams } = await readAfterTeamSave(control, read, name, uiTimeoutMs)
+        const { teams } = await teamFlow.save(name)
         assert.equal(teams.find(team => team.name === name).members.data, duty)
       }
       const beforeDiscard = await read()
@@ -178,7 +205,7 @@ export function createDesktopScenario({
       await fill('stand-in-team-name', '将放弃的团队')
       await click('stand-in-team-edit-cancel')
       await click('stand-in-team-discard')
-      const afterDiscard = await readAfterTeamSave(control, read, TEAM, uiTimeoutMs)
+      const afterDiscard = await teamFlow.readAfterWrite(TEAM)
       assert.deepEqual(
         afterDiscard.teams,
         beforeDiscard.teams,
@@ -196,29 +223,16 @@ export function createDesktopScenario({
       const openTeam = async name => {
         const selected = saved.teams.find(team => team.name === name)
         assert.ok(selected, `Missing saved team ${name}`)
-        await click(`stand-in-team-open-${selected.id}`)
+        await teamFlow.open(selected.id)
+        return selected
       }
-      const assistantMessages = `${CHAT} ${testId('assistant-message-content')}`
-      const waitForReply = reply =>
-        control.command('waitFor', assistantMessages, {
-          text: reply,
-          visible: true,
-          timeoutMs: modelResponseTimeoutMs,
-        })
-      const send = async story => {
-        await control.command(
-          'fill',
-          `${CHAT} ${testId('chat-message-input')}[contenteditable="true"]`,
-          { value: story.request, timeoutMs: uiTimeoutMs }
-        )
-        await control.command('clickWhenEnabled', `${CHAT} ${testId('send-message-button')}`)
-        return waitForReply(story.reply)
-      }
+      const firstTurns = new Map()
       for (const [index, story] of STORIES.entries()) {
-        await openTeam(story.name)
-        const transcript = await send(story)
+        const selected = await openTeam(story.name)
+        const { rendered, threadId, turnId } = await send(selected, story)
+        firstTurns.set(selected.id, { threadId, turnId })
         assert.ok(
-          STORIES.every(other => other === story || !transcript.includes(other.reply)),
+          STORIES.every(other => other === story || !rendered.includes(other.reply)),
           `${story.name} must only show its own conversation`
         )
         await control.command('waitFor', testId('stand-in-role-help'), {
@@ -238,7 +252,7 @@ export function createDesktopScenario({
       await click(`stand-in-team-edit-${team.id}`)
       await fill('stand-in-team-duty-data', '核对周报同比指标')
       await click('stand-in-team-save')
-      const edited = await readAfterTeamSave(control, read, TEAM, uiTimeoutMs)
+      const edited = await teamFlow.readAfterWrite(TEAM)
       assert.equal(edited.teams.find(row => row.id === team.id).members.data, '核对周报同比指标')
       const release = edited.teams.find(row => row.name === RELEASE_TEAM)
       assert.equal(release.members.data, '核对发布指标')
@@ -252,7 +266,7 @@ export function createDesktopScenario({
       await failedWrite('stand-in-team-save')
       assert.equal(await control.command('getValue', testId('stand-in-team-name')), HANDOVER.name)
       await click('stand-in-team-save')
-      const handover = await readAfterTeamSave(control, read, HANDOVER.name, uiTimeoutMs)
+      const handover = await teamFlow.readAfterWrite(HANDOVER.name)
       const renamed = handover.teams.find(row => row.id === team.id)
       assert.equal(renamed.name, HANDOVER.name)
       assert.equal(renamed.leadId, 'outside')
@@ -260,10 +274,11 @@ export function createDesktopScenario({
       await click(`stand-in-team-remove-${team.id}`)
       await click('stand-in-team-remove-cancel')
       await click(`stand-in-team-open-${team.id}`)
-      const afterHandover = await send(HANDOVER)
+      const afterHandover = await send(renamed, HANDOVER)
+      assert.notEqual(afterHandover.threadId, firstTurns.get(team.id).threadId)
       await waitForReply(reviewed)
       assert.ok(
-        !afterHandover.includes(STORIES[0].reply),
+        !afterHandover.rendered.includes(STORIES[0].reply),
         'The new lead starts a fresh conversation'
       )
       await click('stand-in-teams-open')
@@ -274,7 +289,7 @@ export function createDesktopScenario({
         testId('stand-in-teams-dialog')
       )
       await click('stand-in-team-remove-confirm')
-      const remaining = await readAfterTeamSave(control, read, release.name, uiTimeoutMs)
+      const remaining = await teamFlow.readAfterWrite(release.name)
       assert.deepEqual(
         remaining.teams.map(row => row.id),
         [release.id]
@@ -286,7 +301,9 @@ export function createDesktopScenario({
       await captureScreenshot(control, '05-remaining-team.png', testId('stand-in-teams-dialog'))
       await openTeam(RELEASE_TEAM)
       await waitForReply(STORIES[1].reply)
-      await send(FOLLOWUP)
+      const continued = await send(release, FOLLOWUP)
+      assert.equal(continued.threadId, firstTurns.get(release.id).threadId)
+      assert.notEqual(continued.turnId, firstTurns.get(release.id).turnId)
       await waitForReply(STORIES[1].reply)
       await control.command('waitFor', testId('stand-in-role-help'), {
         text: RELEASE_TEAM,
@@ -359,14 +376,14 @@ export function createDesktopScenario({
       await click(`stand-in-team-member-device-data-option-${before.executionDeviceId}`)
       await click('stand-in-team-member-review')
       await click('stand-in-team-save')
-      const repaired = await readAfterTeamSave(control, read, legacy.name, uiTimeoutMs)
+      const repaired = await teamFlow.readAfterWrite(legacy.name)
       assert.equal(repaired.teams[0].leadId, '@primary')
       assert.deepEqual(repaired.teams[0].members, { '@primary': '', data: '统计' })
       assert.deepEqual(repaired.teams[0].memberRoutes, {})
       await click(`stand-in-team-edit-${legacy.id}`)
       await click('stand-in-team-member-data')
       await click('stand-in-team-save')
-      const single = await readAfterTeamSave(control, read, legacy.name, uiTimeoutMs)
+      const single = await teamFlow.readAfterWrite(legacy.name)
       assert.deepEqual(single.teams[0].members, { '@primary': '' })
       await click(`stand-in-team-open-${legacy.id}`)
       await control.command('waitFor', testId('stand-in-role-help'), {
@@ -375,11 +392,6 @@ export function createDesktopScenario({
       })
     },
   }
-}
-
-async function readAfterTeamSave(control, read, name, timeoutMs) {
-  await control.command('waitFor', testId('stand-in-teams-dialog'), { text: name, timeoutMs })
-  return read()
 }
 
 function teamModelEvents(body) {

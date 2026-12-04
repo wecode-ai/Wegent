@@ -1,3 +1,4 @@
+import { createStandInProjectAgent, saveStandInPrompt } from '../modules/stand-in-project-flows.mjs'
 import { seedStandInRoleFixture } from '../modules/stand-in-role-fixture.mjs'
 import { waitForStandInSchedulerCycle } from '../modules/stand-in-flows.mjs'
 import {
@@ -350,17 +351,14 @@ export async function createDesktopScenario({
             '[data-testid="stand-in-settings"]'
           ),
       })
-      await control.command('waitFor', '[data-testid="stand-in-prompt"]')
-      await control.command('fill', '[data-testid="stand-in-prompt"]', { value: MARKER })
-      await control.command('clickWhenEnabled', '[data-testid="stand-in-save"]')
-      await control.command('waitFor', '[data-testid="stand-in-settings"]', { visible: false })
-      const saved = await requestExecutor(
-        control,
-        'runtime.stand_in.get',
-        { projectId: project.id, userId: USER_ID, projectStore: 'local' },
-        uiTimeoutMs
+      const saved = await saveStandInPrompt(control, MARKER, () =>
+        requestExecutor(
+          control,
+          'runtime.stand_in.get',
+          { projectId: project.id, userId: USER_ID, projectStore: 'local' },
+          uiTimeoutMs
+        )
       )
-      assert.equal(saved.enabled, true)
       assert.ok(saved.executionDeviceId)
       assert.equal(saved.prompt, MARKER)
       await control.command('click', '[data-testid="workspace-tab-select-fixed-board"]')
@@ -431,23 +429,20 @@ export async function createDesktopScenario({
       const catalog = await requestExecutor(control, 'runtime.runner.catalog', {}, uiTimeoutMs)
       const model = catalog.models.find(row => row.runtime === 'codex' && row.is_default)
       assert.ok(model, 'The native default model is required for the legacy binding fixture')
-      const agent = await requestExecutor(
-        control,
-        'chat_agents.create',
+      const agent = await createStandInProjectAgent(
+        agent =>
+          requestExecutor(
+            control,
+            'chat_agents.create',
+            { project_id: project.id, agent },
+            uiTimeoutMs
+          ),
         {
-          project_id: project.id,
-          agent: {
-            name: '助理专用助手',
-            runtime: 'codex',
-            system_prompt: AGENT_PROMPT,
-            execution_policy: { mode: 'fixed', environment_id: saved.executionDeviceId },
-            model_policy: {
-              mode: 'fixed',
-              model: { runtime: model.runtime, provider: model.provider, model_id: model.model_id },
-            },
-          },
-        },
-        uiTimeoutMs
+          name: '助理专用助手',
+          prompt: AGENT_PROMPT,
+          environmentId: saved.executionDeviceId,
+          model,
+        }
       )
       await selectCollaborationProjectView(control, CONTENT, 'board')
       await openProjectStandIn(control, `${CONTENT} [data-testid="stand-in-open"]`)

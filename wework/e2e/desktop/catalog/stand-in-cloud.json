@@ -23,7 +23,9 @@
     "wework/e2e/desktop/modules/stand-in-assignment-delivery.mjs",
     "wework/e2e/desktop/modules/stand-in-archived-notification.mjs",
     "wework/e2e/desktop/modules/stand-in-cloud-action-confirmation.mjs",
-    "wework/e2e/desktop/modules/remote-control-auth.mjs"
+    "wework/e2e/desktop/modules/remote-control-auth.mjs",
+    "wework/e2e/desktop/modules/stand-in-project-flows.mjs",
+    "wework/e2e/desktop/modules/stand-in-project-task-approval.mjs"
   ],
   "ci": {
     "cloud": {

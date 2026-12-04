@@ -7,14 +7,89 @@ import {
   openDirectProjectCreation,
   openProjectAgentCreator,
   selectCloudAgentModel,
+  selectProjectRunnerModel,
+  configureFirstProjectExecutionEnvironment,
 } from './workspace-flows.mjs'
 import {
   collaborationProjectViewSelector,
   selectCollaborationProjectView,
 } from './collaboration-project-navigation.mjs'
-import { waitForValue } from './wait.mjs'
+import { verifyExecutionActivityOrder } from './issue-execution-activity-order.mjs'
+import { waitForValue, withTimeout } from './wait.mjs'
 
 export { waitForValue }
+
+export async function prepareCollaborationProject(
+  control,
+  { contentSelector, createProject, beforeConfigure, environmentId, timeoutMs }
+) {
+  const project = await createProject()
+  await beforeConfigure?.(project)
+  await configureFirstProjectExecutionEnvironment(
+    control,
+    contentSelector,
+    timeoutMs,
+    environmentId
+  )
+  return project
+}
+
+export async function verifyAssignedAgentRunning(
+  control,
+  { scoped, modelStarted, startFailure, modelTimeoutMs, timeoutMs, waitForRunning, beforeActivity }
+) {
+  await withTimeout(modelStarted, modelTimeoutMs, startFailure)
+  await waitForRunning()
+  await beforeActivity?.()
+  await verifyExecutionActivityOrder(control, scoped, 'running', timeoutMs)
+}
+
+export function localWorkspaceAgentEditor(control, timeoutMs) {
+  return {
+    displayName: '[data-testid="cloud-project-chat-agent-display-name"]',
+    prompt: '[data-testid="cloud-project-chat-agent-system-prompt"]',
+    save: '[data-testid="cloud-project-chat-agent-save"]',
+    selectModel: () => selectProjectRunnerModel(control, timeoutMs),
+    openPrompt: () =>
+      control.command('click', '[data-testid="cloud-project-chat-agent-editor-advanced-toggle"]'),
+  }
+}
+
+export function cloudWorkspaceAgentEditor(control, request, model, timeoutMs, environmentId) {
+  return {
+    displayName: '[data-testid="wework-agent-display-name"]',
+    prompt: '[data-testid="wework-agent-system-prompt"]',
+    save: '[data-testid="wework-agent-resource-create"]',
+    selectModel: () => selectCloudAgentModel(control, request, model, timeoutMs, environmentId),
+  }
+}
+
+export async function submitWorkspaceAgent(
+  control,
+  { name, systemPrompt, timeoutMs, displayName, prompt, save, selectModel, openPrompt, beforeSave }
+) {
+  await control.command('fill', displayName, { value: name })
+  await selectModel()
+  await openPrompt?.()
+  await control.command('fill', prompt, { value: systemPrompt })
+  await beforeSave?.()
+  await control.command('clickWhenEnabled', save, { timeoutMs })
+}
+
+export async function submitCollaborationIssue(
+  control,
+  { scoped, title, description, timeoutMs, open, beforeSave }
+) {
+  await control.command(open, scoped('[data-testid="collaboration-issue-create"]'))
+  await control.command('fill', scoped('[data-testid="cloud-todo-title"]'), { value: title })
+  await control.command('fill', scoped('[data-testid="cloud-todo-detail-description"]'), {
+    value: description,
+  })
+  await beforeSave?.()
+  await control.command('clickWhenEnabled', scoped('[data-testid="cloud-todo-create-confirm"]'), {
+    timeoutMs,
+  })
+}
 
 export async function createWorkspaceAndProject(
   control,
@@ -22,6 +97,40 @@ export async function createWorkspaceAndProject(
   { contentSelector, workspaceName, projectName, timeoutMs }
 ) {
   const scoped = selector => `${contentSelector} ${selector}`
+  const workspace = await createCollaborationWorkspace(control, request, {
+    scoped,
+    workspaceName,
+    timeoutMs,
+  })
+  await control.command(
+    'waitFor',
+    scoped('[data-testid="collaboration-workspace-project-create"]'),
+    {
+      visible: true,
+      timeoutMs,
+    }
+  )
+  const project = await createCloudCollaborationProject(control, request, {
+    contentSelector,
+    workspaceId: workspace.id,
+    projectName,
+    timeoutMs,
+  })
+  await control.command('waitFor', scoped('[data-testid="collaboration-project-create-confirm"]'), {
+    visible: false,
+    timeoutMs,
+  })
+  await control.command('waitFor', collaborationProjectViewSelector(contentSelector, 'board'), {
+    timeoutMs,
+  })
+  return project
+}
+
+export async function createCollaborationWorkspace(
+  control,
+  request,
+  { scoped, workspaceName, timeoutMs, failure = 'Wework UI did not persist the workspace' }
+) {
   await control.command('click', scoped('[data-testid="collaboration-workspace-create"]'))
   await control.command('fill', scoped('[data-testid="collaboration-workspace-name-input"]'), {
     value: workspaceName,
@@ -31,20 +140,26 @@ export async function createWorkspaceAndProject(
     scoped('[data-testid="collaboration-workspace-create-confirm"]'),
     { timeoutMs }
   )
-  const workspace = await waitForValue(
+  return waitForValue(
     async () => (await request('/api/v1/workspaces')).items,
     items => items?.find(item => item.name === workspaceName),
-    'Wework UI did not persist the workspace',
+    failure,
     timeoutMs
   )
-  await control.command(
-    'waitFor',
-    scoped('[data-testid="collaboration-workspace-project-create"]'),
-    {
-      visible: true,
-      timeoutMs,
-    }
-  )
+}
+
+export async function createCloudCollaborationProject(
+  control,
+  request,
+  {
+    contentSelector,
+    workspaceId,
+    projectName,
+    timeoutMs,
+    failure = 'Wework UI did not persist the project',
+  }
+) {
+  const scoped = selector => `${contentSelector} ${selector}`
   await openDirectProjectCreation(control, contentSelector)
   await control.command('fill', scoped('[data-testid="collaboration-project-name-input"]'), {
     value: projectName,
@@ -56,20 +171,12 @@ export async function createWorkspaceAndProject(
     scoped('[data-testid="collaboration-project-create-confirm"]'),
     { timeoutMs }
   )
-  const project = await waitForValue(
-    async () => (await request(`/api/v1/workspaces/${workspace.id}/projects`)).items,
+  return waitForValue(
+    async () => (await request(`/api/v1/workspaces/${workspaceId}/projects`)).items,
     items => items?.find(item => item.name === projectName),
-    'Wework UI did not persist the project',
+    failure,
     timeoutMs
   )
-  await control.command('waitFor', scoped('[data-testid="collaboration-project-create-confirm"]'), {
-    visible: false,
-    timeoutMs,
-  })
-  await control.command('waitFor', collaborationProjectViewSelector(contentSelector, 'board'), {
-    timeoutMs,
-  })
-  return project
 }
 
 export async function openWorkspaceAgentConfiguration(control, contentSelector, workspaceId) {
@@ -108,13 +215,11 @@ export async function createSharedWorkspaceAgent(
     timeoutMs,
     'wework-agent-resource-creator'
   )
-  await control.command('fill', '[data-testid="wework-agent-display-name"]', { value: name })
-  await selectCloudAgentModel(control, request, model, timeoutMs, environmentId)
-  await control.command('fill', '[data-testid="wework-agent-system-prompt"]', {
-    value: systemPrompt,
-  })
-  await control.command('clickWhenEnabled', '[data-testid="wework-agent-resource-create"]', {
+  await submitWorkspaceAgent(control, {
+    name,
+    systemPrompt,
     timeoutMs,
+    ...cloudWorkspaceAgentEditor(control, request, model, timeoutMs, environmentId),
   })
   const source = await waitForValue(
     async () => (await request(`/api/v1/workspaces/${project.workspace_id}/agents`)).items,
@@ -174,11 +279,6 @@ export async function createAndAssignCloudIssue(
 ) {
   const scoped = selector => `${contentSelector} ${selector}`
   await selectCollaborationProjectView(control, contentSelector, 'board', timeoutMs)
-  await control.command('click', scoped('[data-testid="collaboration-issue-create"]'))
-  await control.command('fill', scoped('[data-testid="cloud-todo-title"]'), { value: title })
-  await control.command('fill', scoped('[data-testid="cloud-todo-detail-description"]'), {
-    value: description,
-  })
   const selectAssignee = async () => {
     const prefix = assignDuringCreate ? 'cloud-todo-create-assignee' : 'cloud-todo-detail-assignee'
     await control.command('waitFor', scoped(`[data-testid="${prefix}"]`), { visible: true })
@@ -187,12 +287,18 @@ export async function createAndAssignCloudIssue(
     await control.command('waitFor', option, { visible: true, timeoutMs })
     await control.command('click', option)
   }
-  if (assignDuringCreate) {
-    await selectAssignee()
-    await beforeSave?.()
-  }
-  await control.command('clickWhenEnabled', scoped('[data-testid="cloud-todo-create-confirm"]'), {
+  await submitCollaborationIssue(control, {
+    scoped,
+    title,
+    description,
     timeoutMs,
+    open: 'click',
+    beforeSave: assignDuringCreate
+      ? async () => {
+          await selectAssignee()
+          await beforeSave?.()
+        }
+      : undefined,
   })
   const issue = await waitForValue(
     async () => (await request(`/api/v1/cloud-projects/${projectId}/loop-items`)).items,

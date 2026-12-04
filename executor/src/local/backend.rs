@@ -22,7 +22,10 @@ use tokio::{
 };
 
 use crate::{
-    agents::{resolve_codex_binary, AgentCommandPlanner, AgentProcessEngine},
+    agents::{
+        model_gateway::ConnectionSnapshot, resolve_codex_binary, AgentCommandPlanner,
+        AgentProcessEngine,
+    },
     config::device::{ConnectionConfig, DeviceConfig},
     local::{
         app_ipc::{AppIpcError, AppIpcServer, RuntimeWorkHandler},
@@ -135,6 +138,52 @@ enum SessionGatewayProfile {
     Standalone,
 }
 
+enum StartupRecovery {
+    Immediate,
+    AfterHostReady,
+}
+
+struct RuntimeWorkHost {
+    handler: Arc<dyn RuntimeWorkHandler>,
+    event_hub: ExecutorEventHub,
+    device_route_id: Arc<Mutex<Option<String>>>,
+}
+
+impl RuntimeWorkHost {
+    fn new(
+        device_id: String,
+        device_type: &str,
+        connection: ConnectionSnapshot,
+        device_route_id: Arc<Mutex<Option<String>>>,
+        recovery: StartupRecovery,
+    ) -> Self {
+        let (event_sender, _) = broadcast::channel(super::RUNTIME_EVENT_BUFFER_CAPACITY);
+        let event_hub = ExecutorEventHub::new(event_sender);
+        event_hub.ensure_started();
+        let create_handler = match recovery {
+            StartupRecovery::Immediate => {
+                RuntimeWorkRpcHandler::with_event_sender_and_backend_connection
+            }
+            StartupRecovery::AfterHostReady => {
+                RuntimeWorkRpcHandler::with_event_sender_deferred_startup_recovery
+            }
+        };
+        let handler = create_handler(
+            device_id,
+            resolve_codex_binary(),
+            event_hub.raw_sender(),
+            Some(connection),
+            Some(device_route_id.clone()),
+        )
+        .with_connection_observation_device_type(device_type);
+        Self {
+            handler: Arc::new(handler),
+            event_hub,
+            device_route_id,
+        }
+    }
+}
+
 pub(super) type TransportFuture<'a, T> =
     Pin<Box<dyn Future<Output = Result<T, String>> + Send + 'a>>;
 pub type EventHandler =
@@ -219,6 +268,7 @@ where
             transport,
             SessionGatewayProfile::Standalone,
             None,
+            Arc::default(),
         )
     }
 
@@ -228,6 +278,7 @@ where
             transport,
             SessionGatewayProfile::AppSidecar,
             None,
+            Arc::default(),
         )
     }
 
@@ -235,33 +286,27 @@ where
         config: LocalBackendConfig,
         transport: T,
         session_gateway_profile: SessionGatewayProfile,
-        connection_snapshot: Option<crate::agents::model_gateway::ConnectionSnapshot>,
+        connection_snapshot: Option<ConnectionSnapshot>,
+        device_route_id: Arc<Mutex<Option<String>>>,
     ) -> Self {
-        let (runtime_event_tx, _) = broadcast::channel(super::RUNTIME_EVENT_BUFFER_CAPACITY);
-        let event_hub = ExecutorEventHub::new(runtime_event_tx.clone());
-        event_hub.ensure_started();
-        let device_route_id = Arc::new(Mutex::new(None));
         let connection_snapshot = connection_snapshot
             .unwrap_or_else(|| Arc::new(Mutex::new(connection_snapshot_from_config(&config))));
-        let runtime_work_handler: Arc<dyn RuntimeWorkHandler> = Arc::new(
-            RuntimeWorkRpcHandler::with_event_sender_and_backend_connection(
-                config.device_id.clone(),
-                resolve_codex_binary(),
-                runtime_event_tx,
-                Some(Arc::clone(&connection_snapshot)),
-                Some(device_route_id.clone()),
-            )
-            .with_connection_observation_device_type(&config.device_type),
+        let runtime = RuntimeWorkHost::new(
+            config.device_id.clone(),
+            &config.device_type,
+            connection_snapshot.clone(),
+            device_route_id,
+            StartupRecovery::Immediate,
         );
         Self::new_with_runtime_work_handler(
             config,
             transport,
-            runtime_work_handler,
-            event_hub,
+            runtime.handler,
+            runtime.event_hub,
             session_gateway_profile,
             Some(connection_snapshot),
         )
-        .with_device_route_id_slot(device_route_id)
+        .with_device_route_id_slot(runtime.device_route_id)
     }
 
     pub fn new_for_app_sidecar_with_shared_runtime_work_handler(
@@ -843,20 +888,13 @@ async fn local_app_ipc_server(config: DeviceConfig) -> Result<AppIpcServer, Stri
     let backend_config = LocalBackendConfig::from_device_config(config.clone());
     let app_ipc_device_id = app_ipc_sidecar_device_id(&backend_config);
     let runtime_instance_id = backend_config.runtime_instance_id.clone();
-    let (runtime_event_tx, _) = broadcast::channel(super::RUNTIME_EVENT_BUFFER_CAPACITY);
-    let event_hub = ExecutorEventHub::new(runtime_event_tx.clone());
-    event_hub.ensure_started();
-    let backend_connection_snapshot: Arc<Mutex<Option<ConnectionConfig>>> =
-        Arc::new(Mutex::new(None));
-    let device_route_id: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
-    let runtime_work_handler: Arc<dyn RuntimeWorkHandler> = Arc::new(
-        RuntimeWorkRpcHandler::with_event_sender_deferred_startup_recovery(
-            app_ipc_device_id.clone(),
-            resolve_codex_binary(),
-            runtime_event_tx.clone(),
-            Some(backend_connection_snapshot.clone()),
-            Some(device_route_id.clone()),
-        ),
+    let backend_connection_snapshot: ConnectionSnapshot = Arc::default();
+    let runtime = RuntimeWorkHost::new(
+        app_ipc_device_id.clone(),
+        "app",
+        backend_connection_snapshot.clone(),
+        Arc::default(),
+        StartupRecovery::AfterHostReady,
     );
     log_executor_event(
         "app IPC local endpoint startup",
@@ -867,10 +905,10 @@ async fn local_app_ipc_server(config: DeviceConfig) -> Result<AppIpcServer, Stri
     );
     let backend_connection = LocalBackendConnectionController::start_with_runtime(
         config,
-        runtime_work_handler.clone(),
-        event_hub.clone(),
+        runtime.handler.clone(),
+        runtime.event_hub.clone(),
         backend_connection_snapshot,
-        device_route_id.clone(),
+        runtime.device_route_id.clone(),
     )
     .await;
     log_executor_event(
@@ -883,8 +921,12 @@ async fn local_app_ipc_server(config: DeviceConfig) -> Result<AppIpcServer, Stri
     let server = AppIpcServer::new()
         .with_device_id(app_ipc_device_id)
         .with_runtime_instance_id(runtime_instance_id)
-        .with_device_route_id_slot(device_route_id)
-        .with_shared_runtime_work_handler(runtime_work_handler, runtime_event_tx, event_hub)
+        .with_device_route_id_slot(runtime.device_route_id)
+        .with_shared_runtime_work_handler(
+            runtime.handler,
+            runtime.event_hub.raw_sender(),
+            runtime.event_hub,
+        )
         .with_backend_connection_handler(backend_connection);
     log_executor_event(
         "app IPC local endpoint startup",
@@ -934,49 +976,19 @@ fn connection_snapshot_from_config(config: &LocalBackendConfig) -> Option<Connec
     })
 }
 
-fn normalize_local_task_request(request: &mut ExecutionRequest, config: &LocalBackendConfig) {
-    if request.is_local_project() {
-        request.clear_backend_credentials();
-        if request.device_id.as_deref().unwrap_or("").trim().is_empty() {
-            request.device_id = Some(config.device_id.clone());
-        }
-        return;
-    }
-    if request
-        .backend_url
-        .as_deref()
-        .unwrap_or("")
-        .trim()
-        .is_empty()
-    {
-        request.backend_url = Some(config.backend_url.clone());
-    }
-    let personal_credentials = !request.project_group_execution();
-    if personal_credentials
-        && request
-            .auth_token
-            .as_deref()
-            .unwrap_or("")
-            .trim()
-            .is_empty()
-    {
-        request.auth_token = Some(config.auth_token.clone());
-    }
-    if personal_credentials
-        && request
-            .runtime_auth_token
-            .as_deref()
-            .unwrap_or("")
-            .trim()
-            .is_empty()
-        && !config.runtime_auth_token.trim().is_empty()
-    {
-        request.runtime_auth_token = Some(config.runtime_auth_token.clone());
-    }
+fn bind_socket_task_connection(
+    request: &mut ExecutionRequest,
+    device_id: &str,
+    mut connection: ConnectionConfig,
+) {
     if request.device_id.as_deref().unwrap_or("").trim().is_empty() {
-        request.device_id = Some(config.device_id.clone());
+        request.device_id = Some(device_id.to_owned());
     }
-    crate::agents::bind_backend_model_gateway(request, &config.backend_url);
+    RuntimeWorkRpcHandler::bind_execution_connection(request, || {
+        connection.auth_token = config::normalize_token(&connection.auth_token);
+        connection.runtime_auth_token = config::normalize_token(&connection.runtime_auth_token);
+        Some(connection)
+    });
 }
 
 fn runtime_error_response(error: AppIpcError) -> Value {

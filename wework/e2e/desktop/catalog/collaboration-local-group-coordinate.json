@@ -3,7 +3,11 @@
   "order": 58000,
   "scenario": "./scenarios/collaboration-local-group-coordinate.scenario.mjs",
   "scenarioOnly": true,
-  "paths": ["wework/e2e/desktop/modules/local-personal-team-adoption.mjs"],
+  "paths": [
+    "wework/e2e/desktop/modules/local-personal-team-adoption.mjs",
+    "wework/e2e/desktop/modules/collaboration-group-story.mjs",
+    "wework/e2e/desktop/modules/workspace-agent-setup.mjs"
+  ],
   "ci": {
     "core": {
       "order": 51000,

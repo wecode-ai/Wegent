@@ -257,8 +257,6 @@ export interface WorkbenchServices {
       ) => Promise<{ taskId: string }>
       getRuntimeTask?: ExecutorClient['runtime']['getRuntimeTask']
     }
-  /** Backend-free execution ports for locally owned projects in a connected workbench. */
-  localExecutionServices?: Pick<WorkbenchServices, 'runtimeWorkApi' | 'deviceApi'>
   composerCatalogApi?: Pick<ReturnType<typeof createRuntimeComposerApi>, 'readCatalog'>
   pluginApi?: ProjectPluginCatalogApi
   projectDevicePluginApi?: (deviceId: string) => ProjectDevicePluginApi

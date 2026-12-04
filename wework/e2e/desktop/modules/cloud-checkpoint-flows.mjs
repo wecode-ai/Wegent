@@ -1,3 +1,9 @@
+import {
+  verifyExecutorAttachmentLifecycle,
+  verifyExecutorConversationEditing,
+  verifyExecutorGoalLifecycle,
+  verifyExecutorResilience,
+} from './executor-checkpoint-flows.mjs'
 import { clickDrawerWithNativeMouse } from './project-create-test-utils.mjs'
 import { createDesktopScenario as createSubagentInterruption } from '../scenarios/streaming-subagent-interruption.scenario.mjs'
 import { waitForRestoredTranscript } from './transcript-restoration.mjs'
@@ -30,23 +36,20 @@ import { createTemporaryChatFilePreview } from './temporary-chat-file-preview.mj
 import { verifyProjectMenuAttachment } from '../scenarios/temporary-chat.scenario.mjs'
 import { basename, dirname } from 'node:path'
 
-import { verifyShortConversationLayout } from './conversation-layout.mjs'
-
-import {
-  verifyForegroundGuidanceScroll,
-  verifyLastUserMessageEdit,
-  verifyPausedQueueLifecycle,
-} from './conversation-navigation.mjs'
+import { verifyForegroundGuidanceScroll } from './conversation-navigation.mjs'
 
 import {
   setMatrixUpstreamProtocol,
   verifyCloudProjectFlow,
   verifyConnectedModelsOnLocalExecution,
   verifyModelProtocolMatrix,
-  verifyRetryFailureRestoration,
 } from './desktop-build-flows.mjs'
 
-import { WORKTREE_CHECKPOINTS, verifyCloudWorktreeCheckpoint } from './cloud-worktree-flows.mjs'
+import {
+  WORKTREE_CHECKPOINTS,
+  selectExecutionMode,
+  verifyCloudWorktreeCheckpoint,
+} from './cloud-worktree-flows.mjs'
 import { verifyCloudDeviceLifecycleFlow } from './cloud-device-lifecycle-flow.mjs'
 import {
   verifyCloudSidebarGitClone,
@@ -65,21 +68,11 @@ import {
 } from './cloud-attachment-flow.mjs'
 
 import {
-  verifyActiveGoalIdleUnreadLifecycle,
-  verifyBusyTurnGoalHandoff,
   verifyCloudGoalRestartRecoveryLifecycle,
   verifyTaskSupervisorLifecycle,
 } from './goal-flows.mjs'
 
-import { verifyPastedZipAttachment } from './path-attachment-flows.mjs'
-
-import {
-  verifyAnthropicEmptyResponseRecovery,
-  verifyFollowUpSendRejectionNotice,
-  verifyModelServiceConnectionError,
-  verifyRateLimitRecovery,
-  verifyReconnectRecovery,
-} from './resilience-flows.mjs'
+import { verifyAnthropicEmptyResponseRecovery } from './resilience-flows.mjs'
 
 import {
   ACTIVE_COMPOSER_SELECTOR,
@@ -92,10 +85,11 @@ import {
   PLUGIN_CREATOR_COMPLETION_TEXT,
   PLUGIN_CREATOR_PROMPT,
   DEFAULT_STEP_TIMEOUT_MS,
-  SELECTED_DESKTOP_SEGMENT,
   WORKBENCH_READY_TIMEOUT_MS,
   assert,
   createSingleRootLocalProject,
+  openProjectConversation,
+  submitProjectFolder,
   FRESH_CHAT_PROMPT,
   FRESH_CHAT_COMPLETION_TEXT,
   fetchJson,
@@ -110,12 +104,7 @@ import {
 
 import { verifyBackgroundCompletionRestore } from './task-state-flows.mjs'
 
-import {
-  openTaskBrowser,
-  verifyAttachmentComposerClearsOnSubmit,
-  verifyAttachmentOnlySidebarLifecycle,
-  verifyBackgroundTaskWindowLifecycle,
-} from './window-attachment-flows.mjs'
+import { openTaskBrowser, verifyBackgroundTaskWindowLifecycle } from './window-attachment-flows.mjs'
 
 import {
   captureVerificationScreenshot,
@@ -191,17 +180,17 @@ export async function createCloudProjectFixture(
     join(resultDir, 'cloud-executor-home'),
     'The cloud checkpoint folder picker did not load the remote executor home'
   )
-  await control.command('fill', '[data-testid="device-folder-path-input"]', {
-    value: workspacePath,
+  await submitProjectFolder(control, workspacePath, {
+    activatePath: 'press',
+    waitForPath: (control, expectedPath) =>
+      waitForControlValue(
+        control,
+        '[data-testid="device-folder-path-input"]',
+        expectedPath,
+        'The cloud checkpoint folder picker did not retain the workspace path'
+      ),
+    confirmOptions: {},
   })
-  await control.command('press', '[data-testid="device-folder-path-input"]', { key: 'Enter' })
-  await waitForControlValue(
-    control,
-    '[data-testid="device-folder-path-input"]',
-    workspacePath,
-    'The cloud checkpoint folder picker did not retain the workspace path'
-  )
-  await control.command('clickWhenEnabled', '[data-testid="confirm-device-folder-picker-button"]')
   await control.command('waitFor', '[data-testid="standalone-folder-project-dialog"]', {
     visible: false,
     timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
@@ -247,14 +236,12 @@ export async function openCloudProjectConversation(
   modelId = DEFAULT_MODEL_ID,
   modelLabel = DEFAULT_MODEL_LABEL
 ) {
-  await control.command(
-    'clickWhenEnabled',
-    `${projectRowSelector} [data-testid="project-new-conversation-button"]`,
-    { timeoutMs: DEFAULT_STEP_TIMEOUT_MS }
-  )
-  await control.command('waitFor', ACTIVE_COMPOSER_SELECTOR, {
-    stableMs: COMPOSER_READY_STABILITY_MS,
-    timeoutMs: WORKBENCH_READY_TIMEOUT_MS,
+  await openProjectConversation(control, projectRowSelector, {
+    actionOptions: { timeoutMs: DEFAULT_STEP_TIMEOUT_MS },
+    composerOptions: {
+      stableMs: COMPOSER_READY_STABILITY_MS,
+      timeoutMs: WORKBENCH_READY_TIMEOUT_MS,
+    },
   })
   await selectE2EModel(control, modelId, modelLabel)
 }
@@ -787,6 +774,7 @@ async function verifyCloudCheckpoint({
   app,
   appBundlePath,
   appIdentifier,
+  checkpoint,
   cloudEnvironment,
   cloudHistorySearch,
   codexHome,
@@ -797,8 +785,6 @@ async function verifyCloudCheckpoint({
   setPhase,
   workspacePath,
 }) {
-  const checkpoint = SELECTED_DESKTOP_SEGMENT
-  assert.ok(checkpoint, 'Cloud checkpoint execution requires --segment')
   assert.ok(
     CLOUD_CHECKPOINTS.includes(checkpoint),
     `Desktop checkpoint "${checkpoint}" is not registered for cloud execution`
@@ -969,6 +955,16 @@ async function verifyCloudCheckpoint({
   const remoteExecutorLogPath = cloudEnvironment.remoteExecutorLogPath
 
   const newChatSelector = `${projectRowSelector} [data-testid="project-new-conversation-button"]`
+  const openConversation = () => control.command('clickWhenEnabled', newChatSelector)
+  const openConversationWithModel = async () => {
+    await openConversation()
+    await selectE2EModel(control)
+  }
+  const withProjectRuntime = verify =>
+    withCloudRuntimeRequest(cloudEnvironment, request =>
+      verify((method, params) => request(method, params, CLOUD_DEVICE_ID))
+    )
+  const requestProjectRuntime = (method, params) => withProjectRuntime(rpc => rpc(method, params))
   const verifySubmittedTask = () => readCloudProjectTask(control, cloudEnvironment, workspacePath)
   const verifyTaskOwner = async taskId => {
     const address = await verifySubmittedTask()
@@ -988,32 +984,49 @@ async function verifyCloudCheckpoint({
     case 'cloud-worktree-create':
     case 'cloud-worktree-queued-cancel':
     case 'cloud-worktree-tools':
-    case 'cloud-worktree-archive-restore':
+    case 'cloud-worktree-archive-restore': {
+      const executorHome = dirname(cloudEnvironment.remoteCodexHome)
+      const deviceId = CLOUD_DEVICE_ID
       await verifyCloudWorktreeCheckpoint({
         checkpoint,
         cloudEnvironment,
         composerSelector,
         control,
+        deviceId,
+        runtimeWorkDirectory: join(executorHome, 'runtime-work'),
         projectRowSelector,
         projectUiId,
         setPhase,
         workspacePath,
       })
       if (checkpoint === 'cloud-worktree-archive-restore') {
-        await withCloudRuntimeRequest(cloudEnvironment, async request => {
-          const rpc = (method, params) => request(method, params, CLOUD_DEVICE_ID)
-          const options = {
-            executorHome: dirname(cloudEnvironment.remoteCodexHome),
+        await withProjectRuntime(async rpc => {
+          const owner = {
+            executorHome,
             codexSqliteHome: cloudEnvironment.remoteCodexHome,
+            rpc,
+            readTask: async taskId => (await rpc('runtime.tasks.get', { taskId })).task,
+            open: openConversation,
+            openAnother: openConversation,
+            async openWorkspace() {
+              await openConversation()
+              await selectExecutionMode(control, 'current_workspace')
+            },
+            verifySelected(selected) {
+              assert.equal(selected.deviceId, deviceId)
+            },
+            async selectWorktreeDevice() {
+              await control.command('waitFor', '[data-testid="worktrees-device-select"]')
+              await control.command('select', '[data-testid="worktrees-device-select"]', {
+                value: deviceId,
+              })
+            },
+          }
+          const options = {
             workspacePath,
             uiTimeoutMs: DEFAULT_STEP_TIMEOUT_MS,
             modelResponseTimeoutMs: WORKBENCH_READY_TIMEOUT_MS,
-            cloudProject: {
-              deviceId: CLOUD_DEVICE_ID,
-              rpc,
-              readTask: async taskId => (await rpc('runtime.tasks.get', { taskId })).task,
-              open: () => control.command('clickWhenEnabled', newChatSelector),
-            },
+            createOwner: () => owner,
           }
           for (const [phase, createScenario] of [
             ['cloud-archived-fork-cleanup', createArchivedForkCleanup],
@@ -1027,6 +1040,7 @@ async function verifyCloudCheckpoint({
         })
       }
       return
+    }
     case 'model-routing':
       setPhase('cloud-model-routing')
       await verifyModelProtocolMatrix({
@@ -1076,39 +1090,30 @@ async function verifyCloudCheckpoint({
       })
       return
     case 'goal-lifecycle': {
-      setPhase('cloud-goal-busy-handoff')
-      await verifyBusyTurnGoalHandoff({
-        newChatSelector,
-        verifyTaskOwner,
-        composerSelector,
-        control,
+      await verifyExecutorGoalLifecycle({
+        conversation: { newChatSelector, verifyTaskOwner, composerSelector, control },
         executorLogPath: remoteExecutorLogPath,
-      })
-      setPhase('cloud-goal-idle-unread')
-      await verifyActiveGoalIdleUnreadLifecycle({
-        newChatSelector,
-        verifyTaskOwner,
-        composerSelector,
-        control,
-        executorLogPath: remoteExecutorLogPath,
-      })
-      setPhase('cloud-goal-restart-recovery')
-      await verifyCloudGoalRestartRecoveryLifecycle({
-        newChatSelector,
-        verifyTaskOwner,
-        composerSelector,
-        control,
-        executorProcessId: cloudEnvironment.remoteExecutor.pid,
-        restartDesktopApp,
+        restart: () =>
+          verifyCloudGoalRestartRecoveryLifecycle({
+            newChatSelector,
+            verifyTaskOwner,
+            composerSelector,
+            control,
+            executorProcessId: cloudEnvironment.remoteExecutor.pid,
+            restartDesktopApp,
+          }),
+        setPhase,
+        phases: {
+          busyHandoff: 'cloud-goal-busy-handoff',
+          idleUnread: 'cloud-goal-idle-unread',
+          restartRecovery: 'cloud-goal-restart-recovery',
+        },
       })
       setPhase('cloud-stopped-goal-resume-route')
       const story = createGoalResumeRouteStory()
       await withScenario(story, () =>
         story.verify(control, {
-          async openProject() {
-            await control.command('clickWhenEnabled', newChatSelector)
-            await selectE2EModel(control)
-          },
+          openProject: openConversationWithModel,
           async restart() {
             await cloudEnvironment.restartCloudExecutor()
             const readyCount = control.readyCount
@@ -1119,10 +1124,7 @@ async function verifyCloudCheckpoint({
               'Wework did not reconnect after reloading the stopped cloud Goal'
             )
           },
-          rpc: (method, params) =>
-            withCloudRuntimeRequest(cloudEnvironment, request =>
-              request(method, params, CLOUD_DEVICE_ID)
-            ),
+          rpc: requestProjectRuntime,
           verifyTask: verifyTaskOwner,
         })
       )
@@ -1132,29 +1134,20 @@ async function verifyCloudCheckpoint({
         cloud: {
           codexHome: cloudEnvironment.remoteCodexHome,
           verifyLateGuidance: address => verifyCloudLateGuidance(cloudEnvironment, address),
-          async openProject() {
-            await control.command('clickWhenEnabled', newChatSelector)
-            await selectE2EModel(control)
-          },
-          rpc: (method, params) =>
-            withCloudRuntimeRequest(cloudEnvironment, request =>
-              request(method, params, CLOUD_DEVICE_ID)
-            ),
+          openProject: openConversationWithModel,
+          rpc: requestProjectRuntime,
           readTask: verifySubmittedTask,
         },
       })
       await withScenario(guidance, () => guidance.verify(control))
       setPhase('cloud-manual-goal-state-sync')
-      await withCloudRuntimeRequest(cloudEnvironment, async request => {
+      await withProjectRuntime(async rpc => {
         const stateSync = createGoalStateSync({
           workspacePath,
           uiTimeoutMs: DEFAULT_STEP_TIMEOUT_MS,
           cloudProject: {
-            async openProject() {
-              await control.command('clickWhenEnabled', newChatSelector)
-              await selectE2EModel(control)
-            },
-            rpc: (method, params) => request(method, params, CLOUD_DEVICE_ID),
+            openProject: openConversationWithModel,
+            rpc,
             readTask: verifySubmittedTask,
           },
         })
@@ -1173,36 +1166,28 @@ async function verifyCloudCheckpoint({
       })
       return
     case 'resilience': {
-      setPhase('cloud-send-rejection')
-      await verifyFollowUpSendRejectionNotice({ composerSelector, control })
-      await verifySubmittedTask()
-      setPhase('cloud-queue-management')
-      await verifyPausedQueueLifecycle({
-        composerSelector,
-        control,
-        newChatSelector,
-        verifySubmittedTask,
+      await verifyExecutorResilience({
+        conversation: { composerSelector, control, newChatSelector, verifySubmittedTask },
+        setPhase,
+        phases: {
+          rejection: 'cloud-send-rejection',
+          queue: 'cloud-queue-management',
+          retry: 'cloud-retry',
+          rateLimit: 'cloud-rate-limit',
+          connectionError: 'cloud-model-service-connection-error',
+          reconnect: 'cloud-reconnect',
+        },
+        afterRejection: verifySubmittedTask,
+        afterRetry: verifySubmittedTask,
+        async afterContinuation(retryTask, phase) {
+          const task = await verifySubmittedTask()
+          assert.equal(
+            task.taskId,
+            retryTask.taskId,
+            `The ${phase} turn changed its cloud conversation`
+          )
+        },
       })
-      setPhase('cloud-retry')
-      await verifyRetryFailureRestoration(control, composerSelector)
-      const retryTask = await verifySubmittedTask()
-      const verifyContinuingTask = async phase => {
-        const task = await verifySubmittedTask()
-        assert.equal(
-          task.taskId,
-          retryTask.taskId,
-          `The ${phase} turn changed its cloud conversation`
-        )
-      }
-      setPhase('cloud-rate-limit')
-      await verifyRateLimitRecovery({ composerSelector, control })
-      await verifyContinuingTask('rate limit recovery')
-      setPhase('cloud-model-service-connection-error')
-      await verifyModelServiceConnectionError({ composerSelector, control })
-      await verifyContinuingTask('model connection failure')
-      setPhase('cloud-reconnect')
-      await verifyReconnectRecovery({ composerSelector, control })
-      await verifyContinuingTask('stream reconnect')
       setPhase('cloud-anthropic-empty')
       await verifyAnthropicEmptyResponseRecovery({ composerSelector, control, newChatSelector })
       await verifySubmittedTask()
@@ -1251,8 +1236,7 @@ async function verifyCloudCheckpoint({
         control.setDesktopScenario(desktopScenario)
       }
       setPhase('cloud-command-approval')
-      await control.command('clickWhenEnabled', newChatSelector)
-      await selectE2EModel(control)
+      await openConversationWithModel()
       await verifyRiskyCommandApproval(control, workspacePath, verifyTaskOwner)
       setPhase('cloud-subagent-command-approval')
       const childApproval = createSubagentCommandApproval({
@@ -1264,7 +1248,7 @@ async function verifyCloudCheckpoint({
       setPhase('cloud-subagent-mcp-approval')
       const childMcpApproval = createSubagentMcpApproval({
         uiTimeoutMs: DEFAULT_STEP_TIMEOUT_MS,
-        openCloudConversation: () => control.command('clickWhenEnabled', newChatSelector),
+        openCloudConversation: openConversation,
         readCloudTask: verifySubmittedTask,
       })
       await withScenario(childMcpApproval, () => childMcpApproval.verify(control))
@@ -1283,10 +1267,7 @@ async function verifyCloudCheckpoint({
         uiTimeoutMs: DEFAULT_STEP_TIMEOUT_MS,
         modelResponseTimeoutMs: WORKBENCH_READY_TIMEOUT_MS,
         cloud: {
-          async openProject() {
-            await control.command('clickWhenEnabled', newChatSelector)
-            await selectE2EModel(control)
-          },
+          openProject: openConversationWithModel,
           readTask: readCloudTask,
           async interrupt({ taskId }) {
             await cloudEnvironment.restartCloudExecutor()
@@ -1317,25 +1298,19 @@ async function verifyCloudCheckpoint({
       return
     }
     case 'conversation-state': {
-      setPhase('cloud-short-conversation')
-      control.setScenario('fresh_chat')
-      await control.command('clickWhenEnabled', newChatSelector)
-      await selectE2EModel(control)
-      const otherTaskRowTestId = await verifyShortConversationLayout({
-        newChatSelector,
-        verifySubmittedTask,
-        composerSelector,
-        control,
-        restartDesktopApp,
+      const otherTaskRowTestId = await verifyExecutorConversationEditing({
+        conversation: {
+          newChatSelector,
+          verifySubmittedTask,
+          composerSelector,
+          control,
+          restartDesktopApp,
+        },
+        phases: { open: 'cloud-short-conversation', edit: 'cloud-edit-last-user-message' },
+        setPhase,
+        open: openConversationWithModel,
+        afterEdit: (_previousRow, editedTaskId) => verifyTaskOwner(editedTaskId),
       })
-      setPhase('cloud-edit-last-user-message')
-      const editedTaskId = await verifyLastUserMessageEdit({
-        composerSelector,
-        control,
-        restartDesktopApp,
-        newChatSelector,
-      })
-      await verifyTaskOwner(editedTaskId)
       setPhase('cloud-background-completion-restore')
       await verifyBackgroundCompletionRestore({
         composerSelector,
@@ -1362,8 +1337,7 @@ async function verifyCloudCheckpoint({
       )
       await verifyCloudLateGuidance(cloudEnvironment, address)
       setPhase('cloud-compaction-recovery')
-      await control.command('clickWhenEnabled', newChatSelector)
-      await selectE2EModel(control)
+      await openConversationWithModel()
       const interrupted = createInterruptedCompactionScenario({
         uiTimeoutMs: DEFAULT_STEP_TIMEOUT_MS,
         modelResponseTimeoutMs: WORKBENCH_READY_TIMEOUT_MS,
@@ -1400,8 +1374,7 @@ async function verifyCloudCheckpoint({
       setPhase('cloud-conversation-mention')
       await desktopScenario.verify(control)
       setPhase('cloud-mcp-app-session-and-tool-recovery')
-      await withCloudRuntimeRequest(cloudEnvironment, async request => {
-        const rpc = (method, params) => request(method, params, CLOUD_DEVICE_ID)
+      await withProjectRuntime(async rpc => {
         const mcp = createMcpApps({
           resultDir,
           workspacePath,
@@ -1411,7 +1384,7 @@ async function verifyCloudCheckpoint({
             rpc,
             verifyTaskOwner,
             verifyCurrentTask: verifySubmittedTask,
-            open: () => control.command('clickWhenEnabled', newChatSelector),
+            open: openConversation,
           },
         })
         const codexHome = cloudEnvironment.remoteCodexHome
@@ -1429,8 +1402,7 @@ async function verifyCloudCheckpoint({
         }
       })
       setPhase('cloud-mcp-resume-recovery')
-      await withCloudRuntimeRequest(cloudEnvironment, async request => {
-        const rpc = (method, params) => request(method, params, CLOUD_DEVICE_ID)
+      await withProjectRuntime(async rpc => {
         const recovery = createMcpResumeRecovery({
           resultDir,
           workspacePath,
@@ -1441,7 +1413,7 @@ async function verifyCloudCheckpoint({
             rpc,
             executorBinary: cloudEnvironment.executorBinary,
             executorLogPath: remoteExecutorLogPath,
-            open: () => control.command('clickWhenEnabled', newChatSelector),
+            open: openConversation,
             readTaskAddress: verifySubmittedTask,
           },
         })
@@ -1495,23 +1467,16 @@ async function verifyCloudCheckpoint({
       setPhase('cloud-project-chooser')
       await verification.prepareConversation()
       await verifyProjectMenuAttachment(control, DEFAULT_STEP_TIMEOUT_MS)
-      setPhase('cloud-attachment-submit-cleanup')
-      await verifyAttachmentComposerClearsOnSubmit({ composerSelector, control })
-      await verification.verifySubmittedTask()
-      setPhase('cloud-attachment-sidebar')
-      await verifyAttachmentOnlySidebarLifecycle({
-        app,
-        appBundlePath,
-        appIdentifier,
-        composerSelector,
-        control,
-        ...verification,
-        workspacePath,
-      })
-      setPhase('cloud-pasted-zip')
-      await verifyPastedZipAttachment({
-        composerSelector,
-        control,
+      await verifyExecutorAttachmentLifecycle({
+        conversation: { composerSelector, control },
+        sidebar: { app, appBundlePath, appIdentifier, ...verification, workspacePath },
+        phases: {
+          submit: 'cloud-attachment-submit-cleanup',
+          sidebar: 'cloud-attachment-sidebar',
+          pastedZip: 'cloud-pasted-zip',
+        },
+        setPhase,
+        beforeSidebar: verification.verifySubmittedTask,
         prepareConversation: verification.prepareConversation,
       })
       const menuTask = await verification.verifySubmittedTask()
@@ -1546,7 +1511,6 @@ async function verifyCloudCheckpoint({
       return
     }
     case 'browser-multi-tabs':
-    case 'embedded-browser':
     case 'connector-oauth':
       assert.ok(desktopScenario, `${checkpoint} requires its desktop scenario module`)
       setPhase(`cloud-${checkpoint}`)
@@ -1557,4 +1521,4 @@ async function verifyCloudCheckpoint({
   }
 }
 
-export { CLOUD_CHECKPOINTS, verifyCloudCheckpoint }
+export { verifyCloudCheckpoint }

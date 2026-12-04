@@ -1,16 +1,13 @@
-import { selectExecutionMode } from '../modules/cloud-worktree-flows.mjs'
 import assert from 'node:assert/strict'
 import { seedHistoryRetention } from '../modules/history-retention.mjs'
-import { createSingleRootLocalProject, selectE2EModel } from '../modules/shared.mjs'
-import { requestExecutor } from '../modules/executor-rpc.mjs'
-import { createSse, streamingTextEvents } from '../modules/response-protocol.mjs'
 import {
-  findRuntimeWorkTask,
-  waitForCompletedOwnerTaskThread,
-} from '../modules/runtime-task-evidence.mjs'
+  archivedCleanupModel,
+  archivedDeleteButton,
+  localArchivedCleanupOwner,
+  removeArchivedTask,
+  startArchivedCleanupTask,
+} from '../modules/archived-cleanup-owner.mjs'
 
-const ACTIVE = '[data-workspace-tab-content][aria-hidden="false"]'
-const INPUT = `${ACTIVE} [data-testid="chat-message-input"]`
 const ANSWER = 'ARCHIVED_FORK_CLEANUP_READY'
 const CHAIN_LENGTH = 5
 
@@ -67,57 +64,38 @@ export function createDesktopScenario({
   workspacePath,
   uiTimeoutMs,
   modelResponseTimeoutMs,
-  cloudProject,
+  createOwner = control =>
+    localArchivedCleanupOwner({
+      control,
+      workspacePath,
+      projectName: '归档分叉清理验证',
+      uiTimeoutMs,
+      executorHome,
+      codexSqliteHome,
+    }),
 }) {
   return {
-    async handleHttp(request, response, url) {
-      if (request.method !== 'POST' || !['/responses', '/v1/responses'].includes(url.pathname))
-        return false
-      for await (const _chunk of request) {
-        /* Drain the real model request. */
-      }
-      const events = streamingTextEvents(`archive-fork-${Date.now()}`, ANSWER, 'final_answer')
-      response.writeHead(200, { 'Content-Type': 'text/event-stream' })
-      response.end(createSse([...events.start, ...events.finish]))
-      return true
-    },
+    handleHttp: archivedCleanupModel('archive-fork', ANSWER),
     async verify(control) {
-      const rpc =
-        cloudProject?.rpc ??
-        ((method, params) => requestExecutor(control, method, params, uiTimeoutMs))
-      const readTask =
-        cloudProject?.readTask ??
-        (async taskId =>
-          findRuntimeWorkTask(
-            JSON.parse(await control.command('getLocalRuntimeWork', 'body')),
-            taskId
-          ))
-      if (cloudProject) {
-        await cloudProject.open()
-        await selectExecutionMode(control, 'current_workspace')
-      } else {
-        await createSingleRootLocalProject(control, workspacePath, '归档分叉清理验证')
-      }
-      await control.command('waitFor', INPUT)
-      await selectE2EModel(control)
-      await control.command('fill', INPUT, { value: 'Reply ARCHIVED_FORK_CLEANUP_READY.' })
-      await control.command('waitFor', `${ACTIVE} [data-testid="send-message-button"]`, {
-        enabled: true,
-        timeoutMs: uiTimeoutMs,
+      const owner = createOwner(control)
+      const { rpc, readTask } = owner
+      await owner.openWorkspace()
+      const selected = await startArchivedCleanupTask({
+        control,
+        owner,
+        prompt: 'Reply ARCHIVED_FORK_CLEANUP_READY.',
+        answer: ANSWER,
+        uiTimeoutMs,
+        modelResponseTimeoutMs,
       })
-      await control.command('press', INPUT, { key: 'Enter' })
-      await control.command('waitFor', `${ACTIVE} [data-testid="message-assistant"]`, {
-        text: ANSWER,
-        timeoutMs: modelResponseTimeoutMs,
-      })
-
-      const debug = JSON.parse(await control.command('getWorkbenchDebugSnapshot', 'body'))
-      const selected = debug.workbench.currentRuntimeTask
-      if (cloudProject) assert.equal(selected.deviceId, cloudProject.deviceId)
-      const threadId = await waitForCompletedOwnerTaskThread(readTask, selected.taskId, uiTimeoutMs)
+      const { threadId } = selected
       const rootTask = await waitForTask(readTask, selected.taskId, uiTimeoutMs)
       assert.equal(rootTask.workspacePath, workspacePath)
-      const retention = await seedHistoryRetention(executorHome, codexSqliteHome, threadId)
+      const retention = await seedHistoryRetention(
+        owner.executorHome,
+        owner.codexSqliteHome,
+        threadId
+      )
       const chain = [
         {
           deviceId: selected.deviceId,
@@ -169,17 +147,9 @@ export function createDesktopScenario({
       )
 
       await control.command('navigate', 'body', { value: '/settings/archived-conversations' })
-      const deleteSelectors = chain.map(task => {
-        const suffix = `${task.deviceId}-${task.taskId}`.replace(/[^a-zA-Z0-9_-]/g, '-')
-        return `[data-testid="archived-delete-button-${suffix}"]`
-      })
+      const deleteSelectors = chain.map(archivedDeleteButton)
       const [parentDelete] = deleteSelectors
-      await control.command('waitFor', parentDelete)
-      await control.command('click', parentDelete)
-      await control.command(
-        'click',
-        '[data-testid="archived-delete-confirm-dialog-confirm-button"]'
-      )
+      await removeArchivedTask(control, parentDelete)
       await control.command('waitFor', '[data-testid="archived-operation-error"]', {
         text: 'forked history still references it',
         timeoutMs: uiTimeoutMs,

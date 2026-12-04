@@ -15,17 +15,21 @@ import {
   sendIssueReply,
   verifyExecutionActivityOrder,
 } from '../modules/issue-execution-activity-order.mjs'
+import { waitForIssueStatus } from '../modules/collaboration-cloud-story-checks.mjs'
 import { requestExecutor } from '../modules/executor-rpc.mjs'
 import { verifyLocalIssueAssigneeRecovery } from '../modules/local-issue-assignee-recovery.mjs'
 import {
   createLocalCollaborationProject,
-  configureFirstProjectExecutionEnvironment,
-  selectProjectRunnerModel,
   waitForTestIdByText,
   inCollaborationSidebar,
 } from '../modules/workspace-flows.mjs'
 import {
+  localWorkspaceAgentEditor,
   openWorkspaceAgentConfiguration,
+  prepareCollaborationProject,
+  submitCollaborationIssue,
+  submitWorkspaceAgent,
+  verifyAssignedAgentRunning,
   selectWorkspaceIssueAgent,
   waitForValue,
 } from '../modules/workspace-agent-setup.mjs'
@@ -96,16 +100,11 @@ async function addLocalAgent(control, timeoutMs) {
   await control.command('waitFor', '[data-testid="project-agent-wegent-team"]')
   await control.command('click', '[data-testid="project-agent-mode-create"]')
   await control.command('waitFor', '[data-testid="cloud-project-chat-agent-editor"]', { timeoutMs })
-  await control.command('fill', '[data-testid="cloud-project-chat-agent-display-name"]', {
-    value: AGENT,
-  })
-  await selectProjectRunnerModel(control, timeoutMs)
-  await control.command('click', '[data-testid="cloud-project-chat-agent-editor-advanced-toggle"]')
-  await control.command('fill', '[data-testid="cloud-project-chat-agent-system-prompt"]', {
-    value: `${MARKER}。你是直接执行成员，只完成用户分配的任务，不规划协作小组，不修改 Issue 状态。`,
-  })
-  await control.command('clickWhenEnabled', '[data-testid="cloud-project-chat-agent-save"]', {
+  await submitWorkspaceAgent(control, {
+    name: AGENT,
+    systemPrompt: `${MARKER}。你是直接执行成员，只完成用户分配的任务，不规划协作小组，不修改 Issue 状态。`,
     timeoutMs,
+    ...localWorkspaceAgentEditor(control, timeoutMs),
   })
   await control.command('waitFor', '[data-testid="cloud-project-chat-agent-editor"]', {
     visible: false,
@@ -127,22 +126,21 @@ async function addLocalAgent(control, timeoutMs) {
 
 async function createIssueAndAssignAgent(control, agentId, timeoutMs) {
   await selectCollaborationProjectView(control, CONTENT, 'board', timeoutMs)
-  await control.command('clickWhenEnabled', scoped('[data-testid="collaboration-issue-create"]'))
-  await control.command('fill', scoped('[data-testid="cloud-todo-title"]'), {
-    value: ASSIGNED_TASK,
-  })
-  await control.command('fill', scoped('[data-testid="cloud-todo-detail-description"]'), {
-    value: `${MARKER}。只读取本地环境并返回 ${RESULT}，不得调用管理类工具。`,
-  })
-  await selectWorkspaceIssueAgent(
-    control,
-    scoped('[data-testid="cloud-todo-create-assignee"]'),
-    agentId,
+  await submitCollaborationIssue(control, {
+    scoped,
+    title: ASSIGNED_TASK,
+    description: `${MARKER}。只读取本地环境并返回 ${RESULT}，不得调用管理类工具。`,
+    open: 'clickWhenEnabled',
     timeoutMs,
-    'create'
-  )
-  await control.command('clickWhenEnabled', scoped('[data-testid="cloud-todo-create-confirm"]'), {
-    timeoutMs,
+    async beforeSave() {
+      await selectWorkspaceIssueAgent(
+        control,
+        scoped('[data-testid="cloud-todo-create-assignee"]'),
+        agentId,
+        timeoutMs,
+        'create'
+      )
+    },
   })
   await control.command('waitFor', scoped('[data-testid="collaboration-issue-detail"]'), {
     text: ASSIGNED_TASK,
@@ -213,34 +211,6 @@ async function createIssueAndAssignAgent(control, agentId, timeoutMs) {
   assert.equal(runs.filter(candidate => candidate.loop_item_id === issue.id).length, 1)
   assert.equal(runs.find(candidate => candidate.loop_item_id === issue.id).agent_id, bindings[0].id)
   return { project, source }
-}
-
-async function waitForIssueStatus(control, expected, timeoutMs) {
-  const deadline = Date.now() + timeoutMs
-  let latest = null
-  while (Date.now() < deadline) {
-    latest = await control.command('getValue', scoped('[data-testid="cloud-todo-detail-status"]'))
-    if (latest === expected) return
-    await new Promise(resolve => setTimeout(resolve, 200))
-  }
-  assert.fail(`Issue status did not become ${expected}. Last value: ${latest}`)
-}
-
-async function waitForModelRequest(started, timeoutMs) {
-  let timer
-  try {
-    await Promise.race([
-      started,
-      new Promise((_, reject) => {
-        timer = setTimeout(
-          () => reject(new Error('Direct local Agent did not start a model request')),
-          timeoutMs
-        )
-      }),
-    ])
-  } finally {
-    clearTimeout(timer)
-  }
 }
 
 async function waitForModelRequestCount(requests, expected, timeoutMs) {
@@ -393,19 +363,28 @@ export async function createDesktopScenario({
         timeoutMs: uiTimeoutMs,
       })
       await control.command('click', '[data-testid="workspace-tab-select-fixed-board"]')
-      await createLocalCollaborationProject(control, CONTENT, PROJECT)
-      await configureFirstProjectExecutionEnvironment(control, CONTENT, uiTimeoutMs)
+      await prepareCollaborationProject(control, {
+        contentSelector: CONTENT,
+        createProject: () => createLocalCollaborationProject(control, CONTENT, PROJECT),
+        timeoutMs: uiTimeoutMs,
+      })
       const agentId = await addLocalAgent(control, uiTimeoutMs)
       const fixture = await createIssueAndAssignAgent(control, agentId, uiTimeoutMs)
 
-      await waitForModelRequest(modelStarted, modelResponseTimeoutMs)
-      await waitForIssueStatus(control, 'in_progress', modelResponseTimeoutMs)
-      await verifyExecutionActivityOrder(control, scoped, 'running', uiTimeoutMs)
+      await verifyAssignedAgentRunning(control, {
+        modelStarted,
+        modelTimeoutMs: modelResponseTimeoutMs,
+        timeoutMs: uiTimeoutMs,
+        scoped,
+        startFailure: 'Direct local Agent did not start a model request',
+        waitForRunning: () =>
+          waitForIssueStatus(control, scoped, 'in_progress', modelResponseTimeoutMs),
+      })
       await renameIssueWhileRunning(control, uiTimeoutMs)
       await captureScreenshot(control, 'local-agent-dispatch-01-running.png', CONTENT)
 
       releaseRequests.get('initial')?.()
-      await waitForIssueStatus(control, 'in_review', modelResponseTimeoutMs)
+      await waitForIssueStatus(control, scoped, 'in_review', modelResponseTimeoutMs)
       await control.command('waitFor', scoped('[data-testid="cloud-task-activity-list"]'), {
         text: RESULT,
         timeoutMs: modelResponseTimeoutMs,
@@ -558,7 +537,7 @@ export async function createDesktopScenario({
         ['initial', 'follow-up-one'],
         'The first Issue follow-up did not reuse the existing execution'
       )
-      await waitForIssueStatus(control, 'in_progress', modelResponseTimeoutMs)
+      await waitForIssueStatus(control, scoped, 'in_progress', modelResponseTimeoutMs)
 
       await sendIssueReply(control, scoped, activityId, FOLLOW_UP_TWO, uiTimeoutMs)
       await new Promise(resolve => setTimeout(resolve, 500))
@@ -574,7 +553,7 @@ export async function createDesktopScenario({
         false,
         'The queued Issue follow-up was exposed as a Runtime busy failure'
       )
-      await waitForIssueStatus(control, 'in_progress', modelResponseTimeoutMs)
+      await waitForIssueStatus(control, scoped, 'in_progress', modelResponseTimeoutMs)
       await captureScreenshot(control, 'local-agent-dispatch-05-follow-up-queued.png', CONTENT)
 
       releaseRequests.get('follow-up-one')?.()
@@ -584,9 +563,9 @@ export async function createDesktopScenario({
         ['initial', 'follow-up-one', 'follow-up-two'],
         'Queued Issue follow-ups did not execute in submission order'
       )
-      await waitForIssueStatus(control, 'in_progress', modelResponseTimeoutMs)
+      await waitForIssueStatus(control, scoped, 'in_progress', modelResponseTimeoutMs)
       releaseRequests.get('follow-up-two')?.()
-      await waitForIssueStatus(control, 'in_review', modelResponseTimeoutMs)
+      await waitForIssueStatus(control, scoped, 'in_review', modelResponseTimeoutMs)
       await control.command('waitFor', scoped('[data-testid="cloud-task-activity-list"]'), {
         text: FOLLOW_UP_TWO_RESULT,
         timeoutMs: modelResponseTimeoutMs,

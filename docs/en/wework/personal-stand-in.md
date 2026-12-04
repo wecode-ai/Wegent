@@ -275,6 +275,8 @@ Open **My assistants → select an assistant → Assistant details → Manage as
 
 When an assistant creates a Codex task for work you initiate, the task starts with the assigned assistant’s saved mode. Open the full task conversation to change its mode in the composer. The change takes effect starting with the next turn you submit. Resolve approvals for the current turn in their original cards. Existing delegations without a selection default to read-only. In an assistant’s Issue conversation, new turns you send use its configured default task permissions unless you set permissions for that conversation. Project assignments, automatic mentions, background follow-ups, and work triggered by connections or calendars use their own execution policies.
 
+For an Issue conversation created by a project event, the owning Executor stores the task permissions on whichever device runs the task. Open the original task, save **Full access → Review risky commands with AI**, and send a new turn in that conversation to use Codex AI review. Resolve operations already awaiting human confirmation in their original approval cards.
+
 Moving an assistant to another execution device resets its default task permissions to Read-only on the receiving device. Save the move, then open the assistant on that device to choose its default task permissions.
 
 <a id="stand-in-source-session-policy"></a>

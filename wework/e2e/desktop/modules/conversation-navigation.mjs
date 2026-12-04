@@ -264,38 +264,44 @@ async function verifyFollowUpMessageRestoration({
   control,
   projectRowSelector,
   taskRowTestId,
+  scenario = 'follow_up',
+  prompt = FOLLOW_UP_PROMPT,
+  completionText = FOLLOW_UP_COMPLETION_TEXT,
+  pendingScreenshot = 'follow-up-message-pending',
+  completedScreenshot = 'follow-up-message-completed',
+  submit = () => sendPromptUntilScenarioRequest(control, composerSelector, prompt, scenario),
+  verifyStreaming,
+  release = () => control.releaseFollowUpResponse(),
+  reopen,
+  verifySettled,
+  verifyCompleted = request =>
+    assert.ok(
+      JSON.stringify(request.body).includes(prompt),
+      'The follow-up request did not preserve the user prompt'
+    ),
 }) {
-  control.setScenario('follow_up')
-  const followUpRequest = await sendPromptUntilScenarioRequest(
-    control,
-    composerSelector,
-    FOLLOW_UP_PROMPT,
-    'follow_up'
-  )
+  control.setScenario(scenario)
+  const followUpRequest = await submit()
+  const streamedAssistantText = await verifyStreaming?.()
+  const navigation = { control, projectRowSelector, taskRowTestId, userText: prompt }
   await verifyUserMessageNavigation({
-    control,
-    projectRowSelector,
-    screenshotPrefix: 'follow-up-message-pending',
-    taskRowTestId,
-    userText: FOLLOW_UP_PROMPT,
+    ...navigation,
+    assistantText: streamedAssistantText,
+    screenshotPrefix: pendingScreenshot,
   })
-  control.releaseFollowUpResponse()
+  release()
+  await reopen?.()
   await control.command('waitFor', '[data-testid="message-assistant"]', {
-    text: FOLLOW_UP_COMPLETION_TEXT,
+    text: completionText,
     timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
   })
+  await verifySettled?.()
   await verifyUserMessageNavigation({
-    assistantText: FOLLOW_UP_COMPLETION_TEXT,
-    control,
-    projectRowSelector,
-    screenshotPrefix: 'follow-up-message-completed',
-    taskRowTestId,
-    userText: FOLLOW_UP_PROMPT,
+    ...navigation,
+    assistantText: completionText,
+    screenshotPrefix: completedScreenshot,
   })
-  assert.ok(
-    JSON.stringify(followUpRequest.body).includes(FOLLOW_UP_PROMPT),
-    'The follow-up request did not preserve the user prompt'
-  )
+  await verifyCompleted(followUpRequest)
 }
 
 async function verifyQueuedFollowUpNavigation({
@@ -1575,8 +1581,26 @@ function assertLatestScenarioRequestContains(control, scenario, prompt, message)
   assert.equal(latestModelInputText(request.body).includes(prompt), true, message)
 }
 
+function queueTaskAddress(snapshot) {
+  return snapshot.pane?.currentRuntimeTask ?? snapshot.workbench?.currentRuntimeTask
+}
+
+async function readActiveQueuedTask(control) {
+  const snapshot = await waitForWorkbenchDebugState(
+    control,
+    state => Boolean(queueTaskAddress(state)?.taskId),
+    'The queued conversation did not expose its task identity'
+  )
+  return queueTaskAddress(snapshot)
+}
+
 async function verifyPausedQueueLifecycle(options) {
-  const { composerSelector, control } = options
+  const {
+    composerSelector,
+    control,
+    newChatSelector = '[data-testid="new-chat-button"]',
+    verifySubmittedTask = () => readActiveQueuedTask(control),
+  } = options
   control.setScenario('queue_management')
 
   const directRequestOffset = await startPausedQueueCase({
@@ -1642,13 +1666,11 @@ async function verifyPausedQueueLifecycle(options) {
     directRequestOffset + 2,
     'The next queued message was sent before the active queued turn started'
   )
-  const backgroundTask = await options.verifySubmittedTask?.()
-  if (backgroundTask) {
-    await control.command('clickWhenEnabled', options.newChatSelector)
-    await control.command('waitFor', '[data-testid="desktop-empty-composer-frame"]', {
-      timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
-    })
-  }
+  const backgroundTask = await verifySubmittedTask()
+  await control.command('clickWhenEnabled', newChatSelector)
+  await control.command('waitFor', '[data-testid="desktop-empty-composer-frame"]', {
+    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+  })
   control.releaseQueueManagementFirstResponse()
   await withTimeout(
     control.awaitScenarioRequestCount(
@@ -1659,32 +1681,28 @@ async function verifyPausedQueueLifecycle(options) {
     QUEUE_MANAGEMENT_REQUEST_TIMEOUT_MS,
     'The resumed queue did not drain in its visible order'
   )
-  if (backgroundTask) {
-    await control.command('waitFor', '[data-testid="desktop-empty-composer-frame"]', {
+  await control.command('waitFor', '[data-testid="desktop-empty-composer-frame"]', {
+    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+  })
+  const taskRow = `runtime-local-task-row-${backgroundTask.taskId}`
+  await ensureTaskRowVisible(control, taskRow)
+  await control.command('clickWhenEnabled', `[data-testid="${taskRow}"]`)
+  await waitForWorkbenchDebugState(
+    control,
+    snapshot => queueTaskAddress(snapshot)?.taskId === backgroundTask.taskId,
+    'The drained task did not become active after reopening'
+  )
+  const restored = await verifySubmittedTask()
+  assert.equal(
+    restored.taskId,
+    backgroundTask.taskId,
+    'Reopening the drained queue switched tasks'
+  )
+  for (const prompt of [QUEUE_DIRECT_THIRD, QUEUE_DIRECT_FIRST, QUEUE_DIRECT_SECOND]) {
+    await control.command('waitFor', '[data-testid="message-turn-navigation-preview"]', {
+      text: prompt,
       timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
     })
-    await control.command(
-      'clickWhenEnabled',
-      `[data-testid="runtime-local-task-row-${backgroundTask.taskId}"]`
-    )
-    await waitForWorkbenchDebugState(
-      control,
-      snapshot => (snapshot.pane?.currentRuntimeTask ?? snapshot.workbench?.currentRuntimeTask)
-        ?.taskId === backgroundTask.taskId,
-      'The drained cloud task did not become active after reopening'
-    )
-    const restored = await options.verifySubmittedTask()
-    assert.equal(
-      restored.taskId,
-      backgroundTask.taskId,
-      'Reopening the drained cloud queue switched tasks'
-    )
-    for (const prompt of [QUEUE_DIRECT_THIRD, QUEUE_DIRECT_FIRST, QUEUE_DIRECT_SECOND]) {
-      await control.command('waitFor', '[data-testid="message-turn-navigation-preview"]', {
-        text: prompt,
-        timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
-      })
-    }
   }
   const directRequests = control.scenarioRequests
     .get('queue_management')

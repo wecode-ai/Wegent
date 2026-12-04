@@ -23,6 +23,12 @@ import { readInspectorEndpoint } from './inspect-before-start.mjs'
 
 import { submitBlockedPermanentWorktree } from './cloud-permanent-worktree-flow.mjs'
 import { verifyCloudCheckpoint } from './cloud-checkpoint-flows.mjs'
+import {
+  verifyExecutorAttachmentLifecycle,
+  verifyExecutorConversationEditing,
+  verifyExecutorGoalLifecycle,
+  verifyExecutorResilience,
+} from './executor-checkpoint-flows.mjs'
 import { createCloudHistorySearchVerification } from './cloud-history-search.mjs'
 import { verifyLocalBoardUnread } from './local-board-unread.mjs'
 import { verifyRiskyCommandApproval } from './risky-command-approval-flow.mjs'
@@ -121,7 +127,6 @@ import {
 import {
   verifyDroppedWorkspacePaths,
   verifyPastedWorkspacePaths,
-  verifyPastedZipAttachment,
   verifySideChatAttachmentIsolation,
   verifySystemDragPanelLayout,
 } from './path-attachment-flows.mjs'
@@ -145,10 +150,8 @@ import {
 
 import {
   verifyFollowUpSendRejectionNotice,
-  verifyModelServiceConnectionError,
   verifyModelProxyRestartRecovery,
   verifyRateLimitRecovery,
-  verifyReconnectRecovery,
 } from './resilience-flows.mjs'
 
 import { matrixCaseId } from './response-protocol.mjs'
@@ -275,6 +278,9 @@ import {
   createPluginMarketplaceFixture,
   createNativeShutdownCapture,
   createSingleRootLocalProject,
+  openProjectConversation,
+  submitProjectFolder,
+  waitForLocalProjectFolderPicker,
   ensureModelOptionVisible,
   join,
   loadDesktopScenario,
@@ -328,8 +334,6 @@ import {
   verifyWorkspaceDocumentTabs,
   waitForControlSelectionOffset,
   waitForControlValue,
-  waitForFolderPathReady,
-  waitForFolderPickerInitialized,
   waitForPersistedComposerInput,
   waitForWorkbenchDebugState,
   waitForWorkbenchTask,
@@ -2054,6 +2058,7 @@ source = ${JSON.stringify(staleBundledMarketplacePath)}`
           app,
           appBundlePath,
           appIdentifier,
+          checkpoint: SELECTED_DESKTOP_SEGMENT,
           cloudEnvironment,
           cloudHistorySearch,
           codexHome,
@@ -2716,28 +2721,19 @@ source = ${JSON.stringify(staleBundledMarketplacePath)}`
     )
     await control.command('click', '[data-testid="project-work-button"]')
     await control.command('click', '[data-testid="add-local-project-option"]')
-    await control.command('waitFor', '[data-testid="device-folder-path-input"]', {
-      timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
-    })
-    await waitForFolderPickerInitialized(control)
-    await control.command('fill', '[data-testid="device-folder-path-input"]', {
-      value: workspacePath,
-    })
-    assert.equal(
-      await control.command('getValue', '[data-testid="device-folder-path-input"]'),
-      workspacePath,
-      'The device folder path did not update before confirmation'
-    )
-    await control.command('press', '[data-testid="device-folder-path-input"]', { key: 'Enter' })
-    await waitForFolderPathReady(control, workspacePath)
-    await control.command(
-      'clickWhenEnabled',
-      '[data-testid="confirm-device-folder-picker-button"]',
-      {
-        stableMs: COMPOSER_READY_STABILITY_MS,
-        timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
-      }
-    )
+    const submitVerifiedProjectFolder = () =>
+      submitProjectFolder(control, workspacePath, {
+        activatePath: 'press',
+        beforePathEntry: () => waitForLocalProjectFolderPicker(control),
+        async afterPathEntry(pathInput) {
+          assert.equal(
+            await control.command('getValue', pathInput),
+            workspacePath,
+            'The device folder path did not update before confirmation'
+          )
+        },
+      })
+    await submitVerifiedProjectFolder()
     await control.command('waitFor', '[data-testid="local-project-create-dialog"]', {
       timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
     })
@@ -2750,19 +2746,7 @@ source = ${JSON.stringify(staleBundledMarketplacePath)}`
     await control.command('waitFor', '[data-testid="local-project-create-folder-picker"]', {
       timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
     })
-    await control.command('fill', '[data-testid="device-folder-path-input"]', {
-      value: secondaryProjectPath,
-    })
-    await control.command('press', '[data-testid="device-folder-path-input"]', { key: 'Enter' })
-    await waitForFolderPathReady(control, secondaryProjectPath)
-    await control.command(
-      'clickWhenEnabled',
-      '[data-testid="confirm-device-folder-picker-button"]',
-      {
-        stableMs: COMPOSER_READY_STABILITY_MS,
-        timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
-      }
-    )
+    await submitProjectFolder(control, secondaryProjectPath, { activatePath: 'press' })
     await control.command('waitFor', '[data-testid="local-project-create-root-1"]', {
       text: 'secondary-project-root',
       timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
@@ -2811,12 +2795,9 @@ source = ${JSON.stringify(staleBundledMarketplacePath)}`
     await captureVerificationScreenshot(control, 'project-shared-root-both-visible.png')
 
     phase = 'sidebar-project-new-conversation'
-    await control.command(
-      'click',
-      `${projectRowSelector} [data-testid="project-new-conversation-button"]`
-    )
-    await control.command('waitFor', composerSelector, {
-      timeoutMs: WORKBENCH_READY_TIMEOUT_MS,
+    await openProjectConversation(control, projectRowSelector, {
+      action: 'click',
+      composerSelector,
     })
     await control.command('waitFor', '[data-testid="project-work-button"]', {
       text: 'workspace',
@@ -2867,28 +2848,7 @@ source = ${JSON.stringify(staleBundledMarketplacePath)}`
     )
     await control.command('click', '[data-testid="projects-create-button"]')
     await control.command('click', '[data-testid="project-create-local-option"]')
-    await control.command('waitFor', '[data-testid="device-folder-path-input"]', {
-      timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
-    })
-    await waitForFolderPickerInitialized(control)
-    await control.command('fill', '[data-testid="device-folder-path-input"]', {
-      value: workspacePath,
-    })
-    assert.equal(
-      await control.command('getValue', '[data-testid="device-folder-path-input"]'),
-      workspacePath,
-      'The device folder path did not update before confirmation'
-    )
-    await control.command('press', '[data-testid="device-folder-path-input"]', { key: 'Enter' })
-    await waitForFolderPathReady(control, workspacePath)
-    await control.command(
-      'clickWhenEnabled',
-      '[data-testid="confirm-device-folder-picker-button"]',
-      {
-        stableMs: COMPOSER_READY_STABILITY_MS,
-        timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
-      }
-    )
+    await submitVerifiedProjectFolder()
     await control.command('waitFor', '[data-testid="local-project-create-dialog"]', {
       timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
     })
@@ -2901,19 +2861,7 @@ source = ${JSON.stringify(staleBundledMarketplacePath)}`
     await control.command('waitFor', '[data-testid="local-project-create-folder-picker"]', {
       timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
     })
-    await control.command('fill', '[data-testid="device-folder-path-input"]', {
-      value: secondaryProjectPath,
-    })
-    await control.command('press', '[data-testid="device-folder-path-input"]', { key: 'Enter' })
-    await waitForFolderPathReady(control, secondaryProjectPath)
-    await control.command(
-      'clickWhenEnabled',
-      '[data-testid="confirm-device-folder-picker-button"]',
-      {
-        stableMs: COMPOSER_READY_STABILITY_MS,
-        timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
-      }
-    )
+    await submitProjectFolder(control, secondaryProjectPath, { activatePath: 'press' })
     await control.command('waitFor', '[data-testid="local-project-create-root-1"]', {
       text: 'secondary-project-root',
       timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
@@ -3724,6 +3672,10 @@ source = ${JSON.stringify(staleBundledMarketplacePath)}`
       }
     }
 
+    const setCheckpointPhase = value => {
+      phase = value
+    }
+
     if (shouldRunDesktopCheckpoint('goal-lifecycle')) {
       phase = 'goal-missing-snapshot-reconciliation'
       await verifyMissingGoalSnapshotReconciliation({
@@ -3731,27 +3683,23 @@ source = ${JSON.stringify(staleBundledMarketplacePath)}`
         control,
       })
 
-      phase = 'goal-busy-handoff'
-      await verifyBusyTurnGoalHandoff({
-        composerSelector,
-        control,
-        executorLogPath,
-      })
-
-      phase = 'goal-idle-unread'
-      await verifyActiveGoalIdleUnreadLifecycle({
-        composerSelector,
-        control,
+      await verifyExecutorGoalLifecycle({
+        conversation: { composerSelector, control },
         executorLogPath,
         nativeCompletionRace: true,
-      })
-
-      phase = 'goal-restart-recovery'
-      await verifyGoalRestartRecoveryLifecycle({
-        composerSelector,
-        control,
-        executorLogPath,
-        restartDesktopApp,
+        restart: () =>
+          verifyGoalRestartRecoveryLifecycle({
+            composerSelector,
+            control,
+            executorLogPath,
+            restartDesktopApp,
+          }),
+        setPhase: setCheckpointPhase,
+        phases: {
+          busyHandoff: 'goal-busy-handoff',
+          idleUnread: 'goal-idle-unread',
+          restartRecovery: 'goal-restart-recovery',
+        },
       })
       if (shouldStopAfterDesktopCheckpoint('goal-lifecycle')) {
         console.log(`Wework desktop goal-lifecycle checkpoint passed. Evidence: ${resultDir}`)
@@ -3768,13 +3716,7 @@ source = ${JSON.stringify(staleBundledMarketplacePath)}`
       }
     }
 
-    if (shouldRunDesktopCheckpoint('resilience')) {
-      phase = 'send-rejection-notice'
-      await verifyFollowUpSendRejectionNotice({ composerSelector, control })
-
-      phase = 'queue-management'
-      await verifyPausedQueueLifecycle({ composerSelector, control })
-
+    const verifyEarlyCancellation = async () => {
       phase = 'early-cancellation'
       control.setScenario('cancellation')
       await control.command('holdLocalExecutorRequests', 'body', {
@@ -4043,26 +3985,31 @@ source = ${JSON.stringify(staleBundledMarketplacePath)}`
         ) + '\n',
         'utf8'
       )
+    }
 
-      phase = 'retry'
-      await verifyRetryFailureRestoration(control, composerSelector)
-
-      phase = 'rate-limit-recovery'
-      await verifyRateLimitRecovery({ composerSelector, control })
-
-      phase = 'model-service-connection-error'
-      await verifyModelServiceConnectionError({ composerSelector, control })
-
-      phase = 'model-proxy-restart-recovery'
-      await verifyModelProxyRestartRecovery({
-        composerSelector,
-        control,
-        executorLogPath,
-        restartDesktopApp,
+    if (shouldRunDesktopCheckpoint('resilience')) {
+      await verifyExecutorResilience({
+        conversation: { composerSelector, control },
+        setPhase: setCheckpointPhase,
+        phases: {
+          rejection: 'send-rejection-notice',
+          queue: 'queue-management',
+          retry: 'retry',
+          rateLimit: 'rate-limit-recovery',
+          connectionError: 'model-service-connection-error',
+          reconnect: 'reconnect',
+        },
+        afterQueue: verifyEarlyCancellation,
+        async beforeReconnect() {
+          phase = 'model-proxy-restart-recovery'
+          await verifyModelProxyRestartRecovery({
+            composerSelector,
+            control,
+            executorLogPath,
+            restartDesktopApp,
+          })
+        },
       })
-
-      phase = 'reconnect'
-      await verifyReconnectRecovery({ composerSelector, control })
       if (shouldStopAfterDesktopCheckpoint('resilience')) {
         console.log(`Wework desktop resilience checkpoint passed. Evidence: ${resultDir}`)
         return
@@ -4075,36 +4022,35 @@ source = ${JSON.stringify(staleBundledMarketplacePath)}`
         taskRowTestId = await createCheckpointTaskFixture(control, composerSelector)
         taskRowCompletionText = CHECKPOINT_TASK_COMPLETION_TEXT
       }
-      phase = 'fresh-chat'
-      control.setScenario('fresh_chat')
-      await control.command('click', '[data-testid="new-chat-button"]')
-      await control.command('waitFor', composerSelector, {
-        timeoutMs: WORKBENCH_READY_TIMEOUT_MS,
+      const secondTaskRowTestId = await verifyExecutorConversationEditing({
+        conversation: { composerSelector, control, restartDesktopApp },
+        phases: { open: 'fresh-chat', edit: 'edit-last-user-message' },
+        setPhase: setCheckpointPhase,
+        async open() {
+          await control.command('click', '[data-testid="new-chat-button"]')
+          await control.command('waitFor', composerSelector, {
+            timeoutMs: WORKBENCH_READY_TIMEOUT_MS,
+          })
+          await selectE2EModel(control, DEFAULT_MODEL_ID, DEFAULT_MODEL_LABEL)
+          const freshChatSnapshot = JSON.parse(await control.command('snapshot', 'body'))
+          assert.equal(
+            freshChatSnapshot.text.includes(TASK_PROMPT),
+            false,
+            'The new conversation retained the previous task'
+          )
+        },
+        async afterEdit(previousRow) {
+          await ensureTaskRowVisible(control, previousRow)
+          await control.command('clickWhenEnabled', `[data-testid="${previousRow}"]`, {
+            timeoutMs: WORKBENCH_READY_TIMEOUT_MS,
+          })
+          await waitForWorkbenchTask(
+            control,
+            previousRow.replace('runtime-local-task-row-', ''),
+            'The edit-message scenario did not restore the previous conversation'
+          )
+        },
       })
-      await selectE2EModel(control, DEFAULT_MODEL_ID, DEFAULT_MODEL_LABEL)
-      const freshChatSnapshot = JSON.parse(await control.command('snapshot', 'body'))
-      assert.equal(
-        freshChatSnapshot.text.includes(TASK_PROMPT),
-        false,
-        'The new conversation retained the previous task'
-      )
-      const secondTaskRowTestId = await verifyShortConversationLayout({
-        composerSelector,
-        control,
-        restartDesktopApp,
-      })
-
-      phase = 'edit-last-user-message'
-      await verifyLastUserMessageEdit({ composerSelector, control, restartDesktopApp })
-      await ensureTaskRowVisible(control, secondTaskRowTestId)
-      await control.command('clickWhenEnabled', `[data-testid="${secondTaskRowTestId}"]`, {
-        timeoutMs: WORKBENCH_READY_TIMEOUT_MS,
-      })
-      await waitForWorkbenchTask(
-        control,
-        secondTaskRowTestId.replace('runtime-local-task-row-', ''),
-        'The edit-message scenario did not restore the previous conversation'
-      )
 
       phase = 'task-draft-isolation'
       await control.command('fill', composerSelector, { value: UNSENT_SECOND_TASK_DRAFT })
@@ -4808,20 +4754,11 @@ source = ${JSON.stringify(staleBundledMarketplacePath)}`
       )
       await control.command('click', '[data-testid="project-work-button"]')
       await control.command('click', '[data-testid="add-local-project-option"]')
-      await control.command('waitFor', '[data-testid="device-folder-path-input"]', {
-        timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+      await submitProjectFolder(control, composerProjectPath, {
+        activatePath: 'press',
+        beforePathEntry: () => waitForLocalProjectFolderPicker(control),
+        confirmOptions: { timeoutMs: DEFAULT_STEP_TIMEOUT_MS },
       })
-      await waitForFolderPickerInitialized(control)
-      await control.command('fill', '[data-testid="device-folder-path-input"]', {
-        value: composerProjectPath,
-      })
-      await control.command('press', '[data-testid="device-folder-path-input"]', { key: 'Enter' })
-      await waitForFolderPathReady(control, composerProjectPath)
-      await control.command(
-        'clickWhenEnabled',
-        '[data-testid="confirm-device-folder-picker-button"]',
-        { timeoutMs: DEFAULT_STEP_TIMEOUT_MS }
-      )
       await confirmLocalProjectName(control, COMPOSER_PROJECT_NAME)
       const createdComposerProjectSnapshot = await waitForSnapshot(
         control,
@@ -4863,24 +4800,22 @@ source = ${JSON.stringify(staleBundledMarketplacePath)}`
         taskRowTestId,
       })
 
-      phase = 'attachment-only-sidebar'
-      await verifyAttachmentComposerClearsOnSubmit({
-        composerSelector,
-        control,
+      await verifyExecutorAttachmentLifecycle({
+        conversation: { composerSelector, control },
+        sidebar: { app, appBundlePath, appIdentifier, executorHome },
+        phases: {
+          submit: 'attachment-only-sidebar',
+          sidebar: 'attachment-only-sidebar',
+          pastedZip: 'pasted-zip-attachment',
+        },
+        setPhase: setCheckpointPhase,
+        async beforeSidebar() {
+          await control.command('click', '[data-testid="new-chat-button"]')
+          await control.command('waitFor', composerSelector, {
+            timeoutMs: WORKBENCH_READY_TIMEOUT_MS,
+          })
+        },
       })
-      await control.command('click', '[data-testid="new-chat-button"]')
-      await control.command('waitFor', composerSelector, { timeoutMs: WORKBENCH_READY_TIMEOUT_MS })
-      await verifyAttachmentOnlySidebarLifecycle({
-        app,
-        appBundlePath,
-        appIdentifier,
-        composerSelector,
-        control,
-        executorHome,
-      })
-
-      phase = 'pasted-zip-attachment'
-      await verifyPastedZipAttachment({ composerSelector, control })
 
       phase = 'pasted-workspace-paths'
       await verifyPastedWorkspacePaths({ composerSelector, control, workspacePath })

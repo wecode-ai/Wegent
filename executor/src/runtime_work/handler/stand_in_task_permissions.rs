@@ -7,6 +7,41 @@ use super::*;
 
 pub(super) use stand_in_task_permissions::{task_permissions, TASK_PERMISSIONS};
 
+pub(super) fn issue_source_permission_mode(origin: &Value) -> StandInPermissionMode {
+    if origin["askBeforeAct"] == true {
+        StandInPermissionMode::ReadOnly
+    } else {
+        StandInPermissionMode::WorkspaceWrite
+    }
+}
+
+pub(super) fn log_issue_task_permissions(
+    event: &'static str,
+    task: &str,
+    input: &str,
+    grant: &str,
+    effective: StandInTaskPermissions,
+) {
+    let permission_mode = match effective.permission_mode {
+        StandInPermissionMode::ReadOnly => "read-only",
+        StandInPermissionMode::WorkspaceWrite => "workspace-write",
+        StandInPermissionMode::FullAccess => "full-access",
+    };
+    let command_approval = effective
+        .command_approval
+        .map_or("manual", |mode| mode.as_str());
+    log_executor_event(
+        event,
+        &[
+            ("task_id", task.to_owned()),
+            ("input", input.to_owned()),
+            ("grant", grant.to_owned()),
+            ("permission_mode", permission_mode.to_owned()),
+            ("command_approval", command_approval.to_owned()),
+        ],
+    );
+}
+
 pub(super) struct IssueTaskPermissions {
     pub(super) grant: Option<StandInTaskPermissions>,
     baseline: StandInPermissionMode,
@@ -75,11 +110,7 @@ impl RuntimeWorkRpcHandler {
         });
         Some(IssueTaskPermissions {
             grant,
-            baseline: if origin["askBeforeAct"] == true {
-                StandInPermissionMode::ReadOnly
-            } else {
-                StandInPermissionMode::WorkspaceWrite
-            },
+            baseline: issue_source_permission_mode(origin),
         })
     }
 
@@ -152,6 +183,15 @@ impl RuntimeWorkRpcHandler {
             })?
             .filter(|_| saved)
             .ok_or_else(super::stand_in_role_delegation::denied)?;
+        if issue_origin.is_some() {
+            log_issue_task_permissions(
+                "stand-in Issue task permissions saved",
+                task,
+                "owner_settings",
+                "task",
+                permissions,
+            );
+        }
         emit_runtime_work_changed(&self.event_tx, &self.device_id, task);
         Ok(json!({"taskPermissions":permissions,"snapshotRevision":updated.snapshot_revision}))
     }

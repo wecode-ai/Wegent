@@ -3,6 +3,7 @@ import { access, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import {
   createStartingRef,
+  createWorktreeConversationOpener,
   selectExecutionMode,
   verifyArchiveRestore,
   verifyFilePanel,
@@ -169,11 +170,15 @@ export function createDesktopScenario({
       )
       assert.equal(restored.accepted, true, restored.error)
       assert.equal(await readFile(join(task.workspacePath, filename), 'utf8'), task.taskId)
-      await verifyArchiveRestore({
+      const conversation = {
         control,
-        composerSelector: ACTIVE_COMPOSER_SELECTOR,
-        deviceId: task.deviceId,
         projectRowSelector: `[data-testid="project-row-${projectId}"]`,
+        composerSelector: ACTIVE_COMPOSER_SELECTOR,
+      }
+      await verifyArchiveRestore({
+        ...conversation,
+        openConversation: createWorktreeConversationOpener(conversation),
+        deviceId: task.deviceId,
         workspacePath,
         runtimeWorkDirectory: join(executorHome, 'runtime-work'),
       })

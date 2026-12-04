@@ -2,16 +2,14 @@ import assert from 'node:assert/strict'
 import { existsSync } from 'node:fs'
 import { access, open, readFile, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import { createSingleRootLocalProject, selectE2EModel } from '../modules/shared.mjs'
-import { requestExecutor } from '../modules/executor-rpc.mjs'
-import { createSse, streamingTextEvents } from '../modules/response-protocol.mjs'
 import {
-  findRuntimeWorkTask,
-  waitForCompletedOwnerTaskThread,
-} from '../modules/runtime-task-evidence.mjs'
+  archivedCleanupModel,
+  archivedDeleteButton,
+  localArchivedCleanupOwner,
+  removeArchivedTask,
+  startArchivedCleanupTask,
+} from '../modules/archived-cleanup-owner.mjs'
 
-const ACTIVE = '[data-workspace-tab-content][aria-hidden="false"]'
-const INPUT = `${ACTIVE} [data-testid="chat-message-input"]`
 const ANSWER = 'ARCHIVED_WORKTREE_CLEANUP_READY'
 
 export async function rewriteGitMarker(path, content) {
@@ -25,33 +23,20 @@ export async function rewriteGitMarker(path, content) {
   }
 }
 
-async function startWorktreeTask({
-  control,
-  prompt,
-  readTask,
-  cloudProject,
-  uiTimeoutMs,
-  modelResponseTimeoutMs,
-}) {
-  await control.command('waitFor', INPUT)
-  await selectE2EModel(control)
-  await control.command('click', '[data-testid="execution-mode-button"]')
-  await control.command('clickWhenEnabled', '[data-testid="execution-mode-git-worktree-button"]')
-  await control.command('fill', INPUT, { value: prompt })
-  await control.command('waitFor', `${ACTIVE} [data-testid="send-message-button"]`, {
-    enabled: true,
-    timeoutMs: uiTimeoutMs,
+async function startWorktreeTask(options) {
+  const { control, owner } = options
+  const selected = await startArchivedCleanupTask({
+    ...options,
+    answer: ANSWER,
+    async prepare() {
+      await control.command('click', '[data-testid="execution-mode-button"]')
+      await control.command(
+        'clickWhenEnabled',
+        '[data-testid="execution-mode-git-worktree-button"]'
+      )
+    },
   })
-  await control.command('press', INPUT, { key: 'Enter' })
-  await control.command('waitFor', `${ACTIVE} [data-testid="message-assistant"]`, {
-    text: ANSWER,
-    timeoutMs: modelResponseTimeoutMs,
-  })
-  const debug = JSON.parse(await control.command('getWorkbenchDebugSnapshot', 'body'))
-  const selected = debug.workbench.currentRuntimeTask
-  if (cloudProject) assert.equal(selected.deviceId, cloudProject.deviceId)
-  const threadId = await waitForCompletedOwnerTaskThread(readTask, selected.taskId, uiTimeoutMs)
-  const ownedTask = await readTask(selected.taskId)
+  const ownedTask = await owner.readTask(selected.taskId)
   assert.equal(
     typeof ownedTask?.workspacePath,
     'string',
@@ -61,7 +46,7 @@ async function startWorktreeTask({
     deviceId: selected.deviceId,
     taskId: selected.taskId,
     workspacePath: ownedTask.workspacePath,
-    threadId,
+    threadId: selected.threadId,
   }
 }
 
@@ -69,37 +54,23 @@ export function createDesktopScenario({
   workspacePath,
   uiTimeoutMs,
   modelResponseTimeoutMs,
-  cloudProject,
+  createOwner = control =>
+    localArchivedCleanupOwner({
+      control,
+      workspacePath,
+      projectName: '归档工作树清理验证',
+      uiTimeoutMs,
+    }),
 }) {
   return {
-    async handleHttp(request, response, url) {
-      if (request.method !== 'POST' || !['/responses', '/v1/responses'].includes(url.pathname))
-        return false
-      for await (const _chunk of request) {
-        /* Drain the real model request. */
-      }
-      const events = streamingTextEvents(`archive-cleanup-${Date.now()}`, ANSWER, 'final_answer')
-      response.writeHead(200, { 'Content-Type': 'text/event-stream' })
-      response.end(createSse([...events.start, ...events.finish]))
-      return true
-    },
+    handleHttp: archivedCleanupModel('archive-cleanup', ANSWER),
     async verify(control) {
-      const rpc =
-        cloudProject?.rpc ??
-        ((method, params) => requestExecutor(control, method, params, uiTimeoutMs))
-      const readTask =
-        cloudProject?.readTask ??
-        (async taskId =>
-          findRuntimeWorkTask(
-            JSON.parse(await control.command('getLocalRuntimeWork', 'body')),
-            taskId
-          ))
-      if (cloudProject) await cloudProject.open()
-      else await createSingleRootLocalProject(control, workspacePath, '归档工作树清理验证')
+      const owner = createOwner(control)
+      const { rpc } = owner
+      await owner.open()
       const task = await startWorktreeTask({
         control,
-        readTask,
-        cloudProject,
+        owner,
         uiTimeoutMs,
         modelResponseTimeoutMs,
         prompt: 'Reply ARCHIVED_WORKTREE_CLEANUP_READY.',
@@ -116,17 +87,8 @@ export function createDesktopScenario({
           `gitdir: ${join(path, 'missing-git/worktrees/fixture')}\n`
         )
         await control.command('navigate', 'body', { value: '/settings/archived-conversations' })
-        const suffix = `${task.deviceId}-${task.taskId}`.replace(/[^a-zA-Z0-9_-]/g, '-')
-        const button = `[data-testid="archived-delete-button-${suffix}"]`
-        const remove = async () => {
-          await control.command('waitFor', button)
-          await control.command('click', button)
-          await control.command(
-            'click',
-            '[data-testid="archived-delete-confirm-dialog-confirm-button"]'
-          )
-        }
-        await remove()
+        const button = archivedDeleteButton(task)
+        await removeArchivedTask(control, button)
         await control.command('waitFor', '[data-testid="archived-operation-error"]', { text: path })
         await control.command('waitFor', button)
         await access(path)
@@ -136,17 +98,12 @@ export function createDesktopScenario({
           'Failed cleanup lost its managed worktree'
         )
         await control.command('navigate', 'body', { value: '/settings/worktrees' })
-        if (cloudProject) {
-          await control.command('waitFor', '[data-testid="worktrees-device-select"]')
-          await control.command('select', '[data-testid="worktrees-device-select"]', {
-            value: cloudProject.deviceId,
-          })
-        }
+        await owner.selectWorktreeDevice?.()
         await control.command('waitFor', '[data-testid="worktree-error"]', { text: path })
         await control.command('navigate', 'body', { value: '/settings/archived-conversations' })
         await control.command('waitFor', '[data-testid="archived-operation-error"]', { text: path })
         await rewriteGitMarker(markerPath, marker)
-        await remove()
+        await removeArchivedTask(control, button)
         const deadline = Date.now() + uiTimeoutMs
         while (Date.now() < deadline) {
           const items = await rpc('runtime.worktrees.list', {})
@@ -167,12 +124,10 @@ export function createDesktopScenario({
       }
 
       await control.command('navigate', 'body', { value: '/' })
-      if (cloudProject) await cloudProject.open()
-      else await control.command('clickWhenEnabled', '[data-testid="new-chat-button"]')
+      await owner.openAnother()
       const residualTask = await startWorktreeTask({
         control,
-        readTask,
-        cloudProject,
+        owner,
         prompt: 'Reply ARCHIVED_WORKTREE_RESIDUE_READY.',
         uiTimeoutMs,
         modelResponseTimeoutMs,
@@ -190,17 +145,8 @@ export function createDesktopScenario({
       )
 
       await control.command('navigate', 'body', { value: '/settings/archived-conversations' })
-      const residualSuffix = `${residualTask.deviceId}-${residualTask.taskId}`.replace(
-        /[^a-zA-Z0-9_-]/g,
-        '-'
-      )
-      const residualButton = `[data-testid="archived-delete-button-${residualSuffix}"]`
-      await control.command('waitFor', residualButton)
-      await control.command('click', residualButton)
-      await control.command(
-        'click',
-        '[data-testid="archived-delete-confirm-dialog-confirm-button"]'
-      )
+      const residualButton = archivedDeleteButton(residualTask)
+      await removeArchivedTask(control, residualButton)
 
       const residualDeadline = Date.now() + uiTimeoutMs
       let residualRemoved = false

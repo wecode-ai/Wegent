@@ -32,7 +32,8 @@
     "wework/dsh/connection-dingtalk/**",
     "wework/e2e/desktop/modules/stand-in-instance-flows.mjs",
     "wework/e2e/desktop/modules/stand-in-cloud-peer-client.mjs",
-    "wework/e2e/desktop/scenarios/stand-in-list-confirmation.scenario.mjs"
+    "wework/e2e/desktop/scenarios/stand-in-list-confirmation.scenario.mjs",
+    "wework/e2e/desktop/modules/stand-in-team-flows.mjs"
   ],
   "ci": {
     "cloud": {

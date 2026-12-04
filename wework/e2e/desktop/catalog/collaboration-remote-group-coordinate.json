@@ -24,5 +24,9 @@
       "shard": 1,
       "position": 3000
     }
-  }
+  },
+  "paths": [
+    "wework/e2e/desktop/modules/collaboration-group-story.mjs",
+    "wework/e2e/desktop/modules/workspace-agent-setup.mjs"
+  ]
 }

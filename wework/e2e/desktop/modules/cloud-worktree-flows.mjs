@@ -13,7 +13,6 @@ import {
   ACTIVE_COMPOSER_SELECTOR,
   CHECKPOINT_TASK_COMPLETION_TEXT,
   CHECKPOINT_TASK_PROMPT,
-  CLOUD_DEVICE_ID,
   COMPOSER_READY_STABILITY_MS,
   DEFAULT_MODEL_ID,
   DEFAULT_MODEL_LABEL,
@@ -25,8 +24,8 @@ import {
   dirname,
   join,
   pathExists,
+  openProjectConversation,
   readFile,
-  resultDir,
   runChecked,
   selectE2EModel,
   writeFile,
@@ -99,24 +98,34 @@ async function waitForPathState(path, exists, message) {
   )
 }
 
-async function openProjectComposer(context) {
-  if (context.initialComposerAvailable) {
-    context.initialComposerAvailable = false
-  } else {
-    await context.control.command('navigate', 'body', { value: '/' })
-    await context.control.command('waitFor', context.projectRowSelector, {
-      timeoutMs: WORKBENCH_READY_TIMEOUT_MS,
-    })
-    await context.control.command(
-      'clickWhenEnabled',
-      `${context.projectRowSelector} [data-testid="project-new-conversation-button"]`
-    )
-  }
-  await context.control.command('waitFor', context.composerSelector, {
+function createWorktreeConversationOpener({
+  control,
+  projectRowSelector,
+  composerSelector,
+  openFirst,
+}) {
+  const composerOptions = {
     stableMs: COMPOSER_READY_STABILITY_MS,
     timeoutMs: WORKBENCH_READY_TIMEOUT_MS,
-  })
-  await selectE2EModel(context.control, DEFAULT_MODEL_ID, DEFAULT_MODEL_LABEL)
+  }
+  const openAnother = async () => {
+    await control.command('navigate', 'body', { value: '/' })
+    await control.command('waitFor', projectRowSelector, {
+      timeoutMs: WORKBENCH_READY_TIMEOUT_MS,
+    })
+    await openProjectConversation(control, projectRowSelector, {
+      composerSelector,
+      composerOptions,
+    })
+  }
+  let open = openFirst
+    ? () => control.command('waitFor', composerSelector, composerOptions)
+    : openAnother
+  return async () => {
+    const next = open
+    open = openAnother
+    await next()
+  }
 }
 
 async function selectExecutionMode(control, mode, ref = null) {
@@ -177,7 +186,8 @@ async function launchTask(
     waitForCompletion = true,
   } = {}
 ) {
-  await openProjectComposer(context)
+  await context.openConversation()
+  await selectE2EModel(context.control, DEFAULT_MODEL_ID, DEFAULT_MODEL_LABEL)
   await selectExecutionMode(context.control, mode, ref)
   const before = JSON.parse(await context.control.command('snapshot', 'body'))
   const knownRows = new Set(
@@ -198,7 +208,7 @@ async function launchTask(
   const rowTestId = await waitForNewTaskRow(
     context.control,
     knownRows,
-    `The ${mode} cloud task was not added to the runtime task list`
+    `The ${mode} task was not added to the runtime task list`
   )
   const taskId = rowTestId.replace('runtime-local-task-row-', '')
   if (waitForModel) {
@@ -221,7 +231,7 @@ async function launchTask(
   const task = await waitForCurrentTask(
     context.control,
     taskId,
-    'The active workbench did not expose the newly created cloud task'
+    'The active workbench did not expose the newly created task'
   )
   assert.equal(task.deviceId, context.deviceId, 'The Worktree task used the wrong device')
   assert.ok(task.workspacePath, 'The Worktree task did not expose a workspace path')
@@ -301,7 +311,7 @@ async function setRuntimeConcurrency(context, value) {
 }
 
 async function verifyCapability(context) {
-  const { cloudEnvironment, workspacePath } = context
+  const { cloudEnvironment, deviceId, workspacePath } = context
   for (const env of [
     cloudEnvironment.remoteExecutorEnv,
     cloudEnvironment.remoteDockerExecutorEnv,
@@ -314,9 +324,9 @@ async function verifyCapability(context) {
   )
   const rootExistedBeforeProbe = await pathExists(initialWorktreeRoot)
   const ref = commandOutput('git', ['branch', '--show-current'], { cwd: workspacePath })
-  const capabilities = await cloudEnvironment.worktreeCapabilities()
+  const capabilities = await cloudEnvironment.worktreeCapabilities(deviceId)
   assert.equal(capabilities.success, true, 'The capability RPC did not succeed')
-  assert.equal(capabilities.deviceId, CLOUD_DEVICE_ID, 'Capability RPC reached the wrong device')
+  assert.equal(capabilities.deviceId, deviceId, 'Capability RPC reached the wrong device')
   assert.deepEqual(
     capabilities.runtimeWorktrees,
     {
@@ -332,9 +342,9 @@ async function verifyCapability(context) {
     'The cloud Executor Worktree capability contract drifted'
   )
 
-  const preflight = await cloudEnvironment.worktreePreflight(workspacePath, ref)
+  const preflight = await cloudEnvironment.worktreePreflight(workspacePath, ref, deviceId)
   assert.equal(preflight.success, true, 'The Worktree preflight RPC did not succeed')
-  assert.equal(preflight.deviceId, CLOUD_DEVICE_ID, 'Preflight RPC reached the wrong device')
+  assert.equal(preflight.deviceId, deviceId, 'Preflight RPC reached the wrong device')
   assert.equal(preflight.sourcePath, workspacePath, 'Preflight changed the source path')
   assert.equal(preflight.supported, true, 'Preflight reported Worktree unsupported')
   assert.equal(preflight.gitRepository, true, 'Preflight did not identify the Git repository')
@@ -798,7 +808,7 @@ async function verifyTools(context) {
         .find(
           record =>
             !sessionsBefore.has(record.session_id) &&
-            record.device_id === CLOUD_DEVICE_ID &&
+            record.device_id === context.deviceId &&
             record.path === task.workspacePath
         ) ?? null,
     WORKBENCH_READY_TIMEOUT_MS,
@@ -834,7 +844,7 @@ async function verifyTools(context) {
       const backendLog = await readFile(context.cloudEnvironment.backendLogPath, 'utf8')
       return (
         backendLog.length > backendLogBefore.length &&
-        backendLog.includes(`/api/devices/${CLOUD_DEVICE_ID}/code-server`)
+        backendLog.includes(`/api/devices/${context.deviceId}/code-server`)
       )
     },
     WORKBENCH_READY_TIMEOUT_MS,
@@ -980,19 +990,24 @@ async function verifyCloudWorktreeCheckpoint({
   cloudEnvironment,
   composerSelector,
   control,
+  deviceId,
+  runtimeWorkDirectory,
   projectRowSelector,
   projectUiId,
   setPhase,
   workspacePath,
 }) {
-  const context = {
-    deviceId: CLOUD_DEVICE_ID,
-    runtimeWorkDirectory: join(resultDir, 'cloud-executor-home', 'runtime-work'),
-    cloudEnvironment,
-    composerSelector: composerSelector ?? ACTIVE_COMPOSER_SELECTOR,
+  const conversation = {
     control,
-    initialComposerAvailable: true,
     projectRowSelector,
+    composerSelector: composerSelector ?? ACTIVE_COMPOSER_SELECTOR,
+  }
+  const context = {
+    ...conversation,
+    deviceId,
+    runtimeWorkDirectory,
+    cloudEnvironment,
+    openConversation: createWorktreeConversationOpener({ ...conversation, openFirst: true }),
     projectUiId,
     workspacePath,
   }
@@ -1042,6 +1057,7 @@ async function verifyCloudWorktreeCheckpoint({
 export {
   WORKTREE_CHECKPOINTS,
   createStartingRef,
+  createWorktreeConversationOpener,
   selectExecutionMode,
   verifyArchiveRestore,
   verifyCloudWorktreeCheckpoint,

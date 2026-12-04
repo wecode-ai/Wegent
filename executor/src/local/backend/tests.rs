@@ -397,10 +397,14 @@ async fn socket_close_during_registration_cannot_publish_ready_status() {
         .store(true, AtomicOrdering::Release);
     let connection_status = Arc::new(AtomicBool::new(false));
     let route_slot = Arc::new(TestMutex::new(None));
-    let runner =
-        LocalBackendRunner::new_for_app_sidecar(backend_config("local-device"), transport.clone())
-            .with_connection_status(Arc::clone(&connection_status))
-            .with_device_route_id_slot(Arc::clone(&route_slot));
+    let runner = LocalBackendRunner::new_with_default_runtime_work_handler(
+        backend_config("local-device"),
+        transport.clone(),
+        SessionGatewayProfile::AppSidecar,
+        None,
+        Arc::clone(&route_slot),
+    )
+    .with_connection_status(Arc::clone(&connection_status));
     runner.register_handlers();
 
     let result = runner.connect_and_register().await;
@@ -412,6 +416,9 @@ async fn socket_close_during_registration_cannot_publish_ready_status() {
     runner.connect_and_register().await.unwrap();
     assert!(connection_status.load(Ordering::Acquire));
     assert_eq!(route_slot.lock().unwrap().as_deref(), Some("app-record-42"));
+    let request = json!({"method":"runtime.stand_in.device_identity"});
+    let response = (runner.runtime_rpc_handler())(request).await.unwrap();
+    assert_eq!(response["backendDeviceId"], "app-record-42");
 }
 
 #[tokio::test]
@@ -445,7 +452,11 @@ fn local_project_request_keeps_device_without_backend_context() {
     request
         .extra
         .insert("origin".into(), json!({"projectStore":"local"}));
-    normalize_local_task_request(&mut request, &config);
+    bind_socket_task_connection(
+        &mut request,
+        &config.device_id,
+        connection_snapshot_from_config(&config).unwrap(),
+    );
     assert_eq!(request.device_id.as_deref(), Some("local-device"));
     assert!(request.backend_url.is_none());
     assert!(request.auth_token.is_none());
@@ -460,13 +471,58 @@ fn project_group_execution_keeps_callback_without_borrowing_device_login() {
         ..Default::default()
     };
     request.retain_project_group_scope();
-    normalize_local_task_request(&mut request, &config);
+    bind_socket_task_connection(
+        &mut request,
+        &config.device_id,
+        connection_snapshot_from_config(&config).unwrap(),
+    );
     assert_eq!(request.auth_token.as_deref(), Some("dispatch-only"));
     assert!(request.runtime_auth_token.is_none());
     request.auth_token = None;
-    normalize_local_task_request(&mut request, &config);
+    bind_socket_task_connection(
+        &mut request,
+        &config.device_id,
+        connection_snapshot_from_config(&config).unwrap(),
+    );
     assert!(request.auth_token.is_none());
     assert_eq!(request.device_id.as_deref(), Some("local-device"));
+}
+
+#[test]
+fn coordinated_task_does_not_borrow_socket_device_credentials() {
+    let config = backend_config("runner-device");
+    let mut connection = connection_snapshot_from_config(&config).unwrap();
+    connection.authenticated_user_id = Some(7);
+    let mut request = ExecutionRequest {
+        model_config: json!({
+            "base_url": "https://backend.example.com/api/runtime-work/llm-responses-proxy",
+            "wework_model_kind": "cloud", "model_id": "model"
+        }),
+        extra: serde_json::from_value(json!({
+            "user_id": 7,
+            "origin": {
+                "type": "stand_in_task", "userId": 7,
+                "project_coordination": {"userId": 7, "deviceId": "coordination-host"}
+            },
+            "modelSelection": {
+                "modelName": "model", "modelType": "group",
+                "options": {"weworkCloudModelNamespace": "team", "weworkCloudModelResourceUserId": 23}
+            }
+        }))
+        .unwrap(),
+        ..Default::default()
+    };
+
+    bind_socket_task_connection(&mut request, &config.device_id, connection);
+
+    assert_eq!(
+        request.backend_url.as_deref(),
+        Some(config.backend_url.as_str())
+    );
+    assert_eq!(request.device_id.as_deref(), Some("runner-device"));
+    assert!(request.auth_token.is_none());
+    assert!(request.runtime_auth_token.is_none());
+    assert!(request.model_config["api_key"].is_null());
 }
 
 struct RouteRegistrationRuntimeWorkHandler;

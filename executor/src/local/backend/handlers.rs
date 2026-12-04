@@ -79,11 +79,13 @@ where
                         ("cwd", request.cwd().unwrap_or("<missing>").to_owned()),
                     ],
                 ));
-                let Some(config) = task_config_from_snapshot(&config, &connection_snapshot) else {
+                let Some(connection) =
+                    with_active_task_connection(&config, &connection_snapshot, Clone::clone)
+                else {
                     write_executor_log_line("task:execute ignored for stale backend connection");
                     return None;
                 };
-                normalize_local_task_request(&mut request, &config);
+                bind_socket_task_connection(&mut request, &config.device_id, connection);
                 if parse_attempt(request.extra.get("execution_attempt_id")).is_err() {
                     write_executor_log_line("task:execute ignored for malformed attempt identity");
                     return None;
@@ -110,7 +112,7 @@ where
             let config = config.clone();
             let snapshot = snapshot.clone();
             Box::pin(async move {
-                task_config_from_snapshot(&config, &snapshot)?;
+                with_active_task_connection(&config, &snapshot, |_| ())?;
                 let task_id = id_field(&payload, "task_id")?;
                 let attempt = parse_attempt(payload.get("execution_attempt_id")).ok()?;
                 let subtask_id = match payload.get("subtask_id") {
@@ -138,7 +140,7 @@ where
             let client = client.clone();
             let snapshot = snapshot.clone();
             Box::pin(async move {
-                task_config_from_snapshot(&client.config, &snapshot)?;
+                with_active_task_connection(&client.config, &snapshot, |_| ())?;
                 let Some(task_id) = id_field(&payload, "task_id") else {
                     return Some(json!({"success": false, "error": "task_id is required"}));
                 };
@@ -689,20 +691,16 @@ pub(super) fn matches_task_connection(
         && super::config::normalize_token(&connection.auth_token) == config.auth_token
 }
 
-fn task_config_from_snapshot(
+fn with_active_task_connection<T>(
     config: &LocalBackendConfig,
     snapshot: &Mutex<Option<ConnectionConfig>>,
-) -> Option<LocalBackendConfig> {
-    let connection = snapshot
-        .lock()
-        .expect("backend connection snapshot lock")
-        .clone()?;
-    if !matches_task_connection(config, &connection) {
-        return None;
-    }
-    let mut config = config.clone();
-    config.runtime_auth_token = super::config::normalize_token(&connection.runtime_auth_token);
-    Some(config)
+    project: impl FnOnce(&ConnectionConfig) -> T,
+) -> Option<T> {
+    let connection = snapshot.lock().expect("backend connection snapshot lock");
+    connection
+        .as_ref()
+        .filter(|connection| matches_task_connection(config, connection))
+        .map(project)
 }
 
 pub(super) fn log_capability_sync_items(response: &Value, field: &str, capability_type: &str) {
@@ -815,13 +813,13 @@ mod connection_tests {
             .as_mut()
             .unwrap()
             .runtime_auth_token = "runtime-after".to_owned();
-        let current = task_config_from_snapshot(&config, &snapshot).unwrap();
+        let current = with_active_task_connection(&config, &snapshot, Clone::clone).unwrap();
         let mut request = ExecutionRequest::default();
-        normalize_local_task_request(&mut request, &current);
+        bind_socket_task_connection(&mut request, &config.device_id, current);
         assert_eq!(request.runtime_auth_token.as_deref(), Some("runtime-after"));
         assert_eq!(config.runtime_auth_token, "runtime-before");
         *snapshot.lock().unwrap() = None;
-        assert!(task_config_from_snapshot(&config, &snapshot).is_none());
+        assert!(with_active_task_connection(&config, &snapshot, |_| ()).is_none());
     }
 
     #[test]
@@ -843,7 +841,7 @@ mod connection_tests {
             },
         ] {
             let snapshot = Mutex::new(Some(changed));
-            assert!(task_config_from_snapshot(&config, &snapshot).is_none());
+            assert!(with_active_task_connection(&config, &snapshot, |_| ()).is_none());
         }
     }
 }

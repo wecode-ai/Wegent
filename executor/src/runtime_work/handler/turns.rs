@@ -283,6 +283,64 @@ impl StandInPermissionSource {
     }
 }
 
+fn trace_issue_turn_permissions(
+    turn: &SpawnTurnRequest,
+    permission_source: StandInPermissionSource,
+    automatic_input: bool,
+    direct_issue_turn: bool,
+    saved_permissions: Option<crate::protocol::StandInTaskPermissions>,
+    used_task_grant: bool,
+) {
+    if let Some(origin) = turn
+        .request
+        .extra
+        .get("origin")
+        .filter(|origin| super::super::conversation_sessions::is_stand_in_issue_origin(origin))
+    {
+        use crate::protocol::{StandInPermissionMode, StandInTaskPermissions};
+        let input = if direct_issue_turn {
+            "owner_direct"
+        } else if automatic_input
+            || turn.send_payload.as_ref().is_some_and(|payload| {
+                payload.get("issueCommentId").is_some() || payload["source"]["source"] == "im"
+            })
+        {
+            "source_event"
+        } else if permission_source == StandInPermissionSource::SavedTask {
+            if turn
+                .send_payload
+                .as_ref()
+                .is_some_and(|payload| request_user_input_response_ref(payload).is_some())
+            {
+                "owner_answer"
+            } else {
+                "saved_task"
+            }
+        } else {
+            "source_policy"
+        };
+        let grant = match (saved_permissions.is_some(), used_task_grant) {
+            (true, true) => "task",
+            (true, false) => "assistant",
+            _ => "none",
+        };
+        let mut effective = saved_permissions.unwrap_or(StandInTaskPermissions {
+            permission_mode: super::stand_in_task_permissions::issue_source_permission_mode(origin),
+            command_approval: None,
+        });
+        if effective.permission_mode != StandInPermissionMode::FullAccess {
+            effective.command_approval = None;
+        }
+        super::stand_in_task_permissions::log_issue_task_permissions(
+            "stand-in Issue turn permissions selected",
+            &turn.local_task_id,
+            input,
+            grant,
+            effective,
+        );
+    }
+}
+
 impl RuntimeWorkRpcHandler {
     pub(super) async fn persist_turn_queue(
         &self,
@@ -1896,14 +1954,17 @@ impl RuntimeWorkRpcHandler {
         let use_saved_stand_in_permissions = permission_source
             != StandInPermissionSource::SourcePolicy
             && !turn.request.extra.contains_key("resource_event_keys");
+        let automatic_input = super::automatic_turns::is_automatic_input(&turn.request);
+        let direct_issue_turn = use_saved_stand_in_permissions
+            && permission_source == StandInPermissionSource::OwnerTurn
+            && !automatic_input
+            && !turn.request.extra.contains_key("standInSchedule")
+            && turn.send_payload.as_ref().is_some_and(|payload| {
+                payload["source"]["source"] != "im" && payload.get("issueCommentId").is_none()
+            });
+        let mut used_task_grant = false;
         let (saved_permissions, private_chat, owner_issue_turn) = if use_saved_stand_in_permissions
         {
-            let direct_issue_turn = permission_source == StandInPermissionSource::OwnerTurn
-                && !super::automatic_turns::is_automatic_input(&turn.request)
-                && !turn.request.extra.contains_key("standInSchedule")
-                && turn.send_payload.as_ref().is_some_and(|payload| {
-                    payload["source"]["source"] != "im" && payload.get("issueCommentId").is_none()
-                });
             let (saved, private, issue, issue_origin) = self
                 .store
                 .read_task(&turn.local_task_id, |link| {
@@ -1933,15 +1994,24 @@ impl RuntimeWorkRpcHandler {
             } else {
                 saved
             };
+            used_task_grant = issue && saved.is_some();
             (permissions, private, issue && permissions.is_some())
         } else {
             (None, false, false)
         };
+        trace_issue_turn_permissions(
+            &turn,
+            permission_source,
+            automatic_input,
+            direct_issue_turn,
+            saved_permissions,
+            used_task_grant,
+        );
         turn.request.stand_in_task_permissions = saved_permissions;
         turn.request.owner_stand_in_issue_turn = owner_issue_turn;
         turn.request.owner_stand_in_chat = private_chat
             && is_codex_runtime(&turn.runtime)
-            && !super::automatic_turns::is_automatic_input(&turn.request)
+            && !automatic_input
             && !turn.request.extra.contains_key("standInSchedule")
             && turn
                 .request

@@ -1600,6 +1600,59 @@ async function confirmLocalProjectName(control, name) {
   )
 }
 
+async function waitForLocalProjectFolderPicker(control) {
+  await control.command('waitFor', '[data-testid="device-folder-path-input"]', {
+    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+  })
+  await waitForFolderPickerInitialized(control)
+}
+
+async function submitProjectFolder(
+  control,
+  workspacePath,
+  {
+    beforePathEntry,
+    afterPathEntry,
+    afterPathReady,
+    activatePath = 'nativePress',
+    waitForPath = waitForFolderPathReady,
+    confirmOptions = {
+      stableMs: COMPOSER_READY_STABILITY_MS,
+      timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+    },
+  } = {}
+) {
+  const pathInput = '[data-testid="device-folder-path-input"]'
+  await beforePathEntry?.()
+  await control.command('fill', pathInput, { value: workspacePath })
+  await afterPathEntry?.(pathInput)
+  await control.command(activatePath, pathInput, { key: 'Enter' })
+  await waitForPath(control, workspacePath)
+  await afterPathReady?.()
+  await control.command(
+    'clickWhenEnabled',
+    '[data-testid="confirm-device-folder-picker-button"]',
+    confirmOptions
+  )
+}
+
+async function openProjectConversation(
+  control,
+  projectRowSelector,
+  {
+    action = 'clickWhenEnabled',
+    actionOptions,
+    beforeComposer,
+    composerSelector = ACTIVE_COMPOSER_SELECTOR,
+    composerOptions = { timeoutMs: WORKBENCH_READY_TIMEOUT_MS },
+  } = {}
+) {
+  const newChat = `${projectRowSelector} [data-testid="project-new-conversation-button"]`
+  await control.command(action, newChat, actionOptions)
+  await beforeComposer?.()
+  await control.command('waitFor', composerSelector, composerOptions)
+}
+
 async function createSingleRootLocalProject(
   control,
   workspacePath,
@@ -1625,18 +1678,8 @@ async function createSingleRootLocalProject(
     timeoutMs,
   })
   await control.command('click', '[data-testid="project-create-local-option"]')
-  await control.command('waitFor', '[data-testid="device-folder-path-input"]', {
-    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
-  })
-  await waitForFolderPickerInitialized(control)
-  await control.command('fill', '[data-testid="device-folder-path-input"]', {
-    value: workspacePath,
-  })
-  await control.command('nativePress', '[data-testid="device-folder-path-input"]', { key: 'Enter' })
-  await waitForFolderPathReady(control, workspacePath)
-  await control.command('clickWhenEnabled', '[data-testid="confirm-device-folder-picker-button"]', {
-    stableMs: COMPOSER_READY_STABILITY_MS,
-    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+  await submitProjectFolder(control, workspacePath, {
+    beforePathEntry: () => waitForLocalProjectFolderPicker(control),
   })
   await confirmLocalProjectName(control, name)
   const startedAt = Date.now()
@@ -2242,6 +2285,9 @@ export {
   ensureModelOptionVisible,
   confirmLocalProjectName,
   createSingleRootLocalProject,
+  openProjectConversation,
+  submitProjectFolder,
+  waitForLocalProjectFolderPicker,
   selectE2EModel,
   waitForE2EModelLabel,
 }

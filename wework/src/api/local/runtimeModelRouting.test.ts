@@ -139,8 +139,6 @@ describe('local model requests with PAC', () => {
       ['https://custom.example/v1/custom-responses'],
       ['https://custom.example/v1/custom-responses'],
       ['https://custom.example/v1/custom-responses'],
-      ['https://custom.example/v1/custom-responses'],
-      ['https://custom.example/v1/custom-responses'],
     ])
   })
 

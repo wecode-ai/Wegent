@@ -1,3 +1,15 @@
+import {
+  createCollaborationWorkspace,
+  createCloudCollaborationProject,
+  cloudWorkspaceAgentEditor,
+  submitWorkspaceAgent,
+  submitCollaborationIssue,
+  prepareCollaborationProject,
+} from '../modules/workspace-agent-setup.mjs'
+import {
+  createCoordinationGroup,
+  verifyCoordinationRound,
+} from '../modules/collaboration-group-story.mjs'
 import assert from 'node:assert/strict'
 import { createRemoteManagerCancellation } from '../modules/remote-manager-cancellation.mjs'
 
@@ -19,11 +31,8 @@ import {
 import { withCloudRuntimeRequest } from '../modules/cloud-runtime-request.mjs'
 import { ensureExperimentalFeaturesEnabled } from '../modules/preferences-automation-flows.mjs'
 import {
-  openDirectProjectCreation,
   openProjectAgentCreator,
-  configureFirstProjectExecutionEnvironment,
   selectCollaborationDomain,
-  selectCloudAgentModel,
   waitForTestIdByText,
 } from '../modules/workspace-flows.mjs'
 import { REMOTE_DOCKER_DEVICE_ID } from '../modules/shared.mjs'
@@ -38,11 +47,9 @@ import {
   terminalExecution,
   requestJson,
   waitForValue,
-  waitForIssueStatus,
   dismissTelemetryConsent,
   waitForCompletedMemberTasks,
   waitForPromise,
-  waitForCondition,
   firstRoundPlan,
 } from '../modules/collaboration-cloud-story-checks.mjs'
 import {
@@ -129,39 +136,19 @@ async function createWorkspaceAndProject(control, request, timeoutMs) {
   await control.command('waitFor', scoped('[data-testid="collaboration-workspace-create"]'), {
     timeoutMs,
   })
-  await control.command('click', scoped('[data-testid="collaboration-workspace-create"]'))
-  await control.command('fill', scoped('[data-testid="collaboration-workspace-name-input"]'), {
-    value: WORKSPACE,
+  const workspace = await createCollaborationWorkspace(control, request, {
+    scoped,
+    workspaceName: WORKSPACE,
+    timeoutMs,
+    failure: 'Wework UI did not persist the remote collaboration workspace',
   })
-  await control.command(
-    'clickWhenEnabled',
-    scoped('[data-testid="collaboration-workspace-create-confirm"]'),
-    { timeoutMs }
-  )
-  const workspace = await waitForValue(
-    async () => (await request('/api/v1/workspaces')).items,
-    items => items?.find(item => item.name === WORKSPACE),
-    'Wework UI did not persist the remote collaboration workspace',
-    timeoutMs
-  )
-
-  await openDirectProjectCreation(control, CONTENT)
-  await control.command('fill', scoped('[data-testid="collaboration-project-name-input"]'), {
-    value: PROJECT,
+  return createCloudCollaborationProject(control, request, {
+    contentSelector: CONTENT,
+    workspaceId: workspace.id,
+    projectName: PROJECT,
+    timeoutMs,
+    failure: 'Wework UI did not persist the remote collaboration project',
   })
-  await control.command('click', scoped('[data-testid="collaboration-project-create-advanced"]'))
-  await control.command('click', scoped('[data-testid="cloud-project-task-provider-local"]'))
-  await control.command(
-    'clickWhenEnabled',
-    scoped('[data-testid="collaboration-project-create-confirm"]'),
-    { timeoutMs }
-  )
-  return waitForValue(
-    async () => (await request(`/api/v1/workspaces/${workspace.id}/projects`)).items,
-    items => items?.find(item => item.name === PROJECT),
-    'Wework UI did not persist the remote collaboration project',
-    timeoutMs
-  )
 }
 
 async function addAgent(control, request, projectId, name, prompt, timeoutMs, environmentId) {
@@ -181,23 +168,21 @@ async function addAgent(control, request, projectId, name, prompt, timeoutMs, en
     timeoutMs,
     'wework-agent-resource-creator'
   )
-  await control.command('fill', '[data-testid="wework-agent-display-name"]', {
-    value: name,
-  })
-  await selectCloudAgentModel(control, request, MODEL, timeoutMs, environmentId)
-  await control.command('fill', '[data-testid="wework-agent-system-prompt"]', {
-    value: prompt,
-  })
-  const creatorSnapshot = JSON.parse(
-    await control.command('snapshot', '[data-testid="wework-agent-resource-creator"]')
-  )
-  assert.equal(
-    creatorSnapshot.testIds.includes('project-agent-execution-environment'),
-    false,
-    'Agent editor exposed a local/cloud execution selector instead of using the project runtime'
-  )
-  await control.command('clickWhenEnabled', '[data-testid="wework-agent-resource-create"]', {
+  await submitWorkspaceAgent(control, {
+    name: name,
+    systemPrompt: prompt,
     timeoutMs,
+    ...cloudWorkspaceAgentEditor(control, request, MODEL, timeoutMs, environmentId),
+    async beforeSave() {
+      const creatorSnapshot = JSON.parse(
+        await control.command('snapshot', '[data-testid="wework-agent-resource-creator"]')
+      )
+      assert.equal(
+        creatorSnapshot.testIds.includes('project-agent-execution-environment'),
+        false,
+        'Agent editor exposed a local/cloud execution selector instead of using the project runtime'
+      )
+    },
   })
   const agent = await waitForValue(
     () => request(`/api/v1/cloud-projects/${projectId}/chat-agents`),
@@ -213,70 +198,27 @@ async function addAgent(control, request, projectId, name, prompt, timeoutMs, en
 }
 
 async function createCoordinateGroup(control, request, projectId, timeoutMs) {
-  await control.command('click', scoped('[data-testid="collaboration-project-settings-groups"]'))
-  await control.command('click', scoped('[data-testid="collaboration-group-open-create"]'))
-  await control.command('waitFor', scoped('[data-testid="collaboration-group-form"]'), {
+  const formScope = id => scoped(`[data-testid="${id}"]`)
+  const members = formScope('collaboration-group-create-add-members')
+  const group = await createCoordinationGroup(control, {
+    scoped,
+    name: GROUP,
+    instructions: GROUP_RULES,
+    memberNames: [LEADER, COLLECTOR, REVIEWER],
+    formScope,
+    openMembers: () => control.command('click', members),
+    async selectMembers(memberTestIds) {
+      for (const id of memberTestIds) {
+        await control.command('click', `[data-testid="${id}"]`)
+      }
+      await control.command('click', members)
+    },
+    async selectLeader(leaderId) {
+      await control.command('click', formScope('collaboration-group-leader'))
+      await control.command('click', `[data-testid="collaboration-group-leader-agent-${leaderId}"]`)
+    },
     timeoutMs,
   })
-  await control.command('fill', scoped('[data-testid="collaboration-group-name"]'), {
-    value: GROUP,
-  })
-  await control.command('fill', scoped('[data-testid="collaboration-group-description"]'), {
-    value: '用于验证负责人并发委派、汇总结果和显式更新 Issue 状态。',
-  })
-  await control.command('click', scoped('[data-testid="collaboration-group-create-add-members"]'))
-  const leaderMemberTestId = await waitForTestIdByText(
-    control,
-    'body',
-    'collaboration-group-create-member-agent-',
-    LEADER,
-    timeoutMs
-  )
-  const collectorTestId = await waitForTestIdByText(
-    control,
-    'body',
-    'collaboration-group-create-member-agent-',
-    COLLECTOR,
-    timeoutMs
-  )
-  const reviewerTestId = await waitForTestIdByText(
-    control,
-    'body',
-    'collaboration-group-create-member-agent-',
-    REVIEWER,
-    timeoutMs
-  )
-  await control.command('click', `[data-testid="${leaderMemberTestId}"]`)
-  await control.command('click', `[data-testid="${collectorTestId}"]`)
-  await control.command('click', `[data-testid="${reviewerTestId}"]`)
-  await control.command('click', scoped('[data-testid="collaboration-group-create-add-members"]'))
-  await control.command('click', scoped('[data-testid="collaboration-group-leader"]'))
-  const leaderId = leaderMemberTestId.slice('collaboration-group-create-member-agent-'.length)
-  await control.command('click', `[data-testid="collaboration-group-leader-agent-${leaderId}"]`)
-  await control.command('clickWhenEnabled', scoped('[data-testid="collaboration-group-create"]'), {
-    timeoutMs,
-  })
-  await control.command('waitFor', scoped('[data-testid^="collaboration-group-detail-"]'), {
-    text: GROUP,
-    timeoutMs,
-  })
-  await control.command('click', scoped('[data-testid="collaboration-group-detail-tab-rules"]'))
-  await control.command('fill', scoped('[data-testid="collaboration-group-detail-instructions"]'), {
-    value: GROUP_RULES,
-  })
-  await control.command(
-    'clickWhenEnabled',
-    scoped('[data-testid="collaboration-group-detail-save"]'),
-    { timeoutMs }
-  )
-  await control.command(
-    'waitFor',
-    scoped('[data-testid="collaboration-group-detail-instructions"]'),
-    {
-      value: GROUP_RULES,
-      timeoutMs,
-    }
-  )
   const persisted = await waitForValue(
     () => request(`/api/v1/cloud-projects/${projectId}/collaboration-groups`),
     response =>
@@ -286,24 +228,16 @@ async function createCoordinateGroup(control, request, projectId, timeoutMs) {
     'Wework UI did not persist the collaboration group and its rules',
     timeoutMs
   )
-  return {
-    id: persisted.id,
-    leaderId,
-    collectorId: collectorTestId.slice('collaboration-group-create-member-agent-'.length),
-    reviewerId: reviewerTestId.slice('collaboration-group-create-member-agent-'.length),
-  }
+  return { id: persisted.id, ...group }
 }
 
 async function createIssue(control, request, projectId, timeoutMs, title = ISSUE) {
   await selectCollaborationProjectView(control, CONTENT, 'board')
-  await control.command('clickWhenEnabled', scoped('[data-testid="collaboration-issue-create"]'))
-  await control.command('fill', scoped('[data-testid="cloud-todo-title"]'), {
-    value: title,
-  })
-  await control.command('fill', scoped('[data-testid="cloud-todo-detail-description"]'), {
-    value: `${MARKER}。给用户隐私设置增加一个开关。请整理可验收的隐私规则和证据，独立复核风险，并随 Issue 提交交付。`,
-  })
-  await control.command('clickWhenEnabled', scoped('[data-testid="cloud-todo-create-confirm"]'), {
+  await submitCollaborationIssue(control, {
+    scoped,
+    title,
+    description: `${MARKER}。给用户隐私设置增加一个开关。请整理可验收的隐私规则和证据，独立复核风险，并随 Issue 提交交付。`,
+    open: 'clickWhenEnabled',
     timeoutMs,
   })
   await control.command('waitFor', scoped('[data-testid="collaboration-issue-detail"]'), {
@@ -622,13 +556,12 @@ export async function createDesktopScenario({
         timeoutMs: uiTimeoutMs,
       })
       await selectCollaborationDomain(control, CONTENT, 'cloud')
-      project = await createWorkspaceAndProject(control, request, uiTimeoutMs)
-      await configureFirstProjectExecutionEnvironment(
-        control,
-        CONTENT,
-        modelResponseTimeoutMs,
-        remoteDevice.id
-      )
+      project = await prepareCollaborationProject(control, {
+        contentSelector: CONTENT,
+        environmentId: remoteDevice.id,
+        timeoutMs: modelResponseTimeoutMs,
+        createProject: () => createWorkspaceAndProject(control, request, uiTimeoutMs),
+      })
 
       const leader = await addAgent(
         control,
@@ -681,188 +614,190 @@ export async function createDesktopScenario({
         releaseManagerPlanning()
       }
 
-      await waitForPromise(
-        bothChildrenStarted,
-        modelResponseTimeoutMs,
-        '分配协作小组后，负责人没有通过 submit_workflow_plan 启动两个并发独立任务'
-      )
-      const runningDispatch = await waitForValue(
-        () => request(`/api/v1/cloud-projects/${project.id}/executions?include_terminal=true`),
-        response => {
-          const related = response.items.filter(candidate =>
-            issueExecution(candidate, rootIssue.id)
-          )
-          const managers = related.filter(
-            row => row.executorType === 'collaboration_group_dispatch'
-          )
-          const members = related.filter(row => row.executorType === 'project_robot')
-          return managers.length === 1 &&
-            ['claimed', 'running'].includes(managers[0].status) &&
-            managers[0].runtimeTaskId &&
-            members.length === 2 &&
-            members.every(row => row.status === 'running' && row.runtimeTaskId)
-            ? managers[0]
-            : null
-        },
-        'The real remote Executor did not claim the single root group dispatch',
-        modelResponseTimeoutMs
-      )
-      assert.equal(
-        runningDispatch.executorType,
-        'collaboration_group_dispatch',
-        '协作小组根 execution 没有保持单次 Executor handoff'
-      )
-      assert.equal(
-        runtimeDeviceId(runningDispatch),
-        REMOTE_DOCKER_DEVICE_ID,
-        '协作小组根 execution 没有被远程 Executor claim'
-      )
-      await waitForIssueStatus(control, scoped, 'in_progress', modelResponseTimeoutMs)
-      await waitForActivityText(control, FIRST_TASK, modelResponseTimeoutMs)
-      await waitForActivityText(control, SECOND_TASK, modelResponseTimeoutMs)
-      await verifyMemberActivity?.(control, {
-        backendUrl,
-        authToken,
-        projectId: project.id,
-        issueId: rootIssue.id,
-        creationStartedAt,
-        phase: 'running',
-        timeoutMs: uiTimeoutMs,
-      })
-      const assignmentText = `${LEADER} 将「${FIRST_TASK}」分配给${COLLECTOR}`
-      await waitForActivityText(control, assignmentText, modelResponseTimeoutMs)
-      const assignmentEventId = await waitForTestIdByText(
-        control,
-        CONTENT,
-        'cloud-task-manager-event-',
-        assignmentText,
-        uiTimeoutMs
-      )
-      const assignmentEvent = `[data-testid="${assignmentEventId}"]`
-      const assignmentCard = `[data-testid^="cloud-task-activity-card-"]:has(> [data-activity-sequence] > ${assignmentEvent})`
-      await control.command('scrollIntoView', scoped(`${assignmentEvent} time`))
-      await control.command(
-        'waitFor',
-        scoped(
-          `${assignmentCard}:not(:has(> .task-detail-thread-actions > time)) > [data-activity-sequence] > ${assignmentEvent} time`
-        ),
-        {
-          visible: true,
-          timeoutMs: uiTimeoutMs,
-        }
-      )
-      const assignedIssue = await request(`/api/v1/loop-items/${rootIssue.id}`)
-      const assignment = assignedIssue.assignment_history.find(
-        entry => entry.to_type === 'agent' && entry.to_name === COLLECTOR
-      )
-      assert.equal(assignment?.by_agent_name, LEADER, '分派记录应显示发起分派的智能体')
-      assert.equal(
-        await control.command('getValue', scoped('[data-testid="cloud-todo-detail-status"]')),
-        'in_progress',
-        '第一轮执行期间 Issue 没有保持进行中'
-      )
-      await captureScreenshot(
-        control,
-        'remote-group-coordinate-01-two-member-tasks-running.png',
-        CONTENT
-      )
-
-      releaseFirstChild()
-      await waitForCondition(
-        () => childCompletions,
-        value => value === 1,
-        modelResponseTimeoutMs,
-        '第一个并发子任务没有完成'
-      )
-      await waitForCompletedMemberTasks(
-        control,
-        scoped,
-        [FIRST_TASK, SECOND_TASK],
-        1,
-        modelResponseTimeoutMs
-      )
-      await waitForValue(
-        () => request(`/api/v1/loop-items/${rootIssue.id}/deliveries`),
-        result =>
-          result.items?.find(
-            item =>
-              item.status === 'delivered' &&
-              item.source_task_snapshot?.assignmentId === `${MARKER}-assignment-1`
-          ),
-        '成员的正式交付应绑定到同一 Issue 和分配',
-        modelResponseTimeoutMs
-      )
-      const comments = await waitForValue(
-        listComments,
-        rows =>
-          rows.find(row => row.body === INITIAL_MANAGER_OUTPUT) &&
-          rows.find(row => row.body === `${FIRST_TASK} 已完成：证据完整。`) &&
-          rows,
-        '项目评论应收到负责人和成员的最终输出',
-        modelResponseTimeoutMs
-      )
-      const memberStarts = comments.filter(
-        row => row.author === COLLECTOR && row.body === '开始处理'
-      )
-      assert.equal(memberStarts.length, 1, '成员一轮只发布一条开始评论')
-      const memberFinal = comments.find(row => row.body === `${FIRST_TASK} 已完成：证据完整。`)
-      assert.equal(memberFinal.reply_to_comment_id, memberStarts[0].id, '最终输出应引用开始评论')
-      assert.ok(!comments.some(row => row.body.includes(MEMBER_PROGRESS)), '例行过程不发布成评论')
-      await assertManagerComment(
-        cloudEnvironment,
-        project.id,
-        rootIssue.id,
-        comments,
-        INITIAL_MANAGER_OUTPUT,
-        LEADER
-      )
-      assert.equal(
-        await control.command('getValue', scoped('[data-testid="cloud-todo-detail-status"]')),
-        'in_progress',
-        '只完成一个子任务时 Issue 状态被错误迁移'
-      )
-      await captureScreenshot(
-        control,
-        'remote-group-coordinate-02-one-member-task-finished.png',
-        CONTENT
-      )
-
-      releaseSecondChild()
-      await waitForCompletedMemberTasks(
-        control,
-        scoped,
-        [FIRST_TASK, SECOND_TASK],
-        2,
-        modelResponseTimeoutMs
-      )
-      const decisionQuestion = await waitForValue(
-        listComments,
-        rows => rows.find(row => row.body === MANAGER_RESUME_QUESTION && row.reply_to_comment_id),
-        '负责人应在本轮开始评论下提问',
-        modelResponseTimeoutMs
-      )
-      const rootComment = (await listComments()).find(row => row.body === MANAGER_ROOT_COMMENT)
-      assert.equal(rootComment?.author, LEADER, '顶层评论应署名为负责人智能体')
-      assert.equal(rootComment.publication_source, 'ai')
-      assert.equal(rootComment.reply_to_comment_id, null)
-      await waitForActivityText(control, MANAGER_ROOT_COMMENT, uiTimeoutMs)
-      const decisionCard = `cloud-task-activity-card-${decisionQuestion.root_comment_id}`
-      await control.command('waitFor', scoped(`[data-testid="${decisionCard}"]`), {
-        text: MANAGER_RESUME_QUESTION,
-        timeoutMs: uiTimeoutMs,
-      })
-      await replyToActivity(control, decisionCard, MANAGER_DECISION)
-      await waitForIssueStatus(control, scoped, 'in_review', modelResponseTimeoutMs)
-      await waitForActivityText(control, '待确认', modelResponseTimeoutMs)
-      await waitForCondition(
-        () => parentStage,
-        value => value === 'complete',
-        modelResponseTimeoutMs,
-        '本轮结果到齐后负责人没有恢复并显式提交待确认'
-      )
-      assert.equal(managerRuns, 2, '本轮 barrier 后应恰好启动一次新的负责人运行')
-      assert.equal(childRequests, 2, '应仅启动最初派发的两个成员任务')
-      assert.equal(childCompletions, 2, '两个成员任务都应完成')
+      const { claim: runningDispatch, firstCompletion: firstMemberStartId } =
+        await verifyCoordinationRound(control, {
+          scoped,
+          bothChildrenStarted,
+          async verifyClaim() {
+            const dispatch = await waitForValue(
+              () =>
+                request(`/api/v1/cloud-projects/${project.id}/executions?include_terminal=true`),
+              response => {
+                const related = response.items.filter(candidate =>
+                  issueExecution(candidate, rootIssue.id)
+                )
+                const managers = related.filter(
+                  row => row.executorType === 'collaboration_group_dispatch'
+                )
+                const members = related.filter(row => row.executorType === 'project_robot')
+                return managers.length === 1 &&
+                  ['claimed', 'running'].includes(managers[0].status) &&
+                  managers[0].runtimeTaskId &&
+                  members.length === 2 &&
+                  members.every(row => row.status === 'running' && row.runtimeTaskId)
+                  ? managers[0]
+                  : null
+              },
+              'The real remote Executor did not claim the single root group dispatch',
+              modelResponseTimeoutMs
+            )
+            assert.equal(
+              dispatch.executorType,
+              'collaboration_group_dispatch',
+              '协作小组根 execution 没有保持单次 Executor handoff'
+            )
+            assert.equal(
+              runtimeDeviceId(dispatch),
+              REMOTE_DOCKER_DEVICE_ID,
+              '协作小组根 execution 没有被远程 Executor claim'
+            )
+            return dispatch
+          },
+          async verifyRunning() {
+            await waitForActivityText(control, FIRST_TASK, modelResponseTimeoutMs)
+            await waitForActivityText(control, SECOND_TASK, modelResponseTimeoutMs)
+            await verifyMemberActivity?.(control, {
+              backendUrl,
+              authToken,
+              projectId: project.id,
+              issueId: rootIssue.id,
+              creationStartedAt,
+              phase: 'running',
+              timeoutMs: uiTimeoutMs,
+            })
+            const assignmentText = `${LEADER} 将「${FIRST_TASK}」分配给${COLLECTOR}`
+            await waitForActivityText(control, assignmentText, modelResponseTimeoutMs)
+            const assignmentEventId = await waitForTestIdByText(
+              control,
+              CONTENT,
+              'cloud-task-manager-event-',
+              assignmentText,
+              uiTimeoutMs
+            )
+            const assignmentEvent = `[data-testid="${assignmentEventId}"]`
+            const assignmentCard = `[data-testid^="cloud-task-activity-card-"]:has(> [data-activity-sequence] > ${assignmentEvent})`
+            await control.command('scrollIntoView', scoped(`${assignmentEvent} time`))
+            await control.command(
+              'waitFor',
+              scoped(
+                `${assignmentCard}:not(:has(> .task-detail-thread-actions > time)) > [data-activity-sequence] > ${assignmentEvent} time`
+              ),
+              {
+                visible: true,
+                timeoutMs: uiTimeoutMs,
+              }
+            )
+            const assignedIssue = await request(`/api/v1/loop-items/${rootIssue.id}`)
+            const assignment = assignedIssue.assignment_history.find(
+              entry => entry.to_type === 'agent' && entry.to_name === COLLECTOR
+            )
+            assert.equal(assignment?.by_agent_name, LEADER, '分派记录应显示发起分派的智能体')
+            assert.equal(
+              await control.command('getValue', scoped('[data-testid="cloud-todo-detail-status"]')),
+              'in_progress',
+              '第一轮执行期间 Issue 没有保持进行中'
+            )
+            await captureScreenshot(
+              control,
+              'remote-group-coordinate-01-two-member-tasks-running.png',
+              CONTENT
+            )
+          },
+          releaseFirstChild,
+          readChildCompletions: () => childCompletions,
+          waitForMemberTasks: expected =>
+            waitForCompletedMemberTasks(
+              control,
+              scoped,
+              [FIRST_TASK, SECOND_TASK],
+              expected,
+              modelResponseTimeoutMs
+            ),
+          async verifyFirstCompletion() {
+            await waitForValue(
+              () => request(`/api/v1/loop-items/${rootIssue.id}/deliveries`),
+              result =>
+                result.items?.find(
+                  item =>
+                    item.status === 'delivered' &&
+                    item.source_task_snapshot?.assignmentId === `${MARKER}-assignment-1`
+                ),
+              '成员的正式交付应绑定到同一 Issue 和分配',
+              modelResponseTimeoutMs
+            )
+            const comments = await waitForValue(
+              listComments,
+              rows =>
+                rows.find(row => row.body === INITIAL_MANAGER_OUTPUT) &&
+                rows.find(row => row.body === `${FIRST_TASK} 已完成：证据完整。`) &&
+                rows,
+              '项目评论应收到负责人和成员的最终输出',
+              modelResponseTimeoutMs
+            )
+            const memberStarts = comments.filter(
+              row => row.author === COLLECTOR && row.body === '开始处理'
+            )
+            assert.equal(memberStarts.length, 1, '成员一轮只发布一条开始评论')
+            const memberFinal = comments.find(
+              row => row.body === `${FIRST_TASK} 已完成：证据完整。`
+            )
+            assert.equal(
+              memberFinal.reply_to_comment_id,
+              memberStarts[0].id,
+              '最终输出应引用开始评论'
+            )
+            assert.ok(
+              !comments.some(row => row.body.includes(MEMBER_PROGRESS)),
+              '例行过程不发布成评论'
+            )
+            await assertManagerComment(
+              cloudEnvironment,
+              project.id,
+              rootIssue.id,
+              comments,
+              INITIAL_MANAGER_OUTPUT,
+              LEADER
+            )
+            assert.equal(
+              await control.command('getValue', scoped('[data-testid="cloud-todo-detail-status"]')),
+              'in_progress',
+              '只完成一个子任务时 Issue 状态被错误迁移'
+            )
+            await captureScreenshot(
+              control,
+              'remote-group-coordinate-02-one-member-task-finished.png',
+              CONTENT
+            )
+            return memberStarts[0].id
+          },
+          releaseSecondChild,
+          async resumeManager() {
+            const decisionQuestion = await waitForValue(
+              listComments,
+              rows =>
+                rows.find(row => row.body === MANAGER_RESUME_QUESTION && row.reply_to_comment_id),
+              '负责人应在本轮开始评论下提问',
+              modelResponseTimeoutMs
+            )
+            const rootComment = (await listComments()).find(
+              row => row.body === MANAGER_ROOT_COMMENT
+            )
+            assert.equal(rootComment?.author, LEADER, '顶层评论应署名为负责人智能体')
+            assert.equal(rootComment.publication_source, 'ai')
+            assert.equal(rootComment.reply_to_comment_id, null)
+            await waitForActivityText(control, MANAGER_ROOT_COMMENT, uiTimeoutMs)
+            const decisionCard = `cloud-task-activity-card-${decisionQuestion.root_comment_id}`
+            await control.command('waitFor', scoped(`[data-testid="${decisionCard}"]`), {
+              text: MANAGER_RESUME_QUESTION,
+              timeoutMs: uiTimeoutMs,
+            })
+            await replyToActivity(control, decisionCard, MANAGER_DECISION)
+          },
+          readParentStage: () => parentStage,
+          readRunCounts: () => ({ managerRuns, childRequests, childCompletions }),
+          verifyCompletion: () => waitForActivityText(control, '待确认', modelResponseTimeoutMs),
+          timeoutMs: modelResponseTimeoutMs,
+        })
       await verifyMemberActivity?.(control, {
         backendUrl,
         authToken,
@@ -1041,7 +976,7 @@ export async function createDesktopScenario({
       })
       await control.command('click', scoped('[data-testid="ai-chat-modal-close"]'))
       await control.command('waitFor', memberPanel, { visible: false, timeoutMs: uiTimeoutMs })
-      assert.equal(memberMessageId, memberStarts[0].id, '执行入口应位于开始处理评论')
+      assert.equal(memberMessageId, firstMemberStartId, '执行入口应位于开始处理评论')
       const [recordedDispatch] = await cloudEnvironment.queryDatabase(
         "SELECT JSON_UNQUOTE(JSON_EXTRACT(execution_payload, '$.origin_context.dispatch_id')) AS dispatch_id FROM loop_item_executions WHERE id = %s",
         [dispatch.id]
@@ -1064,7 +999,7 @@ export async function createDesktopScenario({
       await guidedReplies.verify({
         control,
         reply: (card, text) => replyToActivity(control, card, text),
-        firstCard: `cloud-task-activity-card-${memberStarts[0].id}`,
+        firstCard: `cloud-task-activity-card-${firstMemberStartId}`,
         secondCard: `cloud-task-activity-card-${otherDiscussion.id}`,
         executorLog: cloudEnvironment.remoteDockerExecutorRuntimeLogPath,
         memberTaskId,

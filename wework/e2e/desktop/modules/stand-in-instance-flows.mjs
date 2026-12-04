@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { requestExecutor } from './executor-rpc.mjs'
 import {
   closeStandInSettingsAfterBinding,
+  openStandInManualCreate,
   openStandInSettings,
 } from './stand-in-profile-navigation.mjs'
 import { fetchJson } from './shared.mjs'
@@ -121,4 +122,90 @@ export async function verifyStandInDeviceTurn(
     message => message.role === 'user' && message.content === prompt
   ).turnId
   return { turnId, threadId: transcript.threadId }
+}
+
+export async function createStandInRole(control, { name, deviceId, readProfile }) {
+  await openStandInManualCreate(control)
+  assert.equal(
+    await control.command('getElementCount', testId('stand-in-device')),
+    '0',
+    'Role creation must not expose a primary binding switch'
+  )
+  await control.command('waitFor', testId('stand-in-role-device'))
+  if (deviceId) await control.command('select', testId('stand-in-role-device'), { value: deviceId })
+  await control.command('fill', testId('stand-in-role-name'), { value: name })
+  await control.command('clickWhenEnabled', testId('stand-in-save'))
+  await control.command('waitFor', testId('stand-in-profile-panel'), { visible: false })
+  const profile = await readProfile()
+  const role = profile.roles.find(row => row.name === name)
+  assert.ok(role, `The owning Executor must persist the role ${name}`)
+  return { profile, role }
+}
+
+export async function sendStandInChat(
+  control,
+  selector,
+  message,
+  uiTimeoutMs,
+  composer = `${selector} [data-testid="chat-message-input"]`
+) {
+  await control.command('waitFor', composer, {
+    visible: true,
+    timeoutMs: uiTimeoutMs,
+  })
+  await control.command('fill', composer, { value: message })
+  // Model selection can still disable submission while the composer is mounted.
+  await control.command('clickWhenEnabled', `${selector} [data-testid="send-message-button"]`, {
+    visible: true,
+    timeoutMs: uiTimeoutMs,
+  })
+}
+
+/** Drive the same role conversation through the Executor that owns it. */
+export function createStandInRoleConversation({
+  control,
+  request,
+  userId,
+  roleId,
+  owner,
+  uiTimeoutMs,
+  modelResponseTimeoutMs,
+}) {
+  const selector = testId('stand-in-conversation')
+  const taskId = `stand-in-chat-${userId}-role-${roleId}`
+  const open = () => control.command('clickWhenEnabled', testId(`stand-in-overview-role-${roleId}`))
+  const waitForReply = (completion, timeoutMs) =>
+    control.command('waitFor', selector, { text: completion, timeoutMs })
+  const send = prompt => sendStandInChat(control, selector, prompt, uiTimeoutMs)
+  const verifyTurn = (prompt, completion) =>
+    verifyStandInDeviceTurn(request, taskId, prompt, completion, owner, modelResponseTimeoutMs)
+  const openConversation = async () => {
+    await open()
+    await control.command('waitFor', selector)
+  }
+  const sendAndVerify = async (prompt, completion) => {
+    await send(prompt)
+    await waitForReply(completion, modelResponseTimeoutMs)
+    return verifyTurn(prompt, completion)
+  }
+
+  return {
+    selector,
+    taskId,
+    send,
+    verifyTurn,
+    async openAndSend(prompt) {
+      await openConversation()
+      await send(prompt)
+    },
+    async firstTurn(prompt, completion) {
+      await openConversation()
+      return sendAndVerify(prompt, completion)
+    },
+    async followUp(previousCompletion, prompt, completion) {
+      await openConversation()
+      await waitForReply(previousCompletion)
+      return sendAndVerify(prompt, completion)
+    },
+  }
 }

@@ -11,7 +11,6 @@ import { createCloudDingTalkStory } from '../modules/stand-in-cloud-dingtalk-sto
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import {
-  openStandInManualCreate,
   openStandInDetails,
   openStandInExamples,
   openStandInSettings,
@@ -27,7 +26,9 @@ import {
   finishStandInOnboarding,
   readStandInBinding,
   stopBoundStandIn,
-  verifyStandInDeviceTurn,
+  createStandInRole,
+  createStandInRoleConversation,
+  sendStandInChat,
 } from '../modules/stand-in-instance-flows.mjs'
 import { findRuntimeWorkTask } from '../modules/runtime-task-evidence.mjs'
 import { until } from '../modules/plugin-regression-fixture.mjs'
@@ -139,40 +140,19 @@ export function createDesktopScenario({
       signal: AbortSignal.timeout(uiTimeoutMs),
     })
   }
-  async function createRole(control, name, deviceId) {
-    await openStandInManualCreate(control)
-    assert.equal(
-      await control.command('getElementCount', testId('stand-in-device')),
-      '0',
-      'Role creation must not expose a primary binding switch'
-    )
-    await control.command('waitFor', testId('stand-in-role-device'))
-    if (deviceId)
-      await control.command('select', testId('stand-in-role-device'), { value: deviceId })
-    await control.command('fill', testId('stand-in-role-name'), { value: name })
-    await control.command('clickWhenEnabled', testId('stand-in-save'))
-    await control.command('waitFor', testId('stand-in-profile-panel'), { visible: false })
-  }
-  async function chat(control, role, message) {
-    await control.command('clickWhenEnabled', testId(`stand-in-overview-role-${role}`))
-    await control.command('waitFor', testId('stand-in-conversation'))
-    const selector = testId('stand-in-conversation')
-    await sendChat(control, selector, message)
-    return selector
-  }
-  async function sendChat(control, selector, message) {
-    const composer = `${selector} [data-testid="chat-message-input"]`
-    await control.command('waitFor', composer, {
-      visible: true,
-      timeoutMs: uiTimeoutMs,
+  const sendChat = (control, selector, message) =>
+    sendStandInChat(control, selector, message, uiTimeoutMs)
+  const roleConversation = (control, request, roleId, owner) =>
+    createStandInRoleConversation({
+      control,
+      request,
+      userId: USER,
+      roleId,
+      owner,
+      uiTimeoutMs,
+      modelResponseTimeoutMs,
     })
-    await control.command('fill', composer, { value: message })
-    // Model selection can still disable submission while the composer is mounted.
-    await control.command('clickWhenEnabled', `${selector} [data-testid="send-message-button"]`, {
-      visible: true,
-      timeoutMs: uiTimeoutMs,
-    })
-  }
+
   async function verifyReopenedHistory(
     control,
     chatSelector,
@@ -405,10 +385,10 @@ export function createDesktopScenario({
         '0'
       )
       await control.command('clickWhenEnabled', testId('stand-in-teams-dialog-close'))
-      await createRole(control, 'Ordinary account stand-in')
-      const profile = await rpc(control, 'runtime.stand_in.personal.get', { userId: member.id })
-      const role = profile.roles.find(row => row.name === 'Ordinary account stand-in')
-      assert.ok(role)
+      const { role } = await createStandInRole(control, {
+        name: 'Ordinary account stand-in',
+        readProfile: () => rpc(control, 'runtime.stand_in.personal.get', { userId: member.id }),
+      })
       const sharedRole = (
         await readCloudAssistant(session.access_token)
       ).assistant.definitions.find(definition => definition.roleId === role.id)
@@ -653,27 +633,20 @@ export function createDesktopScenario({
         await stop(control)
       }
       await bind(control, USER, localDevice)
-      await createRole(control, 'Account-local history', localDevice)
-      const initial = await rpc(control, 'runtime.stand_in.personal.get', { userId: USER })
-      const historyRole = initial.roles.find(row => row.name === 'Account-local history')
-      assert.ok(historyRole)
-      const localTaskId = `stand-in-chat-${USER}-role-${historyRole.id}`
       const localRpc = (method, params) => rpc(control, method, params)
-      const verifyLocalTurn = (prompt, completion) =>
-        verifyStandInDeviceTurn(
-          localRpc,
-          localTaskId,
-          prompt,
-          completion,
-          'Local Executor',
-          modelResponseTimeoutMs
-        )
-      const localChat = await chat(control, historyRole.id, LOCAL_PROMPT)
-      await control.command('waitFor', localChat, {
-        text: LOCAL_COMPLETE,
-        timeoutMs: modelResponseTimeoutMs,
+      const { profile: initial, role: historyRole } = await createStandInRole(control, {
+        name: 'Account-local history',
+        deviceId: localDevice,
+        readProfile: () => localRpc('runtime.stand_in.personal.get', { userId: USER }),
       })
-      const localFirstTurn = await verifyLocalTurn(LOCAL_PROMPT, LOCAL_COMPLETE)
+      const localConversation = roleConversation(
+        control,
+        localRpc,
+        historyRole.id,
+        'Local Executor'
+      )
+      const { selector: localChat, taskId: localTaskId } = localConversation
+      const localFirstTurn = await localConversation.firstTurn(LOCAL_PROMPT, LOCAL_COMPLETE)
       const localTeam = {
         id: randomUUID(),
         name: 'Local operators',
@@ -712,7 +685,7 @@ export function createDesktopScenario({
       await control.command('setCloudSessionToken', 'body', { value: cloud.authToken })
       await observeDevice(control, CLOUD_DEVICE_ID, '在线')
       await control.command('waitFor', testId('stand-in-overview'))
-      await chat(control, historyRole.id, LOCAL_HOLD)
+      await localConversation.openAndSend(LOCAL_HOLD)
       const localCancelled = await verifyStoppedTurn(
         control,
         localRpc,
@@ -799,42 +772,31 @@ export function createDesktopScenario({
         'The old stopped profile on the source device must remain stopped after migration'
       )
       await bind(control, USER, CLOUD_DEVICE_ID)
-      await createRole(control, CLOUD_NAME, CLOUD_DEVICE_ID)
-      const role = readProfile(remoteHome, USER).roles.find(row => row.name === CLOUD_NAME)
-      assert.ok(role, 'The bound real cloud Executor must persist the role')
+      const readCloudProfile = () => readProfile(remoteHome, USER)
+      const { role } = await createStandInRole(control, {
+        name: CLOUD_NAME,
+        deviceId: CLOUD_DEVICE_ID,
+        readProfile: readCloudProfile,
+      })
       assert.equal(role.executionDeviceId, CLOUD_DEVICE_ID)
       const reopenTeam = await verifyCloudTeamConversation({
         control,
         role,
         localTeam,
         userId: USER,
-        readCloudProfile: () => readProfile(remoteHome, USER),
+        readCloudProfile,
         localRpc,
         remoteRpc,
-        sendChat,
         prompt: PROMPT + '_TEAM',
         completion: COMPLETE,
         uiTimeoutMs,
         modelResponseTimeoutMs,
       })
-      const taskId = `stand-in-chat-${USER}-role-${role.id}`
+      const remoteConversation = roleConversation(control, remoteRpc, role.id, 'Cloud Executor')
+      const { selector: remoteChat, taskId, verifyTurn: verifyCloudTurn } = remoteConversation
       const issuesBefore = readConversationIssueState(remoteHome, taskId)
       assert.deepEqual(issuesBefore.bindings, [])
-      const remoteChat = await chat(control, role.id, PROMPT)
-      await control.command('waitFor', remoteChat, {
-        text: COMPLETE,
-        timeoutMs: modelResponseTimeoutMs,
-      })
-      const verifyCloudTurn = (prompt, completion) =>
-        verifyStandInDeviceTurn(
-          remoteRpc,
-          taskId,
-          prompt,
-          completion,
-          'Cloud Executor',
-          modelResponseTimeoutMs
-        )
-      const cloudFirstTurn = await verifyCloudTurn(PROMPT, COMPLETE)
+      const cloudFirstTurn = await remoteConversation.firstTurn(PROMPT, COMPLETE)
       const indexPath = join(remoteHome, 'runtime-work/index.json')
       const threadId = JSON.parse(await readFile(indexPath, 'utf8')).tasks[taskId]?.thread_id
       assert.equal(threadId, cloudFirstTurn.threadId)
@@ -900,16 +862,13 @@ export function createDesktopScenario({
       await remoteRpc('runtime.stand_in.personal.lifecycle', { userId: USER, operation: 'start' })
       await reloadMainWindow(control)
       await control.command('waitFor', testId('stand-in-overview'))
-      await control.command('clickWhenEnabled', testId(`stand-in-overview-role-${role.id}`))
-      await control.command('waitFor', remoteChat, { text: COMPLETE })
-      await sendChat(control, remoteChat, REOPEN_PROMPT)
-      await control.command('waitFor', remoteChat, {
-        text: REOPEN_COMPLETE,
-        timeoutMs: modelResponseTimeoutMs,
-      })
-      const cloudReopened = await verifyCloudTurn(REOPEN_PROMPT, REOPEN_COMPLETE)
+      const cloudReopened = await remoteConversation.followUp(
+        COMPLETE,
+        REOPEN_PROMPT,
+        REOPEN_COMPLETE
+      )
       await verifyReopenedHistory(control, remoteChat, COMPLETE, REOPEN_COMPLETE, LOCAL_COMPLETE)
-      const send = message => sendChat(control, remoteChat, message)
+      const send = remoteConversation.send
       try {
         const native = createNativeChatStory({ uiTimeoutMs, modelResponseTimeoutMs })
         activeModelStory = native
@@ -939,7 +898,7 @@ export function createDesktopScenario({
         reopenAndSend: async message => {
           await reloadMainWindow(control)
           await control.command('waitFor', testId('stand-in-overview'))
-          await chat(control, role.id, message)
+          await remoteConversation.openAndSend(message)
         },
         modelResponseTimeoutMs,
       })
@@ -996,15 +955,11 @@ export function createDesktopScenario({
         'Cloud execution must preserve unrelated account-local roles'
       )
       await bind(control, USER, localDevice)
-      await control.command('clickWhenEnabled', testId(`stand-in-overview-role-${historyRole.id}`))
-      await control.command('waitFor', testId('stand-in-conversation'))
-      await control.command('waitFor', localChat, { text: LOCAL_COMPLETE })
-      await sendChat(control, localChat, LOCAL_REOPEN_PROMPT)
-      await control.command('waitFor', localChat, {
-        text: LOCAL_REOPEN_COMPLETE,
-        timeoutMs: modelResponseTimeoutMs,
-      })
-      const localReopened = await verifyLocalTurn(LOCAL_REOPEN_PROMPT, LOCAL_REOPEN_COMPLETE)
+      const localReopened = await localConversation.followUp(
+        LOCAL_COMPLETE,
+        LOCAL_REOPEN_PROMPT,
+        LOCAL_REOPEN_COMPLETE
+      )
       await verifyReopenedHistory(
         control,
         localChat,

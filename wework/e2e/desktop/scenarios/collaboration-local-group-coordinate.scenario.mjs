@@ -1,3 +1,18 @@
+import {
+  localWorkspaceAgentEditor,
+  openWorkspaceAgentConfiguration,
+  submitWorkspaceAgent,
+  submitCollaborationIssue,
+  prepareCollaborationProject,
+} from '../modules/workspace-agent-setup.mjs'
+import {
+  createCoordinationGroup,
+  verifyCoordinationRound,
+} from '../modules/collaboration-group-story.mjs'
+import {
+  waitForCompletedMemberTasks,
+  waitForPromise,
+} from '../modules/collaboration-cloud-story-checks.mjs'
 import assert from 'node:assert/strict'
 import { requestExecutor } from '../modules/executor-rpc.mjs'
 import {
@@ -24,14 +39,11 @@ import {
 import { ensureExperimentalFeaturesEnabled } from '../modules/preferences-automation-flows.mjs'
 import {
   createLocalCollaborationProject,
-  configureFirstProjectExecutionEnvironment,
   openProjectAgentCreator,
   inCollaborationSidebar,
-  selectProjectRunnerModel,
   waitForTestIdByText,
 } from '../modules/workspace-flows.mjs'
 import { selectCollaborationProjectView } from '../modules/collaboration-project-navigation.mjs'
-import { openWorkspaceAgentConfiguration } from '../modules/workspace-agent-setup.mjs'
 import {
   verifyAgentDialogKeyboard,
   verifyLocalSettingsProjectVersion,
@@ -117,16 +129,11 @@ function updateStatusArguments() {
 
 async function addAgent(control, name, prompt, timeoutMs) {
   await openProjectAgentCreator(control, scoped('[data-testid="project-agent-add"]'), timeoutMs)
-  await control.command('fill', '[data-testid="cloud-project-chat-agent-display-name"]', {
-    value: name,
-  })
-  await selectProjectRunnerModel(control, timeoutMs)
-  await control.command('click', '[data-testid="cloud-project-chat-agent-editor-advanced-toggle"]')
-  await control.command('fill', '[data-testid="cloud-project-chat-agent-system-prompt"]', {
-    value: prompt,
-  })
-  await control.command('clickWhenEnabled', '[data-testid="cloud-project-chat-agent-save"]', {
+  await submitWorkspaceAgent(control, {
+    name: name,
+    systemPrompt: prompt,
     timeoutMs,
+    ...localWorkspaceAgentEditor(control, timeoutMs),
   })
   await control.command('waitFor', '[data-testid="cloud-project-chat-agent-editor"]', {
     visible: false,
@@ -214,94 +221,45 @@ async function configureDefaultDeviceAgent(control, captureScreenshot, timeoutMs
 
 async function createCoordinateGroup(control, timeoutMs) {
   const form = '[data-testid="collaboration-group-form"]'
-  const members = `${form} [data-testid="collaboration-group-create-add-members"]`
-  await control.command('click', scoped('[data-testid="collaboration-project-settings-groups"]'))
-  await control.command('click', scoped('[data-testid="collaboration-group-open-create"]'))
-  await control.command('waitFor', form, {
-    visible: true,
+  const formScope = id =>
+    id === 'collaboration-group-form' ? form : `${form} [data-testid="${id}"]`
+  const members = formScope('collaboration-group-create-add-members')
+  return createCoordinationGroup(control, {
+    scoped,
+    name: GROUP,
+    instructions: GROUP_RULES,
+    memberNames: [LEADER, COLLECTOR, REVIEWER],
+    formScope,
+    formVisibility: { visible: true },
+    openMembers: () => control.command('setExpanded', members, { value: 'true', timeoutMs }),
+    async selectMembers([leaderTestId, collectorTestId, reviewerTestId]) {
+      // Start with the collector to exercise promoting the intended coordinator.
+      await control.command('click', `[data-testid="${collectorTestId}"]`)
+      await control.command('click', `[data-testid="${leaderTestId}"]`)
+      await control.command('click', `[data-testid="${reviewerTestId}"]`)
+      const candidates = JSON.parse(await control.command('snapshot', 'body'))
+      const humanTestIds = candidates.testIds.filter(testId =>
+        testId.startsWith('collaboration-group-create-member-human-')
+      )
+      assert.equal(humanTestIds.length, 1, 'The local group must expose its current human member')
+      const humanSelector = `[data-testid="${humanTestIds[0]}"]`
+      if (
+        (await control.command('getAttribute', humanSelector, { value: 'aria-selected' })) !==
+        'true'
+      ) {
+        await control.command('click', humanSelector)
+      }
+      await control.command('setExpanded', members, { value: 'false', timeoutMs })
+      return { humanId: humanTestIds[0].slice('collaboration-group-create-member-human-'.length) }
+    },
+    selectLeader: leaderId =>
+      control.command(
+        'clickWhenEnabled',
+        `${form} button[data-testid="collaboration-group-leader-agent-${leaderId}"]`,
+        { timeoutMs }
+      ),
     timeoutMs,
   })
-  await control.command('fill', `${form} [data-testid="collaboration-group-name"]`, {
-    value: GROUP,
-  })
-  await control.command('fill', `${form} [data-testid="collaboration-group-description"]`, {
-    value: '用于验证负责人并发委派、汇总结果和显式更新 Issue 状态。',
-  })
-  await control.command('setExpanded', members, { value: 'true', timeoutMs })
-  const leaderMemberTestId = await waitForTestIdByText(
-    control,
-    'body',
-    'collaboration-group-create-member-agent-',
-    LEADER,
-    timeoutMs
-  )
-  const collectorTestId = await waitForTestIdByText(
-    control,
-    'body',
-    'collaboration-group-create-member-agent-',
-    COLLECTOR,
-    timeoutMs
-  )
-  const reviewerTestId = await waitForTestIdByText(
-    control,
-    'body',
-    'collaboration-group-create-member-agent-',
-    REVIEWER,
-    timeoutMs
-  )
-  // The first selected member becomes leader. Start with the collector so the
-  // test still exercises promoting the intended coordinator below.
-  await control.command('click', `[data-testid="${collectorTestId}"]`)
-  await control.command('click', `[data-testid="${leaderMemberTestId}"]`)
-  await control.command('click', `[data-testid="${reviewerTestId}"]`)
-  const candidates = JSON.parse(await control.command('snapshot', 'body'))
-  const humanTestIds = candidates.testIds.filter(testId =>
-    testId.startsWith('collaboration-group-create-member-human-')
-  )
-  assert.equal(humanTestIds.length, 1, 'The local group must expose its current human member')
-  const humanSelector = `[data-testid="${humanTestIds[0]}"]`
-  if (
-    (await control.command('getAttribute', humanSelector, { value: 'aria-selected' })) !== 'true'
-  ) {
-    await control.command('click', humanSelector)
-  }
-  await control.command('setExpanded', members, { value: 'false', timeoutMs })
-  const leaderId = leaderMemberTestId.slice('collaboration-group-create-member-agent-'.length)
-  await control.command(
-    'clickWhenEnabled',
-    `${form} button[data-testid="collaboration-group-leader-agent-${leaderId}"]`,
-    { timeoutMs }
-  )
-  await control.command('clickWhenEnabled', `${form} [data-testid="collaboration-group-create"]`, {
-    timeoutMs,
-  })
-  await control.command('waitFor', scoped('[data-testid^="collaboration-group-detail-"]'), {
-    text: GROUP,
-    timeoutMs,
-  })
-  await control.command('click', scoped('[data-testid="collaboration-group-detail-tab-rules"]'))
-  await control.command('fill', scoped('[data-testid="collaboration-group-detail-instructions"]'), {
-    value: GROUP_RULES,
-  })
-  await control.command(
-    'clickWhenEnabled',
-    scoped('[data-testid="collaboration-group-detail-save"]'),
-    { timeoutMs }
-  )
-  await control.command(
-    'waitFor',
-    scoped('[data-testid="collaboration-group-detail-instructions"]'),
-    {
-      value: GROUP_RULES,
-      timeoutMs,
-    }
-  )
-  return {
-    leaderId,
-    collectorId: collectorTestId.slice('collaboration-group-create-member-agent-'.length),
-    reviewerId: reviewerTestId.slice('collaboration-group-create-member-agent-'.length),
-    humanId: humanTestIds[0].slice('collaboration-group-create-member-human-'.length),
-  }
 }
 
 async function createIssueAndAssignGroup(
@@ -312,14 +270,11 @@ async function createIssueAndAssignGroup(
   description = `${MARKER}。负责人必须并发分配两个子任务，等待结果后显式更新 Issue 状态。`
 ) {
   await selectCollaborationProjectView(control, CONTENT, 'board')
-  await control.command('clickWhenEnabled', scoped('[data-testid="collaboration-issue-create"]'))
-  await control.command('fill', scoped('[data-testid="cloud-todo-title"]'), {
-    value: title,
-  })
-  await control.command('fill', scoped('[data-testid="cloud-todo-detail-description"]'), {
-    value: description,
-  })
-  await control.command('clickWhenEnabled', scoped('[data-testid="cloud-todo-create-confirm"]'), {
+  await submitCollaborationIssue(control, {
+    scoped,
+    title,
+    description,
+    open: 'clickWhenEnabled',
     timeoutMs,
   })
   await control.command('waitFor', scoped('[data-testid="collaboration-issue-detail"]'), {
@@ -347,70 +302,6 @@ async function waitForActivityText(control, text, timeoutMs) {
     text,
     timeoutMs,
   })
-}
-
-async function waitForIssueStatus(control, expected, timeoutMs) {
-  const deadline = Date.now() + timeoutMs
-  let latest = null
-  while (Date.now() < deadline) {
-    latest = await control.command('getValue', scoped('[data-testid="cloud-todo-detail-status"]'))
-    if (latest === expected) return
-    await new Promise(resolve => setTimeout(resolve, 200))
-  }
-  assert.fail(`Issue status did not become ${expected}. Last value: ${latest}`)
-}
-
-async function waitForCompletedMemberTasks(control, expected, timeoutMs) {
-  const activity = scoped('[data-testid="cloud-task-activity-list"]')
-  const deadline = Date.now() + timeoutMs
-  let completed = 0
-  while (Date.now() < deadline) {
-    const snapshot = JSON.parse(await control.command('snapshot', activity))
-    const taskSummaryTestIds = snapshot.testIds.filter(testId =>
-      testId.startsWith('cloud-task-activity-task-summary-')
-    )
-    completed = 0
-    for (const taskSummaryTestId of taskSummaryTestIds) {
-      const activityId = taskSummaryTestId.slice('cloud-task-activity-task-summary-'.length)
-      const title = await control.command(
-        'getText',
-        scoped(`[data-testid="cloud-task-activity-task-title-${activityId}"]`)
-      )
-      if (![FIRST_TASK, SECOND_TASK].includes(title.trim())) continue
-      const badgeTestId = `cloud-task-activity-execution-badge-${activityId}`
-      if (!snapshot.testIds.includes(badgeTestId)) continue
-      const badge = await control.command('getText', `[data-testid="${badgeTestId}"]`)
-      if (badge.includes('已完成')) completed += 1
-    }
-    if (completed === expected) return
-    await new Promise(resolve => setTimeout(resolve, 200))
-  }
-  assert.fail(`Expected ${expected} completed member tasks, received ${completed}`)
-}
-
-async function waitForPromise(promise, timeoutMs, message) {
-  let timer
-  try {
-    await Promise.race([
-      promise,
-      new Promise((_, reject) => {
-        timer = setTimeout(() => reject(new Error(message)), timeoutMs)
-      }),
-    ])
-  } finally {
-    clearTimeout(timer)
-  }
-}
-
-async function waitForCondition(read, predicate, timeoutMs, message) {
-  const deadline = Date.now() + timeoutMs
-  let latest
-  while (Date.now() < deadline) {
-    latest = read()
-    if (predicate(latest)) return latest
-    await new Promise(resolve => setTimeout(resolve, 100))
-  }
-  assert.fail(`${message}. Last value: ${JSON.stringify(latest)}`)
 }
 
 async function waitForHumanNotification(control, timeoutMs) {
@@ -663,8 +554,11 @@ export async function createDesktopScenario({
         timeoutMs: uiTimeoutMs,
       })
       await control.command('click', '[data-testid="workspace-tab-select-fixed-board"]')
-      await createLocalCollaborationProject(control, CONTENT, PROJECT)
-      await configureFirstProjectExecutionEnvironment(control, CONTENT, uiTimeoutMs)
+      await prepareCollaborationProject(control, {
+        contentSelector: CONTENT,
+        createProject: () => createLocalCollaborationProject(control, CONTENT, PROJECT),
+        timeoutMs: uiTimeoutMs,
+      })
 
       await selectCollaborationProjectView(control, CONTENT, 'manage')
 
@@ -693,61 +587,63 @@ export async function createDesktopScenario({
       await verifyLocalSettingsProjectVersion(control, { scoped, projectName: PROJECT })
       await createIssueAndAssignGroup(control, uiTimeoutMs)
 
-      await waitForPromise(
+      await verifyCoordinationRound(control, {
+        scoped,
         bothChildrenStarted,
-        modelResponseTimeoutMs,
-        '分配协作小组后，负责人没有通过 submit_workflow_plan 启动两个并发独立任务'
-      )
-      await waitForIssueStatus(control, 'in_progress', modelResponseTimeoutMs)
-      await waitForActivityText(control, FIRST_TASK, modelResponseTimeoutMs)
-      await waitForActivityText(control, SECOND_TASK, modelResponseTimeoutMs)
-      const assignmentEventTestId = await waitForTestIdByText(
-        control,
-        scoped('[data-testid="cloud-task-activity-list"]'),
-        'cloud-task-manager-event-',
-        `${LEADER} 将「${FIRST_TASK}」分配给${COLLECTOR}`,
-        modelResponseTimeoutMs
-      )
-      const assignmentEvent = await control.command(
-        'getText',
-        `[data-testid="${assignmentEventTestId}"]`
-      )
-      assert.ok(assignmentEvent.includes(COLLECTOR), '第一轮分配动态缺少采集智能体')
-      assert.ok(assignmentEvent.includes(REVIEWER), '第一轮分配动态缺少复核智能体')
-      assert.equal(
-        await control.command('getValue', scoped('[data-testid="cloud-todo-detail-status"]')),
-        'in_progress',
-        '第一轮执行期间 Issue 没有保持进行中'
-      )
-      await captureScreenshot(control, 'local-coordinate-03-two-member-tasks-running.png', CONTENT)
-
-      releaseFirstChild()
-      await waitForCondition(
-        () => childCompletions,
-        value => value === 1,
-        modelResponseTimeoutMs,
-        '第一个并发子任务没有完成'
-      )
-      await waitForCompletedMemberTasks(control, 1, modelResponseTimeoutMs)
-      assert.equal(
-        await control.command('getValue', scoped('[data-testid="cloud-todo-detail-status"]')),
-        'in_progress',
-        '只完成一个子任务时 Issue 状态被错误迁移'
-      )
-      await captureScreenshot(control, 'local-coordinate-04-one-member-task-finished.png', CONTENT)
-
-      releaseSecondChild()
-      await waitForCompletedMemberTasks(control, 2, modelResponseTimeoutMs)
-      await waitForIssueStatus(control, 'in_review', modelResponseTimeoutMs)
-      await waitForCondition(
-        () => parentStage,
-        value => value === 'complete',
-        modelResponseTimeoutMs,
-        '本轮结果到齐后负责人没有恢复并显式提交待确认'
-      )
-      assert.equal(managerRuns, 2, '本轮 barrier 后应恰好启动一次新的负责人运行')
-      assert.equal(childRequests, 2, '应仅启动最初派发的两个成员任务')
-      assert.equal(childCompletions, 2, '两个成员任务都应完成')
+        async verifyRunning() {
+          await waitForActivityText(control, FIRST_TASK, modelResponseTimeoutMs)
+          await waitForActivityText(control, SECOND_TASK, modelResponseTimeoutMs)
+          const assignmentEventTestId = await waitForTestIdByText(
+            control,
+            scoped('[data-testid="cloud-task-activity-list"]'),
+            'cloud-task-manager-event-',
+            `${LEADER} 将「${FIRST_TASK}」分配给${COLLECTOR}`,
+            modelResponseTimeoutMs
+          )
+          const assignmentEvent = await control.command(
+            'getText',
+            `[data-testid="${assignmentEventTestId}"]`
+          )
+          assert.ok(assignmentEvent.includes(COLLECTOR), '第一轮分配动态缺少采集智能体')
+          assert.ok(assignmentEvent.includes(REVIEWER), '第一轮分配动态缺少复核智能体')
+          assert.equal(
+            await control.command('getValue', scoped('[data-testid="cloud-todo-detail-status"]')),
+            'in_progress',
+            '第一轮执行期间 Issue 没有保持进行中'
+          )
+          await captureScreenshot(
+            control,
+            'local-coordinate-03-two-member-tasks-running.png',
+            CONTENT
+          )
+        },
+        releaseFirstChild,
+        readChildCompletions: () => childCompletions,
+        waitForMemberTasks: expected =>
+          waitForCompletedMemberTasks(
+            control,
+            scoped,
+            [FIRST_TASK, SECOND_TASK],
+            expected,
+            modelResponseTimeoutMs
+          ),
+        async verifyFirstCompletion() {
+          assert.equal(
+            await control.command('getValue', scoped('[data-testid="cloud-todo-detail-status"]')),
+            'in_progress',
+            '只完成一个子任务时 Issue 状态被错误迁移'
+          )
+          await captureScreenshot(
+            control,
+            'local-coordinate-04-one-member-task-finished.png',
+            CONTENT
+          )
+        },
+        releaseSecondChild,
+        readParentStage: () => parentStage,
+        readRunCounts: () => ({ managerRuns, childRequests, childCompletions }),
+        timeoutMs: modelResponseTimeoutMs,
+      })
       await captureScreenshot(
         control,
         'local-coordinate-05-agent-owner-awaiting-review.png',

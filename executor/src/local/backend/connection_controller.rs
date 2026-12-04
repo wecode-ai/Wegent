@@ -240,6 +240,7 @@ impl LocalBackendConnectionController {
                     transport.clone(),
                     SessionGatewayProfile::AppSidecar,
                     Some(Arc::clone(&self.connection_snapshot)),
+                    Arc::clone(&self.device_route_id),
                 )
             }
             .with_connection_status(Arc::clone(&self.connection_status));

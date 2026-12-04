@@ -36,7 +36,7 @@ import {
   sendPrompt,
   verifyBackgroundTaskPlanRestoration,
   verifyQueuedFollowUpNavigation,
-  verifyUserMessageNavigation,
+  verifyFollowUpMessageRestoration,
   sendPromptWithButton,
   verifyMultimodalVision,
   verifyVisionSidecar,
@@ -95,6 +95,8 @@ import {
   confirmLocalProjectName,
   copyFile,
   createSingleRootLocalProject,
+  openProjectConversation,
+  submitProjectFolder,
   dirname,
   isExecutable,
   join,
@@ -1419,21 +1421,24 @@ async function verifyCloudProjectFlow(
     'The remote folder picker did not load the real executor home directory'
   )
   await captureVerificationScreenshot(control, 'cloud-02-cloud-device-selected.png')
-  await control.command('waitFor', '[data-testid="device-folder-path-input"]', {
-    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+  await submitProjectFolder(control, workspacePath, {
+    async beforePathEntry() {
+      await control.command('waitFor', '[data-testid="device-folder-path-input"]', {
+        timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+      })
+    },
+    activatePath: 'press',
+    waitForPath: (control, expectedPath) =>
+      waitForControlValue(
+        control,
+        '[data-testid="device-folder-path-input"]',
+        expectedPath,
+        'The remote folder picker did not retain the selected cloud workspace path'
+      ),
+    afterPathReady: () =>
+      captureVerificationScreenshot(control, 'cloud-03-workspace-path-confirmed.png'),
+    confirmOptions: {},
   })
-  await control.command('fill', '[data-testid="device-folder-path-input"]', {
-    value: workspacePath,
-  })
-  await control.command('press', '[data-testid="device-folder-path-input"]', { key: 'Enter' })
-  await waitForControlValue(
-    control,
-    '[data-testid="device-folder-path-input"]',
-    workspacePath,
-    'The remote folder picker did not retain the selected cloud workspace path'
-  )
-  await captureVerificationScreenshot(control, 'cloud-03-workspace-path-confirmed.png')
-  await control.command('clickWhenEnabled', '[data-testid="confirm-device-folder-picker-button"]')
   await waitForSnapshot(
     control,
     value =>
@@ -1520,18 +1525,18 @@ async function verifyCloudProjectFlow(
     timeoutMs: WORKBENCH_READY_TIMEOUT_MS,
   })
   await captureVerificationScreenshot(control, 'cloud-work-03-project-opened.png')
-  await control.command(
-    'clickWhenEnabled',
-    '[data-testid^="project-row-"] [data-testid="project-new-conversation-button"]'
-  )
-  await control.command('waitFor', '[data-testid="project-work-button"]', {
-    text: 'workspace',
-    stableMs: COMPOSER_READY_STABILITY_MS,
-    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
-  })
-  await control.command('waitFor', composerSelector, {
-    stableMs: COMPOSER_READY_STABILITY_MS,
-    timeoutMs: WORKBENCH_READY_TIMEOUT_MS,
+  await openProjectConversation(control, '[data-testid^="project-row-"]', {
+    composerSelector,
+    composerOptions: {
+      stableMs: COMPOSER_READY_STABILITY_MS,
+      timeoutMs: WORKBENCH_READY_TIMEOUT_MS,
+    },
+    beforeComposer: () =>
+      control.command('waitFor', '[data-testid="project-work-button"]', {
+        text: 'workspace',
+        stableMs: COMPOSER_READY_STABILITY_MS,
+        timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+      }),
   })
   await captureVerificationScreenshot(control, 'cloud-04-conversation-ready.png')
 
@@ -1641,72 +1646,70 @@ async function verifyCloudProjectFlow(
   await captureVerificationScreenshot(control, 'cloud-05b-historical-terminal-restored.png')
   await closeBottomWorkspacePanel(control)
 
-  control.setScenario('cloud_follow_up')
   const unreadTaskTestId = taskRowTestId.replace(
     'runtime-local-task-row-',
     'runtime-local-task-unread-dot-'
   )
-  await sendPrompt(control, composerSelector, CLOUD_FOLLOW_UP_PROMPT)
-  await withTimeout(
-    control.awaitScenarioRequest('cloud_follow_up'),
-    DEFAULT_STEP_TIMEOUT_MS,
-    'The real cloud executor did not send the follow-up model request'
-  )
-  await waitForSnapshot(
-    control,
-    value =>
-      value.testIds.includes(runningTaskTestId) &&
-      value.testIds.includes('pause-response-button') &&
-      !value.testIds.includes('send-message-button') &&
-      !value.testIds.includes(unreadTaskTestId),
-    'The cloud follow-up task did not remain active while streaming text',
-    DEFAULT_STEP_TIMEOUT_MS
-  )
-  await control.command('waitFor', '[data-testid="message-assistant"]', {
-    text: CLOUD_FOLLOW_UP_COMPLETION_TEXT,
-    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
-  })
-  await verifyUserMessageNavigation({
-    assistantText: CLOUD_FOLLOW_UP_COMPLETION_TEXT,
+  await verifyFollowUpMessageRestoration({
+    composerSelector,
     control,
     projectRowSelector,
-    screenshotPrefix: 'cloud-follow-up-streaming',
     taskRowTestId,
-    userText: CLOUD_FOLLOW_UP_PROMPT,
+    scenario: 'cloud_follow_up',
+    prompt: CLOUD_FOLLOW_UP_PROMPT,
+    completionText: CLOUD_FOLLOW_UP_COMPLETION_TEXT,
+    pendingScreenshot: 'cloud-follow-up-streaming',
+    completedScreenshot: 'cloud-follow-up-completed',
+    async submit() {
+      await sendPrompt(control, composerSelector, CLOUD_FOLLOW_UP_PROMPT)
+      return withTimeout(
+        control.awaitScenarioRequest('cloud_follow_up'),
+        DEFAULT_STEP_TIMEOUT_MS,
+        'The real cloud executor did not send the follow-up model request'
+      )
+    },
+    async verifyStreaming() {
+      await waitForSnapshot(
+        control,
+        value =>
+          value.testIds.includes(runningTaskTestId) &&
+          value.testIds.includes('pause-response-button') &&
+          !value.testIds.includes('send-message-button') &&
+          !value.testIds.includes(unreadTaskTestId),
+        'The cloud follow-up task did not remain active while streaming text',
+        DEFAULT_STEP_TIMEOUT_MS
+      )
+      await control.command('waitFor', '[data-testid="message-assistant"]', {
+        text: CLOUD_FOLLOW_UP_COMPLETION_TEXT,
+        timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+      })
+      return CLOUD_FOLLOW_UP_COMPLETION_TEXT
+    },
+    release: () => control.releaseCloudFollowUpResponse(),
+    reopen: () => control.command('click', `[data-testid="${taskRowTestId}"]`),
+    verifySettled: () =>
+      waitForSnapshot(
+        control,
+        value => !value.testIds.includes(runningTaskTestId),
+        'The cloud follow-up task did not settle before project removal'
+      ),
+    async verifyCompleted() {
+      const expectedHistory = [
+        CLOUD_TASK_PROMPT,
+        CLOUD_COMPLETION_TEXT,
+        CLOUD_FOLLOW_UP_PROMPT,
+        CLOUD_FOLLOW_UP_COMPLETION_TEXT,
+      ]
+      await assertConversationTextOccurrences(
+        control,
+        Object.fromEntries(expectedHistory.map(text => [text, 1]))
+      )
+      assertConversationTextOrder(
+        await control.command('getText', activeTranscriptSelector()),
+        expectedHistory
+      )
+    },
   })
-  control.releaseCloudFollowUpResponse()
-  await control.command('click', `[data-testid="${taskRowTestId}"]`)
-  await control.command('waitFor', '[data-testid="message-assistant"]', {
-    text: CLOUD_FOLLOW_UP_COMPLETION_TEXT,
-    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
-  })
-  await waitForSnapshot(
-    control,
-    value => !value.testIds.includes(runningTaskTestId),
-    'The cloud follow-up task did not settle before project removal'
-  )
-  await verifyUserMessageNavigation({
-    assistantText: CLOUD_FOLLOW_UP_COMPLETION_TEXT,
-    control,
-    projectRowSelector,
-    screenshotPrefix: 'cloud-follow-up-completed',
-    taskRowTestId,
-    userText: CLOUD_FOLLOW_UP_PROMPT,
-  })
-  const expectedHistory = [
-    CLOUD_TASK_PROMPT,
-    CLOUD_COMPLETION_TEXT,
-    CLOUD_FOLLOW_UP_PROMPT,
-    CLOUD_FOLLOW_UP_COMPLETION_TEXT,
-  ]
-  await assertConversationTextOccurrences(
-    control,
-    Object.fromEntries(expectedHistory.map(text => [text, 1]))
-  )
-  assertConversationTextOrder(
-    await control.command('getText', activeTranscriptSelector()),
-    expectedHistory
-  )
   await captureVerificationScreenshot(control, 'cloud-06-follow-up-completed.png')
   await verifyCompletedTurnFork({
     completionText: CLOUD_COMPLETION_TEXT,

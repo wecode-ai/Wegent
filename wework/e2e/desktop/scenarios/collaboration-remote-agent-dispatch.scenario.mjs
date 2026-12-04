@@ -14,6 +14,8 @@ import {
 import { readProjectChatMessages } from '../modules/project-chat-snapshot.mjs'
 import { verifyUnconfiguredAssignment } from '../modules/unconfigured-issue-archive.mjs'
 import {
+  prepareCollaborationProject,
+  verifyAssignedAgentRunning,
   createSharedWorkspaceAgent,
   assertCreatedWorkspaceIssueAgent,
   createAndAssignCloudIssue,
@@ -44,11 +46,7 @@ import {
   readFile,
   resultDir,
 } from '../modules/shared.mjs'
-import {
-  configureFirstProjectExecutionEnvironment,
-  selectCollaborationDomain,
-  waitForControlValue,
-} from '../modules/workspace-flows.mjs'
+import { selectCollaborationDomain, waitForControlValue } from '../modules/workspace-flows.mjs'
 import { selectCollaborationProjectView } from '../modules/collaboration-project-navigation.mjs'
 
 const CONTENT = '[data-workspace-tab-content][aria-hidden="false"]'
@@ -118,20 +116,6 @@ export async function requestJson(baseUrl, token, pathname, options = {}) {
     `${options.method ?? 'GET'} ${pathname} failed with HTTP ${response.status}: ${text}`
   )
   return text ? JSON.parse(text) : null
-}
-
-async function waitForPromise(promise, message, timeoutMs) {
-  let timer
-  try {
-    await Promise.race([
-      promise,
-      new Promise((_, reject) => {
-        timer = setTimeout(() => reject(new Error(message)), timeoutMs)
-      }),
-    ])
-  } finally {
-    clearTimeout(timer)
-  }
 }
 
 export async function createAutoTaggedIssue(
@@ -819,28 +803,32 @@ export function createDesktopScenario({
         timeoutMs: uiTimeoutMs,
       })
       await selectCollaborationDomain(control, CONTENT, 'cloud')
-      project = await createWorkspaceAndProject(control, request, {
+      project = await prepareCollaborationProject(control, {
         contentSelector: CONTENT,
-        workspaceName: WORKSPACE,
-        projectName: PROJECT,
-        timeoutMs: uiTimeoutMs,
-      })
-      await verifyUnconfiguredAssignment(control, request, {
-        projectId: project.id,
-        contentSelector: CONTENT,
-        title: UNCONFIGURED_ISSUE,
-        description: `${MARKER}。由单个智能体在远程 Executor 上完成并提交待确认。`,
-        cloud: { backendUrl, authToken },
-        modelRequests: () => modelRequests,
+        environmentId: remoteDevice.id,
         timeoutMs: modelResponseTimeoutMs,
-        captureScreenshot,
+        async createProject() {
+          project = await createWorkspaceAndProject(control, request, {
+            contentSelector: CONTENT,
+            workspaceName: WORKSPACE,
+            projectName: PROJECT,
+            timeoutMs: uiTimeoutMs,
+          })
+          return project
+        },
+        beforeConfigure(project) {
+          return verifyUnconfiguredAssignment(control, request, {
+            projectId: project.id,
+            contentSelector: CONTENT,
+            title: UNCONFIGURED_ISSUE,
+            description: `${MARKER}。由单个智能体在远程 Executor 上完成并提交待确认。`,
+            cloud: { backendUrl, authToken },
+            modelRequests: () => modelRequests,
+            timeoutMs: modelResponseTimeoutMs,
+            captureScreenshot,
+          })
+        },
       })
-      await configureFirstProjectExecutionEnvironment(
-        control,
-        CONTENT,
-        modelResponseTimeoutMs,
-        remoteDevice.id
-      )
       const authorizedProject = await request(`/api/v1/cloud-projects/${project.id}`)
       await dispatchBoundary.prepare(authorizedProject)
       assert.equal(
@@ -885,29 +873,33 @@ export function createDesktopScenario({
       )
 
       try {
-        await waitForPromise(
+        await verifyAssignedAgentRunning(control, {
           modelStarted,
-          'The remote Executor did not start the assigned Agent model',
-          modelResponseTimeoutMs
-        )
-        const runningExecution = await waitForValue(
-          async () => {
-            const result = await request(
-              `/api/v1/cloud-projects/${project.id}/executions?include_terminal=true`
-            )
-            return result.items.find(candidate => directExecution(candidate, issue.id)) ?? null
-          },
-          candidate => Boolean(candidate?.status === 'running' && candidate.runtimeTaskId),
-          'The remote Executor did not persist the direct Agent execution as running',
-          modelResponseTimeoutMs
-        )
-        assert.equal(runtimeDeviceId(runningExecution), REMOTE_DOCKER_DEVICE_ID)
-        await control.command('waitFor', scoped('[data-testid="cloud-todo-detail-status"]'), {
-          value: 'in_progress',
+          modelTimeoutMs: modelResponseTimeoutMs,
           timeoutMs: uiTimeoutMs,
+          scoped,
+          startFailure: 'The remote Executor did not start the assigned Agent model',
+          async waitForRunning() {
+            const runningExecution = await waitForValue(
+              async () => {
+                const result = await request(
+                  `/api/v1/cloud-projects/${project.id}/executions?include_terminal=true`
+                )
+                return result.items.find(candidate => directExecution(candidate, issue.id)) ?? null
+              },
+              candidate => Boolean(candidate?.status === 'running' && candidate.runtimeTaskId),
+              'The remote Executor did not persist the direct Agent execution as running',
+              modelResponseTimeoutMs
+            )
+            assert.equal(runtimeDeviceId(runningExecution), REMOTE_DOCKER_DEVICE_ID)
+            await control.command('waitFor', scoped('[data-testid="cloud-todo-detail-status"]'), {
+              value: 'in_progress',
+              timeoutMs: uiTimeoutMs,
+            })
+          },
+          beforeActivity: () =>
+            captureScreenshot(control, 'remote-agent-dispatch-01-running.png', CONTENT),
         })
-        await captureScreenshot(control, 'remote-agent-dispatch-01-running.png', CONTENT)
-        await verifyExecutionActivityOrder(control, scoped, 'running', uiTimeoutMs)
       } finally {
         releaseModel()
       }

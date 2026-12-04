@@ -182,11 +182,14 @@ fn task_fields(task_id: &str, subtask_id: &str) -> Vec<(&'static str, String)> {
 }
 
 fn request_user_input_response(payload: &Value) -> Option<Value> {
+    request_user_input_response_ref(payload).cloned()
+}
+
+fn request_user_input_response_ref(payload: &Value) -> Option<&Value> {
     payload
         .get("requestUserInputResponse")
         .or_else(|| payload.get("request_user_input_response"))
         .filter(|value| value.is_object())
-        .cloned()
 }
 
 fn empty_request_user_input_response() -> Value {

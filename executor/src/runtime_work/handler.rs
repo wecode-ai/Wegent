@@ -1357,13 +1357,7 @@ impl RuntimeWorkRpcHandler {
         self.start_supervisor_scheduler();
     }
 
-    /// Fill the request's backend connection fields from the executor's
-    /// current configuration when the run payload did not provide them.
-    /// Runtime tasks created through the App IPC (queue dispatches, project
-    /// chat runs) do not carry credentials; `wework_space` relies on them to
-    /// read cloud project data. This mirrors `normalize_local_task_request`
-    /// used by the `task:execute` channel so both paths behave identically
-    /// regardless of when the executor process was spawned.
+    /// Current account connection, shared with the transport controller.
     pub(super) fn backend_connection_snapshot(
         &self,
     ) -> Result<Option<ConnectionConfig>, AppIpcError> {
@@ -1379,11 +1373,7 @@ impl RuntimeWorkRpcHandler {
     }
 
     fn apply_backend_connection(&self, request: &mut ExecutionRequest) {
-        if request.is_local_project() {
-            request.clear_backend_credentials();
-            return;
-        }
-        let connection = match self.backend_connection_snapshot() {
+        Self::bind_execution_connection(request, || match self.backend_connection_snapshot() {
             Ok(connection) => connection,
             Err(error) => {
                 log_executor_event(
@@ -1392,25 +1382,44 @@ impl RuntimeWorkRpcHandler {
                 );
                 None
             }
-        };
-        // A saved assistant execution profile keeps its model route without its bearer.
-        if let Some(connection) = connection.as_ref() {
+        });
+    }
+
+    /// Bind the execution's model gateway and only the credentials its scope permits.
+    pub(crate) fn bind_execution_connection(
+        request: &mut ExecutionRequest,
+        connection: impl FnOnce() -> Option<ConnectionConfig>,
+    ) {
+        if request.is_local_project() {
+            request.clear_backend_credentials();
+            return;
+        }
+        // Project dispatches retain their scoped credentials, including absent ones.
+        let uses_task_credentials = request.project_group_execution()
+            || request
+                .extra
+                .get("origin")
+                .is_some_and(|origin| origin.get("project_coordination").is_some());
+        let connection = connection();
+        if let Some(connection) = connection.as_ref().filter(|_| !uses_task_credentials) {
+            // A saved assistant profile keeps its model route without its bearer.
             runner_cloud_models::restore_stand_in_gateway_credential(request, connection);
         }
-        let gateway_backend = connection
-            .as_ref()
-            .map(|connection| connection.backend_url.as_str())
-            .filter(|url| !url.trim().is_empty())
-            .map(str::to_owned)
-            .or_else(|| crate::agents::request_backend_url(request))
-            .unwrap_or_default();
-        crate::agents::bind_backend_model_gateway(request, &gateway_backend);
-        let Some(connection) = connection else {
+        match connection.as_ref() {
+            Some(connection) if !connection.backend_url.trim().is_empty() => {
+                crate::agents::bind_backend_model_gateway(request, &connection.backend_url);
+            }
+            _ => {
+                if let Some(backend_url) = crate::agents::request_backend_url(request) {
+                    crate::agents::bind_backend_model_gateway(request, &backend_url);
+                }
+            }
+        }
+        let Some(connection) = connection.filter(|connection| {
+            !connection.backend_url.trim().is_empty() && !connection.auth_token.trim().is_empty()
+        }) else {
             return;
         };
-        if connection.backend_url.trim().is_empty() || connection.auth_token.trim().is_empty() {
-            return;
-        }
         if request
             .backend_url
             .as_deref()
@@ -1420,13 +1429,7 @@ impl RuntimeWorkRpcHandler {
         {
             request.backend_url = Some(connection.backend_url.clone());
         }
-        // Project dispatches retain their scoped credentials, including absent ones.
-        if request.project_group_execution()
-            || request
-                .extra
-                .get("origin")
-                .is_some_and(|origin| origin.get("project_coordination").is_some())
-        {
+        if uses_task_credentials {
             return;
         }
         if request

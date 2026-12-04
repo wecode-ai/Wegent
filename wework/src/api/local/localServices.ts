@@ -518,6 +518,7 @@ interface RuntimeWorkIpcOptions {
   transportLabel?: 'Local' | 'Cloud'
   syncConfiguredModelCatalog?: boolean
   prepareLocalModelCatalog?: () => Promise<void>
+  publishCreationProfiles?: () => Promise<void>
   requestModelCatalogSync?: (request: {
     deviceId: string
     deviceName: string
@@ -976,11 +977,12 @@ function runtimeCollaborationMode(modelOptions?: Record<string, string>): string
   return modelOptions?.collaborationMode || modelOptions?.collaboration_mode || null
 }
 
-function localVisionSidecarConfig(config: LocalModelConfig): Record<string, unknown> | null {
+function localVisionSidecarConfig(
+  config: LocalModelConfig,
+  findModel: (id: string) => LocalModelConfig | undefined
+): Record<string, unknown> | null {
   if (!config.visionModelConfigId) return null
-  const visionModel = listLocalModelConfigs().find(
-    candidate => candidate.id === config.visionModelConfigId
-  )
+  const visionModel = findModel(config.visionModelConfigId)
   if (!visionModel?.enabled) {
     throw new Error('Vision proxy model is missing or disabled')
   }
@@ -996,6 +998,17 @@ function localVisionSidecarConfig(config: LocalModelConfig): Record<string, unkn
     max_descriptions_per_turn: 8,
     timeout_ms: 45_000,
   }
+}
+
+function localModelInterfaceConfig(
+  model: LocalModelConfig,
+  findModel = (id: string) => listLocalModelConfigs().find(candidate => candidate.id === id)
+): Record<string, unknown> {
+  return modelInterfaceRuntimeConfig(
+    { ...model, requestUrl: localModelConfigRequestUrl(model) },
+    localVisionSidecarConfig(model, findModel),
+    localModelDefaultReasoningEffort(model)
+  )
 }
 
 /**
@@ -1076,12 +1089,7 @@ function localRuntimeModelConfig(
     if (requireCodexCatalog && !localModel.catalogReady) {
       throw new Error('Local model requires a Codex restart')
     }
-    const visionSidecar = localVisionSidecarConfig(localModel)
-    return modelInterfaceRuntimeConfig(
-      { ...localModel, requestUrl: localModelConfigRequestUrl(localModel) },
-      visionSidecar,
-      localModelDefaultReasoningEffort(localModel)
-    )
+    return localModelInterfaceConfig(localModel)
   }
 
   if (!isCloudModelType(modelType) && modelName?.startsWith(LOCAL_MODEL_NAME_PREFIX)) {
@@ -1989,7 +1997,6 @@ export function createRuntimeWorkApiFromIpc(
   const syncedModelCatalogKeys = new Set<string>()
   const modelCatalogSyncInFlight = new Map<string, Promise<boolean>>()
   const modelCatalogSyncQueues = new Map<string, Promise<void>>()
-  const creationProfileSyncs = new Map<string, Promise<void>>()
   const archivesInFlight = new Map<string, Promise<RuntimeTaskArchiveResponse>>()
   const normalizeRequest = async <T extends object>(
     data: T
@@ -2263,49 +2270,7 @@ export function createRuntimeWorkApiFromIpc(
   const prepareRuntimeModel = async (data: RuntimeModelPrepareRequest): Promise<boolean> => {
     await options.prepareLocalModelCatalog?.()
     if (!(await prepareConfiguredRuntimeModel(data))) return false
-    // Creation profiles belong to the desktop's trusted local IPC. Cloud adapters
-    // prepare their selected model through the existing catalog/send contract.
-    if (transportLabel === 'Cloud') return true
-    const deviceId = await resolveDeviceId(data as unknown as Record<string, unknown>)
-    const previous = creationProfileSyncs.get(deviceId) ?? Promise.resolve()
-    const sync = previous
-      .catch(() => undefined)
-      .then(async () => {
-        const configuredModels = listLocalModelConfigs().filter(
-          model => model.enabled && model.catalogReady
-        )
-        // Publish trusted profiles through device IPC; managed MCP accepts only model identities.
-        // Refresh on preparation so edits, removals and Executor restarts cannot reuse stale credentials.
-        const profiles = await Promise.all(
-          configuredModels.flatMap(model =>
-            (['codex', 'claude_code'] as const).map(async runtime => ({
-              runtime,
-              modelName: localModelName(model),
-              label: model.displayName,
-              modelConfig: await applyRuntimeModelOptions(
-                localRuntimeModelConfig(
-                  runtime,
-                  requireLocalCodexCatalog,
-                  localModelName(model),
-                  'runtime'
-                ),
-                undefined,
-                resolveProxy
-              ),
-            }))
-          )
-        )
-        await requestWithLocalDevice('runtime.models.sync_creation_profiles', {
-          deviceId,
-          profiles,
-        })
-      })
-    creationProfileSyncs.set(deviceId, sync)
-    try {
-      await sync
-    } finally {
-      if (creationProfileSyncs.get(deviceId) === sync) creationProfileSyncs.delete(deviceId)
-    }
+    await options.publishCreationProfiles?.()
     return true
   }
 
@@ -3621,6 +3586,42 @@ export function createLocalAppServices(deps: LocalAppServicesDeps = {}): Workben
       return normalizeWorkspaceTextFile(response.stdout, filePath)
     },
   }
+  const creationProfileSyncs = new Map<string, Promise<void>>()
+  const publishCreationProfiles = async () => {
+    const deviceId = await getLocalDeviceId()
+    const previous = creationProfileSyncs.get(deviceId) ?? Promise.resolve()
+    const sync = previous
+      .catch(() => undefined)
+      .then(async () => {
+        const models = listLocalModelConfigs()
+        const modelsById = new Map(models.map(model => [model.id, model]))
+        const configuredModels = models.filter(model => model.enabled && model.catalogReady)
+        const configurations = configuredModels.map(model => ({
+          modelName: localModelName(model),
+          label: model.displayName,
+          config: localModelInterfaceConfig(model, id => modelsById.get(id)),
+        }))
+        // Refresh through trusted local IPC so edits, removals, and restarts cannot
+        // leave stale credentials in the executor's creation catalog.
+        const resolved = await Promise.all(
+          configurations.map(async ({ modelName, label, config }) => ({
+            modelName,
+            label,
+            modelConfig: await applyRuntimeModelOptions(config, undefined, resolveProxy),
+          }))
+        )
+        const profiles = resolved.flatMap(profile =>
+          (['codex', 'claude_code'] as const).map(runtime => ({ ...profile, runtime }))
+        )
+        await request('runtime.models.sync_creation_profiles', { deviceId, profiles })
+      })
+    creationProfileSyncs.set(deviceId, sync)
+    try {
+      await sync
+    } finally {
+      if (creationProfileSyncs.get(deviceId) === sync) creationProfileSyncs.delete(deviceId)
+    }
+  }
   const runtimeWorkApi = createRuntimeWorkApiFromIpc(
     async (method, params, _deviceId, requestOptions) => {
       // IPC owns read readiness; model catalog preparation belongs to execution.
@@ -3638,6 +3639,7 @@ export function createLocalAppServices(deps: LocalAppServicesDeps = {}): Workben
       prepareLocalModelCatalog: async () => {
         await ensureStatus()
       },
+      publishCreationProfiles,
       localIssueUserIds: localParticipationIdentity.viewerUserIds,
     }
   ) as unknown as NonNullable<WorkbenchServices['runtimeWorkApi']>
