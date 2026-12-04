@@ -720,8 +720,10 @@ export function createConversationScrollState(
       save()
       pointerStepObserved = true
     } else if (state.mode === 'read') handleContentLayoutChange()
-    else if (nativeFollow === null) follow()
-    else readerState.lastScrollPosition = viewport.scrollTop
+    else if (nativeFollow === null) {
+      // A queued stream layout already owns the next bottom measurement.
+      if (!streaming || layoutFrame === null) follow()
+    } else readerState.lastScrollPosition = viewport.scrollTop
   }
   const endInput = () => {
     if (!owned()) return

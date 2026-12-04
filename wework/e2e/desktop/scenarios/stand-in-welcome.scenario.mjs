@@ -6,6 +6,7 @@ import { join } from 'node:path'
 import { accountCommandResult } from '../modules/account-auth-command.mjs'
 import { requestExecutor } from '../modules/executor-rpc.mjs'
 import { readMcpToolOutput } from '../modules/mcp-tool-results.mjs'
+import { currentSavedAssistantInstructions } from '../modules/model-tool-output.mjs'
 import {
   assistantMessage,
   createSse,
@@ -23,7 +24,6 @@ import {
 import { shellCommandPollResponse } from '../modules/shell-command-response.mjs'
 import { createStandInDingTalkFixture } from '../modules/stand-in-dingtalk-fixture.mjs'
 import { openStandInSettings } from '../modules/stand-in-profile-navigation.mjs'
-import { currentSavedAssistantInstructions } from '../modules/stand-in-saved-prompt.mjs'
 import { createWelcomeMaterialStories } from '../modules/stand-in-welcome-materials.mjs'
 import { createMeetingUserStory } from '../modules/stand-in-meeting-user-story.mjs'
 import { STORY_CHAT, STORY_USER, storyUntil } from '../modules/stand-in-source-story-evidence.mjs'
@@ -570,15 +570,22 @@ export function createDesktopScenario(options) {
         const expected = isFollowUp
           ? updatedResponsibilities
           : `${launchResponsibilities} 本地路径：${handbookPath}`
+        const savedInstructions = currentSavedAssistantInstructions(body)
         assert.equal(
-          currentSavedAssistantInstructions(body).split('\nUser preferences:')[0],
-          `Current stand-in responsibilities: ${expected}`,
-          'The native model must receive the complete current role responsibilities'
+          savedInstructions,
+          `Current stand-in responsibilities: ${expected}\nUser preferences: `,
+          'The native model must receive the current role policy'
         )
         assert.ok(
           !sourcePolicy.includes(launchResponsibilities),
           'Saved role instructions must not persist in host policy'
         )
+        if (isFollowUp) {
+          assert.ok(
+            !savedInstructions.includes(launchResponsibilities),
+            'The current policy must supersede the earlier role policy'
+          )
+        }
         assert.doesNotMatch(
           sourcePolicy,
           /runtime-policies\/[a-f0-9]{64}\/SKILL\.md/,

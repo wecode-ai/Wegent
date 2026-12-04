@@ -6412,7 +6412,10 @@ describe('CollaborationPlatformApp real component flow', () => {
         }}
       />
     )
-    await sdkSelectValue(byTestId('cloud-todo-detail-priority'), 'urgent')
+    const priorityPicker = byTestId('cloud-todo-detail-priority')
+    expect(byTestId('issue-property-grid').contains(priorityPicker)).toBe(true)
+    expect(priorityPicker.closest('[hidden]')).toBeNull()
+    await sdkSelectValue(priorityPicker, 'urgent')
     await flush()
     expect(byTestId('cloud-todo-save-error').textContent).toContain('Field save failed')
     expect(byTestId('cloud-todo-field-retry')).toBeTruthy()
