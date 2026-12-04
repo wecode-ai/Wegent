@@ -14,7 +14,7 @@ import { IssueListTitle } from '../issue-card/IssueListTitle'
 import { IssueOpenControl } from '../issue-card/IssueOpenControl'
 import { formatIssueTimestamp } from '../issue-detail/issueTimestamp'
 import { canEditCollaborationIssue } from '../permissions'
-import type { CollaborationAssignment, CollaborationIssue } from '../types'
+import type { CollaborationAssignment, CollaborationIssue, CollaborationPriority } from '../types'
 import type { IssueStatusFailure } from './bulkIssueStatus'
 
 type IssueTableSortKey =
@@ -49,6 +49,7 @@ type ProjectIssueTableProps<Issue extends CollaborationIssue> = {
   emptyLabel: string
   issueLabel: string
   statusLabel: string
+  priorityColumn?: { label: string; values: Record<CollaborationPriority, string> }
   assignmentsLabel: string
   executionLabel?: string
   updatedLabel: string
@@ -128,6 +129,7 @@ function ProjectIssueTableContent<Issue extends CollaborationIssue>({
   emptyLabel,
   issueLabel,
   statusLabel,
+  priorityColumn,
   assignmentsLabel,
   executionLabel,
   updatedLabel,
@@ -477,6 +479,7 @@ function ProjectIssueTableContent<Issue extends CollaborationIssue>({
             {selectable && <col className="collaboration-issue-table-col-select" />}
             <col className="collaboration-issue-table-col-title" />
             <col className="collaboration-issue-table-col-status" />
+            {priorityColumn && <col className="collaboration-issue-table-col-priority" />}
             <col className="collaboration-issue-table-col-assignee" />
             <col className="collaboration-issue-table-col-tags collaboration-issue-table-secondary" />
             <col className="collaboration-issue-table-col-start collaboration-issue-table-secondary" />
@@ -526,6 +529,7 @@ function ProjectIssueTableContent<Issue extends CollaborationIssue>({
                     </IssueTableFilter>
                   </div>
                 </th>
+                {priorityColumn && <th scope="col">{priorityColumn.label}</th>}
                 <th aria-sort={ariaSort('assignee')}>
                   <div className="collaboration-issue-table-header-controls">
                     {sortButton('assignee', assignmentsLabel)}
@@ -632,6 +636,7 @@ function ProjectIssueTableContent<Issue extends CollaborationIssue>({
                       <td className="collaboration-issue-table-status">
                         {statusName(issue.status)}
                       </td>
+                      {priorityColumn && <td>{priorityColumn.values[issue.priority]}</td>}
                       <td className="collaboration-issue-table-assignee">
                         {assignee ? (
                           <span data-testid={`cloud-todo-card-assignee-${issue.id}`}>
