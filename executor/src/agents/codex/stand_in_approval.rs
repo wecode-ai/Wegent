@@ -158,7 +158,6 @@ pub(super) fn stand_in_mcp_approval_overrides(
                 .get("origin")
                 .is_none_or(|origin| origin["type"] != "issue_dispatch");
         let browser_owner_approved = is_browser
-            && !super::external_work::assistant_issue(request)
             && !super::external_work::routine_issue_worker(request)
             && !super::external_work::git_work(request)
             && request

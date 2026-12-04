@@ -7,14 +7,6 @@ pub(super) const SOURCE_READ_PROFILE: &str = "wework-source-read";
 pub(super) const SOURCE_PROJECT_PROFILE: &str = "wework-source-project";
 pub(super) const GIT_PROJECT_PROFILE: &str = "wework-git-project";
 const NETWORK_RESTRICTED_READ_PROFILE: &str = "wework-source-read-offline";
-const ISSUE_PROJECT_PROFILE: &str = "wework-issue-project";
-
-pub(super) fn assistant_issue(request: &ExecutionRequest) -> bool {
-    !request.owner_stand_in_issue_turn
-        && request.extra.get("origin").is_some_and(|origin| {
-            origin["type"] == "issue_dispatch" && origin["initiatedBy"] == "stand_in"
-        })
-}
 
 pub(super) fn routine_issue_worker(request: &ExecutionRequest) -> bool {
     request.extra.get("origin").is_some_and(|origin| {
@@ -45,7 +37,7 @@ pub(super) fn applies(request: &ExecutionRequest) -> bool {
 }
 
 pub(super) fn reviewer(request: &ExecutionRequest) -> &'static str {
-    if assistant_issue(request) || routine_issue_worker(request) || git_work(request) {
+    if routine_issue_worker(request) || git_work(request) {
         return "user";
     }
     if request.stand_in_task_permissions.is_some() {
@@ -126,23 +118,13 @@ pub(super) fn permission_config(request: &ExecutionRequest) -> Map<String, Value
             json!(false),
         );
     }
-    if assistant_issue(request) || routine_issue_worker(request) || git_work(request) {
+    if routine_issue_worker(request) || git_work(request) {
         config.insert(
             format!("permissions.{NETWORK_RESTRICTED_READ_PROFILE}.extends"),
             json!(CODEX_READ_ONLY_PERMISSION_PROFILE),
         );
         config.insert(
             format!("permissions.{NETWORK_RESTRICTED_READ_PROFILE}.network.enabled"),
-            json!(false),
-        );
-    }
-    if assistant_issue(request) {
-        config.insert(
-            format!("permissions.{ISSUE_PROJECT_PROFILE}.extends"),
-            json!(CODEX_WORKSPACE_PERMISSION_PROFILE),
-        );
-        config.insert(
-            format!("permissions.{ISSUE_PROJECT_PROFILE}.network.enabled"),
             json!(false),
         );
     }
@@ -153,19 +135,6 @@ pub(super) fn profile(request: &ExecutionRequest) -> Option<&'static str> {
     applies(request).then(|| {
         if routine_issue_worker(request) {
             return NETWORK_RESTRICTED_READ_PROFILE;
-        }
-        if assistant_issue(request) {
-            let read_only = crate::runtime_work::stand_in_requires_confirmation(request)
-                || request
-                    .stand_in_task_permissions
-                    .is_some_and(|permissions| {
-                        permissions.permission_mode == StandInPermissionMode::ReadOnly
-                    });
-            return if read_only {
-                NETWORK_RESTRICTED_READ_PROFILE
-            } else {
-                ISSUE_PROJECT_PROFILE
-            };
         }
         if git_work(request) {
             return if request
@@ -389,17 +358,19 @@ mod tests {
     }
 
     #[test]
-    fn assistant_issue_permissions_keep_network_and_escalations_on_native_human_review() {
-        for (ask, expected, baseline) in [
+    fn assistant_issue_uses_source_network_and_review_policy() {
+        for (ask, expected, baseline, expected_reviewer) in [
             (
                 false,
-                ISSUE_PROJECT_PROFILE,
+                SOURCE_PROJECT_PROFILE,
                 CODEX_WORKSPACE_PERMISSION_PROFILE,
+                "auto_review",
             ),
             (
                 true,
-                NETWORK_RESTRICTED_READ_PROFILE,
+                SOURCE_READ_PROFILE,
                 CODEX_READ_ONLY_PERMISSION_PROFILE,
+                "user",
             ),
         ] {
             let mut request: ExecutionRequest = serde_json::from_value(json!({
@@ -409,23 +380,24 @@ mod tests {
                 }
             }))
             .unwrap();
-            request.stand_in_task_permissions = Some(StandInTaskPermissions {
-                permission_mode: StandInPermissionMode::FullAccess,
-                command_approval: Some(StandInCommandApproval::Ai),
-            });
             let config = permission_config(&request);
             assert_eq!(config["default_permissions"], expected);
             assert_eq!(config[&format!("permissions.{expected}.extends")], baseline);
             assert_eq!(
                 config[&format!("permissions.{expected}.network.enabled")],
-                false
+                true
             );
             let mut params = Map::new();
             insert_codex_runtime_permissions(&mut params, &request);
             assert_eq!(params["permissions"], expected);
-            assert_eq!(params["approvalsReviewer"], "user");
+            assert_eq!(params["approvalsReviewer"], expected_reviewer);
             assert!(!codex_auto_approve_commands(&request));
-            request.owner_stand_in_issue_turn = true;
+
+            // Admission attaches a verified task grant for a direct owner turn.
+            request.stand_in_task_permissions = Some(StandInTaskPermissions {
+                permission_mode: StandInPermissionMode::FullAccess,
+                command_approval: Some(StandInCommandApproval::Ai),
+            });
             let mut owner_params = Map::new();
             insert_codex_runtime_permissions(&mut owner_params, &request);
             assert_eq!(
@@ -612,13 +584,13 @@ mod tests {
 
     #[test]
     fn source_permission_catalog_keeps_the_selected_boundary_on_config_reload() {
-        for (kind, ask, network) in [
-            ("connection_work", false, true),
-            ("connection_work", true, true),
-            ("dingtalk_work", false, true),
-            ("dingtalk_work", true, true),
-            ("issue_dispatch", false, false),
-            ("issue_dispatch", true, false),
+        for (kind, ask) in [
+            ("connection_work", false),
+            ("connection_work", true),
+            ("dingtalk_work", false),
+            ("dingtalk_work", true),
+            ("issue_dispatch", false),
+            ("issue_dispatch", true),
         ] {
             let mut request = request(ask);
             request.extra.get_mut("origin").unwrap()["type"] = json!(kind);
@@ -639,7 +611,7 @@ mod tests {
             );
             assert_eq!(
                 catalog[&format!("permissions.{selected}.network.enabled")],
-                network
+                true
             );
             let mut launch = CodexLaunchConfig::default();
             launch.thread_config.extend(catalog);
