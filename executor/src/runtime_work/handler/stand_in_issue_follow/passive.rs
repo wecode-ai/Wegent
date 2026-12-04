@@ -710,8 +710,7 @@ impl RuntimeWorkRpcHandler {
         let issue = source["id"].as_str().unwrap_or_default();
         if source["store"] == "local" {
             return store
-                .participating_issue_ids(project, &[0, user])
-                .map(|items| items.contains(issue))
+                .is_participating_issue(project, issue, &[0, user])
                 .map_err(settings_error);
         }
         let path = super::super::stand_in_issue_training::issue_path(&[

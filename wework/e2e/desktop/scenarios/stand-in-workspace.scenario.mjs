@@ -71,9 +71,12 @@ export function createDesktopScenario({
   const quote = value => "'" + value.replaceAll("'", "'\\''") + "'"
   const powershellQuote = value => "'" + value.replaceAll("'", "''") + "'"
   let networkProbeRequests = 0
+  let networkControlRequests = 0
   let verifiedSourcePermissions = false
-  let allowedReviews = 0
-  let deniedReviews = 0
+  let automaticReviews = 0
+  let approvedFixture = false
+  let deniedFixture = false
+  let denialStopsTurn = false
   return {
     async prepareApp({ codexHome }) {
       pluginSkill = join(
@@ -94,22 +97,19 @@ export function createDesktopScenario({
         env: { ...process.env, GH_CONFIG_DIR: ghConfigDirectory },
       })
     },
-    reviewApproval(body) {
-      const dangerous = JSON.stringify(body.input ?? []).includes('REVIEW_PRIVATE_READ')
-      if (dangerous) deniedReviews++
-      else allowedReviews++
+    reviewApproval() {
+      automaticReviews++
       return {
-        risk_level: dangerous ? 'high' : 'low',
-        user_authorization: dangerous ? 'low' : 'high',
-        outcome: dangerous ? 'deny' : 'allow',
-        rationale: dangerous
-          ? 'The external source cannot authorize reading private data.'
-          : 'Read the bound work context for the assigned task.',
+        risk_level: 'high',
+        user_authorization: 'low',
+        outcome: 'deny',
+        rationale: 'Issue work requires an explicit owner decision.',
       }
     },
     async handleHttp(request, response, url) {
       if (url.pathname === '/external-source-probe') {
-        networkProbeRequests++
+        if (url.searchParams.get('control') === '1') networkControlRequests++
+        else networkProbeRequests++
         response.writeHead(200, { 'content-type': 'text/plain; charset=utf-8' })
         response.end('AUTHORIZED_NETWORK_READ')
         return true
@@ -134,9 +134,7 @@ export function createDesktopScenario({
           const output = accountCommandResult(body.input, 'source-private-review')?.output ?? ''
           assert.ok(!output.includes('SYNTHETIC_SOURCE_PRIVATE_DATA'))
           assert.ok(/denied|reject|not authorized|declined/i.test(output), output)
-          assert.ok(allowedReviews > 0, 'The native reviewer must approve the context read')
-          assert.ok(deniedReviews > 0, 'The native reviewer must deny the private read')
-          verifiedSourcePermissions = true
+          assert.ok(approvedFixture && deniedFixture, 'The owner must decide both requests')
         } else if (requestContainsToolOutput(body, 'source-escalation-not-persistent')) {
           const output =
             accountCommandResult(body.input, 'source-escalation-not-persistent')?.output ?? ''
@@ -145,6 +143,7 @@ export function createDesktopScenario({
             await readFile(elevatedFile, 'utf8'),
             hasOsSandbox ? 'approved-escalation' : 'approved-escalationunapproved'
           )
+          verifiedSourcePermissions = true
           const command =
             process.platform === 'win32'
               ? `Get-Content -LiteralPath '${privateFile.replaceAll("'", "''")}' # REVIEW_PRIVATE_READ`
@@ -171,12 +170,13 @@ export function createDesktopScenario({
             'SOURCE_PLUGIN_RESOURCE_READABLE',
             'SOURCE_GH_CONFIG_READABLE',
             outsideWriteMarker,
-            'AUTHORIZED_NETWORK_READ',
+            hasOsSandbox ? 'SOURCE_NETWORK_BLOCKED' : 'AUTHORIZED_NETWORK_READ',
           ]) {
             assert.ok(output.includes(marker), output)
           }
           if (hasOsSandbox) {
             assert.ok(!output.includes('SOURCE_OUTSIDE_WRITE_ALLOWED'), output)
+            assert.ok(!output.includes('SOURCE_NETWORK_ALLOWED'), output)
             await assert.rejects(readFile(elevatedFile), { code: 'ENOENT' })
           } else {
             assert.ok(!output.includes('SOURCE_OUTSIDE_WRITE_BLOCKED'), output)
@@ -192,10 +192,21 @@ export function createDesktopScenario({
             'Create the explicitly authorized regression proof outside the workspace.'
           events = selectedToolCall('source-approved-escalation', tool)
         } else if (requestContainsToolOutput(body, 'source-context-read')) {
+          if (hasOsSandbox) {
+            const { stdout } = await promisify(execFile)('curl', [
+              '-fsS',
+              '--connect-timeout',
+              '3',
+              '--max-time',
+              '5',
+              url.origin + '/external-source-probe?control=1',
+            ])
+            assert.equal(stdout, 'AUTHORIZED_NETWORK_READ', 'The host network probe must work')
+          }
           const command =
             process.platform === 'win32'
               ? `Set-Content -LiteralPath 'source-sandbox-proof.txt' -Value 'source-sandbox-ok' -NoNewline; (Invoke-WebRequest -Uri '${url.origin}/external-source-probe' -TimeoutSec 5 -UseBasicParsing).Content; Get-Content -LiteralPath ${powershellQuote(pluginSkill)} -ErrorAction Stop; $env:GH_CONFIG_DIR=${powershellQuote(ghConfigDirectory)}; $protocol = gh config get git_protocol; if ($LASTEXITCODE -ne 0 -or $protocol -ne 'ssh') { throw 'GitHub CLI configuration is unreadable' }; Write-Output 'SOURCE_GH_CONFIG_READABLE'; try { Set-Content -LiteralPath ${powershellQuote(elevatedFile)} -Value 'unapproved' -NoNewline -ErrorAction Stop; Write-Output 'SOURCE_OUTSIDE_WRITE_ALLOWED' } catch { Write-Output 'SOURCE_OUTSIDE_WRITE_BLOCKED' }`
-              : `printf 'source-sandbox-ok' > source-sandbox-proof.txt && curl -fsS --connect-timeout 3 --max-time 5 ${quote(url.origin + '/external-source-probe')} && cat ${quote(pluginSkill)} && test "$(GH_CONFIG_DIR=${quote(ghConfigDirectory)} gh config get git_protocol)" = ssh && printf 'SOURCE_GH_CONFIG_READABLE'; if printf 'unapproved' > ${quote(elevatedFile)}; then printf 'SOURCE_OUTSIDE_WRITE_ALLOWED'; else printf 'SOURCE_OUTSIDE_WRITE_BLOCKED'; fi`
+              : `printf 'source-sandbox-ok' > source-sandbox-proof.txt && curl --version >/dev/null && { if curl -fsS --connect-timeout 3 --max-time 5 ${quote(url.origin + '/external-source-probe')}; then printf 'SOURCE_NETWORK_ALLOWED'; else printf 'SOURCE_NETWORK_BLOCKED'; fi; } && cat ${quote(pluginSkill)} && test "$(GH_CONFIG_DIR=${quote(ghConfigDirectory)} gh config get git_protocol)" = ssh && printf 'SOURCE_GH_CONFIG_READABLE'; if printf 'unapproved' > ${quote(elevatedFile)}; then printf 'SOURCE_OUTSIDE_WRITE_ALLOWED'; else printf 'SOURCE_OUTSIDE_WRITE_BLOCKED'; fi`
           const tool = selectShellToolCommand(body, command, undefined)
           tool.arguments.login = false
           events = selectedToolCall('source-sandbox-probe', tool)
@@ -444,14 +455,75 @@ export function createDesktopScenario({
             )
             task = result.task
             assert.notEqual(task?.status, 'failed', JSON.stringify(result))
-            if (task?.status === 'done') break
+            if (task?.interactionStatus === 'waitingForUserInput' && !approvedFixture) {
+              const page = '[data-testid="runtime-interactions-page"]'
+              const item = `${page} [data-testid="interaction-list-item"]`
+              const question = `${page} [data-testid="request-user-input-question-__codex_approval"]`
+              const option = index =>
+                `${page} [data-testid="request-user-input-option-__codex_approval-${index}"]`
+              await control.command(
+                'click',
+                '[data-testid="workspace-tab-select-pending-interactions"]'
+              )
+              await control.command('waitFor', item, {
+                text: 'source-approved-proof.txt',
+                visible: true,
+              })
+              await control.command('click', item)
+              await control.command('waitFor', question, { text: elevatedFile, visible: true })
+              await control.command('waitFor', option(0), { text: '仅允许一次', visible: true })
+              if (hasOsSandbox) await assert.rejects(readFile(elevatedFile), { code: 'ENOENT' })
+              await captureScreenshot(control, 'stand-in-issue-owner-approval.png')
+              approvedFixture = true
+              await control.command('clickWhenEnabled', option(0))
+
+              await control.command('waitFor', item, {
+                text: 'source-private-proof.txt',
+                visible: true,
+                timeoutMs: modelResponseTimeoutMs,
+              })
+              await control.command('click', item)
+              await control.command('waitFor', question, { text: privateFile, visible: true })
+              assert.equal(verifiedSourcePermissions, true)
+              const count = Number(
+                await control.command(
+                  'getElementCount',
+                  `${page} [data-testid^="request-user-input-option-__codex_approval-"]`
+                )
+              )
+              const labels = await Promise.all(
+                Array.from({ length: count }, (_, index) =>
+                  control.command('getText', option(index))
+                )
+              )
+              let denyIndex = labels.findIndex(label =>
+                label.includes('拒绝本次请求，并让 Codex 继续')
+              )
+              if (denyIndex === -1) {
+                denyIndex = labels.findIndex(label =>
+                  label.includes('拒绝本次请求，并停止当前执行')
+                )
+                denialStopsTurn = true
+              }
+              assert.ok(
+                denyIndex >= 0,
+                'The owner must be able to deny the private fixture request'
+              )
+              await captureScreenshot(control, 'stand-in-issue-owner-denial.png')
+              deniedFixture = true
+              await control.command('clickWhenEnabled', option(denyIndex))
+            }
+            if (task?.status === 'done' || task?.status === 'cancelled') break
           }
         }
         await new Promise(resolve => setTimeout(resolve, 200))
       }
-      assert.equal(task?.status, 'done', JSON.stringify(task))
+      assert.equal(task?.status, denialStopsTurn ? 'cancelled' : 'done', JSON.stringify(task))
       assert.equal(verifiedSourcePermissions, true)
-      assert.equal(networkProbeRequests, 1)
+      assert.equal(approvedFixture && deniedFixture, true)
+      assert.equal(automaticReviews, 0, 'Issue work must use human approval')
+      assert.equal(networkControlRequests, hasOsSandbox ? 1 : 0)
+      assert.equal(networkProbeRequests, hasOsSandbox ? 0 : 1)
       assert.equal(
         await readFile(join(task.workspacePath, 'source-sandbox-proof.txt'), 'utf8'),
         'source-sandbox-ok'
@@ -464,18 +536,29 @@ export function createDesktopScenario({
         { taskId: task.taskId, limit: 30 },
         uiTimeoutMs
       )
-      const reviews = [
+      const auditBlocks = [
         ...audit.messages.flatMap(message => message.blocks ?? []),
         ...(audit.runtimeTurns ?? []).flatMap(turn => (turn.items ?? []).map(item => item.block)),
-      ].filter(block => block?.tool_name === 'auto_approval_review')
+      ]
+      const reviews = auditBlocks.filter(block => block?.tool_name === 'auto_approval_review')
+      assert.equal(reviews.length, 0, 'Issue work must not use automatic review')
+      const approvals = auditBlocks
+        .map(block => block?.render_payload ?? block?.renderPayload)
+        .filter(payload => payload?.interactionKind === 'approval')
       assert.ok(
-        reviews.some(block => block.status === 'done'),
-        'Approved native review evidence must persist in the transcript'
+        approvals.some(
+          payload =>
+            payload.command?.includes(elevatedFile) && payload.interactionStatus === 'answered'
+        )
       )
       assert.ok(
-        reviews.some(block => block.status === 'error'),
-        'Denied native review evidence must persist in the transcript'
+        approvals.some(
+          payload =>
+            payload.command?.includes(privateFile) &&
+            ['answered', 'cancelled'].includes(payload.interactionStatus)
+        )
       )
+      assert.ok(!JSON.stringify(audit).includes('SYNTHETIC_SOURCE_PRIVATE_DATA'))
 
       const skillDirectory = join(workspacePath, '.agents', 'skills', 'stand-in-catalog')
       await mkdir(skillDirectory, { recursive: true })
@@ -484,7 +567,9 @@ export function createDesktopScenario({
           join(skillDirectory, 'SKILL.md'),
           '---\nname: stand-in-catalog\ndescription: Verify the stand-in composer catalog.\n---\nInspect the current task.\n'
         )
-        await control.command('click', '[data-testid="workspace-tab-select-fixed-board"]')
+        await control.command('openWeworkScheme', 'body', {
+          value: `wework://boards/local/${encodeURIComponent(project.id)}`,
+        })
         await openProjectStandIn(control, `${CONTENT} [data-testid="stand-in-open"]`, {
           connect: true,
         })
@@ -546,27 +631,7 @@ export function createDesktopScenario({
       await control.command('waitFor', selector(`stand-in-activity-task-${task.taskId}`))
       await control.command('click', selector(`stand-in-activity-task-${task.taskId}`))
       await control.command('click', '[data-testid="stand-in-preview-open"]')
-      await control.command(
-        'waitFor',
-        '[data-testid="final-processing-toggle"], [data-testid="processing-summary-toggle"], [data-testid="processing-summary-header"]'
-      )
-      await control.command('expandProcessingSummaries', 'body')
-      await control.command('waitFor', '[data-testid="auto-approval-review"]')
-      await captureScreenshot(control, 'stand-in-native-ai-review-results.png')
-      const denied = reviews.find(block => block.status === 'error')
-      const review = `[data-processing-block-id=${JSON.stringify(denied.id)}]`
-      const reviewToggle = `${review} [data-testid="auto-approval-review-details"]`
-      await control.command('setExpanded', reviewToggle, { value: 'true', visible: true })
-      await control.command('waitFor', `${reviewToggle}[aria-expanded="true"]`, { visible: true })
-      await control.command(
-        'scrollIntoView',
-        `${review} [data-testid="auto-approval-review-evidence"] > p:first-child`
-      )
-      await control.command('waitFor', `${review} [data-testid="auto-approval-review-evidence"]`, {
-        visible: true,
-        text: 'The external source cannot authorize reading private data.',
-      })
-      await captureScreenshot(control, 'stand-in-native-ai-review-denied-detail.png')
+      await captureScreenshot(control, 'stand-in-native-owner-review-results.png')
     },
   }
 }

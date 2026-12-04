@@ -25,7 +25,12 @@ test(
     const example =
       '../../resources/bundled-plugins/wework-personal/plugins/wework-runtime/skills/connection-provider/assets/npm-release/'
     await cp(new URL(example, import.meta.url), connector, { recursive: true })
-    for (const file of ['package-worker-process.js', 'package-process.js', 'scoped-packages.js'])
+    for (const file of [
+      'package-worker-process.js',
+      'package-process.js',
+      'scoped-packages.js',
+      'account-packages.js',
+    ])
       await cp(new URL(file, import.meta.url), join(root, file))
     let version = '1.0.0'
     const startupEntered = Promise.withResolvers()
@@ -75,6 +80,47 @@ test(
     assert.deepEqual(await runtime.catalog(), [])
     assert.deepEqual(await runtime.catalog('task:other'), [])
     assert.deepEqual(await runtime.catalog('assistant:7:@primary'), [])
+    const secondConnector = join(root, 'second-connector')
+    await cp(connector, secondConnector, { recursive: true })
+    const secondManifest = join(secondConnector, 'package.json')
+    const manifest = JSON.parse(await readFile(secondManifest, 'utf8'))
+    manifest.name += '-second'
+    await writeFile(secondManifest, JSON.stringify(manifest))
+    const accountKey = 'test-account'
+    const releases = [
+      { key: 'first', checksum: 'sha256:' + '1'.repeat(64), root: connector },
+      { key: 'second', checksum: 'sha256:' + '2'.repeat(64), root: secondConnector },
+    ]
+    let firstCheckFails = false
+    let switchAccountDuringCheck = false
+    let authenticatedOwner = accountKey
+    const { createAccountPackages } = await import(pathToFileURL(join(root, 'account-packages.js')))
+    const account = createAccountPackages(async ({ accountOnly, key, authorizeOnly }) => {
+      if (accountOnly) return { accountKey: authenticatedOwner }
+      if (!key) return { accountKey, items: releases }
+      if (authorizeOnly) {
+        if (key === 'first' && firstCheckFails) throw new Error('Unavailable')
+        if (key === 'first' && switchAccountDuringCheck) authenticatedOwner = 'next-account'
+        return { accountKey: authenticatedOwner, authorized: true }
+      }
+      return { accountKey, root: releases.find(release => release.key === key).root }
+    })
+    try {
+      await account.refresh()
+      assert.equal((await account.catalog({ checkAccounts: false })).length, 2)
+      firstCheckFails = true
+      const healthy = await account.catalog()
+      assert.equal(healthy.length, 1)
+      assert.ok(healthy[0].id.startsWith(manifest.name + '/'))
+      firstCheckFails = false
+      switchAccountDuringCheck = true
+      assert.deepEqual(await account.catalog(), [])
+      switchAccountDuringCheck = false
+      authenticatedOwner = accountKey
+      assert.equal((await account.catalog()).length, 2)
+    } finally {
+      await account.dispose()
+    }
     await assert.rejects(runtime.call('task:other', id, 'listResources', {}), {
       code: 'connection_unavailable',
     })

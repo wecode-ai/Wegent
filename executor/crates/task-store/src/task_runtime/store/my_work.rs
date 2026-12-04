@@ -66,6 +66,27 @@ impl LocalTaskStore {
         Ok(ids)
     }
 
+    pub fn is_participating_issue(
+        &self,
+        project_id: &str,
+        issue_id: &str,
+        viewer_ids: &[i64],
+    ) -> Result<bool, TaskRuntimeError> {
+        Ok(self.connection()?.query_row(
+            "SELECT EXISTS(
+                SELECT 1 FROM loop_items participant
+                JOIN loop_items issue ON issue.id=participant.loop_item_id
+                WHERE participant.loop_item_id=?3 AND participant.resource_type='collaborator'
+                  AND participant.deleted_at IS NULL
+                  AND participant.user_id IN (SELECT value FROM json_each(?2))
+                  AND issue.resource_type='task' AND issue.deleted_at IS NULL
+                  AND issue.cloud_project_id=?1
+            )",
+            params![project_id, json!(viewer_ids).to_string(), issue_id],
+            |row| row.get(0),
+        )?)
+    }
+
     /// Page across local projects in one query, with batched task bindings.
     pub fn my_work_page(
         &self,

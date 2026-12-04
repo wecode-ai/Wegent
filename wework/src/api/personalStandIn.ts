@@ -76,6 +76,7 @@ export interface StandInIdentity extends Partial<
   preferences: string
   dingTalkConnectionMode?: 'confirmed'
   taskPermissions?: StandInTaskPermissions
+  routineIssueDelegationRoles?: string[]
   calendar?: { policy: StandInHandlingPolicy }
   connections?: StandInSourceConnection[]
   collaboration?: StandInRole['collaboration']
@@ -99,6 +100,7 @@ export interface StandInRole extends WorkspaceStandInSettings {
   selfLearningModel?: Pick<WorkspaceStandInSettings, 'model' | 'modelOptions'>
   name: string
   taskPermissions?: StandInTaskPermissions
+  routineIssueDelegationRoles?: string[]
   migrationSource?: string
   previousExecutionDevices?: string[]
   calendar?: { policy: StandInHandlingPolicy }

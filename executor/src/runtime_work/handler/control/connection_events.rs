@@ -384,8 +384,15 @@ impl RuntimeWorkRpcHandler {
         }
         let scope = task_scope(&context.task_id);
         if operation == "list_connection_event_providers" {
-            let catalog = call_scoped("catalog", None, json!({}), Some(&scope)).await?;
-            return connection_event_provider_catalog(catalog, args["provider_id"].as_str());
+            let provider = args["provider_id"].as_str();
+            let catalog = call_scoped(
+                "catalog",
+                None,
+                json!({"providerId":provider}),
+                Some(&scope),
+            )
+            .await?;
+            return connection_event_provider_catalog(catalog, provider);
         }
         if operation == "list_connection_event_resources" {
             let input = json!({"kind":args["kind"],"query":args["query"],"cursor":args["cursor"]});

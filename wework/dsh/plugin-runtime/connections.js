@@ -333,6 +333,12 @@ export function dependencySources(dependency) {
   return [dependency.source, ...(dependency.alternateSources ?? [])]
 }
 
+function providerDependencySources(entry) {
+  return entry.provider.uses.flatMap(alias =>
+    dependencySources(entry.definition.dependencies[alias])
+  )
+}
+
 // The caller supplies its existing version implementation; no second resolver is maintained.
 export function dependencyPlan(definition, inventory, satisfies) {
   return Object.entries(definition.dependencies).map(([alias, dependency]) => {
@@ -424,7 +430,10 @@ export class ConnectionRegistry {
     let inventoryError = false
     if (entries.some(entry => entry.provider.uses.length)) {
       try {
-        inventory = await this.inventory({ localOnly: !checkAccounts })
+        inventory = await this.inventory({
+          localOnly: true,
+          sources: providerId ? providerDependencySources(entries[0]) : undefined,
+        })
       } catch {
         inventoryError = true
       }
@@ -498,7 +507,9 @@ export class ConnectionRegistry {
       )
     const dependencies = dependencyPlan(
       entry.definition,
-      entry.provider.uses.length ? await this.inventory() : [],
+      entry.provider.uses.length
+        ? await this.inventory({ localOnly: true, sources: providerDependencySources(entry) })
+        : [],
       this.satisfies
     ).filter(item => entry.provider.uses.includes(item.alias))
     const blocked = dependencies.find(item => item.status !== 'ready')

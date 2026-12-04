@@ -150,6 +150,7 @@ impl OpenAIResponsesRequest {
             agent_home_runtime_task_id: None,
             stand_in_task_permissions: None,
             owner_stand_in_chat: false,
+            owner_stand_in_issue_turn: false,
             stand_in_private_conversation: false,
             backend_url: get_string(&metadata, "backend_url"),
             validation_params: metadata

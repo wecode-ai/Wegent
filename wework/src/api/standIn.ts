@@ -59,7 +59,7 @@ export interface ConnectionProviderDescriptor {
       allResourceLabel?: string
     }
   >
-  authTarget?: { pluginKey: string; connectorSlug: string }
+  authTarget?: { pluginKey: string; connectorSlug: string; marketplaceId?: string }
   availability: {
     status: string
     code?: string
@@ -467,7 +467,11 @@ export interface StandInExecutorApi {
   acknowledgeTelemetry(userId: number, deviceId: string, ids: string[]): Promise<void>
   connectionProviders(
     deviceId: string,
-    options?: { checkAccounts?: boolean; providerId?: string }
+    options?: {
+      checkAccounts?: boolean
+      providerId?: string
+      catalogSource?: 'device' | 'account' | 'temporary'
+    }
   ): Promise<{ items: ConnectionProviderDescriptor[] }>
   connectionReadiness(
     deviceId: string,
@@ -802,7 +806,12 @@ export function createStandInExecutorApi(
         providerId,
         aliases,
         plugins: dependencyPlugins,
-        catalog: () => request('runtime.connections.catalog', {}, deviceId),
+        catalog: () =>
+          request(
+            'runtime.connections.catalog',
+            { providerId, catalogSource: 'device', checkAccounts: false },
+            deviceId
+          ),
         installNative: selected =>
           request(
             'runtime.connections.dependencies.install',

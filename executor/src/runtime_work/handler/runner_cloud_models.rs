@@ -31,10 +31,13 @@ pub(super) fn restore_stand_in_gateway_credential(
     let Some(owner) = connection.authenticated_user_id.filter(|id| *id > 0) else {
         return;
     };
-    if !matches!(
+    let supported_origin = matches!(
         origin["type"].as_str(),
         Some("stand_in_identity" | "stand_in_task")
-    ) || origin["userId"] != owner
+    )
+        || crate::task_runtime::personal_stand_in::supports_routine_issue_delegation(origin);
+    if !supported_origin
+        || origin["userId"] != owner
         || request.extra.get("user_id") != Some(&json!(owner))
     {
         return;
@@ -501,6 +504,16 @@ mod tests {
         redirected.model_config["requestUrl"] = json!("https://other.example/responses");
         restore_stand_in_gateway_credential(&mut redirected, &connection);
         assert!(redirected.model_config["api_key"].is_null());
+
+        let mut issue_request = request.clone();
+        issue_request.extra.insert(
+            "origin".into(),
+            json!({"type":"issue_dispatch","initiatedBy":"stand_in","userId":7,
+                "publicConversation":true,"runtimeTaskId":"issue-task","loopItemId":"issue",
+                "projectStore":"cloud","cloudProjectId":"project"}),
+        );
+        restore_stand_in_gateway_credential(&mut issue_request, &connection);
+        assert_eq!(issue_request.model_config["api_key"], "active-session");
 
         restore_stand_in_gateway_credential(&mut request, &connection);
         assert_eq!(request.model_config["api_key"], "active-session");

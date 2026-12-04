@@ -269,19 +269,37 @@ impl RuntimeWorkRpcHandler {
         let parent = self.local_task_link(source);
         let role_branch = &origin["roleDelegation"];
         let role_task = role_branch.is_object();
+        let routine_branch = role_branch.get("routineIssueOperation").is_some();
         if role_task {
             let store = LocalTaskStore::open(self.task_store_path.as_ref()).ok()?;
-            if store
+            let role_request = store
                 .stand_in_role_request(&child.local_task_id, user)
-                .ok()?
-                .is_some_and(|request| {
-                    request["intent"]["sourceRoute"].is_null()
-                        && request["intent"]["sourceDevice"] == self.device_id
-                        && request["intent"]["targetDevice"] == self.device_id
+                .ok()?;
+            if routine_branch
+                && !role_request.as_ref().is_some_and(|request| {
+                    let intent = &request["intent"];
+                    intent["sourceRoute"].is_null()
+                        && intent["sourceDevice"] == self.device_id
+                        && intent["targetDevice"] == self.device_id
+                        && request["root"] == role_branch["root"]
                         && request["attempt"].as_u64().unwrap_or(0)
-                            != super::stand_in_role_delegation::role_attempt(child)
+                            == super::stand_in_role_delegation::role_attempt(child)
+                        && super::stand_in_role_delegation::role_intent_matches_link(child, intent)
+                        && serde_json::from_value::<
+                            crate::task_runtime::personal_stand_in::RoutineIssueOperation,
+                        >(role_branch["routineIssueOperation"].clone())
+                        .is_ok()
                 })
             {
+                return None;
+            }
+            if role_request.is_some_and(|request| {
+                request["intent"]["sourceRoute"].is_null()
+                    && request["intent"]["sourceDevice"] == self.device_id
+                    && request["intent"]["targetDevice"] == self.device_id
+                    && request["attempt"].as_u64().unwrap_or(0)
+                        != super::stand_in_role_delegation::role_attempt(child)
+            }) {
                 return None;
             }
             if store
@@ -314,10 +332,16 @@ impl RuntimeWorkRpcHandler {
                     && !matches!(parent.status.as_str(), "archived" | "cancelled")
                     && parent.thread_id.is_some()
                     && parent.interaction_status.is_none()
-                    && (crate::task_runtime::personal_stand_in::supports_role_delegation(
-                        parent_origin,
-                    ) || (parent_origin["type"] == "stand_in_task"
-                        && parent_origin["roleDelegation"]["root"] == role_branch["root"]))
+                    && if routine_branch {
+                        crate::task_runtime::personal_stand_in::supports_routine_issue_delegation(
+                            parent_origin,
+                        ) && parent_origin["runtimeTaskId"] == source
+                    } else {
+                        crate::task_runtime::personal_stand_in::supports_role_delegation(
+                            parent_origin,
+                        ) || (parent_origin["type"] == "stand_in_task"
+                            && parent_origin["roleDelegation"]["root"] == role_branch["root"])
+                    }
             })
         {
             return None;
@@ -373,7 +397,11 @@ impl RuntimeWorkRpcHandler {
             .unwrap_or_else(|| json!({"user_id":user}));
         let message = if role_task {
             request["standInRoleResultRoot"] = role_branch["root"].clone();
-            format!("{message}\nCheck list_role_tasks for related specialist branches. For revisions to this completed branch, pass its taskId and roleId={} to delegate_role_task. Use this same pair when the owner later asks in this conversation to continue this work. If any required branch is still pending, continue coordination and wait before presenting the final result. Describe work using task titles and role names. Keep internal identifiers out of the user response. A cancelled branch needs a new owner request before restarting.", origin["standInId"])
+            if role_branch["routineIssueOperation"].is_string() {
+                format!("{message}\nSummarize the completed administrative work at a high level. Check list_role_tasks for related branches. Any action beyond the routine administrative operations requires the owner's intervention.")
+            } else {
+                format!("{message}\nCheck list_role_tasks for related specialist branches. For revisions to this completed branch, pass its taskId and roleId={} to delegate_role_task. Use this same pair when the owner later asks in this conversation to continue this work. If any required branch is still pending, continue coordination and wait before presenting the final result. Describe work using task titles and role names. Keep internal identifiers out of the user response. A cancelled branch needs a new owner request before restarting.", origin["standInId"])
+            }
         } else if source_parent {
             format!("{message}\nThis result belongs to the owner self-channel request with immutable recordId={}. Use current scoped provider assistance and the original source reply operation to report the verified outcome there under unchanged native approvals. A private Wework response alone is not a source reply. Do not repeat a reply already sent or retry an uncertain send.", saved["standInDelegation"]["sourceMessageId"].as_str()?)
         } else {
@@ -592,6 +620,45 @@ mod tests {
             ..Default::default()
         });
         (root, handler, path)
+    }
+
+    #[test]
+    fn routine_issue_result_requires_the_original_durable_branch_and_parent() {
+        let (_root, handler, _) = completion_fixture();
+        let parent = "issue-chat";
+        let parent_origin = json!({"type":"issue_dispatch","initiatedBy":"stand_in","publicConversation":true,"userId":7,"deviceId":"mac","standInId":"dispatcher","runtimeTaskId":parent,"projectStore":"local","cloudProjectId":"project","loopItemId":"issue"});
+        let branch =
+            json!({"root":"root","ancestors":[parent],"routineIssueOperation":"summarize"});
+        handler.upsert_local_task(RuntimeTaskLink {
+            local_task_id: parent.into(),
+            thread_id: Some("parent-thread".into()),
+            runtime_handle: json!({"origin":parent_origin,"executionRequest":{"user_id":7,"origin":parent_origin}}),
+            ..Default::default()
+        });
+        handler.store.update_task("child", |link| {
+            link.status = "done".into();
+            link.completed_at = Some(123);
+            link.runtime_handle["origin"]["sourceTaskId"] = json!(parent);
+            link.runtime_handle["origin"]["standInId"] = json!("writer");
+            link.runtime_handle["origin"]["roleDelegation"] = branch.clone();
+            link.runtime_handle["executionRequest"]["standInDelegation"] =
+                json!({"userId":7,"sourceTaskId":parent,"roleDelegation":branch});
+        });
+        let child = handler.local_task_link("child").unwrap();
+        assert!(handler.stand_in_result_delivery(&child).is_none());
+        let store = LocalTaskStore::open(handler.task_store_path.as_ref()).unwrap();
+        store.reserve_stand_in_role_request("child", 7, "root", &json!({"sourceDevice":"mac","targetDevice":"mac","sourceTaskId":parent,"roleId":"writer","roleDelegation":branch}), 1).unwrap();
+        let delivery = handler.stand_in_result_delivery(&child).unwrap();
+        assert_eq!(delivery["taskId"], parent);
+        assert_eq!(delivery["executionRequest"]["origin"], parent_origin);
+        assert_eq!(
+            delivery["executionRequest"]["standInRoleResultRoot"],
+            "root"
+        );
+        handler.store.update_task(parent, |link| {
+            link.runtime_handle["origin"]["runtimeTaskId"] = json!("different-issue");
+        });
+        assert!(handler.stand_in_result_delivery(&child).is_none());
     }
 
     #[tokio::test]
