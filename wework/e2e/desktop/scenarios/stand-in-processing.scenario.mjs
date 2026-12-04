@@ -3,12 +3,13 @@ import {
   openStandInActivity,
 } from '../modules/stand-in-profile-navigation.mjs'
 import assert from 'node:assert/strict'
-import { readFile } from 'node:fs/promises'
+import { access, readFile, writeFile } from 'node:fs/promises'
 import { DatabaseSync } from 'node:sqlite'
 import { join } from 'node:path'
 import { requestExecutor } from '../modules/executor-rpc.mjs'
 import { ensureExperimentalFeaturesEnabled } from '../modules/preferences-automation-flows.mjs'
 import { waitForTaskRowByText } from '../modules/task-state-flows.mjs'
+import { shellCommandResponse } from '../modules/shell-command-response.mjs'
 import { readMcpToolOutput } from '../modules/mcp-tool-results.mjs'
 import { isDetachedResponsesContext } from '../modules/model-tool-output.mjs'
 import { createMeetingUserStory } from '../modules/stand-in-meeting-user-story.mjs'
@@ -38,6 +39,10 @@ const BACKGROUND_PERMISSION_PROBE = 'BACKGROUND_PERMISSION_PROBE'
 const BACKGROUND_PERMISSION_DONE = 'BACKGROUND_PERMISSION_DONE'
 const BACKGROUND_CONTINUE_CALL = 'background-continue-owner-task'
 const FULL_ACCESS = { permissionMode: 'full-access' }
+const AUTOMATIC_FULL_ACCESS = { ...FULL_ACCESS, commandApproval: 'automatic' }
+const ISSUE_OWNER_INPUT = 'Check the Issue from my direct message.'
+const ISSUE_OWNER_DONE = 'ISSUE_OWNER_INPUT_DONE'
+const ISSUE_OWNER_COMMAND = 'issue-owner-command'
 
 function assertNativeThreadPermission(log, threadId, profile) {
   const applied = log
@@ -264,6 +269,16 @@ export function createDesktopScenario({
               : 'PRIMARY_CONCRETE_DONE'
           ),
         ]
+      } else if (latestUserInput.includes(ISSUE_OWNER_INPUT)) {
+        if (requestContainsToolOutput(body, ISSUE_OWNER_COMMAND)) {
+          events = [assistantMessage(ISSUE_OWNER_DONE)]
+        } else {
+          const command =
+            process.platform === 'win32'
+              ? "Remove-Item -LiteralPath 'issue-owner-permission-fixture.tmp' -Force"
+              : 'rm -f issue-owner-permission-fixture.tmp'
+          events = shellCommandResponse(body, ISSUE_OWNER_COMMAND, command, workspacePath)
+        }
       } else if (input.includes(MARKER) || input.includes(FOLLOWUP)) {
         workCalls++
         events = [
@@ -335,6 +350,24 @@ export function createDesktopScenario({
         await control.command('click', '[data-testid="workspace-tab-select-fixed-task"]')
         await control.command('clickWhenEnabled', '[data-testid="personal-stand-in-button"]')
         await control.command('clickWhenEnabled', `[data-testid="stand-in-overview-role-${ROLE}"]`)
+        await openStandInSettings(control)
+        await control.command('clickWhenEnabled', '[data-testid="stand-in-advanced-open"]')
+        await control.command(
+          'clickWhenEnabled',
+          '[data-testid="stand-in-task-permissions"] [data-testid="permission-mode-menu-button"]'
+        )
+        await control.command('clickWhenEnabled', '[data-testid="permission-mode-full-access"]')
+        await control.command(
+          'waitFor',
+          '[data-testid="command-approval-confirm-option-automatic"][aria-checked="true"]'
+        )
+        await control.command('clickWhenEnabled', '[data-testid="full-access-confirm-submit"]')
+        await control.command('clickWhenEnabled', '[data-testid="stand-in-save"]')
+        await control.command('waitFor', '[data-testid="stand-in-saved"]')
+        await control.command('clickWhenEnabled', '[data-testid="stand-in-close"]')
+        await control.command('waitFor', '[data-testid="stand-in-profile-panel"]', {
+          visible: false,
+        })
         await openStandInSettings(control)
         await control.command('clickWhenEnabled', '[data-testid="stand-in-connections-open"]')
         await control.command(
@@ -464,6 +497,31 @@ export function createDesktopScenario({
         await captureScreenshot(control, 'silent-03-concrete-work-created.png')
         const threadId = first.task.runtimeHandle.threadId
         assert.ok(threadId)
+        assert.deepEqual(first.task.runtimeHandle.taskPermissions, AUTOMATIC_FULL_ACCESS)
+        const issueLog = join(resultDir, 'executor.log')
+        const assignmentLog = await readFile(issueLog, 'utf8')
+        assertNativeThreadPermission(assignmentLog, threadId, 'wework-source-read')
+        const issueCommandTarget = join(workspacePath, 'issue-owner-permission-fixture.tmp')
+        await writeFile(issueCommandTarget, 'isolated E2E fixture')
+        const ownerSend = await rpc(control, 'runtime.tasks.send', {
+          taskId,
+          message: ISSUE_OWNER_INPUT,
+          queueIfBusy: true,
+        })
+        assert.equal(ownerSend.success, true)
+        await waitFor(
+          () => rpc(control, 'runtime.tasks.transcript', { taskId, limit: 20 }),
+          transcript =>
+            transcript.messages?.some(message => message.content?.includes(ISSUE_OWNER_DONE)),
+          modelResponseTimeoutMs
+        )
+        assertNativeThreadPermission(
+          (await readFile(issueLog, 'utf8')).slice(assignmentLog.length),
+          threadId,
+          ':danger-full-access'
+        )
+        await assert.rejects(access(issueCommandTarget), { code: 'ENOENT' })
+        const beforeBackground = (await readFile(issueLog, 'utf8')).length
         const settings = await rpc(control, 'runtime.stand_in.personal.get', { userId: USER })
         settings.roles[0].collaboration.projectPolicies[0].policy.immediate = false
         await rpc(control, 'runtime.stand_in.personal.save', { userId: USER, settings })
@@ -520,6 +578,11 @@ export function createDesktopScenario({
         )
         assert.ok(Date.now() >= dueAt, 'The source receive window must expire before assessment')
         assert.ok(coordinatorCalls > 0)
+        assertNativeThreadPermission(
+          (await readFile(issueLog, 'utf8')).slice(beforeBackground),
+          threadId,
+          'wework-source-read'
+        )
         await captureScreenshot(control, 'silent-04-original-session-continued.png')
         const continued = await rpc(control, 'runtime.tasks.get', { taskId })
         assert.equal(continued.task.runtimeHandle.threadId, threadId)

@@ -1865,15 +1865,43 @@ impl RuntimeWorkRpcHandler {
             == Some(&Value::Bool(true))
             && !turn.request.extra.contains_key("resource_event_keys");
         let (saved_permissions, private_chat) = if use_saved_stand_in_permissions {
-            self.store
+            let direct_issue_turn = !super::automatic_turns::is_automatic_input(&turn.request)
+                && !turn.request.extra.contains_key("standInSchedule")
+                && turn.send_payload.as_ref().is_some_and(|payload| {
+                    payload[super::control::connection_events::OWNER_INPUT] == true
+                        && payload["source"]["source"] != "im"
+                        && payload.get("issueCommentId").is_none()
+                });
+            let (saved, private, issue, issue_origin) = self
+                .store
                 .read_task(&turn.local_task_id, |link| {
+                    let origin = &link.runtime_handle["origin"];
+                    let issue =
+                        super::super::conversation_sessions::is_stand_in_issue_origin(origin);
+                    let saved = (!issue || direct_issue_turn)
+                        .then(|| super::stand_in_task_permissions::task_permissions(link))
+                        .flatten();
+                    let issue_origin = direct_issue_turn
+                        .then(|| self.owned_issue_origin(link).cloned())
+                        .flatten();
                     (
-                        super::stand_in_task_permissions::task_permissions(link),
+                        saved,
                         super::super::util::runtime_origin(&link.runtime_handle)
                             .is_some_and(super::super::util::private_stand_in_chat),
+                        issue,
+                        issue_origin,
                     )
                 })
-                .unwrap_or_default()
+                .unwrap_or_default();
+            let permissions = if issue {
+                issue_origin.and_then(|origin| {
+                    self.resolve_issue_permissions(&turn.local_task_id, &origin, saved)?
+                        .grant
+                })
+            } else {
+                saved
+            };
+            (permissions, private)
         } else {
             (None, false)
         };

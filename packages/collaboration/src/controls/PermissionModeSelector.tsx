@@ -20,6 +20,7 @@ export interface PermissionModeSelectorProps {
   translate: CollaborationTranslate
   value?: RuntimePermissionMode
   commandApproval?: RuntimeCommandApprovalMode
+  defaultFullAccessCommandApproval?: RuntimeCommandApprovalMode
   onCommandApprovalChange?: (mode: RuntimeCommandApprovalMode) => void
   disabled?: boolean
   iconOnly?: boolean
@@ -37,6 +38,7 @@ export function PermissionModeSelector({
   translate: t,
   value = DEFAULT_RUNTIME_PERMISSION_MODE,
   commandApproval = DEFAULT_RUNTIME_COMMAND_APPROVAL_MODE,
+  defaultFullAccessCommandApproval = commandApproval,
   onCommandApprovalChange,
   disabled = false,
   iconOnly = false,
@@ -146,7 +148,8 @@ export function PermissionModeSelector({
             onCommandApprovalChange
               ? {
                   labels: approvalLabels,
-                  initial: confirmation === 'automatic' ? 'automatic' : commandApproval,
+                  initial:
+                    confirmation === 'automatic' ? 'automatic' : defaultFullAccessCommandApproval,
                 }
               : undefined
           }
