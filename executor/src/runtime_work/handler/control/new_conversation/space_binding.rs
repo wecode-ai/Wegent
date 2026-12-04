@@ -3,37 +3,6 @@ use super::*;
 use crate::task_runtime::{RuntimeTaskAddress, TaskRuntime};
 
 impl RuntimeWorkRpcHandler {
-    pub(super) fn control_apply_backend_project_space(
-        &self,
-        args: &Value,
-        intent: &mut Value,
-    ) -> Result<Option<Value>, AppIpcError> {
-        let Some(space) = args.get("project_space") else {
-            return Ok(None);
-        };
-        if space["store"] == "local" {
-            return Err(AppIpcError::new(
-                "invalid_creation_options",
-                "Local project spaces require their local executor",
-            ));
-        }
-        let project = space["space_id"]
-            .as_str()
-            .ok_or_else(|| AppIpcError::new("invalid_creation_options", "Invalid Issue binding"))?;
-        let item = space["item_id"].as_str();
-        intent["cloudProjectId"] = json!(project);
-        intent["origin"] = json!({
-            "type":if item.is_some() {"board_task"} else {"project_task"},
-            "projectStore":"cloud",
-            "cloudProjectId":project
-        });
-        if let Some(item) = item {
-            intent["origin"]["loopItemId"] = json!(item);
-        }
-        intent["projectSpace"] = space.clone();
-        Ok(Some(space.clone()))
-    }
-
     pub(in crate::runtime_work::handler) async fn control_prepare_creation_binding(
         &self,
         context: &ControlContext,
@@ -43,18 +12,49 @@ impl RuntimeWorkRpcHandler {
         let Some(space) = args.get("project_space") else {
             return Ok(None);
         };
-        let project = space["space_id"].as_str().unwrap();
+        let project = space["space_id"]
+            .as_str()
+            .ok_or_else(|| AppIpcError::new("invalid_creation_options", "Invalid Issue binding"))?;
         let item = space["item_id"].as_str();
+        let local_space = space["store"] == "local";
+        let remote_device = intent["deviceId"] != self.device_id;
+        if local_space && remote_device {
+            return Err(AppIpcError::new(
+                "invalid_creation_options",
+                "Local project spaces require their local executor",
+            ));
+        }
+        if remote_device {
+            // The Backend validates and writes the binding as part of remote admission.
+            intent["projectSpace"] = space.clone();
+        } else {
+            self.control_bind_local_creation(context, intent, project, item, local_space)
+                .await?;
+        }
+        intent["cloudProjectId"] = json!(project);
+        intent["origin"] = json!({
+            "type": if item.is_some() { "board_task" } else { "project_task" },
+            "projectStore": if local_space { "local" } else { "cloud" },
+            "cloudProjectId": project
+        });
+        if let Some(item) = item {
+            intent["origin"]["loopItemId"] = json!(item);
+        }
+        Ok(Some(space.clone()))
+    }
+
+    async fn control_bind_local_creation(
+        &self,
+        context: &ControlContext,
+        intent: &Value,
+        project: &str,
+        item: Option<&str>,
+        local_space: bool,
+    ) -> Result<(), AppIpcError> {
         let address = json!({"deviceId":intent["deviceId"],"taskId":intent["taskId"],
             "taskTitle":intent["title"],"modelSelection":intent.get("modelSelection"),
             "executionContext":{"runtime":intent["runtime"],"workspacePath":intent.get("workspacePath")}});
-        if space["store"] == "local" {
-            if intent["deviceId"] != self.device_id {
-                return Err(AppIpcError::new(
-                    "invalid_creation_options",
-                    "Local project spaces require their local executor",
-                ));
-            }
+        if local_space {
             let store =
                 LocalTaskStore::open(self.task_store_path.as_ref()).map_err(binding_error)?;
             let runtime = TaskRuntime::new(store).map_err(binding_error)?;
@@ -99,17 +99,7 @@ impl RuntimeWorkRpcHandler {
             };
             self.control_backend(context, &path, address).await?;
         }
-        let project_store = if space["store"] == "local" {
-            "local"
-        } else {
-            "cloud"
-        };
-        intent["cloudProjectId"] = json!(project);
-        intent["origin"] = json!({"type":if item.is_some() {"board_task"} else {"project_task"},"projectStore":project_store,"cloudProjectId":project});
-        if let Some(item) = item {
-            intent["origin"]["loopItemId"] = json!(item)
-        }
-        Ok(Some(space.clone()))
+        Ok(())
     }
 
     pub(in crate::runtime_work::handler) async fn control_rollback_creation_binding(
@@ -154,16 +144,18 @@ fn binding_error(error: crate::task_runtime::TaskRuntimeError) -> AppIpcError {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::runtime_work::handler::control::tests::context;
 
-    #[test]
-    fn backend_project_space_sets_origin_and_passes_binding() {
+    #[tokio::test]
+    async fn backend_project_space_sets_origin_and_passes_binding() {
         let handler = RuntimeWorkRpcHandler::new("device", "/bin/false");
-        let mut intent = json!({});
+        let mut intent = json!({"deviceId":"remote"});
         let arguments = json!({
             "project_space":{"space_id":"42","item_id":"ISSUE-1","store":"backend"}
         });
         let binding = handler
-            .control_apply_backend_project_space(&arguments, &mut intent)
+            .control_prepare_creation_binding(&context("caller"), &arguments, &mut intent)
+            .await
             .unwrap()
             .unwrap();
         assert_eq!(binding["space_id"], "42");
@@ -173,15 +165,16 @@ mod tests {
         assert_eq!(intent["projectSpace"]["store"], "backend");
     }
 
-    #[test]
-    fn backend_device_rejects_local_project_space() {
+    #[tokio::test]
+    async fn backend_device_rejects_local_project_space() {
         let handler = RuntimeWorkRpcHandler::new("device", "/bin/false");
-        let mut intent = json!({});
+        let mut intent = json!({"deviceId":"remote"});
         let arguments = json!({
             "project_space":{"space_id":"local-space","store":"local"}
         });
         assert!(handler
-            .control_apply_backend_project_space(&arguments, &mut intent)
+            .control_prepare_creation_binding(&context("caller"), &arguments, &mut intent)
+            .await
             .is_err());
     }
 }

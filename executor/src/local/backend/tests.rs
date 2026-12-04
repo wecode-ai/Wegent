@@ -223,6 +223,23 @@ fn backend_config(device_id: &str) -> LocalBackendConfig {
 }
 
 #[tokio::test]
+async fn socket_cancel_acknowledges_rejection_after_disconnect() {
+    let runner = LocalBackendRunner::new_for_app_sidecar(
+        backend_config("local-device"),
+        RuntimeWorkPollTransport::default(),
+    );
+    let cancel = runner.cancel_handler();
+    *runner.connection_snapshot.lock().unwrap() = None;
+
+    let response = cancel(json!({"task_id": 282, "subtask_id": 536})).await;
+
+    assert_eq!(
+        response,
+        Some(json!({"success": false, "code": "stale_backend_connection"}))
+    );
+}
+
+#[tokio::test]
 async fn runtime_pull_carries_and_acknowledges_workspace_cleanup_intents() {
     let transport = RuntimeWorkPollTransport::default();
     transport

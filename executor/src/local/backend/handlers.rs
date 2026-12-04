@@ -112,7 +112,10 @@ where
             let config = config.clone();
             let snapshot = snapshot.clone();
             Box::pin(async move {
-                with_active_task_connection(&config, &snapshot, |_| ())?;
+                if with_active_task_connection(&config, &snapshot, |_| ()).is_none() {
+                    write_executor_log_line("task:cancel rejected for stale backend connection");
+                    return Some(json!({"success": false, "code": "stale_backend_connection"}));
+                }
                 let task_id = id_field(&payload, "task_id")?;
                 let attempt = parse_attempt(payload.get("execution_attempt_id")).ok()?;
                 let subtask_id = match payload.get("subtask_id") {
@@ -123,10 +126,11 @@ where
                     )),
                     None => return None,
                 };
-                if let Some(controller) = task_controller {
-                    let _ = controller.cancel_task(task_id, subtask_id).await;
-                }
-                None
+                let Some(controller) = task_controller else {
+                    return Some(json!({"success": false, "code": "task_controller_unavailable"}));
+                };
+                let success = controller.cancel_task(task_id, subtask_id).await;
+                Some(json!({"success": success}))
             })
         })
     }
