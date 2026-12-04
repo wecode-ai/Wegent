@@ -739,7 +739,7 @@ export function createDesktopScenario({
         uiTimeoutMs
       )
       await until(
-        () => readProfile(remoteHome)?.roles?.find(row => row.id === chatMoveRole.id),
+        () => readProfile(remoteHome, USER)?.roles?.find(row => row.id === chatMoveRole.id),
         moved => Boolean(moved && moved.executionDeviceId === CLOUD_DEVICE_ID),
         'Accepting the conversational device switch must persist the role on the cloud Executor',
         uiTimeoutMs
