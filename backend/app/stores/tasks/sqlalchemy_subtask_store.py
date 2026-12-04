@@ -19,7 +19,11 @@ from app.stores.tasks.executor_sessions import (
     session_evidence_predicate,
 )
 from app.stores.tasks.history_checkpoint import summary_checkpoint_predicate
-from app.stores.tasks.history_window import HistoryTaskWindow, load_history_window
+from app.stores.tasks.history_window import (
+    HistoryTaskWindow,
+    filter_history_window,
+    load_history_window,
+)
 from app.stores.tasks.interfaces import (
     ExecutorReference,
     FailedSubtaskDetail,
@@ -967,9 +971,7 @@ class SqlAlchemySubtaskStore(SubtaskRuntimeReads):
                 db.query(Subtask.id).filter(Subtask.task_id == task.task_id),
                 owner_user_id=task.owner_user_id,
             )
-            if task.before_message_id is not None:
-                query = query.filter(Subtask.message_id < task.before_message_id)
-            queries.append((Subtask, query))
+            queries.append((Subtask, filter_history_window(query, Subtask, task)))
         subtasks = load_history_window(
             db,
             queries=queries,
