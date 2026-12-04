@@ -46,7 +46,9 @@ def test_coordinate_request_preserves_member_capabilities_after_late_preload(
     ]
     team = SimpleNamespace(id=5, user_id=7, name="team", namespace="default", json={})
     user = SimpleNamespace(id=7, user_name="alice")
-    bot = SimpleNamespace(id=9)
+    bot = SimpleNamespace(
+        id=9, json={"spec": {"ghostRef": {"name": "lead", "namespace": "default"}}}
+    )
     mocker.patch(
         "app.services.execution.request_builder.Team.model_validate",
         return_value=SimpleNamespace(
@@ -100,6 +102,12 @@ def test_coordinate_request_preserves_member_capabilities_after_late_preload(
     assert result.bot[1]["skill_refs"]["review"] == expected_ref
 
     # Context processing adds a preload after the initial coordinate request.
+    result.bot[0]["exclusive_resources"] = ["initial", "retained"]
+    mocker.patch.object(
+        builder,
+        "_get_bot_ghost_capabilities",
+        return_value=SimpleNamespace(exclusive_resources=["late", "retained"]),
+    )
     result.preload_skills = ["knowledge"]
     builder._get_bot_skills.return_value = (
         [{"name": "knowledge"}],
@@ -112,6 +120,11 @@ def test_coordinate_request_preserves_member_capabilities_after_late_preload(
     )
 
     assert result.skill_names == ["knowledge"]
+    assert result.bot[0]["exclusive_resources"] == (
+        ["initial", "retained", "late"]
+        if shell_type == "Codex"
+        else ["initial", "retained"]
+    )
     assert result.bot[1]["skill_refs"]["review"] == expected_ref
     assert "review" not in result.skill_refs
     assert result.bot[0]["mcp_servers"] == []

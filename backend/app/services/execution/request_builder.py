@@ -1085,6 +1085,18 @@ class TaskRequestBuilder:
             return request
 
         bot_config = request.bot[0]
+        if (
+            request.collaboration_model == "coordinate"
+            and len(request.bot) > 1
+            and bot_config.get("shell_type") == "Codex"
+            and bot.json.get("spec", {}).get("ghostRef")
+        ):
+            latest = self._get_bot_ghost_capabilities(bot, team).exclusive_resources
+            if latest:
+                # Initial MCP grants are still present alongside the new Skills.
+                bot_config["exclusive_resources"] = list(
+                    dict.fromkeys([*bot_config.get("exclusive_resources", []), *latest])
+                )
         existing_bot_skills = set(bot_config.get("skills", []))
         for skill_name in missing_skill_names:
             if skill_name not in existing_bot_skills:
