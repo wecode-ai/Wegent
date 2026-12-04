@@ -27,17 +27,26 @@ import { StandInPopover } from './StandInPopover'
 
 vi.mock('@/components/layout/workspace-panels/TemporaryChatPanel', () => ({
   TemporaryChatPanel: ({
+    instanceId,
     renderStarter,
     starterOpen,
     draftRequest,
+    onValidSubmit,
   }: {
+    instanceId?: string
     renderStarter?(composerTarget: HTMLElement | null, visible: boolean): ReactNode
     starterOpen?: boolean
     draftRequest?: { id: number; text: string }
+    onValidSubmit?(): void
   }) => (
-    <div data-testid="stand-in-conversation">
+    <div data-testid="stand-in-conversation" data-instance-id={instanceId}>
       {starterOpen !== false ? renderStarter?.(null, true) : null}
       {draftRequest ? <output data-testid="stand-in-draft-text">{draftRequest.text}</output> : null}
+      {onValidSubmit ? (
+        <button type="button" data-testid="stand-in-direct-submit" onClick={onValidSubmit}>
+          Submit
+        </button>
+      ) : null}
     </div>
   ),
 }))
@@ -467,6 +476,126 @@ describe('StandInPopover integration', () => {
     await waitFor(() => expect(screen.queryByRole('alert')).not.toBeInTheDocument())
     expect(await screen.findByTestId('stand-in-project-toggle-@primary')).toBeEnabled()
   })
+
+  it('does not cancel an in-flight reload when a live personal stand-in update arrives', async () => {
+    const user = userEvent.setup()
+    const devices: DeviceInfo[] = [
+      makeDevice('local-dev', 'local', { name: 'My Mac' }),
+      makeDevice('cloud-dev', 'cloud', { name: 'Cloud Box' }),
+    ]
+    let failCloud = true
+    let deferReload = false
+    let reloadAborted = false
+    let releaseAccount: ((account: PersonalAssistantAccount) => void) | undefined
+    const cloudRef: StandInProjectRef = { id: 'proj-1', store: 'cloud' }
+
+    const services = {
+      getLocalRuntimeSidebarIdentity: async () => ({ deviceId: 'local-dev' }),
+      personalAssistantAccountApi: {
+        get: vi.fn(
+          (signal?: AbortSignal) =>
+            new Promise<PersonalAssistantAccount>((resolve, reject) => {
+              signal?.addEventListener('abort', () => {
+                reloadAborted = true
+                reject(new DOMException('Aborted', 'AbortError'))
+              })
+              const nextAccount = makeAccount([
+                { roleId: '@primary', name: 'Default', deviceId: 'local-dev' },
+                ...(failCloud
+                  ? [{ roleId: 'cloud-reviewer', name: 'Cloud Reviewer', deviceId: 'cloud-dev' }]
+                  : [
+                      { roleId: 'cloud-reviewer', name: 'Cloud Reviewer', deviceId: 'cloud-dev' },
+                      { roleId: 'discovered-role', name: 'Discovered Role', deviceId: 'cloud-dev' },
+                    ]),
+              ])
+              if (deferReload) releaseAccount = resolve
+              else resolve(nextAccount)
+            })
+        ),
+      },
+      standInApi: {
+        personalGet: vi.fn(async (_u: number, d?: string) => {
+          if (d === 'cloud-dev') {
+            if (failCloud) throw new Error('cloud device unavailable')
+            return {
+              userId: 7,
+              executionDeviceId: 'cloud-dev',
+              version: 2,
+              roles: [
+                {
+                  ...newStandInRole('cloud-dev', 'cloud-reviewer'),
+                  name: 'Cloud Reviewer',
+                  enabled: true,
+                },
+                {
+                  ...newStandInRole('cloud-dev', 'discovered-role'),
+                  name: 'Discovered Role',
+                  enabled: true,
+                },
+              ],
+            }
+          }
+          return {
+            userId: 7,
+            executionDeviceId: 'local-dev',
+            version: 1,
+            primary: { enabled: true, prompt: '', preferences: '' },
+            roles: [],
+          }
+        }),
+        personalSave: vi.fn(),
+        binding: vi.fn(async () => ({ version: 0, status: 'unbound', target: null })),
+      },
+    } as unknown as WorkbenchServices
+
+    renderConnected(
+      <StandInPopover project={cloudProject} devices={devices} services={services} userId={7} />
+    )
+
+    await user.click(screen.getByTestId('stand-in-open'))
+    expect(await screen.findByRole('alert')).toBeInTheDocument()
+
+    failCloud = false
+    deferReload = true
+    await user.click(screen.getByTestId('stand-in-reload'))
+    await waitFor(() => expect(releaseAccount).toBeDefined())
+
+    // Fire a live update while the full reload is still in flight; it must not abort the reload.
+    publishPersonalStandIn({
+      userId: 7,
+      executionDeviceId: 'local-dev',
+      version: 2,
+      primary: {
+        enabled: true,
+        prompt: '',
+        preferences: '',
+        collaboration: {
+          enabled: true,
+          allProjects: false,
+          projects: [cloudRef],
+          excludedProjects: [],
+          tags: [],
+        },
+      },
+      roles: [],
+    })
+
+    releaseAccount!(
+      makeAccount([
+        { roleId: '@primary', name: 'Default', deviceId: 'local-dev' },
+        { roleId: 'cloud-reviewer', name: 'Cloud Reviewer', deviceId: 'cloud-dev' },
+        { roleId: 'discovered-role', name: 'Discovered Role', deviceId: 'cloud-dev' },
+      ])
+    )
+
+    await waitFor(() => expect(screen.queryByRole('alert')).not.toBeInTheDocument())
+    expect(reloadAborted).toBe(false)
+    expect(await screen.findByTestId('stand-in-project-toggle-discovered-role')).toBeEnabled()
+    expect(screen.getByTestId('stand-in-project-toggle-@primary')).toHaveAttribute(
+      'aria-checked',
+      'true'
+    )
+  })
 })
 
 describe('StandInOverviewPage create entry onboarding bypass', () => {
@@ -508,5 +637,59 @@ describe('StandInOverviewPage create entry onboarding bypass', () => {
     await user.click(screen.getByTestId('stand-in-primary-open'))
     await waitFor(() => expect(onboarding).toHaveBeenCalled())
     expect(await screen.findByTestId('stand-in-onboarding')).toBeInTheDocument()
+  })
+
+  it('routes direct submit in create mode to the primary assistant and primary device instead of the previously viewed role', async () => {
+    const user = userEvent.setup()
+    const reviewerRole = { ...newStandInRole('local-dev', 'reviewer'), name: 'Reviewer' }
+    const { props } = standInOverviewFixture([reviewerRole])
+    props.services.standInApi!.personalGet = vi.fn(async () => ({
+      userId: 7,
+      executionDeviceId: 'local-dev',
+      version: 1,
+      roles: [reviewerRole],
+    }))
+    props.services.standInApi!.readTask = vi.fn(async (_deviceId: string, taskId: string) => ({
+      task: null,
+      conversationTaskId: taskId,
+    }))
+    const onSelectLocation = vi.fn()
+    const account = makeAccount([
+      { roleId: '@primary', name: 'Default', deviceId: 'cloud-dev' },
+      { roleId: 'reviewer', name: 'Reviewer', deviceId: 'local-dev' },
+    ])
+
+    renderConnected(
+      <RuntimeTaskLifecycleProvider store={new RuntimeTaskLifecycleStore()}>
+        <StandInOverviewPage
+          {...props}
+          account={account}
+          devices={[makeDevice('local-dev', 'local'), makeDevice('cloud-dev', 'cloud')]}
+          isKnownAssistantDevice={id => id === 'local-dev' || id === 'cloud-dev'}
+          initialDeviceId="local-dev"
+          primaryDeviceId="cloud-dev"
+          initialSelectedRoleId="reviewer"
+          onSelectLocation={onSelectLocation}
+        />
+      </RuntimeTaskLifecycleProvider>
+    )
+
+    const initialConversation = await screen.findByTestId('stand-in-conversation')
+    expect(initialConversation.getAttribute('data-instance-id')).toContain('stand-in:local-dev:')
+    expect(initialConversation.getAttribute('data-instance-id')).toContain('reviewer')
+
+    await user.click(screen.getByTestId('stand-in-create-role'))
+    await screen.findByTestId('stand-in-welcome-templates')
+
+    const createConversation = screen.getByTestId('stand-in-conversation')
+    expect(createConversation.getAttribute('data-instance-id')).toContain('stand-in:cloud-dev:')
+    expect(createConversation.getAttribute('data-instance-id')).not.toContain('reviewer')
+
+    await user.click(screen.getByTestId('stand-in-direct-submit'))
+
+    expect(onSelectLocation).toHaveBeenCalledWith('cloud-dev', '@primary')
+    await waitFor(() =>
+      expect(screen.queryByTestId('stand-in-welcome-templates')).not.toBeInTheDocument()
+    )
   })
 })

@@ -191,6 +191,41 @@ export async function createDesktopScenario({
       await control.command('click', `${CONTENT} [data-testid="stand-in-open"]`)
       await control.command('waitFor', '[data-testid="stand-in-project-setup"]')
       await control.command('waitFor', '[data-testid="stand-in-project-assistant-@primary"]')
+      await control.command('clickWhenEnabled', '[data-testid="stand-in-project-toggle-@primary"]')
+      await control.command(
+        'waitFor',
+        '[data-testid="stand-in-project-toggle-@primary"][data-checked]'
+      )
+      await control.command('waitFor', `${CONTENT} [data-testid="stand-in-enabled"]`)
+      const primaryOn = await requestExecutor(
+        control,
+        'runtime.stand_in.personal.get',
+        { userId: USER_ID },
+        uiTimeoutMs
+      )
+      assert.equal(primaryOn.primary?.enabled, true, 'Primary toggle must enable default assistant')
+      assert.deepEqual(primaryOn.primary?.collaboration?.projects, [
+        { id: project.id, store: 'local' },
+      ])
+      await control.command('clickWhenEnabled', '[data-testid="stand-in-project-toggle-@primary"]')
+      await control.command(
+        'waitFor',
+        '[data-testid="stand-in-project-toggle-@primary"][aria-checked="false"]'
+      )
+      await control.command('waitFor', `${CONTENT} [data-testid="stand-in-enabled"]`, {
+        visible: false,
+      })
+      const primaryOff = await requestExecutor(
+        control,
+        'runtime.stand_in.personal.get',
+        { userId: USER_ID },
+        uiTimeoutMs
+      )
+      assert.deepEqual(
+        primaryOff.primary?.collaboration?.projects ?? [],
+        [],
+        'Primary toggle off must disconnect this project'
+      )
       await control.command('clickWhenEnabled', '[data-testid="stand-in-project-create"]')
       await control.command('waitFor', '[data-testid="stand-in-welcome-create-form"]')
       await control.command('click', '[data-testid="workspace-tab-select-fixed-board"]')

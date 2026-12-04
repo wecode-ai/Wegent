@@ -45,6 +45,7 @@ export interface ProjectStandInSnapshot {
   assistants: ProjectStandInAssistant[]
   account: PersonalAssistantAccount | null
   profilesByDevice: ReadonlyMap<string, PersonalStandInSettings>
+  failedDevices?: ReadonlySet<string>
   loadError?: unknown
 }
 
@@ -154,6 +155,7 @@ export function buildProjectStandInAssistants({
   primaryDeviceId,
   account,
   profilesByDevice,
+  failedDevices,
   devices,
   userId,
 }: {
@@ -162,6 +164,7 @@ export function buildProjectStandInAssistants({
   primaryDeviceId: string
   account: PersonalAssistantAccount | null
   profilesByDevice: ReadonlyMap<string, PersonalStandInSettings>
+  failedDevices?: ReadonlySet<string>
   devices: DeviceInfo[]
   userId: number
 }): ProjectStandInAssistant[] {
@@ -182,6 +185,7 @@ export function buildProjectStandInAssistants({
       localDeviceId,
       ...devices.flatMap(getWorkbenchDeviceIds),
       ...canonicalProfiles.keys(),
+      ...(failedDevices ?? []),
     ].filter(Boolean)
   )
   const isKnownDevice = (id: string) => knownDevices.has(id)
@@ -340,6 +344,7 @@ export function createStandInPopoverSettingsResource({
     )
     .sort()
     .join('\n')
+  const pendingLiveUpdates: PersonalStandInSettings[] = []
 
   const resource = createAsyncResource<ProjectStandInSnapshot | null>(
     JSON.stringify([
@@ -351,7 +356,9 @@ export function createStandInPopoverSettingsResource({
       deviceKey,
     ]),
     async signal => {
+      pendingLiveUpdates.length = 0
       let firstError: unknown
+      const failedDevices = new Set<string>()
       const [identity, account] = await Promise.all([
         identify?.() ?? Promise.resolve(null),
         accountApi
@@ -457,6 +464,7 @@ export function createStandInPopoverSettingsResource({
               }
             } catch (cause) {
               if (signal.aborted) return
+              failedDevices.add(targetDevice)
               if (!firstError) firstError = cause
               reportStandInError('load_settings', cause, targetDevice)
             }
@@ -468,12 +476,25 @@ export function createStandInPopoverSettingsResource({
         throw firstError
       }
 
+      for (const live of pendingLiveUpdates) {
+        const canonical =
+          canonicalizeProjectStandInDevice(live.executionDeviceId, localDeviceId, devices) ??
+          live.executionDeviceId
+        if (failedDevices.has(canonical)) continue
+        const existing = profilesByDevice.get(canonical)
+        if (!existing || live.version >= existing.version) {
+          profilesByDevice.set(canonical, live)
+        }
+      }
+      pendingLiveUpdates.length = 0
+
       const assistants = buildProjectStandInAssistants({
         projectRef,
         localDeviceId,
         primaryDeviceId,
         account,
         profilesByDevice,
+        failedDevices,
         devices,
         userId,
       })
@@ -484,6 +505,7 @@ export function createStandInPopoverSettingsResource({
         assistants,
         account,
         profilesByDevice,
+        failedDevices,
         ...(firstError !== undefined ? { loadError: firstError } : {}),
       }
     },
@@ -496,8 +518,14 @@ export function createStandInPopoverSettingsResource({
     subscribe(listener: () => void) {
       const stopEvents = subscribePersonalStandIn(value => {
         if (value.userId !== userId) return
-        const current = resource.getSnapshot().data
-        if (!current) {
+        const snap = resource.getSnapshot()
+        // Never abort an in-flight full reload; buffer live updates to merge once it settles.
+        if (snap.status === 'loading') {
+          pendingLiveUpdates.push(value)
+          return
+        }
+        const current = snap.data
+        if (snap.status !== 'ready' || !current) {
           void resource.reload()
           return
         }
@@ -515,6 +543,7 @@ export function createStandInPopoverSettingsResource({
           primaryDeviceId: current.primaryDeviceId,
           account: current.account,
           profilesByDevice: nextProfiles,
+          failedDevices: current.failedDevices,
           devices,
           userId,
         })

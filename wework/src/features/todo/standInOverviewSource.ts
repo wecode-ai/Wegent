@@ -264,6 +264,7 @@ export function createStandInOverviewSource(initial: {
         current.clearConversationSelection()
         current.closeDetails()
         setCalendarRequest(0)
+        setRoleId(undefined)
         setProfile(null)
         current.openCreateChooser()
       })

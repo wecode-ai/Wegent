@@ -841,6 +841,142 @@ export function createDesktopScenario({
           '0',
           'Retired secondary role must keep its sidebar badge hidden'
         )
+
+        // Verify project assistant modal surfaces partial read failure with retry and writes cross-device.
+        await control.command('click', projectRowSelector)
+        await control.command('waitFor', `${CONTENT} [data-testid="stand-in-open"]`, {
+          timeoutMs: uiTimeoutMs,
+        })
+        const accountForPopover = (await request('/v1/personal-assistant')).assistant
+        assert.ok(accountForPopover, 'Cloud personal assistant account must exist')
+        const popoverBaseDefinitions = assistantDefinitionInputs(accountForPopover)
+        const probeRoleId = 'cross-device-probe'
+        const withUnreachableProbe = await patchPersonalAssistant({
+          revision: accountForPopover.revision,
+          desired: {
+            definitions: [
+              ...popoverBaseDefinitions.filter(entry => entry.roleId !== probeRoleId),
+              {
+                roleId: probeRoleId,
+                name: 'Cross Device Probe',
+                prompt: MARKER,
+                executionDeviceId: `unreachable-probe-${process.pid}`,
+              },
+            ],
+          },
+        })
+        await control.command('clickWhenEnabled', `${CONTENT} [data-testid="stand-in-open"]`)
+        await control.command('waitFor', '[data-testid="stand-in-project-setup"]', {
+          timeoutMs: uiTimeoutMs,
+        })
+        await control.command('waitFor', '[data-testid="stand-in-project-assistant-@primary"]', {
+          timeoutMs: uiTimeoutMs,
+        })
+        await control.command(
+          'waitFor',
+          `[data-testid="stand-in-project-assistant-${probeRoleId}"]`,
+          { timeoutMs: uiTimeoutMs }
+        )
+        await control.command('waitFor', '[data-testid="stand-in-dialog"] [role="alert"]', {
+          timeoutMs: uiTimeoutMs,
+        })
+        await control.command('waitFor', '[data-testid="stand-in-reload"]', {
+          timeoutMs: uiTimeoutMs,
+        })
+        assert.equal(
+          await control.command(
+            'getElementCount',
+            `[data-testid="stand-in-project-toggle-${probeRoleId}"][disabled]`
+          ),
+          '1',
+          'Assistant on an unreachable device must have its project toggle disabled'
+        )
+        await patchPersonalAssistant({
+          revision: withUnreachableProbe.assistant.revision,
+          desired: {
+            definitions: [
+              ...popoverBaseDefinitions.filter(entry => entry.roleId !== probeRoleId),
+              {
+                roleId: probeRoleId,
+                name: 'Cross Device Probe',
+                prompt: MARKER,
+                executionDeviceId: REMOTE_DOCKER_DEVICE_ID,
+              },
+            ],
+          },
+        })
+        await control.command('clickWhenEnabled', '[data-testid="stand-in-reload"]')
+        await control.command('waitFor', '[data-testid="stand-in-dialog"] [role="alert"]', {
+          visible: false,
+          timeoutMs: uiTimeoutMs,
+        })
+        await control.command(
+          'clickWhenEnabled',
+          `[data-testid="stand-in-project-toggle-${probeRoleId}"]`
+        )
+        await control.command(
+          'waitFor',
+          `[data-testid="stand-in-project-toggle-${probeRoleId}"][data-checked]`,
+          { timeoutMs: uiTimeoutMs }
+        )
+        await control.command('waitFor', `${CONTENT} [data-testid="stand-in-enabled"]`, {
+          timeoutMs: uiTimeoutMs,
+        })
+        const remoteAfterToggleOn = await rpc(
+          'runtime.stand_in.personal.get',
+          { userId: user.id },
+          REMOTE_DOCKER_DEVICE_ID
+        )
+        const remoteProbeOn = remoteAfterToggleOn.roles.find(row => row.id === probeRoleId)
+        assert.ok(
+          remoteProbeOn,
+          'Cross-device toggle must materialize the role on its remote device'
+        )
+        assert.equal(remoteProbeOn.enabled, true)
+        assert.ok(
+          remoteProbeOn.collaboration.projects.some(
+            item => item.id === String(project.id) && item.store === 'cloud'
+          ),
+          'Cross-device toggle must connect the cloud project on the remote device'
+        )
+        const localAfterRemoteToggle = await requestExecutor(
+          control,
+          'runtime.stand_in.personal.get',
+          { userId: user.id },
+          uiTimeoutMs
+        )
+        assert.equal(
+          localAfterRemoteToggle.roles.some(row => row.id === probeRoleId && row.enabled),
+          false,
+          'Cross-device toggle must not leak onto the local desktop Executor'
+        )
+        await control.command(
+          'clickWhenEnabled',
+          `[data-testid="stand-in-project-toggle-${probeRoleId}"]`
+        )
+        await control.command(
+          'waitFor',
+          `[data-testid="stand-in-project-toggle-${probeRoleId}"][aria-checked="false"]`,
+          { timeoutMs: uiTimeoutMs }
+        )
+        const remoteAfterToggleOff = await rpc(
+          'runtime.stand_in.personal.get',
+          { userId: user.id },
+          REMOTE_DOCKER_DEVICE_ID
+        )
+        const remoteProbeOff = remoteAfterToggleOff.roles.find(row => row.id === probeRoleId)
+        assert.equal(
+          remoteProbeOff?.collaboration?.projects?.some(
+            item => item.id === String(project.id) && item.store === 'cloud'
+          ) ?? false,
+          false,
+          'Cross-device toggle off must disconnect the cloud project on the remote device'
+        )
+        await control.command('clickWhenEnabled', '[data-testid="stand-in-close"]')
+        await control.command('waitFor', '[data-testid="stand-in-dialog"]', {
+          visible: false,
+          timeoutMs: uiTimeoutMs,
+        })
       } finally {
         socket.disconnect()
       }
