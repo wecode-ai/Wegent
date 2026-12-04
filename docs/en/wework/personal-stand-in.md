@@ -146,7 +146,7 @@ During first-time setup, when there is no saved profile to import, opening a sta
 
 Click **Board** in the Tasks sidebar, or select **Board** from its task view menu, while viewing **My assistants** to open your personal task board.
 
-The **My assistants** button in collaboration project headers also carries a **Beta** badge. Both entries are available without enabling experimental features.
+The **My assistants** button in collaboration project headers also carries a **Beta** badge and works without enabling experimental features. Clicking it lists all assistants on your account (including the default assistant and assistants across devices) so you can toggle each assistant for the current project, jump to its settings, or click **Add assistant** to create a new assistant on the My assistants page.
 
 <a id="im-conversations"></a>
 
@@ -263,7 +263,7 @@ If the current model is unavailable, select **Reload models** in the chat. When 
 
 ## Assistant task permissions
 
-Open **My assistants → select an assistant → Assistant details → Manage assistant → Execution environment**. Under **Default task permissions**, choose **Read-only**, **Workspace**, or **Full access**, then save. Read-only is the default. Full access uses the same confirmation and high-risk command approval options as ordinary conversations.
+Open **My assistants → select an assistant → Assistant details → Manage assistant → Execution environment**. Under **Default task permissions**, choose **Read-only**, **Workspace**, or **Full access**, then save. Assistants created through **Add assistant** default to Full access with manual confirmation for risky commands. Manually switching to Full access uses the same confirmation and command approval options as ordinary conversations.
 
 When an assistant creates a Codex task for work you initiate, the task starts with the assigned assistant’s saved mode. Open the full task conversation to change its mode in the composer. The change takes effect starting with the next turn you submit. Resolve approvals for the current turn in their original cards. Existing delegations without a selection default to read-only. Background follow-ups and work triggered by an Issue, connection, or calendar use their own execution policies.
 

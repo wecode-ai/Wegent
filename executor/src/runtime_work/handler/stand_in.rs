@@ -117,6 +117,9 @@ pub(super) fn settings_error(error: crate::task_runtime::TaskRuntimeError) -> Ap
     let code = match &error {
         crate::task_runtime::TaskRuntimeError::VersionConflict => "version_conflict",
         crate::task_runtime::TaskRuntimeError::MemorySuppressed => "memory_suppressed",
+        crate::task_runtime::TaskRuntimeError::StandInIncompleteDispatch => {
+            "stand_in_incomplete_dispatch"
+        }
         _ => "stand_in_settings",
     };
     AppIpcError::new(code, error.to_string())
