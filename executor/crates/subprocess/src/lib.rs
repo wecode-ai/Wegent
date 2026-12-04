@@ -108,9 +108,7 @@ impl ProcessTreeGuard {
             self.terminate();
             return Ok(());
         };
-        job.terminate()?;
-        // An exited root does not prove that its descendants released their files.
-        job.wait_until_empty().await?;
+        job.terminate_and_wait().await?;
         self.pid = None;
         self.job = None;
         Ok(())

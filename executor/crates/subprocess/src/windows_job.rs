@@ -5,11 +5,21 @@ use std::{
     os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
     time::Duration,
 };
-use windows_sys::Win32::System::JobObjects::{
-    AssignProcessToJobObject, CreateJobObjectW, JobObjectBasicAccountingInformation,
-    JobObjectExtendedLimitInformation, QueryInformationJobObject, SetInformationJobObject,
-    TerminateJobObject, JOBOBJECT_BASIC_ACCOUNTING_INFORMATION,
-    JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+use windows_sys::Win32::{
+    Foundation::{ERROR_INVALID_PARAMETER, ERROR_MORE_DATA, WAIT_OBJECT_0, WAIT_TIMEOUT},
+    System::{
+        JobObjects::{
+            AssignProcessToJobObject, CreateJobObjectW, IsProcessInJob,
+            JobObjectBasicProcessIdList, JobObjectExtendedLimitInformation,
+            QueryInformationJobObject, SetInformationJobObject, TerminateJobObject,
+            JOBOBJECT_BASIC_PROCESS_ID_LIST, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+            JOB_OBJECT_LIMIT_ACTIVE_PROCESS, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+        },
+        Threading::{
+            OpenProcess, WaitForSingleObject, PROCESS_QUERY_LIMITED_INFORMATION,
+            PROCESS_SYNCHRONIZE,
+        },
+    },
 };
 
 #[link(name = "ntdll")]
@@ -28,14 +38,15 @@ impl WindowsJob {
         }
         // The successful creation transferred one unique handle to this owner.
         let job = Self(unsafe { OwnedHandle::from_raw_handle(handle) });
-        job.set_limits(JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE)?;
+        job.set_limits(JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, 0)?;
         Ok(job)
     }
 
-    fn set_limits(&self, flags: u32) -> io::Result<()> {
+    fn set_limits(&self, flags: u32, active_process_limit: u32) -> io::Result<()> {
         // This Win32 POD record accepts zeroes for every unused limit and counter.
         let mut limits: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { std::mem::zeroed() };
         limits.BasicLimitInformation.LimitFlags = flags;
+        limits.BasicLimitInformation.ActiveProcessLimit = active_process_limit;
         // The record remains live for the synchronous call and matches its declared size.
         if unsafe {
             SetInformationJobObject(
@@ -52,7 +63,7 @@ impl WindowsJob {
     }
 
     pub(super) fn preserve_descendants(&self) -> io::Result<()> {
-        self.set_limits(0)
+        self.set_limits(0, 0)
     }
 
     pub(super) fn assign_and_resume(&self, child: &tokio::process::Child) -> io::Result<()> {
@@ -81,10 +92,26 @@ impl WindowsJob {
         Ok(())
     }
 
-    pub(super) async fn wait_until_empty(&self) -> io::Result<()> {
+    pub(super) async fn terminate_and_wait(&self) -> io::Result<()> {
+        // With any member left, a new child would exceed the limit. Capture handles
+        // before termination detaches members from the Job's accounting.
+        let members = self
+            .set_limits(
+                JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_ACTIVE_PROCESS,
+                1,
+            )
+            .and_then(|()| self.member_handles());
+        self.terminate()?;
+        let members = members?;
         tokio::time::timeout(Duration::from_secs(5), async {
-            while self.active_processes()? != 0 {
-                tokio::time::sleep(Duration::from_millis(20)).await;
+            for process in members {
+                loop {
+                    match unsafe { WaitForSingleObject(process.as_raw_handle(), 0) } {
+                        WAIT_OBJECT_0 => break,
+                        WAIT_TIMEOUT => tokio::time::sleep(Duration::from_millis(20)).await,
+                        _ => return Err(io::Error::last_os_error()),
+                    }
+                }
             }
             Ok(())
         })
@@ -97,20 +124,66 @@ impl WindowsJob {
         })?
     }
 
-    fn active_processes(&self) -> io::Result<u32> {
-        let mut info = JOBOBJECT_BASIC_ACCOUNTING_INFORMATION::default();
-        if unsafe {
-            QueryInformationJobObject(
-                self.0.as_raw_handle(),
-                JobObjectBasicAccountingInformation,
-                std::ptr::addr_of_mut!(info).cast(),
-                std::mem::size_of_val(&info) as u32,
-                std::ptr::null_mut(),
+    fn member_handles(&self) -> io::Result<Vec<OwnedHandle>> {
+        // Use a pointer-sized buffer to align the variable-length Windows record.
+        const HEADER_WORDS: usize =
+            std::mem::offset_of!(JOBOBJECT_BASIC_PROCESS_ID_LIST, ProcessIdList)
+                / std::mem::size_of::<usize>();
+        let mut buffer = vec![0usize; HEADER_WORDS + 16];
+        loop {
+            let bytes = u32::try_from(std::mem::size_of_val(buffer.as_slice()))
+                .map_err(|_| io::Error::other("Windows process job member list is too large"))?;
+            let success = unsafe {
+                QueryInformationJobObject(
+                    self.0.as_raw_handle(),
+                    JobObjectBasicProcessIdList,
+                    buffer.as_mut_ptr().cast(),
+                    bytes,
+                    std::ptr::null_mut(),
+                )
+            };
+            let header = unsafe { &*buffer.as_ptr().cast::<JOBOBJECT_BASIC_PROCESS_ID_LIST>() };
+            if success != 0 {
+                let members = buffer[HEADER_WORDS..]
+                    .get(..header.NumberOfProcessIdsInList as usize)
+                    .ok_or_else(|| io::Error::other("Invalid Windows process job member count"))?;
+                return members
+                    .iter()
+                    .filter_map(|&pid| self.open_member(pid as u32).transpose())
+                    .collect();
+            }
+            let error = io::Error::last_os_error();
+            let required = HEADER_WORDS + header.NumberOfAssignedProcesses as usize;
+            if error.raw_os_error() != Some(ERROR_MORE_DATA as i32) || required <= buffer.len() {
+                return Err(error);
+            }
+            buffer.resize(required, 0);
+        }
+    }
+
+    fn open_member(&self, pid: u32) -> io::Result<Option<OwnedHandle>> {
+        let raw = unsafe {
+            OpenProcess(
+                PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE,
+                0,
+                pid,
             )
-        } == 0
+        };
+        if raw.is_null() {
+            let error = io::Error::last_os_error();
+            return if error.raw_os_error() == Some(ERROR_INVALID_PARAMETER as i32) {
+                Ok(None)
+            } else {
+                Err(error)
+            };
+        }
+        let process = unsafe { OwnedHandle::from_raw_handle(raw) };
+        let mut member = 0;
+        if unsafe { IsProcessInJob(process.as_raw_handle(), self.0.as_raw_handle(), &mut member) }
+            == 0
         {
             return Err(io::Error::last_os_error());
         }
-        Ok(info.ActiveProcesses)
+        Ok((member != 0).then_some(process))
     }
 }
