@@ -452,7 +452,7 @@ export function createDesktopScenario({
       }
       assert.equal(task?.status, 'done', JSON.stringify(task))
       assert.equal(verifiedSourcePermissions, true)
-      assert.equal(networkProbeRequests, 1)
+      assert.equal(networkProbeRequests, hasOsSandbox ? 0 : 1)
       assert.equal(
         await readFile(join(task.workspacePath, 'source-sandbox-proof.txt'), 'utf8'),
         'source-sandbox-ok'
