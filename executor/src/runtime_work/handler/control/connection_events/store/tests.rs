@@ -2,6 +2,34 @@ use super::*;
 use rusqlite::StatementStatus;
 
 #[test]
+fn due_observations_keep_temporary_provider_task_scopes() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("events.sqlite");
+    update(&path, Scope::All, |state| {
+        state["observations"]["temporary"] =
+            json!({"source":{"providerId":"temporary-connection:fixture"}});
+        state["observations"]["shared"] = json!({"source":{"providerId":42}});
+        state["observations"]["later"] = json!({"next_poll_at":200});
+        for source in ["temporary", "shared", "later"] {
+            for task in ["first", "second"] {
+                state["operations"][format!("{source}:{task}")] =
+                    json!({"task_id":task,"observation_id":source,"status":"armed"});
+            }
+        }
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(
+        due_local_observations(&path, 100).unwrap(),
+        std::collections::BTreeSet::from([
+            ("shared".into(), None),
+            ("temporary".into(), Some("first".into())),
+            ("temporary".into(), Some("second".into())),
+        ])
+    );
+}
+
+#[test]
 fn admission_write_waits_for_an_external_database_transaction() {
     use std::sync::mpsc;
     use std::thread;

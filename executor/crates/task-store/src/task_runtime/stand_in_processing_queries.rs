@@ -22,7 +22,12 @@ pub(super) fn pending_actions(
 ) -> Result<Vec<Value>, TaskRuntimeError> {
     query_values(
         connection,
-        "SELECT metadata FROM loop_items WHERE resource_type=?1
+        "SELECT metadata FROM loop_items INDEXED BY ix_stand_in_live_work
+         WHERE resource_type IN ('stand_in_action','stand_in_event')
+         AND CASE WHEN json_valid(metadata)
+                  THEN json_extract(metadata,'$.status') IN ('pending','sending','failed')
+                  ELSE 0 END
+         AND resource_type=?1
          AND json_extract(metadata,'$.userId')=?2
          AND json_extract(metadata,'$.status') IN ('pending','sending')
          ORDER BY created_at,id",
@@ -37,9 +42,13 @@ pub(super) fn claimed_event_ids(
     // A failed intent retains its evidence. Replanning it on every poll would
     // bypass the work's manual recovery gate and grow an unbounded retry history.
     let mut statement = connection.prepare(
-        "SELECT DISTINCT event.value FROM loop_items AS action,
+        "SELECT DISTINCT event.value FROM loop_items AS action INDEXED BY ix_stand_in_live_work,
          json_each(action.metadata,'$.arguments.eventIds') AS event
-         WHERE action.resource_type=?1 AND json_extract(action.metadata,'$.userId')=?2
+         WHERE action.resource_type IN ('stand_in_action','stand_in_event')
+         AND CASE WHEN json_valid(action.metadata)
+                  THEN json_extract(action.metadata,'$.status') IN ('pending','sending','failed')
+                  ELSE 0 END
+         AND action.resource_type=?1 AND json_extract(action.metadata,'$.userId')=?2
          AND json_extract(action.metadata,'$.status') IN ('pending','sending','failed')
          AND json_extract(action.metadata,'$.kind') != 'run_arrangement'
          AND event.type='text'",
@@ -194,7 +203,12 @@ impl LocalTaskStore {
     pub fn pending_stand_in_events(&self, user: i64) -> Result<Vec<Value>, TaskRuntimeError> {
         query_values(
             &*self.connection()?,
-            "SELECT metadata FROM loop_items WHERE resource_type=?1
+            "SELECT metadata FROM loop_items INDEXED BY ix_stand_in_live_work
+             WHERE resource_type IN ('stand_in_action','stand_in_event')
+             AND CASE WHEN json_valid(metadata)
+                      THEN json_extract(metadata,'$.status') IN ('pending','sending','failed')
+                      ELSE 0 END
+             AND resource_type=?1
              AND json_extract(metadata,'$.userId')=?2
              AND json_extract(metadata,'$.status')='pending' ORDER BY created_at,id",
             params![EVENT, user],
