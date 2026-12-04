@@ -111,6 +111,7 @@ pub(super) fn shared_options(
         wait_for_goal_continuation: false,
         mcp_tool_approval: crate::agents::codex::McpToolApproval::Native,
         auto_approve_commands: false,
+        route_command_approvals: false,
         stand_in_single_approval: false,
     }
 }
@@ -288,6 +289,7 @@ printf '%s\n' '{{"method":"turn/completed","params":{{"threadId":"root-thread","
                 request_user_input_answers: None,
                 mcp_tool_approval: crate::agents::codex::McpToolApproval::Native,
                 auto_approve_commands: false,
+                route_command_approvals: false,
                 stand_in_single_approval: false,
                 defer_interactive_forms: false,
             },
@@ -414,6 +416,7 @@ printf '%s\n' '{{"method":"turn/completed","params":{{"threadId":"root-thread","
                 request_user_input_answers: None,
                 mcp_tool_approval: crate::agents::codex::McpToolApproval::Native,
                 auto_approve_commands: false,
+                route_command_approvals: false,
                 stand_in_single_approval: false,
                 defer_interactive_forms: false,
             },
@@ -508,6 +511,7 @@ printf '%s\n' '{{"id":2,"result":{{"goal":{paused}}}}}'
                 request_user_input_answers: None,
                 mcp_tool_approval: crate::agents::codex::McpToolApproval::Native,
                 auto_approve_commands: false,
+                route_command_approvals: false,
                 stand_in_single_approval: false,
                 defer_interactive_forms: false,
             },
