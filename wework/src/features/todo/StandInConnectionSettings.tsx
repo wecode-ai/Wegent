@@ -248,7 +248,7 @@ export function StandInConnectionSettings({
   const providers = matches ? state.providers : []
   const loading = view !== 'time' && (matches ? state.loading : Boolean(api))
   const visibleError = matches ? state.error : null
-  const provider = providers.find(item => item.id === view)
+  const provider = matches ? state.provider : undefined
   const collaboration = effectiveProjectSource(role.collaboration)
   const calendarPolicy = role.calendar?.policy
   const updatesCurrentScope = hasConnectionDraft(role, savedConfiguration, view)

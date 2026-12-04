@@ -18,7 +18,7 @@ pub(super) enum Scope<'a> {
     SourceConsumers(&'a str),
     Activation(&'a str, &'a str),
     Cloud(&'a str),
-    Active,
+    ActiveOperations,
     Observers,
     PendingStops,
     #[cfg(test)]
@@ -185,7 +185,7 @@ fn load(connection: &Connection, scope: Scope<'_>) -> Result<Value, AppIpcError>
         Scope::SourceConsumers(id) => ("SELECT section,id,value FROM records WHERE section='operations' AND source=?1 AND status='armed'", vec![id]),
         Scope::Activation(source, id) => ("SELECT section,id,value FROM records WHERE section='observations' AND id=?1 UNION ALL SELECT section,id,value FROM records WHERE section='operations' AND source=?1 AND status='armed' UNION ALL SELECT section,id,value FROM records WHERE section='operations' AND id=?2 AND status IS NOT 'armed'", vec![source,id]),
         Scope::Cloud(id) => ("SELECT section,id,value FROM records WHERE section='operations' AND cloud=?1", vec![id]),
-        Scope::Active => ("SELECT section,id,value FROM records WHERE section='operations' AND active=1 UNION ALL SELECT section,id,value FROM records WHERE section='observers' AND active=1 UNION ALL SELECT section,id,metadata FROM records WHERE section='observations' AND id IN (SELECT source FROM records WHERE section IN ('operations','observers') AND active=1)", vec![]),
+        Scope::ActiveOperations => ("SELECT section,id,value FROM records WHERE section='operations' AND active=1 UNION ALL SELECT section,id,metadata FROM records WHERE section='observations' AND id IN (SELECT source FROM records WHERE section='operations' AND active=1)", vec![]),
         Scope::Observers => ("SELECT section,id,value FROM records WHERE section='observers' AND active=1 AND expires<=?1 ORDER BY expires LIMIT 100", vec![&now]),
         Scope::PendingStops => ("SELECT section,id,value FROM records WHERE section='observers' AND stop_pending=1 ORDER BY stop_attempt LIMIT 1", vec![]),
         #[cfg(test)]
@@ -215,6 +215,50 @@ pub(super) fn read<T>(
 ) -> Result<T, AppIpcError> {
     let connection = open(path)?;
     query(&load(&connection, scope)?)
+}
+
+pub(super) fn due_local_observations(
+    path: &Path,
+    now: i64,
+) -> Result<std::collections::BTreeSet<(String, Option<String>)>, AppIpcError> {
+    let connection = open(path)?;
+    let mut statement = connection
+        .prepare(
+            "WITH local_sources(id, task) AS (
+                SELECT source, task FROM records
+                 WHERE section='observers' AND active=1 AND status='observing' AND expires>?1
+                   AND json_extract(value,'$.cloud_registration') IS NULL
+                UNION
+                SELECT source, task FROM records
+                 WHERE section='operations' AND active=1 AND status IN ('armed','pending')
+                   AND json_extract(value,'$.operation_id') IS NULL
+                   AND json_extract(value,'$.cloud_subscription') IS NULL
+                   AND json_extract(value,'$.cloud_registration') IS NULL
+             )
+             SELECT local_sources.id, local_sources.task,
+                    CASE WHEN json_type(observation.metadata,'$.source.providerId')='text'
+                         THEN json_extract(observation.metadata,'$.source.providerId') END
+             FROM local_sources
+             LEFT JOIN records AS observation ON observation.section='observations'
+              AND observation.id=local_sources.id
+             WHERE local_sources.id IS NOT NULL
+               AND CASE WHEN json_type(observation.metadata,'$.next_poll_at')='integer'
+                        THEN json_extract(observation.metadata,'$.next_poll_at')
+                        ELSE 0 END <= ?1",
+        )
+        .map_err(storage)?;
+    let rows = statement
+        .query_map([now], |row| {
+            let provider: Option<String> = row.get(2)?;
+            let task = if provider.as_deref().is_some_and(is_temporary_provider) {
+                row.get(1)?
+            } else {
+                None
+            };
+            Ok((row.get(0)?, task))
+        })
+        .map_err(storage)?;
+    rows.collect::<Result<_, _>>().map_err(storage)
 }
 
 fn edit<T>(

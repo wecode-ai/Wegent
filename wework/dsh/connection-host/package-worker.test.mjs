@@ -68,6 +68,10 @@ test(
     const [provider] = await runtime.catalog(scope)
     const id = provider.id
     assert.equal(receiver.providers[0], id)
+    assert.deepEqual(await runtime.catalog(scope, { providerId: id }), [provider])
+    const [metadata] = await runtime.catalog(scope, { providerId: id, checkAccounts: false })
+    assert.equal(metadata.availability.status, 'unchecked')
+    assert.deepEqual(await runtime.catalog('task:other', { providerId: id }), [])
     assert.deepEqual(await runtime.catalog(), [])
     assert.deepEqual(await runtime.catalog('task:other'), [])
     assert.deepEqual(await runtime.catalog('assistant:7:@primary'), [])

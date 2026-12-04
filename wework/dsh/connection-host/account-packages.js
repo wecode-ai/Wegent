@@ -120,7 +120,16 @@ export function createAccountPackages(inventory) {
       })
       return pending
     },
-    async catalog() {
+    async catalog(options = {}, signal) {
+      if (options.providerId) {
+        const item = find(options.providerId)
+        if (!item) return []
+        const accountKey = owner
+        if (!(await isAuthorized(item, accountKey))) await retire(item)
+        if (find(options.providerId) !== item) return []
+        const page = await item.packages.catalog(scope, options, signal)
+        return owner === accountKey && find(options.providerId) === item ? page : []
+      }
       if ((await currentOwner()) !== owner) return []
       return [...active.values()].flatMap(item =>
         item.alive() && desired.get(item.key) === item.checksum ? item.catalog : []

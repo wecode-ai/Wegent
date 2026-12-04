@@ -47,10 +47,50 @@ pub struct ResponseCreateInput {
     /// Model's own default in place.
     #[serde(default)]
     pub reasoning: Option<super::reasoning::ReasoningConfig>,
+    #[serde(default)]
+    pub wegent_options: Option<WegentOptions>,
     /// `ResponseCreateInput.attachment_ids`: uploaded attachment context
     /// ids linked to the request's user subtask.
     #[serde(default, deserialize_with = "attachment_ids")]
     pub attachment_ids: Vec<i64>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct WegentOptions {
+    #[serde(default, deserialize_with = "generation_options")]
+    pub generation: Option<serde_json::Value>,
+}
+
+fn generation_options<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<serde_json::Value>, D::Error> {
+    use serde::de::Error;
+    use serde_json::{Map, Value};
+    let Some(mut options) = Option::<Map<String, Value>>::deserialize(deserializer)? else {
+        return Ok(None);
+    };
+    for (name, value) in &mut options {
+        match name.as_str() {
+            "size" | "resolution" | "ratio" | "generation_mode_id"
+                if value.is_null() || value.as_str().is_some_and(|text| !text.is_empty()) => {}
+            "duration" if value.is_null() => {}
+            "duration" => {
+                let Some(duration) = positive_integer(value) else {
+                    return Err(Error::custom(
+                        "generation.duration must be a positive integer",
+                    ));
+                };
+                *value = Value::from(duration);
+            }
+            "size" | "resolution" | "ratio" | "generation_mode_id" => {
+                return Err(Error::custom(format!(
+                    "generation.{name} must be a nonempty string"
+                )));
+            }
+            _ => return Err(Error::custom(format!("Unknown generation option: {name}"))),
+        }
+    }
+    Ok(Some(Value::Object(options)))
 }
 
 /// The Wework discriminator is handled before this ordinary request is parsed.
@@ -93,31 +133,8 @@ fn attachment_ids<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<V
     let raw_ids = Option::<Vec<serde_json::Value>>::deserialize(deserializer)?.unwrap_or_default();
     let mut ids = Vec::with_capacity(raw_ids.len());
     for raw_id in raw_ids {
-        let id = match raw_id {
-            serde_json::Value::Number(number) => number
-                .as_i64()
-                .or_else(|| {
-                    number
-                        .as_f64()
-                        .filter(|value| {
-                            number.is_f64()
-                                && value.fract() == 0.0
-                                && *value >= 1.0
-                                && *value < 9_223_372_036_854_775_808.0
-                        })
-                        .map(|value| value as i64)
-                })
-                .ok_or_else(|| Error::custom("attachment_ids entries must be integers"))?,
-            serde_json::Value::String(text) => text
-                .trim()
-                .split_once('.')
-                .filter(|(_, fraction)| !fraction.is_empty() && fraction.bytes().all(|b| b == b'0'))
-                .map_or(text.trim(), |(integer, _)| integer)
-                .parse::<i64>()
-                .map_err(|_| Error::custom("attachment_ids entries must be integers"))?,
-            serde_json::Value::Bool(value) => i64::from(value),
-            _ => return Err(Error::custom("attachment_ids entries must be integers")),
-        };
+        let id = integer(&raw_id)
+            .ok_or_else(|| Error::custom("attachment_ids entries must be integers"))?;
         if id < 1 {
             return Err(Error::custom("attachment_ids entries must be >= 1"));
         }
@@ -127,6 +144,35 @@ fn attachment_ids<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<V
         return Err(Error::custom("attachment_ids must have at most 100 items"));
     }
     Ok(ids)
+}
+
+fn positive_integer(value: &serde_json::Value) -> Option<i64> {
+    integer(value).filter(|value| *value > 0)
+}
+
+fn integer(value: &serde_json::Value) -> Option<i64> {
+    match value {
+        serde_json::Value::Number(number) => number.as_i64().or_else(|| {
+            number
+                .as_f64()
+                .filter(|value| {
+                    number.is_f64()
+                        && value.fract() == 0.0
+                        && *value >= 1.0
+                        && *value < 9_223_372_036_854_775_808.0
+                })
+                .map(|value| value as i64)
+        }),
+        serde_json::Value::String(text) => text
+            .trim()
+            .split_once('.')
+            .filter(|(_, fraction)| !fraction.is_empty() && fraction.bytes().all(|b| b == b'0'))
+            .map_or(text.trim(), |(integer, _)| integer)
+            .parse::<i64>()
+            .ok(),
+        serde_json::Value::Bool(value) => Some(i64::from(*value)),
+        _ => None,
+    }
 }
 
 /// `parse_wegent_tools`: the request tool settings the create flow reads.
@@ -699,6 +745,32 @@ mod tests {
             assert!(
                 serde_json::from_value::<ResponseCreateInput>(invalid).is_err(),
                 "invalid attachment_ids must be rejected"
+            );
+        }
+    }
+
+    #[test]
+    fn media_options_are_validated_and_normalized_before_dispatch() {
+        let request: ResponseCreateInput = serde_json::from_value(json!({
+            "model": "m",
+            "wegent_options": {"generation": {"duration": " 5 ", "ratio": "16:9"}},
+        }))
+        .unwrap();
+        assert_eq!(
+            request.wegent_options.unwrap().generation.unwrap(),
+            json!({"duration": 5, "ratio": "16:9"})
+        );
+        for invalid in [
+            json!({"duration": 0}),
+            json!({"size": ""}),
+            json!({"quality": "high"}),
+        ] {
+            assert!(
+                serde_json::from_value::<ResponseCreateInput>(json!({
+                    "model": "m",
+                    "wegent_options": {"generation": invalid},
+                }))
+                .is_err()
             );
         }
     }

@@ -27,6 +27,7 @@ use indexed_tasks::IndexedTasks;
 const INDEX_VERSION: u64 = 1;
 const DELETED_ARCHIVED_TASK_ID_TTL_MS: i64 = 30 * 24 * 60 * 60 * 1_000;
 const DELETED_ARCHIVED_TASK_ID_MAX_COUNT: usize = 2_000;
+pub(super) const OWNER_STOPPED_THROUGH: &str = "standInOwnerStoppedThroughRevision";
 const PERSISTED_RUNTIME_HANDLE_KEYS: &[&str] = &[
     "standInIdentityHistorical",
     "answeredAsyncQuestions",
@@ -48,6 +49,7 @@ const PERSISTED_RUNTIME_HANDLE_KEYS: &[&str] = &[
     "origin",
     super::stand_in_task_permissions::TASK_PERMISSIONS,
     "standInOwnerRequest",
+    OWNER_STOPPED_THROUGH,
     "standInResult",
     "standInResultReceipt",
     "standInRoleConsumedResults",
@@ -616,10 +618,14 @@ impl RuntimeWorkStore {
             })
             .collect();
         for (id, status) in &changes {
-            let task = index.tasks.get_mut(id).expect("Goal task still indexed");
-            task.goal_execution_status = Some((*status).to_owned());
-            task.snapshot_revision =
-                Some(next_snapshot_revision(task.snapshot_revision.as_deref()));
+            index
+                .tasks
+                .update(id, |task| {
+                    task.goal_execution_status = Some((*status).to_owned());
+                    task.snapshot_revision =
+                        Some(next_snapshot_revision(task.snapshot_revision.as_deref()));
+                })
+                .expect("Goal task still indexed");
         }
         drop(index);
         if !changes.is_empty() {
@@ -629,6 +635,13 @@ impl RuntimeWorkStore {
 
     pub fn list_task_summaries(&self, include_archived: bool) -> Vec<RuntimeTaskLink> {
         self.list_filtered_task_summaries(include_archived, |_| true)
+    }
+
+    pub(super) fn background_terminal_count(&self) -> usize {
+        self.refresh_index_from_disk_if_changed();
+        self.index
+            .lock()
+            .map_or(0, |index| index.tasks.background_terminal_count())
     }
 
     pub(super) fn workspace_task_summaries(
@@ -997,28 +1010,23 @@ impl RuntimeWorkStore {
         snapshot: impl FnOnce(&RuntimeTaskLink) -> T,
     ) -> Option<T> {
         let mut index = self.index.lock().ok()?;
-        let task = index.tasks.get_mut(local_task_id)?;
-        let previous_workspace = workspace_task_key(&task.workspace_path);
-        let previous_role_child = RoleChildKey::from_task(task);
-        let before = MetadataSnapshot::capture(task);
-        let revision_before = task
-            .execution_state
-            .as_ref()
-            .map(|state| state.revision.clone());
-        let updated_at_before = task.updated_at;
-        let lifecycle_before = (
-            task.running,
-            task.status.clone(),
-            task.thread_status.clone(),
-            task.turn_status.clone(),
-            task.interaction_status.clone(),
-            task.completed_at,
-            task.runtime_handle["lastTurnId"].clone(),
-            task.runtime_handle["origin"].clone(),
-        );
-        updater(task);
-        let lifecycle_changed = lifecycle_before
-            != (
+        let (
+            updated,
+            previous_workspace,
+            workspace,
+            previous_role_child,
+            role_child,
+            metadata_changed,
+        ) = index.tasks.update(local_task_id, |task| {
+            let previous_workspace = workspace_task_key(&task.workspace_path);
+            let previous_role_child = RoleChildKey::from_task(task);
+            let before = MetadataSnapshot::capture(task);
+            let revision_before = task
+                .execution_state
+                .as_ref()
+                .map(|state| state.revision.clone());
+            let updated_at_before = task.updated_at;
+            let lifecycle_before = (
                 task.running,
                 task.status.clone(),
                 task.thread_status.clone(),
@@ -1028,22 +1036,43 @@ impl RuntimeWorkStore {
                 task.runtime_handle["lastTurnId"].clone(),
                 task.runtime_handle["origin"].clone(),
             );
-        let metadata_changed = before.advance(task);
-        if lifecycle_changed || metadata_changed || task.updated_at != updated_at_before {
-            if let Some(state) = task.execution_state.as_mut() {
-                // The revision versions the whole snapshot, not only native turn progress.
-                if Some(&state.revision) == revision_before.as_ref() {
-                    state.revision = super::events::next_runtime_event_sequence().to_string();
+            updater(task);
+            let lifecycle_changed = lifecycle_before
+                != (
+                    task.running,
+                    task.status.clone(),
+                    task.thread_status.clone(),
+                    task.turn_status.clone(),
+                    task.interaction_status.clone(),
+                    task.completed_at,
+                    task.runtime_handle["lastTurnId"].clone(),
+                    task.runtime_handle["origin"].clone(),
+                );
+            let metadata_changed = before.advance(task);
+            if lifecycle_changed || metadata_changed || task.updated_at != updated_at_before {
+                if let Some(state) = task.execution_state.as_mut() {
+                    // The revision versions the whole snapshot, not only native turn progress.
+                    if Some(&state.revision) == revision_before.as_ref() {
+                        state.revision = super::events::next_runtime_event_sequence().to_string();
+                    }
                 }
             }
-        }
-        let observation = lifecycle_changed
-            .then(|| super::stand_in_telemetry::snapshot(task))
-            .flatten();
-        self.enqueue_stand_in(observation);
-        let updated = snapshot(task);
-        let workspace = workspace_task_key(&task.workspace_path);
-        let role_child = RoleChildKey::from_task(task);
+            let observation = lifecycle_changed
+                .then(|| super::stand_in_telemetry::snapshot(task))
+                .flatten();
+            self.enqueue_stand_in(observation);
+            let updated = snapshot(task);
+            let workspace = workspace_task_key(&task.workspace_path);
+            let role_child = RoleChildKey::from_task(task);
+            (
+                updated,
+                previous_workspace,
+                workspace,
+                previous_role_child,
+                role_child,
+                metadata_changed,
+            )
+        })?;
         index.update_workspace_task(local_task_id, Some(previous_workspace), workspace);
         index.update_role_child_task(local_task_id, previous_role_child, role_child);
         let should_persist = persist && metadata_changed;

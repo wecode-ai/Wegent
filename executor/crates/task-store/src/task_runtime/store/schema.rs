@@ -310,12 +310,10 @@ pub(super) fn migrate(connection: &Connection) -> Result<(), TaskRuntimeError> {
 pub(super) fn runtime_query_indexes_are_current(
     connection: &Connection,
 ) -> Result<bool, rusqlite::Error> {
-    let sql = "SELECT count(*) = 11 FROM sqlite_master WHERE type = 'index'
+    let sql = "SELECT count(*) = 6 FROM sqlite_master WHERE type = 'index'
          AND name IN ('ix_loop_items_bound_runtime_task', 'ix_loop_items_unfinished_arrangement_user',
                       'ix_coordination_assignment_attempt', 'ix_stand_in_role_request_root', 'ix_stand_in_role_request_parent',
-                      'ix_loop_items_git_sent_event', 'ix_stand_in_sending_work',
-                      'ix_stand_in_pending_messages', 'ix_stand_in_work_messages',
-                      'ix_stand_in_active_work_messages', 'ix_stand_in_pending_role_work')";
+                      'ix_loop_items_git_sent_event')";
     connection
         .prepare_cached(sql)?
         .query_row([], |row| row.get(0))
@@ -326,25 +324,6 @@ fn ensure_runtime_query_indexes(connection: &Connection) -> Result<(), rusqlite:
         "CREATE INDEX IF NOT EXISTS ix_loop_items_bound_runtime_task
             ON loop_items(device_id, task_id)
             WHERE resource_type = 'execution' AND unlinked_at IS NULL AND loop_item_id IS NOT NULL;
-         CREATE INDEX IF NOT EXISTS ix_stand_in_sending_work
-            ON loop_items(json_extract(metadata,'$.userId'),id)
-            WHERE resource_type='stand_in_work' AND CASE WHEN json_valid(metadata)
-              THEN json_extract(metadata,'$.status')='sending' ELSE 0 END;
-         CREATE INDEX IF NOT EXISTS ix_stand_in_pending_messages
-            ON loop_items(json_extract(metadata,'$.userId'),json_extract(metadata,'$.workId'))
-            WHERE resource_type='stand_in_message' AND CASE WHEN json_valid(metadata)
-              THEN json_extract(metadata,'$.dispatchStatus')='pending' ELSE 0 END;
-         CREATE INDEX IF NOT EXISTS ix_stand_in_pending_role_work
-            ON loop_items(json_extract(metadata,'$.userId'),json_extract(metadata,'$.roleId'),id)
-            WHERE resource_type='stand_in_work' AND CASE WHEN json_valid(metadata)
-              THEN json_extract(metadata,'$.status') IN ('pending','needs_grouping') ELSE 0 END;
-         CREATE INDEX IF NOT EXISTS ix_stand_in_work_messages
-            ON loop_items(json_extract(metadata,'$.userId'),json_extract(metadata,'$.workId'),created_at,id)
-            WHERE resource_type='stand_in_message' AND json_valid(metadata);
-         CREATE INDEX IF NOT EXISTS ix_stand_in_active_work_messages
-            ON loop_items(json_extract(metadata,'$.userId'),json_extract(metadata,'$.workId'),created_at,id)
-            WHERE resource_type='stand_in_message' AND CASE WHEN json_valid(metadata)
-              THEN json_extract(metadata,'$.dispatchStatus') IN ('pending','sending','needs_grouping') ELSE 0 END;
          CREATE INDEX IF NOT EXISTS ix_loop_items_unfinished_arrangement_user
             ON loop_items(resource_type, json_extract(metadata,'$.userId'))
             WHERE resource_type='stand_in_action' AND json_valid(metadata)

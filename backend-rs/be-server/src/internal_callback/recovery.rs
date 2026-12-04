@@ -20,7 +20,7 @@ const DEVICE_DISPATCH_PREFIX: &str = "device-dispatch:";
 const RETRY_SECONDS: i64 = 5;
 const MAX_RECOVERIES: usize = 8;
 
-pub(super) async fn track(
+pub(crate) async fn track(
     redis: &RedisService,
     task_id: i64,
     subtask_id: i64,

@@ -20,7 +20,11 @@ import {
   type StandInConnectionNavigationHandle,
 } from './StandInConnectionSettings'
 import { createGitConnectionsModel } from './standInGitConnectionsModel'
-import { hasConnectionDraft, rebaseConnectionDraft } from './standInConnectionSettingsModel'
+import {
+  createConnectionSettingsModel,
+  hasConnectionDraft,
+  rebaseConnectionDraft,
+} from './standInConnectionSettingsModel'
 import { useStandInInbox } from './useStandInInbox'
 import { useStandInInstance } from './useStandInInstance'
 import { createStandInInstanceSource } from './standInInstanceSource'
@@ -30,6 +34,32 @@ import { newStandInRole } from '@/api/personalStandIn'
 
 const devices: DeviceInfo[] = []
 const account = { userId: 1, backendUrl: 'https://current.example/api' }
+
+it('shows the selected connection when the connection directory fails', async () => {
+  const provider = { id: 'test-provider', displayName: 'Test provider' }
+  const connectionProviders = vi.fn(async (_deviceId: string, options: { providerId?: string }) => {
+    if (options.providerId !== provider.id) throw new Error('Directory unavailable')
+    return { items: [provider] }
+  })
+  const input = {
+    api: { connectionProviders } as unknown as StandInExecutorApi,
+    deviceId: 'mac',
+    locale: 'en',
+    timeTitle: 'Time',
+    projectsTitle: 'Projects',
+    unavailableTitle: 'Unavailable',
+  }
+  const model = createConnectionSettingsModel(input, false)
+  const unsubscribe = model.subscribe(() => {}, input)
+  try {
+    await waitFor(() => expect(model.getSnapshot().error).toBeTruthy())
+    model.setView(provider.id)
+    await waitFor(() => expect(model.getSnapshot().provider).toEqual(provider))
+    expect(model.getSnapshot()).toMatchObject({ title: provider.displayName, error: null })
+  } finally {
+    unsubscribe()
+  }
+})
 
 const cloudDevice = (id: string, status: DeviceInfo['status'] = 'online'): DeviceInfo =>
   ({

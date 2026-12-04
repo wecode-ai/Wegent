@@ -702,6 +702,10 @@ async fn create_response_flow(
         enable_web_search: enable_chat_bot && seam::web_search_enabled(),
         reasoning: input.reasoning.as_ref(),
         attachment_ids: &attachment_ids,
+        generation: input
+            .wegent_options
+            .as_ref()
+            .and_then(|opts| opts.generation.as_ref()),
     };
     seam::dispatch_create(state, &dispatch).await
 }

@@ -2,14 +2,16 @@
 use super::*;
 
 pub(super) fn schema_is_current(connection: &Connection) -> Result<bool, rusqlite::Error> {
-    let sql = "SELECT count(*) = 14 FROM sqlite_master WHERE
+    let sql = "SELECT count(*) = 19 FROM sqlite_master WHERE
          (type='table' AND name IN ('stand_in_history','stand_in_history_refs','stand_in_retention_cursor'))
          OR (type='index' AND name IN (
            'ix_stand_in_history_status','ix_stand_in_history_batch',
            'ix_stand_in_history_router_batch','ix_stand_in_history_error',
            'ix_stand_in_history_event_ref','ix_stand_in_history_retention',
            'ix_loop_items_loop_item_id','ix_loop_items_delivery_id','ix_stand_in_live_work',
-           'ix_stand_in_recent_actions','ix_stand_in_recent_suggestions'))";
+           'ix_stand_in_recent_actions','ix_stand_in_recent_suggestions',
+           'ix_stand_in_work_messages','ix_stand_in_pending_messages','ix_stand_in_sending_work_page',
+           'ix_stand_in_pending_role_work','ix_stand_in_active_work_messages'))";
     connection
         .prepare_cached(sql)?
         .query_row([], |row| row.get(0))
@@ -59,6 +61,26 @@ pub(super) fn ensure_schema(connection: &Connection) -> Result<(), rusqlite::Err
                       THEN json_extract(metadata,'$.kind')='suggest_action'
                        AND json_extract(metadata,'$.status') IS NOT 'cancelled'
                       ELSE 0 END;
+         CREATE INDEX IF NOT EXISTS ix_stand_in_work_messages
+           ON loop_items(json_extract(metadata,'$.userId'),json_extract(metadata,'$.workId'),created_at,id)
+           WHERE resource_type='stand_in_message' AND json_valid(metadata);
+         CREATE INDEX IF NOT EXISTS ix_stand_in_pending_messages
+           ON loop_items(json_extract(metadata,'$.userId'),json_extract(metadata,'$.workId'))
+           WHERE resource_type='stand_in_message' AND
+             CASE WHEN json_valid(metadata) THEN json_extract(metadata,'$.dispatchStatus')='pending' ELSE 0 END;
+         DROP INDEX IF EXISTS ix_stand_in_sending_work;
+         CREATE INDEX IF NOT EXISTS ix_stand_in_sending_work_page
+           ON loop_items(json_extract(metadata,'$.userId'),id)
+           WHERE resource_type='stand_in_work' AND
+             CASE WHEN json_valid(metadata) THEN json_extract(metadata,'$.status')='sending' ELSE 0 END;
+         CREATE INDEX IF NOT EXISTS ix_stand_in_pending_role_work
+           ON loop_items(json_extract(metadata,'$.userId'),json_extract(metadata,'$.roleId'),id)
+           WHERE resource_type='stand_in_work' AND CASE WHEN json_valid(metadata)
+             THEN json_extract(metadata,'$.status') IN ('pending','needs_grouping') ELSE 0 END;
+         CREATE INDEX IF NOT EXISTS ix_stand_in_active_work_messages
+           ON loop_items(json_extract(metadata,'$.userId'),json_extract(metadata,'$.workId'),created_at,id)
+           WHERE resource_type='stand_in_message' AND CASE WHEN json_valid(metadata)
+             THEN json_extract(metadata,'$.dispatchStatus') IN ('pending','sending','needs_grouping') ELSE 0 END;
          CREATE TABLE IF NOT EXISTS stand_in_retention_cursor (
            resource_type TEXT PRIMARY KEY, updated_jd REAL NOT NULL,
            item_id TEXT NOT NULL, checked_at TEXT NOT NULL

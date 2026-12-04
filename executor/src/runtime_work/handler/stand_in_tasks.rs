@@ -275,8 +275,16 @@ impl RuntimeWorkRpcHandler {
         let id = required(&args, "taskId")?;
         let gate = self.task_send_gate(&format!("stand-in-task-operation:{id}"));
         let _guard = gate.lock().await;
-        let link = self
-            .local_task_link(id)
+        let link = self.local_task_link(id);
+        if name == "continue_task"
+            && actor.runtime_handle["origin"]["type"] == "stand_in_identity"
+            && link.is_none()
+        {
+            return self
+                .continue_remote_primary_task(&identity, &actor, &args, caller_command)
+                .await;
+        }
+        let link = link
             .filter(|link| owns_task(link, identity.user))
             .ok_or_else(|| {
                 AppIpcError::new(
