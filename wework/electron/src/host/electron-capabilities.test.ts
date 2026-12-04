@@ -63,7 +63,20 @@ const clipboardImageMocks = vi.hoisted(() => ({
   clipboardImageToPngDataUrl: vi.fn(),
 }))
 
+const workspaceOpenersMocks = vi.hoisted(() => ({
+  list: vi.fn(async () => []),
+  openWorkspace: vi.fn(async () => undefined),
+  openFile: vi.fn(async () => undefined),
+  saveCustom: vi.fn(async () => undefined),
+}))
+
 vi.mock('./clipboard-image-conversion.js', () => clipboardImageMocks)
+vi.mock('./local-workspace-openers.js', () => ({
+  listLocalWorkspaceOpeners: workspaceOpenersMocks.list,
+  openLocalWorkspace: workspaceOpenersMocks.openWorkspace,
+  openFileInWorkspaceApp: workspaceOpenersMocks.openFile,
+  saveCustomWorkspaceOpener: workspaceOpenersMocks.saveCustom,
+}))
 
 vi.mock('electron', () => ({
   protocol: { handle: vi.fn(), unhandle: vi.fn() },
@@ -568,6 +581,23 @@ describe('external browser capability', () => {
     await expect(
       router.invoke(WEWORK_APP_PRINCIPAL, 'browser.openExternal', { url: 'javascript:alert(1)' })
     ).rejects.toThrow()
+  })
+})
+
+describe('workspace opener capability', () => {
+  test('passes explicit Windows shortcut refreshes to the host catalog', async () => {
+    const { router } = createIsolatedClipboardRouter()
+    const invoke = router.invoke.bind(router, WEWORK_APP_PRINCIPAL)
+
+    await invoke('workspace.listOpeners', {})
+    expect(workspaceOpenersMocks.list).toHaveBeenLastCalledWith('/tmp', expect.any(Function), {
+      refreshWindowsShortcuts: false,
+    })
+
+    await invoke('workspace.listOpeners', { refreshWindowsShortcuts: true })
+    expect(workspaceOpenersMocks.list).toHaveBeenLastCalledWith('/tmp', expect.any(Function), {
+      refreshWindowsShortcuts: true,
+    })
   })
 })
 

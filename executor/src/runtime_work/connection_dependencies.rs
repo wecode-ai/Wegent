@@ -1,7 +1,77 @@
 use crate::local::app_ipc::AppIpcError;
-use serde_json::Value;
+use crate::local::codex_home::{read_codex_local_config, CodexLocalConfig};
+use crate::local::plugin_cache::{read_codex_plugin_cache, CachedCodexPlugin};
+use serde_json::{json, Value};
+use std::{collections::BTreeMap, path::Path};
 fn failure(code: &str, message: impl Into<String>) -> AppIpcError {
     AppIpcError::new(code, message)
+}
+
+fn local_package(
+    home: &Path,
+    config: &CodexLocalConfig,
+    market: &str,
+    id: &str,
+) -> Result<Option<(CachedCodexPlugin, bool)>, AppIpcError> {
+    let Some((name, _)) = id.rsplit_once('@').filter(|(_, suffix)| *suffix == market) else {
+        return Err(failure(
+            "dependency_unavailable",
+            "Invalid installed plugin identity",
+        ));
+    };
+    let Some(enabled) = config.plugin_enabled(id) else {
+        return Ok(None);
+    };
+    let package = read_codex_plugin_cache(home, market, name)
+        .map_err(|_| {
+            failure(
+                "dependency_unavailable",
+                "Cannot read the installed plugin package",
+            )
+        })?
+        .ok_or_else(|| {
+            failure(
+                "dependency_unavailable",
+                "Local installation could not be verified",
+            )
+        })?;
+    Ok(Some((package, enabled)))
+}
+
+fn local_config() -> Result<CodexLocalConfig, AppIpcError> {
+    read_codex_local_config().map_err(|_| {
+        failure(
+            "dependency_unavailable",
+            "Cannot read local plugin configuration",
+        )
+    })
+}
+
+fn package_version(package: &CachedCodexPlugin) -> Option<&str> {
+    package.manifest["version"].as_str()
+}
+
+pub(super) async fn local_inventory() -> Result<Value, AppIpcError> {
+    let sources = super::connection_host::declared_dependency_sources()?;
+    tokio::task::spawn_blocking(move || {
+        let home = crate::agents::wework_codex_home();
+        let config = local_config()?;
+        let mut markets: BTreeMap<_, Vec<Value>> = BTreeMap::new();
+        for (market, id) in sources {
+            let name = id.rsplit_once('@').map(|(name, _)| name);
+            let item = match local_package(&home, &config, &market, &id) {
+                Ok(Some((package, enabled))) => json!({
+                    "id":id,"name":name,"installed":true,"enabled":enabled,"version":package_version(&package)
+                }),
+                Ok(None) => continue,
+                Err(_) => json!({"id":id,"name":name,"unavailable":true}),
+            };
+            markets.entry(market).or_default().push(item);
+        }
+        Ok(json!({"marketplaces":markets.into_iter().map(|(name, plugins)| {
+            json!({"name":name,"plugins":plugins})
+        }).collect::<Vec<_>>()}))
+    }).await.map_err(|_| failure("dependency_unavailable", "Cannot read local plugin inventory"))?
 }
 
 pub(super) fn installed_plugin_by_key(

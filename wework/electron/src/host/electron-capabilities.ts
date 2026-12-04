@@ -30,10 +30,12 @@ import {
   type OpenDialogOptions,
   type SaveDialogOptions,
 } from 'electron'
-import { stat, writeFile } from 'node:fs/promises'
+import { execFile } from 'node:child_process'
+import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { cpuLoadRatioBetween, cpuTimeSample } from './system-cpu.js'
 import { availableMemoryRatio } from './maintenance-memory.js'
 import { basename, join, resolve } from 'node:path'
+import { promisify } from 'node:util'
 import {
   HOST_CAPABILITIES,
   HostCapabilityError,
@@ -94,11 +96,102 @@ import {
   showRetainedNotification,
   type ElectronNotificationHandle,
 } from './notification-lifecycle.js'
+import {
+  resolveAllowedMacApplicationPath,
+  resolveContainedMacBundleFilePath,
+} from './mac-application-icon-path.js'
 
 export { captureWebContentsDataUrl } from './web-contents-capture.js'
 
 export const WEWORK_APP_PRINCIPAL = '@wegent/dsh-app-wework'
 export const WEWORK_WORKBENCH_PRINCIPAL = '@wegent/dsh-workbench'
+
+const execFileAsync = promisify(execFile)
+const workspaceOpenerIconCache = new Map<string, Promise<string | null>>()
+
+function loadWorkspaceOpenerIcon(path: string): Promise<string | null> {
+  const cached = workspaceOpenerIconCache.get(path)
+  if (cached) return cached
+  const icon = loadPlatformWorkspaceOpenerIcon(path).then(
+    value => {
+      if (!value) workspaceOpenerIconCache.delete(path)
+      return value
+    },
+    error => {
+      workspaceOpenerIconCache.delete(path)
+      throw error
+    }
+  )
+  workspaceOpenerIconCache.set(path, icon)
+  return icon
+}
+
+async function loadPlatformWorkspaceOpenerIcon(path: string): Promise<string | null> {
+  if (process.platform === 'darwin') {
+    const applicationPath = await resolveAllowedMacApplicationPath(path, {
+      homeDirectory: app.getPath('home'),
+    })
+    if (!applicationPath) return null
+    if (path.endsWith('.app')) {
+      const bundleIcon = await readMacBundleIcon(applicationPath)
+      if (bundleIcon) return bundleIcon
+    }
+    path = applicationPath
+  }
+  try {
+    const image = await app.getFileIcon(path, { size: 'normal' })
+    return image.isEmpty() ? null : image.toDataURL()
+  } catch {
+    return null
+  }
+}
+
+async function readMacBundleIcon(applicationPath: string): Promise<string | null> {
+  try {
+    const infoPlistPath = await resolveContainedMacBundleFilePath(
+      applicationPath,
+      'Contents',
+      'Info.plist'
+    )
+    if (!infoPlistPath) return null
+    const { stdout } = await execFileAsync('/usr/bin/plutil', [
+      '-extract',
+      'CFBundleIconFile',
+      'raw',
+      '-o',
+      '-',
+      infoPlistPath,
+    ])
+    const iconName = stdout.trim()
+    if (!iconName) return null
+    const iconPath = await resolveContainedMacBundleFilePath(
+      applicationPath,
+      'Contents',
+      'Resources',
+      iconName.endsWith('.icns') ? iconName : `${iconName}.icns`
+    )
+    if (!iconPath) return null
+    const directory = await mkdtemp(join(app.getPath('temp'), 'wework-app-icon-'))
+    const outputPath = join(directory, 'icon.png')
+    try {
+      await execFileAsync('/usr/bin/sips', [
+        '-s',
+        'format',
+        'png',
+        '-Z',
+        '64',
+        iconPath,
+        '--out',
+        outputPath,
+      ])
+      return `data:image/png;base64,${(await readFile(outputPath)).toString('base64')}`
+    } finally {
+      await rm(directory, { recursive: true, force: true })
+    }
+  } catch {
+    return null
+  }
+}
 
 export function e2eOpenDialogOverride(
   environment: NodeJS.ProcessEnv = process.env
@@ -1397,7 +1490,22 @@ export function createElectronCapabilityRouter(
     await shell.openExternal(url.toString())
   })
   router.register('shell.openPath', async params => {
-    const error = await shell.openPath(stringParam(params, 'path'))
+    const path = stringParam(params, 'path')
+    try {
+      await stat(path)
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+        throw new HostCapabilityError(
+          'workspace_path_not_found',
+          `Workspace target not found: ${path}`,
+          {
+            path,
+          }
+        )
+      }
+      throw error
+    }
+    const error = await shell.openPath(path)
     if (error) throw new HostCapabilityError('open_path_failed', error)
   })
   // Administrator-published connectors authorize inside the app, so the user
@@ -1433,14 +1541,25 @@ export function createElectronCapabilityRouter(
   router.register('shell.showItemInFolder', params =>
     shell.showItemInFolder(stringParam(params, 'path'))
   )
-  router.register('workspace.listOpeners', () => listLocalWorkspaceOpeners(app.getPath('userData')))
-  registerWorkspaceFileActions(router, () => requiredWindow(window))
-  router.register('workspace.openFile', params =>
-    openFileInWorkspaceApp(stringParam(params, 'opener'), stringParam(params, 'path'), {
-      open: (opener, path) => openLocalWorkspace(opener, path, app.getPath('userData')),
-      reveal: path => shell.showItemInFolder(path),
+  router.register('workspace.listOpeners', params =>
+    listLocalWorkspaceOpeners(app.getPath('userData'), loadWorkspaceOpenerIcon, {
+      refreshWindowsShortcuts: booleanParam(params, 'refreshWindowsShortcuts') ?? false,
     })
   )
+  registerWorkspaceFileActions(router, () => requiredWindow(window))
+  router.register('workspace.openFile', async params => {
+    const opener = stringParam(params, 'opener')
+    const path = stringParam(params, 'path')
+    try {
+      await openFileInWorkspaceApp(opener, path, {
+        open: (nextOpener, nextPath) =>
+          openLocalWorkspace(nextOpener, nextPath, app.getPath('userData')),
+        reveal: target => shell.showItemInFolder(target),
+      })
+    } catch (error) {
+      throw workspaceOpenerFailure('open_file', opener, path, error)
+    }
+  })
   router.register(
     'workspace.takePendingOpenRequests',
     () => desktopServices.takePendingWorkspaceOpenRequests?.() ?? []
@@ -1448,7 +1567,19 @@ export function createElectronCapabilityRouter(
   router.register('workspace.open', async params => {
     const opener = stringParam(params, 'opener')
     const path = stringParam(params, 'path')
-    const metadata = await stat(path)
+    let metadata
+    try {
+      metadata = await stat(path)
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+        throw new HostCapabilityError(
+          'workspace_path_not_found',
+          `Workspace target not found: ${path}`,
+          { path }
+        )
+      }
+      throw error
+    }
     if (!metadata.isDirectory()) {
       throw new HostCapabilityError(
         'workspace_path_not_directory',
@@ -1460,7 +1591,11 @@ export function createElectronCapabilityRouter(
       if (error) throw new HostCapabilityError('open_path_failed', error)
       return
     }
-    await openLocalWorkspace(opener, path, app.getPath('userData'))
+    try {
+      await openLocalWorkspace(opener, path, app.getPath('userData'))
+    } catch (error) {
+      throw workspaceOpenerFailure('open_workspace', opener, path, error)
+    }
   })
   router.register('workspace.pickOpener', async () => {
     if (process.platform !== 'win32') return null
@@ -2049,6 +2184,25 @@ function feedbackDecisionParam(params: Record<string, unknown>): string {
 
 function recordParam(params: Record<string, unknown>, key: string): Record<string, unknown> {
   return objectValue(params[key], key)
+}
+
+function workspaceOpenerFailure(
+  operation: 'open_file' | 'open_workspace',
+  opener: string,
+  path: string,
+  cause: unknown
+): HostCapabilityError {
+  const error = cause instanceof Error ? cause : new Error(String(cause))
+  const errorCode = (cause as NodeJS.ErrnoException | undefined)?.code
+  console.error('[WorkspaceOpener] launch failed', {
+    operation,
+    opener,
+    path,
+    errorName: error.name,
+    errorCode,
+    message: error.message,
+  })
+  return new HostCapabilityError('workspace_opener_failed', error.message, { cause })
 }
 
 function objectValue(value: unknown, key: string): Record<string, unknown> {

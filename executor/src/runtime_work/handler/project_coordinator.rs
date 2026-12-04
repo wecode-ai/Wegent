@@ -187,7 +187,7 @@ impl RuntimeWorkRpcHandler {
         let mut agent = self
             .normalize_project_coordinator_agent(context["agent"].clone())
             .await?;
-        let config = self
+        let (config, native_catalog) = self
             .conversation_model(
                 json!({"userId":user,"handlingPolicy":{"askBeforeAct":true}}),
                 &payload["options"],
@@ -247,7 +247,7 @@ impl RuntimeWorkRpcHandler {
             input["runtimeHandle"] = compiled["runtimeHandle"].clone();
         }
         let mut prepared = self
-            .prepare_stand_in_execution_with_agent(input, &config, agent)
+            .prepare_stand_in_execution_with_agent(input, &config, agent, native_catalog)
             .await?;
         super::stand_in_conversations::apply_runtime_model_selection(
             &mut prepared,
@@ -286,11 +286,20 @@ impl RuntimeWorkRpcHandler {
         if request_user_input_response(&payload).is_some() {
             return Ok(payload);
         }
-        let options = if payload["options"].is_object() {
+        let mut options = if payload["options"].is_object() {
             payload["options"].clone()
         } else {
             json!({"modelId":payload["modelId"],"modelType":payload["modelType"],"modelOptions":payload["modelOptions"],"attachments":payload["attachments"],"clientUserMessageId":payload["clientUserMessageId"]})
         };
+        let selection = payload
+            .get("modelSelection")
+            .or_else(|| payload.get("model_selection"))
+            .unwrap_or(&Value::Null);
+        if selection["modelName"].is_string() {
+            options["modelId"] = selection["modelName"].clone();
+            options["modelType"] = selection["modelType"].clone();
+            options["modelOptions"] = selection["options"].clone();
+        }
         let source = json!({"projectId":origin["cloudProjectId"],"projectStore":origin["projectStore"],"groupId":origin["groupId"],"options":options});
         let message = super::stand_in_tasks::required(&payload, "message")?;
         self.prepare_project_coordinator_turn(&source, &context, &link.local_task_id, user, message)

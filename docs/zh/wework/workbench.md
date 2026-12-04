@@ -243,6 +243,8 @@ Wework 弹窗在没有运行任务时使用固定高度的紧凑输入面板。�
 
 ## 文件与终端
 
+<a id="文件树路径菜单与-ide"></a>
+
 ### 文件树、路径菜单与 IDE
 
 1. 打开右侧 **文件** 标签，在文件树工具栏搜索路径或名称；刷新重新读取目录，加载失败时使用重试。
@@ -258,6 +260,20 @@ Wework 弹窗在没有运行任务时使用固定高度的紧凑输入面板。�
 | 打开位置                      | 在本机文件管理器定位文件或目录                                          |
 
 标题栏的 **打开工作区位置** 与旁边的 IDE 下拉菜单用于打开当前工作目录并选择可用 IDE；可记住所选打开方式。它与底部面板 + 中面向设备的 IDE 入口不同，选择前确认任务目录及设备。
+
+### 选择打开方式与应用顺序
+
+<!-- ui-source: src/components/settings/WorkspaceOpenersSettingsPage.tsx -->
+
+从 **打开位置 → 管理打开方式** 或 **设置 → 编码 → 打开方式** 管理当前电脑已检测到的应用。列表只会包含本机实际找到的应用。显示在菜单中的应用可以通过上下箭头调整顺序，隐藏项单独放在“已从菜单中隐藏”区域，不参与显示区的排序。隐藏不会卸载应用，重新显示时沿用原来的相对位置；**恢复默认** 清除显示、隐藏和排序设置。
+
+打开打开位置菜单或进入设置页时，Wework 会刷新本机工具检测。应用重新获得焦点时，距上次刷新超过 30 秒才会再次检测；冷却期间安装或移除的工具可能不会立即更新，需要立即刷新时使用设置页的 **重新检测**。如果某个工具在列表中但已被移动或卸载，启动失败后界面会刷新列表并给出提示，宿主会记录工具 ID、操作类型、目标路径和底层错误，便于从开发者工具和 Wework 日志排查。
+
+macOS 预置包含 VS Code、VSCodium、Cursor、Zed、Neovide、Emacs、MacVim、Sublime Text、Windsurf、IntelliJ IDEA、PyCharm、WebStorm、GoLand、CLion、Rider、PhpStorm、Android Studio、BBEdit、Nova、Rex、Xcode、Terminal、iTerm2、Ghostty、Warp 和 Finder。
+
+Windows 预置包含 VS Code、VSCodium、Cursor、Zed、Neovide、Emacs、Sublime Text、Windsurf、IntelliJ IDEA、PyCharm、WebStorm、GoLand、CLion、Rider、PhpStorm、Android Studio、Visual Studio 2022、EditPlus、Windows Terminal、CMD、PowerShell 和资源管理器。MacVim 仅适用于 macOS。Linux 桌面版只提供文件管理器入口，不提供其它预置编辑器或终端。
+
+预置工具使用各应用稳定的打开路径方式。纯终端 TUI 工具（如 `nvim`、`hx` 和 `vim`）需要终端宿主，当前不作为打开方式提供。
 
 右侧工作区用于浏览项目文件、预览内容和审核变更。多目录项目会在文件标签中显示文件夹选择器；切换文件夹只改变文件树和预览根目录，不会改变任务、终端或对话使用的执行目录。
 

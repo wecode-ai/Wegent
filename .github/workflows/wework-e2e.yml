@@ -507,7 +507,7 @@ jobs:
         with:
           setup-toolchain: "false"
 
-      - name: Configure the native log-folder opener
+      - name: Configure the native directory opener
         if: contains(matrix.segments, 'startup-fault-isolation')
         run: |
           command -v file
