@@ -1,4 +1,5 @@
 use super::*;
+use crate::runtime_work::handler::tests::isolated_runtime_work_handler;
 use axum::{routing::get, Json, Router};
 use std::sync::atomic::AtomicUsize;
 
@@ -1149,6 +1150,61 @@ async fn primary_delegation_prepares_the_same_task_and_prompt_with_remote_receip
         local["executionRequest"]["system_prompt"],
         remote["executionRequest"]["system_prompt"]
     );
+}
+
+#[tokio::test]
+async fn stand_in_role_project_creation_keeps_initial_task_permissions() {
+    let (handler, root) = isolated_runtime_work_handler("delegation-project-permissions");
+    {
+        let mut scheduler = handler.turn_scheduler.lock().unwrap();
+        scheduler.settings = RuntimeSettings::uniform(1);
+        scheduler
+            .active_task_ids
+            .insert("busy-personal".into(), RuntimeTaskKind::Personal.into());
+        scheduler
+            .active_task_ids
+            .insert("busy-stand-in".into(), RuntimeTaskKind::StandIn.into());
+    }
+    let store = LocalTaskStore::open(handler.task_store_path.as_ref()).unwrap();
+    let project = store
+        .create_project(serde_json::from_value(json!({"name":"Delegation"})).unwrap())
+        .unwrap();
+    store
+        .materialize_implicit_primary(7, &handler.device_id)
+        .unwrap();
+    let settings = store.personal_stand_in(7, &handler.device_id).unwrap();
+    let mut role = settings["primary"].clone();
+    role["userId"] = json!(7);
+    role["handlingPolicy"] = json!({"automatic":true,"askBeforeAct":true});
+    role["taskPermissions"] = json!({"permissionMode":"full-access","commandApproval":"ai"});
+    let permissions = crate::protocol::StandInTaskPermissions::from_role(&role);
+    let mut args = json!({"title":"Review","message":"Check the requested changes"});
+    for (task_id, project_space) in [("unbound", None), ("bound", Some(&project.id))] {
+        if let Some(project_id) = project_space {
+            args["execution"] = json!({"projectSpace":{"space_id":project_id,"store":"local"}});
+        }
+        let response = handler
+            .start_delegated_task(
+                &args,
+                task_id,
+                &role,
+                json!({"userId":7,"sourceTaskId":"owner","askBeforeAct":true}),
+                Some(permissions),
+                None,
+            )
+            .await
+            .unwrap();
+        assert_eq!(response["accepted"], true);
+        let link = handler.local_task_link(task_id).unwrap();
+        assert_eq!(
+            link.runtime_handle["taskPermissions"],
+            role["taskPermissions"]
+        );
+    }
+    assert!(store
+        .find_user_task_binding(&handler.device_id, "bound")
+        .is_ok());
+    let _ = std::fs::remove_dir_all(root);
 }
 
 #[tokio::test]

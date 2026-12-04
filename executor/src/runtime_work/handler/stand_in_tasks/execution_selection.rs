@@ -177,6 +177,7 @@ impl RuntimeWorkRpcHandler {
         &self,
         mut payload: Value,
         project: &Value,
+        initial_permissions: Option<StandInTaskPermissions>,
         owner_request: Option<&RuntimeTaskLink>,
     ) -> Result<Value, AppIpcError> {
         let user = payload["origin"]["userId"].as_i64().ok_or_else(denied)?;
@@ -201,6 +202,7 @@ impl RuntimeWorkRpcHandler {
             &context,
             payload,
             origin,
+            initial_permissions,
             owner_request,
         ))
         .await;
@@ -223,6 +225,7 @@ impl RuntimeWorkRpcHandler {
         context: &ControlContext,
         mut payload: Value,
         mut origin: Value,
+        initial_permissions: Option<StandInTaskPermissions>,
         owner_request: Option<&RuntimeTaskLink>,
     ) -> Result<Value, AppIpcError> {
         if payload["origin"]["projectStore"] == "cloud" {
@@ -258,7 +261,7 @@ impl RuntimeWorkRpcHandler {
         Box::pin(self.create_task_with_initial_permissions(
             payload,
             super::super::tasks::TaskStartInput::Other,
-            None,
+            initial_permissions,
             owner_request,
         ))
         .await

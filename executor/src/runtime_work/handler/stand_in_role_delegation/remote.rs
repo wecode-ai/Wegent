@@ -1,7 +1,7 @@
 //! Route specialist attempts between their two owning Executors.
 use super::super::runtime_owner::runtime_user;
 use super::super::stand_in::settings_error;
-use super::super::stand_in_role_dependencies::with_prerequisite_results;
+use super::super::stand_in_role_dependencies::RoleAttemptInput;
 use super::super::stand_in_role_results::matches_role_reply;
 use super::super::stand_in_tasks::required;
 use super::*;
@@ -197,32 +197,33 @@ impl RuntimeWorkRpcHandler {
                     "Role is no longer enabled on this execution device",
                 )
             })?;
-        let mut args = with_prerequisite_results(intent, &verified["dependencyEvidence"]);
-        if intent["roleDelegation"]["routineIssueOperation"].is_string() {
-            args["message"] = json!(required(&verified, "routineIssueData")?);
-        }
+        let routine_issue_data = intent["roleDelegation"]["routineIssueOperation"]
+            .is_string()
+            .then(|| required(&verified, "routineIssueData").map(str::to_owned))
+            .transpose()?;
         reserve()?;
         role["userId"] = json!(user);
-        role["handlingPolicy"] = json!({"automatic":true,"askBeforeAct":true});
-        let mut delegation = json!({
-            "userId":user,"sourceTaskId":intent["sourceTaskId"],"sourceDeviceId":intent["sourceDevice"],
-            "sourceRoute":intent["sourceRoute"],"askBeforeAct":true,"readSources":[],
-            "roleDelegation":intent["roleDelegation"],"roleDirectory":verified["roleDirectory"],"attempt":attempt,
-        });
-        if let Some(request_id) = intent["followupRequestId"].as_str() {
-            delegation["followupRequestId"] = json!(request_id);
-            delegation["retrying"] = json!(retrying);
+        let mut prepared = RoleAttemptInput {
+            user,
+            attempt,
+            retrying,
+            role_directory: &verified["roleDirectory"],
+            evidence: &verified["dependencyEvidence"],
+            routine_issue_data,
         }
+        .prepare(intent, &mut role);
+        prepared.delegation["sourceDeviceId"] = intent["sourceDevice"].clone();
+        prepared.delegation["sourceRoute"] = intent["sourceRoute"].clone();
         if primary_task && intent["followupRequestId"].is_string() {
             let link = link.as_ref().ok_or_else(denied)?;
             let mut request = link.runtime_handle["executionRequest"].clone();
-            request["prompt"] = args["message"].clone();
-            request["standInDelegation"] = delegation;
+            request["prompt"] = prepared.args["message"].clone();
+            request["standInDelegation"] = prepared.delegation;
             let result = self
                 .send_prepared_role_attempt(
                     intent,
                     json!({
-                        "taskId":id, "message":args["message"], "executionRequest":request,
+                        "taskId":id, "message":prepared.args["message"], "executionRequest":request,
                         "commandId":super::super::stand_in_tasks::role_attempt_command(id, attempt),
                         "automaticStandIn":true
                     }),
@@ -238,18 +239,11 @@ impl RuntimeWorkRpcHandler {
         }
         let result = self
             .start_delegated_task(
-                &args,
+                &prepared.args,
                 id,
                 &role,
-                delegation,
-                Some(
-                    if primary_task || intent["roleDelegation"]["routineIssueOperation"].is_string()
-                    {
-                        StandInTaskPermissions::default()
-                    } else {
-                        StandInTaskPermissions::from_role(&role)
-                    },
-                ),
+                prepared.delegation,
+                Some(prepared.permissions),
                 None,
             )
             .await?;

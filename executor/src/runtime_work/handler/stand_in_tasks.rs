@@ -549,7 +549,12 @@ impl RuntimeWorkRpcHandler {
         }
         if let Some(project) = args["execution"].get("projectSpace") {
             return super::dispatch::boxed_rpc(|| {
-                self.start_assistant_project_task(payload, project, owner_request)
+                self.start_assistant_project_task(
+                    payload,
+                    project,
+                    initial_permissions,
+                    owner_request,
+                )
             })
             .await;
         }
