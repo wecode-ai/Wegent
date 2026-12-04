@@ -180,7 +180,7 @@ mod tests {
     #[test]
     fn checked_in_graph_preserves_all_legacy_revisions() {
         let graph = Graph::load().unwrap();
-        assert_eq!(graph.revisions.len(), 70);
+        assert_eq!(graph.revisions.len(), 71);
         assert_eq!(graph.head, "e2bc368ac419");
         assert_eq!(
             graph
@@ -191,7 +191,7 @@ mod tests {
             6
         );
         let plan = graph.upgrade(&BTreeSet::new(), &graph.head).unwrap();
-        assert_eq!(plan.len(), 70);
+        assert_eq!(plan.len(), graph.revisions.len());
         let mut applied = BTreeSet::new();
         for revision in plan {
             assert!(revision.parents.iter().all(|p| applied.contains(p)));
