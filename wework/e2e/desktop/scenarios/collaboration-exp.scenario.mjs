@@ -5,6 +5,7 @@ import { createCloudProjectFixture } from '../modules/cloud-checkpoint-flows.mjs
 import { requestExecutor } from '../modules/executor-rpc.mjs'
 import {
   CLOUD_DEVICE_ID,
+  CLOUD_MULTIMODAL_VISION_CASE,
   ACTIVE_COMPOSER_SELECTOR,
   ACTIVE_WORKBENCH_SELECTOR,
   createSingleRootLocalProject,
@@ -731,7 +732,13 @@ export function createDesktopScenario({
         await control.command('waitFor', onboardingModel, { visible: true })
         const redirected = JSON.parse(await control.command('snapshot', 'body')).location
         assert.ok(new URL(redirected).pathname.endsWith('/stand-in'))
-        await selectE2EModel(control, undefined, undefined, onboardingModel)
+        await control.command(
+          'waitFor',
+          `${onboardingModel} [data-testid="model-selector-button"]`,
+          {
+            text: CLOUD_MULTIMODAL_VISION_CASE.mainLabel,
+          }
+        )
         await finishStandInOnboarding(control)
         await verifyAssistantEntrySingleton(control, () =>
           rpc('runtime.stand_in.binding', { operation: 'get' })

@@ -286,11 +286,24 @@ impl RuntimeWorkRpcHandler {
         if request_user_input_response(&payload).is_some() {
             return Ok(payload);
         }
-        let options = if payload["options"].is_object() {
+        let mut options = if payload["options"].is_object() {
             payload["options"].clone()
         } else {
             json!({"modelId":payload["modelId"],"modelType":payload["modelType"],"modelOptions":payload["modelOptions"],"attachments":payload["attachments"],"clientUserMessageId":payload["clientUserMessageId"]})
         };
+        let selection = &payload["modelSelection"];
+        if selection["modelName"].is_string() {
+            options["modelId"] = selection["modelName"].clone();
+            options["modelType"] = selection["modelType"].clone();
+            options["modelOptions"] = selection["options"].clone();
+        } else if !options["modelId"].is_string() {
+            let saved = &link.runtime_handle["modelSelection"];
+            options["modelId"] = saved["modelName"].clone();
+            options["modelType"] = saved["modelType"].clone();
+            if options["modelOptions"].is_null() {
+                options["modelOptions"] = saved["options"].clone();
+            }
+        }
         let source = json!({"projectId":origin["cloudProjectId"],"projectStore":origin["projectStore"],"groupId":origin["groupId"],"options":options});
         let message = super::stand_in_tasks::required(&payload, "message")?;
         self.prepare_project_coordinator_turn(&source, &context, &link.local_task_id, user, message)
