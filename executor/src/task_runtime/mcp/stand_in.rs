@@ -435,6 +435,16 @@ pub(super) fn tools(context: &SpaceMcpRequestContext) -> Vec<Value> {
                 .into_iter()
                 .filter(|tool| tool["name"] == "read_task"),
         );
+        tools.extend(
+            super::stand_in_tasks::issue_follow_tools()
+                .into_iter()
+                .filter(|tool| tool["name"] == "follow_issue")
+                .map(|mut tool| {
+                    tool["description"] =
+                        json!("Follow only this conversation's bound Issue for relevant feedback.");
+                    tool
+                }),
+        );
         return tools;
     }
     if context

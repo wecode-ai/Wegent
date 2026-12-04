@@ -225,6 +225,61 @@ test.describe('Agent conversation regression', () => {
     expect(extractText(secondRequest.body)).toContain(firstPrompt)
   })
 
+  test('Chat Shell applies guidance sent during the final model call in the same turn', async ({
+    page,
+    request,
+  }) => {
+    const prompt = makeContextToken('late_guidance')
+    const guidance = `Revise the existing answer using this instruction: ${prompt}.`
+    const originalAnswer = `ORIGINAL_ANSWER_${prompt}`
+    const revisedAnswer = `REVISED_ANSWER_${prompt}`
+    streamRuleMatchTexts.add(prompt)
+    const rule = await request.post(`${MOCK_MODEL_SERVER_URL}/stream-rules`, {
+      ...MOCK_MODEL_CONTROL_REQUEST_OPTIONS,
+      data: { matchText: prompt, responseContent: originalAnswer, holdResponse: true },
+    })
+    expect(rule.status()).toBe(200)
+    await configureStreamRule(request, guidance, revisedAnswer, 0)
+
+    await openTaskPage(page, '/chat', chatShellTeam.id, 'chat')
+    await sendMessage(page, prompt)
+    const taskId = await waitForTaskId(page)
+    createdTaskIds.add(taskId)
+    await waitForCapturedModelRequest(request, prompt)
+
+    await page.getByTestId('message-input').fill(guidance, { timeout: 5_000 })
+    await page.getByTestId('send-button').click({ timeout: 5_000 })
+    await page.getByTestId('send-queued-as-guidance-button').click({ timeout: 5_000 })
+    const pending = page.getByTestId('pending-guidance-card')
+    await expect(pending.getByTestId('edit-guidance-message-button')).toBeVisible({
+      timeout: 5_000,
+    })
+
+    const release = await request.post(`${MOCK_MODEL_SERVER_URL}/stream-rules/release`, {
+      ...MOCK_MODEL_CONTROL_REQUEST_OPTIONS,
+      data: { matchText: prompt },
+    })
+    expect(release.status()).toBe(200)
+    expect((await release.json()).released).toBeGreaterThan(0)
+
+    const continuation = await waitForCapturedModelRequest(request, guidance)
+    expect(extractText(continuation.body)).toContain(originalAnswer)
+    await expect(page.getByTestId('messages-container')).toContainText(revisedAnswer, {
+      timeout: 15_000,
+    })
+    await expect(page.getByTestId('guidance-block')).toHaveCount(1, { timeout: 5_000 })
+    await expect(pending).toHaveCount(0, { timeout: 5_000 })
+    await waitForBackendTerminal(request, taskId, 15_000)
+
+    const detail = await request.get(`${API_BASE_URL}/api/tasks/${taskId}`, {
+      headers: authHeaders(),
+    })
+    expect(detail.status()).toBe(200)
+    const task = (await detail.json()) as { status: string; subtasks: Array<{ role: string }> }
+    expect(task.status).toBe('COMPLETED')
+    expect(task.subtasks.filter(subtask => subtask.role === 'ASSISTANT')).toHaveLength(1)
+  })
+
   test('Chat Shell persists a malformed model response as failed', async ({ page, request }) => {
     const prompt = `Return a malformed response for ${makeContextToken('malformed_response')}`
     streamRuleMatchTexts.add(prompt)

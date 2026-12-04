@@ -570,7 +570,8 @@ fn routine_issue_tool_surface_excludes_arbitrary_execution_and_private_tools() {
             "list_delegate_roles",
             "list_role_tasks",
             "delegate_routine_issue",
-            "read_task"
+            "read_task",
+            "follow_issue"
         ])
     );
     let delegate = catalog

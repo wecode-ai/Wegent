@@ -152,7 +152,11 @@ pub(super) fn stand_in_mcp_approval_overrides(
         // The task permission determines native approval. The live browser preference
         // belongs exclusively to the host browser's per-operation confirmation policy.
         // A mutable preference must not authorize a native session for future calls.
-        let is_browser = name == crate::browser_mcp::WEWORK_BROWSER_MCP_SERVER_NAME;
+        let is_browser = name == crate::browser_mcp::WEWORK_BROWSER_MCP_SERVER_NAME
+            && request
+                .extra
+                .get("origin")
+                .is_none_or(|origin| origin["type"] != "issue_dispatch");
         let browser_owner_approved = is_browser
             && !super::external_work::assistant_issue(request)
             && !super::external_work::routine_issue_worker(request)

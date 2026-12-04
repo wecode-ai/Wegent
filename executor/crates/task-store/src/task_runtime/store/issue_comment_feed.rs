@@ -574,6 +574,18 @@ mod tests {
                 serde_json::from_value(json!({"title":"Other"})).unwrap(),
             )
             .unwrap();
+        assert!(store
+            .is_participating_issue(&project.id, &issue.id, &[0, 7])
+            .unwrap());
+        assert!(!store
+            .is_participating_issue(&project.id, &other.id, &[0, 7])
+            .unwrap());
+        assert!(!store
+            .is_participating_issue(&project.id, &issue.id, &[8])
+            .unwrap());
+        assert!(!store
+            .is_participating_issue("unrelated", &issue.id, &[0, 7])
+            .unwrap());
         let input = LocalCommentCreate {
             project_id: project.id.clone(),
             task_id: issue.id.clone(),

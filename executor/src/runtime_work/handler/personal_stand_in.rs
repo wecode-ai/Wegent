@@ -240,9 +240,8 @@ impl RuntimeWorkRpcHandler {
                 let store =
                     LocalTaskStore::open(self.task_store_path.as_ref()).map_err(settings_error)?;
                 store
-                    .participating_issue_ids(project, &[0, user])
+                    .is_participating_issue(project, issue_id, &[0, user])
                     .map_err(settings_error)?
-                    .contains(issue_id)
             } else {
                 self.verify_runtime_user(&json!({"userId":user})).await?;
                 let members = self

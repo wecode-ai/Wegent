@@ -454,6 +454,68 @@ function StandInSettingsEditor({
     />
   )
 
+  const actions = !loading &&
+    draft &&
+    role &&
+    !scheduleDirty &&
+    !scheduleEditorOpen &&
+    !shortcutPage && (
+      <StandInSettingsActions
+        prefix="stand-in"
+        busy={saving}
+        leading={
+          savedRole &&
+          !connectionDetailOpen &&
+          (footerLeading || canDeleteRole) && (
+            <>
+              {footerLeading}
+              {canDeleteRole && (
+                <ControlButton
+                  type="button"
+                  data-testid="stand-in-role-delete"
+                  aria-haspopup="dialog"
+                  disabled={saving || loading}
+                  onClick={() => setConfirmDelete(true)}
+                  variant="destructive-ghost"
+                  size="sm"
+                >
+                  <Trash2 className="h-4 w-4" />
+                  {t('standIn.personal.delete_role')}
+                </ControlButton>
+              )}
+            </>
+          )
+        }
+        disabled={saving}
+        saveDisabled={
+          saving ||
+          moving ||
+          scheduleDirty ||
+          connectionDraftDirty ||
+          Boolean(scopeView && savedRole && !hasConnectionDraft(role, savedRole, scopeView))
+        }
+        cancelLabel={scopeView ? t('standIn.personal.discard') : undefined}
+        onCancel={scopeView ? () => connectionRef.current?.discardScope() : cancelView}
+        onSave={() => void save()}
+        saveLabel={t(
+          saving
+            ? 'standIn.saving'
+            : view === 'create'
+              ? 'standIn.personal.create_title'
+              : scopeView
+                ? 'standIn.personal.save_receive_scope'
+                : view === 'connections'
+                  ? 'standIn.personal.save_connections'
+                  : 'standIn.save'
+        )}
+      >
+        {view === 'connections' && !scopeView ? (
+          <span className="mr-auto text-xs text-text-secondary">
+            {t('standIn.personal.connections_only')}
+          </span>
+        ) : null}
+      </StandInSettingsActions>
+    )
   return (
     <StandInSettingsPanel
       testId="stand-in-page"
@@ -461,6 +523,7 @@ function StandInSettingsEditor({
       onClose={close}
       active={!inDrawer && Boolean(initialCreate || initialProfileId) && !confirmDiscard}
       calendarOpen={calendarOpen}
+      actions={actions}
     >
       <StandInSettingsHeader
         path={[
@@ -810,65 +873,6 @@ function StandInSettingsEditor({
             />
           )}
           {shortcutPage?.content}
-          {!scheduleDirty && !scheduleEditorOpen && !shortcutPage && (
-            <StandInSettingsActions
-              prefix="stand-in"
-              busy={saving}
-              leading={
-                savedRole &&
-                !connectionDetailOpen &&
-                (footerLeading || canDeleteRole) && (
-                  <>
-                    {footerLeading}
-                    {canDeleteRole && (
-                      <ControlButton
-                        type="button"
-                        data-testid="stand-in-role-delete"
-                        aria-haspopup="dialog"
-                        disabled={saving || loading}
-                        onClick={() => setConfirmDelete(true)}
-                        variant="destructive-ghost"
-                        size="sm"
-                      >
-                        <Trash2 className="h-4 w-4" />
-                        {t('standIn.personal.delete_role')}
-                      </ControlButton>
-                    )}
-                  </>
-                )
-              }
-              disabled={saving}
-              saveDisabled={
-                saving ||
-                moving ||
-                scheduleDirty ||
-                connectionDraftDirty ||
-                Boolean(
-                  scopeView && savedRole && role && !hasConnectionDraft(role, savedRole, scopeView)
-                )
-              }
-              cancelLabel={scopeView ? t('standIn.personal.discard') : undefined}
-              onCancel={scopeView ? () => connectionRef.current?.discardScope() : cancelView}
-              onSave={() => void save()}
-              saveLabel={t(
-                saving
-                  ? 'standIn.saving'
-                  : view === 'create'
-                    ? 'standIn.personal.create_title'
-                    : scopeView
-                      ? 'standIn.personal.save_receive_scope'
-                      : view === 'connections'
-                        ? 'standIn.personal.save_connections'
-                        : 'standIn.save'
-              )}
-            >
-              {view === 'connections' && !scopeView ? (
-                <span className="mr-auto text-xs text-text-secondary">
-                  {t('standIn.personal.connections_only')}
-                </span>
-              ) : null}
-            </StandInSettingsActions>
-          )}
           {confirmDelete && saved && savedRole && (
             <StandInRoleDeleteDialog
               role={savedRole}
