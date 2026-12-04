@@ -835,7 +835,7 @@ export function createHybridWorkbenchServices(
     observeProjectPluginDevices()
     return api
   }
-  const resolveExecutorDevice = async (
+  const resolveRuntimeApiTarget = async (
     deviceId?: string | null,
     { refreshOffline = false } = {}
   ) => {
@@ -870,7 +870,7 @@ export function createHybridWorkbenchServices(
     deviceId?: string | null,
     options?: { refreshOffline?: boolean }
   ) => {
-    const target = await resolveExecutorDevice(deviceId, options)
+    const target = await resolveRuntimeApiTarget(deviceId, options)
     return target.local ? localServices.runtimeWorkApi! : cloudRuntimeApi(target.deviceId)
   }
   const mergeKnownDevices = (
@@ -1165,7 +1165,7 @@ export function createHybridWorkbenchServices(
   }
 
   const standInApiForDevice = async (deviceId: string, refreshOffline = false) => {
-    const target = await resolveExecutorDevice(deviceId, { refreshOffline })
+    const target = await resolveRuntimeApiTarget(deviceId, { refreshOffline })
     const api = target.local ? localServices.standInApi : cloudServices.standInApi
     if (!api) throw new Error('Executor settings are unavailable')
     return api
