@@ -2346,6 +2346,118 @@ async def test_send_runtime_message_preserves_executor_queue_status(
     assert "source" not in payload
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("operation", "method"),
+    [
+        ("send_runtime_message", "runtime.tasks.send"),
+        ("interrupt_and_send_runtime_message", "runtime.tasks.interrupt_and_send"),
+    ],
+)
+async def test_runtime_continuation_preserves_initial_goal(
+    test_db, test_user, monkeypatch, operation, method
+):
+    from app.schemas.runtime_work import RuntimeSendRequest, RuntimeTranscriptResponse
+    from app.services import runtime_work_service
+
+    monkeypatch.setattr(
+        runtime_work_service.device_service,
+        "get_device_by_device_id",
+        lambda db, user_id, device_id: object(),
+    )
+    monkeypatch.setattr(
+        runtime_work_service,
+        "_build_runtime_send_execution_request",
+        lambda **kwargs: SimpleNamespace(to_dict=lambda: {"prompt": kwargs["message"]}),
+    )
+    monkeypatch.setattr(
+        runtime_work_service,
+        "get_runtime_transcript",
+        AsyncMock(
+            return_value=RuntimeTranscriptResponse(
+                taskId="claude-1",
+                workspacePath="/repo/Wegent",
+                runtime="claude_code",
+                turns=[],
+                wegentTeamId=42,
+            )
+        ),
+    )
+    relay = AsyncMock(return_value={"success": True, "accepted": True})
+    monkeypatch.setattr(runtime_work_service.runtime_rpc_service, "call", relay)
+    initial_goal = {
+        "objective": "Complete the work",
+        "status": "active",
+        "tokenBudget": 1200,
+    }
+
+    await getattr(runtime_work_service, operation)(
+        db=test_db,
+        user_id=test_user.id,
+        request=RuntimeSendRequest.model_validate(
+            {
+                "address": {"deviceId": "device-1", "taskId": "claude-1"},
+                "message": initial_goal["objective"],
+                "initialGoal": initial_goal,
+            }
+        ),
+    )
+
+    assert relay.await_args.kwargs["method"] == method
+    payload = relay.await_args.kwargs["payload"]
+    assert payload["runtimeHandle"]["wegentTeam"] == {"id": 42}
+    assert payload["initialGoal"] == initial_goal
+
+
+@pytest.mark.asyncio
+async def test_signed_control_continuation_cannot_configure_initial_goal(monkeypatch):
+    from app.schemas.runtime_work import RuntimeSendRequest
+    from app.services import runtime_work_service
+
+    relay = AsyncMock()
+    monkeypatch.setattr(runtime_work_service.runtime_rpc_service, "call", relay)
+    request = RuntimeSendRequest.model_validate(
+        {
+            "address": {"deviceId": "device-1", "taskId": "claude-1"},
+            "message": "Continue",
+            "initialGoal": {"objective": "Complete the work"},
+        }
+    )
+
+    with pytest.raises(HTTPException) as error:
+        await runtime_work_service.send_runtime_message(
+            db=None, user_id=1, request=request, from_control_task=True
+        )
+
+    assert error.value.status_code == 403
+    relay.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    "attribution",
+    [
+        {"source": {"source": "control_continuation"}},
+        {"source": {"source": "connection_event"}},
+        {"requestUserInputResponse": {"delivery": "async"}},
+        {"imQuestionAnswer": {"questionId": "question-1", "replyToken": "token-1"}},
+    ],
+)
+def test_attributed_continuation_cannot_configure_initial_goal(attribution):
+    from pydantic import ValidationError
+
+    from app.schemas.runtime_work import RuntimeSendRequest
+
+    with pytest.raises(ValidationError, match="Only a direct continuation"):
+        RuntimeSendRequest.model_validate(
+            {
+                "address": {"deviceId": "device-1", "taskId": "claude-1"},
+                "message": "Continue",
+                "initialGoal": {"objective": "Complete the work"},
+                **attribution,
+            }
+        )
+
+
 @pytest.mark.parametrize("snake_case", [False, True])
 def test_runtime_send_response_preserves_async_guidance_receipts(snake_case):
     from app.services.runtime_work_service import _runtime_send_response

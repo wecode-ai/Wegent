@@ -784,6 +784,11 @@ async def send_runtime_message(
 ) -> RuntimeSendResponse:
     """Continue a LocalTask through the owning local executor."""
 
+    if from_control_task and request.initial_goal is not None:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="A background continuation cannot configure a Goal",
+        )
     address = _normalized_address(request.address)
     _ensure_owned_device(db, user_id, address.device_id)
     if request.im_question_answer is not None:
@@ -949,6 +954,10 @@ async def _dispatch_runtime_send(
     if request.model_selection:
         payload["modelSelection"] = request.model_selection.model_dump(
             by_alias=True,
+        )
+    if request.initial_goal is not None:
+        payload["initialGoal"] = request.initial_goal.model_dump(
+            by_alias=True, exclude_none=True
         )
     try:
         result = await runtime_rpc_service.call(

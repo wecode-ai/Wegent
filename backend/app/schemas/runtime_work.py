@@ -110,7 +110,7 @@ class RuntimeModelSelection(BaseModel):
 
 
 class RuntimeGoalCreateInput(BaseModel):
-    """Initial persistent goal configured before the first Runtime turn."""
+    """Persistent Goal configuration applied when a Runtime turn starts."""
 
     model_config = ConfigDict(populate_by_name=True)
 
@@ -735,6 +735,9 @@ class RuntimeSendRequest(BaseModel):
         default=None,
         alias="modelSelection",
     )
+    initial_goal: Optional[RuntimeGoalCreateInput] = Field(
+        default=None, alias="initialGoal"
+    )
     source: Optional[
         RuntimeMessageSource
         | RuntimeConnectionEventSource
@@ -752,6 +755,16 @@ class RuntimeSendRequest(BaseModel):
         alias="additionalContext",
         validation_alias=AliasChoices("additionalContext", "additional_context"),
     )
+
+    @model_validator(mode="after")
+    def validate_initial_goal_source(self) -> "RuntimeSendRequest":
+        if self.initial_goal is not None and (
+            self.source is not None
+            or self.request_user_input_response is not None
+            or self.im_question_answer is not None
+        ):
+            raise ValueError("Only a direct continuation can configure a Goal")
+        return self
 
 
 class RuntimeSendResponse(BaseModel):
