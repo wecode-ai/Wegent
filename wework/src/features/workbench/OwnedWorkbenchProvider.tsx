@@ -514,7 +514,7 @@ export function OwnedWorkbenchProvider({
     currentUser,
     runtimeWork: state.runtimeWork,
     isBootstrapping: state.isBootstrapping,
-    activeModelSelectionScopeKey: modelSelectionScopeKey,
+    activeBlankModelSelectionScopeKey: state.currentRuntimeTask ? null : modelSelectionScopeKey,
     activeBlankProjectId: state.currentRuntimeTask ? null : (state.currentProject?.id ?? null),
     modelStore: modelSelection,
   })

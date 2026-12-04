@@ -126,7 +126,7 @@ describe('useBlankPaneModelSelection', () => {
           currentUser,
           runtimeWork: null,
           isBootstrapping: false,
-          activeModelSelectionScopeKey,
+          activeBlankModelSelectionScopeKey: activeTask ? null : activeModelSelectionScopeKey,
           modelStore,
         })
         return { modelStore, taskSelection, blankSelection }
@@ -276,7 +276,7 @@ describe('useBlankPaneModelSelection', () => {
         currentUser,
         runtimeWork,
         isBootstrapping: false,
-        activeModelSelectionScopeKey: activeScope,
+        activeBlankModelSelectionScopeKey: activeScope,
         modelStore,
       })
       return { modelStore, blankSelection }

@@ -1,4 +1,4 @@
-import { useCallback, useMemo } from 'react'
+import { useCallback, useMemo, useState } from 'react'
 import { RUNTIME_COMMAND_APPROVAL_OPTION } from '@wegent/chat-core/runtime-permission'
 import { isSameModelSelection, normalizeModelOptions } from '@/lib/model-ui'
 import { runtimeProjectUiId } from '@/lib/runtime-project'
@@ -13,10 +13,11 @@ import type {
 import { findModelForSelection } from './runtimeContextUsage'
 import { defaultNewChatModelSelection, resolveAutomaticModel } from './runtimeModelSelection'
 import type { BlankPaneModelSelectionControls } from './workbenchContextTypes'
-import { EMPTY_MODEL_OPTIONS } from './workbenchModelSelection'
+import { EMPTY_MODEL_OPTIONS, getSelectionKey } from './workbenchModelSelection'
 import { getNewChatModelSelection } from './workbenchProviderHelpers'
 
 const BLANK_SCOPE_PATTERN = /^blank:(\d+)$/
+const EMPTY_PROJECT_MODEL_SELECTION_MAP: ReadonlyMap<number, ModelSelectionConfig> = new Map()
 
 interface BlankPaneModelStore {
   models: UnifiedModel[]
@@ -57,7 +58,7 @@ interface UseBlankPaneModelSelectionOptions {
   currentUser: User | null | undefined
   runtimeWork: RuntimeWorkListResponse | null
   isBootstrapping: boolean
-  activeModelSelectionScopeKey: string
+  activeBlankModelSelectionScopeKey: string | null
   activeBlankProjectId?: number | null
   modelStore: BlankPaneModelStore
 }
@@ -117,7 +118,7 @@ export function useBlankPaneModelSelection({
   currentUser,
   runtimeWork,
   isBootstrapping,
-  activeModelSelectionScopeKey,
+  activeBlankModelSelectionScopeKey,
   activeBlankProjectId = null,
   modelStore,
 }: UseBlankPaneModelSelectionOptions) {
@@ -135,17 +136,36 @@ export function useBlankPaneModelSelection({
     setSelectionForScope,
   } = modelStore
 
-  const projectModelSelectionByProjectId = useMemo(() => {
-    const map = new Map<number, ModelSelectionConfig | null>()
-    for (const item of runtimeWork?.projects ?? []) {
-      const project = item.project
-      map.set(
-        runtimeProjectUiId(project),
-        isDeviceRuntimeProject(project) ? (project.aiSettings?.modelSelection ?? null) : null
-      )
-    }
-    return map
-  }, [runtimeWork])
+  const projectModelSelectionPairs: Array<[number, ModelSelectionConfig]> = []
+  let projectModelSelectionsSignature = ''
+  for (const item of runtimeWork?.projects ?? []) {
+    const project = item.project
+    const selection = isDeviceRuntimeProject(project)
+      ? (project.aiSettings?.modelSelection ?? null)
+      : null
+    if (!selection) continue
+    const projectUiId = runtimeProjectUiId(project)
+    projectModelSelectionPairs.push([projectUiId, selection])
+    projectModelSelectionsSignature += `${projectUiId}=${getSelectionKey(selection)};`
+  }
+
+  const [projectModelSelectionCache, setProjectModelSelectionCache] = useState<{
+    signature: string
+    byProjectId: ReadonlyMap<number, ModelSelectionConfig>
+  }>(() => ({ signature: '', byProjectId: EMPTY_PROJECT_MODEL_SELECTION_MAP }))
+
+  let projectModelSelectionByProjectId = projectModelSelectionCache.byProjectId
+  if (projectModelSelectionCache.signature !== projectModelSelectionsSignature) {
+    const nextMap =
+      projectModelSelectionPairs.length === 0
+        ? EMPTY_PROJECT_MODEL_SELECTION_MAP
+        : new Map<number, ModelSelectionConfig>(projectModelSelectionPairs)
+    projectModelSelectionByProjectId = nextMap
+    setProjectModelSelectionCache({
+      signature: projectModelSelectionsSignature,
+      byProjectId: nextMap,
+    })
+  }
 
   const newChatModelSelection = useMemo(
     () => getNewChatModelSelection(currentUser ?? null) ?? null,
@@ -181,7 +201,8 @@ export function useBlankPaneModelSelection({
         !(catalogModel?.compatibilityDisabled ?? effectiveModel.compatibilityDisabled)
       )
       const selectionReady =
-        modelScopeKey === activeModelSelectionScopeKey
+        activeBlankModelSelectionScopeKey !== null &&
+        modelScopeKey === activeBlankModelSelectionScopeKey
           ? isSelectionReady && activeSelectedModelAvailable
           : !isBootstrapping && isCatalogReady && selectedModelAvailable
       return {
@@ -191,8 +212,8 @@ export function useBlankPaneModelSelection({
       }
     },
     [
+      activeBlankModelSelectionScopeKey,
       activeBlankProjectId,
-      activeModelSelectionScopeKey,
       activeSelectedModelAvailable,
       getSelectedModelForScope,
       getSelectedModelOptionsForScope,
@@ -216,7 +237,9 @@ export function useBlankPaneModelSelection({
           ? (projectModelSelectionByProjectId.get(effectiveProjectId) ?? null)
           : null
       const persist =
-        modelScopeKey === activeModelSelectionScopeKey && projectModelSelection === null
+        activeBlankModelSelectionScopeKey !== null &&
+        modelScopeKey === activeBlankModelSelectionScopeKey &&
+        projectModelSelection === null
       if (!hasSelectionForScope(modelScopeKey) || !getSelectedModelForScope(modelScopeKey)) {
         const configuredSelection = projectModelSelection ?? newChatModelSelection
         const fallback = resolveConfiguredBlankSelection(models, configuredSelection)
@@ -238,8 +261,8 @@ export function useBlankPaneModelSelection({
       return { modelScopeKey, persist }
     },
     [
+      activeBlankModelSelectionScopeKey,
       activeBlankProjectId,
-      activeModelSelectionScopeKey,
       getSelectedModelForScope,
       getSelectedModelOptionsForScope,
       hasSelectionForScope,
