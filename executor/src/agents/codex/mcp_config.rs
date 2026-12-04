@@ -50,7 +50,10 @@ pub(super) fn configure_task_mcp(
     } else {
         request
     };
-    if !request.project_group_execution()
+    let manual_native_team =
+        coordinate_team(request) && request.bot[0]["capability_mode"] != "follow_device";
+    if !manual_native_team
+        && !request.project_group_execution()
         && super::super::instance_home::request_home(request).is_none()
     {
         launch.mcp_unavailable = configure_global_mcps(request, &mut launch.thread_config)?;

@@ -1,7 +1,7 @@
 import { StandInPromptDiff } from './StandInPromptDiff'
 import { AssistantMarkdown } from '@/components/chat/AssistantMarkdown'
 import { useRuntimeConversationSnapshot } from '@/features/workbench/useRuntimeConversationSnapshot'
-import { useMemo, useState, useSyncExternalStore, type ReactNode } from 'react'
+import { useCallback, useMemo, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { ArrowRight, LoaderCircle, RotateCw } from 'lucide-react'
 import { createAsyncResource } from '@wegent/chat-core/async-resource'
 import type { StandInExecutorApi, StandInGhostRevision, StandInLearningReport } from '@/api/standIn'
@@ -259,11 +259,15 @@ export function StandInGhostRevisionPanel({
       ),
     [api, userId, deviceId, roleId]
   )
+  const subscribe = useCallback(
+    (listener: () => void) => resource.subscribe(listener, version),
+    [resource, version]
+  )
   const {
     data: report,
     status,
     error: loadError,
-  } = useSyncExternalStore(resource.subscribe, resource.getSnapshot, resource.getSnapshot)
+  } = useSyncExternalStore(subscribe, resource.getSnapshot, resource.getSnapshot)
   const revision = report?.revision
   const [busy, setBusy] = useState(false)
   const [undoError, setUndoError] = useState<string | null>(null)

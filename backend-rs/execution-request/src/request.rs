@@ -924,6 +924,7 @@ async fn build_request_with_runtime(
     } else {
         Vec::new()
     };
+    let mut member_skill_configs = Vec::with_capacity(member_configs.len());
     if super::skills::is_coding_shell(&shell_type) {
         for member in &mut member_configs {
             let mut member_skills = super::skills::BotSkills::default();
@@ -938,12 +939,7 @@ async fn build_request_with_runtime(
             )
             .await?;
             super::skills::sync_bot_skill_refs(member, &member_skills.skill_refs);
-            let mut servers = member["mcp_servers"]
-                .as_array()
-                .cloned()
-                .unwrap_or_default();
-            super::skills::append_coding_mcp(&mut servers, &member_skills, &shell_type);
-            member["mcp_servers"] = Value::Array(servers);
+            member_skill_configs.push(member_skills);
         }
     }
 
@@ -1001,6 +997,7 @@ async fn build_request_with_runtime(
         system_prompt: &bot_system_prompt,
         mcp_servers: bot_mcp_servers,
         plugins: merged.plugins.clone(),
+        exclusive_resources: &merged.exclusive_resources,
         skills: skills
             .skills
             .iter()
@@ -1230,7 +1227,9 @@ async fn build_request_with_runtime(
             &mut request,
             input.message,
             &requested_connector_skills,
+            &merged,
             has_local_device,
+            &mut member_skill_configs,
         )
         .await?;
     }
@@ -1251,6 +1250,16 @@ async fn build_request_with_runtime(
             &shell_type,
         );
         request.bot[0]["mcp_servers"] = Value::Array(servers);
+        if let Some(bots) = request.bot.as_array_mut() {
+            for (member, skills) in bots.iter_mut().skip(1).zip(member_skill_configs) {
+                let mut servers = member["mcp_servers"]
+                    .as_array()
+                    .cloned()
+                    .unwrap_or_default();
+                super::skills::append_coding_mcp(&mut servers, &skills, &shell_type);
+                member["mcp_servers"] = Value::Array(servers);
+            }
+        }
     }
     if coordinate_team && super::skills::is_coding_shell(&shell_type) {
         // Follow-device Bots share the same execution principal and runtime.
