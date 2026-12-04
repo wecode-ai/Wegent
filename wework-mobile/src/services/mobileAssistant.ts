@@ -7,6 +7,7 @@ import {
   canReadAssistantDevice,
   findAssistantDevice,
   type AssistantDefinitionInput,
+  type AssistantRoleSettings,
   type MobileAssistant,
   type PersonalAssistantAccount,
   type PersonalStandInSettings,
@@ -220,6 +221,7 @@ export async function saveMobileAssistant(
   deviceId: string,
   input: {
     id: string
+    creating: boolean
     name: string
     prompt: string
     settings?: Partial<NonNullable<MobileAssistant['settings']>>
@@ -231,6 +233,10 @@ export async function saveMobileAssistant(
   const account = local ? null : await api.assistantAccount()
   if (account?.retiredRoleIds.includes(input.id)) throw new Error('该助理已删除，请刷新列表')
   const actualId = !local && !account ? '@primary' : input.id
+  const definitions = account ? assistantDefinitions(account) : []
+  const hasDefinition = definitions.some(entry => entry.roleId === actualId)
+  const creationDefaults = { taskPermissions: { permissionMode: 'full-access' } }
+  const creating = input.creating && !hasDefinition
   if (assistantDeviceWritable(device)) {
     const current = await api.assistantSettings(ownerId, deviceId)
     if (current.userId !== ownerId || current.executionDeviceId !== deviceId)
@@ -243,6 +249,7 @@ export async function saveMobileAssistant(
           ...current,
           primary: {
             ...primary,
+            ...(creating && !current.primary ? creationDefaults : {}),
             ...input.settings,
             enabled: input.settings?.enabled ?? current.primary?.enabled ?? true,
             prompt: input.prompt,
@@ -252,8 +259,9 @@ export async function saveMobileAssistant(
       )
     } else {
       const existing = current.roles.find(role => role.id === actualId)
-      const role = {
+      const role: AssistantRoleSettings = {
         ...(existing ?? newMobileAssistantRole(deviceId, actualId)),
+        ...(creating && !existing ? creationDefaults : {}),
         ...input.settings,
         id: actualId,
         executionDeviceId: deviceId,
@@ -270,14 +278,13 @@ export async function saveMobileAssistant(
     throw new Error('请在助理所属的执行设备上修改运行设置')
   }
   if (!local) {
-    const definitions = account ? assistantDefinitions(account) : []
     const next = {
       roleId: actualId,
       name: input.name,
       prompt: input.prompt,
       executionDeviceId: deviceId,
     }
-    const updated = definitions.some(entry => entry.roleId === actualId)
+    const updated = hasDefinition
       ? definitions.map(entry => (entry.roleId === actualId ? next : entry))
       : [...definitions, next]
     await api.saveAssistantDefinitions(updated, account?.revision)

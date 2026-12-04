@@ -542,7 +542,7 @@ export function createDesktopScenario({
         assert.equal(beforeRework.taskId, originalId)
         assert.ok(beforeRework.threadId)
         assert.ok(beforeRework.workspacePath)
-        assert.equal(beforeRework.runtimeHandle.taskPermissions.permissionMode, 'read-only')
+        assert.equal(beforeRework.runtimeHandle.taskPermissions.permissionMode, 'full-access')
         const changed = await remote('runtime.tasks.permissions.set', {
           userId,
           taskId: originalId,

@@ -839,11 +839,9 @@ export function createDesktopScenario(options) {
         byId('stand-in-overview-role-' + addedRole.id) + '[aria-current="page"]',
         { timeoutMs: uiTimeoutMs }
       )
-      const newSettings = await load(control)
-      assert.equal(
-        newSettings.roles.find(role => role.id === addedRole.id)?.prompt,
-        '校对用户在对话中提供的发布说明。'
-      )
+      const acceptedRole = (await load(control)).roles.find(role => role.id === addedRole.id)
+      assert.equal(acceptedRole?.prompt, '校对用户在对话中提供的发布说明。')
+      assert.equal(acceptedRole?.taskPermissions?.permissionMode, 'full-access')
       await captureScreenshot(control, '10-new-assistant-open.png')
       await control.command('clickWhenEnabled', `${home} ${byId('stand-in-welcome-advanced')}`)
       const roleName = `${panel} ${byId('stand-in-role-name')}`
