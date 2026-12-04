@@ -6,6 +6,7 @@ use std::{
     ffi::OsString,
     fs,
     io::{self, BufRead, BufReader, Read, Write},
+    path::{Path, PathBuf},
     process::{Command, Stdio},
     thread,
 };
@@ -87,6 +88,14 @@ fn execute(
     first: Vec<u8>,
     mut input: BufReader<io::Stdin>,
 ) -> io::Result<()> {
+    let (node, electron, bootstrap) = resolve_worker_launch(
+        node,
+        electron,
+        bootstrap,
+        std::env::var_os("WEWORK_NODE_PATH"),
+        std::env::var("WEWORK_NODE_RUNTIME_KIND").ok(),
+        std::env::var_os("WEWORK_RUNTIME_BIN"),
+    );
     let mut command = Command::new(node);
     if electron {
         command
@@ -112,5 +121,98 @@ fn execute(
         Ok(())
     } else {
         Err(io::Error::other("Image MCP worker exited unsuccessfully"))
+    }
+}
+
+fn resolve_worker_launch(
+    fallback_node: OsString,
+    fallback_electron: bool,
+    fallback_bootstrap: Option<OsString>,
+    env_node: Option<OsString>,
+    env_runtime_kind: Option<String>,
+    env_runtime_bin: Option<OsString>,
+) -> (OsString, bool, Option<OsString>) {
+    if let Some(node) = env_node.filter(|value| {
+        let path = Path::new(value);
+        path.is_absolute() && path.is_file()
+    }) {
+        let electron = env_runtime_kind.as_deref() == Some("electron");
+        let bootstrap = if electron {
+            env_runtime_bin
+                .filter(|value| !value.is_empty())
+                .map(|bin| {
+                    PathBuf::from(bin)
+                        .join("electron-node-bootstrap.cjs")
+                        .into_os_string()
+                })
+        } else {
+            None
+        };
+        return (node, electron, bootstrap);
+    }
+    let fallback_path = Path::new(&fallback_node);
+    if fallback_path.is_absolute() && !fallback_path.is_file() {
+        let shim_name = if cfg!(windows) { "node.cmd" } else { "node" };
+        if let Some(shim) = fallback_bootstrap
+            .as_deref()
+            .and_then(|bootstrap| Path::new(bootstrap).parent())
+            .map(|dir| dir.join(shim_name))
+            .filter(|path| path.is_file())
+        {
+            return (shim.into_os_string(), false, None);
+        }
+        return (OsString::from("node"), false, None);
+    }
+    (fallback_node, fallback_electron, fallback_bootstrap)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn worker_launch_prefers_live_env_and_recovers_when_slot_executable_is_pruned() {
+        let base =
+            std::env::temp_dir().join(format!("wegent-image-mcp-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let runtime_bin = base.join("runtime/bin");
+        fs::create_dir_all(&runtime_bin).unwrap();
+        let live_node = base.join("live-node");
+        let stale_node = base.join("pruned-slot/WeWork.exe");
+        let bootstrap = runtime_bin.join("electron-node-bootstrap.cjs");
+        let shim_name = if cfg!(windows) { "node.cmd" } else { "node" };
+        let shim = runtime_bin.join(shim_name);
+        fs::write(&live_node, b"node").unwrap();
+        fs::write(&bootstrap, b"").unwrap();
+        fs::write(&shim, b"").unwrap();
+
+        let (node, electron, resolved_bootstrap) = resolve_worker_launch(
+            stale_node.clone().into_os_string(),
+            true,
+            Some(bootstrap.clone().into_os_string()),
+            Some(live_node.clone().into_os_string()),
+            Some("electron".to_owned()),
+            Some(runtime_bin.clone().into_os_string()),
+        );
+        assert_eq!(PathBuf::from(node), live_node);
+        assert!(electron);
+        assert_eq!(
+            resolved_bootstrap.map(PathBuf::from),
+            Some(bootstrap.clone())
+        );
+
+        let (node, electron, resolved_bootstrap) = resolve_worker_launch(
+            stale_node.into_os_string(),
+            true,
+            Some(bootstrap.into_os_string()),
+            None,
+            None,
+            None,
+        );
+        assert_eq!(PathBuf::from(node), shim);
+        assert!(!electron);
+        assert_eq!(resolved_bootstrap, None);
+
+        let _ = fs::remove_dir_all(&base);
     }
 }

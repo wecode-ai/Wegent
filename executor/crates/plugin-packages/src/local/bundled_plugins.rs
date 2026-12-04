@@ -22,6 +22,7 @@ use super::personal_marketplace_lock::acquire_personal_marketplace_lock;
 pub const BUNDLED_PLUGIN_MARKETPLACE_SOURCE_ENV: &str = "WEGENT_BUNDLED_PLUGIN_MARKETPLACE_DIR";
 const CODEX_HOME_ENV: &str = "WEGENT_CODEX_HOME";
 const MARKETPLACE_ID: &str = "wework-personal";
+const IMAGE_PLUGIN_NAME: &str = "wework-image-generation-builtin";
 const CONTENT_HASH_FILE: &str = ".wework-content-sha256";
 const LEGACY_RECOVERY_REGISTRY_FILE: &str = ".wework-personal-legacy-recovery-v1.json";
 
@@ -186,7 +187,7 @@ fn initialize_bundled_plugin_marketplace_from_paths_with_recovery(
         // Always rebuild bundled entries from the package, then merge non-bundled
         // personal entries back into the staged marketplace.
         copy_directory_recursive(source, &staging)?;
-        configure_image_mcp(source, &staging)?;
+        configure_image_mcp(source, &staging, destination, codex_home)?;
         let content_hash = directory_content_hash(&staging)?;
         if destination.is_dir() {
             preserve_personal_plugins(destination, &staging, &codex_plugins)?;
@@ -240,18 +241,46 @@ fn initialize_bundled_plugin_marketplace_from_paths_with_recovery(
 }
 
 // Only the bundled source is present in staging here. Personal plugins are merged later.
-fn configure_image_mcp(source: &Path, staging: &Path) -> Result<(), String> {
-    let plugin = staging.join("plugins/wework-image-generation-builtin");
-    let relay = source
-        .with_file_name("bin")
-        .join(format!("wegent-image-mcp{}", env::consts::EXE_SUFFIX));
+fn configure_image_mcp(
+    source: &Path,
+    staging: &Path,
+    destination: &Path,
+    codex_home: Option<&Path>,
+) -> Result<(), String> {
+    let plugin = staging.join("plugins").join(IMAGE_PLUGIN_NAME);
+    let binary_name = format!("wegent-image-mcp{}", env::consts::EXE_SUFFIX);
+    let relay = source.with_file_name("bin").join(&binary_name);
     if !relay.is_file() || !plugin.join("mcp/discovery.json").is_file() {
         return Ok(());
     }
+    // Copy the relay binary into the plugin package so Codex executes the
+    // plugin-cache copy instead of locking an executable inside a versioned
+    // release slot that rollback/re-upgrade pruning must remove on Windows.
+    let staged_bin_dir = plugin.join("bin");
+    fs::create_dir_all(&staged_bin_dir).map_err(|e| e.to_string())?;
+    let staged_relay = staged_bin_dir.join(&binary_name);
+    fs::copy(&relay, &staged_relay).map_err(|e| e.to_string())?;
+    let command_path = match codex_home {
+        Some(codex_home) => {
+            let version = read_bundled_plugin_version(&plugin)?;
+            codex_home
+                .join("plugins/cache")
+                .join(MARKETPLACE_ID)
+                .join(IMAGE_PLUGIN_NAME)
+                .join(version)
+                .join("bin")
+                .join(&binary_name)
+        }
+        None => destination
+            .join("plugins")
+            .join(IMAGE_PLUGIN_NAME)
+            .join("bin")
+            .join(&binary_name),
+    };
     let path = plugin.join(".mcp.json");
     let mut manifest: Value = serde_json::from_slice(&fs::read(&path).map_err(|e| e.to_string())?)
         .map_err(|e| e.to_string())?;
-    let server = &mut manifest["mcpServers"]["wework-image-generation-builtin"];
+    let server = &mut manifest["mcpServers"][IMAGE_PLUGIN_NAME];
     let node = env::var_os("WEWORK_NODE_PATH").filter(|path| Path::new(path).is_absolute());
     let electron =
         node.is_some() && env::var("WEWORK_NODE_RUNTIME_KIND").as_deref() == Ok("electron");
@@ -264,13 +293,33 @@ fn configure_image_mcp(source: &Path, staging: &Path) -> Result<(), String> {
             args.push(json!(PathBuf::from(bin).join("electron-node-bootstrap.cjs")));
         }
     }
-    server["command"] = json!(relay.canonicalize().map_err(|e| e.to_string())?);
+    server["command"] = json!(command_path);
     server["args"] = json!(args);
     fs::write(
         path,
         serde_json::to_vec_pretty(&manifest).map_err(|e| e.to_string())?,
     )
     .map_err(|e| e.to_string())
+}
+
+fn read_bundled_plugin_version(plugin_root: &Path) -> Result<String, String> {
+    let manifest_path = plugin_root.join(".codex-plugin/plugin.json");
+    let manifest = read_manifest(&manifest_path)?;
+    let version = manifest
+        .get("version")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| {
+            format!(
+                "Bundled plugin manifest version is required: {}",
+                manifest_path.display()
+            )
+        })?;
+    if !super::plugin_cache::native_cache_segment(version) {
+        return Err(format!("Invalid bundled plugin version: {version}"));
+    }
+    Ok(version.to_owned())
 }
 
 fn read_legacy_recovery_registry(path: &Path) -> HashSet<String> {
