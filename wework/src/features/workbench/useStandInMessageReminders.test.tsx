@@ -202,7 +202,7 @@ describe('stand-in message notification source', () => {
     await waitFor(() => expect(mock.listeners.size).toBe(0))
   })
 
-  it('keeps a pending history read when another assistant identity is added', async () => {
+  it('keeps pending history on identity updates and cancels it on API replacement', async () => {
     const store = new RuntimeTaskLifecycleStore('notification-startup-history')
     const item = (taskId: string): RuntimeTaskReminderItem => ({
       key: taskId,
@@ -231,22 +231,35 @@ describe('stand-in message notification source', () => {
     )
     const runtimeApi = { getRuntimeTranscript } as WorkbenchServices['runtimeWorkApi']
     const hook = renderHook(
-      (items: RuntimeTaskReminderItem[]) =>
-        useStandInMessageReminders(items, store, defaultNotificationPreferences, runtimeApi),
-      { initialProps: [primary] }
+      ({ items, api }) =>
+        useStandInMessageReminders(items, store, defaultNotificationPreferences, api),
+      { initialProps: { items: [primary], api: runtimeApi } }
     )
+    await waitFor(() => expect(reads.has(primary.address.taskId)).toBe(true))
     const original = reads.get(primary.address.taskId)
-    expect(original).toBeDefined()
-    hook.rerender([primary, peer])
-    expect(getRuntimeTranscript).toHaveBeenCalledTimes(2)
+    hook.rerender({ items: [primary, peer], api: runtimeApi })
+    await waitFor(() => expect(getRuntimeTranscript).toHaveBeenCalledTimes(2))
     expect(original?.aborted).toBe(false)
     expect(reads.get(primary.address.taskId)).toBe(original)
-    hook.rerender([peer])
+    hook.rerender({ items: [peer], api: runtimeApi })
     expect(original?.aborted).toBe(true)
     const peerRead = reads.get(peer.address.taskId)
     expect(peerRead?.aborted).toBe(false)
+    const oldReadAbortedAtDispatch = vi.fn()
+    const replacementApi = {
+      getRuntimeTranscript: (
+        request: RuntimeTranscriptRequest,
+        options?: { signal?: AbortSignal }
+      ) => {
+        oldReadAbortedAtDispatch(peerRead?.aborted)
+        return getRuntimeTranscript(request, options)
+      },
+    } as WorkbenchServices['runtimeWorkApi']
+    hook.rerender({ items: [peer], api: replacementApi })
+    await waitFor(() => expect(oldReadAbortedAtDispatch).toHaveBeenCalledExactlyOnceWith(true))
+    const replacementRead = reads.get(peer.address.taskId)
     hook.unmount()
-    await waitFor(() => expect(peerRead?.aborted).toBe(true))
+    await waitFor(() => expect(replacementRead?.aborted).toBe(true))
   })
 
   it('sends one notification for each independent completed turn in the same conversation', async () => {

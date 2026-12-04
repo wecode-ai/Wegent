@@ -110,7 +110,7 @@ export function createStandInMessageReminderSource(
       unsubscribe()
     }
     function readHistory() {
-      if (!runtimeApi || !needsHistory) return
+      if (!runtimeApi || !needsHistory || !listeners.size || controller.signal.aborted) return
       needsHistory = false
       if (getRuntimeConversationTurns(entry.item.address).length) return
       void synchronizeRuntimeConversation(runtimeApi.getRuntimeTranscript, entry.item.address, {
@@ -126,7 +126,8 @@ export function createStandInMessageReminderSource(
     }
     observed.set(item.key, entry)
     observe()
-    readHistory()
+    // Let a replaced source cancel its pending read before joining the shared transcript reader.
+    queueMicrotask(readHistory)
   }
   return {
     getSnapshot,
@@ -150,7 +151,7 @@ export function createStandInMessageReminderSource(
           const unreadChanged = entry.item.unread !== item.unread
           entry.item = item
           if (unreadChanged || previous.inApp !== next.inApp) entry.observe()
-          entry.readHistory()
+          queueMicrotask(entry.readHistory)
         }
       }
       publish()
