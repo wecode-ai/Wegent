@@ -78,7 +78,7 @@ Concurrent task reads in the hybrid workbench share an in-flight local device di
 
 `node wework/scripts/profile-renderer.mjs --check --executor-only` runs an isolated performance scenario with a built desktop app and Executor. Set `WEWORK_E2E_APP_BIN`, `WEWORK_E2E_EXECUTOR_BIN`, and `WEWORK_E2E_CODEX_BIN` to compare two Executor binaries on the same machine.
 
-The scenario seeds 156 conversations with history and issues 48 bundled-plugin sync requests while a real Codex turn is running. Every request must return `deferred`, and Executor process CPU time for the batch must stay below 250 milliseconds. The scenario then sends 12 task-list requests and verifies that the initial response exceeds 1 MiB to exercise local IPC gzip. The reports `executor-plugin-sync-performance.json` and `executor-task-list-performance.json` record CPU time and elapsed time. The full `--check` runs both workloads as well.
+The scenario seeds 156 conversations with history and issues 48 bundled-plugin sync requests while a real Codex turn is running. Every request must return `deferred`, and Executor process CPU time for the batch must stay below 250 milliseconds. The scenario then sends 12 task-list requests and verifies that the initial response exceeds 1 MiB to exercise local IPC gzip. The reports `executor-plugin-sync-performance.json` and `executor-task-list-performance.json` record CPU time and elapsed time. macOS CI runs `--check` and `--check --executor-only` separately against the same build so the renderer gate retains its lightweight task inventory.
 
 ## Diagnosing Runtime Task Creation
 

@@ -86,7 +86,6 @@ const limits = {
   executorIdleCpuPercent: 3,
   executorSingleTaskCpuPercent: 10,
   executorTenTaskCpuPercent: 20,
-  executorDeferredPluginSyncCpuMs: pluginSyncExecutorCpuBudgetMs,
   boundRefreshSqliteVmSteps: 1024,
   maxTurnUpdateLongTaskMs: 100,
   peakObservedJsHeapBytes: 200_000_000,
@@ -699,7 +698,7 @@ export function createDesktopScenario({
   const measuredBatches = new Map()
   return {
     // Capture GC timings from the processes whose CPU is measured in this run.
-    electronLaunchArguments: enforceBudgets ? ['--js-flags=--trace-gc'] : [],
+    electronLaunchArguments: enforceBudgets && !onlyExecutor ? ['--js-flags=--trace-gc'] : [],
     async prepareApp() {
       const runtimeWork = join(executorHome, 'runtime-work')
       await mkdir(runtimeWork, { recursive: true })
@@ -714,7 +713,7 @@ export function createDesktopScenario({
               workspace_path: workspacePath,
               runtime: 'codex',
               archived: false,
-              ...(index < pluginHistoryTaskCount
+              ...(onlyExecutor && index < pluginHistoryTaskCount
                 ? {
                     runtime_handle: executorHistoryHandle(id),
                   }
@@ -741,7 +740,7 @@ export function createDesktopScenario({
       if (handleModelMaintenanceRequest(modelRequest, response)) return true
       if (body.includes(warmupPrompt)) {
         warmupModelRequest.resolve()
-        await releaseWarmup.promise
+        if (onlyExecutor) await releaseWarmup.promise
         const id = 'wework-profile-warmup'
         response.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8' })
         response.end(
@@ -892,6 +891,36 @@ export function createDesktopScenario({
         .flatMap(workspace => workspace.tasks)
         .filter(task => task.taskId.startsWith('renderer-profile-saved-')).length
       assert.equal(savedTaskCount, persistedTaskCount, 'The profile must load the saved tasks')
+      if (onlyExecutor) {
+        await control.command('fill', composer, { value: warmupPrompt })
+        await control.command('press', composer, { key: 'Enter' })
+        await withTimeout(
+          warmupModelRequest.promise,
+          modelResponseTimeoutMs,
+          'The Executor profile task did not reach the isolated model service'
+        )
+        try {
+          const executorPid = await currentExecutorPid(control)
+          assert.ok(executorPid, 'The isolated executor did not report its PID')
+          const load = { control, resultDir, executorPid, timeoutMs: uiTimeoutMs }
+          const pluginSync = await measureDeferredPluginSync(load)
+          await measureLargeTaskLists(load)
+          assert.ok(
+            pluginSync.cpuMs < pluginSyncExecutorCpuBudgetMs,
+            `Executor deferred plugin sync exceeded CPU budget: ${pluginSync.cpuMs} ms (limit ${pluginSyncExecutorCpuBudgetMs} ms)`
+          )
+        } finally {
+          releaseWarmup.resolve()
+        }
+        await waitForWorkbenchDebugState(
+          control,
+          ({ taskId, isBusy }) => taskId && isBusy === false,
+          'The Executor profile task did not settle',
+          modelResponseTimeoutMs,
+          'pane-activity'
+        )
+        return
+      }
       const textTimeoutMs = uiTimeoutMs + concurrentStreamPieces * streamIntervalMs
       const client = await createDevtoolsClient(resultDir, textTimeoutMs + 5000)
       const targets = await client({ action: 'targets' })
@@ -1015,8 +1044,6 @@ export function createDesktopScenario({
         }
         const executorLog = join(resultDir, 'executor.log')
         const warmupOffset = (await readFile(executorLog, 'utf8')).length
-        let deferredPluginSync
-        let largeTaskLists
         await control.command('fill', composer, { value: warmupPrompt })
         await control.command('press', composer, { key: 'Enter' })
         await withTimeout(
@@ -1024,15 +1051,6 @@ export function createDesktopScenario({
           modelResponseTimeoutMs,
           'The renderer warmup task did not reach the isolated model service'
         )
-        try {
-          const executorPid = await currentExecutorPid(control)
-          assert.ok(executorPid, 'The isolated executor did not report its PID')
-          const executorLoad = { control, resultDir, executorPid, timeoutMs: uiTimeoutMs }
-          deferredPluginSync = await measureDeferredPluginSync(executorLoad)
-          largeTaskLists = await measureLargeTaskLists(executorLoad)
-        } finally {
-          releaseWarmup.resolve()
-        }
         await observeText(client, target, warmupText, uiTimeoutMs)
         await waitForWorkbenchDebugState(
           control,
@@ -1047,13 +1065,6 @@ export function createDesktopScenario({
           /request finished .*method=runtime\.text\.predict_reply .*ok=true/,
           { fromOffset: warmupOffset, timeoutMs: modelResponseTimeoutMs }
         )
-        if (onlyExecutor) {
-          assert.ok(
-            deferredPluginSync.cpuMs < deferredPluginSync.budgetMs,
-            `Executor deferred plugin sync exceeded CPU budget: ${deferredPluginSync.cpuMs} ms (limit ${deferredPluginSync.budgetMs} ms)`
-          )
-          return
-        }
         await control.command('clickWhenEnabled', '[data-testid="new-chat-button"]', {
           visible: true,
           timeoutMs: uiTimeoutMs,
@@ -1259,8 +1270,6 @@ export function createDesktopScenario({
           executorIdleCpuPercent: cpuPercent(idleStart, idleEnd, 'executorSeconds'),
           executorSingleTaskCpuPercent: cpuPercent(start, end, 'executorSeconds'),
           executorTenTaskCpuPercent: Math.max(...Object.values(executorConcurrentCpuPercent)),
-          executorDeferredPluginSyncCpuMs: deferredPluginSync.cpuMs,
-          executorLargeTaskListsCpuMs: largeTaskLists.cpuMs,
           maxTurnUpdateLongTaskMs: Math.max(...turnUpdates.map(update => update.longTaskMs)),
           peakObservedJsHeapBytes: Math.max(...samples.map(sample => sample.usedSize)),
         }
