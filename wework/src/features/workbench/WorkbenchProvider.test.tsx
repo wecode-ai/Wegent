@@ -1,5 +1,5 @@
 import { useScopedDraft, type ScopedDraftStore } from '@/features/workbench/scopedDraftStore'
-import { WorkbenchOwnerLeaseContext } from './workbenchContexts'
+import { ComposerPreferencesContext, WorkbenchOwnerLeaseContext } from './workbenchContexts'
 import { WorkspaceTabSurface } from '@/AppWorkspaceRoutes'
 import { renderRuntimeTaskLifecycle } from './runtimeTaskLifecycle/RuntimeTaskLifecycleStreamCoordinator.fixtures'
 import { listWegentInstalledConnectorApps } from '@/api/cloud/connectorApps'
@@ -3716,6 +3716,65 @@ describe('WorkbenchProvider runtime tasks', () => {
 
     await waitFor(() => expect(screen.getByTestId('boot-state')).toHaveTextContent('alice'))
     expect(localExecutorMocks.subscribeLocalExecutorEvents).toHaveBeenCalledTimes(subscriptionCount)
+  })
+
+  test('publishes composer preferences only when the send behavior changes', async () => {
+    const updateCurrentUser = vi.fn(
+      async ({ preferences }: { preferences: User['preferences'] }) => ({
+        id: 1,
+        user_name: 'alice',
+        email: 'a@b.c',
+        preferences,
+      })
+    )
+    const renderComposer = vi.fn()
+    const ComposerProbe = memo(function ComposerProbe() {
+      const preferences = useContext(ComposerPreferencesContext)
+      renderComposer(preferences)
+      return null
+    })
+    function PreferencesActions() {
+      const { state, updateUserPreferences } = useWorkbench()
+      return (
+        <>
+          <span data-testid="search-key">{state.user?.preferences?.search_key}</span>
+          <button onClick={() => void updateUserPreferences({ search_key: 'cmd_f' })}>
+            Change search
+          </button>
+          <button
+            onClick={() =>
+              void updateUserPreferences({ send_key: 'cmd_enter', follow_up_behavior: 'guide' })
+            }
+          >
+            Change send
+          </button>
+        </>
+      )
+    }
+    renderWorkbench(
+      <>
+        <PreferencesActions />
+        <ComposerProbe />
+      </>,
+      createWorkbenchServices({ userApi: { updateCurrentUser } as WorkbenchServices['userApi'] })
+    )
+
+    expect(renderComposer).toHaveBeenLastCalledWith({
+      send_key: 'enter',
+      follow_up_behavior: 'queue',
+    })
+    renderComposer.mockClear()
+    await userEvent.click(screen.getByRole('button', { name: 'Change search' }))
+    await waitFor(() => expect(screen.getByTestId('search-key')).toHaveTextContent('cmd_f'))
+    expect(renderComposer).not.toHaveBeenCalled()
+
+    await userEvent.click(screen.getByRole('button', { name: 'Change send' }))
+    await waitFor(() =>
+      expect(renderComposer).toHaveBeenLastCalledWith({
+        send_key: 'cmd_enter',
+        follow_up_behavior: 'guide',
+      })
+    )
   })
 
   test('bootstraps projects and runtime work without DB task APIs', async () => {

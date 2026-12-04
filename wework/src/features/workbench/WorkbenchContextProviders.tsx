@@ -1,4 +1,5 @@
 import {
+  ComposerPreferencesContext,
   RuntimeTaskRemindersContext,
   WorkbenchOwnerLeaseContext,
   WorkbenchQueueActionsContext,
@@ -82,6 +83,12 @@ export function WorkbenchContextProviders({
     () => ({ forceStartRuntimeTask, reorderQueuedRuntimeTask, setWorkbenchError }),
     [forceStartRuntimeTask, reorderQueuedRuntimeTask, setWorkbenchError]
   )
+  const sendKey = value.state.user?.preferences?.send_key ?? 'enter'
+  const followUpBehavior = value.state.user?.preferences?.follow_up_behavior ?? 'queue'
+  const composerPreferences = useMemo(
+    () => ({ send_key: sendKey, follow_up_behavior: followUpBehavior }),
+    [sendKey, followUpBehavior]
+  )
   return (
     <RuntimeTaskLifecycleProvider store={sharedLifecycleStore} writerStore={lifecycleStore}>
       <AttachmentDownloadProvider
@@ -105,7 +112,9 @@ export function WorkbenchContextProviders({
                         services={paneValue.services}
                         publish={publishTaskReminders}
                       >
-                        <QuestionDiscussionScope>{children}</QuestionDiscussionScope>
+                        <ComposerPreferencesContext.Provider value={composerPreferences}>
+                          <QuestionDiscussionScope>{children}</QuestionDiscussionScope>
+                        </ComposerPreferencesContext.Provider>
                       </WorkbenchReminderProvider>
                     </WorkbenchQueueActionsContext.Provider>
                   </WorkbenchCloudDeviceRestarts>

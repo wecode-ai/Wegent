@@ -17,8 +17,7 @@ import {
 } from '@wegent/collaboration'
 import { toInstalledPlugin } from '@wegent/chat-core/codex-installed-plugins'
 import type { ConversationModelControls } from '@/components/layout/workspace-panels/conversationModelControls'
-import { WorkbenchContext } from '@/features/workbench/workbenchContexts'
-import type { WorkbenchContextValue } from '@/features/workbench/workbenchContextTypes'
+import { ComposerPreferencesContext } from '@/features/workbench/workbenchContexts'
 import * as runtimeEnvironment from '@/lib/runtime-environment'
 import { SELECTED_TEXT_DRAG_TYPE } from '@/lib/selected-text-drag'
 import { WORKSPACE_PATH_DRAG_TYPE } from '@/lib/workspace-path-transfer'
@@ -497,23 +496,8 @@ describe('ChatInput', () => {
     const onSubmit = vi.fn()
 
     render(
-      <WorkbenchContext.Provider
-        value={
-          {
-            services: {},
-            state: {
-              user: {
-                id: 1,
-                user_name: 'alice',
-                email: 'alice@example.com',
-                preferences: {
-                  send_key: 'cmd_enter',
-                  follow_up_behavior: 'guide',
-                },
-              },
-            },
-          } as WorkbenchContextValue
-        }
+      <ComposerPreferencesContext.Provider
+        value={{ send_key: 'cmd_enter', follow_up_behavior: 'guide' }}
       >
         <ChatInput
           value="调整当前回复"
@@ -523,7 +507,7 @@ describe('ChatInput', () => {
           variant="desktop"
           isStreaming
         />
-      </WorkbenchContext.Provider>
+      </ComposerPreferencesContext.Provider>
     )
 
     await userEvent.click(screen.getByTestId('send-message-button'))

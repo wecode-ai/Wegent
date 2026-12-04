@@ -35,7 +35,7 @@ import type {
   UnifiedModel,
 } from '@/types/api'
 import type { RuntimeConversationTurn, WorkbenchMessage } from '@/types/workbench'
-import { WorkbenchContext, type WorkbenchContextValue } from '@/features/workbench/useWorkbench'
+import { ComposerPreferencesContext } from '@/features/workbench/workbenchContexts'
 import { projectRuntimeConversationTurns } from '@wegent/chat-core/runtime-conversation-turns'
 import { TemporaryChatPanel } from './TemporaryChatPanel'
 import { registerProjectSpaceChatDraftTests } from './projectSpaceChatDraftTests'
@@ -1003,12 +1003,8 @@ describe('TemporaryChatPanel', () => {
       const nativeAddress = { ...address, threadId: 'parent-thread' }
       render(
         <I18nextProvider i18n={i18n}>
-          <WorkbenchContext.Provider
-            value={
-              {
-                state: { user: { preferences: { follow_up_behavior: preference } } },
-              } as WorkbenchContextValue
-            }
+          <ComposerPreferencesContext.Provider
+            value={{ send_key: 'enter', follow_up_behavior: preference }}
           >
             <TemporaryChatPanel
               currentProject={null}
@@ -1021,7 +1017,7 @@ describe('TemporaryChatPanel', () => {
                 ? { runtimeContext: { conversationContext: 'private_discussion' as const } }
                 : {})}
             />
-          </WorkbenchContext.Provider>
+          </ComposerPreferencesContext.Provider>
         </I18nextProvider>
       )
       await waitFor(() => expect(screen.getByTestId('send-message-button')).toBeEnabled())
@@ -2274,12 +2270,8 @@ describe('TemporaryChatPanel', () => {
         const controls = useStandInConversationModel(services, profile)
         return (
           <I18nextProvider i18n={i18n}>
-            <WorkbenchContext.Provider
-              value={
-                {
-                  state: { user: { preferences: { follow_up_behavior: 'guide' } } },
-                } as WorkbenchContextValue
-              }
+            <ComposerPreferencesContext.Provider
+              value={{ send_key: 'enter', follow_up_behavior: 'guide' }}
             >
               <TemporaryChatPanel
                 nativeConversation
@@ -2294,7 +2286,7 @@ describe('TemporaryChatPanel', () => {
                 createTask={mocks.createTask}
                 modelControls={controls}
               />
-            </WorkbenchContext.Provider>
+            </ComposerPreferencesContext.Provider>
           </I18nextProvider>
         )
       }
