@@ -1,6 +1,29 @@
 import assert from 'node:assert/strict'
 
 export const CHECKPOINT_PROGRESS_PREFIX = '[desktop-e2e] checkpoint progress:'
+const CHECKPOINT_PROGRESS_SUFFIX_END = '\n'
+
+export function consumeCheckpointProgress(tail, chunk, prefix = CHECKPOINT_PROGRESS_PREFIX) {
+  const nextTail = tail + chunk
+  const startIndex = nextTail.indexOf(prefix)
+  if (startIndex < 0) {
+    return {
+      tail: nextTail.slice(-prefix.length + 1),
+      progress: false,
+    }
+  }
+  const endIndex = nextTail.indexOf(CHECKPOINT_PROGRESS_SUFFIX_END, startIndex + prefix.length)
+  if (endIndex < 0) {
+    return {
+      tail: nextTail.slice(startIndex).slice(-4096),
+      progress: false,
+    }
+  }
+  return {
+    tail: nextTail.slice(endIndex + CHECKPOINT_PROGRESS_SUFFIX_END.length),
+    progress: true,
+  }
+}
 
 /** Values configured by the scheduler in milliseconds. */
 export function validateCheckpointWatchdog({ totalTimeoutMs, outputSilenceTimeoutMs }) {

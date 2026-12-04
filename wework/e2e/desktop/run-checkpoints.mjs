@@ -23,7 +23,7 @@ import { checkpointScenarioEnv } from './checkpoint-scenario-env.mjs'
 import { rejectRecordedCheckpointFailure } from './checkpoint-result.mjs'
 import { createXvfbDisplayAllocator, prepareXvfbSocketDirectory } from './xvfb-display.mjs'
 import {
-  CHECKPOINT_PROGRESS_PREFIX,
+  consumeCheckpointProgress,
   createCheckpointWatchdog,
   validateCheckpointWatchdog,
 } from './checkpoint-watcher.mjs'
@@ -166,17 +166,17 @@ function runTaskFlow(args, env, label) {
     const forward = (chunk, destination, streamName) => {
       const observedAt = Date.now()
       const text = chunk.toString()
-      let progressTail
       if (streamName === 'stderr') {
-        stderrProgressTail = `${stderrProgressTail}${text}`.slice(-4096)
-        progressTail = stderrProgressTail
+        const consumed = consumeCheckpointProgress(stderrProgressTail, text)
+        stderrProgressTail = consumed.tail
+        if (consumed.progress) watchdog.observeProgress(observedAt)
       } else {
-        stdoutProgressTail = `${stdoutProgressTail}${text}`.slice(-4096)
-        progressTail = stdoutProgressTail
+        const consumed = consumeCheckpointProgress(stdoutProgressTail, text)
+        stdoutProgressTail = consumed.tail
+        if (consumed.progress) watchdog.observeProgress(observedAt)
       }
       destination.write(text)
       outputTail = `${outputTail}${text}`.slice(-12_000)
-      if (progressTail.includes(CHECKPOINT_PROGRESS_PREFIX)) watchdog.observeProgress(observedAt)
       watchdog.observeOutput(observedAt)
       lastOutputAt = observedAt
       const resultDirMatch = outputTail.match(

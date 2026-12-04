@@ -1,7 +1,11 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 
-import { createCheckpointWatchdog, validateCheckpointWatchdog } from './checkpoint-watcher.mjs'
+import {
+  consumeCheckpointProgress,
+  createCheckpointWatchdog,
+  validateCheckpointWatchdog,
+} from './checkpoint-watcher.mjs'
 
 function manualClock(startAtMs = 0) {
   let currentMs = startAtMs
@@ -20,6 +24,26 @@ function intervalCallbacks() {
     install: callback => callbacks.push(callback),
   }
 }
+
+test('consumes each checkpoint progress marker only once across chunks', () => {
+  const first = consumeCheckpointProgress('', '[desktop-e2e] checkpoint pro')
+  assert.deepEqual(first, {
+    tail: '[desktop-e2e] checkpoint pro',
+    progress: false,
+  })
+
+  const second = consumeCheckpointProgress(first.tail, 'gress: source phase=components\n')
+  assert.deepEqual(second, {
+    tail: '',
+    progress: true,
+  })
+
+  const repeated = consumeCheckpointProgress(second.tail, '.\n')
+  assert.deepEqual(repeated, {
+    tail: '.\n',
+    progress: false,
+  })
+})
 
 test('rejects invalid watchdog budgets before starting a checkpoint', () => {
   for (const value of [0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY]) {
