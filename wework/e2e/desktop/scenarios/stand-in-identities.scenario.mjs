@@ -13,6 +13,7 @@ import { stat } from 'node:fs/promises'
 import { join } from 'node:path'
 import { requestExecutor } from '../modules/executor-rpc.mjs'
 import { ensureExperimentalFeaturesEnabled } from '../modules/preferences-automation-flows.mjs'
+import { CLOUD_MODEL_CASES } from '../modules/shared.mjs'
 import {
   assistantMessage,
   codexRequestKind,
@@ -238,9 +239,13 @@ export function createDesktopScenario({
         uiTimeoutMs
       )
       assert.equal(identity.task.taskId, `stand-in-chat-${USER}-primary`)
-      assert.equal(identity.task.runtimeHandle.modelSelection.options.codexProviderId, 'wework-e2e')
-      assert.ok(requests.includes('followup'))
       const selection = identity.task.runtimeHandle.modelSelection
+      const defaultCloudModel = CLOUD_MODEL_CASES.find(entry => entry.protocol === 'responses')
+      assert.equal(selection.modelName, defaultCloudModel.optionIds[0])
+      assert.equal(selection.modelType, 'public')
+      assert.equal(selection.options.weworkCloudModelNamespace, 'default')
+      assert.equal(selection.options.weworkCloudModelResourceUserId, '0')
+      assert.ok(requests.includes('followup'))
       const clientId = 'identity-create-race-message'
       const attachmentPath = join(workspacePath, 'README.md')
       await requestExecutor(
@@ -278,11 +283,18 @@ export function createDesktopScenario({
         },
         uiTimeoutMs
       )
+      const continuedSelection = continued.task.runtimeHandle.modelSelection
+      assert.equal(continuedSelection.modelName, selection.modelName)
+      assert.equal(continuedSelection.modelType, selection.modelType)
       assert.equal(
-        continued.task.runtimeHandle.modelSelection.options.codexProviderId,
-        'wework-e2e'
+        continuedSelection.options.weworkCloudModelNamespace,
+        selection.options.weworkCloudModelNamespace
       )
-      assert.equal(continued.task.runtimeHandle.modelSelection.options.reasoning_effort, 'low')
+      assert.equal(
+        continuedSelection.options.weworkCloudModelResourceUserId,
+        selection.options.weworkCloudModelResourceUserId
+      )
+      assert.equal(continuedSelection.options.reasoning_effort, 'low')
       await control.command('waitFor', `${CHAT} [data-testid="user-message-content"]`, {
         text: `${FOLLOWUP} creation race`,
       })
