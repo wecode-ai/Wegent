@@ -81,7 +81,6 @@ export function createStandInOverviewSource(initial: {
   let scopeRevision = 0
   const retries = new Map<string, number>()
   let exampleSequence = 0
-  let pressedInPanel = false
   let timer: ReturnType<typeof setTimeout> | undefined
   let releaseSettings: (() => void) | undefined
   let feed:
@@ -414,14 +413,6 @@ export function createStandInOverviewSource(initial: {
     },
     draftExample: (text: string) =>
       publish({ exampleDraft: { id: ++exampleSequence, text, roleId: snapshot.roleId } }),
-    pressPanel: (inside: boolean) => {
-      pressedInPanel = inside
-    },
-    consumeBackdropClick: () => {
-      const inside = pressedInPanel
-      pressedInPanel = false
-      return !inside
-    },
   }
 }
 

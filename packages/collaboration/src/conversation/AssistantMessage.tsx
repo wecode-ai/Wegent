@@ -20,7 +20,7 @@ import { MarkdownOutputActionContext, useMarkdownServices } from '../markdown/Ma
 import type { MarkdownFileOpenOptions as WorkspaceFileOpenOptions } from '../markdown/MarkdownServices'
 import { AssistantErrorCard } from './AssistantErrorCard'
 import type { AssistantPlanOpenRequest } from './AssistantPlanCard'
-import { AssistantThinkingIndicator } from './AssistantThinkingIndicator'
+import { AssistantThinkingContent, AssistantThinkingIndicator } from './AssistantThinkingIndicator'
 import { CodexMemoryCitations, CodexReferenceList } from './CodexTurnArtifacts'
 import { useConversationTranslation } from './ConversationTranslation'
 import { FileChangesCard } from './FileChangesCard'
@@ -144,15 +144,7 @@ export function AssistantMessage(props: AssistantMessageProps) {
   // Reasoning is rendered separately. Keep the tool and prose projections
   // stable when the only thing that changed was the current reasoning text.
   if (projected.message !== message && !hasSameAssistantRenderInputs(projected.message, message)) {
-    renderProjection = getAssistantRenderProjection(message)
-    const previousBlocks = projected.result.blocks
-    // Prose updates must not invalidate the unchanged processing history.
-    if (
-      renderProjection.blocks.length === previousBlocks.length &&
-      renderProjection.blocks.every((block, index) => block === previousBlocks[index])
-    ) {
-      renderProjection = { ...renderProjection, blocks: previousBlocks }
-    }
+    renderProjection = getAssistantRenderProjection(message, false, projected.result)
     renderProjection = {
       ...renderProjection,
       segments: retainProcessingSegments(renderProjection.segments, projected.result.segments),
@@ -161,7 +153,15 @@ export function AssistantMessage(props: AssistantMessageProps) {
   }
   // Updating the projection retries this render before React renders its child.
   // Keep the message presentation out of that retry.
-  return <AssistantMessageContent {...props} renderProjection={renderProjection} />
+  const thinkingContent =
+    !props.isHistoricalTurn && !isCancelledAssistantMessage(message)
+      ? getRuntimeMessageActiveThinking(message)
+      : ''
+  return (
+    <AssistantThinkingContent.Provider value={thinkingContent}>
+      <AssistantMessageContent {...props} renderProjection={renderProjection} />
+    </AssistantThinkingContent.Provider>
+  )
 }
 
 function AssistantMessageContent({
@@ -231,7 +231,6 @@ function AssistantMessageContent({
     hasBlocks || message.blocks?.some(block => block.type === 'thinking')
   const hasVisibleContent = Boolean(visibleContent.trim())
   const isStreaming = !isHistoricalTurn && !isCancelled && message.status === 'streaming'
-  const activeThinkingContent = isStreaming ? getRuntimeMessageActiveThinking(message) : ''
   const hasRunningBlocks = hasRunningProcessingBlocks(displayBlocks)
   const isAssistantSettled =
     isHistoricalTurn || isCancelled || message.status === 'done' || message.status === 'failed'
@@ -364,7 +363,6 @@ function AssistantMessageContent({
                     : 'live'
           }
           showInterToolThinking={isStreaming && !hasVisibleContent && index === lastToolSegment}
-          thinkingContent={activeThinkingContent}
           showSummary={segment.kind === 'tool'}
           stateKey={`${processingStateKey}:${segment.blocks[0]?.id}`}
           detailStateScopeKey={processingItemScopeKey}
@@ -428,7 +426,6 @@ function AssistantMessageContent({
                   processingSegment.kind === 'tool' &&
                   processingIndex === segments.length - 1
                 }
-                thinkingContent={activeThinkingContent}
                 showSummary={processingSegment.kind === 'tool'}
                 stateKey={`${processingStateKey}:ordered:${processingSegment.blocks[0]?.id}`}
                 detailStateScopeKey={processingItemScopeKey}
@@ -540,7 +537,7 @@ function AssistantMessageContent({
             ) : null
           )}
           {showProcessingStatus && shouldShowThinking && !hasVisibleContent && (
-            <AssistantThinkingIndicator content={activeThinkingContent} />
+            <AssistantThinkingIndicator />
           )}
           {generatedImages.length > 0 ? (
             <GeneratedImageGallery services={imageServices} images={generatedImages} />

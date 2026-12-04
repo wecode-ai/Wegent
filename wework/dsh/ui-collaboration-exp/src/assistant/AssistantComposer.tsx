@@ -7,6 +7,7 @@ import { useWorkbench } from '@/features/workbench/useWorkbench'
 import { useWorkbenchAttachments } from '@/features/workbench/useWorkbenchAttachments'
 import { workbenchOwnershipKey } from '@/features/workbench/workbenchOwnership'
 import { useTranslation } from '@/hooks/useTranslation'
+import { appendConversationMentionContext } from '@/lib/conversation-mentions'
 import { localRuntimeAttachments } from '@/lib/runtime-attachments'
 import { getStandInErrorMessage } from '@/lib/stand-in-error-message'
 import type { RuntimeTaskAddress } from '@/types/api'
@@ -61,7 +62,7 @@ function AssistantComposerSession({
   onRoleChange(id: string): void
 }) {
   const { t } = useTranslation('collaborationExp')
-  const { services, projectChat, refreshWorkLists } = useWorkbench()
+  const { services, state, projectChat, refreshWorkLists } = useWorkbench()
   const role = settings.roles.find(item => item.id === roleId)
   const deviceId = role?.executionDeviceId || settings.executionDeviceId
   const scopeKey = JSON.stringify([
@@ -122,6 +123,7 @@ function AssistantComposerSession({
     let submission: ReturnType<typeof draft.beginSubmission> | undefined
     try {
       submission = draft.beginSubmission(content)
+      const additionalContext = appendConversationMentionContext(content, undefined)
       const address = await services.standInApi!.conversation(
         settings.userId,
         deviceId,
@@ -131,6 +133,7 @@ function AssistantComposerSession({
           ...selectedModelExecutionFields(controls.selectedModel, controls.selectedModelOptions),
           attachments: localRuntimeAttachments(attachments.attachments),
           clientUserMessageId: submission.clientMessageId,
+          ...(additionalContext ? { additionalContext } : {}),
         }
       )
       recordAcceptedAssistantConversation(accountKey, settings.userId, address, content.trim())
@@ -169,6 +172,7 @@ function AssistantComposerSession({
       placeholder={t('assistant.placeholder')}
       inputTestId="collaboration-exp-assistant-input"
       submitButtonTestId="collaboration-exp-assistant-send"
+      conversationMentionSource={{ runtimeWork: state.runtimeWork }}
       showExecutionTools={false}
       showModelSelector
       toolbarLeadingContext={

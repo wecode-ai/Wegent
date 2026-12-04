@@ -3114,6 +3114,7 @@ dependencies = [
  "getrandom 0.3.4",
  "httpdate",
  "image",
+ "memchr",
  "regex",
  "reqwest",
  "serde",

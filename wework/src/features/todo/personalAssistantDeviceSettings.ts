@@ -7,6 +7,8 @@ import { newStandInRole, type PersonalStandInSettings } from '@/api/personalStan
 import type { StandInExecutorApi } from '@/api/standIn'
 import type { WorkbenchServices } from '@/features/workbench/workbenchServices'
 import {
+  acknowledgeRetirement,
+  readRetirements,
   commitLocalStorageValue,
   readCommittedLocalStorageValue,
 } from '@/desktop/localStoragePersistence'
@@ -291,12 +293,22 @@ export function personalAssistantDeviceSettings(
   const syncDefinitions = async (
     account: PersonalAssistantAccount,
     saved: PersonalStandInSettings,
-    definitions: ReturnType<typeof definitionInputs>
+    definitions: ReturnType<typeof definitionInputs>,
+    retireRoleId?: string
   ) => {
-    if (matchesDefinitions(account, definitions))
+    const matches = (candidate: PersonalAssistantAccount) =>
+      matchesDefinitions(candidate, definitions) &&
+      (!retireRoleId || candidate.retiredRoleIds.includes(retireRoleId))
+    if (matches(account))
       return applyDefinitions(saved, account, isKnownDevice, false, bindingDevice)
     try {
-      const updated = await cloud.updateDefinitions(account.revision, [...definitions.values()])
+      const updated = await cloud.updateDefinitions(
+        account.revision,
+        [...definitions.values()],
+        ...(retireRoleId ? ([retireRoleId] as const) : [])
+      )
+      if (retireRoleId && !updated.retiredRoleIds.includes(retireRoleId))
+        throw new Error('Cloud assistant retirement was not confirmed')
       publish(updated)
       return applyDefinitions(saved, updated, isKnownDevice, false, bindingDevice)
     } catch (cause) {
@@ -306,7 +318,7 @@ export function personalAssistantDeviceSettings(
         Boolean(latest && latest.revision !== account.revision)
       if (latest) {
         publish(latest)
-        if (matchesDefinitions(latest, definitions))
+        if (matches(latest))
           return applyDefinitions(saved, latest, isKnownDevice, false, bindingDevice)
       }
       if (conflict && (!latest || latest.revision === account.revision)) {
@@ -318,6 +330,38 @@ export function personalAssistantDeviceSettings(
         conflict
       )
     }
+  }
+  const retirementPrefix = (userId: number, deviceId: string) =>
+    `wework.assistant-retirement.${JSON.stringify([backendUrl, userId, deviceId])}.`
+  const recoverRetirements = async (
+    settings: PersonalStandInSettings,
+    account: PersonalAssistantAccount,
+    prefix: string
+  ) => {
+    for (const [key, raw] of Object.entries(await readRetirements(prefix))) {
+      const roleId = key.slice(prefix.length)
+      if (!account.retiredRoleIds.includes(roleId)) {
+        if (settings.roles.some(role => role.id === roleId)) continue
+        const intent: {
+          version: number
+          cloudRevision: string
+          hadCloudDefinition: boolean
+        } = JSON.parse(raw)
+        const definitions = definitionInputs(account)
+        // A concurrent edit to this role requires a fresh deletion confirmation.
+        if (
+          settings.version <= intent.version ||
+          (account.revision !== intent.cloudRevision &&
+            (intent.hadCloudDefinition || definitions.has(roleId)))
+        )
+          continue
+        definitions.delete(roleId)
+        await syncDefinitions(account, settings, definitions, roleId)
+        account = readAccount() ?? account
+      }
+      if (account.retiredRoleIds.includes(roleId)) await acknowledgeRetirement(key, raw)
+    }
+    return account
   }
   return {
     ...services,
@@ -375,6 +419,8 @@ export function personalAssistantDeviceSettings(
           }
         }
         if (!account) return settings
+        if (!options?.deviceSettingsOnly && !options?.roleDirectory)
+          account = await recoverRetirements(settings, account, retirementPrefix(userId, deviceId))
         await preserveConflictingDefinitions(
           settings,
           account,
@@ -446,6 +492,9 @@ export function personalAssistantDeviceSettings(
           return (
             configured.has(role.id) ||
             !original ||
+            (definitionChange?.roleId === role.id &&
+              definitionChange.kind !== 'delete' &&
+              role.executionDeviceId === deviceId) ||
             !dequal(role, { ...original, prompt: role.prompt, name: role.name })
           )
         })
@@ -457,6 +506,25 @@ export function personalAssistantDeviceSettings(
           (!device.primary && dequal(settings.primary, projectedSettings.primary))
             ? device.primary
             : deviceSettings.primary
+        const retirementKey =
+          definitionChange?.kind === 'delete' &&
+          configured.has(definitionChange.roleId) &&
+          settings.version === device.version
+            ? retirementPrefix(userId, deviceId) + definitionChange.roleId
+            : undefined
+        const retirementIntent =
+          retirementKey && definitionChange
+            ? JSON.stringify({
+                requestId: crypto.randomUUID(),
+                version: device.version,
+                cloudRevision: account.revision,
+                hadCloudDefinition: account.definitions.some(
+                  role => role.roleId === definitionChange.roleId
+                ),
+              })
+            : undefined
+        if (retirementKey && retirementIntent)
+          await commitLocalStorageValue(retirementKey, retirementIntent)
         // Keep the source grants and existing device-side workers on their owning Executor.
         const saved = await executor.personalSave(
           userId,
@@ -470,11 +538,15 @@ export function personalAssistantDeviceSettings(
           definitionChange,
           portableTeam
         )
-        return syncDefinitions(
+        const result = await syncDefinitions(
           account,
           saved,
-          updateDefinitionInputs(account, settings, definitionChange)
+          updateDefinitionInputs(account, settings, definitionChange),
+          definitionChange?.kind === 'delete' ? definitionChange.roleId : undefined
         )
+        if (retirementKey && retirementIntent)
+          await acknowledgeRetirement(retirementKey, retirementIntent)
+        return result
       },
     },
   }

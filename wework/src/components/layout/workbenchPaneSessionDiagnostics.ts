@@ -7,20 +7,19 @@ import {
 } from '@/lib/debugPanel'
 import type { PaneSessionFrame } from './workbenchPaneSessionFrame'
 
-export function createPaneSessionDiagnostics(owner: {
-  readFrame(): PaneSessionFrame
-  isActive(): boolean
-}) {
+export function createPaneSessionDiagnostics() {
   let timer: ReturnType<typeof setTimeout> | undefined
+  let latest: PaneSessionFrame | undefined
   const clearTimer = () => {
+    latest = undefined
     if (timer !== undefined) clearTimeout(timer)
     timer = undefined
   }
   const publishDebugSnapshot = () => {
     timer = undefined
-    if (!owner.isActive()) return
-    const frame = owner.readFrame()
-    if (!frame.debugSnapshotEnabled) return
+    const frame = latest
+    latest = undefined
+    if (!frame) return
     updateRuntimePaneDebugSnapshot(
       {
         currentRuntimeTask: frame.currentRuntimeTask,
@@ -53,10 +52,9 @@ export function createPaneSessionDiagnostics(owner: {
   }
   return {
     observe(frame: PaneSessionFrame) {
-      if (!owner.isActive()) return
-      if (!frame.debugSnapshotEnabled) clearTimer()
-      else if (timer === undefined)
-        timer = setTimeout(publishDebugSnapshot, DEBUG_SNAPSHOT_INTERVAL_MS)
+      if (!frame.debugSnapshotEnabled) return clearTimer()
+      latest = frame
+      if (timer === undefined) timer = setTimeout(publishDebugSnapshot, DEBUG_SNAPSHOT_INTERVAL_MS)
     },
     dispose: clearTimer,
   }

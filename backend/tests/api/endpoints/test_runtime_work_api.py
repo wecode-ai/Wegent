@@ -1422,6 +1422,49 @@ def test_runtime_send_device_key_requires_im_question_answer_and_rejects_invalid
     assert service.await_args.kwargs["request"].im_question_answer.question_id == "q-1"
 
 
+def test_runtime_send_requires_a_same_owner_personal_control_task(
+    test_client, test_db, test_user, monkeypatch
+):
+    from app.api.endpoints import runtime_work
+    from app.services.api_key_service import create_api_key_for_remote_device
+    from app.services.auth.task_token import create_task_token
+
+    _, device_key = create_api_key_for_remote_device(
+        test_db, test_user.id, test_user.user_name
+    )
+    service = AsyncMock(return_value={"accepted": True, "taskId": "task-1"})
+    monkeypatch.setattr(
+        runtime_work.runtime_work_service, "send_runtime_message", service
+    )
+    payload = {
+        "address": {"deviceId": "device-1", "taskId": "task-1"},
+        "message": "Continue",
+    }
+    for owner, delegated, control, task_id, expected in [
+        (test_user.id, False, True, 0, 200),
+        (test_user.id + 1, False, True, 0, 403),
+        (test_user.id, True, True, 0, 403),
+        (test_user.id, False, True, 123, 403),
+        (test_user.id, False, False, 0, 403),
+    ]:
+        proof = create_task_token(
+            task_id,
+            0,
+            owner,
+            test_user.user_name,
+            project_group_execution=delegated,
+            personal_runtime_control=control,
+        )
+        response = test_client.post(
+            "/api/runtime-work/send",
+            headers={**_auth_headers(device_key), "X-Wework-Control-Task": proof},
+            json=payload,
+        )
+        assert response.status_code == expected
+    service.assert_awaited_once()
+    assert service.await_args.kwargs["user_id"] == test_user.id
+
+
 def test_devices_online_accepts_valid_device_key_and_rejects_invalid_key(
     test_client, test_db, test_user, monkeypatch
 ):

@@ -25,6 +25,7 @@ export const PEER_FALLBACK_PROMPT = 'PEER_CLIENT_FOREIGN_DESKTOP_FALLBACK_EXECUT
 export const PEER_FALLBACK_COMPLETE = 'PEER_CLIENT_FOREIGN_DESKTOP_FALLBACK_COMPLETE'
 export const OFFLINE_SWITCH_PROMPT = 'OFFLINE_SELECTED_ASSISTANT_SWITCH_LOCAL'
 export const OFFLINE_SWITCH_COMPLETE = 'OFFLINE_SELECTED_ASSISTANT_LOCAL_TURN_COMPLETE'
+const CLOUD_ASSISTANT_READY_TIMEOUT_MS = 30_000
 const testId = id => `[data-testid=${JSON.stringify(id)}]`
 
 /** Own a second real desktop installation for the cloud-device checkpoint. */
@@ -151,7 +152,9 @@ export function createStandInCloudPeerClient({
         ]) {
           await setPrimaryDevice(foreignDesktopDevice)
           await reloadMainWindow(control)
-          await control.command('clickWhenEnabled', testId('stand-in-primary-open'))
+          await control.command('clickWhenEnabled', testId('stand-in-primary-open'), {
+            timeoutMs: CLOUD_ASSISTANT_READY_TIMEOUT_MS,
+          })
           // This reply was persisted only on the local Executor while the selected
           // cloud device was offline. Reopening it verifies the effective source.
           await control.command('waitFor', primaryConversation, {
@@ -244,6 +247,11 @@ export function createStandInCloudPeerClient({
         await observeDevice(control, CLOUD_DEVICE_ID, '离线')
         await reloadMainWindow(control)
         assert.equal(await readPrimaryDevice(), CLOUD_DEVICE_ID)
+        // The reloaded renderer discovers the offline account device after its control bridge is ready.
+        await control.command('waitFor', testId('stand-in-instance-recovery'), {
+          text: '已有对话和连接范围留在原设备',
+          timeoutMs: CLOUD_ASSISTANT_READY_TIMEOUT_MS,
+        })
         await bindStoppedStandIn(control, userId, localDevice, uiTimeoutMs, cloud)
         await control.command('clickWhenEnabled', testId('stand-in-primary-open'))
         await control.command('waitFor', primaryConversation)
@@ -314,20 +322,17 @@ export function createStandInCloudPeerClient({
           userId: userId,
           operation: 'start',
         })
-        await Promise.all([
-          (async () => {
-            await control.command('navigate', 'body', { value: '/stand-in' })
-            await reloadMainWindow(control)
-            await control.command('clickWhenEnabled', testId('stand-in-primary-open'))
-            await control.command('waitFor', testId('stand-in-conversation'))
-          })(),
-          (async () => {
-            await peerControl.command('navigate', 'body', { value: '/stand-in' })
-            await reloadMainWindow(peerControl)
-            await peerControl.command('clickWhenEnabled', testId('stand-in-primary-open'))
-            await peerControl.command('waitFor', testId('stand-in-conversation'))
-          })(),
-        ])
+        await Promise.all(
+          [control, peerControl].map(async client => {
+            await client.command('navigate', 'body', { value: '/stand-in' })
+            await reloadMainWindow(client)
+            // Shell readiness precedes account and remote assistant discovery on both clients.
+            await client.command('clickWhenEnabled', testId('stand-in-primary-open'), {
+              timeoutMs: CLOUD_ASSISTANT_READY_TIMEOUT_MS,
+            })
+            await client.command('waitFor', primaryConversation)
+          })
+        )
         await sendChat(peerControl, testId('stand-in-conversation'), PEER_CLOUD_PROMPT)
         await peerControl.command('waitFor', testId('stand-in-conversation'), {
           text: PEER_CLOUD_COMPLETE,

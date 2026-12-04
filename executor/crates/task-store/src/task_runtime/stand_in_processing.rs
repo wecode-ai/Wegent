@@ -149,7 +149,7 @@ impl LocalTaskStore {
         mut event: Value,
     ) -> Result<Value, TaskRuntimeError> {
         let mut guard = self.connection()?;
-        let connection = guard.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let mut connection = guard.transaction_with_behavior(TransactionBehavior::Immediate)?;
         if event["kind"] == "connection" {
             Self::validate_connection_message_version(&event["message"])?;
         }
@@ -183,6 +183,22 @@ impl LocalTaskStore {
         event["status"] = json!("pending");
         event["createdAt"] = json!(now());
         write(&connection, EVENT, &event)?;
+        if event["kind"] == "connection" {
+            for role in event["roleIds"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+            {
+                super::stand_in_telemetry::connection_received(
+                    &mut connection,
+                    user,
+                    role,
+                    &event["source"],
+                    &event["message"],
+                );
+            }
+        }
         connection.commit()?;
         Ok(event)
     }

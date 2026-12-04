@@ -244,7 +244,7 @@ export async function saveMobileAssistant(
           primary: {
             ...primary,
             ...input.settings,
-            enabled: input.settings?.enabled ?? true,
+            enabled: input.settings?.enabled ?? current.primary?.enabled ?? true,
             prompt: input.prompt,
           },
         },

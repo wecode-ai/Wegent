@@ -50,6 +50,7 @@ import {
   clearRuntimeConversationCacheStore,
   evictRuntimeConversationKey,
   goalSnapshotVersionsByConversation,
+  hasStartedTurnForMessage,
   hydrationByConversation,
   interruptedGuidanceIdsByConversation,
   markRuntimeConversationArchived,
@@ -263,13 +264,7 @@ export function runtimeConversationMessageHasStartedTurn(
   messageId: string
 ): boolean {
   const key = runtimeConversationKey(address)
-  return (touchEntry(turnsByConversation, key) ?? []).some(
-    turn =>
-      turn.id !== null &&
-      turn.status !== 'pending' &&
-      (turn.clientUserMessageId === messageId ||
-        turn.items.some(item => item.type === 'user_message' && item.id === messageId))
-  )
+  return hasStartedTurnForMessage(touchEntry(turnsByConversation, key) ?? [], messageId)
 }
 
 export function beginRuntimeConversationHydration(address: RuntimeTaskAddress): symbol {

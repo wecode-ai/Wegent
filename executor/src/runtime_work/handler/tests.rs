@@ -4577,10 +4577,10 @@ fn cached_codex_link_stays_visible_until_provider_thread_is_discovered() {
     link.running = false;
     link.status = "active".to_owned();
 
-    assert!(!is_cached_codex_link_hidden(&link, &HashSet::new()));
+    assert!(!thread_already_listed(&link, &HashSet::new()));
 
     let discovered_thread_ids = HashSet::from(["thread-1".to_owned()]);
-    assert!(is_cached_codex_link_hidden(&link, &discovered_thread_ids));
+    assert!(thread_already_listed(&link, &discovered_thread_ids));
 }
 
 #[cfg(unix)]
@@ -4787,9 +4787,10 @@ fn task_list_keeps_the_persisted_workspace_when_provider_cwd_changes() {
         "turns": [{"status": "completed"}]
     });
 
-    let link = handler
-        .link_from_thread(&provider_thread)
-        .expect("persisted task should produce a task link");
+    let link = handler.link_from_thread(
+        &provider_thread,
+        handler.local_task_by_thread_id("thread-1"),
+    );
 
     assert_eq!(link.workspace_path, "/tmp/task-workspace");
     assert_eq!(
@@ -5264,6 +5265,35 @@ async fn async_question_state_survives_completion_and_clears_on_next_send() {
         .interaction_status
         .is_none());
     let _ = fs::remove_file(index_path);
+}
+
+#[test]
+fn stopping_codex_keeps_async_questions_but_releases_blocking_requests() {
+    let index = temp_runtime_work_index_path("stopped-question");
+    let mut handler = RuntimeWorkRpcHandler::new("device-1", "/bin/false");
+    handler.store = RuntimeWorkStore::new(index.clone());
+    for (status, expected) in [
+        (
+            INTERACTION_AWAITING_USER_REPLY,
+            Some(INTERACTION_AWAITING_USER_REPLY),
+        ),
+        (INTERACTION_WAITING_FOR_USER_INPUT, None),
+    ] {
+        let mut link = RuntimeTaskLink::new_pending(
+            status.to_owned(),
+            "/tmp/project".to_owned(),
+            "Question".to_owned(),
+        );
+        link.interaction_status = Some(status.to_owned());
+        handler.upsert_local_task(link);
+        let execution = start_test_execution(&handler, status);
+        handler.request_active_turn_stop(status);
+        assert!(handler.settle_cancelled_local_task_execution(status, execution));
+        let stopped = handler.local_task_link(status).unwrap();
+        assert_eq!(stopped.status, "cancelled");
+        assert_eq!(stopped.interaction_status.as_deref(), expected);
+    }
+    let _ = fs::remove_file(index);
 }
 
 #[test]

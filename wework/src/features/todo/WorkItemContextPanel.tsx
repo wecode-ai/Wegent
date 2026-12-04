@@ -66,10 +66,14 @@ export function WorkItemContextPanel({
     getIdleResourceSnapshot
   )
   const listError = snapshot.status === 'error'
-  const items = snapshot.data ?? []
-  const allItems = items.some(candidate => candidate.id === currentItem.id)
-    ? items.map(candidate => (candidate.id === currentItem.id ? currentItem : candidate))
-    : [...items, currentItem]
+  const allItems = useMemo(() => {
+    const items = snapshot.data ?? []
+    const index = items.findIndex(candidate => candidate.id === currentItem.id)
+    if (index === -1) return [...items, currentItem]
+    const projected = items.slice()
+    projected[index] = currentItem
+    return projected
+  }, [snapshot.data, currentItem])
 
   return (
     <section
@@ -141,14 +145,6 @@ export function WorkItemContextPanel({
           onClose={() => undefined}
           onRead={updated => {
             setCurrentItem(current => mergeIssueReadConfirmation(current, updated))
-            resource.update(items =>
-              (items ?? []).map(candidate =>
-                candidate.id === updated.id
-                  ? mergeIssueReadConfirmation(candidate, updated)
-                  : candidate
-              )
-            )
-            void resource.reload()
           }}
           onUpdated={updated => {
             setCurrentItem(updated)

@@ -924,7 +924,7 @@ async fn router_migrates_legacy_connection_events_without_crossing_role_timing()
 }
 
 #[tokio::test]
-async fn verified_reply_waits_in_original_work_and_cannot_be_redirected() {
+async fn verified_reply_is_recorded_in_original_work_and_cannot_be_redirected() {
     let root = tempfile::tempdir().unwrap();
     let (handler, store, _) = fixture(root.path());
     let mut event = connection_event();
@@ -932,7 +932,7 @@ async fn verified_reply_waits_in_original_work_and_cannot_be_redirected() {
         .ingest_stand_in_message(7, "default", &event["source"], &event["message"], None)
         .unwrap();
     let work_id = work["id"].as_str().unwrap();
-    handler.upsert_local_task(RuntimeTaskLink {local_task_id:work_id.into(),status:"active".into(),interaction_status:Some("waitingForUserInput".into()),runtime_handle:json!({"origin":{"type":"connection_work","initiatedBy":"stand_in","userId":7,"standInId":"default"}}),..Default::default()});
+    handler.upsert_local_task(RuntimeTaskLink {local_task_id:work_id.into(),status:"active".into(),interaction_status:Some(INTERACTION_AWAITING_USER_REPLY.into()),runtime_handle:json!({"origin":{"type":"connection_work","initiatedBy":"stand_in","userId":7,"standInId":"default"}}),..Default::default()});
     event["message"]["quotedMessageId"] = event["message"]["id"].clone();
     event["message"]["id"] = json!("reply");
     let event = store
@@ -966,8 +966,7 @@ async fn verified_reply_waits_in_original_work_and_cannot_be_redirected() {
         receipt
     );
     assert_eq!(store.stand_in_actions(7).unwrap().len(), 1);
-    assert_eq!(store.stand_in_actions(7).unwrap()[0]["status"], "sending");
-    assert_eq!(store.stand_in_events(7).unwrap()[0]["status"], "pending");
+    assert_eq!(store.stand_in_messages(7, work_id).unwrap().len(), 2);
     assert!(handler.local_task_link(&task_id(7)).is_none());
     assert!(handler
         .stand_in_processing_status(json!({"userId":7}))
@@ -1001,7 +1000,7 @@ async fn a_coordinator_wait_started_after_snapshot_cannot_have_its_batch_rotated
 }
 
 #[tokio::test]
-async fn an_approval_started_after_snapshot_never_receives_a_router_reply() {
+async fn a_source_reply_is_recorded_when_approval_starts_after_the_snapshot() {
     let root = tempfile::tempdir().unwrap();
     let (handler, store, _) = fixture(root.path());
     let mut event = connection_event();
@@ -1029,8 +1028,20 @@ async fn an_approval_started_after_snapshot_never_receives_a_router_reply() {
     link.interaction_status = Some("waitingForApproval".into());
     handler.upsert_local_task(link);
     handler.coordination_rpc("runtime.coordination.commit",json!({"contextId":"personal:7","snapshotId":snapshot["id"],"actions":[{"kind":"continue_work","workId":work_id,"eventIds":[event["id"]]}],"nextWakeAt":null})).await.unwrap();
-    assert_eq!(store.stand_in_actions(7).unwrap()[0]["status"], "sending");
+    let messages = store.stand_in_messages(7, work_id).unwrap();
+    assert_eq!(messages.len(), 2);
+    assert!(messages
+        .iter()
+        .any(|message| message["id"] == "late-approval"));
     assert_eq!(store.stand_in_events(7).unwrap()[0]["status"], "pending");
+    assert_eq!(
+        handler
+            .local_task_link(work_id)
+            .unwrap()
+            .interaction_status
+            .as_deref(),
+        Some("waitingForApproval")
+    );
     assert!(handler.local_task_link(&task_id(7)).is_none());
 }
 

@@ -4,7 +4,7 @@ import { once } from 'node:events'
 import { mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { basename, join, sep } from 'node:path'
 import { promisify } from 'node:util'
 import { buffer } from 'node:stream/consumers'
 import { selectedToolCall } from './model-tool-calls.mjs'
@@ -67,6 +67,7 @@ export function createBuiltinPluginImageChecks({
   workbenchReadyTimeoutMs,
 }) {
   let active = false
+  let temporary
   let workspacePath
   let command
   let image
@@ -147,7 +148,7 @@ export function createBuiltinPluginImageChecks({
         `The real generated PNG did not finish decoding in ${selector}`,
         uiTimeoutMs
       )
-    const temporary = await mkdtemp(join(tmpdir(), 'wework-builtin-image-e2e-'))
+    temporary = await mkdtemp(join(tmpdir(), 'wework-builtin-image-e2e-'))
     const server = createServer(async (request, response) => {
       try {
         modelRequests += 1
@@ -220,6 +221,20 @@ export function createBuiltinPluginImageChecks({
       )
       assert.equal(installedManifest.name, PLUGIN)
       assert.equal(installedManifest.version, manifest.version)
+      const { mcpServers } = JSON.parse(await readFile(join(installed, '.mcp.json'), 'utf8'))
+      assert.equal(
+        basename(mcpServers[PLUGIN].command),
+        process.platform === 'win32' ? 'wegent-image-mcp.exe' : 'wegent-image-mcp'
+      )
+      await execute(
+        process.execPath,
+        [
+          '--test',
+          '--test-name-pattern=Configuration readiness',
+          join(installed, 'tests/runtime.test.mjs'),
+        ],
+        { timeout: 15000, windowsHide: true }
+      )
       const config = join(temporary, 'config.json')
       await writeFile(
         config,
@@ -290,8 +305,8 @@ export function createBuiltinPluginImageChecks({
           0,
           'The same generated file must not render again as an ordinary Markdown image'
         )
-        assert.equal(Number(await control.command('getElementCount', `${message} img`)), 1)
         await waitForImage(`${message} ${testId('generated-image')}`)
+        assert.equal(Number(await control.command('getElementCount', `${message} img`)), 1)
         assert.equal(
           await control.command('getAttribute', thumbnail, { value: 'aria-label' }),
           REVISED
@@ -300,6 +315,7 @@ export function createBuiltinPluginImageChecks({
       await assertSingleGallery()
       assert.ifError(providerFailure)
       assert.equal(modelRequests, 1)
+      await control.command('scrollIntoViewAsUser', thumbnail)
       await control.command('hover', thumbnail)
       await control.command('waitFor', '[role="tooltip"]', {
         text: REVISED,
@@ -382,7 +398,8 @@ export function createBuiltinPluginImageChecks({
         0,
         'The image output fixture must remain a non-Git workspace'
       )
-      const output = testId(`conversation-output-item-image:${image.path}`)
+      const imageDisplayPath = image.path.replaceAll(sep, '/')
+      const output = testId(`conversation-output-item-image:${imageDisplayPath}`)
       const binary = testId('workspace-binary-file-preview')
       const outputImage = `${binary} .image-stage > img`
       const assertImageOutput = async () => {
@@ -402,7 +419,7 @@ export function createBuiltinPluginImageChecks({
         )
         await control.command('click', output)
         await control.command('waitFor', testId('workspace-file-path'), {
-          text: image.path,
+          text: imageDisplayPath,
           timeoutMs: uiTimeoutMs,
         })
         await control.command('waitFor', binary, { visible: true, timeoutMs: uiTimeoutMs })
@@ -512,9 +529,9 @@ export function createBuiltinPluginImageChecks({
         ),
         0
       )
-      assert.equal(Number(await control.command('getElementCount', `${editedMessage} img`)), 1)
       await waitForImage(`${editedMessage} ${testId('generated-image')}`)
-      await control.command('scrollIntoView', editedThumbnail)
+      assert.equal(Number(await control.command('getElementCount', `${editedMessage} img`)), 1)
+      await control.command('scrollIntoViewAsUser', editedThumbnail)
       await control.command('hover', editedThumbnail)
       await control.command('waitFor', '[role="tooltip"]', {
         text: EDIT_REVISED,
@@ -526,7 +543,8 @@ export function createBuiltinPluginImageChecks({
       await waitForImage(preview)
       await control.command('click', `${lightbox} ${testId('attachment-image-lightbox-close')}`)
       await openSummary(true)
-      const editedOutput = testId(`conversation-output-item-image:${editedImage.path}`)
+      const editedImageDisplayPath = editedImage.path.replaceAll(sep, '/')
+      const editedOutput = testId(`conversation-output-item-image:${editedImageDisplayPath}`)
       await control.command('waitFor', editedOutput, { timeoutMs: uiTimeoutMs })
       assert.equal(Number(await control.command('getElementCount', output)), 1)
       assert.equal(Number(await control.command('getElementCount', editedOutput)), 1)
@@ -542,7 +560,7 @@ export function createBuiltinPluginImageChecks({
       await control.command('scrollIntoView', editedOutput)
       await control.command('click', editedOutput)
       await control.command('waitFor', testId('workspace-file-path'), {
-        text: editedImage.path,
+        text: editedImageDisplayPath,
         timeoutMs: uiTimeoutMs,
       })
       await control.command('waitFor', binary, { visible: true, timeoutMs: uiTimeoutMs })
@@ -589,20 +607,20 @@ export function createBuiltinPluginImageChecks({
     } finally {
       active = false
       server.closeAllConnections()
-      try {
-        if (server.listening)
-          await new Promise((resolve, reject) =>
-            server.close(error => (error ? reject(error) : resolve()))
-          )
-      } finally {
-        await rm(temporary, { recursive: true, force: true })
-      }
+      if (server.listening)
+        await new Promise((resolve, reject) =>
+          server.close(error => (error ? reject(error) : resolve()))
+        )
     }
   }
 
   return {
     handleModelRequest,
     verify,
+    async cleanup() {
+      // On Windows a live Codex process can keep its working directory open.
+      if (temporary) await rm(temporary, { recursive: true, force: true })
+    },
     diagnostics: () => ({
       submitted,
       step: step.name,

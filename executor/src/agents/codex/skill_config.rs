@@ -3,25 +3,6 @@
 
 use super::*;
 
-struct PendingSkillReload {
-    request_id: u64,
-    handle: CodexAppServerHandle,
-}
-
-impl Drop for PendingSkillReload {
-    fn drop(&mut self) {
-        // A cancelled reload has no receiver left. Retaining its pending entry
-        // would indefinitely defer recovery of the invalidated process.
-        if let Ok(mut pending) = self.handle.pending.try_lock() {
-            pending.remove(&self.request_id);
-        } else {
-            let handle = self.handle.clone();
-            let request_id = self.request_id;
-            tokio::spawn(async move { handle.remove_pending(request_id).await });
-        }
-    }
-}
-
 struct SkillConfigurationUpdate<'a> {
     _activation: &'a tokio::sync::RwLockWriteGuard<'static, ()>,
     completed: bool,
@@ -59,7 +40,7 @@ impl CodexAppServerClient {
         let (request_id, handle, response_rx) = self
             .prepare_request_with_process(false, None, "config/batchWrite", &params)
             .await?;
-        let _pending = PendingSkillReload {
+        let _pending = PendingCodexRequest {
             request_id,
             handle: handle.clone(),
         };

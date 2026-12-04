@@ -769,7 +769,18 @@ impl RuntimeWorkRpcHandler {
                 // Binding proves acceptance, not the terminal outcome. Verify the
                 // exact native turn asynchronously when its receipt is requested.
                 command.native = Some((0, thread, turn));
-                continue;
+            } else if link.as_ref().is_some_and(|link| {
+                link.runtime_handle["origin"]["type"] == "issue_dispatch"
+                    && super::super::conversation_sessions::is_identity_conversation(link)
+                    && link.thread_id.is_none()
+                    && link.interaction_status.is_none()
+                    && link.status == "active"
+                    && link.runtime_handle["executionRequest"]["runtime_command_id"] == command.id
+                    && !self.is_busy_local_task(&command.turn.local_task_id)
+            }) {
+                if let Err(error) = command.require_confirmed_delivery() {
+                    self.retain_failed_runtime_task(&command.turn.local_task_id, &error);
+                }
             }
         }
     }

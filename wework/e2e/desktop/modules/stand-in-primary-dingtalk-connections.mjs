@@ -234,9 +234,28 @@ export async function verifyPrimaryDingTalkConnections(control, userId, fixture,
   await control.command('waitFor', id('stand-in-primary-cancel'), { text: '放弃', enabled: true })
   await captureScreenshot(control, 'connection-dingtalk-all-groups-before-discard.png', panel)
   await control.command('clickWhenEnabled', id('stand-in-connections-back'))
+  await control.command('waitFor', id('stand-in-scope-keep-editing'))
+  await control.command('clickWhenEnabled', id('stand-in-scope-keep-editing'))
+  await control.command('waitFor', id('stand-in-primary-save'), {
+    text: '保存接收范围',
+    enabled: true,
+  })
+  await control.command('clickWhenEnabled', id('stand-in-connections-back'))
+  await control.command('clickWhenEnabled', id('stand-in-scope-discard'))
   await control.command('waitFor', dingtalk('add-scope'))
   await control.command('waitFor', dingtalk('open-scope-group-*'), { visible: false })
   assert.deepEqual((await load()).primary, beforeGroup, 'Back discards the new all-groups scope')
+  await control.command('clickWhenEnabled', dingtalk('add-scope'))
+  await control.command('clickWhenEnabled', dingtalk('kind-group'))
+  await control.command('clickWhenEnabled', dingtalk('choose-all'))
+  await control.command('clickWhenEnabled', id('stand-in-primary-cancel'))
+  await control.command('waitFor', dingtalk('add-scope'))
+  await control.command('waitFor', id('stand-in-scope-discard'), { visible: false })
+  assert.deepEqual(
+    (await load()).primary,
+    beforeGroup,
+    'Explicit Discard button leaves the scope directly without double-confirming'
+  )
   await control.command('clickWhenEnabled', dingtalk('add-scope'))
   await control.command('clickWhenEnabled', dingtalk('kind-group'))
   await control.command('waitFor', dingtalk('query'), { visible: false })

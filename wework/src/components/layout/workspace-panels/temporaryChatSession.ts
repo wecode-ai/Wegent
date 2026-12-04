@@ -239,15 +239,20 @@ export function createTemporaryChatSession() {
     set('historyLoadingMoreBefore', false)
     const version = ++historyGeneration
     loadingMore = false
+    const lifecycleAtLoadStart = requested.lifecycleStore.getTask(address)
     const usageRevision = requested.contextUsageStore.getRevision()
     try {
       const transcript = await requested.loadTranscript(address)
       if (!currentScope(requested) || historyGeneration !== version) return
       requested.contextUsageStore.receiveTranscript(transcript.contextUsage, usageRevision)
       set('historyBeforeCursor', transcript.beforeCursor ?? null)
+      const current = requested.lifecycleStore.getTask(address)
       requested.lifecycleStore.syncTranscript(address, transcript, {
         preserveActiveTurn:
-          requested.lifecycleStore.getTask(address)?.derived.isTurnActive ?? false,
+          current?.derived.isTurnActive === true &&
+          (!lifecycleAtLoadStart?.derived.isTurnActive ||
+            lifecycleAtLoadStart.turn?.id !== current.turn?.id ||
+            lifecycleAtLoadStart.turn?.phase !== current.turn?.phase),
       })
       syncCache()
     } catch (error) {

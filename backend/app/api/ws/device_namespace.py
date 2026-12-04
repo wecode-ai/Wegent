@@ -1615,8 +1615,9 @@ class DeviceNamespace(socketio.AsyncNamespace):
                         sid, session, last_observation["last_heartbeat"], force=True
                     )
 
-                # Remove from Redis online status
-                await device_service.set_device_offline(user_id, device_id)
+                # Registration can change while the last heartbeat is persisted.
+                if not await device_service.set_device_offline(user_id, device_id, sid):
+                    return
 
                 # Database operation: run in executor to avoid blocking event loop
                 # Returns list of failed subtasks for WebSocket emission
@@ -3342,7 +3343,7 @@ class DeviceNamespace(socketio.AsyncNamespace):
 
         if personal_task_access_allowed:
             await publish_runtime_event(user_id, device_id, relay_payload)
-        await self._local_task_responses.forward_runtime_event_to_channels(
+        receipts = await self._local_task_responses.forward_runtime_event_to_channels(
             device_id=logical_device_id,
             payload=payload["payload"],
         )
@@ -3351,6 +3352,8 @@ class DeviceNamespace(socketio.AsyncNamespace):
             device_id=logical_device_id,
             payload=payload["payload"],
         )
+        if receipts:
+            return {"success": True, "userId": user_id, "standInMessagesSent": receipts}
         return {"success": True}
 
     async def _notify_runtime_event(

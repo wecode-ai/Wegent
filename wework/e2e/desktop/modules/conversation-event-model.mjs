@@ -62,6 +62,37 @@ export function createConversationEventModel({
       }
       return [assistantMessage(`${marker}_DONE`)]
     }
+    if (
+      phase === 'timeout' &&
+      !modelRequestTexts(body, 'user').includes(`${marker}_EVENT_RECEIVED`) &&
+      modelRequestTexts(body, 'user').includes('"eventType":"connection.wait_timeout"')
+    ) {
+      const renewId = `${marker}_renew`
+      if (!requestContainsToolOutput(body, renewId)) {
+        return mcpToolRequestEvents(body, {
+          toolName: 'invoke_capability',
+          directToolName: 'mcp__wework_control__invoke_capability',
+          argumentsValue: {
+            name: 'subscribe_connection_events',
+            arguments: {
+              subscription_key: renewId,
+              source: sources[phase],
+              match: { '/topicId': 'release-document' },
+              continuation: `${marker} 检查发布文档变化。`,
+              wait_for_event: true,
+              timeout_seconds: 300,
+            },
+          },
+          searchCallId: `${renewId}_search`,
+          toolCallId: renewId,
+        }).events
+      }
+      const output = readMcpToolOutput(body, renewId)
+      const renewed = findEventFact(output, value => value.subscription)?.subscription
+      assert.equal(renewed?.subscription_key, renewId, output)
+      assert.equal(renewed.status, 'armed')
+      return [assistantMessage(`${marker}_RENEWED`)]
+    }
     if (modelRequestTexts(body).includes(`${marker}_EVENT_RECEIVED`)) {
       const eventInputs = body.input.filter(
         item =>
@@ -127,7 +158,7 @@ export function createConversationEventModel({
         assert.equal(external.payload.head_sha, 'a'.repeat(40))
         assert.equal(external.url, 'https://github.com/org/repo/pull/17')
       }
-      if (['goal', 'human', 'resumed_goal'].includes(phase) && !goalCompleted) {
+      if (['goal', 'human', 'resumed_goal', 'timeout'].includes(phase) && !goalCompleted) {
         return selectedToolCall(
           `${marker}_complete`,
           selectTool(body, 'update_goal', { status: 'complete' })
@@ -217,6 +248,7 @@ export function createConversationEventModel({
               ? `${marker} PR 检查结果有变化，请继续原任务。`
               : `${marker} 文档有变化，请继续原任务。`,
           wait_for_event: usesGoal,
+          ...(phase === 'timeout' ? { timeout_seconds: 2 } : {}),
         },
       ],
     ]

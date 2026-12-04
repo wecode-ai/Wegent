@@ -90,7 +90,7 @@ async fn collect(
 #[tokio::test]
 #[ignore = "requires the platform connection-runtime delivery; run in Test Executor CI"]
 #[allow(clippy::await_holding_lock)] // Isolate native model discovery and command persistence.
-async fn packaged_worker_routes_personal_events_once_and_waits_for_original_approval() {
+async fn packaged_worker_routes_personal_events_once_and_queues_during_original_approval() {
     use super::super::tests::{install_native_history, ScalarEnv};
 
     let executable = PathBuf::from(
@@ -169,8 +169,9 @@ async fn packaged_worker_routes_personal_events_once_and_waits_for_original_appr
             .join("connections/accounts/7/.personal-coordination.lock"),
     )
     .await;
-    // Establish the approval state at the runtime boundary without running a
-    // model turn. The coordinator must leave that state and the reply intact.
+    // Represent an existing native conversation waiting for approval while
+    // admission is paused so both durable commands can be inspected.
+    work.thread_id = Some("00000000-0000-4000-8000-000000000001".into());
     work.interaction_status = Some("waitingForApproval".into());
     handler.upsert_local_task(work);
     let duplicate = collect(&handler, &store, role, original).await;
@@ -186,7 +187,8 @@ async fn packaged_worker_routes_personal_events_once_and_waits_for_original_appr
             .find(|action| action["arguments"]["eventIds"] == json!([reply["id"]]))?;
         assert_eq!(action["kind"], "wait_for_work", "{action}");
         assert_eq!(action["arguments"]["taskId"], work_id);
-        (action["status"] == "sending").then_some(())
+        assert_ne!(action["status"], "failed", "{action}");
+        (action["status"] == "succeeded").then_some(())
     })
     .await;
     assert_eq!(store.stand_in_actions(7).unwrap().len(), 2);
@@ -203,9 +205,13 @@ async fn packaged_worker_routes_personal_events_once_and_waits_for_original_appr
         store
             .stand_in_event(7, reply["id"].as_str().unwrap())
             .unwrap()["status"],
-        "pending"
+        "handled"
     );
-    assert_eq!(store.stand_in_messages(7, &work_id).unwrap().len(), 1);
+    let messages = store.stand_in_messages(7, &work_id).unwrap();
+    assert_eq!(messages.len(), 2);
+    assert!(messages
+        .iter()
+        .any(|message| message["id"] == "reply" && message["dispatchStatus"] == "sent"));
     assert_eq!(handler.local_task_links(true).len(), 1);
     assert_eq!(
         handler
@@ -219,11 +225,13 @@ async fn packaged_worker_routes_personal_events_once_and_waits_for_original_appr
         super::super::turns::read_runtime_turn_queue(handler.turn_queue_path.as_ref()).unwrap();
     assert_eq!(
         queued.len(),
-        1,
-        "redelivery and a waiting reply must not enqueue another turn"
+        2,
+        "the original event and its reply must each have one durable command"
     );
-    assert_eq!(queued[0].local_task_id, work_id);
-    assert_eq!(queued[0].request.extra["origin"]["askBeforeAct"], true);
+    for turn in queued {
+        assert_eq!(turn.local_task_id, work_id);
+        assert_eq!(turn.request.extra["origin"]["askBeforeAct"], true);
+    }
     worker.abort();
     assert!(worker.await.unwrap_err().is_cancelled());
 
