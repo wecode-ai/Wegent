@@ -3035,7 +3035,12 @@ async def test_device_runtime_settings_update_uses_runtime_rpc(monkeypatch):
         "method": "runtime.settings.update",
         "payload": {"maxConcurrentTasks": 4},
     }
-    assert rpc_mock.await_args_list[1].kwargs["method"] == "runtime.capacity.get"
+    assert rpc_mock.await_args_list[1].kwargs == {
+        "user_id": 7,
+        "device_id": "device-abc",
+        "method": "runtime.capacity.get",
+        "payload": {"summaryOnly": True},
+    }
 
 
 @pytest.mark.asyncio

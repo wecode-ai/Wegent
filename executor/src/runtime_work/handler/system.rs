@@ -175,24 +175,26 @@ impl RuntimeWorkRpcHandler {
     }
 
     pub(super) async fn get_runtime_capacity(&self) -> Result<Value, AppIpcError> {
+        self.runtime_capacity(false)
+    }
+
+    pub(super) fn runtime_capacity(&self, summary_only: bool) -> Result<Value, AppIpcError> {
         let scheduler = self
             .turn_scheduler
             .lock()
             .expect("runtime turn scheduler lock should not be poisoned");
-        let ids = scheduler.active_task_ids.keys().collect::<Vec<_>>();
         let mut result = serde_json::to_value(&scheduler.settings).expect("settings serialize");
-        result.as_object_mut().expect("settings object").extend(
-            json!({
-                "limit": scheduler.settings.total_limit(),
-                "active": ids.len(),
-                "active_task_ids": ids,
-                "queued": scheduler.queued_turns.len(),
-                "categories": scheduler.capacity_by_kind(),
-            })
-            .as_object()
-            .expect("capacity object")
-            .clone(),
-        );
+        let capacity = result.as_object_mut().expect("settings object");
+        capacity.insert("limit".into(), json!(scheduler.settings.total_limit()));
+        capacity.insert("active".into(), json!(scheduler.active_task_ids.len()));
+        capacity.insert("queued".into(), json!(scheduler.queued_turns.len()));
+        if !summary_only {
+            capacity.insert(
+                "active_task_ids".into(),
+                json!(scheduler.active_task_ids.keys().collect::<Vec<_>>()),
+            );
+            capacity.insert("categories".into(), scheduler.capacity_by_kind());
+        }
         Ok(result)
     }
 

@@ -3445,6 +3445,21 @@ export function createLocalAppServices(deps: LocalAppServicesDeps = {}): Workben
     }
   }
 
+  const getDeviceRuntimeSettings = async (deviceId: string) => {
+    const capacity = await request<RuntimeSettings & { active: number; queued: number }>(
+      'runtime.capacity.get',
+      { summaryOnly: true }
+    )
+    return {
+      device_id: deviceId,
+      max_concurrent_tasks: capacity.maxConcurrentTasks,
+      max_concurrent_stand_in_tasks: capacity.maxConcurrentStandInTasks,
+      max_concurrent_agent_tasks: capacity.maxConcurrentAgentTasks,
+      active_tasks: capacity.active,
+      queued_tasks: capacity.queued,
+    }
+  }
+
   const deviceApi: WorkbenchServices['deviceApi'] = {
     async listDevices() {
       try {
@@ -3472,34 +3487,17 @@ export function createLocalAppServices(deps: LocalAppServicesDeps = {}): Workben
         return [localDeviceFromStatus(fallback)]
       }
     },
-    async getRuntimeSettings(deviceId: string) {
-      const settings = await runtimeWorkApi.getRuntimeSettings()
-      return {
-        device_id: deviceId,
-        max_concurrent_tasks: settings.maxConcurrentTasks,
-        max_concurrent_stand_in_tasks: settings.maxConcurrentStandInTasks,
-        max_concurrent_agent_tasks: settings.maxConcurrentAgentTasks,
-        active_tasks: 0,
-        queued_tasks: 0,
-      }
-    },
+    getRuntimeSettings: getDeviceRuntimeSettings,
     async updateRuntimeSettings(
       deviceId: string,
       limits: Parameters<WorkbenchServices['deviceApi']['updateRuntimeSettings']>[1]
     ) {
-      const settings = await runtimeWorkApi.updateRuntimeSettings({
+      await runtimeWorkApi.updateRuntimeSettings({
         maxConcurrentTasks: limits.max_concurrent_tasks,
         maxConcurrentStandInTasks: limits.max_concurrent_stand_in_tasks,
         maxConcurrentAgentTasks: limits.max_concurrent_agent_tasks,
       })
-      return {
-        device_id: deviceId,
-        max_concurrent_tasks: settings.maxConcurrentTasks,
-        max_concurrent_stand_in_tasks: settings.maxConcurrentStandInTasks,
-        max_concurrent_agent_tasks: settings.maxConcurrentAgentTasks,
-        active_tasks: 0,
-        queued_tasks: 0,
-      }
+      return getDeviceRuntimeSettings(deviceId)
     },
     async getHomeDirectory(deviceId: string) {
       const response = await executeCommand(deviceId, {

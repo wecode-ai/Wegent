@@ -467,7 +467,9 @@ impl RuntimeWorkRpcHandler {
                 boxed_rpc(move || async move { self.update_runtime_settings(payload).await })
             }
             "runtime.capacity.get" => {
-                boxed_rpc(move || async move { self.get_runtime_capacity().await })
+                boxed_rpc(
+                    move || async move { self.runtime_capacity(payload["summaryOnly"] == true) },
+                )
             }
             "runtime.hooks.list" | "runtime.hooks.reload" => boxed_rpc(move || async move {
                 {

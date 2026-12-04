@@ -72,6 +72,54 @@ describe('createLocalAppServices', () => {
     resetLocalRuntimeChatStreamsForTests()
   })
 
+  test('reads scheduler counts for device settings and after applying a new limit', async () => {
+    const capacity = {
+      maxConcurrentTasks: 3,
+      maxConcurrentStandInTasks: 4,
+      maxConcurrentAgentTasks: 5,
+      active: 2,
+      queued: 3,
+    }
+    const request = vi
+      .fn()
+      .mockResolvedValueOnce(capacity)
+      .mockResolvedValueOnce({ maxConcurrentTasks: 6 })
+      .mockResolvedValueOnce({ ...capacity, maxConcurrentTasks: 6, active: 4, queued: 1 })
+    const { deviceApi } = createLocalAppServices({
+      request,
+      subscribe: vi.fn().mockResolvedValue(vi.fn()),
+    })
+    const response = {
+      device_id: 'device',
+      max_concurrent_tasks: 3,
+      max_concurrent_stand_in_tasks: 4,
+      max_concurrent_agent_tasks: 5,
+      active_tasks: 2,
+      queued_tasks: 3,
+    }
+    await expect(deviceApi.getRuntimeSettings('device')).resolves.toEqual(response)
+    await expect(
+      deviceApi.updateRuntimeSettings('device', { max_concurrent_tasks: 6 })
+    ).resolves.toEqual({
+      ...response,
+      max_concurrent_tasks: 6,
+      active_tasks: 4,
+      queued_tasks: 1,
+    })
+    expect(request.mock.calls).toEqual([
+      ['runtime.capacity.get', { summaryOnly: true }],
+      [
+        'runtime.settings.update',
+        {
+          maxConcurrentTasks: 6,
+          maxConcurrentStandInTasks: undefined,
+          maxConcurrentAgentTasks: undefined,
+        },
+      ],
+      ['runtime.capacity.get', { summaryOnly: true }],
+    ])
+  })
+
   test('requires a Wework cloud connection for default-market dependency installation', async () => {
     const request = vi.fn().mockResolvedValue({
       items: [

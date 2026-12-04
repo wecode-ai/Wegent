@@ -201,7 +201,11 @@ async fn runtime_capacity_rpc_reports_scheduler_truth() {
             .turn_scheduler
             .lock()
             .expect("runtime turn scheduler lock should not be poisoned");
-        scheduler.settings = RuntimeSettings::uniform(4);
+        scheduler.settings = RuntimeSettings {
+            max_concurrent_tasks: 2,
+            max_concurrent_stand_in_tasks: 4,
+            max_concurrent_agent_tasks: 6,
+        };
         scheduler.active_task_ids = HashMap::from([
             ("active-1".to_owned(), RuntimeTaskKind::Personal.into()),
             ("active-2".to_owned(), RuntimeTaskKind::Personal.into()),
@@ -228,6 +232,19 @@ async fn runtime_capacity_rpc_reports_scheduler_truth() {
         .filter_map(Value::as_str)
         .collect::<HashSet<_>>();
     assert_eq!(active_task_ids, HashSet::from(["active-1", "active-2"]));
+
+    let summary = handler
+        .handle_runtime_rpc(json!({
+            "method": "runtime.capacity.get",
+            "payload": {"summaryOnly": true},
+        }))
+        .await
+        .expect("capacity summary should be available");
+    let mut expected = capacity.clone();
+    let fields = expected.as_object_mut().unwrap();
+    fields.remove("active_task_ids");
+    fields.remove("categories");
+    assert_eq!(summary, expected);
 }
 
 #[tokio::test]

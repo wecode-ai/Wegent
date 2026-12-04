@@ -507,7 +507,7 @@ async def get_device_runtime_settings(
             user_id=current_user.id,
             device_id=device_id,
             method="runtime.capacity.get",
-            payload={},
+            payload={"summaryOnly": True},
         )
     except RuntimeRpcError as exc:
         raise HTTPException(
@@ -548,7 +548,7 @@ async def update_device_runtime_settings(
             user_id=current_user.id,
             device_id=device_id,
             method="runtime.capacity.get",
-            payload={},
+            payload={"summaryOnly": True},
         )
     except RuntimeRpcError as exc:
         raise HTTPException(
