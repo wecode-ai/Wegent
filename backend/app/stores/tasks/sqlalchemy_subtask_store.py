@@ -1686,7 +1686,6 @@ class SqlAlchemySubtaskStore(SubtaskRuntimeReads):
             db.query(SubtaskContext, attachment_data)
             .options(defer(SubtaskContext.binary_data))
             .filter(SubtaskContext.subtask_id.in_([subtask.id for subtask in subtasks]))
-            .order_by(SubtaskContext.id.asc())
         )
         contexts_by_subtask_id: dict[int, list[SubtaskContext]] = {}
         for context, data in rows:
@@ -1696,7 +1695,11 @@ class SqlAlchemySubtaskStore(SubtaskRuntimeReads):
             contexts_by_subtask_id.setdefault(context.subtask_id, []).append(context)
 
         for subtask in subtasks:
-            contexts = contexts_by_subtask_id.get(subtask.id, [])
+            # Preserve context order without asking MySQL to sort binary rows.
+            contexts = sorted(
+                contexts_by_subtask_id.get(subtask.id, []),
+                key=lambda context: context.id,
+            )
             if isinstance(subtask, Subtask):
                 set_committed_value(subtask, "contexts", contexts)
             else:
