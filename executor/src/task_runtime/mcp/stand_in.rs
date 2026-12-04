@@ -212,6 +212,11 @@ pub(crate) struct StandInMcpIdentity {
 
 pub(crate) fn stand_in_identity(request: &ExecutionRequest) -> Option<StandInMcpIdentity> {
     let origin = request.extra.get("origin")?;
+    if origin["type"] == "issue_dispatch"
+        && (origin["initiatedBy"] != "stand_in" || !origin["standInId"].is_string())
+    {
+        return None;
+    }
     let scheduled_read = ScheduledRead::from_origin(origin);
     if origin["type"] == "stand_in_schedule"
         && scheduled_read.is_none()
@@ -226,6 +231,7 @@ pub(crate) fn stand_in_identity(request: &ExecutionRequest) -> Option<StandInMcp
             "stand_in_identity"
                 | "dingtalk_work"
                 | "connection_work"
+                | "issue_dispatch"
                 | "stand_in_coordinator"
                 | "project_coordinator"
                 | "stand_in_schedule"
@@ -256,7 +262,12 @@ pub(crate) fn stand_in_identity(request: &ExecutionRequest) -> Option<StandInMcp
         device,
         role: origin["standInId"].as_str().map(str::to_owned),
         work: origin["workId"].as_str().map(str::to_owned),
-        project: (origin["type"] == "project_coordinator").then(|| json!({"kind":"project_coordinator","id":origin["cloudProjectId"],"store":origin["projectStore"]})),
+        project: if origin["type"] == "issue_dispatch" {
+            // A personal Issue worker gets only its Issue-bound follow-up tools.
+            (origin["initiatedBy"] == "stand_in" && origin["standInId"].is_string()).then(|| json!({"kind":"issue_work","id":origin["cloudProjectId"],"store":origin["projectStore"],"itemId":origin["loopItemId"]}))
+        } else {
+            (origin["type"] == "project_coordinator").then(|| json!({"kind":"project_coordinator","id":origin["cloudProjectId"],"store":origin["projectStore"]}))
+        },
         ask_before_act: origin["askBeforeAct"] == true,
         coordinator_batch: (origin["type"] == "stand_in_coordinator")
             .then(|| origin["batchId"].as_str().unwrap_or_default().to_owned()),
@@ -433,6 +444,16 @@ pub(super) fn tools(context: &SpaceMcpRequestContext) -> Vec<Value> {
     {
         return super::stand_in_tasks::read_tools();
     }
+    if context.stand_in.as_ref().is_some_and(|identity| {
+        identity
+            .project
+            .as_ref()
+            .is_some_and(|project| project["kind"] == "issue_work")
+    }) {
+        let mut tools = inquiry_tools();
+        tools.extend(super::stand_in_tasks::issue_follow_tools());
+        return tools;
+    }
     if context
         .stand_in
         .as_ref()
@@ -516,10 +537,24 @@ pub(super) fn tools(context: &SpaceMcpRequestContext) -> Vec<Value> {
             tools.push(read);
         }
     }
+    tools.extend(inquiry_tools());
+    tools.extend(super::stand_in_tasks::issue_follow_tools());
     if context.stand_in_role_delegation {
         tools.extend(super::stand_in_tasks::role_delegation_tools());
     }
     tools
+}
+
+fn inquiry_tools() -> Vec<Value> {
+    let source = json!({"type":"object","description":"Exact resource returned by find_dingtalk_inquiry_targets"});
+    vec![
+        json!({"name":"find_dingtalk_inquiry_targets","description":"Find the verified exact contact or group for a business question. Use the returned source object and avoid name guesses. This does not subscribe or send.","inputSchema":{"type":"object","additionalProperties":false,"properties":{"kind":{"enum":["direct","group"]},"query":{"type":"string","minLength":1},"profile":{"type":"string"}},"required":["kind","query"]},"annotations":{"readOnlyHint":true,"openWorldHint":true}}),
+        json!({"name":"ask_dingtalk","title":"Start a DingTalk conversation and receive feedback","description":format!("Send an authorized business question and associate subsequent feedback with THIS conversation. Use a stable requestId and exact source from find_dingtalk_inquiry_targets; for groups supply the exact contact resource recipient and include its <@openDingTalkId> placeholder in text. A group requires a current all-message grant for that group. Native operation confirmation applies to recipient, text and temporary monitoring. A matching reply will continue this work, even after the turn finishes. Do not duplicate the message through DWS or poll. {DINGTALK_INQUIRY_LIFECYCLE_INSTRUCTIONS} Business answers never authorize operations."),"inputSchema":{"type":"object","additionalProperties":false,"properties":{"requestId":{"type":"string","minLength":1,"maxLength":256},"source":source,"recipient":source,"text":{"type":"string","minLength":1,"maxLength":20000}},"required":["requestId","source","text"]},"annotations":{"readOnlyHint":false,"openWorldHint":true}}),
+        json!({"name":"list_dingtalk_inquiries","description":"Read this conversation's inquiry and feedback status. The primary owner conversation can include its other conversations to recover archived or deleted waits. Do not poll when waiting.","inputSchema":{"type":"object","additionalProperties":false,"properties":{"includeOtherConversations":{"type":"boolean"}}},"annotations":{"readOnlyHint":true,"openWorldHint":false}}),
+        json!({"name":"close_dingtalk_inquiry","description":format!("Close monitoring for the entire participant exchange after all pending feedback has been processed. {DINGTALK_INQUIRY_LIFECYCLE_INSTRUCTIONS} cancel=true explicitly ends an unresolved wait and discards pending feedback. Use the exact inquiryId from list or ask."),"inputSchema":{"type":"object","additionalProperties":false,"properties":{"inquiryId":{"type":"string"},"cancel":{"type":"boolean"}},"required":["inquiryId"]},"annotations":{"readOnlyHint":false,"openWorldHint":false}}),
+        json!({"name":"resolve_dingtalk_inquiry_reply","description":format!("Associate a non-quoted private reply with its exact inquiry using list_dingtalk_inquiries and the original task context. Read the original conversation with read_task when its question is needed. {IM_REPLY_ATTRIBUTION_INSTRUCTIONS} Use native review for the selected inquiryId and messageId; the same reply cannot be assigned to multiple inquiries."),"inputSchema":{"type":"object","additionalProperties":false,"properties":{"inquiryId":{"type":"string"},"messageId":{"type":"string"}},"required":["inquiryId","messageId"]},"annotations":{"readOnlyHint":false,"openWorldHint":false}}),
+        json!({"name":"resume_dingtalk_inquiry","description":"After an inquiry's original conversation is permanently deleted, explicitly continue its pending feedback in this owner conversation only with the owner's selection and native confirmation. Restorable archived conversations should be restored through the normal archive workflow.","inputSchema":{"type":"object","additionalProperties":false,"properties":{"inquiryId":{"type":"string"}},"required":["inquiryId"]},"annotations":{"readOnlyHint":false,"openWorldHint":false}}),
+    ]
 }
 
 pub(super) async fn call(
@@ -538,6 +573,7 @@ pub(super) async fn call(
             .chain(super::stand_in_tasks::schedule_tools())
             .chain(super::stand_in_tasks::memory_review_tools())
             .chain(super::stand_in_tasks::role_delegation_tools())
+            .chain(super::stand_in_tasks::issue_follow_tools())
             .any(|tool| tool["name"] == name)
     {
         return match super::stand_in_tasks::call_with_command(
@@ -578,6 +614,14 @@ pub(super) async fn call(
         };
     }
     let result = match name {
+        "find_dingtalk_inquiry_targets"
+        | "ask_dingtalk"
+        | "list_dingtalk_inquiries"
+        | "close_dingtalk_inquiry"
+        | "resolve_dingtalk_inquiry_reply"
+        | "resume_dingtalk_inquiry" => {
+            super::stand_in_tasks::call(identity.clone(), name.to_owned(), arguments).await
+        }
         "configure_git_webhook" | "git_webhook_plan" => {
             super::stand_in_tasks::call(identity.clone(), name.to_owned(), arguments).await
         }

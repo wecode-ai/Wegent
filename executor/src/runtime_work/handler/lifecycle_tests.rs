@@ -821,7 +821,7 @@ async fn continuation_admission_observes_a_turn_that_settled_during_preparation(
                 resume_thread_id: Some("thread-1".into()),
                 initial_thread_goal: None,
             },
-            false,
+            super::turns::StandInPermissionSource::SourcePolicy,
         )
         .await
         .unwrap();

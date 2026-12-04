@@ -4,9 +4,24 @@ use super::stand_in::settings_error;
 use super::*;
 use crate::task_runtime::personal_stand_in::IssueIntakeTrigger;
 use crate::task_runtime::personal_stand_in::{
-    stand_in_collection_connection, stand_in_connection, stand_in_identities,
+    source_provider, stand_in_collection_connection, stand_in_connection, stand_in_identities,
 };
 use crate::task_runtime::stand_in_projection::{project_visible_work, source_bindings_visible};
+
+mod feedback_attention;
+
+pub(super) fn validate_followup_issue_lifecycle(
+    issue: &Value,
+    require_active_issue: bool,
+) -> Result<(), AppIpcError> {
+    if require_active_issue && super::stand_in_issue_follow::issue_is_terminal(&issue["status"]) {
+        return Err(AppIpcError::new(
+            "issue_terminal",
+            "The linked Issue is completed or cancelled",
+        ));
+    }
+    Ok(())
+}
 
 const MAX_INTAKE_WORKERS: usize = 8;
 const INTAKE_TIMEOUT: Duration = Duration::from_secs(15);
@@ -164,6 +179,9 @@ impl RuntimeWorkRpcHandler {
             .local_task_link(&task_id(user))
             .is_some_and(|link| waits_for_user(&link)));
         state["taskId"] = json!(task_id(user));
+        state["feedbackAttention"] = self
+            .stand_in_feedback_attention(&store, user)
+            .unwrap_or_else(|error| json!({"errors":{"owner":error.code}}));
         let actions = store
             .recent_stand_in_actions(user, 30)
             .map_err(settings_error)?;
@@ -308,8 +326,38 @@ impl RuntimeWorkRpcHandler {
             .tasks
             .retain(|(owner, id), _| *owner != user || pending_ids.contains(id.as_str()));
         pending.sort_by_key(|event| intake_order(&identities, event, now));
+        let inquiries = if pending.iter().any(|event| {
+            event["kind"] == "connection"
+                && source_provider(&event["source"])
+                    == crate::task_runtime::personal_stand_in::DINGTALK_PROVIDER
+        }) {
+            self.current_dingtalk_inquiries(user)?
+        } else {
+            Vec::new()
+        };
         let mut events = Vec::new();
         for mut event in pending {
+            if event["kind"] == "connection"
+                && !inquiries.is_empty()
+                && source_provider(&event["source"])
+                    == crate::task_runtime::personal_stand_in::DINGTALK_PROVIDER
+            {
+                use super::control::connection_events::InquiryIntake;
+                match self
+                    .claim_dingtalk_inquiry_reply(&inquiries, &event)
+                    .await?
+                {
+                    InquiryIntake::Ordinary => {}
+                    InquiryIntake::AwaitingReceipt => continue,
+                    InquiryIntake::Claimed => {
+                        event["status"] = json!("handled");
+                        store
+                            .save_stand_in_event(user, &event)
+                            .map_err(settings_error)?;
+                        continue;
+                    }
+                }
+            }
             event = self.resolve_connection_event_binding(&event, &identities);
             let result = if self.intake_uses_cloud(&event) {
                 let Some(result) = self
@@ -940,7 +988,24 @@ impl RuntimeWorkRpcHandler {
         role: &Value,
         link: &RuntimeTaskLink,
     ) -> Result<(), AppIpcError> {
+        self.validate_followup_role_for_issue_lifecycle(store, user, role, link, false)
+            .await
+    }
+
+    pub(super) async fn validate_followup_role_for_issue_lifecycle(
+        &self,
+        store: &LocalTaskStore,
+        user: i64,
+        role: &Value,
+        link: &RuntimeTaskLink,
+        require_active_issue: bool,
+    ) -> Result<(), AppIpcError> {
         let origin = &link.runtime_handle["origin"];
+        if origin["type"] == "issue_dispatch" && origin["feedbackScope"].is_string() {
+            return self
+                .validate_passive_comment_followup(store, user, role, origin, require_active_issue)
+                .await;
+        }
         if origin["type"] == "stand_in_task" {
             if role["id"] != "@primary" || origin["userId"] != user {
                 return Err(AppIpcError::new(
@@ -1032,7 +1097,7 @@ impl RuntimeWorkRpcHandler {
                 _ => None,
             };
             let config = if independent {
-                super::stand_in_personal_issues::personal_issue_role(role, user)
+                super::stand_in_personal_issues::personal_issue_followup_role(role, user)
             } else {
                 self.issue_intake_roles(
                     std::slice::from_ref(role),
@@ -1055,6 +1120,7 @@ impl RuntimeWorkRpcHandler {
                 AppIpcError::new("permission_denied", message)
             })?;
             let mut issue = self.read_stand_in_issue(store, user, origin).await?;
+            validate_followup_issue_lifecycle(&issue, require_active_issue)?;
             if kind == "local" {
                 issue["tags"] = issue["metadata"]["tags"].clone();
             }

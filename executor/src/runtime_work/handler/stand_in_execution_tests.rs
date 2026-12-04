@@ -50,6 +50,22 @@ async fn accepted_local_task_repairs_only_its_existing_pending_binding() {
         Some(false)
     );
     assert_eq!(handler.local_task_link(&task_id).unwrap().status, "done");
+    let mut comment = config.clone();
+    comment["triggerCommentId"] = json!("new-comment");
+    handler
+        .accept_stand_in_assignment(
+            &comment,
+            &issue,
+            &json!({"humanAssignmentId":"mention:new-comment","triggerCommentId":"new-comment"}),
+        )
+        .await
+        .unwrap();
+    let binding_after_comment = store.find_user_task_binding("mac", &task_id).unwrap();
+    assert_eq!(
+        binding_after_comment.human_assignment_id.as_deref(),
+        Some("human")
+    );
+    assert_eq!(binding_after_comment.stand_in_pending, Some(false));
     store
         .unbind_task("mac", &task_id, issue["id"].as_str())
         .unwrap();

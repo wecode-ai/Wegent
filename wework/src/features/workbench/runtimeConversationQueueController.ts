@@ -87,7 +87,21 @@ class RuntimeConversationQueueController {
     const token = Symbol('runtime-task-queue')
     this.bindings.set(token, dependencies)
     this.useDependencies(dependencies)
-    this.unsubscribeConversation ??= subscribeRuntimeConversation(this.address, this.schedule)
+    this.unsubscribeConversation ??= subscribeRuntimeConversation(
+      this.address,
+      (_action, coalesced) => {
+        // Streaming content does not change an attached, empty queue.
+        if (
+          coalesced &&
+          this.bindings.size > 0 &&
+          this.inFlight.size === 0 &&
+          !this.pendingResume &&
+          this.messages().length === 0
+        )
+          return
+        this.schedule()
+      }
+    )
     this.log('queue-controller-attached', null)
     this.schedule()
     return () => {
