@@ -28,6 +28,13 @@ export async function createDesktopScenario(options) {
       const rpc = (method, params) => requestExecutor(control, method, params, uiTimeoutMs)
       const click = testId =>
         control.command('clickWhenEnabled', scoped(`[data-testid="${testId}"]`), { visible: true })
+      const openDelivery = async deliveryId => {
+        const testId = `todo-detail-open-delivery-${deliveryId}`
+        const entry = scoped(`[data-testid="${testId}"]`)
+        await control.command('waitFor', entry, { timeoutMs: uiTimeoutMs })
+        await control.command('scrollIntoView', entry)
+        await click(testId)
+      }
       const fill = (testId, value) =>
         control.command('fill', scoped(`[data-testid="${testId}"]`), { value })
       await ensureExperimentalFeaturesEnabled(control)
@@ -68,7 +75,7 @@ export async function createDesktopScenario(options) {
       const card = scoped(`[data-testid="cloud-todo-card-${issue.id}"]`)
       await control.command('waitFor', card, { text: issue.title })
       await control.command('click', card)
-      await click(`todo-detail-open-delivery-${delivery.id}`)
+      await openDelivery(delivery.id)
       await control.command('waitFor', panel, { text: '原交付标题' })
       await click('delivery-edit')
       await fill('delivery-edit-title', '修订交付标题')
@@ -140,7 +147,7 @@ export async function createDesktopScenario(options) {
       await reloadMainWindow(control)
       await control.command('waitFor', card, { text: issue.title })
       await control.command('click', card)
-      await click(`todo-detail-open-delivery-${delivery.id}`)
+      await openDelivery(delivery.id)
       await control.command('waitFor', panel, { text: '并发保存的备注' })
       await click('todo-detail-delivery-close')
       await cloud.verify(control)
