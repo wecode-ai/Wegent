@@ -12,7 +12,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 from fastapi import HTTPException
-from sqlalchemy import event
+from sqlalchemy import create_mock_engine, event
 from sqlalchemy.dialects import mysql
 from sqlalchemy.orm import Session
 
@@ -57,7 +57,7 @@ def test_assignment_history_query_does_not_require_a_named_mysql_index(
     for_update: bool,
 ) -> None:
     with (
-        Session() as db,
+        Session(bind=create_mock_engine("mysql+pymysql://", lambda *_: None)) as db,
         patch("sqlalchemy.orm.Query.all", autospec=True, return_value=[]) as read,
     ):
         assert (
@@ -80,6 +80,8 @@ def test_assignment_history_query_does_not_require_a_named_mysql_index(
     if for_update:
         where_clause = statement.split("WHERE ", 1)[1].split(" ORDER BY", 1)[0]
         assert where_clause == "loop_items.loop_item_id IN ('issue-with-history')"
+    else:
+        assert "loop_items.has_assignment_event = 1" in statement
 
 
 @pytest.mark.parametrize(

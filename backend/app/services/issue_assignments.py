@@ -555,19 +555,13 @@ class IssueAssignmentService:
         query = query.filter(loop_datetime_is_unset(LoopItemComment.deleted_at))
         if db.get_bind().dialect.name == "mysql":
             # The materialized index key uses the same JSON comparison as this read.
-            return (
-                query.with_hint(
-                    LoopItemComment,
-                    "FORCE INDEX (idx_issue_assignment_flag)",
-                    "mysql",
-                )
-                .filter(literal_column("loop_items.has_assignment_event") == 1)
-                .all()
+            query = query.filter(literal_column("loop_items.has_assignment_event") == 1)
+        else:
+            query = query.filter(
+                LoopItemComment.metadata_json["event_type"].as_string()
+                == ASSIGNMENT_EVENT_TYPE
             )
-        return query.filter(
-            LoopItemComment.metadata_json["event_type"].as_string()
-            == ASSIGNMENT_EVENT_TYPE
-        ).all()
+        return query.all()
 
     def _reduce_events(
         self, comments: list[LoopItemComment]
