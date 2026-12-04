@@ -98,7 +98,7 @@ export function StandInHomeWorkspace(props: Props) {
   const runningCount = items.filter(item => standInState(item).status === 'running').length
   const pendingCount = props.collaborationWork?.pendingIssues.length ?? 0
   const roleName = (id: string) =>
-    id === '@primary' || id === 'default'
+    id === '@primary'
       ? t('personalHome.assistantRole')
       : settings.roles.find(role => role.id === id)?.name || t('personalHome.otherRole')
   const openTask = (address: RuntimeTaskAddress, title: string) => {

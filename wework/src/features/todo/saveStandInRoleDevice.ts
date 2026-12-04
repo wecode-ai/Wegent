@@ -148,6 +148,7 @@ export async function saveStandInRoleDevice(
           enabled: role.enabled,
           executionDeviceId: targetDevice,
         })
+    // A fresh assistant applies its creation settings on activation. Transfers reset them.
     const result = await api.personalSave(
       userId,
       {
@@ -159,12 +160,13 @@ export async function saveStandInRoleDevice(
                 ...row,
                 enabled: role.enabled,
                 connections,
+                ...(previous ? {} : { taskPermissions: role.taskPermissions }),
               }
             : row
         ),
       },
       targetDevice,
-      role.id,
+      previous ? role.id : undefined,
       copying ? { kind: 'update', roleId: role.id } : input.definitionChange
     )
     return result.roles.find(row => row.id === role.id)!

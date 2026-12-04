@@ -181,6 +181,7 @@ function StandInSettingsEditor({
       ? role.executionDeviceId !== previousRole.executionDeviceId
       : role.executionDeviceId !== draft?.executionDeviceId &&
         role.executionDeviceId !== state.loadedDeviceId)
+  const resettingTaskPermissions = Boolean(changingDevice && previousRole)
   const executionDeviceId = role?.executionDeviceId ?? draft?.executionDeviceId
   const [scheduleDirty, setScheduleDirty] = useState(false)
   const [scheduleEditorOpen, setScheduleEditorOpen] = useState(false)
@@ -713,8 +714,8 @@ function StandInSettingsEditor({
                   services={services}
                 />
                 <StandInTaskPermissionSettings
-                  value={changingDevice ? undefined : role.taskPermissions}
-                  disabled={saving || Boolean(changingDevice)}
+                  value={resettingTaskPermissions ? undefined : role.taskPermissions}
+                  disabled={saving || resettingTaskPermissions}
                   onChange={taskPermissions =>
                     updateRole(role.id, current => ({ ...current, taskPermissions }))
                   }
@@ -730,7 +731,7 @@ function StandInSettingsEditor({
                 />
                 <p className="text-xs text-text-secondary">
                   {t(
-                    changingDevice
+                    resettingTaskPermissions
                       ? 'standIn.personal.device_change_permissions_help'
                       : 'standIn.personal.device_change_help'
                   )}

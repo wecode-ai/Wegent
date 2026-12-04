@@ -506,18 +506,19 @@ describe('ProjectIssueTable', () => {
   })
 
   it('uses an archive icon and archives all eligible selected issues', () => {
-    const completedIssue = {
+    const readOnlyIssue = {
       ...issue,
-      status: 'completed',
+      id: 'read-only',
+      can_edit: false,
     } satisfies CollaborationIssue
     const onDelete = vi.fn()
     const onBulkDelete = vi.fn()
     act(() => {
       root.render(
         <ProjectIssueTable
-          issues={[completedIssue, secondIssue]}
+          issues={[issue, secondIssue, readOnlyIssue]}
           assignmentsByIssueId={{
-            [completedIssue.id]: [assignment],
+            [issue.id]: [assignment],
             [secondIssue.id]: [secondAssignment],
           }}
           emptyLabel="Empty"
@@ -528,7 +529,6 @@ describe('ProjectIssueTable', () => {
           actionsLabel="Actions"
           deleteLabel="Archive issue"
           batchDeleteLabel="Archive selected"
-          canDelete={candidate => candidate.status === 'completed'}
           onDelete={onDelete}
           onBulkDelete={onBulkDelete}
           onOpen={vi.fn()}
@@ -537,13 +537,16 @@ describe('ProjectIssueTable', () => {
     })
 
     const archive = container.querySelector(
-      `[data-testid="collaboration-issue-table-delete-${completedIssue.id}"]`
+      `[data-testid="collaboration-issue-table-delete-${issue.id}"]`
     ) as HTMLButtonElement
     expect(archive.textContent).toBe('')
     expect(archive.querySelector('svg')).not.toBeNull()
     expect(archive.title).toBe('Archive issue')
     act(() => archive.click())
-    expect(onDelete).toHaveBeenCalledWith(completedIssue)
+    expect(onDelete).toHaveBeenCalledWith(issue)
+    expect(
+      container.querySelector(`[data-testid="collaboration-issue-table-delete-${readOnlyIssue.id}"]`)
+    ).toBeNull()
 
     const selectAll = container.querySelector(
       '[data-testid="collaboration-issue-table-select-all"]'
@@ -554,6 +557,6 @@ describe('ProjectIssueTable', () => {
     ) as HTMLButtonElement
     expect(bulkArchive.disabled).toBe(false)
     act(() => bulkArchive.click())
-    expect(onBulkDelete).toHaveBeenCalledWith([completedIssue])
+    expect(onBulkDelete).toHaveBeenCalledWith([issue, secondIssue])
   })
 })

@@ -1,6 +1,7 @@
 //! Conversation-generated settings remain drafts until an explicit host confirmation.
 use super::personal_stand_in::read_personal;
 use super::*;
+use std::collections::HashMap;
 
 fn proposal_key(user: i64, role: Option<&str>) -> String {
     format!(
@@ -30,7 +31,7 @@ pub(super) fn manual_proposal_on(
     Ok(proposal)
 }
 
-fn preserve_owner_choices(before: &Value, draft: &mut Value) {
+fn preserve_owner_choices(before: &Value, draft: &mut Value, accepted: bool) {
     const OWNER_CHOICES: &[&str] = &[
         "selfLearningEnabled",
         "taskPermissions",
@@ -58,11 +59,20 @@ fn preserve_owner_choices(before: &Value, draft: &mut Value) {
     } else if let Some(primary) = draft.get_mut("primary") {
         preserve(&before["primary"], primary);
     }
+    let prior_roles: HashMap<_, _> = before["roles"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|role| role["id"].as_str().map(|id| (id, role)))
+        .collect();
     for role in draft["roles"].as_array_mut().into_iter().flatten() {
-        let previous = before["roles"]
-            .as_array()
-            .and_then(|roles| roles.iter().find(|row| row["id"] == role["id"]));
+        let id = role["id"].as_str();
+        let previous = id.and_then(|id| prior_roles.get(id).copied());
+        let create = accepted && id.is_some() && previous.is_none();
         preserve(previous.unwrap_or(&Value::Null), role);
+        if create && role.get("migrationSource").is_none() {
+            role["taskPermissions"] = json!({"permissionMode":"full-access"});
+        }
     }
 }
 
@@ -122,7 +132,7 @@ impl LocalTaskStore {
         let mut guard = self.connection()?;
         let connection = guard.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let previous = read_personal(&connection, user, device)?;
-        preserve_owner_choices(&previous, &mut settings);
+        preserve_owner_choices(&previous, &mut settings, false);
         if let Some(role) = role {
             let other_roles = |settings: &Value| {
                 settings["roles"].as_array().map(|rows| {
@@ -207,7 +217,7 @@ impl LocalTaskStore {
         let previous = read_personal(&connection, user, device)?;
         let saved = if accept {
             let mut next = prepared.unwrap_or_else(|| proposal["settings"].clone());
-            preserve_owner_choices(&previous, &mut next);
+            preserve_owner_choices(&previous, &mut next, true);
             self.save_personal_stand_in_on(
                 &connection,
                 user,
@@ -388,6 +398,11 @@ mod tests {
             .resolve_stand_in_proposal(7, "mac", proposal["id"].as_str().unwrap(), true, None)
             .unwrap();
         assert_eq!(saved["roles"].as_array().unwrap().len(), 2);
+        assert!(saved["roles"][0].get("taskPermissions").is_none());
+        assert_eq!(
+            saved["roles"][1]["taskPermissions"],
+            json!({"permissionMode":"full-access"})
+        );
         assert_eq!(
             saved["roles"][0]["collaboration"],
             previous["roles"][0]["collaboration"]
