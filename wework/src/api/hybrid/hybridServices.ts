@@ -352,6 +352,18 @@ function cloudDeviceIdFromData(data?: Record<string, unknown> | null): string | 
   return stringField(address, 'deviceId') ?? stringField(address, 'device_id')
 }
 
+function isTeamContinuation(data: RuntimeSendRequest): boolean {
+  const teamId = recordValue(data.address.runtimeHandle?.wegentTeam).id
+  return (
+    typeof teamId === 'number' &&
+    Number.isSafeInteger(teamId) &&
+    teamId > 0 &&
+    !data.action &&
+    !data.requestUserInputResponse &&
+    !data.request_user_input_response
+  )
+}
+
 function projectCloudRuntimeEventDeviceId(
   event: LocalExecutorEvent,
   devices: DeviceInfo[]
@@ -727,6 +739,14 @@ export function createHybridWorkbenchServices(
       ...runtimeRpcApi,
       createRuntimeTask: createThroughRelay(runtimeRpcApi.createRuntimeTask),
       guideRuntimeTask: guideThroughRelay(runtimeRpcApi.guideRuntimeTask),
+      sendRuntimeMessage: data =>
+        isTeamContinuation(data)
+          ? cloudServices.runtimeWorkApi!.sendRuntimeMessage(data)
+          : runtimeRpcApi.sendRuntimeMessage(data),
+      interruptAndSendRuntimeMessage: data =>
+        isTeamContinuation(data)
+          ? cloudServices.runtimeWorkApi!.interruptAndSendRuntimeMessage(data)
+          : runtimeRpcApi.interruptAndSendRuntimeMessage(data),
     }
     cloudRuntimeApis.set(logicalDeviceId, { isAppDevice, api })
     return api

@@ -5915,11 +5915,29 @@ def test_runtime_address_team_binding_is_additive() -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("executor_binding", "submitted_team", "effective_team", "rejected"),
+    [
+        ({"wegentTeamId": 42}, None, 42, False),
+        ({"wegentTeamId": 42}, 42, 42, False),
+        ({"wegentTeamId": 42}, 17, None, True),
+        ({"wegentTeamId": None}, 17, None, True),
+        ({"wegentTeamId": None}, None, None, False),
+        ({}, 42, 42, False),
+    ],
+)
 async def test_send_preserves_desktop_task_binding_and_compiles_continuation(
     monkeypatch,
-    runtime_send_history,
+    executor_binding,
+    submitted_team,
+    effective_team,
+    rejected,
 ):
-    from app.schemas.runtime_work import RuntimeSendRequest, RuntimeTaskAddress
+    from app.schemas.runtime_work import (
+        RuntimeSendRequest,
+        RuntimeTaskAddress,
+        RuntimeTranscriptResponse,
+    )
     from app.services import runtime_work_service as service
 
     compiled = SimpleNamespace(new_session=True, to_dict=lambda: {"new_session": False})
@@ -5932,34 +5950,52 @@ async def test_send_preserves_desktop_task_binding_and_compiles_continuation(
     monkeypatch.setattr(service, "_ensure_owned_device", lambda *args: None)
     monkeypatch.setattr(service, "_touch_workspace_mapping", lambda *args: None)
     monkeypatch.setattr(service, "_build_runtime_execution_request", compile_request)
-    rpc = AsyncMock(return_value={"accepted": True, "taskId": "original-task"})
-    monkeypatch.setattr(service.runtime_rpc_service, "call", rpc)
-    handle = {"wegentTeam": {"id": 42}}
-
-    await service.send_runtime_message(
-        db=None,
-        user_id=7,
-        request=RuntimeSendRequest(
-            address=RuntimeTaskAddress(
-                deviceId="device-1",
+    monkeypatch.setattr(
+        service,
+        "get_runtime_transcript",
+        AsyncMock(
+            return_value=RuntimeTranscriptResponse(
                 taskId="original-task",
                 workspacePath="/project",
-                runtimeHandle=handle,
-            ),
-            message="continue",
+                runtime="codex",
+                turns=[],
+                **executor_binding,
+            )
         ),
     )
+    rpc = AsyncMock(return_value={"accepted": True, "taskId": "original-task"})
+    monkeypatch.setattr(service.runtime_rpc_service, "call", rpc)
+    request = RuntimeSendRequest(
+        address=RuntimeTaskAddress(
+            deviceId="device-1",
+            taskId="original-task",
+            workspacePath="/client-path",
+            runtimeHandle=(
+                {"wegentTeam": {"id": submitted_team}} if submitted_team else None
+            ),
+        ),
+        message="continue",
+    )
 
+    if rejected:
+        with pytest.raises(HTTPException) as error:
+            await service.send_runtime_message(db=None, user_id=7, request=request)
+        assert error.value.status_code == 409
+        assert not compile_calls
+        rpc.assert_not_awaited()
+        return
+
+    await service.send_runtime_message(db=None, user_id=7, request=request)
     assert len(compile_calls) == 1
     intent = compile_calls[0]
-    assert intent.wegent_team_id == 42
+    assert intent.wegent_team_id == effective_team
     assert intent.local_task_id == "original-task"
     assert intent.workspace_path == "/project"
     assert intent.new_session is False
     assert compiled.new_session is False
     assert rpc.await_args.kwargs["method"] == "runtime.tasks.send"
     assert rpc.await_args.kwargs["payload"]["runtimeHandle"] == {
-        **handle,
+        **({"wegentTeam": {"id": effective_team}} if effective_team else {}),
         "runtime": "codex",
         "origin": None,
         "cloudProjectId": None,

@@ -39,6 +39,17 @@ async def resolve_continuation_address(
     if history.local_task_id != address.local_task_id or not history.workspace_path:
         raise HTTPException(502, "Runtime returned a different continuation identity")
     handle = dict(address.runtime_handle or {})
+    # Current Executors attest the Team, including an explicit null for an
+    # unbound conversation. Older Executors omit this field.
+    if "wegent_team_id" in history.model_fields_set:
+        submitted_team = handle.pop("wegentTeam", None)
+        if submitted_team is not None and (
+            not isinstance(submitted_team, dict)
+            or submitted_team.get("id") != history.wegent_team_id
+        ):
+            raise HTTPException(409, "Requested Team does not match the conversation")
+        if history.wegent_team_id is not None:
+            handle["wegentTeam"] = {"id": history.wegent_team_id}
     handle.update(runtime=history.runtime, origin=history.origin)
     handle.pop("personalRuntimeControl", None)
     if history.personal_runtime_control:

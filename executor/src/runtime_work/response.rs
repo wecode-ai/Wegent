@@ -1136,6 +1136,21 @@ pub(crate) fn runtime_handle_list_summary_map(runtime_handle: &Value) -> Map<Str
                 .collect()
         })
         .unwrap_or_default();
+    // Older Backend-created conversations recorded the Team in the execution
+    // profile. Publish the same narrow binding as the explicit handle.
+    let team_id = runtime_handle["wegentTeam"]["id"]
+        .as_i64()
+        .filter(|id| *id > 0)
+        .or_else(|| {
+            runtime_handle
+                .get("executionRequest")
+                .or_else(|| runtime_handle.get("execution_request"))?["team_id"]
+                .as_i64()
+                .filter(|id| *id > 0)
+        });
+    if let Some(team_id) = team_id {
+        summary.insert("wegentTeam".into(), json!({"id": team_id}));
+    }
     if let Some(state) = runtime_handle.get("personalPipeline") {
         let count = state["members"]
             .as_array()

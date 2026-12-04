@@ -613,6 +613,9 @@ class RuntimeTranscriptResponse(BaseModel):
     )
     running: Optional[bool] = None
     origin: Optional[dict[str, Any]] = None
+    wegent_team_id: Optional[int] = Field(
+        default=None, alias="wegentTeamId", exclude=True, strict=True, gt=0
+    )
     personal_runtime_control: bool = Field(
         default=False, alias="personalRuntimeControl", exclude=True
     )

@@ -22,6 +22,7 @@ impl RuntimeWorkRpcHandler {
             "workspacePath": link.workspace_path,
             "runtime": link.runtime,
             "origin": link.runtime_handle.get("origin"),
+            "wegentTeamId": link.runtime_handle["wegentTeam"]["id"].as_i64().filter(|id| *id > 0),
             "personalRuntimeControl": link.runtime_handle["personalRuntimeControl"] == true,
             "turns": [],
             "messages": [],

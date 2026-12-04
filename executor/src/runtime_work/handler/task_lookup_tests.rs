@@ -48,8 +48,13 @@ async fn continuation_identity_rejects_archived_and_deleted_tasks() {
 
 #[tokio::test]
 async fn continuation_identity_uses_metadata_while_history_workers_are_saturated() {
-    for runtime in ["codex", "claude_code"] {
-        let (handler, root) = isolated_runtime_work_handler(&format!("identity-{runtime}"));
+    for (runtime, binding, team_id, expected_team) in [
+        ("codex", json!({"id": 42}), 99, json!(42)),
+        ("claude_code", Value::Null, 42, json!(42)),
+        ("codex", Value::Null, 0, Value::Null),
+    ] {
+        let (handler, root) =
+            isolated_runtime_work_handler(&format!("identity-{runtime}-{team_id}"));
         let origin = json!({"type":"project_task","cloudProjectId":"project","loopItemId":"issue"});
         handler.upsert_local_task(RuntimeTaskLink {
             local_task_id: "task-1".into(),
@@ -57,7 +62,8 @@ async fn continuation_identity_uses_metadata_while_history_workers_are_saturated
             workspace_path: "/original/workspace".into(),
             runtime_handle: json!({
                 "origin": origin,
-                "executionRequest": {"system_prompt":"private profile"},
+                "wegentTeam": binding,
+                "executionRequest": {"team_id":team_id,"system_prompt":"private profile"},
                 "messages": [{"content":"private transcript"}]
             }),
             ..RuntimeTaskLink::default()
@@ -74,7 +80,7 @@ async fn continuation_identity_uses_metadata_while_history_workers_are_saturated
                 json!({
                     "taskId":"task-1","identityOnly":true,"transcriptProtocolVersion":2,
                     "workspacePath":"/forged","threadId":"forged",
-                    "runtimeHandle":{"origin":{"cloudProjectId":"forged"}}
+                    "runtimeHandle":{"origin":{"cloudProjectId":"forged"},"wegentTeam":{"id":100}}
                 }),
             )
             .await
@@ -84,6 +90,7 @@ async fn continuation_identity_uses_metadata_while_history_workers_are_saturated
         assert_eq!(result["workspacePath"], "/original/workspace");
         assert_eq!(result["runtime"], runtime);
         assert_eq!(result["origin"], origin);
+        assert_eq!(result["wegentTeamId"], expected_team);
         assert_eq!(result["turns"], json!([]));
         assert_eq!(result["messages"], json!([]));
         assert!(!result.to_string().contains("private"));
