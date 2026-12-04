@@ -27,6 +27,7 @@ import { openStandInSettings } from '../modules/stand-in-profile-navigation.mjs'
 import { createWelcomeMaterialStories } from '../modules/stand-in-welcome-materials.mjs'
 import { createMeetingUserStory } from '../modules/stand-in-meeting-user-story.mjs'
 import { STORY_CHAT, STORY_USER, storyUntil } from '../modules/stand-in-source-story-evidence.mjs'
+import { CLOUD_MODEL_CASES } from '../modules/shared.mjs'
 
 const { examples, manage_example_prompt: manageExample } = JSON.parse(
   readFileSync(new URL('../../../src/i18n/locales/zh-CN/common.json', import.meta.url), 'utf8')
@@ -234,12 +235,15 @@ export function createDesktopScenario(options) {
     return call(body, 'propose_profile', proposal, 'welcome-add')
   }
 
-  async function verifyDingTalk(control, model) {
+  async function verifyDingTalk(control, cloudModel) {
     await chooseExample(control, 'dingtalk_reply')
     await captureScreenshot(control, '02-dingtalk-editable-draft.png')
     const before = await storyUntil(
       () => load(control),
-      settings => settings.primary?.model?.model_id === model.model_id,
+      settings =>
+        settings.primary?.model?.source === 'cloud' &&
+        settings.primary.model.cloud_model?.name === cloudModel.name &&
+        settings.primary.model.model_id === cloudModel.modelId,
       uiTimeoutMs,
       'Selecting the first template must prepare the default assistant model'
     )
@@ -739,7 +743,11 @@ export function createDesktopScenario(options) {
         await chooseExample(control, id)
         await control.command('fill', input, { value: '' })
       }
-      await verifyDingTalk(control, model)
+      const cloudDefault = CLOUD_MODEL_CASES.find(entry => entry.protocol === 'responses')
+      await verifyDingTalk(control, {
+        name: cloudDefault.optionIds[0],
+        modelId: cloudDefault.modelId,
+      })
 
       await meeting.verify(control, model)
       await materialStories.verify(control, model, async (control, id) => {

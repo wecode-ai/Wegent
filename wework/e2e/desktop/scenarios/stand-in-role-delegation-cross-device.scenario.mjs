@@ -9,6 +9,7 @@ import { ensureExperimentalFeaturesEnabled } from '../modules/preferences-automa
 import { readMcpToolOutput } from '../modules/mcp-tool-results.mjs'
 import { CLOUD_DEVICE_ID, fetchJson, waitForLogPattern } from '../modules/shared.mjs'
 import { storyUntil } from '../modules/stand-in-source-story-evidence.mjs'
+import { standInRemoteFollowup } from '../modules/stand-in-remote-followup.mjs'
 import {
   assistantMessage,
   createSse,
@@ -59,6 +60,7 @@ export function createDesktopScenario({
   workbenchReadyTimeoutMs,
 }) {
   const cloudTeam = createCloudTeamMemberStory()
+  const remoteFollowup = standInRemoteFollowup(CLOUD_DEVICE_ID)
   let cloud
   let roleId
   let taskId
@@ -100,6 +102,11 @@ export function createDesktopScenario({
       }
       const input = Array.isArray(body.input) ? body.input : []
       const latest = JSON.stringify(input.filter(item => item.role === 'user').at(-1) ?? '')
+      const followupEvents = remoteFollowup.model(body, latest)
+      if (followupEvents) {
+        reply(response, followupEvents)
+        return true
+      }
       const cloudTeamEvents = cloudTeam.model(body, latest)
       if (cloudTeamEvents) {
         reply(response, cloudTeamEvents)
@@ -597,6 +604,18 @@ export function createDesktopScenario({
       assert.ok(answers.includes(REWORK_RESULT))
       await expandDelegation()
       await captureScreenshot(control, '08-cross-device-prerequisite-retry-result.png', ROOT)
+      await remoteFollowup.verify({
+        remote,
+        async send(value) {
+          await control.command('fill', input, { value })
+          await control.command('clickWhenEnabled', `${CHAT} ${testId('send-message-button')}`)
+        },
+        waitForReply: text =>
+          control.command('waitFor', `${CHAT} ${testId('assistant-message-content')}`, {
+            text,
+            timeoutMs: modelResponseTimeoutMs,
+          }),
+      })
       assert.ok(!(await control.command('getText', CHAT)).includes(TEAM_RESULT))
       await click('stand-in-teams-open')
       await click(`stand-in-team-open-${sourceTeam.id}`)

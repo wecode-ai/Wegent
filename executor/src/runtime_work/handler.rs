@@ -1379,17 +1379,30 @@ impl RuntimeWorkRpcHandler {
             request.clear_backend_credentials();
             return;
         }
-        self.rewrite_model_gateway_backend(request);
         let connection = match self.backend_connection_snapshot() {
-            Ok(Some(connection)) => connection,
-            Ok(None) => return,
+            Ok(connection) => connection,
             Err(error) => {
                 log_executor_event(
                     "backend connection snapshot failed",
                     &[("error", error.message)],
                 );
-                return;
+                None
             }
+        };
+        // A saved assistant execution profile keeps its model route without its bearer.
+        if let Some(connection) = connection.as_ref() {
+            runner_cloud_models::restore_stand_in_gateway_credential(request, connection);
+        }
+        let gateway_backend = connection
+            .as_ref()
+            .map(|connection| connection.backend_url.as_str())
+            .filter(|url| !url.trim().is_empty())
+            .map(str::to_owned)
+            .or_else(|| crate::agents::request_backend_url(request))
+            .unwrap_or_default();
+        crate::agents::bind_backend_model_gateway(request, &gateway_backend);
+        let Some(connection) = connection else {
+            return;
         };
         if connection.backend_url.trim().is_empty() || connection.auth_token.trim().is_empty() {
             return;
@@ -1462,27 +1475,6 @@ impl RuntimeWorkRpcHandler {
             .lock()
             .expect("runtime model config map lock should not be poisoned")
             .remove(local_task_id);
-    }
-
-    /// Bind the cloud-model gateway to the backend this device reaches.
-    ///
-    /// The connection snapshot is unavailable before the device finishes
-    /// connecting, so fall back to the request's own backend URL (environment,
-    /// payload, or task API domain) and leave the gateway untouched when
-    /// neither source yields a reachable address.
-    fn rewrite_model_gateway_backend(&self, request: &mut ExecutionRequest) {
-        let snapshot_backend_url = self
-            .backend_connection_snapshot()
-            .ok()
-            .flatten()
-            .map(|connection| connection.backend_url)
-            .unwrap_or_default();
-        let backend_url = if snapshot_backend_url.trim().is_empty() {
-            crate::agents::request_backend_url(request).unwrap_or_default()
-        } else {
-            snapshot_backend_url
-        };
-        crate::agents::bind_backend_model_gateway(request, &backend_url);
     }
 
     fn dispatch<'a>(
