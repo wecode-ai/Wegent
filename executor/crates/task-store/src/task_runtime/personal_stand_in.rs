@@ -842,6 +842,38 @@ impl LocalTaskStore {
         Ok(settings)
     }
 
+    /// Read an explicit grant from the indexed account record.
+    pub fn stored_assistant_task_permissions(
+        &self,
+        user: i64,
+        role_id: &str,
+    ) -> Result<Option<(StandInTaskPermissions, Option<String>)>, TaskRuntimeError> {
+        let connection = self.connection()?;
+        let Some(row) = get_item_from(&connection, &personal_key(user), "personal_stand_in")?
+        else {
+            return Ok(None);
+        };
+        let settings = row.metadata;
+        let role = if role_id == "@primary" {
+            settings.get("primary")
+        } else {
+            settings["roles"]
+                .as_array()
+                .and_then(|roles| roles.iter().find(|role| role["id"] == role_id))
+        };
+        Ok(role
+            .filter(|role| role["enabled"] == true)
+            .and_then(|role| {
+                let permissions =
+                    StandInTaskPermissions::deserialize(&role["taskPermissions"]).ok()?;
+                let device = role["executionDeviceId"]
+                    .as_str()
+                    .or_else(|| settings["executionDeviceId"].as_str())
+                    .map(str::to_owned);
+                Some((permissions, device))
+            }))
+    }
+
     /// Preserve configured role routes while authenticating learning and delivery evidence.
     pub fn configured_personal_stand_in(
         &self,
