@@ -347,6 +347,8 @@ export function createIssueDetailProperties(model: IssueDetailModel) {
       includeUnset={selectedStatus === ''}
     />
   )
+  const priorityLabels = issuePriorityLabels(t)
+  const priorityLabel = priorityLabels[priority]
   const prioritySelect = (
     <IssueDetailPrioritySelect
       testId={
@@ -360,8 +362,11 @@ export function createIssueDetailProperties(model: IssueDetailModel) {
       }
       onChange={setPriority}
       disabled={!editable}
-      className={overlayControlClass}
-      labels={issuePriorityLabels(t)}
+      appearance={workspacePanel ? 'property' : undefined}
+      density={workspacePanel ? 'compact' : undefined}
+      className={workspacePanel ? undefined : overlayControlClass}
+      triggerContent={workspacePanel ? <span className="truncate">{priorityLabel}</span> : undefined}
+      labels={priorityLabels}
     />
   )
   const assigneeValue = (
@@ -582,7 +587,7 @@ export function createIssueDetailProperties(model: IssueDetailModel) {
         priorityBadgeClasses[priority]
       )}
     >
-      {t(`todo.priority_${priority}`, priority)}
+      {priorityLabel}
     </span>
   )
   const collaboratorPreview = collaborators.slice(0, 2)
@@ -885,7 +890,7 @@ export function createIssueDetailProperties(model: IssueDetailModel) {
     scheduleRangeControl,
     statusValue,
     issueSecurityLabel,
-    priorityValue,
+    priorityLabel,
     collaboratorPreview,
     statusChip,
     statusHistoryTrigger,

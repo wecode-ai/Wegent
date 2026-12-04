@@ -136,7 +136,7 @@ export function IssueDetailDocumentView({ model }: { model: IssueDetailViewModel
     notificationSaveLabels,
     scheduleRangeControl,
     statusValue,
-    priorityValue,
+    priorityLabel,
     issueSecurityLabel,
     statusChip,
     statusHistoryTrigger,
@@ -281,11 +281,11 @@ export function IssueDetailDocumentView({ model }: { model: IssueDetailViewModel
                 <div className="task-detail-property">
                   <dt>{t('todo.issue_priority', '优先级')}</dt>
                   <dd>
-                    <span className="task-detail-state-primary relative">
-                      {priorityValue}
-                      {editable ? <ChevronDown aria-hidden="true" size={12} /> : null}
-                      {prioritySelect}
-                    </span>
+                    {editable ? (
+                      prioritySelect
+                    ) : (
+                      <span className="task-detail-state-primary">{priorityLabel}</span>
+                    )}
                   </dd>
                 </div>
                 {showAssignee ? (
