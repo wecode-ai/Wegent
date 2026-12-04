@@ -8,7 +8,7 @@ use serde::Deserialize;
 #[cfg(test)]
 use serde_json::json;
 
-use crate::auth::{AppAuthenticator, UserRow, get_current_user};
+use crate::auth::{AppAuthenticator, RuntimeAccount, UserRow, bearer_credential, get_current_user};
 use crate::http_compat::FastApiError;
 use crate::state::AppState;
 
@@ -18,9 +18,12 @@ use crate::state::AppState;
 async fn read_current_user(
     #[inject(state)] state: &AppState,
     #[auth] user: UsersMeUser,
-) -> Result<UserView, FastApiError> {
+) -> Result<UsersMeResponse, FastApiError> {
     match user {
-        UsersMeUser::Authenticated(user) => users_me(state, user).await,
+        UsersMeUser::Authenticated(user) => users_me(state, user)
+            .await
+            .map(|view| UsersMeResponse::Profile(Box::new(view))),
+        UsersMeUser::DeviceOwner(owner) => Ok(UsersMeResponse::DeviceOwner(owner)),
         UsersMeUser::PasswordSetupRequired => Err(super::users_me_bootstrap::setup_required()),
     }
 }
@@ -29,7 +32,21 @@ async fn read_current_user(
 /// Credential failures retain the endpoint's missing-credentials response.
 enum UsersMeUser {
     Authenticated(UserRow),
+    DeviceOwner(DeviceOwner),
     PasswordSetupRequired,
+}
+
+#[derive(serde::Serialize)]
+#[serde(untagged)]
+enum UsersMeResponse {
+    Profile(Box<UserView>),
+    DeviceOwner(DeviceOwner),
+}
+
+#[derive(serde::Serialize)]
+struct DeviceOwner {
+    id: i32,
+    user_name: String,
 }
 
 impl brz_http_server::Authenticator<UsersMeUser> for AppAuthenticator {
@@ -39,6 +56,17 @@ impl brz_http_server::Authenticator<UsersMeUser> for AppAuthenticator {
     ) -> Result<UsersMeUser, brz_http_server::AuthFailure> {
         let header = request.header("authorization");
         let authorization = header.and_then(|value| std::str::from_utf8(value).ok());
+        // Legacy Executors use this route only to resolve their device key owner.
+        if bearer_credential(authorization).is_some_and(|key| key.starts_with("wg-")) {
+            let account = <Self as brz_http_server::Authenticator<RuntimeAccount>>::authenticate(
+                self, request,
+            )
+            .await?;
+            return Ok(UsersMeUser::DeviceOwner(DeviceOwner {
+                id: account.id,
+                user_name: account.user_name.clone(),
+            }));
+        }
         let user = get_current_user(&self.state().auth, &self.state().mysql, authorization)
             .await
             .ok();
@@ -53,6 +81,7 @@ impl brz_http_server::Authenticator<UsersMeUser> for AppAuthenticator {
     fn api_log_id<'a>(&'a self, principal: &'a UsersMeUser) -> Option<&'a dyn std::fmt::Display> {
         match principal {
             UsersMeUser::Authenticated(user) => Some(&user.user_name),
+            UsersMeUser::DeviceOwner(owner) => Some(&owner.user_name),
             UsersMeUser::PasswordSetupRequired => None,
         }
     }
