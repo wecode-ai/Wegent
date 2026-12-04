@@ -210,7 +210,7 @@ The [search-service module](../../../../wework/e2e/desktop/modules/real-search-s
 
 The search service starts only for this checkpoint and adds no Docker, JVM, or separate CI job. Cleanup removes its process, temporary index, and credentials. Dependency version, digest, cache hit, preparation time, service logs, and existing runner resource logs remain in the run's `resultDir`; the service records are `real-search-service.json` and `real-search-service.log`. Report actual success from the corresponding execution and CI evidence.
 
-This regression verifies the complete desktop flow through the `generic_json` adapter and a real search service. It does not establish interface compatibility, authorization, or search quality for a real SearXNG or internal PaaS deployment.
+This regression verifies the complete desktop flow through the `generic_json` adapter and a real search service. Interface compatibility, authorization, and search quality for other search deployments still require separate verification.
 
 ## Backend Marketplace and Upload
 

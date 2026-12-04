@@ -19,19 +19,18 @@ async function interactiveConfigurationProcess() {
   let closed = false
   let watcher
   const input = createInterface({ input: process.stdin })
-  const save = status => {
-    const temporary = `${evidence}.${process.pid}.tmp`
-    fs.writeFileSync(
-      temporary,
-      JSON.stringify({ pid: process.pid, count, cwd: fs.realpathSync(process.cwd()), status })
-    )
-    fs.renameSync(temporary, evidence)
+  const publish = (target, value) => {
+    const temporary = `${target}.${process.pid}.tmp`
+    fs.writeFileSync(temporary, JSON.stringify(value))
+    fs.renameSync(temporary, target)
   }
+  const save = status =>
+    publish(evidence, { pid: process.pid, count, cwd: fs.realpathSync(process.cwd()), status })
   const finish = status => {
     if (closed) return
     closed = true
     save(status)
-    fs.writeFileSync(exited, JSON.stringify({ pid: process.pid, status }))
+    publish(exited, { pid: process.pid, status })
     process.stdout.write(`${JSON.stringify({ status })}\n`)
     process.exitCode = status === 'error' ? 1 : 0
     watcher?.close()

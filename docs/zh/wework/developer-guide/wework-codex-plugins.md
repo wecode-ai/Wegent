@@ -210,7 +210,7 @@ pnpm --filter wework e2e:desktop --segment builtin-web-search
 
 搜索服务只在这个 checkpoint 中启用，不引入 Docker、JVM 或独立 CI job。进程和临时索引、凭据在清理阶段移除；依赖版本、摘要、缓存命中、准备耗时、服务日志和既有 runner 资源日志保留在本次 `resultDir` 中，其中服务记录为 `real-search-service.json` 和 `real-search-service.log`。实际通过情况以本次执行和 CI 证据为准。
 
-这条回归验证 `generic_json` 适配器连接真实搜索服务的完整桌面链路，不代表已验证真实 SearXNG 或内部 PaaS 部署的接口兼容性、授权或搜索结果质量。
+这条回归验证 `generic_json` 适配器连接真实搜索服务的完整桌面链路，其他搜索部署的接口兼容性、授权或搜索结果质量仍需单独验证。
 
 ## Backend 市场与上传
 
