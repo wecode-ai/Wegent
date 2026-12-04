@@ -1094,24 +1094,34 @@ export function createDesktopScenario({
         )
         await control.command('waitFor', testId('stand-in-role-name'))
       }
-      // Seed the persisted state left by an incomplete cancellation. The task is
-      // real and already cancelled, so the normal retry can finish after the save.
+      // This fixture reproduces the saved state from an incomplete stop. The
+      // actual stop and the subsequent settings save still run through the Executor.
       const pendingStopTasks = [localCancelled.task.taskId]
-      const stoppedProfile = readProfile(executorHome, USER)
-      assert.equal(stoppedProfile.lifecycle.status, 'stopped')
-      const stoppedStore = new DatabaseSync(join(executorHome, 'data/tasks.sqlite'))
-      try {
-        // Share the Executor's SQLite writer wait budget while seeding the fixture.
-        stoppedStore.exec('PRAGMA busy_timeout = 5000')
-        const seeded = stoppedStore
-          .prepare(
-            "UPDATE loop_items SET status='stopping', metadata=json_set(metadata,'$.lifecycle.status','stopping','$.lifecycle.tasks',json(?)) WHERE resource_type='personal_stand_in' AND status='stopped' AND json_extract(metadata,'$.userId')=?"
-          )
-          .run(JSON.stringify(pendingStopTasks), USER)
-        assert.equal(seeded.changes, 1)
-      } finally {
-        stoppedStore.close()
+      function updateStopFixture(expectedStatus, expectedVersion, lifecycle) {
+        const store = new DatabaseSync(join(executorHome, 'data/tasks.sqlite'))
+        try {
+          store.exec('PRAGMA busy_timeout = 5000')
+          const updated = store
+            .prepare(
+              "UPDATE loop_items SET status=?, metadata=json_patch(metadata,json(?)) WHERE resource_type='personal_stand_in' AND status=? AND version=? AND json_extract(metadata,'$.userId')=?"
+            )
+            .run(
+              lifecycle.status,
+              JSON.stringify({ lifecycle }),
+              expectedStatus,
+              expectedVersion,
+              USER
+            )
+          assert.equal(updated.changes, 1, 'The stop fixture must match the persisted profile')
+        } finally {
+          store.close()
+        }
       }
+      const stoppedProfile = readProfile(executorHome, USER)
+      updateStopFixture('stopped', stoppedProfile.version, {
+        status: 'stopping',
+        tasks: pendingStopTasks,
+      })
       await reloadMainWindow(control)
       await control.command('waitFor', testId('stand-in-instance-stopping'), {
         timeoutMs: workbenchReadyTimeoutMs,
@@ -1141,7 +1151,12 @@ export function createDesktopScenario({
       )
       await control.command('clickWhenEnabled', testId('stand-in-close'))
       await control.command('clickWhenEnabled', testId('stand-in-inactive-settings-close'))
-      await stop(control)
+      // Remove the injected cancellation state, keeping the actual settings save.
+      updateStopFixture('stopping', savedWhileStopping.version, { status: 'stopped', tasks: null })
+      await reloadMainWindow(control)
+      await control.command('waitFor', testId('stand-in-instance-stopped'), {
+        timeoutMs: workbenchReadyTimeoutMs,
+      })
 
       const stoppedRoleName = 'Account-local history while stopped'
       await openInactiveRoleSettings()
