@@ -264,11 +264,11 @@ fn observations_share_collection_and_isolate_provider_accounts() {
         let handler = RuntimeWorkRpcHandler::new("control-test-device", "/bin/false");
         handler.configure_connection_host(json!({"url":format!("http://{address}/wework/connections/v1/rpc"),"token":"a".repeat(64)})).unwrap();
         let mut source = json!({"providerId":"documents","profile":"account-a","kind":"document","id":"doc","name":"Document","enabledAfter":"2026-11-15T00:00:00Z"});
-        let (first, sequence, _) = handler.attach_event_observation(&mut source).await.unwrap();
+        let (first, sequence, _) = handler.attach_event_observation(&mut source, None).await.unwrap();
         assert_eq!(sequence,0);
         let mut later = source.clone();
         later["enabledAfter"] = json!("2026-11-15T01:00:00Z");
-        let (second, _, _) = handler.attach_event_observation(&mut later).await.unwrap();
+        let (second, _, _) = handler.attach_event_observation(&mut later, None).await.unwrap();
         assert_eq!(first,second);
         let record = json!({"observation_id":first});
         let observed = handler.read_event_observation(&record,"tick-1",false).await.unwrap();
@@ -276,7 +276,7 @@ fn observations_share_collection_and_isolate_provider_accounts() {
         assert_eq!(calls.lock().unwrap().len(),3,"Each consumer activates independently and shares one collection");
         let mut other = source.clone();
         other["profile"] = json!("account-b");
-        assert_ne!(handler.attach_event_observation(&mut other).await.unwrap().0,first);
+        assert_ne!(handler.attach_event_observation(&mut other, None).await.unwrap().0,first);
         let key = observed["events"][0]["key"].as_str().unwrap().to_owned();
         handler.save_event_subscription("first",&json!({"task_id":"first-task","subscription_key":"first","status":"armed","source":source,"observation_id":first})).unwrap();
         handler.validate_resource_event_keys("first-task",std::slice::from_ref(&key)).unwrap();

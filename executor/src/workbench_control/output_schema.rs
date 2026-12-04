@@ -181,6 +181,14 @@ fn run() -> Value {
 
 pub(super) fn capability(name: &str) -> Value {
     match name {
+        "start_temporary_connection" => object(
+            json!({"providerIds":array(string()),"status":{"const":"approval_required"},
+                "approvalId":string(),"name":string(),"version":string(),"sha256":string(),"scope":string()}),
+            &["providerIds"],
+        ),
+        "validate_connection_manifest" => {
+            object(json!({"providerIds":array(string())}), &["providerIds"])
+        }
         "list_connection_event_providers" => {
             object(json!({"items":array(json!({"type":"object"}))}), &["items"])
         }

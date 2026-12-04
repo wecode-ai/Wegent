@@ -1897,6 +1897,16 @@ export function createHybridWorkbenchServices(
     },
     deviceApi: hybridDeviceApi,
     runtimeWorkApi: hybridRuntimeWorkApi,
+    temporaryConnectionApprovalApi: cloudServices.temporaryConnectionApprovalApi && {
+      supportsDevice: deviceId => deviceId !== 'local-device' && !localDeviceIds.has(deviceId),
+      async list(deviceId, taskId) {
+        if (isLocalDeviceId(deviceId)) return []
+        const device = await resolveExecutorDevice(deviceId)
+        if (device?.device_type !== 'cloud' && device?.device_type !== 'remote') return []
+        return cloudServices.temporaryConnectionApprovalApi!.list(deviceId, taskId)
+      },
+      resolve: cloudServices.temporaryConnectionApprovalApi.resolve,
+    },
     personalAssistantAccountApi: cloudServices.personalAssistantAccountApi,
     standInApi: {
       async binding(deviceId, operation, version, target) {
@@ -2069,8 +2079,8 @@ export function createHybridWorkbenchServices(
       async retrySource(userId, deviceId, source) {
         return (await standInApiForDevice(deviceId)).retrySource(userId, deviceId, source)
       },
-      async connectionProviders(deviceId) {
-        return (await standInApiForDevice(deviceId)).connectionProviders(deviceId)
+      async connectionProviders(deviceId, options) {
+        return (await standInApiForDevice(deviceId)).connectionProviders(deviceId, options)
       },
       async connectionReadiness(deviceId, providerId, profile, sources) {
         return (await standInApiForDevice(deviceId)).connectionReadiness(

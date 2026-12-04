@@ -50,6 +50,22 @@ class ChatContextResult:
     mcp_hint: str = ""
     mcp_clients: list = field(default_factory=list)
 
+    def loaded_skill_names(self) -> set[str]:
+        """Include skills expanded by preloading or history restoration."""
+        for tool in self.extra_tools:
+            if tool.name == "load_skill":
+                return tool.get_loaded_skills()
+        return set()
+
+    def has_personal_mcp_tools(self, skill_name: str) -> bool:
+        for tool in self.extra_tools:
+            if tool.name == "load_skill":
+                return any(
+                    getattr(skill_tool, "_wegent_mcp_server_label", None)
+                    for skill_tool in tool.get_skill_tools(skill_name)
+                )
+        return False
+
 
 # A document attachment header is ``[Attachment: …]``; images use
 # ``[Image Attachment: …]`` and videos ``[Video Attachment: …]``. The

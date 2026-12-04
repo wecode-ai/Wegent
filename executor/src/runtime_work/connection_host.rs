@@ -139,6 +139,30 @@ fn live_provider_guidance(host: &Value) -> Vec<Value> {
         .unwrap_or_default()
 }
 
+pub(super) fn declared_dependency_sources(
+) -> Result<std::collections::BTreeSet<(String, String)>, AppIpcError> {
+    let guard = HOST
+        .get()
+        .ok_or_else(unavailable)?
+        .lock()
+        .map_err(|_| unavailable())?;
+    let host = guard
+        .as_ref()
+        .filter(|host| host_is_live(host))
+        .ok_or_else(unavailable)?;
+    Ok(host["dependencyReferences"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|source| {
+            Some((
+                source["marketplaceId"].as_str()?.to_owned(),
+                source["pluginId"].as_str()?.to_owned(),
+            ))
+        })
+        .collect())
+}
+
 pub(crate) fn declared_dependency(
     provider: &str,
     source: &Value,
@@ -187,6 +211,27 @@ pub(crate) async fn call(
     provider: Option<&str>,
     input: Value,
 ) -> Result<Value, AppIpcError> {
+    call_scoped(method, provider, input, None).await
+}
+
+pub(crate) fn is_temporary_provider(id: &str) -> bool {
+    id.starts_with("temporary-connection:")
+}
+
+pub(crate) fn task_scope(task: &str) -> String {
+    format!("task:{task}")
+}
+
+pub(crate) fn assistant_scope(user: i64, role: &str) -> String {
+    format!("assistant:{user}:{role}")
+}
+
+pub(crate) async fn call_scoped(
+    method: &str,
+    provider: Option<&str>,
+    input: Value,
+    scope: Option<&str>,
+) -> Result<Value, AppIpcError> {
     let host = HOST
         .get_or_init(|| Mutex::new(None))
         .lock()
@@ -196,21 +241,23 @@ pub(crate) async fn call(
     if !host_is_live(&host) {
         return Err(unavailable());
     }
+    let mut payload = json!({"method": method, "providerId": provider, "input": input});
+    if let Some(scope) = scope {
+        payload["scope"] = json!(scope);
+    }
     let response = reqwest::Client::builder()
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
-        .timeout(Duration::from_secs(
-            if method == "collectCloudObservation" {
-                420
-            } else {
-                60
-            },
-        ))
+        .timeout(Duration::from_secs(match method {
+            "stageTemporary" => 920,
+            "collectCloudObservation" => 420,
+            _ => 60,
+        }))
         .build()
         .map_err(|_| unavailable())?
         .post(host["url"].as_str().unwrap())
         .bearer_auth(host["token"].as_str().unwrap())
-        .json(&json!({"method": method, "providerId": provider, "input": input}))
+        .json(&payload)
         .send()
         .await
         .map_err(transport_error)?;

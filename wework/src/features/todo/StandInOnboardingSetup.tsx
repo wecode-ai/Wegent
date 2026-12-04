@@ -236,7 +236,7 @@ export function StandInOnboardingSetup({
           data-testid="stand-in-onboarding-drop-scope"
           disabled={busy}
           className="min-h-11 md:min-h-10"
-          onClick={() => connections.current?.back()}
+          onClick={() => connections.current?.discardScope()}
         >
           {t('standIn.personal.discard')}
         </Button>

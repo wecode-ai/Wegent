@@ -60,7 +60,9 @@ docker run -d --name "$etcd" --network "$E2E_DOCKER_NETWORK" --network-alias etc
 wait_for_url etcd http://etcd:2379/health "$etcd"
 wait_for_url minio http://minio:9000/minio/health/ready
 containers+=("$milvus")
+# Keep RootCoord's fixed Milvus 2.5.4 listener out of the ephemeral port pool.
 docker run -d --name "$milvus" --network "$E2E_DOCKER_NETWORK" --network-alias milvus \
+  --sysctl net.ipv4.ip_local_reserved_ports=53100 \
   -e ETCD_ENDPOINTS=etcd:2379 -e MINIO_ADDRESS=minio:9000 \
   -e MINIO_ACCESS_KEY_ID=wegent-e2e -e MINIO_SECRET_ACCESS_KEY=wegent-e2e-secret \
   --health-cmd='curl -f http://localhost:9091/healthz' --health-interval=5s \

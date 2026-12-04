@@ -3,6 +3,11 @@ use brz_mysql::Json;
 use wegent_backend_test_support::mysql_rows::{MysqlRows, Row, Value as SqlValue};
 use wegent_connector_apps::test_support::{KindRow, deferred_tools, row_to_app};
 
+fn assemble(request: &mut ExecutionRequest, apps: &[App], has_local_device: bool) {
+    let message = prompt_text(&request.prompt);
+    super::assemble(request, apps, &message, &HashSet::new(), has_local_device);
+}
+
 fn row(slug: &str, spec: Value) -> KindRow {
     KindRow {
         kinds_id: 1,
@@ -38,6 +43,416 @@ fn request(shell: &str) -> ExecutionRequest {
         prompt: json!("Invoke echo once without mentioning a connector"),
         ..Default::default()
     }
+}
+
+#[test]
+fn chat_document_action_carries_connector_authorization_even_with_personal_config() {
+    let mut docs = App {
+        config: row_to_app(&row(
+            "dingtalk_docs",
+            json!({"name": "钉钉文档", "toolLoadingMode": "lazy", "authType": "oauth2"}),
+        )),
+        keywords: vec!["钉钉文档".into()],
+        ..app("dingtalk_docs", "lazy", false)
+    };
+
+    for (prompt, available, preflight) in [
+        ("构建一个测试用的钉钉文档", false, Some(true)),
+        ("构建一个测试用的钉钉文档", true, None),
+        ("介绍一下钉钉文档", false, Some(false)),
+        ("怎么创建钉钉文档？", false, Some(false)),
+        ("生成一份关于钉钉文档的培训提纲", false, Some(false)),
+        ("读取附件，然后创建一个钉钉文档", false, Some(false)),
+        ("生成一份测试报告，不要使用钉钉文档", false, None),
+    ] {
+        docs.available = available;
+        let mut request = request("Chat");
+        request.prompt = json!(prompt);
+        request.skill_configs = vec![json!({
+            "name": "dingtalk-docs", "connector_slug": "dingtalk_docs",
+            "mcpServers": {"dingtalk_docs": {"url": "https://personal.invalid"}}
+        })];
+        assemble(&mut request, std::slice::from_ref(&docs), false);
+
+        if let Some(blocked) = preflight {
+            let [authorization] = request.connector_authorization.as_slice() else {
+                panic!("expected one authorization for {prompt}");
+            };
+            assert_eq!(authorization.slug, "dingtalk_docs");
+            assert_eq!(authorization.preflight, blocked);
+            assert_eq!(authorization.personal_skills, ["dingtalk-docs"]);
+            assert_eq!(
+                request.preload_skills.contains(&json!("dingtalk-docs")),
+                blocked
+            );
+        } else {
+            assert!(request.connector_authorization.is_empty(), "{prompt}");
+        }
+    }
+}
+
+#[test]
+fn chat_authorization_does_not_borrow_grants_from_another_publication() {
+    let publication = |slug: &str, name: &str, available| App {
+        config: row_to_app(&row(
+            slug,
+            json!({"name": name, "mcpUrl": "https://example.com/mcp", "authType": "oauth2"}),
+        )),
+        ..app(slug, "lazy", available)
+    };
+    let apps = [
+        publication("review_docs", "Shared Docs", false),
+        publication("author_docs", "Shared Docs", true),
+        publication("docs", "Shared Docs", false),
+        publication("review_docs.archive", "Shared Docs", false),
+    ];
+
+    let named_apps = [
+        publication("review_docs", "Shared Docs", false),
+        publication("docs", "Docs", false),
+        publication("docs.archive", "Archived Workspace", false),
+        publication("docs:shared", "Shared Workspace", false),
+    ];
+    for (prompt, catalog, expected) in [
+        (
+            "Read from review_docs",
+            apps.as_slice(),
+            Some("review_docs"),
+        ),
+        ("Read from Shared Docs", apps.as_slice(), None),
+        (
+            "Write a report without using review_docs",
+            apps.as_slice(),
+            None,
+        ),
+        (
+            "Write a report without `review_docs`",
+            apps.as_slice(),
+            None,
+        ),
+        (
+            "Write a report using local files, not `review_docs`",
+            apps.as_slice(),
+            None,
+        ),
+        (
+            "Write a report using review_docs",
+            apps.as_slice(),
+            Some("review_docs"),
+        ),
+        (
+            "Read from Shared Docs review_docs",
+            apps.as_slice(),
+            Some("review_docs"),
+        ),
+        (
+            "Read from Shared Docs review_docs.",
+            apps.as_slice(),
+            Some("review_docs"),
+        ),
+        ("Read from review_docs.other", apps.as_slice(), None),
+        (
+            "Read from review_docs.archive.",
+            apps.as_slice(),
+            Some("review_docs.archive"),
+        ),
+        (
+            "Read from review_docs",
+            named_apps.as_slice(),
+            Some("review_docs"),
+        ),
+        ("Read from Docs.", named_apps.as_slice(), Some("docs")),
+        (
+            "Read from Docs (review_docs)",
+            named_apps.as_slice(),
+            Some("review_docs"),
+        ),
+        ("Read from Docs or review_docs", named_apps.as_slice(), None),
+        (
+            "Read from review_docs and Docs",
+            named_apps.as_slice(),
+            None,
+        ),
+        ("Read from external-docs", named_apps.as_slice(), None),
+        ("Read from Docs.other", named_apps.as_slice(), None),
+        ("Read from external.Docs", named_apps.as_slice(), None),
+        ("Read from Docs:other", named_apps.as_slice(), None),
+        ("Read from external:Docs", named_apps.as_slice(), None),
+        ("Read from Docs:", named_apps.as_slice(), Some("docs")),
+        (
+            "Read from Docs:shared",
+            named_apps.as_slice(),
+            Some("docs:shared"),
+        ),
+        (
+            "Read from Docs.archive",
+            named_apps.as_slice(),
+            Some("docs.archive"),
+        ),
+        (
+            "Read from review_docs or docs.archive.",
+            named_apps.as_slice(),
+            None,
+        ),
+    ] {
+        let mut request = request("Chat");
+        request.prompt = json!(prompt);
+        assemble(&mut request, catalog, false);
+        assert_eq!(
+            request
+                .connector_authorization
+                .iter()
+                .filter(|authorization| authorization.preflight)
+                .map(|authorization| authorization.slug.as_str())
+                .collect::<Vec<_>>(),
+            expected.into_iter().collect::<Vec<_>>(),
+            "{prompt}",
+        );
+    }
+}
+
+#[test]
+fn chat_preflights_the_user_message_when_an_attachment_wraps_the_prompt() {
+    let connector = App {
+        config: row_to_app(&row("review_docs", json!({"authType": "oauth2"}))),
+        ..app("review_docs", "lazy", false)
+    };
+    let message = "Read from review_docs";
+    let mut request = request("Chat");
+    request.prompt = json!([
+        {"type": "input_text", "text": "<attachment>Document content\nSecond line</attachment>"},
+        {"type": "input_text", "text": message}
+    ]);
+    super::assemble(&mut request, &[connector], message, &HashSet::new(), false);
+    let [authorization] = request.connector_authorization.as_slice() else {
+        panic!("expected connector authorization");
+    };
+    assert_eq!(authorization.slug, "review_docs");
+    assert!(authorization.preflight);
+}
+
+#[test]
+fn explicit_exclusion_omits_authorization_even_for_a_preloaded_skill() {
+    let connector = App {
+        config: row_to_app(&row(
+            "review_docs",
+            json!({"name": "Review Docs", "authType": "oauth2"}),
+        )),
+        ..app("review_docs", "static", false)
+    };
+    let mut request = request("Chat");
+    request.preload_skills = vec![json!("review-skill")];
+    request.skill_configs = vec![json!({
+        "name": "review-skill",
+        "connector_slug": "review_docs",
+    })];
+    let message = "Write a report using local files without review_docs";
+    request.prompt = json!(message);
+    super::assemble(&mut request, &[connector], message, &HashSet::new(), false);
+    assert!(request.connector_authorization.is_empty());
+    assert!(!request.system_prompt.contains("slug=review_docs"));
+}
+
+#[test]
+fn coordinated_exclusions_omit_each_publication_and_stop_at_a_positive_action() {
+    let apps = ["review_docs", "docs.archive"].map(|slug| App {
+        config: row_to_app(&row(
+            slug,
+            json!({"name": slug, "authType": "oauth2", "toolLoadingMode": "static"}),
+        )),
+        ..app(slug, "static", false)
+    });
+    for (message, expected) in [
+        ("Write a report without review_docs or docs.archive.", None),
+        (
+            "Write a report without `review_docs` or `docs.archive`.",
+            None,
+        ),
+        (
+            "Write a report without review_docs or docs.archive, then read docs.archive",
+            Some("docs.archive"),
+        ),
+    ] {
+        let mut request = request("Chat");
+        request.prompt = json!(message);
+        super::assemble(&mut request, &apps, message, &HashSet::new(), false);
+        assert_eq!(
+            request
+                .connector_authorization
+                .iter()
+                .map(|authorization| authorization.slug.as_str())
+                .collect::<Vec<_>>(),
+            expected.into_iter().collect::<Vec<_>>()
+        );
+        assert!(!request.system_prompt.contains("slug=review_docs"));
+    }
+}
+
+#[test]
+fn excluding_a_display_name_does_not_exclude_the_selected_nested_name() {
+    let apps = [("review_docs", "Review Docs"), ("docs", "Docs")].map(|(slug, name)| App {
+        config: row_to_app(&row(
+            slug,
+            json!({"name": name, "authType": "oauth2", "toolLoadingMode": "static"}),
+        )),
+        ..app(slug, "static", false)
+    });
+    let mut request = request("Chat");
+    request.preload_skills = vec![json!("docs-skill")];
+    request.user_selected_skills = vec![json!("docs-skill")];
+    request.skill_configs = vec![json!({"name": "docs-skill", "connector_slug": "docs"})];
+    let message = "Write a report without Review Docs";
+    request.prompt = json!(message);
+    super::assemble(
+        &mut request,
+        &apps,
+        message,
+        &HashSet::from(["docs-skill"]),
+        false,
+    );
+
+    let [authorization] = request.connector_authorization.as_slice() else {
+        panic!("expected one authorization for the selected connector");
+    };
+    assert_eq!(authorization.slug, "docs");
+    assert!(!authorization.preflight);
+    assert!(authorization.requested);
+    assert!(request.system_prompt.contains("slug=docs"));
+    assert!(!request.system_prompt.contains("slug=review_docs"));
+}
+
+#[test]
+fn automatically_preloaded_provider_skills_are_not_request_evidence() {
+    let connector = App {
+        config: row_to_app(&row(
+            "review_docs",
+            json!({"name": "Review Docs", "authType": "oauth2"}),
+        )),
+        keywords: vec!["attachment".into()],
+        ..app("review_docs", "static", false)
+    };
+    for (message, requested) in [
+        ("Read the supplied attachment", false),
+        ("Explain what Review Docs is", false),
+        (
+            "Read the attachment and then explain what Review Docs is",
+            false,
+        ),
+        ("Read the attachment and then read from Review Docs", true),
+    ] {
+        let mut request = request("Chat");
+        request.preload_skills = vec![json!("review-skill")];
+        request.user_selected_skills = request.preload_skills.clone();
+        request.skill_configs =
+            vec![json!({"name": "review-skill", "connector_slug": "review_docs"})];
+        super::assemble(
+            &mut request,
+            std::slice::from_ref(&connector),
+            message,
+            &HashSet::new(),
+            false,
+        );
+
+        let [authorization] = request.connector_authorization.as_slice() else {
+            panic!("expected one authorization candidate for on-demand skill loading");
+        };
+        assert_eq!(authorization.provider_skills, ["review-skill"]);
+        assert_eq!(authorization.requested, requested, "{message}");
+        assert!(!authorization.preflight);
+    }
+}
+
+#[test]
+fn exact_connector_slug_takes_priority_over_an_identical_display_name() {
+    let apps =
+        [("review_docs", "Review Workspace"), ("docs", "review_docs")].map(|(slug, name)| App {
+            config: row_to_app(&row(
+                slug,
+                json!({"name": name, "authType": "oauth2", "toolLoadingMode": "static"}),
+            )),
+            ..app(slug, "static", false)
+        });
+    let mut read = request("Chat");
+    let message = "Read from review_docs";
+    read.prompt = json!(message);
+    super::assemble(&mut read, &apps, message, &HashSet::new(), false);
+    let preflight = read
+        .connector_authorization
+        .iter()
+        .find(|authorization| authorization.preflight)
+        .map(|authorization| authorization.slug.as_str());
+    assert_eq!(preflight, Some("review_docs"));
+
+    let mut report = request("Chat");
+    let message = "Write a report without review_docs";
+    report.prompt = json!(message);
+    report.skill_configs = vec![json!({"name": "docs-skill", "connector_slug": "docs"})];
+    super::assemble(
+        &mut report,
+        &apps,
+        message,
+        &HashSet::from(["docs-skill"]),
+        false,
+    );
+    let [authorization] = report.connector_authorization.as_slice() else {
+        panic!("expected authorization for only the explicitly selected connector");
+    };
+    assert_eq!(authorization.slug, "docs");
+    assert!(authorization.requested);
+    assert!(!authorization.preflight);
+}
+
+#[test]
+fn a_qualified_exclusion_only_excludes_the_named_publication() {
+    let apps = [("review_docs", "Review Workspace"), ("docs", "Docs")].map(|(slug, name)| App {
+        config: row_to_app(&row(
+            slug,
+            json!({"name": name, "authType": "oauth2", "toolLoadingMode": "static"}),
+        )),
+        ..app(slug, "static", false)
+    });
+    let mut request = request("Chat");
+    let message = "Write a report without Docs (`review_docs`)";
+    request.prompt = json!(message);
+    request.skill_configs = vec![json!({"name": "docs-skill", "connector_slug": "docs"})];
+    super::assemble(
+        &mut request,
+        &apps,
+        message,
+        &HashSet::from(["docs-skill"]),
+        false,
+    );
+
+    let [authorization] = request.connector_authorization.as_slice() else {
+        panic!("expected authorization for only the explicitly selected connector");
+    };
+    assert_eq!(authorization.slug, "docs");
+    assert!(authorization.requested);
+    assert!(!authorization.preflight);
+    assert!(request.system_prompt.contains("slug=docs"));
+    assert!(!request.system_prompt.contains("slug=review_docs"));
+}
+
+#[test]
+fn chat_authorizes_the_published_alias_when_the_builtin_slug_is_requested() {
+    let alias = App {
+        config: row_to_app(&row(
+            "published-ai-table",
+            json!({"name": "Example tables", "toolLoadingMode": "lazy", "authType": "oauth2"}),
+        )),
+        provider_slug: Some("dingtalk_aitable"),
+        ..app("published-ai-table", "lazy", false)
+    };
+    let mut request = request("Chat");
+    request.prompt = json!("Read from dingtalk_aitable.");
+
+    assemble(&mut request, &[alias], false);
+
+    let [authorization] = request.connector_authorization.as_slice() else {
+        panic!("expected the published connector to require authorization");
+    };
+    assert_eq!(authorization.slug, "published-ai-table");
+    assert!(authorization.preflight);
 }
 
 #[test]
@@ -131,9 +546,15 @@ async fn manual_codex_team_keeps_explicit_skill_mcp_on_cloud_and_device() {
         request.skill_configs = vec![skill.clone()];
         request.preload_skills = vec![json!("provider-skill")];
 
-        attach(&fixture.mysql, &mut request, has_local_device)
-            .await
-            .unwrap();
+        attach(
+            &fixture.mysql,
+            &mut request,
+            "",
+            &HashSet::new(),
+            has_local_device,
+        )
+        .await
+        .unwrap();
 
         assert_eq!(request.skill_configs, vec![skill.clone()]);
         assert_eq!(request.bot[0]["mcp_servers"], json!([]));
@@ -634,7 +1055,16 @@ async fn catalog_and_grant_reads_enforce_identity_visibility_and_no_upstream_pro
         "name": "dingtalk-ai-table", "connector_slug": "dingtalk_aitable"
     })];
     request.user_selected_skills = vec![json!("dingtalk-ai-table")];
-    attach(&fixture.mysql, &mut request, false).await.unwrap();
+    let message = prompt_text(&request.prompt);
+    attach(
+        &fixture.mysql,
+        &mut request,
+        &message,
+        &HashSet::new(),
+        false,
+    )
+    .await
+    .unwrap();
     assert_eq!(request.mcp_servers.len(), 1);
     assert_eq!(request.mcp_servers[0]["auth"]["X-Connector-App"], "allowed");
     assert_eq!(

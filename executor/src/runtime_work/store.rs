@@ -27,9 +27,11 @@ use indexed_tasks::IndexedTasks;
 const INDEX_VERSION: u64 = 1;
 const DELETED_ARCHIVED_TASK_ID_TTL_MS: i64 = 30 * 24 * 60 * 60 * 1_000;
 const DELETED_ARCHIVED_TASK_ID_MAX_COUNT: usize = 2_000;
+pub(super) const OWNER_STOPPED_THROUGH: &str = "standInOwnerStoppedThroughRevision";
 const PERSISTED_RUNTIME_HANDLE_KEYS: &[&str] = &[
     "standInIdentityHistorical",
     "answeredAsyncQuestions",
+    "pendingAsyncQuestions",
     "mcpAppContexts",
     "cloudProjectId",
     "cloud_project_id",
@@ -47,6 +49,7 @@ const PERSISTED_RUNTIME_HANDLE_KEYS: &[&str] = &[
     "origin",
     super::stand_in_task_permissions::TASK_PERMISSIONS,
     "standInOwnerRequest",
+    OWNER_STOPPED_THROUGH,
     "standInResult",
     "standInResultReceipt",
     "standInRoleConsumedResults",
@@ -730,6 +733,27 @@ impl RuntimeWorkStore {
         self.index.lock().ok()?.tasks.get(local_task_id).map(read)
     }
 
+    pub(super) fn read_retained_task<T>(
+        &self,
+        local_task_id: &str,
+        read: impl FnOnce(&RuntimeTaskLink) -> T,
+    ) -> Option<T> {
+        self.refresh_index_from_disk_if_changed();
+        let index = self.index.lock().ok()?;
+        let task = index.tasks.get(local_task_id)?;
+        let now_ms = current_time_ms();
+        let is_deleted = |id: &str| {
+            index
+                .deleted_archived_task_ids
+                .get(id)
+                .is_some_and(|time| valid_archive_tombstone(id, *time, now_ms))
+        };
+        if is_deleted(local_task_id) || task.thread_id.as_deref().is_some_and(is_deleted) {
+            return None;
+        }
+        Some(read(task))
+    }
+
     pub(super) fn catalog_thread_owners(&self) -> HashMap<String, String> {
         self.refresh_index_from_disk_if_changed();
         let mut owners = HashMap::new();
@@ -1211,11 +1235,7 @@ fn timestamp_from_value(value: &Value) -> Option<i64> {
 }
 
 fn prune_deleted_archived_task_ids(ids: &mut HashMap<String, i64>, now_ms: i64) {
-    ids.retain(|id, deleted_at| {
-        !id.trim().is_empty()
-            && *deleted_at > 0
-            && now_ms.saturating_sub(*deleted_at) <= DELETED_ARCHIVED_TASK_ID_TTL_MS
-    });
+    ids.retain(|id, deleted_at| valid_archive_tombstone(id, *deleted_at, now_ms));
     if ids.len() <= DELETED_ARCHIVED_TASK_ID_MAX_COUNT {
         return;
     }
@@ -1227,6 +1247,12 @@ fn prune_deleted_archived_task_ids(ids: &mut HashMap<String, i64>, now_ms: i64) 
     newest.sort_by_key(|(_, deleted_at)| Reverse(*deleted_at));
     newest.truncate(DELETED_ARCHIVED_TASK_ID_MAX_COUNT);
     *ids = newest.into_iter().collect();
+}
+
+fn valid_archive_tombstone(id: &str, deleted_at: i64, now_ms: i64) -> bool {
+    !id.trim().is_empty()
+        && deleted_at > 0
+        && now_ms.saturating_sub(deleted_at) <= DELETED_ARCHIVED_TASK_ID_TTL_MS
 }
 
 fn default_index_path() -> PathBuf {

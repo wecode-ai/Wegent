@@ -1379,17 +1379,30 @@ impl RuntimeWorkRpcHandler {
             request.clear_backend_credentials();
             return;
         }
-        self.rewrite_model_gateway_backend(request);
         let connection = match self.backend_connection_snapshot() {
-            Ok(Some(connection)) => connection,
-            Ok(None) => return,
+            Ok(connection) => connection,
             Err(error) => {
                 log_executor_event(
                     "backend connection snapshot failed",
                     &[("error", error.message)],
                 );
-                return;
+                None
             }
+        };
+        // A saved assistant execution profile keeps its model route without its bearer.
+        if let Some(connection) = connection.as_ref() {
+            runner_cloud_models::restore_stand_in_gateway_credential(request, connection);
+        }
+        let gateway_backend = connection
+            .as_ref()
+            .map(|connection| connection.backend_url.as_str())
+            .filter(|url| !url.trim().is_empty())
+            .map(str::to_owned)
+            .or_else(|| crate::agents::request_backend_url(request))
+            .unwrap_or_default();
+        crate::agents::bind_backend_model_gateway(request, &gateway_backend);
+        let Some(connection) = connection else {
+            return;
         };
         if connection.backend_url.trim().is_empty() || connection.auth_token.trim().is_empty() {
             return;
@@ -1464,28 +1477,29 @@ impl RuntimeWorkRpcHandler {
             .remove(local_task_id);
     }
 
-    /// Bind the cloud-model gateway to the backend this device reaches.
-    ///
-    /// The connection snapshot is unavailable before the device finishes
-    /// connecting, so fall back to the request's own backend URL (environment,
-    /// payload, or task API domain) and leave the gateway untouched when
-    /// neither source yields a reachable address.
-    fn rewrite_model_gateway_backend(&self, request: &mut ExecutionRequest) {
-        let snapshot_backend_url = self
-            .backend_connection_snapshot()
-            .ok()
-            .flatten()
-            .map(|connection| connection.backend_url)
-            .unwrap_or_default();
-        let backend_url = if snapshot_backend_url.trim().is_empty() {
-            crate::agents::request_backend_url(request).unwrap_or_default()
-        } else {
-            snapshot_backend_url
-        };
-        crate::agents::bind_backend_model_gateway(request, &backend_url);
+    fn dispatch<'a>(
+        &'a self,
+        method: &'a str,
+        payload: Value,
+    ) -> futures_util::future::BoxFuture<'a, Result<Value, AppIpcError>> {
+        self.dispatch_with_personal_control(method, payload, false)
     }
 
-    async fn dispatch(&self, method: &str, payload: Value) -> Result<Value, AppIpcError> {
+    fn dispatch_with_personal_control<'a>(
+        &'a self,
+        method: &'a str,
+        payload: Value,
+        personal_control: bool,
+    ) -> futures_util::future::BoxFuture<'a, Result<Value, AppIpcError>> {
+        dispatch::boxed_rpc(move || self.dispatch_inner(method, payload, personal_control))
+    }
+
+    async fn dispatch_inner(
+        &self,
+        method: &str,
+        payload: Value,
+        personal_control: bool,
+    ) -> Result<Value, AppIpcError> {
         if method.starts_with("runtime.codex.plugin.")
             || method.starts_with("runtime.codex.marketplace.")
             || method.starts_with("runtime.connections.dependencies.")
@@ -1509,11 +1523,23 @@ impl RuntimeWorkRpcHandler {
             && !configure_before_startup_recovery
             && should_resume_persisted_turns_before_rpc(method)
         {
-            self.reconcile_and_resume_persisted_turns().await;
+            dispatch::boxed_rpc(|| self.reconcile_and_resume_persisted_turns()).await;
         }
         let stand_in_operation = self.stand_in_operation(method, &payload);
         let receipt = self.conversation_receipt(method, &payload);
-        let result = self.dispatch_method(method, payload).await;
+        let result = match method {
+            "runtime.tasks.create" if personal_control => {
+                dispatch::boxed_rpc(|| async { self.create_personal_control_task(payload).await })
+            }
+            "runtime.tasks.create_from_intent" if personal_control => {
+                dispatch::boxed_rpc(|| async {
+                    let compiled = self.compile_creation_intent(payload).await?;
+                    self.create_personal_control_task(compiled).await
+                })
+            }
+            _ => self.dispatch_method(method, payload),
+        }
+        .await;
         if let Some((user, channel, identity)) = receipt {
             if result.as_ref().is_ok_and(|v| {
                 v["accepted"] != false && v["success"] != false && v["pending"] != true
@@ -1547,7 +1573,7 @@ impl RuntimeWorkRpcHandler {
         if configure_before_startup_recovery && result.is_ok() {
             self.startup_recovery_deferred
                 .store(false, Ordering::Release);
-            self.reconcile_and_resume_persisted_turns().await;
+            dispatch::boxed_rpc(|| self.reconcile_and_resume_persisted_turns()).await;
         }
         result
     }

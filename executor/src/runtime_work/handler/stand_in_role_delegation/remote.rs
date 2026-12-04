@@ -175,7 +175,7 @@ impl RuntimeWorkRpcHandler {
         }
         self.validate_role_attempt_start(link.as_ref(), intent, user, attempt, retrying)?;
         let primary_task = intent["roleId"] == "@primary";
-        if primary_task {
+        if primary_task && link.is_none() {
             store
                 .materialize_implicit_primary(user, &self.device_id)
                 .map_err(settings_error)?;
@@ -209,6 +209,29 @@ impl RuntimeWorkRpcHandler {
         if let Some(request_id) = intent["followupRequestId"].as_str() {
             delegation["followupRequestId"] = json!(request_id);
             delegation["retrying"] = json!(retrying);
+        }
+        if primary_task && intent["followupRequestId"].is_string() {
+            let link = link.as_ref().ok_or_else(denied)?;
+            let mut request = link.runtime_handle["executionRequest"].clone();
+            request["prompt"] = args["message"].clone();
+            request["standInDelegation"] = delegation;
+            let result = self
+                .send_prepared_role_attempt(
+                    intent,
+                    json!({
+                        "taskId":id, "message":args["message"], "executionRequest":request,
+                        "commandId":super::super::stand_in_tasks::role_attempt_command(id, attempt),
+                        "automaticStandIn":true
+                    }),
+                    attempt,
+                )
+                .await?;
+            store
+                .record_stand_in_role_task_address(id, user, attempt, target)
+                .map_err(settings_error)?;
+            return Ok(
+                json!({"accepted":true,"taskId":id,"deviceId":target,"status":result["status"],"attempt":attempt}),
+            );
         }
         let result = self
             .start_delegated_task(
@@ -284,6 +307,17 @@ impl RuntimeWorkRpcHandler {
             return Ok(json!({"verified":false}));
         }
         if intent["roleId"] == "@primary" {
+            let owner_authorized = if intent["followupRequestId"].is_string() {
+                let admitted = &intent["followupOwnerRequest"];
+                self.current_stand_in_owner_request(source)
+                    .is_some_and(|current| admitted_primary_followup(admitted, &current))
+                    && self.stand_in_followup_is_after_last_stop(source, admitted)
+            } else {
+                self.has_current_stand_in_owner_request(&actor)
+                    && intent["ownerRequest"]
+                        == actor.runtime_handle["executionRequest"]
+                            [super::super::stand_in_proposal_continuations::OWNER]
+            };
             if actor.runtime_handle["origin"]["type"] != "stand_in_identity"
                 || !matches!(
                     actor.runtime_handle["origin"]["standInId"].as_str(),
@@ -291,12 +325,8 @@ impl RuntimeWorkRpcHandler {
                 )
                 || super::super::stand_in_tasks::validate_task_execution_selection(intent).is_err()
                 || intent["userId"] != user
-                || !self.has_current_stand_in_owner_request(&actor)
-                || intent["ownerRequest"]
-                    != actor.runtime_handle["executionRequest"]
-                        [super::super::stand_in_proposal_continuations::OWNER]
+                || !owner_authorized
                 || intent["execution"]["deviceId"] != intent["targetDevice"]
-                || intent["followupRequestId"].is_string()
             {
                 return Ok(json!({"verified":false}));
             }
@@ -338,14 +368,44 @@ impl RuntimeWorkRpcHandler {
     }
 }
 
+fn admitted_primary_followup(admitted: &Value, current: &Value) -> bool {
+    // The relay already matched the durable, uncancelled branch attempt. A new
+    // owner message can advance the generation before that attempt is delivered.
+    admitted["cancelled"] == false
+        && current["cancelled"] == false
+        && admitted["commandId"].is_string()
+        && ["taskId", "userId", "deviceId", "roleId"]
+            .iter()
+            .all(|key| admitted[*key] == current[*key])
+        && match (admitted["revision"].as_u64(), current["revision"].as_u64()) {
+            (Some(before), Some(now)) => before < now || (before == now && admitted == current),
+            _ => false,
+        }
+}
+
 #[cfg(test)]
 mod primary_task_tests {
     use super::*;
 
+    #[test]
+    fn newer_owner_input_does_not_invalidate_an_admitted_remote_followup() {
+        let admitted = json!({"taskId":"assistant","deviceId":"source","userId":7,"roleId":"@primary",
+            "cancelled":false,"revision":2,"commandId":"followup"});
+        let mut current = admitted.clone();
+        current["revision"] = json!(3);
+        current["commandId"] = json!("next-message");
+        assert!(admitted_primary_followup(&admitted, &current));
+        current["cancelled"] = json!(true);
+        assert!(!admitted_primary_followup(&admitted, &current));
+        current["cancelled"] = json!(false);
+        current["userId"] = json!(8);
+        assert!(!admitted_primary_followup(&admitted, &current));
+    }
+
     #[tokio::test]
-    async fn assistant_task_execution_selection_is_verified_against_the_original_owner_request() {
+    async fn remote_primary_verifies_execution_selection_and_durable_owner_cancellation() {
         let root = tempfile::tempdir().unwrap();
-        let handler = {
+        let mut handler = {
             let _guard = crate::test_env::lock();
             let _home = super::super::super::tests::ScalarEnv::set(
                 "WEGENT_EXECUTOR_HOME",
@@ -421,5 +481,72 @@ mod primary_task_tests {
             handler.verify_remote_role_task(&request).await.unwrap()["verified"],
             false
         );
+
+        store
+            .record_stand_in_role_task_address(&id, 7, 0, "target")
+            .unwrap();
+        store
+            .record_remote_stand_in_role_result(&id, 7, 0, "done", Some("first-result"))
+            .unwrap();
+        let next_owner = |execution: &mut ExecutionRequest, command| {
+            execution
+                .extra
+                .insert("runtime_command_id".into(), json!(command));
+            handler
+                .stamp_stand_in_owner_request(source_id, execution, false, true)
+                .unwrap();
+            let owner = execution.extra
+                [super::super::super::stand_in_proposal_continuations::OWNER]
+                .clone();
+            handler.record_stand_in_owner_admission(source_id, &owner);
+            owner
+        };
+        let owner = next_owner(&mut execution, "followup-command");
+        let mut followup = request["intent"].clone();
+        followup["followupRequestId"] = json!("followup");
+        followup["followupOwnerRequest"] = owner.clone();
+        followup["message"] = json!("Continue the review");
+        let (admitted, _) = store
+            .continue_stand_in_role_request(
+                &id,
+                7,
+                metadata["root"].as_str().unwrap(),
+                &followup,
+                Some(0),
+            )
+            .unwrap();
+        let verify = json!({"userId":7,"taskId":id,"intent":admitted["intent"],
+            "attempt":admitted["attempt"],"resumeExistingTask":true});
+        assert_eq!(
+            handler.verify_remote_role_task(&verify).await.unwrap()["verified"],
+            true
+        );
+        let stopped = next_owner(&mut execution, "ordinary-command");
+        assert_eq!(
+            handler.verify_remote_role_task(&verify).await.unwrap()["verified"],
+            true
+        );
+        handler
+            .invalidate_stand_in_owner_request(source_id)
+            .unwrap();
+        let latest = next_owner(&mut execution, "after-stop-command");
+        handler.store = crate::runtime_work::store::RuntimeWorkStore::new(
+            handler.store.index_path().to_path_buf(),
+        );
+        assert!(admitted_primary_followup(&owner, &latest));
+        assert_eq!(
+            handler.current_stand_in_owner_request(source_id),
+            Some(latest.clone())
+        );
+        assert_eq!(
+            handler.verify_remote_role_task(&verify).await.unwrap()["verified"],
+            false
+        );
+        // A late cancellation of an older preparation cannot lower the stop boundary.
+        handler
+            .cancel_stand_in_owner_request(source_id, &owner)
+            .unwrap();
+        assert!(!handler.stand_in_followup_is_after_last_stop(source_id, &stopped));
+        assert!(handler.stand_in_followup_is_after_last_stop(source_id, &latest));
     }
 }

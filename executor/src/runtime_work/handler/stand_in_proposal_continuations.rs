@@ -1,5 +1,6 @@
 //! Configuration acceptance resumes only its verified, still-current owner request.
 use super::*;
+use crate::runtime_work::store::OWNER_STOPPED_THROUGH;
 use crate::task_runtime::mcp::StandInMcpIdentity;
 
 pub(super) const OWNER: &str = "standInOwnerRequest";
@@ -221,12 +222,13 @@ impl RuntimeWorkRpcHandler {
         task: &str,
         expected: &Value,
     ) -> Result<(), AppIpcError> {
+        let mut cancelled = merge_owner_state(expected, expected).ok_or_else(denied)?;
+        cancelled["cancelled"] = json!(true);
+        let revision = cancelled["revision"].as_u64().ok_or_else(denied)?;
         let _lifecycle = self
             .stand_in_lifecycle_gate
             .lock()
             .expect("stand-in lifecycle gate poisoned");
-        let mut cancelled = merge_owner_state(expected, expected).ok_or_else(denied)?;
-        cancelled["cancelled"] = json!(true);
         self.store
             .try_update_task(task, |link| {
                 if let Some(projected) =
@@ -234,12 +236,32 @@ impl RuntimeWorkRpcHandler {
                 {
                     link.runtime_handle[OWNER] = projected;
                 }
+                if cancelled["roleId"].is_null() || cancelled["roleId"] == "@primary" {
+                    let stopped_through = link.runtime_handle[OWNER_STOPPED_THROUGH]
+                        .as_u64()
+                        .unwrap_or(0);
+                    link.runtime_handle[OWNER_STOPPED_THROUGH] =
+                        json!(stopped_through.max(revision));
+                }
             })
             .map_err(|error| {
                 AppIpcError::new("owner_request_persistence_failed", error.to_string())
             })?
             .ok_or_else(denied)?;
         Ok(())
+    }
+
+    pub(super) fn stand_in_followup_is_after_last_stop(&self, task: &str, owner: &Value) -> bool {
+        let Some(revision) = owner["revision"].as_u64() else {
+            return false;
+        };
+        self.store
+            .read_task(task, |link| {
+                link.runtime_handle[OWNER_STOPPED_THROUGH]
+                    .as_u64()
+                    .is_none_or(|stopped_through| revision > stopped_through)
+            })
+            .unwrap_or(false)
     }
 
     pub(super) fn stand_in_owner_request_matches(
@@ -253,11 +275,10 @@ impl RuntimeWorkRpcHandler {
         })
     }
 
-    pub(super) fn propose_stand_in_profile(
+    pub(super) fn owner_identity_conversation(
         &self,
         identity: &StandInMcpIdentity,
-        args: &Value,
-    ) -> Result<Value, AppIpcError> {
+    ) -> Result<RuntimeTaskLink, AppIpcError> {
         let actor = self.local_task_link(&identity.task_id).ok_or_else(denied)?;
         let origin = &actor.runtime_handle["origin"];
         let task = &identity.task_id;
@@ -281,6 +302,16 @@ impl RuntimeWorkRpcHandler {
         {
             return Err(denied());
         }
+        Ok(actor)
+    }
+
+    pub(super) fn propose_stand_in_profile(
+        &self,
+        identity: &StandInMcpIdentity,
+        args: &Value,
+    ) -> Result<Value, AppIpcError> {
+        let actor = self.owner_identity_conversation(identity)?;
+        let task = &identity.task_id;
         if args
             .get("continueCurrentRequest")
             .is_some_and(|value| !value.is_boolean())

@@ -13,10 +13,9 @@
 //! those chunks into the OpenAI-compatible `data: {…}\n\n` frames the caller
 //! receives.
 //!
-//! The response body is a lazy `Stream` (no per-request spawn): each poll
-//! advances one upstream chunk, persists the parsed events through the same
+//! The response body advances upstream chunks, persists parsed events through the same
 //! [`StatusUpdatingEmitter`] the callback path uses, and queues the SSE frames
-//! for that step.
+//! for each step. Image execution keeps consuming after the client disconnects.
 mod callback;
 mod device_text;
 mod events;
@@ -46,6 +45,7 @@ use wegent_http_compat::FastApiError;
 use wegent_protocol::dispatch::{self, ExecutionRequest};
 
 use super::sse_protocol::{CANCEL_POLL_INTERVAL, RESPONSES_PATH, STREAM_TIMEOUT, SseFrames};
+use super::sse_sync::{image_request_body, parse_image_event, persist_image_blocks};
 use super::streaming::framing_events;
 use super::transport::{drain_terminal_stream, stream_request, stream_transport_error};
 
@@ -104,11 +104,28 @@ pub fn stream_callback(
 }
 
 fn body_stream(bridge: Bridge) -> BodyStream {
+    if bridge.image_stream {
+        return image_body_stream(bridge);
+    }
     Box::pin(stream::unfold(bridge, |mut bridge| async move {
         bridge
             .next()
             .await
             .map(|bytes| (Ok::<_, io::Error>(bytes), bridge))
+    }))
+}
+
+fn image_body_stream(mut bridge: Bridge) -> BodyStream {
+    let (sender, receiver) = tokio::sync::mpsc::channel(1);
+    tokio::spawn(async move {
+        while let Some(bytes) = bridge.next().await {
+            // The private runtime ties its worker to this connection. Keep
+            // driving the bridge to persist the result if the client leaves.
+            let _ = sender.send(Ok(bytes)).await;
+        }
+    });
+    Box::pin(stream::unfold(receiver, |mut receiver| async move {
+        receiver.recv().await.map(|bytes| (bytes, receiver))
     }))
 }
 
@@ -143,6 +160,7 @@ struct Bridge {
     http: HttpClient,
     url: String,
     body: Value,
+    image_stream: bool,
     request_id: String,
     task_id: i64,
     subtask_id: i64,
@@ -202,6 +220,7 @@ impl Bridge {
             })?),
             Mode::Callback { .. } => None,
         };
+        let image_stream = chat_shell_url.is_some_and(super::package_runtime::is_image_target);
         let mut poll = tokio::time::interval(CANCEL_POLL_INTERVAL);
         poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         let emitter = redis
@@ -217,11 +236,18 @@ impl Bridge {
                 .read_timeout(STREAM_TIMEOUT)
                 .build()
                 .map_err(|_| FastApiError::internal())?,
-            url: chat_shell_url
-                .map(|url| format!("{}{RESPONSES_PATH}", url.trim_end_matches('/')))
-                .unwrap_or_default(),
-            body: serde_json::to_value(dispatch::assemble(request, true, false))
-                .unwrap_or(Value::Null),
+            url: match chat_shell_url {
+                Some(url) if image_stream => url.to_owned(),
+                Some(url) => format!("{}{RESPONSES_PATH}", url.trim_end_matches('/')),
+                None => String::new(),
+            },
+            body: if image_stream {
+                image_request_body(request)
+            } else {
+                serde_json::to_value(dispatch::assemble(request, true, false))
+                    .unwrap_or(Value::Null)
+            },
+            image_stream,
             request_id: input.request_id.to_string(),
             task_id: request.task_id,
             subtask_id: request.subtask_id,
@@ -261,6 +287,10 @@ impl Bridge {
             if self.finished {
                 return None;
             }
+            if self.terminal {
+                self.drain_and_finish().await;
+                continue;
+            }
             let opened = match &self.mode {
                 Mode::ChatShell => self.response.is_some(),
                 Mode::Callback { .. } => self.subscription.is_some(),
@@ -270,10 +300,6 @@ impl Bridge {
                     self.fail(failure).await;
                     continue;
                 }
-                continue;
-            }
-            if self.terminal {
-                self.drain_and_finish().await;
                 continue;
             }
 
@@ -363,6 +389,8 @@ impl Bridge {
 
     async fn open(&mut self) -> Result<(), BridgeFailure> {
         match &self.mode {
+            // Image execution uses the cancel flag already owned by the turn.
+            Mode::ChatShell if self.image_stream => {}
             Mode::ChatShell => {
                 // `raw_chat_stream` registers the stream before creating the
                 // dispatch task, and `_dispatch_chat_shell_sse` registers it
@@ -442,6 +470,23 @@ impl Bridge {
     async fn consume(&mut self, chunk: &[u8]) {
         let events = self.frames.push(chunk);
         for event in events {
+            if self.image_stream {
+                match parse_image_event(&event, self.task_id, self.subtask_id, &Value::Null) {
+                    Ok(parsed) => {
+                        if let Some(redis) = &self.redis {
+                            persist_image_blocks(redis, &parsed).await;
+                        }
+                        if self.handle_parsed(parsed).await {
+                            return;
+                        }
+                    }
+                    Err(error) => {
+                        self.fail(BridgeFailure::generic(error.message)).await;
+                        return;
+                    }
+                }
+                continue;
+            }
             let Some(event_type) = event.get("type").and_then(Value::as_str) else {
                 continue;
             };
@@ -494,7 +539,7 @@ impl Bridge {
         mut parsed: ExecutionEvent,
         redis: Option<&R>,
     ) -> bool {
-        if parsed.event_type == "error" && !self.callback_mode() {
+        if parsed.event_type == "error" && !self.callback_mode() && !self.image_stream {
             self.fail_with_order(
                 BridgeFailure {
                     message: parsed.error.unwrap_or_else(|| "Unknown error".to_string()),
@@ -606,8 +651,19 @@ impl Bridge {
             if let Some(mut emitter) = self.emitter.take() {
                 emitter.close().await;
             }
+            if self.image_stream {
+                if let Some(mut response) = self.response.take() {
+                    drain_terminal_stream(&mut response).await;
+                }
+                self.dispatch_exit_unregister().await;
+            }
             match self
-                .complete(status, event.result.as_ref(), event.error.as_deref(), None)
+                .complete(
+                    status,
+                    event.result.as_ref(),
+                    event.error.as_deref(),
+                    event.error_code.as_deref(),
+                )
                 .await
             {
                 Ok(Some(committed)) => event.result = committed.result,
@@ -628,6 +684,10 @@ impl Bridge {
             self.dispatch_exit_unregister().await;
         }
         if status == "FAILED" {
+            if self.image_stream {
+                self.state
+                    .result_blocks(&mut self.queue, event.result.as_ref());
+            }
             let message = event
                 .error
                 .clone()
@@ -668,6 +728,10 @@ impl Bridge {
         }
         if let Some(mut emitter) = self.emitter.take() {
             emitter.close().await;
+        }
+        if self.image_stream {
+            drop(self.response.take());
+            self.dispatch_exit_unregister().await;
         }
         let persisted = self.complete("CANCELLED", None, None, None).await;
         self.finish_cancel(persisted).await;
@@ -757,7 +821,10 @@ impl Bridge {
             self.finished = true;
             return;
         }
-        if order == FailureOrder::DispatchExitFirst {
+        if self.image_stream {
+            drop(self.response.take());
+        }
+        if self.image_stream || order == FailureOrder::DispatchExitFirst {
             self.dispatch_exit_unregister().await;
         }
         if let Some(mut emitter) = self.emitter.take() {
@@ -785,7 +852,9 @@ impl Bridge {
             }
         }
         // `raw_chat_stream`'s per-event cancellation read for the failed event.
-        let _ = self.cancelled().await;
+        if !self.image_stream {
+            let _ = self.cancelled().await;
+        }
         self.dispatch_exit_unregister().await;
         if let Some(response) = self.response.as_mut() {
             drain_terminal_stream(response).await;
@@ -848,6 +917,11 @@ impl Bridge {
         }
         self.inner_unregistered = true;
         unregister_stream(self.redis.as_ref(), self.subtask_id).await;
+        if self.image_stream {
+            // Avoid any further cancel-key operations after the terminal row
+            // makes this image subtask available for retries.
+            self.registered = false;
+        }
     }
 
     async fn cleanup(&mut self) {
