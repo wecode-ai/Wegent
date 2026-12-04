@@ -7209,7 +7209,7 @@ pub(crate) fn validate_routine_issue_model_route(request: &ExecutionRequest) -> 
         .ok_or_else(|| "Routine Issue delegation requires a text-only model proxy route".to_owned())
 }
 
-fn codex_auto_approve_commands(request: &ExecutionRequest) -> bool {
+pub(crate) fn codex_auto_approve_commands(request: &ExecutionRequest) -> bool {
     !external_work::assistant_issue(request)
         && !external_work::routine_issue_worker(request)
         && !external_work::git_work(request)

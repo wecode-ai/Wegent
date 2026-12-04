@@ -197,19 +197,37 @@ impl RuntimeWorkRpcHandler {
         let event_mapper = route.event_mapper.clone();
         let route_active = route.active;
         let route_nested = route.nested;
-        let closed_session = self
+        let nested_command_approval =
+            route_nested && message["method"] == "item/commandExecution/requestApproval";
+        let (closed_session, parent_allows_command_approval) = self
             .store
             .read_loaded_task(&local_task_id, |link| {
-                super::super::conversation_sessions::is_closed_thread(link, &thread_id)
-                    || (route_nested
-                        && super::super::conversation_sessions::is_identity_conversation(link)
-                        && link.thread_id.as_ref().is_some_and(|current| {
-                            routing.routes.get(current).is_none_or(|current| {
-                                !Arc::ptr_eq(&current.event_mapper, &event_mapper)
-                            })
-                        }))
+                let closed_session =
+                    super::super::conversation_sessions::is_closed_thread(link, &thread_id);
+                let nested_identity = route_nested
+                    && super::super::conversation_sessions::is_identity_conversation(link);
+                if closed_session || (!nested_identity && !nested_command_approval) {
+                    return (closed_session, false);
+                }
+                let parent_route = link
+                    .thread_id
+                    .as_ref()
+                    .and_then(|id| routing.routes.get(id));
+                let same_parent = parent_route.filter(|parent| {
+                    !parent.nested
+                        && parent.local_task_id == local_task_id
+                        && Arc::ptr_eq(&parent.event_mapper, &event_mapper)
+                });
+                let parent_allows_command_approval = nested_command_approval
+                    && same_parent.is_some_and(|parent| {
+                        crate::agents::codex_auto_approve_commands(&parent.request)
+                    });
+                (
+                    nested_identity && link.thread_id.is_some() && same_parent.is_none(),
+                    parent_allows_command_approval,
+                )
             })
-            .unwrap_or(false);
+            .unwrap_or_default();
         if closed_session {
             return;
         }
@@ -305,7 +323,7 @@ impl RuntimeWorkRpcHandler {
                 let root_turn =
                     !route_nested && is_root_codex_turn_event(codex_notification(&message).params);
                 if method == "item/commandExecution/requestApproval"
-                    && (route_nested
+                    && (parent_allows_command_approval
                         || (root_turn
                             && notification_turn_id.as_deref().is_some_and(|turn_id| {
                                 self.store.read_loaded_task(&local_task_id, |link| {
