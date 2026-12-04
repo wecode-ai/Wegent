@@ -1,4 +1,4 @@
-import { mkdir, readFile, rename, rmdir } from 'node:fs/promises'
+import { mkdir, readFile, realpath, rename, rmdir } from 'node:fs/promises'
 import { basename, join } from 'node:path'
 import {
   assert,
@@ -7,13 +7,12 @@ import {
   DEFAULT_STEP_TIMEOUT_MS,
   fetchJson,
   pathExists,
-  resultDir,
 } from './shared.mjs'
 import { waitForSingleProjectByTitle } from './project-identity-flows.mjs'
 import { waitForValue } from './wait.mjs'
 import { waitForWorkbenchDebugState } from './workspace-flows.mjs'
+import { waitForSnapshot } from './conversation-layout.mjs'
 
-const runtimeWorkDir = join(resultDir, 'cloud-executor-home', 'runtime-work')
 const activeWorkbench = '[data-testid="desktop-workbench-main"][data-active-workbench-pane="true"]'
 const registrationError = 'failed to open Codex state oplog'
 
@@ -54,7 +53,7 @@ async function withBlockedProjectRegistration(directory, operation) {
   }
 }
 
-export async function submitBlockedPermanentWorktree(control, projectUiId, directory, label) {
+async function submitBlockedPermanentWorktree(control, projectUiId, directory, label) {
   const field = `permanent-worktree-name-${projectUiId}`
   const confirm = `[data-testid="confirm-create-permanent-worktree-${projectUiId}"]`
 
@@ -71,54 +70,154 @@ export async function submitBlockedPermanentWorktree(control, projectUiId, direc
   await control.command('clickWhenEnabled', `[data-testid="${field}-cancel-button"]`)
 }
 
+async function verifyPermanentWorktreeRollback({
+  control,
+  projectUiId,
+  runtimeWorkDirectory,
+  sourcePath,
+  label,
+  beforeRollbackCheck,
+}) {
+  const gitWorktrees = () =>
+    commandOutput('git', ['worktree', 'list', '--porcelain'], { cwd: sourcePath })
+  const initialGitWorktrees = gitWorktrees()
+  await submitBlockedPermanentWorktree(control, projectUiId, runtimeWorkDirectory, label)
+  await beforeRollbackCheck?.()
+  assert.equal(gitWorktrees(), initialGitWorktrees, 'Registration failure left a Git worktree')
+}
+
+async function verifyPermanentWorktreeRegistration({
+  control,
+  projectUiId,
+  title,
+  sourcePath,
+  readCheckout,
+  verifyOwnerRecord,
+}) {
+  await openPermanentWorktreeDialog(control, projectUiId, title)
+  await control.command(
+    'clickWhenEnabled',
+    `[data-testid="confirm-create-permanent-worktree-${projectUiId}"]`,
+    { visible: true }
+  )
+  const checkout = await readCheckout()
+  verifyOwnerRecord?.(checkout)
+  assert.equal(checkout?.permanent, true, 'The Worktree record was not marked permanent')
+  const source = await realpath(sourcePath)
+  assert.equal(
+    await realpath(checkout.sourcePath),
+    source,
+    'The Worktree used the wrong source repository'
+  )
+  assert.notEqual(await realpath(checkout.path), source, 'Registration reused the source directory')
+  assert.equal(
+    commandOutput('git', ['rev-parse', 'HEAD'], { cwd: checkout.path }),
+    commandOutput('git', ['rev-parse', 'HEAD'], { cwd: sourcePath }),
+    'The executor did not create a Git checkout from the source HEAD'
+  )
+  return checkout
+}
+
+async function readWorktreeRecords(runtimeWorkDirectory) {
+  return (
+    JSON.parse(await readFile(join(runtimeWorkDirectory, 'worktrees.json'), 'utf8')).records ?? {}
+  )
+}
+
+function findNewActiveWorktree(records, existingRecords) {
+  return Object.entries(records).find(
+    ([key, record]) => !existingRecords[key] && record.state === 'active'
+  )?.[1]
+}
+
+export async function verifyLocalPermanentWorktree({
+  control,
+  projectUiId,
+  runtimeWorkDirectory,
+  sourcePath,
+}) {
+  await verifyPermanentWorktreeRollback({
+    control,
+    projectUiId,
+    runtimeWorkDirectory,
+    sourcePath,
+    label: 'Local Worktree Registration Failure',
+  })
+  const title = 'Permanent E2E'
+  const statePath = join(runtimeWorkDirectory, 'worktrees.json')
+  const existingRecords = (await pathExists(statePath))
+    ? await readWorktreeRecords(runtimeWorkDirectory)
+    : {}
+  await verifyPermanentWorktreeRegistration({
+    control,
+    projectUiId,
+    title,
+    sourcePath,
+    async readCheckout() {
+      await waitForSnapshot(
+        control,
+        snapshot => snapshot.text.includes(title),
+        'The permanent worktree was not added to the project list'
+      )
+      return findNewActiveWorktree(await readWorktreeRecords(runtimeWorkDirectory), existingRecords)
+    },
+  })
+}
+
 export async function verifyCloudPermanentWorktreeFailure({
   control,
   cloudEnvironment,
   projectUiId,
   sourcePath,
+  runtimeWorkDirectory,
 }) {
   const logPath = cloudEnvironment.remoteExecutorRuntimeLogPath
   const preflight = await cloudEnvironment.worktreePreflight(sourcePath)
   assert.equal(preflight.deviceId, CLOUD_DEVICE_ID)
   assert.equal(preflight.supported, true)
-  const gitWorktrees = () =>
-    commandOutput('git', ['worktree', 'list', '--porcelain'], { cwd: sourcePath })
-  const initialGitWorktrees = gitWorktrees()
   const label = 'Cloud Worktree Registration Failure'
   const logOffset = (await readFile(logPath, 'utf8')).length
-  await submitBlockedPermanentWorktree(control, projectUiId, runtimeWorkDir, label)
-
-  const stages = await waitForValue(
-    async () =>
-      (await readFile(logPath, 'utf8'))
-        .slice(logOffset)
-        .split('\n')
-        .filter(line =>
-          /finished task_id=permanent-.* stage=(persist_active|delete_remove_git_worktree) /.test(
-            line
-          )
-        ),
-    lines => lines.length >= 2,
-    'The cloud Executor did not record permanent worktree creation and rollback',
-    DEFAULT_STEP_TIMEOUT_MS
-  )
-  assert.equal(stages.length, 2)
-  const prepared = stages[0].match(/task_id=(permanent-[\da-f-]+) stage=persist_active .* ok=true$/)
-  assert.ok(prepared, `The cloud Executor never finished preparing the worktree: ${stages[0]}`)
-  const worktreeId = prepared[1]
-  assert.ok(
-    stages[1].includes(`task_id=${worktreeId} stage=delete_remove_git_worktree `) &&
-      stages[1].endsWith(' ok=true'),
-    `The cloud Executor did not remove the worktree it prepared: ${stages[1]}`
-  )
-  const path = join(preflight.resolvedWorktreeRoot, worktreeId, basename(preflight.repoRoot))
-  const { records } = JSON.parse(await readFile(join(runtimeWorkDir, 'worktrees.json'), 'utf8'))
-  assert.ok(
-    !Object.values(records).some(record => record.worktreeId === worktreeId),
-    'Registration failure left a worktree record on the cloud Executor'
-  )
-  assert.equal(await pathExists(path), false, 'Registration failure left the checkout on disk')
-  assert.equal(gitWorktrees(), initialGitWorktrees, 'Registration failure left a Git worktree')
+  await verifyPermanentWorktreeRollback({
+    control,
+    projectUiId,
+    runtimeWorkDirectory,
+    sourcePath,
+    label,
+    async beforeRollbackCheck() {
+      const stages = await waitForValue(
+        async () =>
+          (await readFile(logPath, 'utf8'))
+            .slice(logOffset)
+            .split('\n')
+            .filter(line =>
+              /finished task_id=permanent-.* stage=(persist_active|delete_remove_git_worktree) /.test(
+                line
+              )
+            ),
+        lines => lines.length >= 2,
+        'The cloud Executor did not record permanent worktree creation and rollback',
+        DEFAULT_STEP_TIMEOUT_MS
+      )
+      assert.equal(stages.length, 2)
+      const prepared = stages[0].match(
+        /task_id=(permanent-[\da-f-]+) stage=persist_active .* ok=true$/
+      )
+      assert.ok(prepared, `The cloud Executor never finished preparing the worktree: ${stages[0]}`)
+      const worktreeId = prepared[1]
+      assert.ok(
+        stages[1].includes(`task_id=${worktreeId} stage=delete_remove_git_worktree `) &&
+          stages[1].endsWith(' ok=true'),
+        `The cloud Executor did not remove the worktree it prepared: ${stages[1]}`
+      )
+      const path = join(preflight.resolvedWorktreeRoot, worktreeId, basename(preflight.repoRoot))
+      const records = await readWorktreeRecords(runtimeWorkDirectory)
+      assert.ok(
+        !Object.values(records).some(record => record.worktreeId === worktreeId),
+        'Registration failure left a worktree record on the cloud Executor'
+      )
+      assert.equal(await pathExists(path), false, 'Registration failure left the checkout on disk')
+    },
+  })
   const work = await cloudEnvironment.runtimeWork()
   assert.ok(
     !work.projects.some(project => project.project.name === label),
@@ -132,38 +231,32 @@ export async function verifyCloudPermanentWorktree({
   cloudEnvironment,
   projectUiId,
   sourcePath,
+  runtimeWorkDirectory,
 }) {
   const title = 'Cloud Work permanent checkout'
-  const statePath = join(runtimeWorkDir, 'worktrees.json')
-  const existingRecords = JSON.parse(await readFile(statePath, 'utf8')).records ?? {}
-
-  await openPermanentWorktreeDialog(control, projectUiId, title)
-  await control.command(
-    'clickWhenEnabled',
-    `[data-testid="confirm-create-permanent-worktree-${projectUiId}"]`,
-    { visible: true }
-  )
-
-  const checkout = await waitForValue(
-    async () => {
-      const records = JSON.parse(await readFile(statePath, 'utf8')).records ?? {}
-      return Object.entries(records).find(
-        ([key, record]) => !existingRecords[key] && record.state === 'active'
-      )?.[1]
+  const existingRecords = await readWorktreeRecords(runtimeWorkDirectory)
+  const checkout = await verifyPermanentWorktreeRegistration({
+    control,
+    projectUiId,
+    title,
+    sourcePath,
+    readCheckout: () =>
+      waitForValue(
+        async () =>
+          findNewActiveWorktree(await readWorktreeRecords(runtimeWorkDirectory), existingRecords),
+        Boolean,
+        'Cloud Work did not persist a new active Worktree on the cloud Executor',
+        DEFAULT_STEP_TIMEOUT_MS
+      ),
+    verifyOwnerRecord(record) {
+      assert.equal(
+        record.deviceId,
+        CLOUD_DEVICE_ID,
+        'The Worktree was persisted on the wrong device'
+      )
+      assert.equal(record.sourcePath, sourcePath, 'The Worktree used the wrong source repository')
     },
-    Boolean,
-    'Cloud Work did not persist a new active Worktree on the cloud Executor',
-    DEFAULT_STEP_TIMEOUT_MS
-  )
-  assert.equal(checkout.deviceId, CLOUD_DEVICE_ID, 'The Worktree was persisted on the wrong device')
-  assert.equal(checkout.sourcePath, sourcePath, 'The Worktree used the wrong source repository')
-  assert.equal(checkout.permanent, true, 'The Worktree record was not marked permanent')
-  assert.notEqual(checkout.path, sourcePath, 'Cloud Work reused the source directory')
-  assert.equal(
-    commandOutput('git', ['rev-parse', 'HEAD'], { cwd: checkout.path }),
-    commandOutput('git', ['rev-parse', 'HEAD'], { cwd: sourcePath }),
-    'The cloud Executor did not create a Git checkout from the source HEAD'
-  )
+  })
 
   await control.command('waitFor', activeWorkbench, { visible: true })
   assert.equal(

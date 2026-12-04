@@ -45,6 +45,15 @@ classify_path() {
       select_target "cloud:workspace-attachments"
       return
       ;;
+    # These shared checkpoints run the local Worktree story only on Core.
+    wework/e2e/desktop/modules/worktree-creation-flow.mjs)
+      select_target "core:core-task-flow"
+      return
+      ;;
+    wework/e2e/desktop/modules/cloud-permanent-worktree-flow.mjs)
+      select_target "core:workspace-attachments"
+      return
+      ;;
     executor/src/runtime_work/remote_task_access.rs)
       select_catalog_path_targets "$path"
       return

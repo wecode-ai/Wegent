@@ -26,5 +26,9 @@
     "cloudWorktree": {
       "order": 2000
     }
-  }
+  },
+  "paths": [
+    "wework/e2e/desktop/modules/worktree-creation-flow.mjs",
+    "wework/e2e/desktop/modules/cloud-permanent-worktree-flow.mjs"
+  ]
 }

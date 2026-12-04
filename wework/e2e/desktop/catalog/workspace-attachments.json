@@ -19,7 +19,8 @@
   "paths": [
     "wework/e2e/desktop/modules/cloud-attachment-flow.mjs",
     "wework/e2e/desktop/modules/temporary-chat-file-preview.mjs",
-    "wework/e2e/desktop/scenarios/temporary-chat.scenario.mjs"
+    "wework/e2e/desktop/scenarios/temporary-chat.scenario.mjs",
+    "wework/e2e/desktop/modules/executor-checkpoint-flows.mjs"
   ],
   "ci": {
     "core": {

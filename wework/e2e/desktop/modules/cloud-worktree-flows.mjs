@@ -1,3 +1,8 @@
+import {
+  assertWorktreeCreated,
+  selectExecutionMode,
+  verifyWorktreeCreationBatch,
+} from './worktree-creation-flow.mjs'
 import { assertProjectRunningStatus } from './workspace-flows.mjs'
 import { sep } from 'node:path'
 import { openBottomWorkspaceTerminal } from './conversation-layout.mjs'
@@ -26,7 +31,6 @@ import {
   pathExists,
   openProjectConversation,
   readFile,
-  runChecked,
   selectE2EModel,
   writeFile,
 } from './shared.mjs'
@@ -128,53 +132,6 @@ function createWorktreeConversationOpener({
   }
 }
 
-async function selectExecutionMode(control, mode, ref = null) {
-  await control.command('click', '[data-testid="execution-mode-button"]')
-  await control.command(
-    'click',
-    mode === 'git_worktree'
-      ? '[data-testid="execution-mode-git-worktree-button"]'
-      : '[data-testid="execution-mode-current-workspace-button"]'
-  )
-  await control.command('waitFor', '[data-testid="execution-mode-button"]', {
-    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
-  })
-  if (mode !== 'git_worktree') return
-
-  assert.match(
-    await control.command('getText', '[data-testid="execution-mode-button"]'),
-    /新工作树|New worktree/,
-    'The cloud composer did not switch to Worktree launch mode'
-  )
-  if (!ref) return
-
-  await control.command('waitFor', '[data-testid="project-worktree-branch-button"]', {
-    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
-  })
-  await control.command('click', '[data-testid="project-worktree-branch-button"]')
-  await control.command('waitFor', '[data-testid="project-worktree-branch-menu"]', {
-    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
-  })
-  await control.command('fill', '[data-testid="project-worktree-branch-search-input"]', {
-    value: ref,
-  })
-  await control.command('waitFor', '[data-testid="project-worktree-branch-option"]', {
-    text: ref,
-    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
-  })
-  const anchor = `worktree-branch-${ref.replace(/[^a-zA-Z0-9_-]/g, '-')}`
-  await control.command('markElementWithText', '[data-testid="project-worktree-branch-option"]', {
-    text: ref,
-    value: anchor,
-    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
-  })
-  await control.command('click', `[data-e2e-anchor-id="${anchor}"]`)
-  await control.command('waitFor', '[data-testid="project-worktree-branch-button"]', {
-    text: ref,
-    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
-  })
-}
-
 async function launchTask(
   context,
   {
@@ -236,15 +193,6 @@ async function launchTask(
   assert.equal(task.deviceId, context.deviceId, 'The Worktree task used the wrong device')
   assert.ok(task.workspacePath, 'The Worktree task did not expose a workspace path')
   return { ...task, rowTestId }
-}
-
-async function assertWorktreeCreated(task, sourcePath) {
-  assert.notEqual(task.workspacePath, sourcePath, 'The task fell back to the base workspace')
-  assert.equal(
-    await pathExists(task.workspacePath),
-    true,
-    'The cloud Executor did not create the managed Worktree'
-  )
 }
 
 async function archiveTask(control, task, { expectWorktreeRemoval = true } = {}) {
@@ -411,55 +359,25 @@ async function verifyCapability(context) {
   )
 }
 
-async function createStartingRef(workspacePath) {
-  const originalBranch = commandOutput('git', ['branch', '--show-current'], {
-    cwd: workspacePath,
-  })
-  const branch = `e2e-worktree-ref-${process.pid}`
-  await runChecked('git', ['checkout', '-b', branch], { cwd: workspacePath })
-  await writeFile(join(workspacePath, 'worktree-ref-marker.txt'), `selected ref ${branch}\n`)
-  await runChecked('git', ['add', 'worktree-ref-marker.txt'], { cwd: workspacePath })
-  await runChecked('git', ['commit', '-m', 'test: add worktree starting ref marker'], {
-    cwd: workspacePath,
-  })
-  const commit = commandOutput('git', ['rev-parse', 'HEAD'], { cwd: workspacePath })
-  await runChecked('git', ['checkout', originalBranch], { cwd: workspacePath })
-  return { branch, commit }
-}
-
 async function verifyCreate(context) {
-  const startingRef = await createStartingRef(context.workspacePath)
-  const first = await launchTask(context, {
-    prompt: `${CHECKPOINT_TASK_PROMPT} create-isolation-a`,
-    ref: startingRef.branch,
+  const [first, second] = await verifyWorktreeCreationBatch({
+    workspacePath: context.workspacePath,
+    cases: ['create-isolation-a', 'create-isolation-b'],
+    launch: (fixture, startingRef) =>
+      launchTask(context, {
+        prompt: `${CHECKPOINT_TASK_PROMPT} ${fixture}`,
+        ref: startingRef.branch,
+      }),
+    async verifyCheckout(task, fixture) {
+      if (fixture === 'create-isolation-a') {
+        assert.equal(
+          await pathExists(join(task.workspacePath, 'worktree-ref-marker.txt')),
+          true,
+          'The selected ref marker was missing from the first Worktree'
+        )
+      }
+    },
   })
-  await assertWorktreeCreated(first, context.workspacePath)
-  assert.equal(
-    commandOutput('git', ['rev-parse', 'HEAD'], { cwd: first.workspacePath }),
-    startingRef.commit,
-    'The first Worktree did not start from the selected ref'
-  )
-  assert.equal(
-    await pathExists(join(first.workspacePath, 'worktree-ref-marker.txt')),
-    true,
-    'The selected ref marker was missing from the first Worktree'
-  )
-
-  const second = await launchTask(context, {
-    prompt: `${CHECKPOINT_TASK_PROMPT} create-isolation-b`,
-    ref: startingRef.branch,
-  })
-  await assertWorktreeCreated(second, context.workspacePath)
-  assert.notEqual(
-    first.workspacePath,
-    second.workspacePath,
-    'Two cloud Worktree tasks shared the same final path'
-  )
-  assert.equal(
-    commandOutput('git', ['rev-parse', 'HEAD'], { cwd: second.workspacePath }),
-    startingRef.commit,
-    'The second Worktree did not start from the selected ref'
-  )
 
   await writeFile(join(first.workspacePath, 'isolation-a.txt'), 'first worktree only\n')
   await writeFile(join(second.workspacePath, 'isolation-b.txt'), 'second worktree only\n')
@@ -1032,6 +950,7 @@ async function verifyCloudWorktreeCheckpoint({
           cloudEnvironment,
           projectUiId,
           sourcePath: workspacePath,
+          runtimeWorkDirectory,
         })
         setPhase('cloud-permanent-worktree-registration')
         await verifyCloudPermanentWorktree({
@@ -1039,6 +958,7 @@ async function verifyCloudWorktreeCheckpoint({
           cloudEnvironment,
           projectUiId,
           sourcePath: workspacePath,
+          runtimeWorkDirectory,
         })
         break
       case 'cloud-worktree-queued-cancel':
@@ -1056,9 +976,7 @@ async function verifyCloudWorktreeCheckpoint({
 
 export {
   WORKTREE_CHECKPOINTS,
-  createStartingRef,
   createWorktreeConversationOpener,
-  selectExecutionMode,
   verifyArchiveRestore,
   verifyCloudWorktreeCheckpoint,
   verifyFilePanel,

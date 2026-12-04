@@ -1,3 +1,4 @@
+import { selectExecutionMode } from './worktree-creation-flow.mjs'
 import {
   verifyExecutorAttachmentLifecycle,
   verifyExecutorConversationEditing,
@@ -45,11 +46,7 @@ import {
   verifyModelProtocolMatrix,
 } from './desktop-build-flows.mjs'
 
-import {
-  WORKTREE_CHECKPOINTS,
-  selectExecutionMode,
-  verifyCloudWorktreeCheckpoint,
-} from './cloud-worktree-flows.mjs'
+import { WORKTREE_CHECKPOINTS, verifyCloudWorktreeCheckpoint } from './cloud-worktree-flows.mjs'
 import { verifyCloudDeviceLifecycleFlow } from './cloud-device-lifecycle-flow.mjs'
 import {
   verifyCloudSidebarGitClone,

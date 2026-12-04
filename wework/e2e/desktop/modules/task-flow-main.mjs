@@ -21,7 +21,7 @@ import { waitForColdPackageStartup } from './cold-package-startup.mjs'
 import { nativeCloudAuthorizationFixture } from './native-cloud-authorization-client.mjs'
 import { readInspectorEndpoint } from './inspect-before-start.mjs'
 
-import { submitBlockedPermanentWorktree } from './cloud-permanent-worktree-flow.mjs'
+import { verifyLocalPermanentWorktree } from './cloud-permanent-worktree-flow.mjs'
 import { verifyCloudCheckpoint } from './cloud-checkpoint-flows.mjs'
 import {
   verifyExecutorAttachmentLifecycle,
@@ -4697,50 +4697,12 @@ source = ${JSON.stringify(staleBundledMarketplacePath)}`
       )
 
       phase = 'permanent-worktree-create'
-      const sourceProjectId = projectId
-      const worktreeList = () =>
-        commandOutput('git', ['worktree', 'list', '--porcelain'], { cwd: workspacePath })
-      const worktreesBefore = worktreeList()
-      await submitBlockedPermanentWorktree(
+      await verifyLocalPermanentWorktree({
         control,
-        sourceProjectId,
-        join(executorHome, 'runtime-work'),
-        'Local Worktree Registration Failure'
-      )
-      assert.equal(worktreeList(), worktreesBefore, 'Failed registration left a local Git worktree')
-      const sourceProjectMenuTestId = `project-menu-${sourceProjectId}`
-      await control.command('waitFor', `[data-testid="${sourceProjectMenuTestId}"]`, {
-        timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+        projectUiId: projectId,
+        runtimeWorkDirectory: join(executorHome, 'runtime-work'),
+        sourcePath: workspacePath,
       })
-      await control.command('click', `[data-testid="${sourceProjectMenuTestId}"]`)
-      await control.command('click', `[data-testid="create-permanent-worktree-${sourceProjectId}"]`)
-      await control.command(
-        'waitFor',
-        `[data-testid="permanent-worktree-name-${sourceProjectId}"]`,
-        {
-          timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
-        }
-      )
-      await control.command('fill', `[data-testid="permanent-worktree-name-${sourceProjectId}"]`, {
-        value: 'Permanent E2E',
-      })
-      await control.command(
-        'click',
-        `[data-testid="confirm-create-permanent-worktree-${sourceProjectId}"]`
-      )
-      await waitForSnapshot(
-        control,
-        snapshot => snapshot.text.includes('Permanent E2E'),
-        'The permanent worktree was not added to the project list'
-      )
-      const worktreeState = JSON.parse(
-        await readFile(join(executorHome, 'runtime-work', 'worktrees.json'), 'utf8')
-      )
-      assert.equal(
-        Object.values(worktreeState.records ?? {}).some(record => record.permanent === true),
-        true,
-        'The created worktree was not marked permanent'
-      )
 
       phase = 'composer-project-create-and-new-chat'
       const projectRowsBeforeComposerCreate = new Set(

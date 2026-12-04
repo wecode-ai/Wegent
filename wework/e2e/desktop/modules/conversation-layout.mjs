@@ -1,3 +1,4 @@
+import { selectExecutionMode } from './worktree-creation-flow.mjs'
 import { readNativeToolCallId } from './native-tool-call-id.mjs'
 import { waitForClosedStartupSplash } from './native-window-state.mjs'
 import { readFile, readdir } from 'node:fs/promises'
@@ -1110,16 +1111,7 @@ async function verifyWorktreeCreationStatus({
   await selectE2EModel(control, DEFAULT_MODEL_ID, DEFAULT_MODEL_LABEL)
   await captureVerificationScreenshot(control, 'worktree-status-01-project-ready.png')
 
-  await control.command('click', '[data-testid="execution-mode-button"]')
-  await control.command('clickWhenEnabled', '[data-testid="execution-mode-git-worktree-button"]')
-  await control.command('waitFor', '[data-testid="execution-mode-button"]', {
-    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
-  })
-  assert.match(
-    await control.command('getText', '[data-testid="execution-mode-button"]'),
-    /新工作树|New worktree/,
-    'The composer did not switch to worktree execution mode'
-  )
+  await selectExecutionMode(control, 'git_worktree', null, 'clickWhenEnabled')
   await captureVerificationScreenshot(control, 'worktree-status-02-mode-selected.png')
 
   const scenario = 'worktree_status_hold'

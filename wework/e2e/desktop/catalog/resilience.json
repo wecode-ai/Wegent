@@ -31,6 +31,7 @@
   "paths": [
     "wework/e2e/desktop/scenarios/subagent-command-approval.scenario.mjs",
     "wework/e2e/desktop/scenarios/subagent-mcp-approval.scenario.mjs",
-    "wework/e2e/desktop/scenarios/streaming-subagent-interruption.scenario.mjs"
+    "wework/e2e/desktop/scenarios/streaming-subagent-interruption.scenario.mjs",
+    "wework/e2e/desktop/modules/executor-checkpoint-flows.mjs"
   ]
 }

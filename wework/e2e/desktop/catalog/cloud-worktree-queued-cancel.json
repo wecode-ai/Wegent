@@ -26,5 +26,6 @@
     "cloudWorktree": {
       "order": 3000
     }
-  }
+  },
+  "paths": ["wework/e2e/desktop/modules/worktree-creation-flow.mjs"]
 }

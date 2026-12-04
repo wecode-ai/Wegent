@@ -1,10 +1,12 @@
+import {
+  selectExecutionMode,
+  verifyWorktreeCreationBatch,
+} from '../modules/worktree-creation-flow.mjs'
 import assert from 'node:assert/strict'
 import { access, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import {
-  createStartingRef,
   createWorktreeConversationOpener,
-  selectExecutionMode,
   verifyArchiveRestore,
   verifyFilePanel,
   verifyGitPanel,
@@ -35,43 +37,41 @@ export function createDesktopScenario({
       await createSingleRootLocalProject(control, workspacePath, 'Bulk worktree archive')
       const snapshot = JSON.parse(await control.command('getWorkbenchDebugSnapshot', 'body'))
       const projectId = snapshot.workbench.currentProject.id
-      const startingRef = await createStartingRef(workspacePath)
-      const tasks = []
       const filename = 'unsaved-bulk-archive.txt'
-      control.setScenario('checkpoint_task')
-      for (let index = 0; index < 3; index++) {
-        if (index > 0) {
-          await control.command('navigate', 'body', { value: '/' })
-          await control.command(
-            'clickWhenEnabled',
-            `[data-testid="project-row-${projectId}"] [data-testid="project-new-conversation-button"]`
+      const tasks = await verifyWorktreeCreationBatch({
+        workspacePath,
+        cases: [1, 2, 3],
+        beforeLaunch: () => control.setScenario('checkpoint_task'),
+        async launch(fixture, startingRef, index) {
+          if (index > 0) {
+            await control.command('navigate', 'body', { value: '/' })
+            await control.command(
+              'clickWhenEnabled',
+              `[data-testid="project-row-${projectId}"] [data-testid="project-new-conversation-button"]`
+            )
+          }
+          await control.command('waitFor', ACTIVE_COMPOSER_SELECTOR)
+          await selectE2EModel(control)
+          await selectExecutionMode(control, 'git_worktree', startingRef.branch)
+          await control.command('fill', ACTIVE_COMPOSER_SELECTOR, {
+            value: `${CHECKPOINT_TASK_PROMPT} Bulk archive fixture ${fixture}.`,
+          })
+          await control.command('clickWhenEnabled', '[data-testid="send-message-button"]')
+          await control.command('waitFor', '[data-testid="message-assistant"]', {
+            text: CHECKPOINT_TASK_COMPLETION_TEXT,
+            timeoutMs: modelResponseTimeoutMs,
+          })
+          const task = currentRuntimeTaskFromDebugSnapshot(
+            JSON.parse(await control.command('getWorkbenchDebugSnapshot', 'body'))
           )
-        }
-        await control.command('waitFor', ACTIVE_COMPOSER_SELECTOR)
-        await selectE2EModel(control)
-        await selectExecutionMode(control, 'git_worktree', startingRef.branch)
-        await control.command('fill', ACTIVE_COMPOSER_SELECTOR, {
-          value: `${CHECKPOINT_TASK_PROMPT} Bulk archive fixture ${index + 1}.`,
-        })
-        await control.command('clickWhenEnabled', '[data-testid="send-message-button"]')
-        await control.command('waitFor', '[data-testid="message-assistant"]', {
-          text: CHECKPOINT_TASK_COMPLETION_TEXT,
-          timeoutMs: modelResponseTimeoutMs,
-        })
-        const task = currentRuntimeTaskFromDebugSnapshot(
-          JSON.parse(await control.command('getWorkbenchDebugSnapshot', 'body'))
-        )
-        assert.ok(task?.taskId && task.workspacePath, 'The task must have an actual worktree')
-        assert.equal(
-          commandOutput('git', ['rev-parse', 'HEAD'], { cwd: task.workspacePath }),
-          startingRef.commit
-        )
-        assert.notEqual(task.workspacePath, workspacePath)
-        assert.ok(!tasks.some(previous => previous.workspacePath === task.workspacePath))
-        await waitForCompletedRuntimeTaskThread(control, task.taskId, uiTimeoutMs)
-        await writeFile(join(task.workspacePath, filename), task.taskId)
-        tasks.push(task)
-      }
+          assert.ok(task?.taskId && task.workspacePath, 'The task must have an actual worktree')
+          return task
+        },
+        async verifyCheckout(task) {
+          await waitForCompletedRuntimeTaskThread(control, task.taskId, uiTimeoutMs)
+          await writeFile(join(task.workspacePath, filename), task.taskId)
+        },
+      })
 
       const active = tasks.at(-1)
       const marker = 'worktree-tools.md'
