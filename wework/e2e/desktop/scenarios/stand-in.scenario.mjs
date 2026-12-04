@@ -158,7 +158,9 @@ export async function createDesktopScenario({
         }
         const followOutput = toolOutputText(body, FOLLOW_CALL)
         if (!followReceipt && followOutput) {
-          followReceipt = JSON.parse(followOutput).follow
+          assert.doesNotThrow(() => {
+            followReceipt = JSON.parse(followOutput).follow
+          }, `The native follow tool must return a receipt after approval: ${followOutput}`)
           assert.ok(
             followReceipt?.id,
             `The native follow tool must persist its receipt: ${followOutput}`
@@ -992,6 +994,22 @@ export async function createDesktopScenario({
       await control.command('waitFor', replyComposer)
       await control.command('fill', editor, { value: DIRECT_FEEDBACK })
       await control.command('clickWhenEnabled', `${form} [data-testid="send-message-button"]`)
+      await control.command('openWeworkScheme', 'body', {
+        value: `wework://tasks/${encodeURIComponent(personal.executionDeviceId)}/${encodeURIComponent(feedbackTask.taskId)}`,
+      })
+      await control.command(
+        'waitFor',
+        '[data-testid="request-user-input-question-__mcp_approval"]',
+        {
+          text: 'follow_issue',
+          visible: true,
+          timeoutMs: modelResponseTimeoutMs,
+        }
+      )
+      await control.command(
+        'clickWhenEnabled',
+        '[data-testid="request-user-input-option-__mcp_approval-0"]'
+      )
       const directRows = await untilComment(
         FOLLOW_REGISTERED,
         'Local reply without @ did not return to the assigned assistant'
@@ -1001,6 +1019,9 @@ export async function createDesktopScenario({
       assert.deepEqual(direct.metadata.mentions, [])
       assert.equal(directCalls, 1)
       assert.equal(followReceipt.taskId, feedbackTask.taskId)
+      await control.command('openWeworkScheme', 'body', {
+        value: `wework://boards/local/${encodeURIComponent(project.id)}/issues/${encodeURIComponent(singleIssue.id)}`,
+      })
       await control.command('waitFor', replyComposer, {
         visible: false,
       })

@@ -1896,7 +1896,8 @@ impl RuntimeWorkRpcHandler {
         let use_saved_stand_in_permissions = permission_source
             != StandInPermissionSource::SourcePolicy
             && !turn.request.extra.contains_key("resource_event_keys");
-        let (saved_permissions, private_chat) = if use_saved_stand_in_permissions {
+        let (saved_permissions, private_chat, owner_issue_turn) = if use_saved_stand_in_permissions
+        {
             let direct_issue_turn = permission_source == StandInPermissionSource::OwnerTurn
                 && !super::automatic_turns::is_automatic_input(&turn.request)
                 && !turn.request.extra.contains_key("standInSchedule")
@@ -1932,11 +1933,12 @@ impl RuntimeWorkRpcHandler {
             } else {
                 saved
             };
-            (permissions, private)
+            (permissions, private, issue && permissions.is_some())
         } else {
-            (None, false)
+            (None, false, false)
         };
         turn.request.stand_in_task_permissions = saved_permissions;
+        turn.request.owner_stand_in_issue_turn = owner_issue_turn;
         turn.request.owner_stand_in_chat = private_chat
             && is_codex_runtime(&turn.runtime)
             && !super::automatic_turns::is_automatic_input(&turn.request)

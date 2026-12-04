@@ -135,6 +135,8 @@ export function canReplyToInteraction(item: RuntimeInteraction): boolean {
 
 export function interactionOriginalScheme(item: RuntimeInteraction): string {
   if (item.cached && item.originalUrl) return item.originalUrl
+  if ((item.payload.interactionKind ?? item.payload.interaction_kind) === 'approval')
+    return weworkTaskScheme(item.task.address)
   if (item.project) {
     const url = weworkIssueScheme(item.project.projectId, item.project.issueId, item.project.store)
     return item.project.rootCommentId

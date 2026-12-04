@@ -880,9 +880,18 @@ export function createDesktopScenario({
         await control.command('waitFor', '[data-testid="stand-in-dialog"] [role="alert"]', {
           timeoutMs: uiTimeoutMs,
         })
-        await control.command('waitFor', '[data-testid="stand-in-reload"]', {
-          timeoutMs: uiTimeoutMs,
-        })
+        try {
+          await control.command('waitFor', '[data-testid="stand-in-reload"]', {
+            timeoutMs: uiTimeoutMs,
+          })
+        } catch (error) {
+          const alert = await control
+            .command('getText', '[data-testid="stand-in-dialog"] [role="alert"]')
+            .catch(() => 'no alert present')
+          throw new Error(`Project assistant retry control missing; alert: ${alert}`, {
+            cause: error,
+          })
+        }
         assert.equal(
           await control.command(
             'getElementCount',

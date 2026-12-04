@@ -196,7 +196,10 @@ impl RuntimeWorkRpcHandler {
             }),
             "runtime.connections.dependencies.inventory" => boxed_rpc(move || async move {
                 if payload["localOnly"] == true {
-                    return super::super::connection_dependencies::local_inventory().await;
+                    return super::super::connection_dependencies::local_inventory(
+                        &payload["sources"],
+                    )
+                    .await;
                 }
                 self.handle_codex_app_server_rpc(
                     json!({"method":"plugin/installed","params":{"cwds":[]}}),
@@ -243,7 +246,6 @@ impl RuntimeWorkRpcHandler {
                         payload["dependencyAlias"].as_str(),
                     )?;
                     super::super::connection_cli::request(
-                        &self.codex_app_server,
                         payload,
                         declaration["cliReadTools"].clone(),
                     )

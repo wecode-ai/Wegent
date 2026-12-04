@@ -98,7 +98,11 @@ describe('createLocalAppServices', () => {
       ])
     ).rejects.toMatchObject({ code: 'dependency_cloud_required' })
     expect(request).toHaveBeenCalledTimes(1)
-    expect(request).toHaveBeenCalledWith('runtime.connections.catalog', {})
+    expect(request).toHaveBeenCalledWith('runtime.connections.catalog', {
+      providerId: 'connection/dingtalk',
+      catalogSource: 'device',
+      checkAccounts: false,
+    })
   })
 
   test('keeps the selected DingTalk profile on readiness and resource requests', async () => {
