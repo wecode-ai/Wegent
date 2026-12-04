@@ -234,6 +234,44 @@ describe('RuntimeConversationQueueController', () => {
     expect(send).not.toHaveBeenCalled()
   })
 
+  test('leaves an empty queue idle during text streaming and sends after settlement', async () => {
+    vi.useFakeTimers()
+    try {
+      const store = idleStore(taskA)
+      const send = acceptingTransport(store)
+      attach(taskA, store, send)
+      const turnId = startTurn(store, taskA, message('active-turn'))
+      await vi.advanceTimersByTimeAsync(0)
+
+      const readLifecycle = vi.spyOn(store, 'getTask')
+      applyRuntimeConversationAction(taskA, {
+        type: 'assistant_chunk',
+        subtaskId: turnId,
+        itemId: 'reply',
+        content: 'Streaming text',
+      })
+      await vi.advanceTimersByTimeAsync(100)
+      expect(readLifecycle).not.toHaveBeenCalled()
+
+      const next = message('next')
+      cacheRuntimeConversationQueuedMessages(taskA, [next])
+      await vi.advanceTimersByTimeAsync(0)
+      expect(send).not.toHaveBeenCalled()
+
+      settleTurn(store, taskA, turnId)
+      await vi.advanceTimersByTimeAsync(0)
+      expect(send).not.toHaveBeenCalled()
+      store.executorSettled(taskA)
+      await vi.advanceTimersByTimeAsync(0)
+      expect(send).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ clientUserMessageId: next.id }),
+        expect.any(Object)
+      )
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   test.each([
     undefined,
     { startNewSession: true, expectedThreadId: 'previous-thread' },

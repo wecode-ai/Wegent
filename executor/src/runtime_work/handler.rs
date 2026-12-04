@@ -201,6 +201,7 @@ mod stand_in_ghost_evaluation;
 mod stand_in_history;
 mod stand_in_identity_rework;
 mod stand_in_ingress;
+mod stand_in_issue_follow;
 mod stand_in_issue_mentions;
 mod stand_in_issue_replies;
 mod stand_in_issue_training;
@@ -642,6 +643,8 @@ pub struct RuntimeWorkRpcHandler {
     /// carry credentials, so turns fill them from here before launching the
     /// project-space MCP server.
     backend_connection: Arc<Mutex<Option<ConnectionConfig>>>,
+    remote_comment_scope_cache:
+        Arc<Mutex<Option<stand_in_issue_follow::passive::RemoteCommentScopeCache>>>,
     stand_in_intake_workers: Arc<Mutex<stand_in_processing::StandInIntakeWorkers>>,
     backend_device_route: Option<Arc<Mutex<Option<String>>>>,
     cloud_connection_observations: Arc<AtomicBool>,
@@ -1231,6 +1234,7 @@ impl RuntimeWorkRpcHandler {
                 crate::agents::wework_codex_home(),
             ),
             backend_connection,
+            remote_comment_scope_cache: Arc::new(Mutex::new(None)),
             stand_in_intake_workers: Arc::new(Mutex::new(Default::default())),
             backend_device_route,
             cloud_connection_observations: Arc::new(AtomicBool::new(false)),

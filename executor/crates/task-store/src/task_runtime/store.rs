@@ -25,9 +25,11 @@ mod human_requests;
 #[cfg(test)]
 mod sqlite_budget;
 mod stand_in_dispatches;
+mod stand_in_issue_follow;
 mod stand_in_role_requests;
 pub use human_requests::IssueHumanRequestScope;
 mod issue_badges;
+mod issue_comment_feed;
 pub mod milestones;
 mod my_work;
 mod ordering;
@@ -94,6 +96,7 @@ mod stand_in_ghost_proposals;
 pub use stand_in_ghost_proposals::{GhostSampling, GHOST_LEARNING_AXES};
 #[path = "stand_in_proposals.rs"]
 mod stand_in_proposals;
+pub use stand_in_proposals::StandInProfileDraft;
 
 #[path = "stand_in_memories.rs"]
 mod stand_in_memories;

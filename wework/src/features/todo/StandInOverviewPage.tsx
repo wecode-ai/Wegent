@@ -36,6 +36,7 @@ import { StandInConversation } from './StandInConversation'
 import { StandInDeviceSelect } from './StandInDeviceSelect'
 import { StandInSettingsError, StandInSettingsHeader } from './StandInSettingsLayout'
 import { StandInDetailsPopover } from './StandInDetailsPopover'
+import { StandInFeedbackAttention } from './StandInFeedbackAttention'
 import type { activeStandInBranchRows } from './standInDelegatedBranches'
 import {
   assistantDefinitionName,
@@ -47,7 +48,7 @@ import { StandInOnboarding } from './StandInOnboarding'
 import { StandInWelcome, type StandInStarterRequest } from './StandInWelcome'
 import { createStandInOverviewSource, standInOverviewSourceKey } from './standInOverviewSource'
 import { StandInPrimaryProfile } from './StandInPrimaryProfile'
-import { standInProcessingFailure } from './standInProcessingFailure'
+import { feedbackAttentionForRole, standInProcessingFailure } from './standInProcessingFailure'
 import { StandInProcessingNotice } from './StandInProcessingNotice'
 import { StandInProposalCard } from './StandInProposalCard'
 import { StandInReviewDialog } from './StandInReviewDialog'
@@ -432,16 +433,18 @@ export function StandInOverviewPage({
   const role =
     roleLocations?.find(entry => entry.role.id === roleId && entry.deviceId === deviceId)?.role ??
     state.draft?.roles.find(value => value.id === roleId)
-  const visibleInbox = inbox.items.filter(work => work.messageCount > 0 || work.task)
+  const activityRoleId = roleId ?? '@primary'
+  const roleInbox = inbox.items.filter(
+    work => work.roleId === activityRoleId && (work.messageCount > 0 || work.task)
+  )
   const items = mergeStandInWorkItems(taskReminderItems, inbox.items, deviceId, props.projects)
     .filter(
       item =>
-        standInWorkRole(item) !== null &&
+        standInWorkRole(item) === activityRoleId &&
         (item.address.deviceId === deviceId ||
           (roleId &&
             role?.previousExecutionDevices?.includes(item.address.deviceId) &&
-            standInOrigin(item)?.userId === props.userId &&
-            standInWorkRole(item) === roleId))
+            standInOrigin(item)?.userId === props.userId))
     )
     .sort((a, b) => standInState(b).updatedAt.localeCompare(standInState(a).updatedAt))
   const identityTaskId = standInConversationTaskId(props.userId, roleId)
@@ -457,7 +460,6 @@ export function StandInOverviewPage({
         isStandInConversationInstance(item.task, identityTaskId)
     )?.address.taskId ?? identityTaskId
   const roleItems = items.filter(item => {
-    if (roleId && standInWorkRole(item) !== roleId) return false
     const origin = item.task.runtimeHandle?.origin as
       | { roleDelegation?: { ancestors?: string[] } }
       | undefined
@@ -599,6 +601,19 @@ export function StandInOverviewPage({
     processingFailure.summary ??
     processingFailure.message ??
     (processing.status?.awaitingUser ? t('standIn.processing.needs_input') : null)
+  const feedbackCounts = feedbackAttentionForRole(
+    team || shared ? undefined : processing.status?.feedbackAttention,
+    roleId
+  )
+  const feedbackSummary =
+    [
+      feedbackCounts.total
+        ? t('standIn.processing.feedback_count', { count: feedbackCounts.total })
+        : null,
+      feedbackCounts.unavailable ? t('standIn.processing.feedback_unavailable') : null,
+    ]
+      .filter(Boolean)
+      .join(' · ') || null
   const shortcuts: StandInSettingsShortcut[] = []
   if (api && saved) {
     shortcuts.push({
@@ -740,10 +755,10 @@ export function StandInOverviewPage({
                   ?.inboxStatus
             )}
             activeDelegations={activeBranches}
-            inbox={visibleInbox}
+            inbox={roleInbox}
             sourceErrors={inbox.sourceErrors}
             overviewError={overviewError}
-            processingError={processingError}
+            processingError={processingError ?? feedbackSummary}
             onClose={() => {
               setDetailsAnchor(null)
               detailsAnchor.focus()
@@ -912,7 +927,11 @@ export function StandInOverviewPage({
                 type="button"
                 data-testid="stand-in-details-open"
                 ref={detailsTrigger}
-                aria-label={t('standIn.workspace.details_title')}
+                aria-label={
+                  feedbackSummary
+                    ? `${t('standIn.workspace.details_title')} (${feedbackSummary})`
+                    : t('standIn.workspace.details_title')
+                }
                 aria-haspopup="dialog"
                 aria-expanded={!!detailsAnchor}
                 disabled={(!state.saved && state.loading) || state.saving}
@@ -920,9 +939,12 @@ export function StandInOverviewPage({
                   const anchor = event.currentTarget
                   setDetailsTarget(detailsAnchor ? null : { anchor, scope: detailsScope })
                 }}
-                className="flex h-11 w-11 shrink-0 items-center justify-center rounded-md hover:bg-muted md:h-8 md:w-8"
+                className={`flex h-11 shrink-0 items-center justify-center gap-1 rounded-md hover:bg-muted md:h-8 ${feedbackSummary ? 'px-2' : 'w-11 md:w-8'}`}
               >
                 <SlidersHorizontal aria-hidden="true" className="h-4 w-4" />
+                {feedbackSummary && (
+                  <span className="text-sm text-text-secondary">{feedbackSummary}</span>
+                )}
               </ControlButton>
             </Tooltip>
           )}
@@ -970,7 +992,7 @@ export function StandInOverviewPage({
                     ? undefined
                     : {
                         items: roleItems,
-                        inbox: visibleInbox,
+                        inbox: roleInbox,
                         onAllActivity: () => setReview('work'),
                       }
                 }
@@ -1107,7 +1129,7 @@ export function StandInOverviewPage({
           <StandInWorkList
             active={active && review === 'work'}
             items={roleItems}
-            inbox={roleId ? visibleInbox.filter(work => work.roleId === roleId) : visibleInbox}
+            inbox={roleInbox}
             api={api}
             userId={props.userId}
             deviceId={deviceId}
@@ -1174,6 +1196,23 @@ export function StandInOverviewPage({
               }
             />
           )}
+          <StandInFeedbackAttention
+            counts={feedbackCounts}
+            disabled={!chatAvailable}
+            onRetry={() => void processing.reload()}
+            retrying={processing.refreshing}
+            onReview={() => {
+              setReview(null)
+              setChooser({ mode: 'collapsed' })
+              overview.draftExample(
+                t(
+                  roleId && roleId !== '@primary'
+                    ? 'standIn.processing.feedback_issue_prompt'
+                    : 'standIn.processing.feedback_prompt'
+                )
+              )
+            }}
+          />
           {device?.error && (
             <p role="alert" className="mb-4 text-sm text-error">
               {getStandInErrorMessage(device.error)}
@@ -1223,9 +1262,13 @@ export function StandInOverviewPage({
               </div>
             ))}
           </div>
-          {!inbox.sourceErrors.length && !overviewError && !processingError && !device?.error && (
-            <p className="text-sm text-text-secondary">{t('standIn.workspace.status_clear')}</p>
-          )}
+          {!inbox.sourceErrors.length &&
+            !overviewError &&
+            !processingError &&
+            !feedbackSummary &&
+            !device?.error && (
+              <p className="text-sm text-text-secondary">{t('standIn.workspace.status_clear')}</p>
+            )}
         </StandInReviewDialog>
         {profile &&
           (profile !== 'primary' || state.draft || cloudProfileOnly) &&
@@ -1250,7 +1293,7 @@ export function StandInOverviewPage({
                           : 'standIn.workspace.role_profile'
                     )}
                     data-testid="stand-in-profile-panel"
-                    className="absolute inset-y-0 right-0 z-20 w-full overflow-y-auto border-l border-border bg-background shadow-lg md:max-w-lg"
+                    className={`absolute inset-y-0 right-0 z-20 w-full border-l border-border bg-background shadow-lg md:max-w-lg ${(cloudProfileOnly && definition) || (profile === 'memory' && api && saved) ? 'overflow-y-auto' : 'overflow-clip'}`}
                   />
                 }
               >

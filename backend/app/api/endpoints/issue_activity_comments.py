@@ -66,4 +66,5 @@ def add_activity_comment(
         collaboration=values.collaboration,
         reply_to_comment_id=values.reply_to_comment_id,
         assistant_source=values.assistant_source,
+        automation_source=values.automation_source,
     )

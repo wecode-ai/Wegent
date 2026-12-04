@@ -117,9 +117,7 @@ impl RuntimeWorkRpcHandler {
                     source,
                     &existing,
                     |value| {
-                        chrono::DateTime::parse_from_rfc3339(value.as_str()?)
-                            .ok()
-                            .map(|time| time.timestamp_millis())
+                        wegent_local_task_store::store::connection_message_millis(value.as_str()?)
                     },
                 ),
                 checkpoint.clone(),
@@ -143,8 +141,11 @@ impl RuntimeWorkRpcHandler {
     pub(in crate::runtime_work::handler) async fn poll_connection_observation_sources(
         &self,
     ) -> Result<(), AppIpcError> {
-        let sources =
-            event_store::due_local_observations(&self.event_subscription_path(), now_ms())?;
+        let sources = event_store::due_local_observations(
+            &self.event_subscription_path(),
+            now_ms(),
+            |user| self.verify_local_stand_in_owner(user).is_ok(),
+        )?;
         let cycle = uuid::Uuid::new_v4().to_string();
         let mut collection = stream::iter(sources)
             .map(|(source, task)| {
@@ -310,9 +311,11 @@ impl RuntimeWorkRpcHandler {
                 event_store::Scope::Source(id),
                 |state| {
                     let mut wakeup = false;
+                    inquiries::update_collection_health(state, id, &observation["error_code"]);
                     if collected {
                         // Capture every consumer before compacting shared history in this commit.
                         wakeup = capture_consumers(state, id, &observation);
+                        wakeup |= inquiries::capture_inquiries(state, id, &observation);
                         let retained = observation["events"].as_array_mut().unwrap();
                         if retained.len() > 1000 {
                             retained.drain(..retained.len() - 1000);

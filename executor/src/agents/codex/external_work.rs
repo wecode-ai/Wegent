@@ -314,6 +314,9 @@ mod tests {
             false
         );
         let mut launch = CodexLaunchConfig::default();
+        launch
+            .config_overrides
+            .push("mcp_servers.wework_stand_in.url=\"http://127.0.0.1:1/mcp\"".to_owned());
         configure(&request, &mut launch, root.path()).unwrap();
         assert!(launch.config_overrides.contains(
             &"mcp_servers.wework_stand_in.tools.git_read.approval_mode=\"approve\"".to_owned()
@@ -357,6 +360,9 @@ mod tests {
             assert!(codex_auto_approve_commands(&req));
             assert_eq!(reviewer(&req), expected_reviewer);
             let mut launch = CodexLaunchConfig::default();
+            launch
+                .config_overrides
+                .push("mcp_servers.wework_stand_in.url=\"http://127.0.0.1:1/mcp\"".to_owned());
             configure(&req, &mut launch, root.path()).unwrap();
             assert!(launch.config_overrides.contains(&format!(
                 "mcp_servers.wework_stand_in.tools.reply.approval_mode=\"{expected_reply_mode}\""
@@ -424,7 +430,7 @@ mod tests {
         let overrides = super::stand_in_approval::stand_in_mcp_approval_overrides(
             &identity_chat,
             root.path(),
-            &[],
+            &["mcp_servers.wework_stand_in.url=\"http://127.0.0.1:1/mcp\"".into()],
             &Map::new(),
         )
         .unwrap();

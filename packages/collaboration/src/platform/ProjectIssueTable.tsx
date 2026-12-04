@@ -14,7 +14,7 @@ import { IssueListTitle } from '../issue-card/IssueListTitle'
 import { IssueOpenControl } from '../issue-card/IssueOpenControl'
 import { formatIssueTimestamp } from '../issue-detail/issueTimestamp'
 import { canEditCollaborationIssue } from '../permissions'
-import type { CollaborationAssignment, CollaborationIssue } from '../types'
+import type { CollaborationAssignment, CollaborationIssue, CollaborationPriority } from '../types'
 import type { IssueStatusFailure } from './bulkIssueStatus'
 
 type IssueTableSortKey =
@@ -49,6 +49,7 @@ type ProjectIssueTableProps<Issue extends CollaborationIssue> = {
   emptyLabel: string
   issueLabel: string
   statusLabel: string
+  priorityColumn?: { label: string; values: Record<CollaborationPriority, string> }
   assignmentsLabel: string
   executionLabel?: string
   updatedLabel: string
@@ -74,7 +75,6 @@ type ProjectIssueTableProps<Issue extends CollaborationIssue> = {
   availableStatuses?: readonly string[]
   statusName?(status: string): string
   onCreate?(): void
-  canDelete?(issue: CollaborationIssue): boolean
   onDelete?(issue: CollaborationIssue): void
   renderBulkActions?(issues: CollaborationIssue[]): ReactNode
   toolbarAction?: ReactNode
@@ -129,6 +129,7 @@ function ProjectIssueTableContent<Issue extends CollaborationIssue>({
   emptyLabel,
   issueLabel,
   statusLabel,
+  priorityColumn,
   assignmentsLabel,
   executionLabel,
   updatedLabel,
@@ -154,7 +155,6 @@ function ProjectIssueTableContent<Issue extends CollaborationIssue>({
   availableStatuses,
   statusName = status => status,
   onCreate,
-  canDelete = () => true,
   onDelete,
   renderBulkActions,
   toolbarAction,
@@ -280,8 +280,7 @@ function ProjectIssueTableContent<Issue extends CollaborationIssue>({
     tagFilter,
   ])
   const selectableVisibleIssues = visibleIssues.filter(issue => canEditCollaborationIssue(issue))
-  const selectedIssues = visibleIssues.filter(issue => selectedIssueIds.has(issue.id))
-  const archivableSelectedIssues = selectedIssues.filter(issue => canDelete(issue))
+  const selectedIssues = selectableVisibleIssues.filter(issue => selectedIssueIds.has(issue.id))
   const allVisibleSelected =
     selectableVisibleIssues.length > 0 &&
     selectableVisibleIssues.every(issue => selectedIssueIds.has(issue.id))
@@ -443,8 +442,8 @@ function ProjectIssueTableContent<Issue extends CollaborationIssue>({
                   variant="unstyled"
                   type="button"
                   data-testid="collaboration-issue-table-batch-delete"
-                  disabled={batchBusy || archivableSelectedIssues.length === 0}
-                  onClick={() => onBulkDelete(archivableSelectedIssues)}
+                  disabled={batchBusy || selectedIssues.length === 0}
+                  onClick={() => onBulkDelete(selectedIssues)}
                 >
                   {batchDeleteLabel}
                 </ControlButton>
@@ -480,6 +479,7 @@ function ProjectIssueTableContent<Issue extends CollaborationIssue>({
             {selectable && <col className="collaboration-issue-table-col-select" />}
             <col className="collaboration-issue-table-col-title" />
             <col className="collaboration-issue-table-col-status" />
+            {priorityColumn && <col className="collaboration-issue-table-col-priority" />}
             <col className="collaboration-issue-table-col-assignee" />
             <col className="collaboration-issue-table-col-tags collaboration-issue-table-secondary" />
             <col className="collaboration-issue-table-col-start collaboration-issue-table-secondary" />
@@ -529,6 +529,7 @@ function ProjectIssueTableContent<Issue extends CollaborationIssue>({
                     </IssueTableFilter>
                   </div>
                 </th>
+                {priorityColumn && <th scope="col">{priorityColumn.label}</th>}
                 <th aria-sort={ariaSort('assignee')}>
                   <div className="collaboration-issue-table-header-controls">
                     {sortButton('assignee', assignmentsLabel)}
@@ -635,6 +636,7 @@ function ProjectIssueTableContent<Issue extends CollaborationIssue>({
                       <td className="collaboration-issue-table-status">
                         {statusName(issue.status)}
                       </td>
+                      {priorityColumn && <td>{priorityColumn.values[issue.priority]}</td>}
                       <td className="collaboration-issue-table-assignee">
                         {assignee ? (
                           <span data-testid={`cloud-todo-card-assignee-${issue.id}`}>
@@ -669,7 +671,7 @@ function ProjectIssueTableContent<Issue extends CollaborationIssue>({
                       </td>
                       {onDelete ? (
                         <td className="collaboration-issue-table-actions">
-                          {canEditCollaborationIssue(issue) && canDelete(issue) ? (
+                          {canEditCollaborationIssue(issue) ? (
                             <ControlButton
                               variant="unstyled"
                               aria-label={deleteLabel}

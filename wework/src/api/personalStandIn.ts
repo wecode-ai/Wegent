@@ -68,6 +68,7 @@ export interface StandInProjectPolicy extends StandInProjectRef {
 }
 
 export type StandInProjectTrigger = 'both' | 'assignment' | 'mention'
+export type StandInIssueCommentMode = 'off' | 'following' | 'all'
 export type StandInProjectScopeKind = 'projects' | 'participating' | 'independent'
 
 export interface StandInProjectTagFilter extends StandInProjectRef {
@@ -125,6 +126,10 @@ export interface StandInRole extends WorkspaceStandInSettings {
     includeParticipatingIssues?: boolean
     projectTrigger?: StandInProjectTrigger
     participatingTrigger?: StandInProjectTrigger
+    independentTrigger?: StandInProjectTrigger
+    projectCommentMode?: StandInIssueCommentMode
+    participatingCommentMode?: StandInIssueCommentMode
+    independentCommentMode?: StandInIssueCommentMode
     projects: StandInProjectRef[]
     excludedProjects: StandInProjectRef[]
     tags: string[]

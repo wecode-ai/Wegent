@@ -7126,7 +7126,14 @@ impl McpToolApproval {
 fn codex_mcp_tool_approval(request: &ExecutionRequest) -> McpToolApproval {
     if !codex_has_full_access(request) || external_work::applies(request) {
         McpToolApproval::Native
-    } else if request.owner_stand_in_chat || stand_in_approval::owner_conversation(request) {
+    } else if request.owner_stand_in_chat
+        || request
+            .extra
+            .get("origin")
+            .is_some_and(|origin| origin["type"] == "stand_in_identity")
+    {
+        // Explicitly prompted assistant operations, including an outbound
+        // DingTalk inquiry, keep native review in owner and background turns.
         McpToolApproval::AutomaticExceptAssistant
     } else {
         McpToolApproval::Automatic

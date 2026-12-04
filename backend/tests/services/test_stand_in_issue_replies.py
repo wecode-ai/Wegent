@@ -7,7 +7,12 @@ from unittest.mock import MagicMock
 import pytest
 from fastapi import HTTPException
 
-from app.models.delivery import LoopItem, LoopItemTaskBinding, StandInIssueEvent
+from app.models.delivery import (
+    LoopItem,
+    LoopItemTaskBinding,
+    StandInCommentEvent,
+    StandInIssueEvent,
+)
 from app.models.kind import Kind
 from app.models.project_chat_message import ProjectChatMessage
 from app.models.resource_member import ResourceMember
@@ -16,6 +21,7 @@ from app.models.wework_notification import WeworkNotification
 from app.schemas.delivery import LoopItemTaskBind, LoopItemUpdate
 from app.schemas.issue_activity_comment import (
     AssistantPublicationSource,
+    AutomationPublicationSource,
     StandInPublicReply,
 )
 from app.schemas.project_chat import LoopItemAssign, ProjectChatMention, ProjectChatSend
@@ -26,6 +32,8 @@ from app.services.loop_item_unread import (
     is_unread,
 )
 from app.services.loop_items.service import loop_item_service
+from app.services.project_chat.issue_comments import add_issue_comment
+from app.services.project_chat.message_provenance import shared_project_chat_message
 from app.services.project_chat.service import project_chat_service
 from app.services.project_chat.stand_in_replies import (
     _dispatch_endpoint_belongs_to,
@@ -169,6 +177,101 @@ def test_tool_generated_comments_keep_source_without_human_confirmation(
             assistant_source=source.model_copy(update={"requires_confirmation": False}),
         )
     assert error.value.status_code == 409
+
+
+def test_unbound_automation_publication_is_ai_without_issue_binding_authority(
+    test_db, test_user, scope
+):
+    project, issue, _, device, identity = scope
+    source = AutomationPublicationSource(
+        device_id=device.name, task_id="different-private-conversation"
+    )
+    key = str(uuid.uuid4())
+
+    def post(body="Cross-Issue assistant feedback", **kwargs):
+        return add_issue_comment(
+            test_db,
+            user_id=test_user.id,
+            user_name=test_user.user_name,
+            project_id=str(project.id),
+            item_id=issue.id,
+            body=body,
+            **kwargs,
+        )
+
+    automated = post(client_message_id=key, automation_source=source)
+    assert automated["generation_source"] == "ai"
+    assert automated["publication_source"] == "ai"
+    assert automated["confirmation_state"] == "pending"
+    assert automated["trace_ref"] is None
+    stored = (
+        test_db.query(ProjectChatMessage).filter_by(message_id=automated["id"]).one()
+    )
+    assert "assistant_publication" not in stored.metadata_json
+    assert stored.metadata_json["automation_publication"] == {
+        "device_owned": True,
+        "owner_user_id": test_user.id,
+        "device_record_id": device.id,
+        "device_id": device.name,
+        "task_id": source.task_id,
+    }
+    shared = shared_project_chat_message(
+        project_chat_service.to_view(stored, db=test_db).model_dump(by_alias=True)
+    )
+    assert "automation_publication" not in shared["metadata"]
+    assert shared["runtimeAddress"] is None
+    assert (
+        post(client_message_id=key, automation_source=source)["id"] == automated["id"]
+    )
+
+    def depth(comment_id):
+        events = (
+            test_db.query(StandInCommentEvent)
+            .filter(
+                StandInCommentEvent.metadata_json["commentId"].as_string() == comment_id
+            )
+            .all()
+        )
+        assert len(events) == 2
+        return {row.metadata_json["automationDepth"] for row in events}
+
+    assert depth(automated["id"]) == {1}
+    confirmed = post(
+        assistant_source=AssistantPublicationSource(
+            device_id=identity.device_id,
+            task_id=identity.task_id,
+            requires_confirmation=False,
+        )
+    )
+    assert confirmed["generation_source"] == "ai"
+    assert confirmed["publication_source"] == "human"
+    assert depth(confirmed["id"]) == {1}
+    automated_next = post(automation_source=source)
+    assert depth(automated_next["id"]) == {2}
+    genuine = post(body="Actual human review")
+    assert depth(genuine["id"]) == {0}
+
+    with pytest.raises(HTTPException) as conflicting:
+        post(
+            client_message_id=key,
+            automation_source=source.model_copy(update={"task_id": "other-task"}),
+        )
+    assert conflicting.value.status_code == 409
+    test_db.rollback()
+    with pytest.raises(HTTPException) as unavailable:
+        post(
+            automation_source=source.model_copy(update={"device_id": "missing-device"})
+        )
+    assert unavailable.value.status_code == 403
+    test_db.rollback()
+    with pytest.raises(HTTPException) as conflict:
+        post(
+            automation_source=source,
+            assistant_source=AssistantPublicationSource(
+                device_id=identity.device_id, task_id=identity.task_id
+            ),
+        )
+    assert conflict.value.status_code == 422
 
 
 def test_public_messages_are_separate_and_redelivery_is_idempotent(

@@ -280,6 +280,7 @@ pub use wegent_media::video_result_urls;
 mod web_content_route_tests;
 use wegent_identity::wework_auth_tokens;
 mod stand_in_account;
+mod stand_in_comment_events;
 mod stand_in_issue_events;
 mod wework_runtime_downloads;
 mod work_queues;
