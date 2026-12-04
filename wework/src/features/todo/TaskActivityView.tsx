@@ -2,7 +2,7 @@ import { LOCAL_USER } from '@/api/local/localSession'
 import { CloudConnectionContext } from '@/features/cloud-connection/CloudConnectionContext'
 import { useWorkbenchPaneContext } from '@/features/workbench/useWorkbench'
 import { IssueCommentChildAction } from '@wegent/collaboration'
-import { useContext } from 'react'
+import { useContext, useMemo } from 'react'
 import { IssueAssignmentReceiptStatus } from './IssueAssignmentReceipts'
 import { IssueHumanRequests } from './IssueHumanRequests'
 import { IssueManagerEvent } from './IssueManagerEvent'
@@ -119,6 +119,13 @@ function TaskActivityContent(props: TaskActivityViewProps) {
     threadMessages,
     visibleActivity,
   } = useTaskActivityController(props)
+  const memberNames = useMemo(
+    () =>
+      projectLocation === 'local'
+        ? new Map(members.map(member => [String(member.user_id), member.user_name]))
+        : undefined,
+    [members, projectLocation]
+  )
   const renderCommentChildAction = (message: ProjectChatMessage) =>
     issueTimeline && commentAssignment?.createChild && client && message.content.trim() ? (
       <IssueCommentChildAction
@@ -157,7 +164,7 @@ function TaskActivityContent(props: TaskActivityViewProps) {
         <ChatMessage
           key={message.messageId}
           message={message}
-          members={members}
+          memberNames={memberNames}
           executionTurnId={executionBinding.getTurnId(message)}
           flash={message.messageId === flashedCommentId}
           mine={
@@ -497,7 +504,7 @@ function TaskActivityContent(props: TaskActivityViewProps) {
                 <ChatMessage
                   key={message.messageId}
                   message={message}
-                  members={members}
+                  memberNames={memberNames}
                   executionTurnId={executionBinding.getTurnId(message)}
                   flash={message.messageId === flashedCommentId}
                   mine={

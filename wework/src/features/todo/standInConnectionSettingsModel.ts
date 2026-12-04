@@ -4,6 +4,8 @@ import type { ConnectionProviderDescriptor, StandInExecutorApi } from '@/api/sta
 import { raceWithTimeout } from '@/lib/promise-timeout'
 import { getStandInErrorMessage, reportStandInError } from '@/lib/stand-in-error-message'
 import { dequal } from 'dequal'
+import { EMAIL_PROVIDER } from './standInEmailConnectionsModel'
+import { GIT_CONNECTION_PREFIX } from './standInGitConnectionsModel'
 import { effectiveProjectSource } from './standInProjects'
 
 type ConnectionConfiguration = Pick<StandInRole, 'connections' | 'collaboration' | 'calendar'>
@@ -129,20 +131,37 @@ export function createConnectionSettingsModel(
   let scopeTitle: string | null = null
   let scheduleDirty = false
   let emailDirty = false
-  let installing = false
+  const pendingInstalls = new Set<string>()
+  const installationKey = (deviceId: string, providerId: string | null) =>
+    JSON.stringify([deviceId, providerId])
   let mutationError: string | null = null
   const listeners = new Set<() => void>()
-  function createCatalog(owner: ConnectionSettingsInput, providerId?: string) {
+  const catalogSources = ['device', 'account'] as const
+  type CatalogSource = (typeof catalogSources)[number] | 'temporary'
+  function createCatalog(
+    owner: ConnectionSettingsInput,
+    catalogSource: CatalogSource,
+    providerId?: string,
+    checkAccounts = false
+  ) {
     return createAsyncResource(
-      JSON.stringify(['connection-providers', owner.deviceId, owner.locale, providerId]),
+      JSON.stringify([
+        'connection-providers',
+        owner.deviceId,
+        owner.locale,
+        catalogSource,
+        providerId,
+        checkAccounts,
+      ]),
       async () => {
         if (!owner.api) return []
         try {
           const result = await raceWithTimeout(
-            owner.api.connectionProviders(
-              owner.deviceId,
-              providerId ? { providerId } : { checkAccounts: false }
-            ),
+            owner.api.connectionProviders(owner.deviceId, {
+              providerId,
+              catalogSource,
+              checkAccounts,
+            }),
             15_000,
             () => Object.assign(new Error('App catalog timed out'), { code: 'app_catalog_timeout' })
           )
@@ -155,16 +174,56 @@ export function createConnectionSettingsModel(
       { refreshOnSubscribe: true }
     )
   }
-  let catalog = createCatalog(input)
-  let stopCatalog: (() => void) | undefined
+  const createDirectories = (owner: ConnectionSettingsInput) =>
+    catalogSources.map(source => ({ source, query: createCatalog(owner, source) }))
+  let directories = createDirectories(input)
+  let stopDirectories: (() => void)[] = []
+  let detail: ReturnType<typeof createCatalog> | undefined
+  let stopDetail: (() => void) | undefined
   let account: ReturnType<typeof createCatalog> | undefined
   let stopAccount: (() => void) | undefined
+  let accountCandidate: ReturnType<typeof createCatalog> | undefined
+  let stopAccountCandidate: (() => void) | undefined
+  let detailSource: CatalogSource = 'device'
+  const inactiveDeviceProvider = (provider: ConnectionProviderDescriptor) =>
+    ['plugin_disabled', 'plugin_unavailable'].includes(provider.availability.status)
+  function directoryProviders() {
+    const available = new Map<
+      string,
+      { provider: ConnectionProviderDescriptor; source: CatalogSource }
+    >()
+    for (const { source, query } of directories) {
+      for (const provider of query.getSnapshot().data ?? []) {
+        const previous = available.get(provider.id)
+        if (
+          !previous ||
+          (source === 'account' &&
+            previous.source === 'device' &&
+            inactiveDeviceProvider(previous.provider))
+        ) {
+          available.set(provider.id, { provider, source })
+        }
+      }
+    }
+    return available
+  }
   function readSnapshot() {
-    const query = catalog.getSnapshot()
+    const queries = directories.map(({ query }) => query.getSnapshot())
+    const detailQuery = detail?.getSnapshot()
     const accountQuery = account?.getSnapshot()
-    const activeQuery = accountQuery ?? query
-    const providers = query.data ?? []
-    const provider = (accountQuery?.data ?? providers).find(item => item.id === view)
+    const candidateQuery = accountCandidate?.getSnapshot()
+    const available = directoryProviders()
+    const providers = [...available.values()].map(({ provider }) => provider)
+    const installedProvider = detailQuery?.data?.find(item => item.id === view)
+    const provider =
+      accountQuery?.data?.find(item => item.id === view) ??
+      installedProvider ??
+      available.get(view ?? '')?.provider
+    const busy = (query: (typeof queries)[number]) =>
+      query.status === 'idle' || query.status === 'loading'
+    const failed = (detailQuery ? [detailQuery, accountQuery, candidateQuery] : queries).find(
+      query => query?.status === 'error'
+    )
     const title =
       view === 'time'
         ? input.timeTitle
@@ -181,17 +240,24 @@ export function createConnectionSettingsModel(
       api: input.api,
       deviceId: input.deviceId,
       locale: input.locale,
+      detailResolved: Boolean(installedProvider),
+      installed:
+        installedProvider?.availability.status === 'unchecked' &&
+        installedProvider.dependencies.length > 0,
+      accountLoading: !!accountQuery && busy(accountQuery),
       loading:
         view !== 'time' &&
-        (installing ||
+        (pendingInstalls.has(installationKey(input.deviceId, view)) ||
           Boolean(
-            input.api && (activeQuery.status === 'idle' || activeQuery.status === 'loading')
+            input.api &&
+            (detailQuery
+              ? busy(detailQuery) || (!installedProvider && candidateQuery && busy(candidateQuery))
+              : queries.some(busy))
           )),
       error:
         view === 'time'
           ? null
-          : (mutationError ??
-            (activeQuery.status === 'error' ? getStandInErrorMessage(activeQuery.error) : null)),
+          : (mutationError ?? (failed ? getStandInErrorMessage(failed.error) : null)),
     }
   }
   let snapshot = readSnapshot()
@@ -227,25 +293,87 @@ export function createConnectionSettingsModel(
     notifyOwner()
   }
   function observeCatalog() {
-    if (view === 'time' || !input.api || !listeners.size) {
-      stopCatalog?.()
-      stopCatalog = undefined
-    } else if (!stopCatalog) stopCatalog = catalog.subscribe(publish)
+    if (view || !input.api || !listeners.size) {
+      stopDirectories.forEach(stop => stop())
+      stopDirectories = []
+    } else if (!stopDirectories.length) {
+      stopDirectories = directories.map(({ query }) => query.subscribe(publish))
+    }
+  }
+  function checkAccount(
+    owner: ConnectionSettingsInput,
+    source: CatalogSource,
+    provider: ConnectionProviderDescriptor
+  ) {
+    if (
+      account ||
+      provider.id === EMAIL_PROVIDER ||
+      provider.id.startsWith(GIT_CONNECTION_PREFIX) ||
+      !['unchecked', 'ready', 'auth_required'].includes(provider.availability.status)
+    ) {
+      return
+    }
+    account = createCatalog(owner, source, provider.id, true)
+    stopAccount = account.subscribe(publish)
   }
   function observeAccount() {
+    stopDetail?.()
+    stopDetail = undefined
+    detail = undefined
     stopAccount?.()
     stopAccount = undefined
     account = undefined
+    stopAccountCandidate?.()
+    stopAccountCandidate = undefined
+    accountCandidate = undefined
     if (view && view !== 'time' && view !== 'projects' && input.api && listeners.size) {
-      account = createCatalog(input, view)
-      stopAccount = account.subscribe(publish)
+      const providerId = view
+      const owner = input
+      const source = detailSource
+      const current = createCatalog(owner, source, providerId)
+      detail = current
+      stopDetail = current.subscribe(() => {
+        const local = current.getSnapshot()
+        const provider = local.data?.find(item => item.id === providerId)
+        if (
+          source === 'device' &&
+          local.status === 'ready' &&
+          (!provider || inactiveDeviceProvider(provider)) &&
+          !stopAccountCandidate
+        ) {
+          const candidate = createCatalog(owner, 'account', providerId)
+          accountCandidate = candidate
+          stopAccountCandidate = candidate.subscribe(() => {
+            const matched = candidate.getSnapshot().data?.find(item => item.id === providerId)
+            if (!matched) {
+              publish()
+              return
+            }
+            stopDetail?.()
+            stopDetail = stopAccountCandidate
+            stopAccountCandidate = undefined
+            accountCandidate = undefined
+            detail = candidate
+            detailSource = 'account'
+            checkAccount(owner, 'account', matched)
+            publish()
+          })
+        }
+        if (provider) checkAccount(owner, source, provider)
+        publish()
+      })
     }
   }
   const reload = () => {
     mutationError = null
-    if (view !== 'time' && input.api) void catalog.reload()
-    else publish()
-    void account?.reload()
+    if (account) void account.reload()
+    else if (detail) observeAccount()
+    else if (!view && input.api) {
+      for (const { query } of directories) {
+        if (query.getSnapshot().status === 'error') void query.reload()
+      }
+    }
+    publish()
   }
   return {
     getSnapshot: () => snapshot,
@@ -253,11 +381,13 @@ export function createConnectionSettingsModel(
       const changed =
         input.api !== next.api || input.deviceId !== next.deviceId || input.locale !== next.locale
       if (changed) {
-        stopCatalog?.()
-        stopCatalog = undefined
-        catalog = createCatalog(next)
+        stopDirectories.forEach(stop => stop())
+        stopDirectories = []
+        directories = createDirectories(next)
+        if (input.api !== next.api || input.deviceId !== next.deviceId) {
+          detailSource = view?.startsWith('temporary-connection:') ? 'temporary' : 'device'
+        }
         mutationError = null
-        installing = false
       }
       input = next
       listeners.add(listener)
@@ -272,14 +402,16 @@ export function createConnectionSettingsModel(
           next.onDetailViewChange?.(false)
           next.onCalendarViewChange?.(false)
           next.onDetailTitleChange?.(null, null, null)
-          stopCatalog?.()
-          stopCatalog = undefined
+          observeCatalog()
           observeAccount()
         })
       }
     },
     setView(next: string | null) {
       if (next === view) return
+      detailSource =
+        directoryProviders().get(next ?? '')?.source ??
+        (next?.startsWith('temporary-connection:') ? 'temporary' : 'device')
       view = next
       scopeTitle = null
       observeCatalog()
@@ -304,9 +436,14 @@ export function createConnectionSettingsModel(
     reload,
     async install(item: ConnectionProviderDescriptor) {
       const owner = input
-      const source = catalog
-      if (!owner.api || installing) return
-      installing = true
+      const key = installationKey(owner.deviceId, item.id)
+      if (!owner.api || pendingInstalls.has(key)) return
+      const isSelected = () =>
+        listeners.size > 0 &&
+        input.api === owner.api &&
+        input.deviceId === owner.deviceId &&
+        view === item.id
+      pendingInstalls.add(key)
       mutationError = null
       publish()
       try {
@@ -317,14 +454,12 @@ export function createConnectionSettingsModel(
             .filter(dependency => dependency.status === 'missing')
             .map(dependency => dependency.alias)
         )
-        if (catalog === source && listeners.size) reload()
+        if (isSelected()) observeAccount()
       } catch (cause) {
-        if (catalog === source && listeners.size) mutationError = getStandInErrorMessage(cause)
+        if (isSelected()) mutationError = getStandInErrorMessage(cause)
       } finally {
-        if (catalog === source) {
-          installing = false
-          publish()
-        }
+        pendingInstalls.delete(key)
+        publish()
       }
     },
   }

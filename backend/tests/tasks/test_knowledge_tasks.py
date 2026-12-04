@@ -9,9 +9,10 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from sqlalchemy.orm import Session
 
 from app.core.config import settings
-from app.models.knowledge import DocumentIndexStatus
+from app.models.knowledge import DocumentIndexStatus, KnowledgeDocument
 from app.tasks.knowledge_tasks import (
     LateIndexCleanupError,
     _build_stale_processing_error,
@@ -108,31 +109,56 @@ def test_index_document_task_retries_when_lock_is_held(
     )
 
 
-def test_index_document_task_skips_after_lock_retry_exhaustion(
-    monkeypatch: pytest.MonkeyPatch,
-):
-    retry_mock = MagicMock()
-    monkeypatch.setattr(index_document_task, "retry", retry_mock)
+def test_index_document_task_can_succeed_after_duplicate_exhausts_lock_retries(
+    test_db: Session,
+) -> None:
+    task_kwargs = _task_kwargs()
+    document = KnowledgeDocument(
+        kind_id=int(task_kwargs["knowledge_base_id"]),
+        user_id=task_kwargs["user_id"],
+        attachment_id=task_kwargs["attachment_id"],
+        name="test.html",
+        file_extension="html",
+        index_status=DocumentIndexStatus.QUEUED,
+        index_generation=task_kwargs["index_generation"],
+    )
+    test_db.add(document)
+    test_db.commit()
+    task_kwargs["document_id"] = document.id
+    observations = []
 
-    with _task_request_context(retries=index_document_task.max_retries):
-        with (
-            patch(
-                "app.tasks.knowledge_tasks.distributed_lock.acquire_watchdog_context",
-                return_value=_lock_context(False),
-            ),
-            patch(
-                "app.tasks.knowledge_tasks.SessionLocal",
-                side_effect=_session_factory(),
-            ),
-            patch(
-                "app.services.knowledge.index_state_machine.mark_document_index_failed",
-            ),
-        ):
-            result = index_document_task.run(**_task_kwargs())
+    def finish_indexing(**_: object) -> dict[str, str | int]:
+        with _task_request_context(retries=index_document_task.max_retries):
+            duplicate = index_document_task.run(**task_kwargs)
 
-    retry_mock.assert_not_called()
-    assert result["status"] == "skipped"
-    assert result["reason"] == "lock_retry_exhausted"
+        test_db.refresh(document)
+        observations.append(
+            (duplicate["status"], duplicate["reason"], document.index_status)
+        )
+        return {"status": "success", "indexed_count": 1}
+
+    with (
+        _task_request_context(retries=0),
+        patch(
+            "app.tasks.knowledge_tasks.distributed_lock.acquire_watchdog_context",
+            side_effect=[_lock_context(True), _lock_context(False)],
+        ),
+        patch(
+            "app.tasks.knowledge_tasks.SessionLocal", return_value=nullcontext(test_db)
+        ),
+        patch(
+            "app.services.knowledge.indexing.run_document_indexing",
+            side_effect=finish_indexing,
+        ),
+    ):
+        result = index_document_task.run(**task_kwargs)
+
+    test_db.refresh(document)
+    assert observations == [
+        ("skipped", "lock_retry_exhausted", DocumentIndexStatus.INDEXING)
+    ]
+    assert result["status"] == "success"
+    assert document.index_status == DocumentIndexStatus.SUCCESS
 
 
 def test_index_document_task_cleans_up_after_lock_retry_exhaustion(

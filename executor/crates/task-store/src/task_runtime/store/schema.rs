@@ -4,6 +4,7 @@ pub(super) fn migrate(connection: &Connection) -> Result<(), TaskRuntimeError> {
     if schema_is_current(connection)? {
         stand_in_history_index::ensure_schema(connection)?;
         ensure_runtime_query_indexes(connection)?;
+        issue_comment_feed::ensure_schema(connection)?;
         ensure_default_work_item_project(connection)?;
         return Ok(());
     }
@@ -300,6 +301,7 @@ pub(super) fn migrate(connection: &Connection) -> Result<(), TaskRuntimeError> {
     ensure_runtime_query_indexes(connection)?;
     ensure_default_work_item_project(connection)?;
     local_execution_activity::repair_missing_execution_activity(connection)?;
+    issue_comment_feed::ensure_schema(connection)?;
     connection.execute(
         "INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES (?1, ?2)",
         params![LOCAL_SCHEMA_VERSION, now()],
@@ -310,13 +312,14 @@ pub(super) fn migrate(connection: &Connection) -> Result<(), TaskRuntimeError> {
 pub(super) fn runtime_query_indexes_are_current(
     connection: &Connection,
 ) -> Result<bool, rusqlite::Error> {
-    let sql = "SELECT count(*) = 6 FROM sqlite_master WHERE type = 'index'
+    let sql = "SELECT count(*) = 7 FROM sqlite_master WHERE type = 'index'
          AND name IN ('ix_loop_items_bound_runtime_task', 'ix_loop_items_unfinished_arrangement_user',
                       'ix_coordination_assignment_attempt', 'ix_stand_in_role_request_root', 'ix_stand_in_role_request_parent',
-                      'ix_loop_items_git_sent_event')";
-    connection
+                      'ix_loop_items_git_sent_event', 'ix_issue_feedback_owner')";
+    let indexes_current: bool = connection
         .prepare_cached(sql)?
-        .query_row([], |row| row.get(0))
+        .query_row([], |row| row.get(0))?;
+    Ok(indexes_current && issue_comment_feed::schema_is_current(connection)?)
 }
 
 fn ensure_runtime_query_indexes(connection: &Connection) -> Result<(), rusqlite::Error> {
@@ -351,7 +354,9 @@ fn ensure_runtime_query_indexes(connection: &Connection) -> Result<(), rusqlite:
          CREATE INDEX IF NOT EXISTS ix_stand_in_role_request_parent
             ON loop_items(json_extract(metadata,'$.userId'),json_extract(metadata,'$.intent.sourceDevice'),
                           json_extract(metadata,'$.intent.sourceTaskId'),created_at DESC,id DESC)
-            WHERE resource_type='stand_in_role_request' AND json_valid(metadata);",
+            WHERE resource_type='stand_in_role_request' AND json_valid(metadata);
+         CREATE INDEX IF NOT EXISTS ix_issue_feedback_owner
+            ON loop_items(resource_type,user_id,device_id,status,created_at,id);",
     )
 }
 

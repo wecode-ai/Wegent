@@ -51,6 +51,7 @@ import { findModelForSelection, modelSelectionFromRuntimeHandle } from './runtim
 import { runtimeConversationKey } from './runtimeConversationCache'
 import { defaultNewChatModelSelection } from './runtimeModelSelection'
 import { RuntimeTaskLifecycleStore, useRuntimeTaskSummaryResolver } from './runtimeTaskLifecycle'
+import { useBlankPaneModelSelection } from './useBlankPaneModelSelection'
 import { useRuntimeTaskModelSelection } from './useRuntimeTaskModelSelection'
 import { useWorkbenchAttachments } from './useWorkbenchAttachments'
 import {
@@ -503,6 +504,20 @@ export function OwnedWorkbenchProvider({
     modelStore: modelSelection,
     resolveActiveTaskSelectionReady,
   })
+  const {
+    resolveBlankPaneModelSelection,
+    setBlankPaneSelectedModel,
+    setBlankPaneSelectedModelAndOptions,
+    setBlankPaneSelectedModelOption,
+  } = useBlankPaneModelSelection({
+    userId: currentUser.id,
+    currentUser,
+    runtimeWork: state.runtimeWork,
+    isBootstrapping: state.isBootstrapping,
+    activeBlankModelSelectionScopeKey: state.currentRuntimeTask ? null : modelSelectionScopeKey,
+    activeBlankProjectId: state.currentRuntimeTask ? null : (state.currentProject?.id ?? null),
+    modelStore: modelSelection,
+  })
   const conversationModels = modelSelection.models
   const skillSelection = useWorkbenchSkills({
     api: resolvedServices.skillApi,
@@ -851,6 +866,10 @@ export function OwnedWorkbenchProvider({
     setRuntimeTaskSelectedModel,
     setRuntimeTaskSelectedModelAndOptions,
     setRuntimeTaskSelectedModelOption,
+    resolveBlankPaneModelSelection,
+    setBlankPaneSelectedModel,
+    setBlankPaneSelectedModelAndOptions,
+    setBlankPaneSelectedModelOption,
     onBlockedModelSelect: handleBlockedModelSelect,
     setInput: setDraftInput,
     setInputForScope: setDraftInputForScope,

@@ -229,4 +229,11 @@ def publish_stand_in_reply(
         status="completed",
         thread_root_message_id=message_id,
     )
-    return save_public_reply(db, item=item, row=row, item_metadata=metadata)
+    return save_public_reply(
+        db,
+        item=item,
+        row=row,
+        item_metadata=metadata,
+        project=project,
+        actor_user_id=user_id,
+    )

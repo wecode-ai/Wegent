@@ -4531,6 +4531,10 @@ button.collaboration-project-offline:hover {
   min-width: 60rem;
 }
 
+.collaboration-issue-table:has(.collaboration-issue-table-col-priority) {
+  min-width: 65.5rem;
+}
+
 @container issue-list (max-width: 56rem) {
   .collaboration-issue-table:not(:has(thead)) .collaboration-issue-table-col-status,
   .collaboration-issue-table:not(:has(thead)) .collaboration-issue-table-col-assignee {
@@ -4571,7 +4575,8 @@ button.collaboration-project-offline:hover {
   width: 48px;
 }
 
-.collaboration-issue-table-col-status {
+.collaboration-issue-table-col-status,
+.collaboration-issue-table-col-priority {
   width: 88px;
 }
 

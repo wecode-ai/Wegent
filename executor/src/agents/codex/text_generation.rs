@@ -221,4 +221,25 @@ mod tests {
         let params = turn_start_params("thread", &request, &config, Vec::new());
         assert_eq!(params["environments"], json!([]));
     }
+
+    #[test]
+    fn routine_issue_worker_keeps_tool_free_native_profile_with_saved_full_access() {
+        let mut request: ExecutionRequest = serde_json::from_value(json!({"enable_tools":false,"origin":{"type":"stand_in_task","initiatedBy":"stand_in","roleDelegation":{"routineIssueOperation":"summarize"}}})).unwrap();
+        request.stand_in_task_permissions = Some(crate::protocol::StandInTaskPermissions {
+            permission_mode: crate::protocol::StandInPermissionMode::FullAccess,
+            command_approval: Some(crate::protocol::StandInCommandApproval::Automatic),
+        });
+        let mut config = CodexLaunchConfig::default();
+        configure_text_generation(&mut config);
+        super::super::external_work::configure_permission_profile(&request, &mut config);
+        let params = thread_start_params(&request, &config);
+        assert_eq!(params["environments"], json!([]));
+        assert_eq!(params["permissions"], "wework-source-read-offline");
+        assert_eq!(params["approvalsReviewer"], "user");
+        assert_eq!(params["config"]["mcp_servers"], json!({}));
+        assert_eq!(
+            params["config"]["permissions.wework-source-read-offline.network.enabled"],
+            false
+        );
+    }
 }

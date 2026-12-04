@@ -43,29 +43,36 @@ export async function installStandInConnectionDependencies(options: {
   if (missing.some(item => item.status !== 'missing')) throw failure('dependency_conflict')
   if (missing.length) {
     if (!plugins) throw failure('dependency_cloud_required')
-    const catalog = await plugins.listMarketplacePlugins({ deviceId })
     // The server-owned sourceProvider identifies the official cloud source. A
     // community listing or another Codex marketplace must never satisfy it.
-    const targets = missing.map(dependency => {
-      const matches = catalog.items.filter(
-        item =>
-          item.sourceProvider === 'wegent' &&
-          marketplaceForVisibility(item.visibility) === dependency.source?.marketplaceId &&
-          `${item.name}@${marketplaceForVisibility(item.visibility)}` ===
-            dependency.source?.pluginId
-      )
-      if (matches.length !== 1) throw failure('dependency_catalog_unavailable')
-      const target = matches[0]
-      if (
-        dependency.version &&
-        dependency.version !== '*' &&
-        (!target.version || !satisfies(target.version, dependency.version))
-      ) {
-        throw failure('dependency_conflict')
-      }
-      if (target.installed && !target.enabled) throw failure('dependency_conflict')
-      return target
-    })
+    const targets = await Promise.all(
+      missing.map(async dependency => {
+        const pluginId = dependency.source?.pluginId
+        if (!pluginId) throw failure('invalid_dependency')
+        const catalog = await plugins.listMarketplacePlugins({
+          deviceId,
+          q: pluginId.slice(0, pluginId.lastIndexOf('@')),
+        })
+        const matches = catalog.items.filter(
+          item =>
+            item.sourceProvider === 'wegent' &&
+            marketplaceForVisibility(item.visibility) === dependency.source?.marketplaceId &&
+            `${item.name}@${marketplaceForVisibility(item.visibility)}` ===
+              dependency.source?.pluginId
+        )
+        if (matches.length !== 1) throw failure('dependency_catalog_unavailable')
+        const target = matches[0]
+        if (
+          dependency.version &&
+          dependency.version !== '*' &&
+          (!target.version || !satisfies(target.version, dependency.version))
+        ) {
+          throw failure('dependency_conflict')
+        }
+        if (target.installed && !target.enabled) throw failure('dependency_conflict')
+        return target
+      })
+    )
     // Validate the whole plan before changing any installation.
     for (const target of targets) await plugins.installMarketplacePlugin(target.id, deviceId)
     const refreshed = (await options.catalog()).items.find(item => item.id === providerId)

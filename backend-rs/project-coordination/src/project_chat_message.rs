@@ -229,6 +229,43 @@ pub fn runtime_source(row: &MessageRow) -> (String, String) {
     )
 }
 
+/// Authority is the stored author and verified publication provenance.
+pub fn generation_source(sender_type: &str, metadata: &Value) -> &'static str {
+    let historical = metadata
+        .get("history_import")
+        .is_some_and(|value| !value.is_null())
+        || metadata
+            .get("imported_from")
+            .is_some_and(|value| !value.is_null());
+    let publication = &metadata["assistant_publication"];
+    if historical {
+        "human"
+    } else if publication["verified"] == true
+        || publication["source_verified"] == true
+        || (sender_type == "user" && metadata["automation_publication"]["device_owned"] == true)
+    {
+        "ai"
+    } else {
+        match sender_type {
+            "user" => "human",
+            "agent" => "ai",
+            _ => "system",
+        }
+    }
+}
+
+/// Human-confirmed AI output preserves the chain depth. Only genuine human
+/// writing resets it.
+pub fn automation_depth_source(sender_type: &str, metadata: &Value) -> &'static str {
+    let source = generation_source(sender_type, metadata);
+    let publication = &metadata["assistant_publication"];
+    if source == "ai" && publication["verified"] == true && publication["published_by"] == "human" {
+        "confirmed"
+    } else {
+        source
+    }
+}
+
 /// `ProjectChatMessageView`.
 pub fn message_view(row: &MessageRow) -> Value {
     let metadata = row.metadata();
@@ -251,23 +288,12 @@ pub fn message_view(row: &MessageRow) -> Value {
         .and_then(|value| value.get("verified"))
         .and_then(Value::as_bool)
         == Some(true);
-    let verified_source = metadata["assistant_publication"]["source_verified"] == true;
     let published_by = metadata
         .get("assistant_publication")
         .filter(|_| verified_publication)
         .and_then(|value| value.get("published_by"))
         .and_then(Value::as_str);
-    let source = if historical {
-        "human"
-    } else if verified_publication || verified_source {
-        "ai"
-    } else {
-        match row.sender_type.as_str() {
-            "user" => "human",
-            "agent" => "ai",
-            _ => "system",
-        }
-    };
+    let source = generation_source(&row.sender_type, &metadata);
     json!({
         "actorUserId": if source == "human" { optional_text(&row.sender_id) } else { Value::Null },
         "actorDisplayName": if source == "human" { optional_text(&row.sender_name) } else { Value::Null },

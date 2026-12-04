@@ -24,7 +24,10 @@ pub use connections::{
     source_provider, stand_in_collection_connection, stand_in_connection, training_memory_scope,
     training_source_granted,
 };
-pub use teams::{stand_in_team, supports_role_delegation, team_scope_id, StandInTeam};
+pub use teams::{
+    routine_issue_delegation_allowed, stand_in_team, supports_role_delegation,
+    supports_routine_issue_delegation, team_scope_id, RoutineIssueOperation, StandInTeam,
+};
 
 pub const DINGTALK_PROVIDER: &str = "@wegent/dsh-connection-dingtalk/dingtalk";
 pub const EMAIL_PROVIDER: &str = "@wegent/dsh-connection-runtime/email";
@@ -363,10 +366,56 @@ impl IssueIntakeTrigger {
     }
 
     pub fn matches(self, role: &Value, scope: &str) -> bool {
-        role["collaboration"]
-            .get(scope)
-            .is_none_or(|mode| mode == "both" || mode == self.key())
+        let mode = role["collaboration"].get(scope);
+        mode.map_or(
+            scope != "independentTrigger" || self.key() == "assignment",
+            |mode| mode == "both" || mode == self.key(),
+        )
     }
+}
+
+const ISSUE_COMMENT_MODE_FIELDS: [&str; 3] = [
+    "projectCommentMode",
+    "participatingCommentMode",
+    "independentCommentMode",
+];
+
+fn issue_comment_scope_active(role: &Value, field: &str) -> bool {
+    let scope = &role["collaboration"];
+    role["enabled"] == true
+        && scope["enabled"] == true
+        && match field {
+            "projectCommentMode" => {
+                scope["allProjects"] == true
+                    || scope["projects"]
+                        .as_array()
+                        .is_some_and(|rows| !rows.is_empty())
+            }
+            "participatingCommentMode" => scope["includeParticipatingIssues"] == true,
+            "independentCommentMode" => scope["includeIndependentIssues"] == true,
+            _ => false,
+        }
+}
+
+fn issue_comment_mode_enabled(role: &Value, field: &str, mode: &str) -> bool {
+    issue_comment_scope_active(role, field)
+        && match role["collaboration"][field].as_str() {
+            Some("all") => matches!(mode, "following" | "all"),
+            Some("following") => mode == "following",
+            _ => false,
+        }
+}
+
+/// A passive comment trigger also requires its concrete project/Issue grant and boundary.
+pub fn issue_comment_mode_enabled_after<'a>(
+    role: &'a Value,
+    field: &str,
+    mode: &str,
+) -> Option<&'a str> {
+    if !issue_comment_mode_enabled(role, field, mode) {
+        return None;
+    }
+    role["issueCommentBoundaries"][field][mode].as_str()
 }
 
 pub fn collaboration_scope_tags<'a>(role: &'a Value, scope: &str) -> &'a Value {
@@ -395,6 +444,9 @@ pub fn project_role(role: &Value, user: i64, project: &str, store: &str) -> Valu
             "triggerCommentId",
             "triggerMessage",
             "issueScopeTags",
+            "feedbackScope",
+            "feedbackReason",
+            "issueFeedbackId",
         ] {
             fields.remove(key);
         }
@@ -451,6 +503,7 @@ pub(super) fn validate_role(role: &Value) -> Result<(), TaskRuntimeError> {
     }
     validate_learning_model(role)?;
     validate_task_permissions(role)?;
+    teams::validate_routine_issue_delegations(role)?;
     validate_connections(role)?;
     super::stand_in::validate_execution_settings(role)
 }
@@ -560,13 +613,22 @@ fn valid_collaboration(source: &Value) -> bool {
         && source
             .get("includeParticipatingIssues")
             .is_none_or(Value::is_boolean)
-        && ["projectTrigger", "participatingTrigger"]
-            .iter()
-            .all(|key| {
-                source.get(key).is_none_or(|value| {
-                    matches!(value.as_str(), Some("both" | "assignment" | "mention"))
-                })
+        && [
+            "projectTrigger",
+            "participatingTrigger",
+            "independentTrigger",
+        ]
+        .iter()
+        .all(|key| {
+            source.get(key).is_none_or(|value| {
+                matches!(value.as_str(), Some("both" | "assignment" | "mention"))
             })
+        })
+        && ISSUE_COMMENT_MODE_FIELDS.iter().all(|key| {
+            source
+                .get(*key)
+                .is_none_or(|value| matches!(value.as_str(), Some("off" | "following" | "all")))
+        })
         && validate_projects(&source["projects"])
         && validate_projects(&source["excludedProjects"])
         && valid_tags(&source["tags"])
@@ -782,6 +844,38 @@ impl LocalTaskStore {
         let (settings, _) = personal_snapshot(&transaction, user, device)?;
         transaction.commit()?;
         Ok(settings)
+    }
+
+    /// Read an explicit grant from the indexed account record.
+    pub fn stored_assistant_task_permissions(
+        &self,
+        user: i64,
+        role_id: &str,
+    ) -> Result<Option<(StandInTaskPermissions, Option<String>)>, TaskRuntimeError> {
+        let connection = self.connection()?;
+        let Some(row) = get_item_from(&connection, &personal_key(user), "personal_stand_in")?
+        else {
+            return Ok(None);
+        };
+        let settings = row.metadata;
+        let role = if role_id == "@primary" {
+            settings.get("primary")
+        } else {
+            settings["roles"]
+                .as_array()
+                .and_then(|roles| roles.iter().find(|role| role["id"] == role_id))
+        };
+        Ok(role
+            .filter(|role| role["enabled"] == true)
+            .and_then(|role| {
+                let permissions =
+                    StandInTaskPermissions::deserialize(&role["taskPermissions"]).ok()?;
+                let device = role["executionDeviceId"]
+                    .as_str()
+                    .or_else(|| settings["executionDeviceId"].as_str())
+                    .map(str::to_owned);
+                Some((permissions, device))
+            }))
     }
 
     /// Preserve configured role routes while authenticating learning and delivery evidence.
@@ -1074,6 +1168,7 @@ impl LocalTaskStore {
             }
             validate_learning_model(primary)?;
             validate_task_permissions(primary)?;
+            teams::validate_routine_issue_delegations(primary)?;
             validate_connections(primary)?;
             super::stand_in::validate_execution_settings(primary)?;
         }
@@ -1121,13 +1216,18 @@ impl LocalTaskStore {
             if let (None, Some(before)) = (role.get("teamRef"), before) {
                 role["teamRef"] = before["teamRef"].clone();
             }
-            if before.is_none()
-                && role["migrationSource"].is_string()
-                && role.get("taskPermissions").is_some()
-            {
-                return Err(TaskRuntimeError::Invalid(
-                    "A portable Stand-in import cannot carry task permissions".into(),
-                ));
+            if before.is_none() && role["migrationSource"].is_string() {
+                if role.get("taskPermissions").is_some() {
+                    return Err(TaskRuntimeError::Invalid(
+                        "A portable Stand-in import cannot carry task permissions".into(),
+                    ));
+                }
+                if role.get("routineIssueDelegationRoles").is_some() {
+                    return Err(TaskRuntimeError::Invalid(
+                        "A portable Stand-in import cannot carry routine Issue delegation grants"
+                            .into(),
+                    ));
+                }
             }
             let version = before
                 .and_then(|before| before["version"].as_i64())
@@ -1244,7 +1344,11 @@ pub(super) fn stamp_project_enabled(identity: &mut Value, previous: &Value) {
         && identity["collaboration"]["enabled"] == previous["collaboration"]["enabled"];
     let enabled_at = json!(now());
     let mut trigger_boundaries = serde_json::Map::new();
-    for scope in ["projectTrigger", "participatingTrigger"] {
+    for scope in [
+        "projectTrigger",
+        "participatingTrigger",
+        "independentTrigger",
+    ] {
         for trigger in [IssueIntakeTrigger::Assignment, IssueIntakeTrigger::Mention] {
             if !trigger.matches(identity, scope) {
                 continue;
@@ -1269,6 +1373,7 @@ pub(super) fn stamp_project_enabled(identity: &mut Value, previous: &Value) {
     } else {
         identity["issueTriggerBoundaries"] = Value::Object(trigger_boundaries);
     }
+    stamp_issue_comment_boundaries(identity, previous, &enabled_at);
     if identity["enabled"] == true && role_receives_participating_issues(identity) {
         identity["participatingIssuesEnabledAfter"] = if preserve
             && role_receives_participating_issues(previous)
@@ -1343,6 +1448,29 @@ pub(super) fn stamp_project_enabled(identity: &mut Value, previous: &Value) {
         enabled_at
     };
     identity["projectBoundaries"] = json!(boundaries);
+}
+
+fn stamp_issue_comment_boundaries(identity: &mut Value, previous: &Value, enabled_at: &Value) {
+    let mut boundaries = serde_json::Map::new();
+    for field in ISSUE_COMMENT_MODE_FIELDS {
+        for mode in ["following", "all"] {
+            if issue_comment_mode_enabled(identity, field, mode) {
+                let boundary = issue_comment_mode_enabled_after(previous, field, mode)
+                    .map(|time| json!(time))
+                    .unwrap_or_else(|| enabled_at.clone());
+                boundaries
+                    .entry(field.to_owned())
+                    .or_insert_with(|| json!({}))[mode] = boundary;
+            }
+        }
+    }
+    if boundaries.is_empty() {
+        if let Some(fields) = identity.as_object_mut() {
+            fields.remove("issueCommentBoundaries");
+        }
+    } else {
+        identity["issueCommentBoundaries"] = Value::Object(boundaries);
+    }
 }
 
 #[cfg(test)]

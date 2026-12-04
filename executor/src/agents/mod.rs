@@ -14,7 +14,9 @@ use wegent_claude_harness::claude_options;
 mod codex;
 #[cfg(test)]
 pub(crate) use codex::turn_context_for_test;
-pub(crate) use codex::{codex_error_type, codex_guidance_input, CodexTurnConnection};
+pub(crate) use codex::{
+    codex_error_type, codex_guidance_input, validate_routine_issue_model_route, CodexTurnConnection,
+};
 pub(crate) use codex::{existing_rollout_path, is_rollout_path, read_rollout_header};
 pub(crate) use codex::{
     managed_mcp_keeps_native_policy, prepare_provider_migration, provider_state_is_current,
@@ -90,8 +92,8 @@ pub(crate) use instance_home::{
 /// Terminates every agent process owned by this executor.
 ///
 /// Call this when the executor's owner goes away, so the agents it was driving
-/// cannot outlive it. Returns the number of terminated agents.
-pub async fn terminate_agent_processes() -> usize {
+/// cannot outlive it. Returns the number of confirmed terminations.
+pub async fn terminate_agent_processes() -> Result<usize, String> {
     codex::terminate_shared_codex_app_servers().await
 }
 

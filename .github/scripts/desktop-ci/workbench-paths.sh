@@ -27,7 +27,7 @@ classify_workbench_path() {
       select_stand_in_work_checkpoints
       return
       ;;
-    wework/e2e/desktop/scenarios/stand-in-automation-assignment.scenario.mjs|wework/e2e/desktop/scenarios/stand-in-assignment-notifications.scenario.mjs|wework/e2e/desktop/scenarios/stand-in-assignment-suite.scenario.mjs|wework/e2e/desktop/scenarios/stand-in-assignment-recovery.scenario.mjs|wework/e2e/desktop/modules/stand-in-round-assignment.mjs|wework/e2e/desktop/modules/stand-in-workspace-recovery.mjs)
+    wework/e2e/desktop/scenarios/stand-in-automation-assignment.scenario.mjs|wework/e2e/desktop/scenarios/stand-in-assignment-notifications.scenario.mjs|wework/e2e/desktop/scenarios/stand-in-assignment-suite.scenario.mjs|wework/e2e/desktop/scenarios/stand-in-assignment-recovery.scenario.mjs|wework/e2e/desktop/scenarios/stand-in-issue-conversations.scenario.mjs|wework/e2e/desktop/modules/stand-in-round-assignment.mjs|wework/e2e/desktop/modules/stand-in-workspace-recovery.mjs|wework/src/features/todo/StandInRoutineIssueDelegationSettings*|wework/src/features/todo/StandInIssueDelegatedWork*)
       select_target "cloud:stand-in-assignment-notifications"
       return
       ;;
