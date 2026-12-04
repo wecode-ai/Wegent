@@ -33,6 +33,7 @@ import {
   getAssistantRenderProjection,
   getMessageDisplayStateKey,
   getMessageTimestampMs,
+  getProcessingSegmentStartMs,
   getProcessingSummaryStartMs,
   getStoppedElapsedDuration,
   getWebSearchToolBlocks,
@@ -191,7 +192,9 @@ function AssistantMessageContent({
   hiddenRequestUserInputIds,
   onFork,
   renderProjection,
-}: AssistantMessageProps & { renderProjection: ReturnType<typeof getAssistantRenderProjection> }) {
+}: AssistantMessageProps & {
+  renderProjection: ReturnType<typeof getAssistantRenderProjection>
+}) {
   const { t } = useConversationTranslation()
   const interactions = useToolInteractionServices()
   const markdownServices = useMarkdownServices()
@@ -349,7 +352,7 @@ function AssistantMessageContent({
           blocks={segment.blocks}
           fileEditDurationsBySourceBlock={fileEditDurationsBySourceBlock}
           isStreaming={isStreaming}
-          startedAt={getProcessingSummaryStartMs(message, segment.blocks, isStreaming)}
+          startedAt={getProcessingSegmentStartMs(message, segment, isStreaming)}
           forceExpanded={segment.kind === 'narrative'}
           processingPhase={
             segment.blocks.length === 0
@@ -411,11 +414,7 @@ function AssistantMessageContent({
                 blocks={processingSegment.blocks}
                 fileEditDurationsBySourceBlock={fileEditDurationsBySourceBlock}
                 isStreaming={isStreaming}
-                startedAt={getProcessingSummaryStartMs(
-                  message,
-                  processingSegment.blocks,
-                  isStreaming
-                )}
+                startedAt={getProcessingSegmentStartMs(message, processingSegment, isStreaming)}
                 forceExpanded={processingSegment.kind === 'narrative'}
                 processingPhase={
                   segmentIndex === orderedRuntimeSegments.length - 1 ? 'live' : 'intermediate'

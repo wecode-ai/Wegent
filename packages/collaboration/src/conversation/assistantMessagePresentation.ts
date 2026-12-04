@@ -99,12 +99,28 @@ export function getProcessingSummaryStartMs(
   blocks: ProcessingBlock[],
   isStreaming: boolean,
 ): number | undefined {
-  const turnStartedAt = getTurnStartMs(message.createdAt);
   const blockStartTimes = blocks
     .map((block) => block.createdAt)
     .filter((createdAt): createdAt is number => Number.isFinite(createdAt));
   const earliestBlockStart =
     blockStartTimes.length > 0 ? Math.min(...blockStartTimes) : undefined;
+
+  return getProcessingSegmentStartMs(
+    message,
+    { blocks, earliestBlockStart },
+    isStreaming,
+  );
+}
+
+export function getProcessingSegmentStartMs(
+  message: WorkbenchMessage,
+  {
+    blocks,
+    earliestBlockStart,
+  }: Pick<ProcessingSegment, "blocks" | "earliestBlockStart">,
+  isStreaming: boolean,
+): number | undefined {
+  const turnStartedAt = getTurnStartMs(message.createdAt);
 
   if (blocks.length > 0) return earliestBlockStart ?? turnStartedAt;
   if (!isStreaming) return turnStartedAt;
@@ -172,7 +188,10 @@ function visibleProcessingBlocks(
   });
 }
 
-function projectProcessingBlocks(blocks: ProcessingBlock[], cancelled: boolean) {
+function projectProcessingBlocks(
+  blocks: ProcessingBlock[],
+  cancelled: boolean,
+) {
   if (!blocks.length) return blocks;
   return nestWorkbenchProcessingBlocks(
     projectWorkbenchSubagentActivity(
@@ -409,6 +428,7 @@ export function hasRunningProcessingBlocks(blocks: ProcessingBlock[]): boolean {
 type ProcessingSegment = {
   kind: "tool" | "narrative";
   blocks: ProcessingBlock[];
+  earliestBlockStart?: number;
 };
 
 export type RuntimeDisplaySegment =
@@ -504,12 +524,19 @@ export function splitProcessingBlocks(
 
   blocks.forEach((block) => {
     const kind = isCollapsibleToolBlock(block) ? "tool" : "narrative";
+    const createdAt = block.createdAt;
+    const startedAt = Number.isFinite(createdAt) ? createdAt : undefined;
     const previous = segments.at(-1);
     if (previous?.kind === kind) {
       previous.blocks.push(block);
+      if (startedAt !== undefined)
+        previous.earliestBlockStart =
+          previous.earliestBlockStart === undefined
+            ? startedAt
+            : Math.min(previous.earliestBlockStart, startedAt);
       return;
     }
-    segments.push({ kind, blocks: [block] });
+    segments.push({ kind, blocks: [block], earliestBlockStart: startedAt });
   });
 
   return segments;
