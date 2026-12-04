@@ -194,7 +194,7 @@ export async function createDesktopScenario({
       await control.command('clickWhenEnabled', '[data-testid="stand-in-project-toggle-@primary"]')
       await control.command(
         'waitFor',
-        '[data-testid="stand-in-project-toggle-@primary"][data-checked]'
+        '[data-testid="stand-in-project-toggle-@primary"][data-checked]:not([disabled])'
       )
       await control.command('waitFor', `${CONTENT} [data-testid="stand-in-enabled"]`)
       const primaryOn = await requestExecutor(
@@ -210,7 +210,7 @@ export async function createDesktopScenario({
       await control.command('clickWhenEnabled', '[data-testid="stand-in-project-toggle-@primary"]')
       await control.command(
         'waitFor',
-        '[data-testid="stand-in-project-toggle-@primary"][aria-checked="false"]'
+        '[data-testid="stand-in-project-toggle-@primary"][aria-checked="false"]:not([disabled])'
       )
       await control.command('waitFor', `${CONTENT} [data-testid="stand-in-enabled"]`, {
         visible: false,
@@ -760,6 +760,7 @@ export async function createDesktopScenario({
       await control.command('waitFor', '[data-testid="stand-in-project-setup"]')
       await control.command('clickWhenEnabled', '[data-testid="stand-in-project-create"]')
       await control.command('clickWhenEnabled', '[data-testid="stand-in-welcome-create-form"]')
+      await control.command('waitFor', '[data-testid="stand-in-role-name"]')
       await control.command('fill', '[data-testid="stand-in-role-name"]', { value: '项目协调' })
       await captureScreenshot(
         control,
@@ -871,6 +872,7 @@ export async function createDesktopScenario({
       await control.command('waitFor', '[data-testid="stand-in-project-setup"]')
       await control.command('clickWhenEnabled', '[data-testid="stand-in-project-create"]')
       await control.command('clickWhenEnabled', '[data-testid="stand-in-welcome-create-form"]')
+      await control.command('waitFor', '[data-testid="stand-in-role-name"]')
       await control.command('fill', '[data-testid="stand-in-role-name"]', { value: '项目专用助理' })
       await control.command('fill', '[data-testid="stand-in-prompt"]', {
         value: '仅为此项目处理分配给我的任务',
@@ -893,7 +895,7 @@ export async function createDesktopScenario({
       )
       await control.command(
         'waitFor',
-        `[data-testid="stand-in-project-toggle-${createdRole.id}"][data-checked]`
+        `[data-testid="stand-in-project-toggle-${createdRole.id}"][data-checked]:not([disabled])`
       )
       await control.command('clickWhenEnabled', '[data-testid="stand-in-close"]')
       await control.command('waitFor', '[data-testid="stand-in-dialog"]', { visible: false })

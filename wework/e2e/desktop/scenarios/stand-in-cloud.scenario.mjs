@@ -916,7 +916,7 @@ export function createDesktopScenario({
         )
         await control.command(
           'waitFor',
-          `[data-testid="stand-in-project-toggle-${probeRoleId}"][data-checked]`,
+          `[data-testid="stand-in-project-toggle-${probeRoleId}"][data-checked]:not([disabled])`,
           { timeoutMs: uiTimeoutMs }
         )
         await control.command('waitFor', `${CONTENT} [data-testid="stand-in-enabled"]`, {
@@ -956,7 +956,7 @@ export function createDesktopScenario({
         )
         await control.command(
           'waitFor',
-          `[data-testid="stand-in-project-toggle-${probeRoleId}"][aria-checked="false"]`,
+          `[data-testid="stand-in-project-toggle-${probeRoleId}"][aria-checked="false"]:not([disabled])`,
           { timeoutMs: uiTimeoutMs }
         )
         const remoteAfterToggleOff = await rpc(

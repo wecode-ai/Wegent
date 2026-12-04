@@ -960,7 +960,7 @@ export function StandInOverviewPage({
         {(state.saved || (!state.loading && !state.error)) && (
           <div className="contents">
             {api &&
-            conversationDevice &&
+            activeConversationDevice &&
             linkedConversationAvailable &&
             (team || shared || roleId || !resumeSetup) ? (
               <StandInConversation
