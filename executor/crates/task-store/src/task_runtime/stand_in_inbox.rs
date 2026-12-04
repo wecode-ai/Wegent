@@ -330,7 +330,7 @@ fn read_stand_in_messages(
     user: i64,
     work: &str,
 ) -> Result<Vec<Value>, TaskRuntimeError> {
-    let mut statement = connection.prepare("SELECT metadata FROM loop_items WHERE resource_type='stand_in_message' AND json_extract(metadata,'$.userId')=?1 AND json_extract(metadata,'$.workId')=?2 ORDER BY created_at,id")?;
+    let mut statement = connection.prepare("SELECT metadata FROM loop_items WHERE resource_type='stand_in_message' AND json_valid(metadata) AND json_extract(metadata,'$.userId')=?1 AND json_extract(metadata,'$.workId')=?2 ORDER BY created_at,id")?;
     let rows = statement.query_map(params![user, work], |row| row.get::<_, String>(0))?;
     rows.map(|raw| {
         serde_json::from_str(&raw?).map_err(|error| TaskRuntimeError::Invalid(error.to_string()))
@@ -790,6 +790,28 @@ impl LocalTaskStore {
         read_stand_in_messages(&connection, user, work)
     }
 
+    /// Authorization is projected by the caller from the complete history of
+    /// each candidate; settled work without pending messages cannot dispatch.
+    pub fn stand_in_dispatch_candidates(&self, user: i64) -> Result<Vec<Value>, TaskRuntimeError> {
+        super::stand_in_processing_queries::query_values(
+            &*self.connection()?,
+            "WITH candidates(id) AS (
+                SELECT id FROM loop_items WHERE resource_type='stand_in_work'
+                  AND CASE WHEN json_valid(metadata) THEN json_extract(metadata,'$.status')='sending' ELSE 0 END
+                  AND json_extract(metadata,'$.userId')=?1
+                UNION
+                SELECT json_extract(metadata,'$.workId') FROM loop_items WHERE resource_type='stand_in_message'
+                  AND CASE WHEN json_valid(metadata) THEN json_extract(metadata,'$.dispatchStatus')='pending' ELSE 0 END
+                  AND json_extract(metadata,'$.userId')=?1
+             )
+             SELECT work.metadata FROM candidates CROSS JOIN loop_items AS work ON work.id=candidates.id
+              WHERE work.resource_type='stand_in_work' AND json_valid(work.metadata)
+                AND json_extract(work.metadata,'$.userId')=?1
+              ORDER BY work.updated_at DESC",
+            [user],
+        )
+    }
+
     pub fn known_stand_in_message(
         &self,
         user: i64,
@@ -1077,6 +1099,61 @@ fn same_delegated_scope(left: &Value, right: &Value) -> bool {
 #[cfg(test)]
 mod organization_tests {
     use super::*;
+    use std::collections::BTreeSet;
+
+    #[test]
+    fn dispatch_candidates_skip_settled_history_and_tolerate_invalid_legacy_rows() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("tasks.sqlite");
+        let store = LocalTaskStore::open(&path).unwrap();
+        let connection = store.connection().unwrap();
+        connection
+            .execute_batch(
+                "DROP INDEX ix_stand_in_work_messages;
+             DROP INDEX ix_stand_in_pending_messages;
+             DROP INDEX ix_stand_in_sending_work;
+             INSERT INTO loop_items(id,resource_type,metadata,created_at,updated_at)
+             VALUES ('broken-work','stand_in_work','{broken','1','1'),
+                    ('broken-message','stand_in_message','{broken','1','1');",
+            )
+            .unwrap();
+        for (id, user, work_status, message_status) in [
+            ("pending", 7, "needs_grouping", "pending"),
+            ("sending", 7, "sending", "sending"),
+            ("settled", 7, "sent", "sent"),
+            ("foreign", 8, "pending", "pending"),
+        ] {
+            write_record(
+                &connection,
+                id,
+                "stand_in_work",
+                &json!({
+                    "id":id,"userId":user,"status":work_status
+                }),
+            )
+            .unwrap();
+            write_record(
+                &connection,
+                &format!("{id}-message"),
+                "stand_in_message",
+                &json!({
+                    "workId":id,"userId":user,"dispatchStatus":message_status
+                }),
+            )
+            .unwrap();
+        }
+        drop(connection);
+        drop(store);
+
+        let store = LocalTaskStore::open(path).unwrap();
+        let candidates = store.stand_in_dispatch_candidates(7).unwrap();
+        let ids: BTreeSet<_> = candidates
+            .iter()
+            .filter_map(|work| work["id"].as_str())
+            .collect();
+        assert_eq!(ids, BTreeSet::from(["pending", "sending"]));
+        assert_eq!(store.stand_in_messages(7, "settled").unwrap().len(), 1);
+    }
 
     #[test]
     fn dispatch_failures_survive_reopening_and_regrouping() {

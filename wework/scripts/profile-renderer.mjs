@@ -42,6 +42,13 @@ import {
 
 import { measureBoundRefresh, seedIssueHistory } from './profile-renderer-bound-refresh.mjs'
 import { concurrentPercent, cpuPercent, cpuSnapshot } from './profile-renderer-cpu.mjs'
+import {
+  executorHistoryHandle,
+  measureDeferredPluginSync,
+  measureLargeTaskLists,
+  pluginHistoryTaskCount,
+  pluginSyncExecutorCpuBudgetMs,
+} from './profile-renderer-executor-load.mjs'
 
 const prompt = 'WEWORK_CPU_BENCHMARK_SINGLE_TASK'
 const prefix = 'RENDERER_CPU_BENCHMARK_STREAM_STARTED'
@@ -79,6 +86,7 @@ const limits = {
   executorIdleCpuPercent: 3,
   executorSingleTaskCpuPercent: 10,
   executorTenTaskCpuPercent: 20,
+  executorDeferredPluginSyncCpuMs: pluginSyncExecutorCpuBudgetMs,
   boundRefreshSqliteVmSteps: 1024,
   maxTurnUpdateLongTaskMs: 100,
   peakObservedJsHeapBytes: 200_000_000,
@@ -653,6 +661,7 @@ export function createDesktopScenario({
   const capture = process.env.WEWORK_RENDERER_PROFILE_CAPTURE === 'true'
   const threadTiming = process.env.WEWORK_RENDERER_PROFILE_THREAD_TIMING === 'true'
   const enforceBudgets = process.env.WEWORK_RENDERER_PROFILE_CHECK === 'true'
+  const onlyExecutor = process.env.WEWORK_EXECUTOR_PROFILE_ONLY === 'true'
   const measureProcesses = capture || process.env.WEWORK_RENDERER_PROFILE_PROCESSES === 'true'
   const measureHistory = process.env.WEWORK_RENDERER_PROFILE_HISTORY === 'true'
   const samples = []
@@ -667,6 +676,7 @@ export function createDesktopScenario({
   let singleTaskStartMetrics
   let markSingleTask
   const warmupModelRequest = Promise.withResolvers()
+  const releaseWarmup = Promise.withResolvers()
   const singleModelRequest = Promise.withResolvers()
   const singleStreamCompletion = Promise.withResolvers()
   const concurrentResponses = new Map()
@@ -704,6 +714,11 @@ export function createDesktopScenario({
               workspace_path: workspacePath,
               runtime: 'codex',
               archived: false,
+              ...(index < pluginHistoryTaskCount
+                ? {
+                    runtime_handle: executorHistoryHandle(id),
+                  }
+                : {}),
             },
           ]
         })
@@ -715,6 +730,7 @@ export function createDesktopScenario({
     },
     cleanup() {
       startConcurrent.resolve()
+      releaseWarmup.resolve()
     },
     async handleHttp(request, response, url) {
       if (request.method !== 'POST' || !['/v1/responses', '/responses'].includes(url.pathname))
@@ -725,6 +741,7 @@ export function createDesktopScenario({
       if (handleModelMaintenanceRequest(modelRequest, response)) return true
       if (body.includes(warmupPrompt)) {
         warmupModelRequest.resolve()
+        await releaseWarmup.promise
         const id = 'wework-profile-warmup'
         response.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8' })
         response.end(
@@ -998,6 +1015,8 @@ export function createDesktopScenario({
         }
         const executorLog = join(resultDir, 'executor.log')
         const warmupOffset = (await readFile(executorLog, 'utf8')).length
+        let deferredPluginSync
+        let largeTaskLists
         await control.command('fill', composer, { value: warmupPrompt })
         await control.command('press', composer, { key: 'Enter' })
         await withTimeout(
@@ -1005,6 +1024,15 @@ export function createDesktopScenario({
           modelResponseTimeoutMs,
           'The renderer warmup task did not reach the isolated model service'
         )
+        try {
+          const executorPid = await currentExecutorPid(control)
+          assert.ok(executorPid, 'The isolated executor did not report its PID')
+          const executorLoad = { control, resultDir, executorPid, timeoutMs: uiTimeoutMs }
+          deferredPluginSync = await measureDeferredPluginSync(executorLoad)
+          largeTaskLists = await measureLargeTaskLists(executorLoad)
+        } finally {
+          releaseWarmup.resolve()
+        }
         await observeText(client, target, warmupText, uiTimeoutMs)
         await waitForWorkbenchDebugState(
           control,
@@ -1019,6 +1047,13 @@ export function createDesktopScenario({
           /request finished .*method=runtime\.text\.predict_reply .*ok=true/,
           { fromOffset: warmupOffset, timeoutMs: modelResponseTimeoutMs }
         )
+        if (onlyExecutor) {
+          assert.ok(
+            deferredPluginSync.cpuMs < deferredPluginSync.budgetMs,
+            `Executor deferred plugin sync exceeded CPU budget: ${deferredPluginSync.cpuMs} ms (limit ${deferredPluginSync.budgetMs} ms)`
+          )
+          return
+        }
         await control.command('clickWhenEnabled', '[data-testid="new-chat-button"]', {
           visible: true,
           timeoutMs: uiTimeoutMs,
@@ -1224,6 +1259,8 @@ export function createDesktopScenario({
           executorIdleCpuPercent: cpuPercent(idleStart, idleEnd, 'executorSeconds'),
           executorSingleTaskCpuPercent: cpuPercent(start, end, 'executorSeconds'),
           executorTenTaskCpuPercent: Math.max(...Object.values(executorConcurrentCpuPercent)),
+          executorDeferredPluginSyncCpuMs: deferredPluginSync.cpuMs,
+          executorLargeTaskListsCpuMs: largeTaskLists.cpuMs,
           maxTurnUpdateLongTaskMs: Math.max(...turnUpdates.map(update => update.longTaskMs)),
           peakObservedJsHeapBytes: Math.max(...samples.map(sample => sample.usedSize)),
         }
@@ -1303,7 +1340,7 @@ async function main() {
   const args = process.argv.slice(2)
   if (args.includes('--help')) {
     console.log(
-      'Usage: pnpm --filter wework profile:renderer [--capture [--thread-timing] | --check] [--history] [--processes] (macOS)'
+      'Usage: pnpm --filter wework profile:renderer [--capture [--thread-timing] | --check [--executor-only]] [--history] [--processes] (macOS)'
     )
     return
   }
@@ -1311,10 +1348,18 @@ async function main() {
   assert.ok(
     new Set(args).size === args.length &&
       args.every(arg =>
-        ['--capture', '--check', '--thread-timing', '--history', '--processes'].includes(arg)
+        [
+          '--capture',
+          '--check',
+          '--thread-timing',
+          '--history',
+          '--processes',
+          '--executor-only',
+        ].includes(arg)
       ) &&
       !(args.includes('--capture') && args.includes('--check')) &&
-      (!args.includes('--thread-timing') || args.includes('--capture')),
+      (!args.includes('--thread-timing') || args.includes('--capture')) &&
+      (!args.includes('--executor-only') || args.includes('--check')),
     'Use --capture or --check, with optional --history and --processes. --thread-timing requires --capture'
   )
   const contents = fileURLToPath(
@@ -1347,6 +1392,7 @@ async function main() {
       WEWORK_RENDERER_PROFILE_THREAD_TIMING: String(args.includes('--thread-timing')),
       WEWORK_PROFILE_BOUND_TASK_REFRESH: '1',
       WEWORK_RENDERER_PROFILE_CHECK: String(args.includes('--check')),
+      WEWORK_EXECUTOR_PROFILE_ONLY: String(args.includes('--executor-only')),
       WEWORK_RENDERER_PROFILE_HISTORY: String(args.includes('--history')),
       WEWORK_RENDERER_PROFILE_PROCESSES: String(args.includes('--processes')),
     },

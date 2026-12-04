@@ -174,7 +174,7 @@ impl RuntimeWorkRpcHandler {
                 }
             }
             for mut work in store
-                .list_stand_in_work(user, None)
+                .stand_in_dispatch_candidates(user)
                 .map_err(settings_error)?
             {
                 self.reconcile_connection_dispatch(&store, user, &mut work)?;

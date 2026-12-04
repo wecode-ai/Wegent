@@ -1192,6 +1192,7 @@ fn runtime_handle_list_payload_key(key: &str) -> bool {
             | "cached_message"
             | "cached_messages"
             | "completedTranscriptMessages"
+            | "completedTranscriptBackgroundTerminalCount"
             | "transcriptSnapshotMessages"
             | "transcriptSnapshotPagination"
     )

@@ -249,14 +249,15 @@ impl RuntimeWorkRpcHandler {
         if messages.is_empty() {
             return;
         }
-        self.store.update_task(local_task_id, |link| {
-            append_completed_transcript_messages(
-                &mut link.runtime_handle,
-                &active.thread_id,
-                messages,
-            );
-            link.updated_at = link.updated_at.max(completed_at);
-        });
+        self.store
+            .update_task_without_snapshot(local_task_id, |link| {
+                append_completed_transcript_messages(
+                    &mut link.runtime_handle,
+                    &active.thread_id,
+                    messages,
+                );
+                link.updated_at = link.updated_at.max(completed_at);
+            });
         drop(active_items);
     }
 
@@ -318,26 +319,27 @@ impl RuntimeWorkRpcHandler {
         })
         .collect::<Vec<_>>();
         if !messages.is_empty() {
-            self.store.update_task(local_task_id, |link| {
-                for incoming in &mut messages {
-                    if let Some(cached) = link
-                        .runtime_handle
-                        .get("completedTranscriptMessages")
-                        .and_then(Value::as_array)
-                        .into_iter()
-                        .flatten()
-                        .find(|cached| cached["id"] == incoming["id"])
-                    {
-                        merge_completed_transcript_message(incoming, cached.clone());
+            self.store
+                .update_task_without_snapshot(local_task_id, |link| {
+                    for incoming in &mut messages {
+                        if let Some(cached) = link
+                            .runtime_handle
+                            .get("completedTranscriptMessages")
+                            .and_then(Value::as_array)
+                            .into_iter()
+                            .flatten()
+                            .find(|cached| cached["id"] == incoming["id"])
+                        {
+                            merge_completed_transcript_message(incoming, cached.clone());
+                        }
                     }
-                }
-                append_completed_transcript_messages(
-                    &mut link.runtime_handle,
-                    &thread_id,
-                    messages,
-                );
-                link.updated_at = link.updated_at.max(completed_at);
-            });
+                    append_completed_transcript_messages(
+                        &mut link.runtime_handle,
+                        &thread_id,
+                        messages,
+                    );
+                    link.updated_at = link.updated_at.max(completed_at);
+                });
         }
         if let Some(active_items) = active_items.as_mut() {
             if active_items

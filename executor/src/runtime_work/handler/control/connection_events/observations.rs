@@ -143,45 +143,8 @@ impl RuntimeWorkRpcHandler {
     pub(in crate::runtime_work::handler) async fn poll_connection_observation_sources(
         &self,
     ) -> Result<(), AppIpcError> {
-        let sources = event_store::read(
-            &self.event_subscription_path(),
-            event_store::Scope::Active,
-            |state| {
-                let now = now_ms();
-                let sidebar = state["observers"]
-                    .as_object()
-                    .into_iter()
-                    .flat_map(|rows| rows.values())
-                    .filter(|row| {
-                        row["status"] == "observing"
-                            && row["cloud_registration"].is_null()
-                            && row["expires_at"].as_i64().unwrap_or_default() > now
-                    });
-                let conversations = state["operations"]
-                    .as_object()
-                    .into_iter()
-                    .flat_map(|rows| rows.values())
-                    .filter(|row| {
-                        matches!(row["status"].as_str(), Some("armed" | "pending"))
-                            && row["operation_id"].is_null()
-                            && row["cloud_subscription"].is_null()
-                            && row["cloud_registration"].is_null()
-                    });
-                Ok(sidebar
-                    .chain(conversations)
-                    .filter_map(|row| {
-                        let id = row["observation_id"].as_str()?;
-                        let observation = &state["observations"][id];
-                        let task = observation["source"]["providerId"]
-                            .as_str()
-                            .filter(|id| is_temporary_provider(id))
-                            .and_then(|_| row["task_id"].as_str());
-                        (observation["next_poll_at"].as_i64().unwrap_or_default() <= now)
-                            .then(|| (id.to_owned(), task.map(str::to_owned)))
-                    })
-                    .collect::<std::collections::BTreeSet<_>>())
-            },
-        )?;
+        let sources =
+            event_store::due_local_observations(&self.event_subscription_path(), now_ms())?;
         let cycle = uuid::Uuid::new_v4().to_string();
         let mut collection = stream::iter(sources)
             .map(|(source, task)| {
