@@ -73,7 +73,10 @@ export function PermissionModeSelector({
   const triggerLabel = iconOnly ? undefined : labels[value]
 
   const choose = (mode: RuntimePermissionMode) => {
-    if (mode === 'full-access' && value !== 'full-access') {
+    if (
+      mode === 'full-access' &&
+      (value !== 'full-access' || defaultFullAccessCommandApproval !== commandApproval)
+    ) {
       setConfirmation('full-access')
       return
     }

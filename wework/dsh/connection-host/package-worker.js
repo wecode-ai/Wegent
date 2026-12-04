@@ -65,7 +65,7 @@ export async function openConnectionPackage(packageRoot) {
     return {
       dispose,
       call(method, id, input, signal) {
-        if (method === 'catalog') return registry.catalog()
+        if (method === 'catalog') return registry.catalog({ ...input, providerId: id })
         if (!providers.has(id))
           throw new ConnectionError(
             'connection_unavailable',

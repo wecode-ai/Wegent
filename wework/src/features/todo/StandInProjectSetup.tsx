@@ -1,130 +1,184 @@
-import { roleIncludesProject, standInRoleName, type StandInRole } from '@/api/personalStandIn'
+import { Tooltip } from '@/components/ui/tooltip'
 import { useTranslation } from '@/hooks/useTranslation'
-import type { CollaborationProject } from '@wegent/collaboration'
-import {
-  SelectContent,
-  SelectItem,
-  SelectRoot,
-  SelectTrigger,
-} from '@wegent/collaboration/controls/SelectParts'
-import { normalizeSelectValue } from '@wegent/collaboration/controls/selectValue'
+import { findWorkbenchDevice } from '@/lib/workbench-device'
+import type { DeviceInfo } from '@/types/api'
+import { StandInIcon } from '@wegent/collaboration'
+import { IconButton } from '@wegent/collaboration/controls/IconButton'
+import { Switch } from '@wegent/collaboration/controls/Switch'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
-import { ArrowUpRight, ChevronDown } from 'lucide-react'
+import { Plus, Settings, UserRound, X } from 'lucide-react'
+import type { ProjectStandInAssistant } from './standInPopoverSettingsResource'
 
-/** Select a reusable stand-in for a project and summarize its instructions and intake state. */
+/** Lightweight project modal: toggle any account assistant for this project or open full management. */
 export function StandInProjectSetup({
-  project,
-  roles,
-  projectRoleId,
-  saving,
-  creating,
-  onChoose,
-  role,
+  assistants,
+  devices,
+  localDeviceId,
+  loading,
+  savingId,
+  error,
+  onReload,
+  onToggle,
   onOpenSettings,
+  onCreate,
+  onClose,
 }: {
-  project: CollaborationProject
-  roles: StandInRole[]
-  projectRoleId: string
-  saving: boolean
-  creating: boolean
-  onChoose(value: string): void
-  role?: StandInRole
-  onOpenSettings?(): void
+  assistants: ProjectStandInAssistant[]
+  devices: DeviceInfo[]
+  localDeviceId: string
+  loading: boolean
+  savingId: string | null
+  error: string | null
+  onReload(): void
+  onToggle(assistant: ProjectStandInAssistant, enabled: boolean): void
+  onOpenSettings?(assistant: ProjectStandInAssistant): void
+  onCreate(): void
+  onClose(): void
 }) {
   const { t } = useTranslation('common')
-  const enabled =
-    role?.enabled &&
-    roleIncludesProject(role, {
-      id: project.id,
-      store: project.project_store === 'local' ? 'local' : 'cloud',
-    })
+  const distinctDevices = new Set(assistants.map(item => item.deviceId).filter(Boolean))
+  const showAllDevices =
+    distinctDevices.size > 1 ||
+    assistants.some(item => item.deviceId && localDeviceId && item.deviceId !== localDeviceId)
+
+  const deviceLabel = (deviceId: string) => {
+    if (!deviceId) return ''
+    if (deviceId === localDeviceId) return t('standIn.personal.local')
+    return findWorkbenchDevice(devices, deviceId)?.name || deviceId
+  }
+
+  let unnamedIndex = 0
+
   return (
-    <div className="space-y-4" data-testid="stand-in-project-setup">
-      <label className="block space-y-2">
-        <span className="font-medium">{t('standIn.personal.use_stand_in')}</span>
-        <div className="relative rounded-lg border border-border bg-muted/40 hover:bg-muted/60 keyboard:focus-within:ring-2 keyboard:focus-within:ring-focus">
-          <SelectRoot
-            value={normalizeSelectValue(creating ? '__new' : projectRoleId)}
-            disabled={saving}
-            onValueChange={selectedValue => {
-              if (selectedValue === null) return
-              onChoose(selectedValue)
-            }}
-          >
-            <SelectTrigger
-              appearance="plain"
-              data-testid="stand-in-project-select"
-              className="min-h-9 w-full cursor-pointer appearance-none pl-3 pr-10 text-base disabled:cursor-default"
-            />
-            <SelectContent>
-              <SelectItem value="" disabled>
-                {t('standIn.personal.choose_stand_in')}
-              </SelectItem>
-              {roles.map(row => (
-                <SelectItem key={row.id} value={String(row.id)}>
-                  {standInRoleName(
-                    row,
-                    roles.indexOf(row),
-                    t('standIn.personal.unnamed_assistant')
+    <div className="flex flex-col text-sm text-text-primary" data-testid="stand-in-project-setup">
+      <header className="flex items-center justify-between gap-2 border-b border-border px-4 py-3">
+        <h2 className="text-base font-medium text-text-primary">
+          {t('standIn.personal.project_title')}
+        </h2>
+        <IconButton
+          type="button"
+          density="compact"
+          data-testid="stand-in-close"
+          aria-label={t('standIn.close')}
+          disabled={savingId !== null}
+          onClick={onClose}
+        >
+          <X aria-hidden="true" className="h-4 w-4" />
+        </IconButton>
+      </header>
+      <div className="max-h-[60dvh] overflow-y-auto px-2 py-1">
+        {loading && !assistants.length ? (
+          <p role="status" className="px-3 py-6 text-text-secondary">
+            {t('standIn.loading')}
+          </p>
+        ) : assistants.length > 0 ? (
+          <ul className="divide-y divide-border/50">
+            {assistants.map(assistant => {
+              const roleNumber = !assistant.isPrimary && !assistant.name.trim() ? ++unnamedIndex : 0
+              const label = assistant.isPrimary
+                ? t('standIn.personal.default_role')
+                : assistant.name.trim() ||
+                  `${t('standIn.personal.unnamed_assistant')}${roleNumber > 1 ? ` ${roleNumber}` : ''}`
+              const testIdSuffix =
+                assistants.filter(item => item.id === assistant.id).length > 1
+                  ? `${assistant.id}-${assistant.deviceId}`
+                  : assistant.id
+              const busy = savingId !== null
+              const toggleDisabled =
+                busy || !assistant.reachable || assistant.localProjectUnavailable
+              const statusNote = assistant.stopped
+                ? t('standIn.instance.stopped')
+                : !assistant.reachable
+                  ? t('standIn.workspace.details_device_offline')
+                  : assistant.localProjectUnavailable
+                    ? t('standIn.personal.local_project_only')
+                    : ''
+              const meta = [showAllDevices ? deviceLabel(assistant.deviceId) : '', statusNote]
+                .filter(Boolean)
+                .join(' · ')
+              const key = `${assistant.deviceId}:${assistant.id}`
+              return (
+                <li
+                  key={key}
+                  data-testid={`stand-in-project-assistant-${testIdSuffix}`}
+                  className="flex min-h-11 items-center gap-3 rounded-lg px-2 py-2"
+                >
+                  {assistant.isPrimary ? (
+                    <UserRound
+                      aria-hidden="true"
+                      className="h-4 w-4 shrink-0 text-text-secondary"
+                    />
+                  ) : (
+                    <StandInIcon
+                      enabled={assistant.enabledForProject}
+                      className="h-4 w-4 shrink-0 text-text-secondary"
+                    />
                   )}
-                </SelectItem>
-              ))}
-              <SelectItem value="__new">{t('standIn.personal.new_project_stand_in')}</SelectItem>
-            </SelectContent>
-          </SelectRoot>
-          <ChevronDown
-            aria-hidden="true"
-            className="pointer-events-none absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 text-text-secondary"
-          />
-        </div>
-      </label>
-      {!creating && projectRoleId && role && (
-        <>
-          <div className="py-1" data-testid="stand-in-project-summary">
-            <dl className="grid grid-cols-[5rem_minmax(0,1fr)] gap-x-3 gap-y-2 text-sm">
-              {role.prompt && (
-                <>
-                  <dt className="text-text-muted">{t('standIn.personal.requirements_summary')}</dt>
-                  <dd className="whitespace-pre-wrap break-words">
-                    {role.prompt || t('standIn.personal.no_requirements')}
-                  </dd>
-                </>
-              )}
-              <dt className="text-text-muted">{t('standIn.personal.automatic_summary')}</dt>
-              <dd>{t(enabled ? 'standIn.auto_on' : 'standIn.auto_off')}</dd>
-            </dl>
-            {!enabled && (
-              <p
-                data-testid="stand-in-project-enable-help"
-                className="mt-3 text-xs text-text-muted"
-              >
-                {t('standIn.personal.enable_and_use_help')}
-              </p>
-            )}
-            {enabled && (
-              <p className="mt-3 text-xs text-text-muted">
-                {t('standIn.personal.disable_project_help')}
-              </p>
-            )}
+                  <div className="min-w-0 flex-1">
+                    <span className="block truncate font-medium text-text-primary">{label}</span>
+                    {meta && <span className="block truncate text-xs text-text-muted">{meta}</span>}
+                  </div>
+                  <div className="flex shrink-0 items-center gap-1">
+                    {onOpenSettings && (
+                      <Tooltip label={t('standIn.personal.open_personal_settings')} side="top">
+                        <IconButton
+                          type="button"
+                          density="compact"
+                          data-testid={`stand-in-project-settings-${testIdSuffix}`}
+                          aria-label={t('standIn.personal.open_personal_settings')}
+                          disabled={busy}
+                          onClick={() => onOpenSettings(assistant)}
+                        >
+                          <Settings aria-hidden="true" className="h-4 w-4" />
+                        </IconButton>
+                      </Tooltip>
+                    )}
+                    <Switch
+                      data-testid={`stand-in-project-toggle-${testIdSuffix}`}
+                      aria-label={label}
+                      checked={assistant.enabledForProject}
+                      disabled={toggleDisabled}
+                      onCheckedChange={checked => onToggle(assistant, checked)}
+                    />
+                  </div>
+                </li>
+              )
+            })}
+          </ul>
+        ) : null}
+        {error && (
+          <div
+            role="alert"
+            className="flex items-center justify-between gap-2 px-3 py-2 text-error"
+          >
+            <span className="min-w-0 flex-1 break-words text-xs">{error}</span>
+            <ControlButton
+              variant="unstyled"
+              type="button"
+              data-testid="stand-in-reload"
+              disabled={savingId !== null}
+              onClick={onReload}
+              className="min-h-8 shrink-0 px-2 text-xs underline"
+            >
+              {t('standIn.reload')}
+            </ControlButton>
           </div>
-          {onOpenSettings && (
-            <div className="text-xs text-text-muted">
-              <ControlButton
-                variant="unstyled"
-                type="button"
-                disabled={saving}
-                data-testid="stand-in-personal-settings-link"
-                onClick={onOpenSettings}
-                className="inline-flex min-h-8 items-center gap-1 text-primary hover:underline"
-              >
-                {t('standIn.personal.open_personal_settings')}
-                <ArrowUpRight className="h-3 w-3" />
-              </ControlButton>
-              <p>{t('standIn.personal.shared_settings_help')}</p>
-            </div>
-          )}
-        </>
-      )}
+        )}
+      </div>
+      <footer className="flex items-center justify-between border-t border-border px-2 py-2">
+        <ControlButton
+          variant="ghost"
+          size="sm"
+          type="button"
+          data-testid="stand-in-project-create"
+          disabled={savingId !== null}
+          onClick={onCreate}
+          className="inline-flex min-h-11 items-center gap-1.5 text-text-secondary hover:text-text-primary md:min-h-8"
+        >
+          <Plus aria-hidden="true" className="h-4 w-4" />
+          {t('standIn.personal.create_title')}
+        </ControlButton>
+      </footer>
     </div>
   )
 }

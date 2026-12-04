@@ -215,6 +215,7 @@ export function MobileAssistantWorkspace({
       id = await saveMobileAssistant(runtime.api, userId, device, value.deviceId, {
         ...value,
         id,
+        creating: page.kind === 'create',
       })
     }
     await saveAssistantAvatar(avatarScope(accountScope, ownerId, value.deviceId), id, value.avatar)

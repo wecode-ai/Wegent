@@ -30,6 +30,7 @@ interface OverviewObservation {
   closeReview(): void
   closeDetails(): void
   clearConversationSelection(): void
+  openCreateChooser(): void
 }
 interface OverviewSnapshot {
   roleId?: string
@@ -255,6 +256,17 @@ export function createStandInOverviewSource(initial: {
         setCalendarRequest(value => value + 1)
         observation!.rememberProfileTrigger()
         setProfile(snapshot.roleId ? 'role' : 'primary')
+      })
+    } else if (new URLSearchParams(search).get('view') === 'create') {
+      owner.requestLeave(() => {
+        if (!ownsScope(owner)) return
+        const current = observation!
+        current.clearConversationSelection()
+        current.closeDetails()
+        setCalendarRequest(0)
+        setRoleId(undefined)
+        setProfile(null)
+        current.openCreateChooser()
       })
     }
   }

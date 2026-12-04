@@ -74,7 +74,6 @@ type ProjectIssueTableProps<Issue extends CollaborationIssue> = {
   availableStatuses?: readonly string[]
   statusName?(status: string): string
   onCreate?(): void
-  canDelete?(issue: CollaborationIssue): boolean
   onDelete?(issue: CollaborationIssue): void
   renderBulkActions?(issues: CollaborationIssue[]): ReactNode
   toolbarAction?: ReactNode
@@ -154,7 +153,6 @@ function ProjectIssueTableContent<Issue extends CollaborationIssue>({
   availableStatuses,
   statusName = status => status,
   onCreate,
-  canDelete = () => true,
   onDelete,
   renderBulkActions,
   toolbarAction,
@@ -280,8 +278,7 @@ function ProjectIssueTableContent<Issue extends CollaborationIssue>({
     tagFilter,
   ])
   const selectableVisibleIssues = visibleIssues.filter(issue => canEditCollaborationIssue(issue))
-  const selectedIssues = visibleIssues.filter(issue => selectedIssueIds.has(issue.id))
-  const archivableSelectedIssues = selectedIssues.filter(issue => canDelete(issue))
+  const selectedIssues = selectableVisibleIssues.filter(issue => selectedIssueIds.has(issue.id))
   const allVisibleSelected =
     selectableVisibleIssues.length > 0 &&
     selectableVisibleIssues.every(issue => selectedIssueIds.has(issue.id))
@@ -443,8 +440,8 @@ function ProjectIssueTableContent<Issue extends CollaborationIssue>({
                   variant="unstyled"
                   type="button"
                   data-testid="collaboration-issue-table-batch-delete"
-                  disabled={batchBusy || archivableSelectedIssues.length === 0}
-                  onClick={() => onBulkDelete(archivableSelectedIssues)}
+                  disabled={batchBusy || selectedIssues.length === 0}
+                  onClick={() => onBulkDelete(selectedIssues)}
                 >
                   {batchDeleteLabel}
                 </ControlButton>
@@ -669,7 +666,7 @@ function ProjectIssueTableContent<Issue extends CollaborationIssue>({
                       </td>
                       {onDelete ? (
                         <td className="collaboration-issue-table-actions">
-                          {canEditCollaborationIssue(issue) && canDelete(issue) ? (
+                          {canEditCollaborationIssue(issue) ? (
                             <ControlButton
                               variant="unstyled"
                               aria-label={deleteLabel}

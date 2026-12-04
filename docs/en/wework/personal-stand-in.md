@@ -146,7 +146,7 @@ During first-time setup, when there is no saved profile to import, opening a sta
 
 Click **Board** in the Tasks sidebar, or select **Board** from its task view menu, while viewing **My assistants** to open your personal task board.
 
-The **My assistants** button in collaboration project headers also carries a **Beta** badge. Both entries are available without enabling experimental features.
+The **My assistants** button in collaboration project headers also carries a **Beta** badge and works without enabling experimental features. Clicking it lists all assistants on your account (including the default assistant and assistants across devices) so you can toggle each assistant for the current project, jump to its settings, or click **Add assistant** to create a new assistant on the My assistants page.
 
 <a id="im-conversations"></a>
 
@@ -245,7 +245,9 @@ Open **left sidebar → My assistants → Assistant details → Manage assistant
 
 ## Model selection
 
-Stand-in profiles support cloud models and custom models configured on the execution device. Cloud models use that device's connected Wework cloud account; local custom models use its provider configuration and authentication. Concrete work created by a stand-in uses the saved model selection. After switching execution devices, confirm that the selected device has the required model configuration and access.
+Assistant profiles support cloud models and models from accounts on the execution device. Cloud models use that device's connected Wework account. Local models use its provider configuration and authentication. If no Codex model is selected, the assistant prefers an available cloud model. After switching devices, confirm that the new device can access the selected model.
+
+Follow-ups to completed delegated work resume its execution session on the original device and in its original working directory. Independently deliverable requests use separate execution sessions. If the original device is unavailable, the assistant explains the problem and lets you decide whether to move the work.
 
 In **My assistants → select an assistant → Assistant details → Manage assistant → Execution environment**, open the execution settings, choose a model and reasoning effort, and save. My assistants chats use the updated profile settings from the next message. The current turn continues, and existing work tasks keep their working directories and sessions.
 
@@ -261,7 +263,7 @@ If the current model is unavailable, select **Reload models** in the chat. When 
 
 ## Assistant task permissions
 
-Open **My assistants → select an assistant → Assistant details → Manage assistant → Execution environment**. Under **Default task permissions**, choose **Read-only**, **Workspace**, or **Full access**, then save. Read-only is the default. The Full access confirmation preselects **Run risky commands automatically**. You can choose manual confirmation or AI review before saving.
+Open **My assistants → select an assistant → Assistant details → Manage assistant → Execution environment**. Under **Default task permissions**, choose **Read-only**, **Workspace**, or **Full access**, then save. Assistants created through **Add assistant** default to Full access with manual confirmation for risky commands. The Full access confirmation preselects **Run risky commands automatically**. You can choose manual confirmation or AI review before saving.
 
 When an assistant creates a Codex task for work you initiate, the task starts with the assigned assistant’s saved mode. Open the full task conversation to change its mode in the composer. The change takes effect starting with the next turn you submit. Resolve approvals for the current turn in their original cards. Existing delegations without a selection default to read-only. In an assistant’s Issue conversation, new turns you send use its configured default task permissions unless you set permissions for that conversation. Project assignments, automatic mentions, background follow-ups, and work triggered by connections or calendars use their own execution policies.
 
@@ -319,7 +321,7 @@ Screenshots in a connected conversation are downloaded through its read-only sou
 
 Open **My assistants → Assistant details → Manage assistant → Connections → source details → Processing**. The Processing entry shows the current policy summary. Select **Configure** anywhere on the row to reveal its settings, or **Collapse** to hide them. Save the stand-in settings to apply changes:
 
-- **Processing**: Use the menu to choose **Handle manually**, **Queue in background**, or **Handle on trigger**. Background handling waits five minutes from the first pending event of the same source, then evaluates what needs action. New connections for the default assistant start in background mode. Connections for other assistants default to handling on trigger.
+- **Processing**: Use the menu to choose **Handle manually**, **Queue in background**, or **Handle on trigger**. Background handling waits five minutes from the first pending event of the same source, then evaluates what needs action. New DingTalk sources default to handling on trigger. Saved sources keep their selected processing mode.
 - **Start a new conversation each time**: off by default, continuing the same conversation for this source. Turn it on to give each new event its own conversation. Reuse remains restricted to the same role, account and concrete source. Different groups, contacts and sources stay separate, including concrete sources inside an all-resources scope. Explicit replies return to their original work while it remains unarchived; redelivery never creates another conversation.
 
 Processing and conversation settings are independent. Settings changes do not reorganize existing work or messages. New events can guide the active Codex turn in a reused source conversation. An active turn awaiting native approval can still receive messages while the approval stays pending. The source message is recorded in its original conversation. When the current turn cannot accept the message, including while waiting for a user reply or when the event requires a stricter approval policy, it stays in the durable queue and starts a later turn in that conversation. After a source conversation is archived, new messages (including replies quoting old messages) start a new conversation, which subsequent messages reuse. Old tasks and messages stay archived; redelivered old messages do not create conversations or execute again. To view or restore an old task, use **Recent activity → View all activity → the work → Unarchive**; restoration itself does not start a turn. Automatic dispatch includes only the selected messages, not previously ignored or deferred input. Project Issues keep independent conversations; scheduled work retains each arrangement's existing conversation mode.
