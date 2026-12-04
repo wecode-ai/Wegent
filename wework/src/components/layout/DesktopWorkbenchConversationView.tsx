@@ -226,6 +226,7 @@ export function DesktopWorkbenchConversationView({
       frameStyle={{ maxWidth: chatColumnMaxWidth, width: chatColumnWidth }}
       overlay={
         <aside
+          ref={setEnvironmentInfoPanelRef}
           data-testid="environment-info-panel-container"
           data-docked={environmentInfoDocked}
           className={cn(
@@ -234,9 +235,7 @@ export function DesktopWorkbenchConversationView({
             showPageTopBar && 'pt-11',
             'transition-none'
           )}
-        >
-          <div ref={setEnvironmentInfoPanelRef} className="shrink-0" />
-        </aside>
+        />
       }
     >
       <>
