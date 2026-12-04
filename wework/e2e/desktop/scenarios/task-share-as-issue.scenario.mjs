@@ -14,6 +14,10 @@ import { selectE2EModel } from '../modules/shared.mjs'
 import { verifyIssueCreationColumns } from '../modules/independent-issue-draft.mjs'
 import { switchPersonalPluginAccount } from '../modules/plugin-personal-uninstall-flow.mjs'
 import {
+  initializeFixtureAssistant,
+  prepareStandInOnboardingFixture,
+} from '../modules/stand-in-onboarding-fixture.mjs'
+import {
   seedNativeTerminalHistory,
   TERMINAL_HISTORY_TURN_COUNT,
 } from '../modules/terminal-history-search.mjs'
@@ -953,7 +957,10 @@ export function createDesktopScenario({
       await click(control, selector('conversation-find-close-button'))
 
       await verifyRemoteShare(control)
+      const { deviceId } = JSON.parse(await control.command('getLocalExecutorStatus', 'body'))
+      await initializeFixtureAssistant(cloud.backendUrl, colleagueToken, deviceId)
       await switchPersonalPluginAccount(control, { ...cloud, authToken: colleagueToken })
+      await prepareStandInOnboardingFixture(control, cloud, uiTimeoutMs, colleagueToken)
       const badge = selector('workspace-tab-issue-assignment-count')
       await wait(control, badge, { text: '0' })
       const userId = colleague.id
