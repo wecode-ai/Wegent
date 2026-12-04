@@ -86,7 +86,10 @@ function delegatedTaskResultEvents(
   )
   if (!match) return null
   const [, resultId, taskId, status] = match
-  const callId = `delegated-result-${createHash('sha256').update(resultId).digest('hex').slice(0, 16)}`
+  const resultCallId = `delegated-result-${createHash('sha256').update(resultId).digest('hex').slice(0, 16)}`
+  // Codex fills unfinished calls with "aborted" when restoring interrupted history.
+  const callId =
+    toolOutputText(body, resultCallId) === 'aborted' ? `${resultCallId}-retry` : resultCallId
   if (!requestContainsToolOutput(body, callId)) {
     return mcpToolRequestEvents(body, {
       toolName: 'read_task',
