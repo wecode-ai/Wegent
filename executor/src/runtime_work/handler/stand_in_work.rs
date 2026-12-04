@@ -33,28 +33,27 @@ impl RuntimeWorkRpcHandler {
         let Ok(_guard) = gate.try_lock() else {
             return Ok(());
         };
-        let settings = store
-            .personal_stand_in(user, &self.device_id)
-            .map_err(settings_error)?;
-        let messages = store.stand_in_messages(user, &id).map_err(settings_error)?;
-        let Some(visible) = project_visible_work(&settings, work.clone(), messages) else {
-            return Ok(());
-        };
-        *work = visible.work;
+        let current = store.stand_in_work(user, &id).map_err(settings_error)?;
+        *work = current;
         if work["status"] != "sending" {
             return Ok(());
         }
-        let current = store.stand_in_work(user, &id).map_err(settings_error)?;
-        if current["status"] != "sending" {
-            *work = current;
-            return Ok(());
-        }
-        let ids = visible
-            .messages
+        let settings = store
+            .personal_stand_in(user, &self.device_id)
+            .map_err(settings_error)?;
+        let ids = store
+            .stand_in_active_work_messages(user, &id)
+            .map_err(settings_error)?
             .into_iter()
-            .filter(|message| message["dispatchStatus"] == "sending")
+            .filter(|message| {
+                message["dispatchStatus"] == "sending"
+                    && message_visible_to_account(&settings, &work["roleId"], message)
+            })
             .filter_map(|message| message["recordId"].as_str().map(str::to_owned))
             .collect::<Vec<_>>();
+        if ids.is_empty() {
+            return Ok(());
+        }
         let client_id = dingtalk_client_id(&id, &ids);
         let receipt = self
             .command_journal

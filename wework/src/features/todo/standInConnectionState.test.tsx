@@ -239,6 +239,66 @@ it.each(['ready', 'stopped', 'moved', 'moved while offline'] as const)(
   }
 )
 
+it.each([false, true])(
+  'reads verified local source readiness during an account outage unless access is denied (%s)',
+  async denied => {
+    const localAccount = makeAccount('local')
+    const profile: PersonalStandInSettings = {
+      userId: 1,
+      executionDeviceId: 'local',
+      version: 1,
+      roles: [],
+      initializingSources: ['Inbox'],
+    }
+    const personalGet = vi.fn<StandInExecutorApi['personalGet']>().mockResolvedValue(profile)
+    const getAccount = vi.fn().mockResolvedValue(localAccount)
+    const services = {
+      standInApi: { personalGet, binding: makeBindingStore() },
+      personalAssistantAccountApi: { get: getAccount },
+      getLocalRuntimeSidebarIdentity: async () => ({ deviceId: 'local' }),
+    } as unknown as WorkbenchServices
+    const source = createStandInInstanceSource({
+      services,
+      api: services.standInApi,
+      ...account,
+      accountMode: true,
+      accountNavigationOnly: true,
+    })
+    vi.useFakeTimers()
+    const unsubscribe = source.subscribe(
+      { account: localAccount, active: true, connected: true, devices: [] },
+      () => {}
+    )
+    try {
+      await vi.advanceTimersByTimeAsync(25_000)
+      expect(source.getSnapshot().initializingSources).toEqual(['Inbox'])
+      const reads = personalGet.mock.calls.length
+      const accountReads = getAccount.mock.calls.length
+      const unavailable = new Error('Unavailable')
+      const cause = denied ? new ApiError('Account access revoked', 403) : unavailable
+      getAccount.mockRejectedValue(unavailable).mockRejectedValueOnce(cause)
+      personalGet.mockResolvedValue({ ...profile, initializingSources: undefined })
+      await vi.advanceTimersByTimeAsync(5_000)
+      expect(source.getSnapshot().error?.cause).toBe(cause)
+      if (denied) {
+        expect(source.getSnapshot().binding).toBeUndefined()
+        expect(personalGet).toHaveBeenCalledTimes(reads)
+        expect(getAccount).toHaveBeenCalledTimes(accountReads + 1)
+        return
+      }
+      expect(source.getSnapshot().binding?.target?.deviceId).toBe('local')
+      expect(source.getSnapshot().initializingSources).toBeUndefined()
+      expect(personalGet).toHaveBeenCalledTimes(reads + 1)
+      getAccount.mockResolvedValue(localAccount)
+      await vi.advanceTimersByTimeAsync(30_000)
+      expect(source.getSnapshot().error).toBeNull()
+    } finally {
+      unsubscribe()
+      vi.useRealTimers()
+    }
+  }
+)
+
 it('restores the saved project draft after undoing scope edits on legacy roles', () => {
   const legacy: ProjectSource = {
     enabled: false,

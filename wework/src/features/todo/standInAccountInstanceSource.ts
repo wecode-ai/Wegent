@@ -161,6 +161,7 @@ export function createAccountStandInInstanceSource({
   let pendingSetup: Promise<void> | undefined
   let readinessRefresh: ReturnType<typeof setTimeout> | undefined
   let readinessError: NonNullable<InstanceSnapshot['error']> | undefined
+  let readinessAccountError: NonNullable<InstanceSnapshot['error']> | undefined
   let lastReadinessAccountCheck = 0
   let activeRead: number | undefined
   const scheduleReadinessRefresh = () => {
@@ -172,9 +173,12 @@ export function createAccountStandInInstanceSource({
       activeRead === undefined &&
       !snapshot.busy &&
       snapshot.binding?.status === 'active' &&
-      snapshot.initializingSources?.length
+      (snapshot.initializingSources?.length || readinessAccountError)
     ) {
-      readinessRefresh = setTimeout(() => void refreshReadiness(), 5_000)
+      readinessRefresh = setTimeout(
+        () => void refreshReadiness(),
+        snapshot.initializingSources?.length ? 5_000 : readinessAccountCheckIntervalMs
+      )
     }
   }
   const publish = (patch: Partial<InstanceSnapshot>) => {
@@ -380,6 +384,7 @@ export function createAccountStandInInstanceSource({
   const read = async (preserveMutationError = true, checkedAccount?: PersonalAssistantAccount) => {
     const attempt = beginRead()
     if (!attempt) return
+    readinessAccountError = undefined
     const { owner, current, finish } = attempt
     try {
       // A new subscriber must not adopt a durable preparation while its previous
@@ -642,11 +647,31 @@ export function createAccountStandInInstanceSource({
           owner.devices,
           owner.connected
         )
+    let accountUnavailable = false
+    const accountReadDenied = (cause: unknown) =>
+      accountAccessDeniedOrMissing(cause) ||
+      (cause instanceof Error && accountAccessDeniedOrMissing(cause.cause))
     const verifyAccount = async () => {
       // Another client can edit the account without updating this window's snapshot.
-      const latest = await loadStopAccount()
+      let latest: PersonalAssistantAccount | undefined
+      try {
+        latest = await loadStopAccount()
+      } catch (cause) {
+        if (!current()) return false
+        if (accountReadDenied(cause)) {
+          readinessAccountError = undefined
+          invalidateAccountBinding(cause, 'load_settings_failed')
+          return false
+        }
+        if (target.deviceId !== snapshot.localDeviceId) throw cause
+        lastReadinessAccountCheck = Date.now()
+        readinessAccountError = { cause, fallback: 'load_settings_failed' }
+        accountUnavailable = true
+        return true
+      }
       if (!current()) return false
       lastReadinessAccountCheck = Date.now()
+      readinessAccountError = undefined
       if (latest && accountChangesTarget(latest)) {
         await read(true, latest)
         return false
@@ -666,20 +691,22 @@ export function createAccountStandInInstanceSource({
         await read()
         return
       }
-      if (!profile.initializingSources?.length && !(await verifyAccount())) return
+      if (!profile.initializingSources?.length && !accountUnavailable && !(await verifyAccount()))
+        return
       verifiedProfile = { target, profile }
       if (profile.version !== previous.version) publishBinding({ ...binding, version: ++version })
       publish({
         initializingSources: profile.initializingSources,
-        ...(snapshot.error === readinessError ? { error: null } : {}),
+        ...(readinessAccountError
+          ? { error: readinessAccountError }
+          : snapshot.error === readinessError
+            ? { error: null }
+            : {}),
       })
-      readinessError = undefined
+      readinessError = readinessAccountError
     } catch (cause) {
       if (!current()) return
-      if (
-        accountAccessDeniedOrMissing(cause) ||
-        (cause instanceof Error && accountAccessDeniedOrMissing(cause.cause))
-      ) {
+      if (accountReadDenied(cause)) {
         await read()
       } else {
         readinessError = publishReadFailure(target, false, cause)
@@ -1135,6 +1162,7 @@ export function createAccountStandInInstanceSource({
           observation = undefined
           refreshAfterMutation = false
           readinessError = undefined
+          readinessAccountError = undefined
           publish({ busy: false })
         })
       }

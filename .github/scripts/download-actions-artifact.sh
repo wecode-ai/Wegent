@@ -71,6 +71,7 @@ request_json() {
     fi
     read -r http_status retry_after <<<"$response_info"
     case "$http_status:$curl_status" in
+      403:22) [[ -n "$retry_after" ]] || return "$curl_status" ;;
       429:22|5??:22|*:5|*:6|*:7|*:18|*:28|*:52|*:55|*:56) ;;
       *) return "$curl_status" ;;
     esac

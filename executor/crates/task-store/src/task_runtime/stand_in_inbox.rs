@@ -892,6 +892,31 @@ impl LocalTaskStore {
         read_stand_in_messages(&connection, user, work)
     }
 
+    /// Recovery only needs records that can dispatch or block a dispatch.
+    pub fn stand_in_active_work_messages(
+        &self,
+        user: i64,
+        work: &str,
+    ) -> Result<Vec<Value>, TaskRuntimeError> {
+        let connection = self.connection()?;
+        let mut statement = connection.prepare_cached(
+            "SELECT metadata FROM loop_items INDEXED BY ix_stand_in_active_work_messages
+             WHERE resource_type='stand_in_message' AND CASE WHEN json_valid(metadata)
+               THEN json_extract(metadata,'$.dispatchStatus') IN ('pending','sending','needs_grouping') ELSE 0 END
+             AND json_extract(metadata,'$.userId')=?1 AND json_extract(metadata,'$.workId')=?2
+             AND EXISTS (SELECT 1 FROM loop_items
+               WHERE id=?2 AND resource_type='stand_in_work' AND json_valid(metadata)
+                 AND json_extract(metadata,'$.userId')=?1)
+             ORDER BY created_at,id",
+        )?;
+        let rows = statement.query_map(params![user, work], |row| row.get::<_, String>(0))?;
+        rows.map(|raw| {
+            serde_json::from_str(&raw?)
+                .map_err(|error| TaskRuntimeError::Invalid(error.to_string()))
+        })
+        .collect()
+    }
+
     /// A hidden message can mask visible pending work in the stored summary.
     /// Select by pending messages as well as sending summaries that need receipt recovery.
     pub fn stand_in_work_for_recovery(&self, user: i64) -> Result<Vec<Value>, TaskRuntimeError> {
@@ -1232,6 +1257,9 @@ mod organization_tests {
             for (id, user, work, status) in [
                 ("pending", 7, "masked", "pending"),
                 ("also-pending", 7, "masked", "pending"),
+                ("grouping", 7, "masked", "needs_grouping"),
+                ("other-account", 8, "masked", "pending"),
+                ("in-flight", 7, "sending", "sending"),
                 ("sent", 7, "completed", "sent"),
                 ("unrelated", 8, "completed", "pending"),
                 ("cross-owner-reference", 7, "other-user", "pending"),
@@ -1244,6 +1272,15 @@ mod organization_tests {
                 )
                 .unwrap();
             }
+            for index in 0..128 {
+                write_record(
+                    &connection,
+                    &format!("history-{index}"),
+                    "stand_in_message",
+                    &json!({"userId":7,"workId":"masked","dispatchStatus":"sent"}),
+                )
+                .unwrap();
+            }
         }
         let work = store.stand_in_work_for_recovery(7).unwrap();
         assert_eq!(
@@ -1252,6 +1289,24 @@ mod organization_tests {
                 .collect::<std::collections::BTreeSet<_>>(),
             std::collections::BTreeSet::from(["masked", "sending"])
         );
+        let active = store.stand_in_active_work_messages(7, "masked").unwrap();
+        assert_eq!(active.len(), 3);
+        assert!(active.iter().all(|message| message["userId"] == 7));
+        assert_eq!(
+            active
+                .iter()
+                .filter(|row| row["dispatchStatus"] == "pending")
+                .count(),
+            2
+        );
+        assert_eq!(
+            store.stand_in_active_work_messages(7, "sending").unwrap()[0]["dispatchStatus"],
+            "sending"
+        );
+        assert!(store
+            .stand_in_active_work_messages(7, "other-user")
+            .unwrap()
+            .is_empty());
     }
 
     #[test]

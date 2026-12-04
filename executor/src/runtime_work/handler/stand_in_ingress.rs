@@ -7,7 +7,7 @@ use crate::task_runtime::personal_stand_in::{
     source_needs_ordered_boundary, source_provider, source_uses_ordered_boundary,
     stand_in_collection_connection, stand_in_connection, stand_in_identities,
 };
-use crate::task_runtime::stand_in_projection::project_visible_work;
+use crate::task_runtime::stand_in_projection::visible_messages;
 use std::borrow::{Borrow, Cow};
 use std::collections::BTreeMap;
 
@@ -235,32 +235,32 @@ impl RuntimeWorkRpcHandler {
             return Ok(());
         }
         let identities = stand_in_identities(settings);
+        let enabled_roles = identities
+            .iter()
+            .filter(|role| role["enabled"] == true)
+            .filter_map(|role| Some((role["id"].as_str()?, role)))
+            .collect::<HashMap<_, _>>();
         for mut work in work {
             self.reconcile_connection_dispatch(store, user, &mut work)?;
-            let messages = store
-                .stand_in_messages(user, work["id"].as_str().unwrap_or_default())
-                .map_err(settings_error)?;
-            let Some(visible) = project_visible_work(settings, work, messages) else {
+            let Some(role) = work["roleId"].as_str().and_then(|id| enabled_roles.get(id)) else {
                 continue;
             };
-            let work = visible.work;
-            if work["status"] != "pending" {
+            let messages = store
+                .stand_in_active_work_messages(user, work["id"].as_str().unwrap_or_default())
+                .map_err(settings_error)?;
+            let messages = visible_messages(settings, &work["roleId"], messages);
+            if messages
+                .iter()
+                .any(|message| message["dispatchStatus"] != "pending")
+            {
                 continue;
             }
-            let Some(role) = identities
-                .iter()
-                .find(|role| role["id"] == work["roleId"] && role["enabled"] == true)
-            else {
-                continue;
-            };
-            for message in visible.messages {
+            for message in messages {
                 let source = &message["source"];
-                if message["dispatchStatus"] != "pending"
-                    || !stand_in_collection_connection(role, source).is_some_and(|connection| {
-                        connection["policy"]["automatic"] == true
-                            && !requires_dingtalk_delegation(role, connection)
-                    })
-                {
+                if !stand_in_collection_connection(role, source).is_some_and(|connection| {
+                    connection["policy"]["automatic"] == true
+                        && !requires_dingtalk_delegation(role, connection)
+                }) {
                     continue;
                 }
                 let event = json!({"kind":"connection","source":source,"message":message,"roleIds":[role["id"]],"roleScoped":true});

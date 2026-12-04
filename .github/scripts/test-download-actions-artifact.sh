@@ -93,10 +93,14 @@ done
 : "${output:?curl response output is required}"
 if [[ "$url" == */runs/42/jobs\?* ]]; then
   case "$TEST_CASE" in
-    producer-502)
-      if [[ ! -f "$TEST_TEMP_DIR/gateway-failure" ]]; then
-        touch "$TEST_TEMP_DIR/gateway-failure"
-        printf 502
+    producer-502|producer-403-throttled)
+      if [[ ! -f "$TEST_TEMP_DIR/$TEST_CASE" ]]; then
+        touch "$TEST_TEMP_DIR/$TEST_CASE"
+        if [[ "$TEST_CASE" == "producer-403-throttled" ]]; then
+          printf '403 1'
+        else
+          printf 502
+        fi
         exit 22
       fi
       ;;
@@ -272,6 +276,13 @@ TEST_CASE=producer-502 ACTIONS_ARTIFACT_WAIT_SECONDS=30 \
 cmp "$temp_dir/fixture/wegent-executor" "$temp_dir/producer-recovered/wegent-executor"
 test "$(grep -Fc '/runs/42/jobs?' "$temp_dir/requests")" = 2
 grep -Fq 'phase=discovery-request-retry http=502 curl=22' "$temp_dir/gateway-timing"
+rm -f "$temp_dir/requests"
+TEST_CASE=producer-403-throttled ACTIONS_ARTIFACT_WAIT_SECONDS=30 \
+  "$script_dir/download-actions-artifact.sh" "$TEST_ARTIFACT_NAME" "$temp_dir/throttle-recovered" \
+  2>"$temp_dir/throttle-timing"
+cmp "$temp_dir/fixture/wegent-executor" "$temp_dir/throttle-recovered/wegent-executor"
+test "$(grep -Fc '/runs/42/jobs?' "$temp_dir/requests")" = 2
+grep -Fq 'phase=discovery-request-retry http=403 curl=22 delay=2' "$temp_dir/throttle-timing"
 for failure_case in producer-403 producer-rate-limited; do
   rm -f "$temp_dir/requests"
   if TEST_CASE="$failure_case" ACTIONS_ARTIFACT_WAIT_SECONDS=30 \
