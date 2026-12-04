@@ -1045,34 +1045,8 @@ export function createDesktopScenario({
             await control.command('waitFor', composer, { visible: true, timeoutMs: uiTimeoutMs })
           }
         }
-        const executorLog = join(resultDir, 'executor.log')
-        const warmupOffset = (await readFile(executorLog, 'utf8')).length
-        await control.command('fill', composer, { value: warmupPrompt })
-        await control.command('press', composer, { key: 'Enter' })
-        await withTimeout(
-          warmupModelRequest.promise,
-          modelResponseTimeoutMs,
-          'The renderer warmup task did not reach the isolated model service'
-        )
-        await observeText(client, target, warmupText, uiTimeoutMs)
-        await waitForWorkbenchDebugState(
-          control,
-          ({ isBusy }) => isBusy === false,
-          'The renderer warmup turn did not settle',
-          textTimeoutMs,
-          'pane-activity'
-        )
-        // Reply prediction continues after the task stops counting as running.
-        await waitForLogPattern(
-          executorLog,
-          /request finished .*method=runtime\.text\.predict_reply .*ok=true/,
-          { fromOffset: warmupOffset, timeoutMs: modelResponseTimeoutMs }
-        )
-        await control.command('clickWhenEnabled', '[data-testid="new-chat-button"]', {
-          visible: true,
-          timeoutMs: uiTimeoutMs,
-        })
-        await control.command('waitFor', composer, { visible: true, timeoutMs: uiTimeoutMs })
+        // Measure the idle workbench before the streaming fixture allocates and
+        // releases a warmup conversation and queues its deferred cleanup.
         const running = await requestExecutor(
           control,
           'runtime.tasks.running_count',
@@ -1106,6 +1080,44 @@ export function createDesktopScenario({
         const idleEndMetrics = await readRendererMetrics?.()
         const idleMaintenanceEnd = await readStartupMaintenance(control, readCatalogActivity)
         if (measureProcesses) await sampleProcesses('idle')
+
+        const executorLog = join(resultDir, 'executor.log')
+        const warmupOffset = (await readFile(executorLog, 'utf8')).length
+        await control.command('fill', composer, { value: warmupPrompt })
+        await control.command('press', composer, { key: 'Enter' })
+        await withTimeout(
+          warmupModelRequest.promise,
+          modelResponseTimeoutMs,
+          'The renderer warmup task did not reach the isolated model service'
+        )
+        await observeText(client, target, warmupText, uiTimeoutMs)
+        await waitForWorkbenchDebugState(
+          control,
+          ({ isBusy }) => isBusy === false,
+          'The renderer warmup turn did not settle',
+          textTimeoutMs,
+          'pane-activity'
+        )
+        // Reply prediction continues after the task stops counting as running.
+        await waitForLogPattern(
+          executorLog,
+          /request finished .*method=runtime\.text\.predict_reply .*ok=true/,
+          { fromOffset: warmupOffset, timeoutMs: modelResponseTimeoutMs }
+        )
+        await sampleHeap('warmup')
+        await control.command('clickWhenEnabled', '[data-testid="new-chat-button"]', {
+          visible: true,
+          timeoutMs: uiTimeoutMs,
+        })
+        await control.command('waitFor', composer, { visible: true, timeoutMs: uiTimeoutMs })
+        const afterWarmup = await requestExecutor(
+          control,
+          'runtime.tasks.running_count',
+          {},
+          uiTimeoutMs
+        )
+        assert.equal(afterWarmup.runningCount, 0, 'The streaming profile requires a settled warmup')
+
         assert.ok(
           await evaluate("PerformanceObserver.supportedEntryTypes.includes('longtask')"),
           'The renderer does not support long-task timing'
