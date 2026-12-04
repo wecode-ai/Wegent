@@ -106,6 +106,7 @@ impl RuntimeWorkRpcHandler {
                         | "delegate_routine_issue"
                         | "list_role_tasks"
                         | "read_task"
+                        | "follow_issue"
                 ) || caller_command.is_none()
                     || actor.runtime_handle["executionRequest"]["runtime_command_id"].as_str()
                         != caller_command)
