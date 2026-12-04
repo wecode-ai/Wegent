@@ -14,6 +14,7 @@ import {
 import { useMemo, useSyncExternalStore } from 'react'
 import { StandInGhostEvidence } from './StandInGhostEvidence'
 import { StandInProposalDiff } from './StandInProposalDiff'
+import { canResumeStandInProposal } from './resolveStandInProposal'
 import {
   hasStandInWorkspaceChange,
   normalizeStandInWorkspace,
@@ -170,7 +171,13 @@ export function StandInProposalCard({
   const account = snapshot.data?.items.find(item => item.id === providerId)?.availability
   const stale =
     proposal.settings.executionDeviceId === current.executionDeviceId &&
-    proposal.settings.version !== current.version
+    proposal.settings.version !== current.version &&
+    !canResumeStandInProposal(
+      proposal.id,
+      current.userId,
+      current.executionDeviceId,
+      current.version
+    )
   const primaryDeviceChanged = Boolean(
     proposal.targetPrimaryDeviceId && proposal.targetPrimaryDeviceId !== current.executionDeviceId
   )
@@ -246,7 +253,9 @@ export function StandInProposalCard({
                   currentDeviceId={currentDeviceId}
                   dingTalkAccount={account}
                   deviceId={
-                    proposal.targetPrimaryDeviceId || proposal.settings.executionDeviceId || deviceId
+                    proposal.targetPrimaryDeviceId ||
+                    proposal.settings.executionDeviceId ||
+                    deviceId
                   }
                   previousDeviceId={current.executionDeviceId || deviceId}
                   deviceProjects={deviceProjects}

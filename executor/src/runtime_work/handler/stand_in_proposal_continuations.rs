@@ -370,7 +370,7 @@ impl RuntimeWorkRpcHandler {
                 target_primary_device,
             )
             .map_err(super::stand_in::settings_error)?;
-        proposal["willContinueCurrentRequest"] = json!(continuation.is_some());
+        proposal["willContinueCurrentRequest"] = json!(proposal["continuation"].is_object());
         Ok(proposal)
     }
 

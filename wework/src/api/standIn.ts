@@ -183,7 +183,6 @@ export interface StandInProposal {
 
 export interface StandInProposalResolveOptions {
   skipSettingsSave?: boolean
-  suppressContinuation?: boolean
 }
 
 export interface StandInGhostRevision {
@@ -942,7 +941,6 @@ export function createStandInExecutorApi(
           accept,
           ...(undoVersion !== undefined ? { undoVersion } : {}),
           ...(options?.skipSettingsSave ? { skipSettingsSave: true } : {}),
-          ...(options?.suppressContinuation ? { suppressContinuation: true } : {}),
         },
         deviceId
       )

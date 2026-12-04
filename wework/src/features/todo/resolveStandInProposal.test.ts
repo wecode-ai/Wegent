@@ -6,7 +6,7 @@ import type { DeviceInfo } from '@/types/api'
 import { describe, expect, it, vi } from 'vitest'
 import { personalAssistantDeviceSettings } from './personalAssistantDeviceSettings'
 import { standInProfile } from './personalStandInSettings.testFixtures'
-import { resolveStandInProposal } from './resolveStandInProposal'
+import { canResumeStandInProposal, resolveStandInProposal } from './resolveStandInProposal'
 
 function makeAccount(roleDeviceId: string, primaryDeviceId = 'mac'): PersonalAssistantAccount {
   return {
@@ -65,6 +65,7 @@ function createMultiDeviceHarness(initialAccount = makeAccount('mac')) {
       },
     ],
     ['cloud-1', { ...standInProfile('cloud-1', []), version: 1 }],
+    ['cloud-2', { ...standInProfile('cloud-2', []), version: 1 }],
   ])
   let account = initialAccount
   let pendingProposal: StandInProposal | null = null
@@ -173,6 +174,12 @@ function createMultiDeviceHarness(initialAccount = makeAccount('mac')) {
       status: 'online',
     } as DeviceInfo,
     {
+      device_id: 'cloud-2',
+      name: 'yunpeng7-executor-second',
+      device_type: 'cloud',
+      status: 'online',
+    } as DeviceInfo,
+    {
       device_id: 'cloud-offline',
       name: 'Offline Cloud',
       device_type: 'cloud',
@@ -182,6 +189,7 @@ function createMultiDeviceHarness(initialAccount = makeAccount('mac')) {
 
   return {
     api: wrapped,
+    rawApi,
     profiles,
     devices,
     getAccount: () => account,
@@ -248,7 +256,7 @@ describe('resolveStandInProposal cross-device transfers', () => {
       'prop-move-role',
       true,
       undefined,
-      { skipSettingsSave: true, suppressContinuation: true }
+      { skipSettingsSave: true }
     )
     expect(harness.getPendingProposal()).toBeNull()
   })
@@ -342,7 +350,7 @@ describe('resolveStandInProposal cross-device transfers', () => {
       'prop-create-remote',
       true,
       undefined,
-      { skipSettingsSave: true, suppressContinuation: false }
+      { skipSettingsSave: true }
     )
   })
 
@@ -378,7 +386,7 @@ describe('resolveStandInProposal cross-device transfers', () => {
       'prop-primary-device',
       true,
       undefined,
-      { skipSettingsSave: true, suppressContinuation: true }
+      { skipSettingsSave: true }
     )
   })
 
@@ -428,7 +436,7 @@ describe('resolveStandInProposal cross-device transfers', () => {
       'prop-move-and-primary',
       true,
       undefined,
-      { skipSettingsSave: true, suppressContinuation: false }
+      { skipSettingsSave: true }
     )
   })
 
@@ -511,5 +519,392 @@ describe('resolveStandInProposal cross-device transfers', () => {
     expect(harness.rawSave).not.toHaveBeenCalled()
     expect(harness.rawResolveProposal).not.toHaveBeenCalled()
     expect(harness.getPendingProposal()?.id).toBe('prop-multi-preflight')
+  })
+
+  it('preserves proposal-modified connections, collaboration, and calendar when moving a remote role', async () => {
+    const harness = createMultiDeviceHarness(makeAccount('cloud-1'))
+    const dingtalkConnection = {
+      providerId: '@wegent/dsh-connection-dingtalk/dingtalk',
+      id: 'group-new',
+      profile: 'work-acct',
+      name: 'Ops Group',
+      kind: 'group',
+      policy: { automatic: true, askBeforeAct: false, immediate: true },
+    }
+    const oldConnection = {
+      providerId: '@wegent/dsh-connection-dingtalk/dingtalk',
+      id: 'group-old',
+      profile: 'work-acct',
+      name: 'Old Group',
+      kind: 'group',
+      policy: { automatic: false, askBeforeAct: true, immediate: false },
+    }
+    const stubRole = {
+      ...newStandInRole('cloud-1', 'knowledge'),
+      name: '个人知识助理',
+      prompt: '整理个人知识',
+      enabled: true,
+      connections: [],
+    }
+    const remoteRole = {
+      ...newStandInRole('cloud-1', 'knowledge'),
+      name: '个人知识助理',
+      prompt: '整理个人知识',
+      enabled: true,
+      selfLearningEnabled: true,
+      migrationSource: 'orig-source',
+      model: { runtime: 'codex' as const, provider: 'openai', model_id: 'gpt-5' },
+      workspace: { projectKey: 'cloud-1-notes', executionMode: 'current_workspace' as const },
+      connections: [oldConnection],
+      collaboration: {
+        enabled: false,
+        allProjects: false,
+        projects: [],
+        excludedProjects: [],
+        tags: ['old-tag'],
+      },
+    }
+    harness.profiles.set('mac', {
+      ...harness.profiles.get('mac')!,
+      roles: [stubRole],
+    })
+    harness.profiles.set('cloud-1', {
+      ...harness.profiles.get('cloud-1')!,
+      version: 2,
+      roles: [remoteRole],
+    })
+    vi.mocked(harness.rawApi.connectionProviders).mockResolvedValue({
+      items: [
+        {
+          id: '@wegent/dsh-connection-dingtalk/dingtalk',
+          name: 'DingTalk',
+          availability: { ready: true, status: 'ready' },
+        },
+      ],
+    } as never)
+
+    const source = harness.profiles.get('mac')!
+    const nextCollaboration = {
+      enabled: true,
+      allProjects: true,
+      projects: [{ id: 'proj-1', store: 'cloud' as const }],
+      excludedProjects: [],
+      tags: ['urgent'],
+    }
+    const nextCalendar = {
+      policy: { automatic: true, askBeforeAct: true, immediate: false },
+    }
+    const proposal: StandInProposal = {
+      id: 'prop-remote-edit-and-move',
+      roleId: null,
+      summary: '将远端助理迁到 cloud-2 并更新连接与协作配置',
+      status: 'pending',
+      settings: {
+        ...source,
+        roles: [
+          {
+            ...stubRole,
+            executionDeviceId: 'cloud-2',
+            prompt: '整理个人知识并关注紧急单',
+            connections: [dingtalkConnection],
+            collaboration: nextCollaboration,
+            calendar: nextCalendar,
+          },
+        ],
+      },
+    }
+    harness.setPendingProposal(proposal)
+
+    const outcome = await resolveStandInProposal({
+      api: harness.api,
+      userId: 7,
+      deviceId: 'mac',
+      proposal,
+      accept: true,
+      devices: harness.devices,
+    })
+
+    expect(outcome.movedRoles).toHaveLength(1)
+    const moved = harness.profiles.get('cloud-2')!.roles.find(row => row.id === 'knowledge')
+    expect(moved).toMatchObject({
+      id: 'knowledge',
+      executionDeviceId: 'cloud-2',
+      name: '个人知识助理',
+      prompt: '整理个人知识并关注紧急单',
+      enabled: true,
+      selfLearningEnabled: true,
+      migrationSource: 'orig-source',
+      collaboration: nextCollaboration,
+      calendar: nextCalendar,
+    })
+    expect(moved?.connections).toEqual([expect.objectContaining({ id: 'group-new' })])
+    expect(moved?.model).toBeUndefined()
+    expect(moved?.workspace).toBeUndefined()
+  })
+
+  it('rejects a concurrent local edit made during preflight without overwriting it', async () => {
+    const harness = createMultiDeviceHarness()
+    const source = harness.profiles.get('mac')!
+    const proposal: StandInProposal = {
+      id: 'prop-preflight-race',
+      roleId: 'knowledge',
+      summary: '迁移知识助理到云端',
+      status: 'pending',
+      settings: {
+        ...source,
+        roles: source.roles.map(row =>
+          row.id === 'knowledge' ? { ...row, executionDeviceId: 'cloud-1' } : row
+        ),
+      },
+    }
+    harness.setPendingProposal(proposal)
+
+    const originalGet = vi.mocked(harness.rawApi.personalGet).getMockImplementation()!
+    let raced = false
+    vi.mocked(harness.rawApi.personalGet).mockImplementation(async (userId, deviceId, options) => {
+      const result = await originalGet(userId, deviceId, options)
+      if (!raced && deviceId === 'cloud-1' && options?.deviceSettingsOnly) {
+        raced = true
+        const liveMac = harness.profiles.get('mac')!
+        harness.profiles.set('mac', {
+          ...liveMac,
+          version: liveMac.version + 1,
+          roles: liveMac.roles.map(row =>
+            row.id === 'knowledge' ? { ...row, prompt: '并发编辑后的最新提示词' } : row
+          ),
+        })
+      }
+      return result
+    })
+
+    await expect(
+      resolveStandInProposal({
+        api: harness.api,
+        userId: 7,
+        deviceId: 'mac',
+        proposal,
+        accept: true,
+        devices: harness.devices,
+      })
+    ).rejects.toMatchObject({ code: 'version_conflict' })
+
+    expect(harness.rawSave).not.toHaveBeenCalled()
+    expect(harness.rawResolveProposal).not.toHaveBeenCalled()
+    expect(harness.getPendingProposal()?.id).toBe('prop-preflight-race')
+    expect(harness.profiles.get('mac')!.roles[0].prompt).toBe('并发编辑后的最新提示词')
+    expect(harness.profiles.get('cloud-1')!.roles).toHaveLength(0)
+  })
+
+  it('resumes a multi-role transfer after partial failure and still rejects external edits', async () => {
+    const harness = createMultiDeviceHarness()
+    const baseSource = harness.profiles.get('mac')!
+    const secondRole = {
+      ...newStandInRole('mac', 'second'),
+      name: '第二助理',
+      prompt: '处理第二类任务',
+      enabled: true,
+    }
+    harness.profiles.set('mac', {
+      ...baseSource,
+      roles: [...baseSource.roles, secondRole],
+    })
+    const source = harness.profiles.get('mac')!
+    const proposal: StandInProposal = {
+      id: 'prop-partial-multi-role',
+      roleId: null,
+      summary: '迁移两个助理到云端',
+      status: 'pending',
+      settings: {
+        ...source,
+        roles: source.roles.map(row => ({ ...row, executionDeviceId: 'cloud-1' })),
+      },
+    }
+    harness.setPendingProposal(proposal)
+
+    const originalSave = harness.rawSave.getMockImplementation()!
+    let failSecondTarget = true
+    harness.rawSave.mockImplementation(
+      async (userId, settings, deviceId, transferRoleId, definitionChange, portableTeam) => {
+        if (failSecondTarget && deviceId === 'cloud-1' && transferRoleId === 'second') {
+          failSecondTarget = false
+          throw Object.assign(new Error('Transient target failure'), { code: 'unavailable' })
+        }
+        return originalSave(
+          userId,
+          settings,
+          deviceId,
+          transferRoleId,
+          definitionChange,
+          portableTeam
+        )
+      }
+    )
+
+    await expect(
+      resolveStandInProposal({
+        api: harness.api,
+        userId: 7,
+        deviceId: 'mac',
+        proposal,
+        accept: true,
+        devices: harness.devices,
+      })
+    ).rejects.toMatchObject({ code: 'unavailable' })
+
+    const afterFailureVersion = harness.profiles.get('mac')!.version
+    expect(afterFailureVersion).toBe(source.version + 1)
+    expect(harness.getPendingProposal()?.id).toBe('prop-partial-multi-role')
+    expect(canResumeStandInProposal('prop-partial-multi-role', 7, 'mac', afterFailureVersion)).toBe(
+      true
+    )
+    expect(
+      canResumeStandInProposal('prop-partial-multi-role', 7, 'mac', afterFailureVersion + 1)
+    ).toBe(false)
+
+    // Retry resumes from the second role without re-moving the first role.
+    const savesBeforeRetry = harness.rawSave.mock.calls.length
+    const outcome = await resolveStandInProposal({
+      api: harness.api,
+      userId: 7,
+      deviceId: 'mac',
+      proposal,
+      accept: true,
+      devices: harness.devices,
+    })
+
+    expect(outcome.movedRoles.map(item => item.id)).toEqual(['knowledge', 'second'])
+    expect(
+      harness.profiles
+        .get('cloud-1')!
+        .roles.map(row => row.id)
+        .sort()
+    ).toEqual(['knowledge', 'second'])
+    expect(harness.getPendingProposal()).toBeNull()
+    expect(
+      canResumeStandInProposal(
+        'prop-partial-multi-role',
+        7,
+        'mac',
+        harness.profiles.get('mac')!.version
+      )
+    ).toBe(false)
+    const retrySaveRoleIds = harness.rawSave.mock.calls
+      .slice(savesBeforeRetry)
+      .map(call => call[3])
+      .filter(Boolean)
+    expect(retrySaveRoleIds).not.toContain('knowledge')
+  })
+
+  it('blocks retry after partial commit if an external edit advances the source version', async () => {
+    const harness = createMultiDeviceHarness()
+    const source = harness.profiles.get('mac')!
+    const onBindPrimaryDevice = vi.fn(async () => {
+      throw Object.assign(new Error('Primary bind timeout'), { code: 'timeout' })
+    })
+    const proposal: StandInProposal = {
+      id: 'prop-partial-external-edit',
+      roleId: null,
+      targetPrimaryDeviceId: 'cloud-1',
+      summary: '迁移知识助理并切换主设备',
+      status: 'pending',
+      settings: {
+        ...source,
+        roles: source.roles.map(row =>
+          row.id === 'knowledge' ? { ...row, executionDeviceId: 'cloud-1' } : row
+        ),
+      },
+    }
+    harness.setPendingProposal(proposal)
+
+    await expect(
+      resolveStandInProposal({
+        api: harness.api,
+        userId: 7,
+        deviceId: 'mac',
+        proposal,
+        accept: true,
+        devices: harness.devices,
+        onBindPrimaryDevice,
+      })
+    ).rejects.toMatchObject({ code: 'timeout' })
+
+    const afterPartial = harness.profiles.get('mac')!
+    harness.profiles.set('mac', { ...afterPartial, version: afterPartial.version + 1 })
+
+    await expect(
+      resolveStandInProposal({
+        api: harness.api,
+        userId: 7,
+        deviceId: 'mac',
+        proposal,
+        accept: true,
+        devices: harness.devices,
+        onBindPrimaryDevice,
+      })
+    ).rejects.toMatchObject({ code: 'version_conflict' })
+  })
+
+  it('recovers when final proposal settlement fails after transfers and primary bind succeed', async () => {
+    const harness = createMultiDeviceHarness()
+    const source = harness.profiles.get('mac')!
+    const onBindPrimaryDevice = vi.fn(async () => {})
+    const proposal: StandInProposal = {
+      id: 'prop-settle-retry',
+      roleId: null,
+      targetPrimaryDeviceId: 'cloud-1',
+      summary: '迁移知识助理并切换主设备',
+      status: 'pending',
+      settings: {
+        ...source,
+        roles: source.roles.map(row =>
+          row.id === 'knowledge' ? { ...row, executionDeviceId: 'cloud-1' } : row
+        ),
+      },
+    }
+    harness.setPendingProposal(proposal)
+
+    const originalResolve = harness.rawResolveProposal.getMockImplementation()!
+    let failOnce = true
+    harness.rawResolveProposal.mockImplementation(
+      async (userId, deviceId, proposalId, accept, undoVersion, options) => {
+        if (failOnce) {
+          failOnce = false
+          throw Object.assign(new Error('Settle IPC failed'), { code: 'unavailable' })
+        }
+        return originalResolve(userId, deviceId, proposalId, accept, undoVersion, options)
+      }
+    )
+
+    await expect(
+      resolveStandInProposal({
+        api: harness.api,
+        userId: 7,
+        deviceId: 'mac',
+        proposal,
+        accept: true,
+        devices: harness.devices,
+        onBindPrimaryDevice,
+      })
+    ).rejects.toMatchObject({ code: 'unavailable' })
+
+    expect(harness.getPendingProposal()?.id).toBe('prop-settle-retry')
+    expect(onBindPrimaryDevice).toHaveBeenCalledTimes(1)
+    const savesAfterFirstAttempt = harness.rawSave.mock.calls.length
+
+    const outcome = await resolveStandInProposal({
+      api: harness.api,
+      userId: 7,
+      deviceId: 'mac',
+      proposal,
+      accept: true,
+      devices: harness.devices,
+      onBindPrimaryDevice,
+    })
+
+    expect(outcome.movedRoles).toHaveLength(1)
+    expect(outcome.targetPrimaryDeviceId).toBe('cloud-1')
+    expect(onBindPrimaryDevice).toHaveBeenCalledTimes(1)
+    expect(harness.rawSave).toHaveBeenCalledTimes(savesAfterFirstAttempt)
+    expect(harness.getPendingProposal()).toBeNull()
   })
 })

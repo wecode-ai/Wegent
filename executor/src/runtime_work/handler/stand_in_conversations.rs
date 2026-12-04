@@ -423,7 +423,6 @@ impl RuntimeWorkRpcHandler {
                     .map_err(settings_error);
             }
             let skip_settings_save = payload["skipSettingsSave"] == true;
-            let suppress_continuation = payload["suppressContinuation"] == true;
             let prepared = if accept && !skip_settings_save && !id.starts_with("ghost:") {
                 let previous = store
                     .personal_stand_in(user, &self.device_id)
@@ -450,20 +449,15 @@ impl RuntimeWorkRpcHandler {
                     accept,
                     prepared,
                     connection.as_ref().map(|entry| entry.backend_url.as_str()),
-                    wegent_local_task_store::store::ProposalResolveOptions {
-                        skip_settings_save,
-                        suppress_continuation,
-                    },
+                    wegent_local_task_store::store::ProposalResolveOptions { skip_settings_save },
                 )
                 .map_err(settings_error)?;
             drop(_guard);
-            if !suppress_continuation {
-                if let Err(error) = self.flush_stand_in_proposal_continuations().await {
-                    log_executor_event(
-                        "stand-in proposal continuation deferred",
-                        &[("code", error.code)],
-                    );
-                }
+            if let Err(error) = self.flush_stand_in_proposal_continuations().await {
+                log_executor_event(
+                    "stand-in proposal continuation deferred",
+                    &[("code", error.code)],
+                );
             }
             Ok(saved)
         } else {
