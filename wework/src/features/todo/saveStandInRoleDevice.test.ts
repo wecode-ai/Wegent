@@ -18,7 +18,15 @@ const connection: StandInSourceConnection = {
 }
 
 function fixture(status: string) {
-  const role = { ...newStandInRole('source', 'role'), enabled: true, connections: [connection] }
+  const role = {
+    ...newStandInRole('source', 'role'),
+    enabled: true,
+    taskPermissions: {
+      permissionMode: 'full-access' as const,
+      commandApproval: 'automatic' as const,
+    },
+    connections: [connection],
+  }
   const source = standInProfile('source', [role])
   const target = standInProfile('target', [])
   const save = vi.fn<StandInExecutorApi['personalSave']>(async (_user, profile) => profile)
@@ -54,6 +62,10 @@ describe('moving a role with a bound webhook', () => {
       policy: connection.policy,
     })
     expect(moved.connections?.[0].boundary).toBeUndefined()
+    expect(moved.taskPermissions).toEqual({
+      permissionMode: 'full-access',
+      commandApproval: 'automatic',
+    })
   })
 
   it('restores source intake after a webhook activation fails before writing', async () => {

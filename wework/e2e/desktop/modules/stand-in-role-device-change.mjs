@@ -126,17 +126,22 @@ export async function verifyStandInRoleDeviceChange({
       remoteRpc('runtime.stand_in.personal.get', { userId: user.id }, target.device_id)
     const transferred = findRole(await readTarget())
     assert.ok(transferred?.enabled, 'The transfer must activate the role on the target')
-    assert.equal(transferred.taskPermissions, undefined, 'The first transfer must start read-only')
+    assert.deepEqual(
+      transferred.taskPermissions,
+      WORKSPACE_WRITE,
+      'The first transfer must preserve the assistant task permissions'
+    )
 
     await openRole(target.device_id)
     await control.command('clickWhenEnabled', '[data-testid="stand-in-advanced-open"]')
-    await control.command('clickWhenEnabled', `${PERMISSION}[aria-label*="只读"]`)
-    await control.command('clickWhenEnabled', '[data-testid="permission-mode-workspace-write"]')
+    await control.command('clickWhenEnabled', `${PERMISSION}[aria-label*="工作区"]`)
+    await control.command('clickWhenEnabled', '[data-testid="permission-mode-read-only"]')
     await control.command('clickWhenEnabled', SAVE)
     await control.command('waitFor', '[data-testid="stand-in-saved"]')
+    const READ_ONLY = { permissionMode: 'read-only' }
     assert.deepEqual(
       findRole(await readTarget()).taskPermissions,
-      WORKSPACE_WRITE,
+      READ_ONLY,
       'The target owner must still be able to change the imported role’s default'
     )
 
@@ -145,11 +150,15 @@ export async function verifyStandInRoleDeviceChange({
     assert.ok(returned?.enabled, 'Returning must activate the existing role on its original device')
     assert.equal(returned.executionDeviceId, source.executionDeviceId)
     assert.equal(returned.migrationSource, transferred.migrationSource)
-    assert.equal(returned.taskPermissions, undefined, 'A repeat transfer must also start read-only')
+    assert.deepEqual(
+      returned.taskPermissions,
+      READ_ONLY,
+      'A repeat transfer must preserve the updated task permissions'
+    )
 
     // Address the old receiver directly because its role now redirects to the original device.
     const targetSettings = await readTarget()
-    assert.deepEqual(findRole(targetSettings).taskPermissions, WORKSPACE_WRITE)
+    assert.deepEqual(findRole(targetSettings).taskPermissions, READ_ONLY)
     await remoteRpc(
       'runtime.stand_in.personal.save',
       {

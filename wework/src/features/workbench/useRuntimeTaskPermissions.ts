@@ -11,6 +11,15 @@ import type { WorkbenchServices } from './workbenchServices'
 type ComposerControls = Pick<ProjectChatControls, 'permissionControls' | 'permissionError'>
 const NO_TASK_PERMISSIONS: ComposerControls = {}
 const HIDDEN_TASK_PERMISSIONS: ComposerControls = { permissionControls: null }
+const STAND_IN_ORIGIN_TYPES = new Set([
+  'stand_in_task',
+  'issue_dispatch',
+  'connection_work',
+  'dingtalk_work',
+  'stand_in_identity',
+  'stand_in_coordinator',
+  'stand_in_schedule',
+])
 
 interface PermissionMutation {
   scope: string
@@ -49,7 +58,9 @@ export function useRuntimeTaskPermissions(
     origin?.userId !== userId ||
     !api?.setTaskPermissions
   ) {
-    return origin?.type === 'stand_in_task' ? HIDDEN_TASK_PERMISSIONS : NO_TASK_PERMISSIONS
+    return origin?.type && STAND_IN_ORIGIN_TYPES.has(origin.type)
+      ? HIDDEN_TASK_PERMISSIONS
+      : NO_TASK_PERMISSIONS
   }
   const storedSnapshot = { taskPermissions: stored, snapshotRevision: task?.snapshotRevision }
   let snapshot = current?.snapshot ?? storedSnapshot

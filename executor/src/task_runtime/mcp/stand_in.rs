@@ -287,7 +287,10 @@ pub(crate) fn stand_in_mcp_client_config(
         .get("runtime_command_id")
         .and_then(Value::as_str)
         .map(str::to_owned);
+    context.stand_in_outbound_approval =
+        crate::runtime_work::stand_in_outbound_approval(request).map(str::to_owned);
     let origin = &request.extra["origin"];
+    context.stand_in_manual = origin["manual"] == true;
     context.stand_in_scheduled_read = ScheduledRead::from_origin(origin);
     context.stand_in_role_delegation =
         (crate::task_runtime::personal_stand_in::supports_role_delegation(origin)
@@ -625,6 +628,8 @@ pub(super) async fn call(
                 identity,
                 &arguments,
                 name == "send_email",
+                context.stand_in_outbound_approval.as_deref(),
+                context.stand_in_manual,
                 context.stand_in_delivery.as_ref(),
             )
             .await
@@ -906,11 +911,21 @@ fn memory_call(
         .map_err(|error| error.to_string())
 }
 
+fn outbound_approval_rank(mode: &str) -> u8 {
+    match mode {
+        "automatic" => 0,
+        "ai" => 1,
+        _ => 2,
+    }
+}
+
 async fn reply_to_work(
     runtime: &TaskRuntime,
     identity: &StandInMcpIdentity,
     arguments: &Value,
     email: bool,
+    outbound_approval: Option<&str>,
+    manual: bool,
     delivery: Option<&DeliveryContext>,
 ) -> Result<Value, String> {
     let store = runtime.stand_in_store();
@@ -943,8 +958,15 @@ async fn reply_to_work(
     let source =
         crate::task_runtime::personal_stand_in::stand_in_connection(role, &message["source"])
             .ok_or("Source connection was removed; reply was not sent")?;
+    let turn_outbound = outbound_approval.unwrap_or(if identity.ask_before_act {
+        "manual"
+    } else {
+        "ai"
+    });
+    let live_outbound =
+        crate::task_runtime::personal_stand_in::policy_outbound_approval(&source["policy"]);
     if !email && crate::task_runtime::personal_stand_in::is_primary_dingtalk(role, source) {
-        if source["delegated"] == true || !identity.ask_before_act {
+        if source["delegated"] == true || turn_outbound != "manual" {
             return Err("Primary DingTalk replies require native confirmation".into());
         }
         if !crate::task_runtime::personal_stand_in::matches_delegation_account(
@@ -955,7 +977,8 @@ async fn reply_to_work(
             return Err("Work belongs to a different DingTalk account".into());
         }
     }
-    if !identity.ask_before_act
+    if turn_outbound != "manual"
+        && !manual
         && (role["enabled"] != true || source["policy"]["automatic"] != true)
     {
         return Err("Automatic reply authorization was revoked; reply was not sent".into());
@@ -965,8 +988,8 @@ async fn reply_to_work(
     let result = if email {
         if crate::task_runtime::personal_stand_in::source_provider(source)
             != crate::task_runtime::personal_stand_in::EMAIL_PROVIDER
-            || (source["policy"]["askBeforeAct"] == true && !identity.ask_before_act)
-            || (!identity.ask_before_act && arguments["reply"] == false)
+            || outbound_approval_rank(live_outbound) > outbound_approval_rank(turn_outbound)
+            || (turn_outbound != "manual" && arguments["reply"] == false)
         {
             return Err(
                 "Email sending requires current source authorization; new recipients require native user confirmation".into(),
@@ -976,7 +999,7 @@ async fn reply_to_work(
         input["source"] = source.clone();
         input["messageId"] = message["id"].clone();
         input["workId"] = json!(work);
-        input["authorization"] = json!(if identity.ask_before_act {
+        input["authorization"] = json!(if turn_outbound == "manual" {
             "one_time"
         } else {
             "continuous_reply"
@@ -995,8 +1018,8 @@ async fn reply_to_work(
         {
             return Err("This connection does not support the DingTalk reply operation".into());
         }
-        if source["policy"]["askBeforeAct"] == true && !identity.ask_before_act {
-            return Err("The source now requires confirmation. Start a new confirmed execution before replying.".into());
+        if outbound_approval_rank(live_outbound) > outbound_approval_rank(turn_outbound) {
+            return Err("The source now requires stricter confirmation. Start a new execution before replying.".into());
         }
         crate::runtime_work::dingtalk::reply(
             source,

@@ -66,7 +66,8 @@ pub(super) fn configure_task_mcp(
     configure_diagnostics_mcp(request, launch);
     launch.mcp_unavailable |=
         runtime_capabilities::configure_request_mcps(request, &mut launch.thread_config)?;
-    if crate::runtime_work::stand_in_requires_confirmation(request)
+    if (crate::runtime_work::stand_in_requires_confirmation(request)
+        || super::stand_in_approval::owner_conversation(request))
         && !external_work::applies(request)
     {
         let home =

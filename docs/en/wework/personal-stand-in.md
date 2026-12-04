@@ -265,9 +265,9 @@ If the current model is unavailable, select **Reload models** in the chat. When 
 
 Open **My assistants → select an assistant → Assistant details → Manage assistant → Execution environment**. Under **Default task permissions**, choose **Read-only**, **Workspace**, or **Full access**, then save. Read-only is the default. Full access uses the same confirmation and high-risk command approval options as ordinary conversations.
 
-When an assistant creates a Codex task for work you initiate, the task starts with the assigned assistant’s saved mode. Open the full task conversation to change its mode in the composer. The change takes effect starting with the next turn you submit. Resolve approvals for the current turn in their original cards. Existing delegations without a selection default to read-only. Background follow-ups and work triggered by an Issue, connection, or calendar use their own execution policies.
+These permissions synchronize across devices with your cloud assistant definitions and are preserved when switching execution devices or migrating an assistant. Direct assistant conversations, collaboration Issue tasks, non-Git connection tasks, and delegated tasks inherit the assigned assistant’s saved permissions at creation (GitHub and GitLab repository connections keep their strict native repository boundary). Open a task or assistant conversation to adjust its mode in the composer; changes take effect on the next turn and persist across continuations. Resolve approvals for the current turn in their original cards.
 
-Moving an assistant to another execution device resets its default task permissions to Read-only on the receiving device. Save the move, then open the assistant on that device to choose its default task permissions.
+For DingTalk and email connections, **Send confirmation** independently controls outbound sending with three options—**Confirm each send**, **AI-reviewed send**, and **Send automatically**—without restricting the assistant’s internal file and command permissions.
 
 <a id="stand-in-source-session-policy"></a>
 

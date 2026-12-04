@@ -15,12 +15,14 @@ pub(crate) async fn verify_concurrent_initialization(
                 role_id: "@primary".into(),
                 name: "Assistant".into(),
                 prompt: prompt.into(),
+                task_permissions: None,
             },
             Definition {
                 execution_device_id: None,
                 role_id: "support".into(),
                 name: "Support".into(),
                 prompt: "Help".into(),
+                task_permissions: None,
             },
         ],
     };
@@ -309,6 +311,7 @@ async fn verify_legacy_stop_intent_migrates_account(
             role_id: "@primary".into(),
             name: "Legacy assistant".into(),
             prompt: "Keep my original prompt".into(),
+            task_permissions: None,
         }],
     };
     let (_, [ghost, bot, _]) = definition_documents(request().definitions.remove(0));
@@ -645,4 +648,68 @@ async fn personal_assistant_get_accepts_device_key_while_mutations_require_sessi
 
     let _ = stop.send(());
     serving.await.unwrap();
+}
+
+#[test]
+fn definition_view_round_trips_task_permissions() {
+    use wegent_protocol::{StandInCommandApproval, StandInPermissionMode, StandInTaskPermissions};
+
+    let full_auto = StandInTaskPermissions {
+        permission_mode: StandInPermissionMode::FullAccess,
+        command_approval: Some(StandInCommandApproval::Automatic),
+    };
+    let definitions = vec![
+        Definition {
+            role_id: "@primary".into(),
+            name: "Primary".into(),
+            prompt: "Help".into(),
+            execution_device_id: Some("cloud-b".into()),
+            task_permissions: Some(full_auto),
+        },
+        Definition {
+            role_id: "dev".into(),
+            name: "Dev".into(),
+            prompt: "Code".into(),
+            execution_device_id: Some("cloud-b".into()),
+            task_permissions: Some(StandInTaskPermissions {
+                permission_mode: StandInPermissionMode::WorkspaceWrite,
+                command_approval: None,
+            }),
+        },
+    ];
+    let mut identities = Vec::new();
+    let mut docs = Vec::new();
+    for definition in definitions {
+        let (identity, resources) = definition_documents(definition);
+        identities.push(identity);
+        docs.extend(resources);
+    }
+    let settings = resource(
+        ACCOUNT_KIND,
+        DEFAULT_NAME,
+        DEFAULT_NAME,
+        json!({
+            "defaultTeamRef": identities[0]["teamRef"],
+            "identities": identities,
+            "retiredRoleIds": [],
+        }),
+    );
+    let rows: Vec<Row> = std::iter::once(settings)
+        .chain(docs)
+        .map(|doc| Row {
+            kind: doc["kind"].as_str().unwrap().to_owned(),
+            name: doc["metadata"]["name"].as_str().unwrap().to_owned(),
+            document: Json(doc),
+        })
+        .collect();
+    let rendered = view(&rows).unwrap();
+    let list = rendered["assistant"]["definitions"].as_array().unwrap();
+    assert_eq!(
+        list[0]["taskPermissions"],
+        json!({"permissionMode":"full-access","commandApproval":"automatic"})
+    );
+    assert_eq!(
+        list[1]["taskPermissions"],
+        json!({"permissionMode":"workspace-write"})
+    );
 }

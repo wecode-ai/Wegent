@@ -46,7 +46,7 @@ async fn reply_actions_select_exact_versions_without_bypassing_source_authority(
     };
     let exact = json!({"messageId":record,"text":"Reply"});
     for email in [false, true] {
-        let denied = reply_to_work(&runtime, &identity, &exact, email, None)
+        let denied = reply_to_work(&runtime, &identity, &exact, email, None, false, None)
             .await
             .unwrap_err();
         assert!(denied.contains("Automatic reply authorization was revoked"));
@@ -55,6 +55,8 @@ async fn reply_actions_select_exact_versions_without_bypassing_source_authority(
             &identity,
             &json!({"messageId":"stable","text":"Reply"}),
             email,
+            None,
+            false,
             None,
         )
         .await
@@ -74,9 +76,11 @@ async fn reply_actions_select_exact_versions_without_bypassing_source_authority(
                 ..identity.clone()
             },
         ] {
-            assert!(reply_to_work(&runtime, &foreign, &exact, email, None)
-                .await
-                .is_err());
+            assert!(
+                reply_to_work(&runtime, &foreign, &exact, email, None, false, None)
+                    .await
+                    .is_err()
+            );
         }
     }
     let mut revoked = runtime
@@ -89,7 +93,7 @@ async fn reply_actions_select_exact_versions_without_bypassing_source_authority(
         .save_personal_stand_in(7, "mac", revoked)
         .unwrap();
     for email in [false, true] {
-        let denied = reply_to_work(&runtime, &identity, &exact, email, None)
+        let denied = reply_to_work(&runtime, &identity, &exact, email, None, false, None)
             .await
             .unwrap_err();
         assert!(denied.contains("Source connection was removed"));

@@ -215,3 +215,53 @@ test('remote refresh clears a stored connector_auth_required error and restores 
   expect(screen.queryByTestId('stand-in-dingtalk-authorization')).not.toBeInTheDocument()
   expect(screen.getByTestId('stand-in-dingtalk-connections')).toBeInTheDocument()
 })
+
+test('preserves outbound approval when switching DingTalk scope rules', () => {
+  const sources: StandInSourceConnection[] = [
+    {
+      providerId: STAND_IN_DINGTALK_PROVIDER,
+      profile: 'work',
+      kind: 'group',
+      id: 'group-1',
+      name: 'Team group',
+      policy: { automatic: true, askBeforeAct: false, outboundApproval: 'automatic' },
+    },
+  ]
+  const { services } = personalStandInFixture()
+  let draft: StandInRole = { ...newStandInPrimaryRole('local'), connections: sources }
+  function Editor() {
+    const [role, setRole] = useState(draft)
+    const scopeBack = useRef<(() => void) | null>(null)
+    return (
+      <ConnectionScopeNavigation value={{ list: scopeBack, setTitle: () => {} }}>
+        <StandInSourceConnections
+          role={role}
+          savedConnections={sources}
+          provider={{
+            id: STAND_IN_DINGTALK_PROVIDER,
+            displayName: 'DingTalk',
+            resourceKinds: ['group', 'direct'],
+            allResourceKinds: ['group', 'direct'],
+            dependencies: [],
+            availability: { status: 'ready', profile: 'work' },
+          }}
+          deviceId="local"
+          localDeviceId="local"
+          disabled={false}
+          api={services.standInApi!}
+          onChange={next => {
+            draft = next
+            setRole(next)
+          }}
+        />
+      </ConnectionScopeNavigation>
+    )
+  }
+  render(<Editor />)
+  fireEvent.click(screen.getByTestId('stand-in-dingtalk-add-scope'))
+  fireEvent.click(screen.getByTestId('stand-in-dingtalk-scope-all'))
+  const group = draft.connections?.find(row => row.profile === 'work' && row.kind === 'group')
+  const direct = draft.connections?.find(row => row.profile === 'work' && row.kind === 'direct')
+  expect(group?.policy).toMatchObject({ askBeforeAct: false, outboundApproval: 'automatic' })
+  expect(direct?.policy).toMatchObject({ askBeforeAct: false, outboundApproval: 'automatic' })
+})

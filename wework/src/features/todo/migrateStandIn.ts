@@ -66,6 +66,7 @@ export async function migrateStandIn(
     prompt,
     model: original.model,
     modelOptions: original.modelOptions,
+    ...(original.taskPermissions ? { taskPermissions: original.taskPermissions } : {}),
     migrationSource: key,
   }
   migrated.collaboration = {
@@ -84,6 +85,7 @@ export async function migrateStandIn(
           existing.prompt,
           existing.model,
           existing.modelOptions,
+          existing.taskPermissions,
           existing.collaboration.tags,
           existing.collaboration.tagFilters,
         ],
@@ -92,6 +94,7 @@ export async function migrateStandIn(
           migrated.prompt,
           migrated.model,
           migrated.modelOptions,
+          migrated.taskPermissions,
           migrated.collaboration.tags,
           migrated.collaboration.tagFilters,
         ]

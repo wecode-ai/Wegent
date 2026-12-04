@@ -6,6 +6,8 @@ use brz_mysql::{FromMysqlRow, Json, MysqlError, MysqlResult, MysqlTransaction};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use wegent_protocol::StandInTaskPermissions;
+
 use crate::{
     attachments::upload::Param,
     auth::{RuntimeAccount, SessionUser},
@@ -32,6 +34,8 @@ struct Definition {
     role_id: String,
     name: String,
     prompt: String,
+    #[serde(default)]
+    task_permissions: Option<StandInTaskPermissions>,
 }
 
 #[derive(Deserialize)]
@@ -209,7 +213,11 @@ fn view(rows: &[Row]) -> MysqlResult<Value> {
             let primary = members.iter().find(|entry| entry["member"]["role"] == "leader").or_else(|| members.first()).ok_or(MysqlError::RowNotFound)?;
             let bot = &primary["bot"];
             let ghost = &primary["ghost"];
-            Ok(json!({"roleId":identity["roleId"],"bot":bot,"ghost":ghost,"team":team,"members":members}))
+            let mut definition = json!({"roleId":identity["roleId"],"bot":bot,"ghost":ghost,"team":team,"members":members});
+            if let Some(permissions) = identity.get("taskPermissions").filter(|value| !value.is_null()) {
+                definition["taskPermissions"] = permissions.clone();
+            }
+            Ok(definition)
         })
         .collect::<MysqlResult<Vec<_>>>()?;
     let retired = spec["retiredRoleIds"]
@@ -289,10 +297,11 @@ fn definition_documents(definition: Definition) -> (Value, [Value; 3]) {
         bot["spec"]["execution_policy"] = json!({"mode":"fixed","environment_id":device});
     }
     let team = solo_team(&bot, &reference);
-    (
-        json!({"roleId":definition.role_id,"teamRef":reference}),
-        [ghost, bot, team],
-    )
+    let mut identity = json!({"roleId":definition.role_id,"teamRef":reference});
+    if let Some(permissions) = definition.task_permissions {
+        identity["taskPermissions"] = json!(permissions);
+    }
+    (identity, [ghost, bot, team])
 }
 
 async fn create_definitions(
@@ -717,10 +726,19 @@ async fn replace_definitions(
                 if ghost != entry["ghost"] {
                     update_document(tx, user, &ghost).await?;
                 }
-                identities.push(json!({
+                let mut identity = json!({
                     "roleId":desired.role_id,
                     "teamRef":{"name":team["metadata"]["name"],"namespace":NAMESPACE}
-                }));
+                });
+                if let Some(permissions) = desired.task_permissions {
+                    identity["taskPermissions"] = json!(permissions);
+                } else if let Some(permissions) = entry
+                    .get("taskPermissions")
+                    .filter(|value| !value.is_null())
+                {
+                    identity["taskPermissions"] = permissions.clone();
+                }
+                identities.push(identity);
             } else {
                 let (identity, documents) = definition_documents(desired);
                 identities.push(identity);

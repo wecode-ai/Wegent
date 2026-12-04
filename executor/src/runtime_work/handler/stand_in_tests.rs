@@ -1260,7 +1260,7 @@ async fn independent_stand_in_keeps_connections_when_old_project_binding_is_remo
 }
 
 #[tokio::test]
-async fn stand_in_role_transfer_excludes_permissions_on_first_save_and_retransfer() {
+async fn stand_in_role_transfer_preserves_permissions_on_first_save_and_retransfer() {
     let root = tempfile::tempdir().unwrap();
     let mut handler = RuntimeWorkRpcHandler::new("mac", "unused");
     handler.task_store_path = Arc::new(root.path().join("tasks.sqlite"));
@@ -1308,7 +1308,7 @@ async fn stand_in_role_transfer_excludes_permissions_on_first_save_and_retransfe
         store.personal_stand_in(7, "mac").unwrap()["version"],
         saved["version"]
     );
-    assert!(saved["roles"][1].get("taskPermissions").is_none());
+    assert_eq!(saved["roles"][1]["taskPermissions"], full_access);
     assert_eq!(saved["roles"][1]["name"], "Moving assistant");
     saved["roles"][1]["taskPermissions"] = workspace_write.clone();
     let mut edited = handler
@@ -1316,7 +1316,7 @@ async fn stand_in_role_transfer_excludes_permissions_on_first_save_and_retransfe
         .await
         .unwrap();
     assert_eq!(edited["roles"][1]["taskPermissions"], workspace_write);
-    edited["roles"][1]["taskPermissions"] = full_access;
+    edited["roles"][1]["taskPermissions"] = full_access.clone();
     let retransferred = handler
         .dispatch_method(
             save,
@@ -1324,7 +1324,7 @@ async fn stand_in_role_transfer_excludes_permissions_on_first_save_and_retransfe
         )
         .await
         .unwrap();
-    assert!(retransferred["roles"][1].get("taskPermissions").is_none());
+    assert_eq!(retransferred["roles"][1]["taskPermissions"], full_access);
     assert_eq!(
         retransferred["roles"][0]["taskPermissions"],
         workspace_write

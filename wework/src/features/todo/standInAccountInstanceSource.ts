@@ -259,6 +259,7 @@ export function createAccountStandInInstanceSource({
       prompt: entry.ghost.spec.systemPrompt,
       executionDeviceId:
         entry.roleId === '@primary' ? deviceId : entry.bot.spec?.execution_policy?.environment_id,
+      taskPermissions: entry.taskPermissions,
     }))
     try {
       publishNextAccount(await cloud.updateDefinitions(currentAccount.revision, definitions))

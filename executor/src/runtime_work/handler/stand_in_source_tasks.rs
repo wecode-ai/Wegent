@@ -65,12 +65,22 @@ impl RuntimeWorkRpcHandler {
         if !manual && (config["enabled"] != true || source["policy"]["automatic"] != true) {
             return Err(denied());
         }
-        let ask = manual
-            || identity.ask_before_act
-            || source["policy"]["askBeforeAct"] == true
-            || actor.runtime_handle["origin"]["askBeforeAct"] == true;
+        let source_outbound =
+            crate::task_runtime::personal_stand_in::policy_outbound_approval(&source["policy"]);
+        let actor_outbound = crate::task_runtime::personal_stand_in::policy_outbound_approval(
+            &actor.runtime_handle["origin"],
+        );
+        let mut outbound = crate::task_runtime::personal_stand_in::strictest_outbound_approval(
+            source_outbound,
+            actor_outbound,
+        );
+        if actor.runtime_handle["executionRequest"]["standInConfirmOnce"] == true {
+            outbound = "manual";
+        }
+        let ask = outbound == "manual";
         config["userId"] = json!(identity.user);
-        config["handlingPolicy"] = json!({"automatic":true,"askBeforeAct":ask});
+        config["handlingPolicy"] =
+            json!({"automatic":true,"askBeforeAct":ask,"outboundApproval":outbound});
         Ok((config, record.clone()))
     }
 
@@ -139,7 +149,8 @@ impl RuntimeWorkRpcHandler {
         }
         let delegation = json!({"userId":identity.user,"sourceTaskId":identity.task_id,
             "sourceMessageId":message,"askBeforeAct":config["handlingPolicy"]["askBeforeAct"],"readSources":[]});
-        self.start_delegated_task(args, &id, &config, delegation, None, None)
+        let initial_permissions = Some(crate::protocol::StandInTaskPermissions::from_role(&config));
+        self.start_delegated_task(args, &id, &config, delegation, initial_permissions, None)
             .await
     }
 

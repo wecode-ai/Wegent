@@ -27,6 +27,16 @@ pub(super) fn applies(request: &ExecutionRequest) -> bool {
 }
 
 pub(super) fn reviewer(request: &ExecutionRequest) -> &'static str {
+    if git_work(request) {
+        return "user";
+    }
+    if let Some(outbound) = crate::runtime_work::stand_in_outbound_approval(request) {
+        match outbound {
+            "manual" => return "user",
+            "ai" => return "auto_review",
+            _ => {}
+        }
+    }
     if request.stand_in_task_permissions.is_some() {
         return if codex_full_access_command_approval(request) == Some("ai") {
             "auto_review"
@@ -110,6 +120,9 @@ pub(super) fn permission_config(request: &ExecutionRequest) -> Map<String, Value
 
 pub(super) fn profile(request: &ExecutionRequest) -> Option<&'static str> {
     applies(request).then(|| {
+        if git_work(request) {
+            return GIT_PROJECT_PROFILE;
+        }
         if let Some(permissions) = request.stand_in_task_permissions {
             return match permissions.permission_mode {
                 StandInPermissionMode::ReadOnly => SOURCE_READ_PROFILE,
@@ -117,9 +130,7 @@ pub(super) fn profile(request: &ExecutionRequest) -> Option<&'static str> {
                 StandInPermissionMode::FullAccess => CODEX_DANGER_FULL_ACCESS_PERMISSION_PROFILE,
             };
         }
-        if git_work(request) {
-            GIT_PROJECT_PROFILE
-        } else if crate::runtime_work::stand_in_requires_confirmation(request) {
+        if crate::runtime_work::stand_in_requires_confirmation(request) {
             SOURCE_READ_PROFILE
         } else if crate::runtime_work::calendar_allows_full_access(request) {
             CODEX_DANGER_FULL_ACCESS_PERMISSION_PROFILE
@@ -300,6 +311,73 @@ mod tests {
             codex_runtime_approval_policy(&request)["granular"]["rules"],
             false
         );
+    }
+
+    #[test]
+    fn internal_task_permissions_decouple_from_three_tier_outbound_approval() {
+        let root = tempfile::tempdir().unwrap();
+        let full_auto = StandInTaskPermissions {
+            permission_mode: StandInPermissionMode::FullAccess,
+            command_approval: Some(StandInCommandApproval::Automatic),
+        };
+        for (outbound, expected_reply_mode, expected_reviewer) in [
+            ("manual", "writes", "user"),
+            ("ai", "prompt", "auto_review"),
+            ("automatic", "approve", "user"),
+        ] {
+            let mut req: ExecutionRequest = serde_json::from_value(json!({
+                "origin": {
+                    "type": "connection_work",
+                    "initiatedBy": "stand_in",
+                    "askBeforeAct": outbound == "manual",
+                    "outboundApproval": outbound,
+                    "sourceProvider": "@wegent/dsh-connection-dingtalk/dingtalk"
+                }
+            }))
+            .unwrap();
+            req.stand_in_task_permissions = Some(full_auto);
+            assert_eq!(
+                profile(&req),
+                Some(CODEX_DANGER_FULL_ACCESS_PERMISSION_PROFILE)
+            );
+            assert!(codex_auto_approve_commands(&req));
+            assert_eq!(reviewer(&req), expected_reviewer);
+            let mut launch = CodexLaunchConfig::default();
+            configure(&req, &mut launch, root.path()).unwrap();
+            assert!(launch.config_overrides.contains(&format!(
+                "mcp_servers.wework_stand_in.tools.reply.approval_mode=\"{expected_reply_mode}\""
+            )));
+            assert!(launch.config_overrides.contains(&format!(
+                "mcp_servers.wework_stand_in.tools.send_email.approval_mode=\"{expected_reply_mode}\""
+            )));
+        }
+
+        let mut identity_chat: ExecutionRequest = serde_json::from_value(json!({
+            "origin": {
+                "type": "stand_in_identity",
+                "initiatedBy": "stand_in_identity",
+                "askBeforeAct": true
+            }
+        }))
+        .unwrap();
+        identity_chat.stand_in_task_permissions = Some(full_auto);
+        assert_eq!(
+            codex_runtime_permission_profile(&identity_chat),
+            CODEX_DANGER_FULL_ACCESS_PERMISSION_PROFILE
+        );
+        assert!(codex_auto_approve_commands(&identity_chat));
+        assert!(!codex_mcp_tool_approval(&identity_chat)
+            .auto_approve(&json!({"params":{"serverName":"wework_stand_in"}})));
+        let overrides = super::stand_in_approval::stand_in_mcp_approval_overrides(
+            &identity_chat,
+            root.path(),
+            &[],
+            &Map::new(),
+        )
+        .unwrap();
+        assert!(overrides.contains(
+            &"mcp_servers.wework_stand_in.tools.schedule_task.approval_mode=\"writes\"".to_owned()
+        ));
     }
 
     fn request(ask: bool) -> ExecutionRequest {

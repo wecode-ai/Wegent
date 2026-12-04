@@ -12,11 +12,27 @@ export interface StandInProjectRef {
   store: 'local' | 'cloud'
 }
 
+export type StandInOutboundApproval = 'manual' | 'ai' | 'automatic'
+
 export interface StandInHandlingPolicy {
   automatic: boolean
   askBeforeAct: boolean
+  outboundApproval?: StandInOutboundApproval
   immediate?: boolean
   sessionStrategy?: 'independent' | 'reuse'
+}
+
+export function standInOutboundApproval(
+  policy?: Pick<StandInHandlingPolicy, 'askBeforeAct' | 'outboundApproval'>
+): StandInOutboundApproval {
+  if (
+    policy?.outboundApproval === 'manual' ||
+    policy?.outboundApproval === 'ai' ||
+    policy?.outboundApproval === 'automatic'
+  ) {
+    return policy.outboundApproval
+  }
+  return policy?.askBeforeAct === false ? 'ai' : 'manual'
 }
 
 export interface StandInSourceConnection {

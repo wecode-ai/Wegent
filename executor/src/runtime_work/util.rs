@@ -57,6 +57,13 @@ pub(crate) fn apply_runtime_payload_metadata(request: &mut ExecutionRequest, pay
     } else {
         request.extra.remove("standInManualConfirmation");
     }
+    if payload["confirmOnceStandIn"] == true {
+        request
+            .extra
+            .insert("standInConfirmOnce".into(), json!(true));
+    } else {
+        request.extra.remove("standInConfirmOnce");
+    }
     if payload["automaticStandIn"] == true {
         request.extra.insert("standInAutomatic".into(), json!(true));
     } else {
@@ -545,6 +552,42 @@ pub(super) fn private_stand_in_chat(origin: &Value) -> bool {
         && origin["conversationScope"].is_null()
 }
 
+pub(crate) fn stand_in_outbound_approval(request: &ExecutionRequest) -> Option<&'static str> {
+    let origin = request.extra.get("origin")?;
+    if origin["sourceProvider"].as_str().is_some_and(|id| {
+        matches!(
+            id,
+            "@wegent/dsh-connection-git/github" | "@wegent/dsh-connection-git/gitlab"
+        )
+    }) {
+        return Some("manual");
+    }
+    if !matches!(
+        origin["type"].as_str(),
+        Some("connection_work" | "dingtalk_work")
+    ) {
+        return None;
+    }
+    if request.extra.get("standInConfirmOnce") == Some(&Value::Bool(true))
+        || request
+            .extra
+            .get("standInDelegation")
+            .is_some_and(|value| value["askBeforeAct"] == true)
+    {
+        return Some("manual");
+    }
+    match origin.get("outboundApproval").and_then(Value::as_str) {
+        Some("manual") => Some("manual"),
+        Some("ai") => Some("ai"),
+        Some("automatic") => Some("automatic"),
+        _ => Some(if origin["askBeforeAct"] == false {
+            "ai"
+        } else {
+            "manual"
+        }),
+    }
+}
+
 pub(crate) fn stand_in_requires_confirmation(request: &ExecutionRequest) -> bool {
     if request
         .extra
@@ -558,6 +601,9 @@ pub(crate) fn stand_in_requires_confirmation(request: &ExecutionRequest) -> bool
         })
     {
         return true;
+    }
+    if let Some(outbound) = stand_in_outbound_approval(request) {
+        return outbound == "manual";
     }
     if request
         .extra

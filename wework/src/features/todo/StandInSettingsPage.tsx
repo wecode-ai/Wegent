@@ -861,18 +861,14 @@ function StandInSettingsEditor({
                   services={services}
                 />
                 <StandInTaskPermissionSettings
-                  value={changingDevice ? undefined : role.taskPermissions}
-                  disabled={saving || Boolean(changingDevice)}
+                  value={role.taskPermissions}
+                  disabled={saving}
                   onChange={taskPermissions =>
                     updateRole(role.id, current => ({ ...current, taskPermissions }))
                   }
                 />
                 <p className="text-xs text-text-secondary">
-                  {t(
-                    changingDevice
-                      ? 'standIn.personal.device_change_permissions_help'
-                      : 'standIn.personal.device_change_help'
-                  )}
+                  {t('standIn.personal.device_change_help')}
                 </p>
                 <StandInSettingsError
                   error={runtimeError}

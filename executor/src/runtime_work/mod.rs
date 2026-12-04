@@ -51,9 +51,9 @@ mod transcript_search_text;
 mod transcript_transport;
 pub(crate) mod transcript_work;
 mod util;
-pub(crate) use util::stand_in_requires_confirmation;
 pub(crate) use util::{calendar_allows_full_access, external_work_kind, ExternalWorkKind};
 pub(crate) use util::{normalize_runtime_goal_timestamps, prompt_text};
+pub(crate) use util::{stand_in_outbound_approval, stand_in_requires_confirmation};
 mod worktrees;
 
 pub use codex_global_state::run_project_state_query;

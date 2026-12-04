@@ -92,6 +92,31 @@ mod tests {
             task.parent = Some(json!({"taskId":"specialist"}));
             task.runtime_handle[TASK_PERMISSIONS] = json!({"permissionMode":"full-access"});
         });
+        for (task, origin) in [
+            (
+                "issue-worker",
+                json!({"type":"issue_dispatch","initiatedBy":"stand_in","deviceId":"mac","userId":7}),
+            ),
+            (
+                "dingtalk-worker",
+                json!({"type":"connection_work","initiatedBy":"stand_in","deviceId":"mac","userId":7,"sourceProvider":"@wegent/dsh-connection-dingtalk/dingtalk"}),
+            ),
+            (
+                "identity-chat",
+                json!({"type":"stand_in_identity","initiatedBy":"stand_in_identity","deviceId":"mac","userId":7}),
+            ),
+            (
+                "git-worker",
+                json!({"type":"connection_work","initiatedBy":"stand_in","deviceId":"mac","userId":7,"sourceProvider":"@wegent/dsh-connection-git/github"}),
+            ),
+        ] {
+            let mut link = RuntimeTaskLink::new_pending(task.into(), "".into(), task.into());
+            link.runtime_handle = json!({
+                "origin": origin,
+                "executionRequest": {"user_id": 7},
+            });
+            handler.store.upsert_task(link);
+        }
         let read_task =
             || handler.get_task(&json!({"taskId":"specialist"})).unwrap()["task"].clone();
         let initial = read_task();
@@ -111,7 +136,7 @@ mod tests {
                 "taskId":task,"userId":user,"taskPermissions":{"permissionMode":mode}
             }})
         };
-        for (task, user) in [("specialist", 8), ("source-worker", 7), ("forked", 7)] {
+        for (task, user) in [("specialist", 8), ("git-worker", 7), ("forked", 7)] {
             assert_eq!(
                 handler
                     .handle_runtime_rpc(update(task, user, "workspace-write"))
@@ -119,6 +144,21 @@ mod tests {
                     .unwrap_err()
                     .code,
                 "permission_denied"
+            );
+        }
+        for task in [
+            "source-worker",
+            "issue-worker",
+            "dingtalk-worker",
+            "identity-chat",
+        ] {
+            let updated = handler
+                .handle_runtime_rpc(update(task, 7, "full-access"))
+                .await
+                .unwrap();
+            assert_eq!(
+                updated[TASK_PERMISSIONS],
+                json!({"permissionMode":"full-access"})
             );
         }
         let saved = handler

@@ -213,6 +213,8 @@ async fn list_read_and_reply_ignore_events_from_the_previous_delegation_account(
         &json!({"messageId":hidden["recordId"],"text":"Reply"}),
         false,
         None,
+        false,
+        None,
     )
     .await
     .unwrap_err();
@@ -269,6 +271,8 @@ async fn mixed_work_only_exposes_current_mail_in_list_read_and_reply_actions() {
         &runtime,
         &identity(Some(work_id)),
         &json!({"messageId":hidden["recordId"],"text":"Reply"}),
+        false,
+        None,
         false,
         None,
     )

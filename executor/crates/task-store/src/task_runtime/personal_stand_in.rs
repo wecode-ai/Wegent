@@ -473,9 +473,36 @@ fn validate_task_permissions(identity: &Value) -> Result<(), TaskRuntimeError> {
     Ok(())
 }
 
+pub fn policy_outbound_approval(policy: &Value) -> &'static str {
+    match policy.get("outboundApproval").and_then(Value::as_str) {
+        Some("manual") => "manual",
+        Some("ai") => "ai",
+        Some("automatic") => "automatic",
+        _ => {
+            if policy["askBeforeAct"] == false {
+                "ai"
+            } else {
+                "manual"
+            }
+        }
+    }
+}
+
+pub fn strictest_outbound_approval(left: &str, right: &str) -> &'static str {
+    match (left, right) {
+        ("manual", _) | (_, "manual") => "manual",
+        ("ai", _) | (_, "ai") => "ai",
+        ("automatic", "automatic") => "automatic",
+        _ => "manual",
+    }
+}
+
 fn validate_policy(policy: &Value) -> bool {
     policy["automatic"].is_boolean()
         && policy["askBeforeAct"].is_boolean()
+        && policy
+            .get("outboundApproval")
+            .is_none_or(|mode| matches!(mode.as_str(), Some("manual" | "ai" | "automatic")))
         && policy.get("immediate").is_none_or(Value::is_boolean)
         && policy
             .get("sessionStrategy")
@@ -614,7 +641,7 @@ pub fn requires_dingtalk_delegation(identity: &Value, source: &Value) -> bool {
     // Preserve the confirmation boundary for ordinary DingTalk connections.
     is_primary_dingtalk(identity, source)
         && (source["delegated"] == true
-            || source["policy"]["askBeforeAct"] != true
+            || policy_outbound_approval(&source["policy"]) != "manual"
             || (identity["dingTalkConnectionMode"] != "confirmed"
                 && (identity["delegation"]["version"].as_u64().unwrap_or(0) > 0
                     || !is_selected_conversation(source))))
@@ -1120,14 +1147,6 @@ impl LocalTaskStore {
                 .and_then(|id| previous_roles.get(id).copied());
             if let (None, Some(before)) = (role.get("teamRef"), before) {
                 role["teamRef"] = before["teamRef"].clone();
-            }
-            if before.is_none()
-                && role["migrationSource"].is_string()
-                && role.get("taskPermissions").is_some()
-            {
-                return Err(TaskRuntimeError::Invalid(
-                    "A portable Stand-in import cannot carry task permissions".into(),
-                ));
             }
             let version = before
                 .and_then(|before| before["version"].as_i64())

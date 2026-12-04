@@ -141,18 +141,20 @@ function applyDefinitionInputs(
       ),
       name: definition.name || existing.name,
       prompt: definition.prompt,
+      ...(definition.taskPermissions ? { taskPermissions: definition.taskPermissions } : {}),
     })
   }
   return {
     ...settings,
     cloudDefinitionRevision: account.revision,
     primary:
-      primary && (settings.primary || primary.prompt)
+      primary && (settings.primary || primary.prompt || primary.taskPermissions)
         ? {
             enabled: true,
             preferences: '',
             ...settings.primary,
             prompt: primary.prompt,
+            ...(primary.taskPermissions ? { taskPermissions: primary.taskPermissions } : {}),
           }
         : settings.primary,
     roles: [...roles.values()],
@@ -198,6 +200,7 @@ function projectProposalDefinitions(
       name: existing && old?.name === role.name ? existing.name : role.name,
       prompt: existing && old?.prompt === role.prompt ? existing.prompt : role.prompt,
       executionDeviceId: existing?.executionDeviceId ?? role.executionDeviceId,
+      taskPermissions: existing?.taskPermissions ?? role.taskPermissions,
     })
   }
   for (const id of previous.keys()) definitions.delete(id)
@@ -213,6 +216,7 @@ function definitionInputs(account: PersonalAssistantAccount) {
         executionDeviceId: definition.bot.spec?.execution_policy?.environment_id,
         name: assistantDefinitionName(definition) ?? '',
         prompt: definition.ghost.spec.systemPrompt,
+        taskPermissions: definition.taskPermissions,
       },
     ])
   )
@@ -238,12 +242,13 @@ function matchesDefinitions(
   const current = definitionInputs(account)
   return (
     wanted.size === current.size &&
-    [...wanted.values()].every(({ roleId, name, prompt, executionDeviceId }) => {
+    [...wanted.values()].every(({ roleId, name, prompt, executionDeviceId, taskPermissions }) => {
       const definition = current.get(roleId)
       return (
         definition?.name === name &&
         definition.prompt === prompt &&
-        definition.executionDeviceId === executionDeviceId
+        definition.executionDeviceId === executionDeviceId &&
+        dequal(definition.taskPermissions, taskPermissions)
       )
     })
   )
@@ -257,7 +262,10 @@ function updateDefinitionInputs(
   const definitions = definitionInputs(account)
   if (!change || change.roleId === '@primary') {
     const primary = definitions.get('@primary')
-    if (primary && settings.primary) primary.prompt = settings.primary.prompt
+    if (primary && settings.primary) {
+      primary.prompt = settings.primary.prompt
+      primary.taskPermissions = settings.primary.taskPermissions
+    }
   } else if (change.kind === 'delete') {
     definitions.delete(change.roleId)
   } else {
@@ -272,6 +280,7 @@ function updateDefinitionInputs(
         name: role.name,
         prompt: role.prompt,
         executionDeviceId: role.executionDeviceId,
+        taskPermissions: role.taskPermissions,
       })
     }
   }

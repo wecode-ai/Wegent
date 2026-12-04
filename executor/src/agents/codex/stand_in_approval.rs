@@ -6,7 +6,7 @@ use super::{
 use serde_json::{Map, Value};
 use std::{collections::BTreeMap, fs, path::Path};
 
-fn owner_conversation(request: &ExecutionRequest) -> bool {
+pub(super) fn owner_conversation(request: &ExecutionRequest) -> bool {
     request.extra.get("origin").is_some_and(|origin| {
         origin["type"] == "stand_in_identity" && origin["initiatedBy"] == "stand_in_identity"
     }) && !super::external_work::applies(request)
@@ -15,8 +15,22 @@ fn owner_conversation(request: &ExecutionRequest) -> bool {
 pub(super) fn native_reviewer(request: &ExecutionRequest) -> Option<&'static str> {
     if super::external_work::applies(request) {
         Some(super::external_work::reviewer(request))
+    } else if owner_conversation(request) {
+        if request.stand_in_task_permissions.is_some() {
+            Some(
+                if super::codex_full_access_command_approval(request) == Some("ai") {
+                    "auto_review"
+                } else {
+                    "user"
+                },
+            )
+        } else if !request.owner_stand_in_chat {
+            Some("auto_review")
+        } else {
+            None
+        }
     } else {
-        (owner_conversation(request) && !request.owner_stand_in_chat).then_some("auto_review")
+        None
     }
 }
 
@@ -27,11 +41,10 @@ pub(super) fn configure_identity_review(
     if !owner_conversation(request) {
         return;
     }
-    if !request.owner_stand_in_chat {
-        launch.thread_config.insert(
-            "approvals_reviewer".into(),
-            Value::String("auto_review".into()),
-        );
+    if let Some(reviewer) = native_reviewer(request) {
+        launch
+            .thread_config
+            .insert("approvals_reviewer".into(), Value::String(reviewer.into()));
     }
     launch.thread_config.insert(
         "auto_review.extra_policy".into(),
@@ -227,6 +240,16 @@ fn stand_in_tool_modes(
         ],
         _ => &[],
     };
+    let outbound: &[(&str, &str)] = if super::external_work::git_work(request) {
+        &[]
+    } else {
+        match crate::runtime_work::stand_in_outbound_approval(request) {
+            Some("manual") => &[("reply", "writes"), ("send_email", "writes")],
+            Some("ai") => &[("reply", "prompt"), ("send_email", "prompt")],
+            Some("automatic") => &[("reply", "approve"), ("send_email", "approve")],
+            _ => &[],
+        }
+    };
     let git: &[(&str, &str)] = if super::external_work::git_work(request) {
         &[
             ("prepare_git_workspace", "approve"),
@@ -236,7 +259,7 @@ fn stand_in_tool_modes(
     } else {
         &[]
     };
-    scoped.iter().chain(git).copied()
+    scoped.iter().chain(outbound).chain(git).copied()
 }
 
 pub(crate) fn managed_mcp_keeps_native_policy(

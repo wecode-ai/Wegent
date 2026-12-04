@@ -892,6 +892,7 @@ function AccountStandInWorkspace({
                         entry.roleId === roleId
                           ? device
                           : entry.bot.spec?.execution_policy?.environment_id,
+                      taskPermissions: entry.taskPermissions,
                     }))
                     const cloudApi = services.personalAssistantAccountApi!
                     try {

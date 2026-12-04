@@ -291,10 +291,21 @@ impl RuntimeWorkRpcHandler {
         Ok(())
     }
 
+    #[cfg(test)]
     pub(super) async fn dispatch_stand_in_conversation(
+        &self,
+        prepared: Value,
+        activity: bool,
+    ) -> Result<Value, AppIpcError> {
+        self.dispatch_stand_in_conversation_with_permissions(prepared, activity, None)
+            .await
+    }
+
+    pub(super) async fn dispatch_stand_in_conversation_with_permissions(
         &self,
         mut prepared: Value,
         activity: bool,
+        initial_permissions: Option<crate::protocol::StandInTaskPermissions>,
     ) -> Result<Value, AppIpcError> {
         let existing = runtime_task_id(&prepared).and_then(|task| self.local_task_link(&task));
         let result = if existing.is_some() {
@@ -308,7 +319,7 @@ impl RuntimeWorkRpcHandler {
             self.create_task_with_initial_permissions(
                 prepared,
                 super::tasks::TaskStartInput::from_message(activity, true),
-                None,
+                initial_permissions,
                 None,
             )
             .await?
@@ -677,8 +688,13 @@ impl RuntimeWorkRpcHandler {
                     )
                 })?;
         }
+        let initial_permissions = Some(crate::protocol::StandInTaskPermissions::from_role(&config));
         if let Err(error) = self
-            .dispatch_stand_in_conversation(prepared, activity)
+            .dispatch_stand_in_conversation_with_permissions(
+                prepared,
+                activity,
+                initial_permissions,
+            )
             .await
         {
             if reserve {

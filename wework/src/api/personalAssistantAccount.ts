@@ -1,5 +1,5 @@
 import type { HttpClient } from './http'
-import type { PersonalStandInSettings } from './personalStandIn'
+import type { PersonalStandInSettings, StandInTaskPermissions } from './personalStandIn'
 
 interface ResourceRef {
   name: string
@@ -14,6 +14,7 @@ interface AssistantTeamMember {
 
 export interface PersonalAssistantDefinition {
   roleId: string
+  taskPermissions?: StandInTaskPermissions
   team?: {
     metadata: ResourceRef & { displayName?: string }
     spec: { collaborationModel: string; members: AssistantTeamMember[] }
@@ -90,12 +91,14 @@ export function assistantDefinitionInputs(
       name,
       prompt: settings?.primary?.prompt ?? '',
       executionDeviceId: settings?.executionDeviceId ?? defaultDevice,
+      taskPermissions: settings?.primary?.taskPermissions,
     },
     ...(settings?.roles ?? []).map(role => ({
       executionDeviceId: role.executionDeviceId,
       roleId: role.id,
       name: role.name,
       prompt: role.prompt,
+      taskPermissions: role.taskPermissions,
     })),
   ]
 }
@@ -145,9 +148,13 @@ export function createPersonalAssistantAccountApi(client: HttpClient) {
     },
     async updateDefinitions(
       revision: string,
-      definitions: Array<
-        ReturnType<typeof assistantDefinitionInputs>[number] & { executionDeviceId?: string }
-      >,
+      definitions: Array<{
+        roleId: string
+        name: string
+        prompt: string
+        executionDeviceId?: string
+        taskPermissions?: StandInTaskPermissions
+      }>,
       retireRoleId?: string
     ) {
       const mutationId = ++nextMutationId

@@ -795,7 +795,6 @@ impl RuntimeWorkRpcHandler {
                     })
                     .and_then(Value::as_object_mut)
                     .ok_or_else(invalid)?;
-                role.remove("taskPermissions");
                 if let Some(definition) = payload.get("portableTeam") {
                     self.verify_local_stand_in_owner(user)?;
                     role.remove("teamRef");
@@ -856,6 +855,7 @@ impl RuntimeWorkRpcHandler {
                     },
                 )
                 .map_err(settings_error)?;
+            self.sync_identity_conversation_permissions(user, &previous, &saved);
             Ok(saved)
         } else {
             let mut settings = store
@@ -1007,6 +1007,56 @@ impl RuntimeWorkRpcHandler {
             "permission_denied",
             "Temporary connection cleanup account has changed",
         ))
+    }
+
+    fn sync_identity_conversation_permissions(&self, user: i64, previous: &Value, saved: &Value) {
+        let mut updates = Vec::new();
+        if previous["primary"].get("taskPermissions") != saved["primary"].get("taskPermissions")
+            && saved["primary"].is_object()
+        {
+            let permissions = crate::protocol::StandInTaskPermissions::from_role(&saved["primary"]);
+            let primary = super::stand_in_conversations::conversation_task_id(user, None);
+            updates.push((format!("{primary}-collaboration"), permissions));
+            updates.push((primary, permissions));
+        }
+        let previous_roles: std::collections::HashMap<_, _> = previous["roles"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|role| Some((role["id"].as_str()?, role)))
+            .collect();
+        for role in saved["roles"].as_array().into_iter().flatten() {
+            let Some(id) = role["id"].as_str() else {
+                continue;
+            };
+            if !self.stand_in_role_runs_here(role) {
+                continue;
+            }
+            let before = previous_roles.get(id).copied();
+            if before.and_then(|old| old.get("taskPermissions")) != role.get("taskPermissions") {
+                updates.push((
+                    super::stand_in_conversations::conversation_task_id(user, Some(id)),
+                    crate::protocol::StandInTaskPermissions::from_role(role),
+                ));
+            }
+        }
+        for (task_id, permissions) in updates {
+            let mut changed = false;
+            self.store.update_task(&task_id, |link| {
+                if link.status != "archived"
+                    && super::stand_in_role_delegation::owned_role_task(link, user, &self.device_id)
+                    && super::stand_in_task_permissions::task_permissions(link)
+                        .is_some_and(|current| current != permissions)
+                {
+                    link.runtime_handle[super::stand_in_task_permissions::TASK_PERMISSIONS] =
+                        json!(permissions);
+                    changed = true;
+                }
+            });
+            if changed {
+                emit_runtime_work_changed(&self.event_tx, &self.device_id, &task_id);
+            }
+        }
     }
 
     pub(super) async fn prepare_connection_boundaries(

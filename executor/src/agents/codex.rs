@@ -7126,7 +7126,7 @@ impl McpToolApproval {
 fn codex_mcp_tool_approval(request: &ExecutionRequest) -> McpToolApproval {
     if !codex_has_full_access(request) || external_work::applies(request) {
         McpToolApproval::Native
-    } else if request.owner_stand_in_chat {
+    } else if request.owner_stand_in_chat || stand_in_approval::owner_conversation(request) {
         McpToolApproval::AutomaticExceptAssistant
     } else {
         McpToolApproval::Automatic
@@ -7210,6 +7210,17 @@ fn prepare_runtime_notification(
 fn codex_runtime_permission_profile(request: &ExecutionRequest) -> &'static str {
     if let Some(profile) = external_work::profile(request) {
         return profile;
+    }
+    if let Some(permissions) = request.stand_in_task_permissions {
+        return match permissions.permission_mode {
+            crate::protocol::StandInPermissionMode::ReadOnly => CODEX_READ_ONLY_PERMISSION_PROFILE,
+            crate::protocol::StandInPermissionMode::WorkspaceWrite => {
+                CODEX_WORKSPACE_PERMISSION_PROFILE
+            }
+            crate::protocol::StandInPermissionMode::FullAccess => {
+                CODEX_DANGER_FULL_ACCESS_PERMISSION_PROFILE
+            }
+        };
     }
     if !request.owner_stand_in_chat && crate::runtime_work::stand_in_requires_confirmation(request)
     {

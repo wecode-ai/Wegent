@@ -189,6 +189,18 @@ export function createSourceConnectionsModel(initial: SourceConnectionsInput) {
     row.scope === 'all' &&
     row.profile === item.profile &&
     row.kind === item.kind
+  const inheritedPolicy = (
+    rows: StandInSourceConnection[],
+    profile: string,
+    kind: string
+  ): StandInSourceConnection['policy'] => {
+    const existing =
+      rows.find(
+        row => row.providerId === input.provider.id && row.profile === profile && row.kind === kind
+      ) ?? rows.find(row => row.providerId === input.provider.id && row.profile === profile)
+    if (existing) return { ...existing.policy }
+    return initialPolicy()
+  }
   const select = (item: Connection, checked: boolean) => {
     if (!listeners.size || state.busy || input.disabled) return
     const connections = input.role.connections ?? []
@@ -224,7 +236,7 @@ export function createSourceConnectionsModel(initial: SourceConnectionsInput) {
             {
               ...item,
               providerId: input.provider.id,
-              policy: initialPolicy(),
+              policy: inheritedPolicy(connections, item.profile, item.kind),
             },
           ]
         : connections.filter(row => !matches(row, item))
@@ -259,7 +271,7 @@ export function createSourceConnectionsModel(initial: SourceConnectionsInput) {
         {
           ...item,
           name: input.provider.allResourceLabels?.[resourceKind] ?? input.allResourcesLabel,
-          policy: initialPolicy(),
+          policy: inheritedPolicy(connections, item.profile, resourceKind),
         },
       ])
     }
@@ -309,14 +321,18 @@ export function createSourceConnectionsModel(initial: SourceConnectionsInput) {
       ? profile
       : undefined
   }
-  const dingTalkWildcard = (profile: string, kind: string): StandInSourceConnection => ({
+  const dingTalkWildcard = (
+    profile: string,
+    kind: string,
+    rows: StandInSourceConnection[]
+  ): StandInSourceConnection => ({
     providerId: input.provider.id,
     profile,
     kind,
     id: '*',
     scope: 'all',
     name: input.provider.allResourceLabels?.[kind] ?? input.allResourcesLabel,
-    policy: initialPolicy(),
+    policy: inheritedPolicy(rows, profile, kind),
   })
   const changeDingTalkRule = (kind: string, rule: ConnectionScopeRule) => {
     const profile = dingTalkAccount()
@@ -330,7 +346,7 @@ export function createSourceConnectionsModel(initial: SourceConnectionsInput) {
     if (rule === 'off') update(outsideKind)
     if (rule === 'include') update(current.filter(row => !matchesKind(row) || row.scope !== 'all'))
     if (rule === 'all' || rule === 'exclude') {
-      const wildcard = { ...(old ?? dingTalkWildcard(profile, kind)) }
+      const wildcard = { ...(old ?? dingTalkWildcard(profile, kind, current)) }
       if (rule === 'all') delete wildcard.excludedResources
       update([...outsideKind, wildcard])
     }
@@ -350,7 +366,7 @@ export function createSourceConnectionsModel(initial: SourceConnectionsInput) {
     const all = ['group', 'direct'].map(kind => {
       const previous = account.find(row => row.kind === kind && row.scope === 'all')
       const item: StandInSourceConnection = {
-        ...(previous ?? dingTalkWildcard(profile, kind)),
+        ...(previous ?? dingTalkWildcard(profile, kind, current)),
         name:
           kind === 'group'
             ? input.allMessagesLabel

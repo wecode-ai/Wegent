@@ -2003,7 +2003,11 @@ impl RuntimeWorkRpcHandler {
         )?;
         // An owner's answer may start a new turn in an already authorized task.
         // Keep that task's grant without treating the answer as a new owner request.
-        let use_saved_stand_in_permissions = matches!(owner_message, Some(OwnerMessage::Direct))
+        let has_saved_stand_in_permissions = link_for_send
+            .and_then(super::stand_in_task_permissions::task_permissions)
+            .is_some();
+        let use_saved_stand_in_permissions = has_saved_stand_in_permissions
+            || matches!(owner_message, Some(OwnerMessage::Direct))
             || (matches!(owner_message, Some(OwnerMessage::Interrupt)) && !reply_input)
             || role_retry_attempt.is_some();
         let turn = SpawnTurnRequest {

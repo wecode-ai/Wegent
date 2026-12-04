@@ -293,6 +293,7 @@ impl RuntimeWorkRpcHandler {
         &self,
         payload: Value,
         retry: bool,
+        initial_permissions: Option<crate::protocol::StandInTaskPermissions>,
     ) -> Result<Value, AppIpcError> {
         // These large futures must not inflate every enclosing stand-in state
         // machine and exhaust Windows worker stacks during nested polling.
@@ -314,7 +315,12 @@ impl RuntimeWorkRpcHandler {
                 }
             }
         }
-        Box::pin(self.dispatch_stand_in_conversation(payload, false)).await
+        Box::pin(self.dispatch_stand_in_conversation_with_permissions(
+            payload,
+            false,
+            initial_permissions,
+        ))
+        .await
     }
 
     pub(super) async fn execute_stand_in_task(
@@ -501,7 +507,9 @@ impl RuntimeWorkRpcHandler {
         }
         // A binding reserves ownership, not completion. Keep it on failure so
         // reconciliation can resume the same task without a compensating DELETE.
-        self.dispatch_stand_in_task(payload, retry).await?;
+        let initial_permissions = Some(crate::protocol::StandInTaskPermissions::from_role(config));
+        self.dispatch_stand_in_task(payload, retry, initial_permissions)
+            .await?;
         self.record_stand_in_issue_wakeup(&task_id, binding);
         if config["projectStore"] != super::stand_in_personal_issues::INDEPENDENT {
             self.accept_stand_in_assignment(config, issue, binding)
