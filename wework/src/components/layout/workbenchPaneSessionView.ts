@@ -90,6 +90,7 @@ export function createPaneSessionView(
     attachments: attachmentState.attachments,
     uploadingFiles: attachmentState.uploadingFiles,
     attachmentErrors: attachmentState.errors,
+    isAttachmentReadyToSend: attachmentState.isAttachmentReadyToSend,
     dismissAttachmentError,
     handleFileSelect,
     removeAttachment,

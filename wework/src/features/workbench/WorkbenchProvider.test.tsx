@@ -20161,4 +20161,192 @@ describe('WorkbenchProvider runtime tasks', () => {
       'stale runtime a output'
     )
   })
+
+  test('shows pending message in blank split pane while prepareRuntimeModel is blocked and handles cancellation, failure, and handoff', async () => {
+    let prepareDeferred = deferred<boolean>()
+    const prepareRuntimeModel = vi.fn(() => prepareDeferred.promise)
+    const createRuntimeTask = vi.fn(async request => ({
+      accepted: true,
+      deviceId: 'device-1',
+      taskId: request.taskId,
+      workspacePath: '/workspace/project-alpha',
+      runtime: 'codex' as const,
+    }))
+    const runtimeWorkApi = createRuntimeWorkApiMock({
+      prepareRuntimeModel,
+      createRuntimeTask,
+      getRuntimeTranscript: vi.fn().mockResolvedValue({
+        taskId: 'runtime-left',
+        workspacePath: '/workspace/project-alpha',
+        runtime: 'codex',
+        messages: [],
+      }),
+      listRuntimeWork: vi.fn().mockResolvedValue(
+        createRuntimeWork({
+          projects: [
+            {
+              project: { id: 7, name: 'Wegent' },
+              deviceWorkspaces: [
+                {
+                  id: 22,
+                  projectId: 7,
+                  deviceId: 'device-1',
+                  deviceName: 'Project Device',
+                  deviceStatus: 'online',
+                  workspacePath: '/workspace/project-alpha',
+                  mapped: true,
+                  available: true,
+                  tasks: [
+                    {
+                      taskId: 'runtime-left',
+                      workspacePath: '/workspace/project-alpha',
+                      title: 'Left active task',
+                      runtime: 'codex',
+                      running: false,
+                      continuable: true,
+                    },
+                  ],
+                },
+              ],
+              totalTasks: 1,
+            },
+          ],
+        })
+      ),
+    })
+    const services = createWorkbenchServices({
+      deviceApi: {
+        listDevices: vi.fn().mockResolvedValue([createDevice({ device_type: 'local' })]),
+      } as Partial<WorkbenchServices['deviceApi']> as WorkbenchServices['deviceApi'],
+      runtimeWorkApi: runtimeWorkApi as WorkbenchServices['runtimeWorkApi'],
+    })
+
+    function SplitBlankPrepareProbe() {
+      const workbench = useWorkbench()
+      const leftTask: RuntimeTaskAddress = {
+        deviceId: 'device-1',
+        taskId: 'runtime-left',
+        workspacePath: '/workspace/project-alpha',
+        runtime: 'codex',
+      }
+      const leftPane = useWorkbenchPaneSession({
+        currentRuntimeTask: leftTask,
+        scopeKey: 'runtime:device-1:runtime-left',
+        debugSnapshotEnabled: false,
+      })
+      const blankPane = useWorkbenchPaneSession({
+        currentRuntimeTask: null,
+        scopeKey: 'blank:1',
+        debugSnapshotEnabled: false,
+      })
+      return (
+        <div>
+          <span data-testid="left-messages">
+            {leftPane.messages.map(m => `${m.id}:${m.status}:${m.content}`).join('|')}
+          </span>
+          <span data-testid="left-error">{leftPane.error ?? ''}</span>
+          <span data-testid="blank-messages">
+            {blankPane.messages.map(m => `${m.status}:${m.content}`).join('|')}
+          </span>
+          <span data-testid="blank-message-ids">{blankPane.messages.map(m => m.id).join('|')}</span>
+          <span data-testid="blank-sending">{blankPane.sending ? 'sending' : 'idle'}</span>
+          <span data-testid="blank-waiting">
+            {blankPane.waitingForAssistant ? 'waiting' : 'idle'}
+          </span>
+          <span data-testid="blank-input">{blankPane.getInput()}</span>
+          <span data-testid="blank-error">{blankPane.error ?? ''}</span>
+          <button
+            type="button"
+            onClick={() => {
+              void workbench.openRuntimeTask(leftTask)
+            }}
+          >
+            open left task
+          </button>
+          <button type="button" onClick={() => workbench.selectStandaloneDevice('device-1')}>
+            select device
+          </button>
+          <button type="button" onClick={() => blankPane.setInput('Blank prompt during prepare')}>
+            set blank input
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              blankPane.setInput('Newer blank draft while blocked')
+              blankPane.onDraftEdit()
+            }}
+          >
+            edit newer blank draft
+          </button>
+          <button type="button" onClick={() => void blankPane.send()}>
+            send blank
+          </button>
+        </div>
+      )
+    }
+
+    renderWorkbench(<SplitBlankPrepareProbe />, services)
+    await waitFor(() => expect(runtimeWorkApi.listRuntimeWork).toHaveBeenCalledTimes(1))
+    await userEvent.click(screen.getByText('select device'))
+    await userEvent.click(screen.getByText('open left task'))
+    await waitFor(() => expect(runtimeWorkApi.getRuntimeTranscript).toHaveBeenCalled())
+
+    // 1. Blocked prepareRuntimeModel: draft clears, pending message is immediately visible in blank pane.
+    await userEvent.click(screen.getByText('set blank input'))
+    await userEvent.click(screen.getByText('send blank'))
+    await waitFor(() => expect(prepareRuntimeModel).toHaveBeenCalledTimes(1))
+    expect(createRuntimeTask).not.toHaveBeenCalled()
+    expect(screen.getByTestId('blank-input')).toHaveTextContent('')
+    expect(screen.getByTestId('blank-sending')).toHaveTextContent('sending')
+    expect(screen.getByTestId('blank-waiting')).toHaveTextContent('waiting')
+    expect(screen.getByTestId('blank-messages')).toHaveTextContent(
+      'pending:Blank prompt during prepare'
+    )
+    expect(screen.getByTestId('left-messages')).toHaveTextContent('')
+
+    // 2. Cancelled prepareRuntimeModel (false): pending message clears, draft restores, error scopes to blank pane.
+    await act(async () => {
+      prepareDeferred.resolve(false)
+    })
+    await waitFor(() => expect(screen.getByTestId('blank-sending')).toHaveTextContent('idle'))
+    expect(createRuntimeTask).not.toHaveBeenCalled()
+    expect(screen.getByTestId('blank-messages')).toHaveTextContent('')
+    expect(screen.getByTestId('blank-waiting')).toHaveTextContent('idle')
+    expect(screen.getByTestId('blank-input')).toHaveTextContent('Blank prompt during prepare')
+    expect(screen.getByTestId('blank-error').textContent).not.toBe('')
+    expect(screen.getByTestId('left-error')).toHaveTextContent('')
+
+    // 3. Rejected prepareRuntimeModel while user edited a newer draft: pending message clears, newer draft preserved.
+    prepareDeferred = deferred<boolean>()
+    await userEvent.click(screen.getByText('send blank'))
+    await waitFor(() => expect(prepareRuntimeModel).toHaveBeenCalledTimes(2))
+    expect(screen.getByTestId('blank-messages')).toHaveTextContent(
+      'pending:Blank prompt during prepare'
+    )
+    await userEvent.click(screen.getByText('edit newer blank draft'))
+    await act(async () => {
+      prepareDeferred.reject(new Error('Model catalog sync failed'))
+    })
+    await waitFor(() => expect(screen.getByTestId('blank-sending')).toHaveTextContent('idle'))
+    expect(screen.getByTestId('blank-messages')).toHaveTextContent('')
+    expect(screen.getByTestId('blank-input')).toHaveTextContent('Newer blank draft while blocked')
+    expect(screen.getByTestId('blank-error')).toHaveTextContent('Model catalog sync failed')
+
+    // 4. Successful prepareRuntimeModel: hands off same optimistic message id to created task and clears draftMessages.
+    prepareDeferred = deferred<boolean>()
+    await userEvent.click(screen.getByText('send blank'))
+    await waitFor(() => expect(prepareRuntimeModel).toHaveBeenCalledTimes(3))
+    const pendingMessageId = screen.getByTestId('blank-message-ids').textContent
+    expect(pendingMessageId).toMatch(/^runtime-local-pane-/)
+    expect(screen.getByTestId('blank-messages')).toHaveTextContent(
+      'pending:Newer blank draft while blocked'
+    )
+    await act(async () => {
+      prepareDeferred.resolve(true)
+    })
+    await waitFor(() => expect(createRuntimeTask).toHaveBeenCalledTimes(1))
+    expect(createRuntimeTask.mock.calls[0]?.[0]?.clientUserMessageId).toBe(pendingMessageId)
+    await waitFor(() => expect(screen.getByTestId('blank-sending')).toHaveTextContent('idle'))
+    expect(screen.getByTestId('blank-messages')).toHaveTextContent('')
+  })
 })
