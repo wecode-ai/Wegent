@@ -7,11 +7,17 @@ use sha2::{Digest, Sha256};
 pub(super) struct AssistantAdmissions {
     ids: BTreeSet<String>,
     signature: Option<IndexFileSignature>,
+    directory_view_invalid: bool,
 }
 
 impl AssistantAdmissions {
     pub(super) fn changed_on_disk(&self, index_path: &Path) -> bool {
-        self.signature != index_file_signature(&admission_dir(index_path))
+        self.directory_view_invalid
+            || self.signature != index_file_signature(&admission_dir(index_path))
+    }
+
+    pub(super) fn invalidate_directory_view(&mut self) {
+        self.directory_view_invalid = true;
     }
 }
 
@@ -32,23 +38,16 @@ impl RuntimeWorkStore {
         let origin = &child.runtime_handle["origin"];
         let parent_id = origin["sourceTaskId"].as_str().ok_or_else(denied)?;
         let device = origin["deviceId"].as_str().ok_or_else(denied)?;
-        let user = &origin["userId"];
-        let permissions =
-            super::super::stand_in_task_permissions::task_permissions(&child).ok_or_else(denied)?;
-
-        self.refresh_index_from_disk_if_changed();
+        self.refresh_task_from_disk(parent_id);
         let _write = self
             .write_lock
             .lock()
             .map_err(|_| write_failed(poisoned()))?;
         let mut index = self.index.lock().map_err(|_| write_failed(poisoned()))?;
         let allowed = index.tasks.get(parent_id).is_some_and(|parent| {
-            parent.runtime_handle["origin"]["userId"] == *user
-                && super::super::stand_in_task_permissions::assistant_child_creation_allowed(
-                    parent, device,
-                )
-                && super::super::stand_in_task_permissions::task_permissions(parent)
-                    == Some(permissions)
+            super::super::stand_in_task_permissions::assistant_child_initial_authorized(
+                &child, parent, device,
+            )
         });
         if !allowed {
             return Err(denied());
@@ -76,7 +75,9 @@ impl RuntimeWorkStore {
         )
         .map_err(write_failed)?;
         admissions.ids.insert(child.local_task_id.clone());
-        admissions.signature = index_file_signature(&directory);
+        // Publishing one record cannot establish the state of the whole
+        // directory when another Runtime may also be admitting children.
+        admissions.invalidate_directory_view();
         self.enqueue_stand_in(super::super::stand_in_telemetry::snapshot(&child));
         index.insert_task(child);
         drop(index);
@@ -84,6 +85,80 @@ impl RuntimeWorkStore {
         drop(_write);
         self.flush_stand_in();
         Ok(())
+    }
+
+    pub(super) fn refresh_assistant_admission(&self, id: &str) {
+        // A keyed read must never scan a peer's pending admissions.
+        if self
+            .index
+            .lock()
+            .ok()
+            .is_some_and(|index| index.tasks.contains_key(id))
+        {
+            return;
+        }
+        let Some(task) = fs::read(admission_path(&self.index_path, id))
+            .ok()
+            .and_then(|data| serde_json::from_slice::<PersistedRuntimeTask>(&data).ok())
+            .filter(|task| task.local_task_id == id)
+        else {
+            return;
+        };
+        let Ok(mut index) = self.index.lock() else {
+            return;
+        };
+        if !index.tasks.contains_key(id) {
+            if let Ok(mut state) = self.assistant_admissions.lock() {
+                state.ids.insert(id.to_owned());
+                index.insert_task(task.into_runtime());
+            }
+        }
+    }
+
+    pub(crate) fn can_start_assistant_child(&self, id: &str, device: &str) -> bool {
+        let Some(parent) = self
+            .read_task(id, |child| {
+                child.runtime_handle["origin"]["sourceTaskId"]
+                    .as_str()
+                    .map(str::to_owned)
+            })
+            .flatten()
+        else {
+            return false;
+        };
+        self.refresh_task_from_disk(&parent);
+        self.index.lock().ok().is_some_and(|index| {
+            index
+                .tasks
+                .get(id)
+                .zip(index.tasks.get(&parent))
+                .is_some_and(|(child, parent)| {
+                    super::super::stand_in_task_permissions::assistant_child_initial_authorized(
+                        child, parent, device,
+                    )
+                })
+        })
+    }
+
+    pub(crate) fn pending_assistant_child_starts(&self) -> Vec<String> {
+        self.index
+            .lock()
+            .ok()
+            .map(|index| {
+                index
+                    .tasks
+                    .iter()
+                    .filter(|(_, link)| {
+                        link.thread_id.is_none()
+                            && !matches!(link.status.as_str(), "archived" | "cancelled")
+                            && link.runtime_handle
+                                [super::super::stand_in_task_permissions::ASSISTANT_CHILD_INITIAL]
+                                .is_object()
+                    })
+                    .map(|(id, _)| id.clone())
+                    .collect()
+            })
+            .unwrap_or_default()
     }
 
     // The writer lock is held, and the snapshot already includes every pending
@@ -208,6 +283,34 @@ mod tests {
         );
         assert!(store.get_task("child").is_none());
         assert!(!admission_path(store.index_path(), "child").exists());
+    }
+
+    #[test]
+    fn keyed_assistant_child_read_only_loads_the_requested_peer_record() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("index.json");
+        let writer = RuntimeWorkStore::new(path.clone());
+        writer.upsert_task(delegated_task("parent", "owner"));
+        let reader = RuntimeWorkStore::new(path);
+        writer
+            .admit_assistant_child(delegated_task("first", "parent"))
+            .unwrap();
+        writer
+            .admit_assistant_child(delegated_task("second", "parent"))
+            .unwrap();
+        assert!(reader.get_task("first").is_some());
+        assert!(reader.read_loaded_task("second", |_| ()).is_none());
+        assert!(reader.get_task("second").is_some());
+
+        let peer = RuntimeWorkStore::new(writer.index_path().to_path_buf());
+        writer
+            .admit_assistant_child(delegated_task("third", "parent"))
+            .unwrap();
+        peer.admit_assistant_child(delegated_task("fourth", "parent"))
+            .unwrap();
+        assert!(peer.read_loaded_task("third", |_| ()).is_none());
+        peer.refresh_index_from_disk_if_changed();
+        assert!(peer.read_loaded_task("third", |_| ()).is_some());
     }
 
     #[test]

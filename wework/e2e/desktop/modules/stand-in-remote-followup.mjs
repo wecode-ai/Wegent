@@ -10,7 +10,8 @@ import { readMcpToolOutput } from './mcp-tool-results.mjs'
 import { until } from './plugin-regression-fixture.mjs'
 import { runtimeTranscriptBlocks } from './runtime-transcript-evidence.mjs'
 
-const first = '在云机器上执行 pwd，告诉我工作目录，并用 wework_control 创建子任务，让它继续创建孙任务。'
+const first =
+  '在云机器上执行 pwd，告诉我工作目录，并用 wework_control 创建子任务，让它继续创建孙任务。'
 const next = '再帮我执行下 ls。'
 const firstWork = 'REMOTE_FOLLOWUP_WORK_PWD'
 const nextWork = 'REMOTE_FOLLOWUP_WORK_LS'
@@ -19,6 +20,7 @@ const childDone = 'REMOTE_FOLLOWUP_CONTROL_CHILD_DONE'
 const childCall = 'remote-control-child'
 const grandchildWork = 'REMOTE_FOLLOWUP_CONTROL_GRANDCHILD_WORK'
 const grandchildDone = 'REMOTE_FOLLOWUP_CONTROL_GRANDCHILD_DONE'
+const grandchildReported = 'REMOTE_FOLLOWUP_CONTROL_GRANDCHILD_REPORTED'
 const firstDone = 'REMOTE_FOLLOWUP_PWD_DONE'
 const nextDone = 'REMOTE_FOLLOWUP_LS_DONE'
 
@@ -49,6 +51,25 @@ export function standInRemoteFollowup(deviceId) {
   }
 
   function model(body, latest) {
+    if (latest.includes('Wework delegated task result:')) {
+      if (grandchildTaskId && latest.includes(`taskId=${grandchildTaskId},`)) {
+        const id = 'remote-grandchild-result'
+        if (!requestContainsToolOutput(body, id)) {
+          return mcpToolRequestEvents(body, {
+            toolName: 'read_task',
+            directToolName: 'mcp__wework_stand_in__read_task',
+            argumentsValue: { taskId: grandchildTaskId },
+            toolCallId: id,
+            searchCallId: `${id}-search`,
+          }).events
+        }
+        assert.ok(readMcpToolOutput(body, id).includes(grandchildDone))
+        return [assistantMessage(`${childDone} ${grandchildReported}`)]
+      }
+      if (childTaskId && latest.includes(`taskId=${childTaskId},`)) {
+        return [assistantMessage(firstDone)]
+      }
+    }
     if (latest.includes('An assistant task on the selected device has finished.')) {
       if (!taskId || !latest.includes(taskId)) return null
       assert.match(latest, /REMOTE_FOLLOWUP_(PWD|LS)_DONE/)
@@ -137,12 +158,14 @@ export function standInRemoteFollowup(deviceId) {
             const transcript = await remote('runtime.tasks.transcript', { taskId })
             return runtimeTranscriptBlocks(transcript)
               .map(block => block.render_payload)
-              .find(payload =>
-                payload?.interactionStatus === 'pending' &&
-                payload.questions?.some(question =>
-                  question.id.startsWith('mcp_tool_call_approval_') &&
-                  question.question.includes('create_conversation')
-                )
+              .find(
+                payload =>
+                  payload?.interactionStatus === 'pending' &&
+                  payload.questions?.some(
+                    question =>
+                      question.id.startsWith('mcp_tool_call_approval_') &&
+                      question.question.includes('create_conversation')
+                  )
               )
           },
           Boolean,
@@ -174,8 +197,12 @@ export function standInRemoteFollowup(deviceId) {
         'The child task must request native confirmation to create its own child'
       )
       await waitForReply(firstDone)
-      const original = await read()
-      assert.equal(original.status, 'done')
+      const original = await until(
+        read,
+        task => task.status === 'done',
+        'The cloud task must settle before continuation',
+        timeoutMs
+      )
       assert.deepEqual(original.runtimeHandle.taskPermissions, permissions)
       const verifyDescendant = async (descendantId, parentId, completion) => {
         const { task } = await until(
@@ -196,6 +223,15 @@ export function standInRemoteFollowup(deviceId) {
       }
       await verifyDescendant(childTaskId, taskId, childDone)
       await verifyDescendant(grandchildTaskId, childTaskId, grandchildDone)
+      await until(
+        () => remote('runtime.tasks.transcript', { taskId: childTaskId }),
+        transcript =>
+          transcript.messages.some(
+            message => message.role === 'assistant' && message.content.includes(grandchildReported)
+          ),
+        'The direct parent must receive the result and read the finished child transcript',
+        timeoutMs
+      )
       assert.ok(original.threadId, 'The first cloud shell turn must persist a thread')
       assert.ok(
         ['user', 'group', 'public'].includes(original.runtimeHandle.modelSelection?.modelType),
@@ -203,8 +239,12 @@ export function standInRemoteFollowup(deviceId) {
       )
       await send(next)
       await waitForReply(nextDone)
-      const resumed = await read()
-      assert.equal(resumed.status, 'done')
+      const resumed = await until(
+        read,
+        task => task.status === 'done',
+        'The continued cloud task must settle',
+        timeoutMs
+      )
       assert.ok(resumed.runtimeHandle.lastTurnId)
       assert.notEqual(
         resumed.runtimeHandle.lastTurnId,

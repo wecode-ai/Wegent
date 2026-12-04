@@ -1185,6 +1185,7 @@ fn runtime_handle_list_payload_key(key: &str) -> bool {
             | "cloudTranscript"
             | "collaborationMemberRuntimeProfiles"
             | "personalPipeline"
+            | "assistantChildInitial"
             | "messages"
             | "userMessagePresentations"
             | "cachedMessage"

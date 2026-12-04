@@ -1892,6 +1892,18 @@ impl RuntimeWorkRpcHandler {
             self.reject_stand_in_schedule_turn(&turn.request, &turn.local_task_id, error);
             return None;
         }
+        if let Err(error) = self.validate_assistant_child_first_turn(&turn) {
+            self.with_reservation_owner(&turn.local_task_id, turn.reservation_owner(), || {
+                self.retain_failed_assistant_child_start(&turn.local_task_id, &error);
+            });
+            let handler = self.clone();
+            tokio::spawn(async move {
+                handler
+                    .finish_prepared_command(&turn, command_journal::CommandState::Failed)
+                    .await;
+            });
+            return None;
+        }
         let permission_source = StandInPermissionSource::from_queued_request(&turn.request);
         let use_saved_stand_in_permissions = permission_source
             != StandInPermissionSource::SourcePolicy

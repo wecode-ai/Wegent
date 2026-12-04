@@ -50,6 +50,7 @@ const PERSISTED_RUNTIME_HANDLE_KEYS: &[&str] = &[
     "origin",
     super::stand_in_task_permissions::TASK_PERMISSIONS,
     super::stand_in_task_permissions::ASSISTANT_CHILD_CREATION,
+    super::stand_in_task_permissions::ASSISTANT_CHILD_INITIAL,
     "standInOwnerRequest",
     OWNER_STOPPED_THROUGH,
     "standInResult",
@@ -737,7 +738,7 @@ impl RuntimeWorkStore {
         local_task_id: &str,
         read: impl FnOnce(&RuntimeTaskLink) -> T,
     ) -> Option<T> {
-        self.refresh_index_from_disk_if_changed();
+        self.refresh_task_from_disk(local_task_id);
         self.read_loaded_task(local_task_id, read)
     }
 
@@ -755,7 +756,7 @@ impl RuntimeWorkStore {
         local_task_id: &str,
         read: impl FnOnce(&RuntimeTaskLink) -> T,
     ) -> Option<T> {
-        self.refresh_index_from_disk_if_changed();
+        self.refresh_task_from_disk(local_task_id);
         let index = self.index.lock().ok()?;
         let task = index.tasks.get(local_task_id)?;
         let now_ms = current_time_ms();
@@ -1131,12 +1132,23 @@ impl RuntimeWorkStore {
         self.compact_assistant_admissions();
     }
 
+    fn refresh_task_from_disk(&self, task_id: &str) {
+        self.refresh_index_state(false);
+        self.refresh_assistant_admission(task_id);
+    }
+
     pub(super) fn refresh_index_from_disk_if_changed(&self) {
+        self.refresh_index_state(true);
+    }
+
+    fn refresh_index_state(&self, include_admissions: bool) {
         let admissions_changed = || {
-            self.assistant_admissions
-                .lock()
-                .ok()
-                .is_some_and(|admissions| admissions.changed_on_disk(&self.index_path))
+            include_admissions
+                && self
+                    .assistant_admissions
+                    .lock()
+                    .ok()
+                    .is_some_and(|admissions| admissions.changed_on_disk(&self.index_path))
         };
         let snapshot_changed = |current| {
             self.index_signature
@@ -1161,10 +1173,14 @@ impl RuntimeWorkStore {
                 merge_persisted_index(&mut index, persisted);
             }
             if let Ok(mut admissions) = self.assistant_admissions.lock() {
-                *admissions = assistant_admissions::restore_assistant_admissions(
-                    &self.index_path,
-                    &mut index,
-                );
+                if include_admissions {
+                    *admissions = assistant_admissions::restore_assistant_admissions(
+                        &self.index_path,
+                        &mut index,
+                    );
+                } else if snapshot_changed {
+                    admissions.invalidate_directory_view();
+                }
             }
         }
         if snapshot_changed {

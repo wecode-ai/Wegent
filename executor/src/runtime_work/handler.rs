@@ -135,6 +135,7 @@ mod bounded_history;
 mod claude_turns;
 mod codex_accounts;
 pub(crate) use codex_accounts::read_codex_auth_status;
+mod assistant_child_lifecycle;
 mod codex_config;
 mod collection;
 mod command_items;
@@ -585,6 +586,7 @@ pub struct RuntimeWorkRpcHandler {
     claude_process_engine: AgentProcessEngine,
     codex_runtime_proxy_config: Arc<AsyncMutex<CodexRuntimeProxyConfig>>,
     startup_recovery_deferred: Arc<AtomicBool>,
+    assistant_child_recovery: Arc<Mutex<Vec<String>>>,
     bundled_plugin_marketplace_reconciliation: Arc<AsyncMutex<()>>,
     event_tx: Option<broadcast::Sender<Value>>,
     next_execution_id: Arc<AtomicU64>,
@@ -1175,6 +1177,7 @@ impl RuntimeWorkRpcHandler {
                 CodexRuntimeProxyConfig::default(),
             )),
             startup_recovery_deferred: Arc::new(AtomicBool::new(false)),
+            assistant_child_recovery: Arc::new(Mutex::new(store.pending_assistant_child_starts())),
             bundled_plugin_marketplace_reconciliation: Arc::new(AsyncMutex::new(())),
             event_tx,
             next_execution_id: Arc::new(AtomicU64::new(1)),

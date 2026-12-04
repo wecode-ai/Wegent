@@ -44,13 +44,43 @@ impl RuntimeWorkRpcHandler {
             Some(key) => deterministic_task_id(&device, key),
             None => format!("runtime-{}", uuid::Uuid::new_v4()),
         };
+        let child_gate = permissions
+            .is_some()
+            .then(|| self.task_send_gate(&format!("assistant-child:{task}")));
+        let _child_guard = match child_gate.as_ref() {
+            Some(gate) => Some(gate.lock().await),
+            None => None,
+        };
         let backend_owned = device != self.device_id;
         let fingerprint = creation_fingerprint(&device, &args);
         if let Some(key) = request_key.as_deref() {
             if let Some(existing) =
                 self.creation_journal_begin(&device, &task, key, &fingerprint)?
             {
-                return Ok(existing);
+                if permissions.is_none() || existing["accepted"] == true {
+                    return Ok(existing);
+                }
+                if let Some(child) = self.local_task_link(&task) {
+                    if child.runtime_handle["origin"]["sourceTaskId"] != context.task_id
+                        || !super::super::assistant_child_lifecycle::has_initial_intent(&child)
+                    {
+                        return Ok(existing);
+                    }
+                    let mut receipt = self.resume_assistant_child_initial(&child).await?;
+                    receipt["conversation_id"] =
+                        json!(workbench_control::conversation_id(&device, &task));
+                    receipt["device_id"] = json!(device);
+                    receipt["duplicate"] = json!(true);
+                    self.creation_journal_status(&device, key, "accepted", Some(receipt.clone()))?;
+                    return Ok(receipt);
+                }
+                if self.queue_restore_failed || self.has_assistant_child_command(&task) {
+                    return Ok(existing);
+                }
+                // The task gate excludes another creator. With neither a child
+                // nor a command on disk, the interrupted intent can be retried.
+                self.creation_journal_remove(&device, key)?;
+                self.creation_journal_begin(&device, &task, key, &fingerprint)?;
             }
         }
         let prepared = async {

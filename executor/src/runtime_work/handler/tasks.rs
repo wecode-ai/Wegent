@@ -861,8 +861,14 @@ impl RuntimeWorkRpcHandler {
             link.runtime_handle["personalRuntimeControl"] = json!(true);
         }
         if matches!(input, TaskStartInput::AssistantChild) {
-            link.runtime_handle
-                [super::super::stand_in_task_permissions::ASSISTANT_CHILD_CREATION] = json!(true);
+            use super::super::stand_in_task_permissions::{
+                ASSISTANT_CHILD_CREATION, ASSISTANT_CHILD_INITIAL,
+            };
+            super::assistant_child_lifecycle::stamp_initial_command(&local_task_id, &mut request);
+            link.runtime_handle[ASSISTANT_CHILD_CREATION] = json!(true);
+            link.runtime_handle[ASSISTANT_CHILD_INITIAL] = json!({
+                "subtaskId":request.subtask_id, "prompt":request.prompt,
+            });
         }
         store_runtime_execution_request(&mut link.runtime_handle, &request);
         apply_runtime_profile_handle(&mut link.runtime_handle, &payload);

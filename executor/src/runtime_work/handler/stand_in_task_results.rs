@@ -270,6 +270,22 @@ impl RuntimeWorkRpcHandler {
         let role_branch = &origin["roleDelegation"];
         let role_task = role_branch.is_object();
         let routine_branch = role_branch.get("routineIssueOperation").is_some();
+        let assistant_child = child.runtime_handle
+            [super::super::stand_in_task_permissions::ASSISTANT_CHILD_CREATION]
+            == true;
+        if assistant_child
+            && !parent.as_ref().is_some_and(|parent| {
+                parent.thread_id.is_some()
+                    && parent.interaction_status.is_none()
+                    && super::super::stand_in_task_permissions::assistant_child_of(
+                        child,
+                        parent,
+                        &self.device_id,
+                    )
+            })
+        {
+            return None;
+        }
         if role_task {
             let store = LocalTaskStore::open(self.task_store_path.as_ref()).ok()?;
             let role_request = store
@@ -369,6 +385,7 @@ impl RuntimeWorkRpcHandler {
                     &super::stand_in_conversations::conversation_task_id(user, recipient_role),
                 );
         if !role_task
+            && !assistant_child
             && !source_parent
             && !prospective_report
             && !self.matches_identity_conversation(user, recipient_role, &scope, source)
@@ -376,6 +393,7 @@ impl RuntimeWorkRpcHandler {
             return None;
         }
         if !role_task
+            && !assistant_child
             && !source_parent
             && parent.as_ref().is_some_and(|parent| {
                 parent.status == "archived"
@@ -411,7 +429,7 @@ impl RuntimeWorkRpcHandler {
         let manual = source_parent && request["origin"]["manual"] == true;
         Some(
             json!({"taskId":source,"userId":user,"roleId":recipient_role,"message":message,"executionRequest":request,
-            "commandId":command,"clientUserMessageId":command,"queueIfBusy":true,"automaticStandIn":source_parent || role_task,"manualStandInConfirmation":manual,
+            "commandId":command,"clientUserMessageId":command,"queueIfBusy":true,"automaticStandIn":source_parent || role_task || assistant_child,"manualStandInConfirmation":manual,
             "userMessagePresentation":{"content":format!("委派任务「{}」已结束（{}）",child.title,status),"source":{"source":"stand_in_activity","taskId":child.local_task_id}}}),
         )
     }
@@ -503,6 +521,29 @@ impl RuntimeWorkRpcHandler {
                 {
                     log_executor_event(
                         "stand-in result delivery not accepted",
+                        &[("task_id", child.local_task_id), ("error", error.code)],
+                    );
+                }
+                continue;
+            }
+            if child.runtime_handle
+                [super::super::stand_in_task_permissions::ASSISTANT_CHILD_CREATION]
+                == true
+            {
+                let gate = self.task_send_gate(&child.local_task_id);
+                let _guard = gate.lock().await;
+                let Some(current) = self.local_task_link(&child.local_task_id) else {
+                    continue;
+                };
+                let Some(current_payload) = self.stand_in_result_delivery(&current) else {
+                    continue;
+                };
+                if let Err(error) = self
+                    .deliver_local_role_result(&child.local_task_id, current_payload)
+                    .await
+                {
+                    log_executor_event(
+                        "assistant child result not accepted",
                         &[("task_id", child.local_task_id), ("error", error.code)],
                     );
                 }
