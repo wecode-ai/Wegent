@@ -42,7 +42,7 @@ pub(super) fn remove_existing_worktree(
     }
     validated?;
     if automatic
-        && (!git_output(path, &["diff", "--cached", "--name-only", "--"], None)?.is_empty()
+        && (has_staged_changes(path)?
             || git_output(
                 path,
                 &["ls-files", "--others", "--exclude-standard", "-z"],
@@ -93,6 +93,41 @@ pub(super) fn remove_existing_worktree(
     measure_stage(&worktree_id, "delete_remove_git_worktree", || {
         remove_checkout(record)
     })
+}
+
+fn has_staged_changes(path: &Path) -> Result<bool, String> {
+    let output = git_workspace_command(path, &["diff", "--cached", "--quiet", "--"], None)
+        .output()
+        .map_err(|error| error.to_string())?;
+    match output.status.code() {
+        Some(0) => Ok(false),
+        Some(1) => Ok(true),
+        _ => command_result(output).map(|_| false),
+    }
+}
+
+fn checkout_uses_crlf(path: &Path) -> Result<(bool, bool), String> {
+    let common_dir = git_common_dir(path)?;
+    let config = |key| {
+        let output = git_common_dir_command(&common_dir)
+            .args(["config", "--get", key])
+            .output()
+            .map_err(|error| error.to_string())?;
+        if output.status.code() == Some(1) {
+            return Ok(String::new());
+        }
+        command_result(output)
+    };
+    let autocrlf = config("core.autocrlf")?.to_ascii_lowercase();
+    let auto = matches!(autocrlf.as_str(), "true" | "yes" | "on" | "1");
+    let text = auto
+        || (autocrlf != "input"
+            && match config("core.eol")?.to_ascii_lowercase().as_str() {
+                "crlf" => true,
+                "" | "native" => cfg!(windows),
+                _ => false,
+            });
+    Ok((auto, text))
 }
 
 fn checkout_has_transforms(path: &Path, snapshot_dir: &Path) -> Result<bool, String> {
@@ -152,9 +187,15 @@ pub(super) fn checkout_matches_snapshot(
     commit: &str,
     snapshot_dir: &Path,
 ) -> Result<bool, String> {
-    if !git_output(path, &["diff", "--cached", "--name-only", "--"], None)?.is_empty()
-        || checkout_has_transforms(path, snapshot_dir)?
+    let parent = format!("{commit}^");
+    let heads = git_output(path, &["rev-parse", "HEAD", &parent], None)?;
+    if !heads
+        .split_once('\n')
+        .is_some_and(|(head, parent)| head == parent)
     {
+        return Ok(false);
+    }
+    if has_staged_changes(path)? || checkout_has_transforms(path, snapshot_dir)? {
         return Ok(false);
     }
     let tree = git_workspace_command(path, &["ls-tree", "-rz", commit], None)
@@ -246,7 +287,26 @@ pub(super) fn checkout_matches_snapshot(
         index_path.to_str().ok_or("Invalid snapshot index path")?,
     )];
     git_output(path, &["read-tree", commit], Some(&envs))?;
-    Ok(git_output(path, &["ls-files", "--others", "-z"], Some(&envs))?.is_empty())
+    if !git_output(path, &["ls-files", "--others", "-z"], Some(&envs))?.is_empty() {
+        return Ok(false);
+    }
+    let (auto, text) = checkout_uses_crlf(path)?;
+    if !text {
+        return Ok(true);
+    }
+    let eol = git_output(path, &["ls-files", "--eol", "-z"], Some(&envs))?;
+    Ok(!eol.split('\0').any(|entry| {
+        let Some((info, _)) = entry.split_once('\t') else {
+            return false;
+        };
+        let mut fields = info.split_ascii_whitespace();
+        matches!(fields.next(), Some("i/lf" | "i/mixed"))
+            && match fields.nth(1) {
+                Some("attr/-text") => false,
+                Some("attr/") => auto,
+                _ => true,
+            }
+    }))
 }
 
 fn is_orphaned_worktree_residue(record: &ManagedWorktree, path: &Path) -> bool {

@@ -168,6 +168,23 @@ fn atomic_write_cleans_up_temp_file_after_replace_failure() {
 }
 
 #[test]
+fn worktree_cleanup_retries_an_unreadable_index_with_the_same_signature() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = RuntimeWorkStore::new(directory.path().join("index.json"));
+    store
+        .try_upsert_task(RuntimeTaskLink::new_pending(
+            "task".into(),
+            directory.path().to_string_lossy().into_owned(),
+            "Task".into(),
+        ))
+        .unwrap();
+    store.index_file.lock().unwrap().readable = false;
+
+    assert!(store.task_index_is_readable());
+    assert!(store.get_task("task").is_some());
+}
+
+#[test]
 fn failed_store_write_does_not_update_index_signature() {
     let directory = tempfile::tempdir().expect("temporary directory should be created");
     let index_path = directory.path().join("index.json");

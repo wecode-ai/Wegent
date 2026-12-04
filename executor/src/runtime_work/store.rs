@@ -713,7 +713,7 @@ impl RuntimeWorkStore {
     }
 
     pub(super) fn task_index_is_readable(&self) -> bool {
-        self.refresh_index_from_disk_if_changed();
+        self.refresh_index_from_disk(true);
         self.index_file.lock().is_ok_and(|file| file.readable)
     }
 
@@ -1274,13 +1274,17 @@ impl RuntimeWorkStore {
     }
 
     pub(super) fn refresh_index_from_disk_if_changed(&self) {
+        self.refresh_index_from_disk(false);
+    }
+
+    fn refresh_index_from_disk(&self, retry_unreadable: bool) {
         // An unchanged index needs no persistence lock on a startup read.
         let signature = index_file_signature(&self.index_path);
         if self
             .index_file
             .lock()
             .ok()
-            .is_some_and(|file| file.signature == signature)
+            .is_some_and(|file| file.signature == signature && (!retry_unreadable || file.readable))
         {
             return;
         }
@@ -1288,21 +1292,20 @@ impl RuntimeWorkStore {
             return;
         };
         let current_signature = index_file_signature(&self.index_path);
-        let changed = self
-            .index_file
-            .lock()
-            .ok()
-            .is_some_and(|file| file.signature != current_signature);
-        if !changed {
+        let needs_refresh = self.index_file.lock().ok().is_some_and(|file| {
+            file.signature != current_signature || (retry_unreadable && !file.readable)
+        });
+        if !needs_refresh {
             return;
         }
 
-        let persisted_index = read_persisted_index_from_path(&self.index_path);
-        let readable = persisted_index
-            .as_ref()
-            .is_some_and(|index| index.version == INDEX_VERSION);
+        let persisted_index = read_persisted_index_from_path(&self.index_path)
+            .filter(|index| index.version == INDEX_VERSION);
+        let readable = persisted_index.is_some();
         if let Ok(mut index) = self.index.lock() {
-            merge_persisted_index(&mut index, persisted_index.unwrap_or_default());
+            if let Some(persisted_index) = persisted_index {
+                merge_persisted_index(&mut index, persisted_index);
+            }
             if let Ok(mut file) = self.index_file.lock() {
                 *file = IndexFileState {
                     signature: current_signature,

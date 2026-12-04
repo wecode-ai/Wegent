@@ -1123,22 +1123,16 @@ impl WorktreeManager {
         let _worktree_guard = worktree_lock
             .lock()
             .map_err(|_| "Worktree operation lock is unavailable".to_owned())?;
-        let _guard = self
-            .mutation_lock
-            .lock()
-            .map_err(|_| "Worktree mutation lock is unavailable".to_owned())?;
         let mut state = self.load();
         ensure_managed_path(path, &state.known_roots)?;
-        let key = normalized_path_key(path);
         let mut record = state
             .records
-            .remove(&key)
+            .remove(&normalized_path_key(path))
             .ok_or_else(|| "Managed worktree was not found".to_owned())?;
-        if path.exists() {
-            validate_record_worktree_identity(&record, path)?;
-            record.state = STATE_ACTIVE.to_owned();
-        } else {
-            record.reconcile_pending_snapshot()?;
+        drop(state);
+        record.reconcile_pending_snapshot()?;
+        self.remove_retired_checkout(&mut record)?;
+        if !path.try_exists().map_err(|error| error.to_string())? {
             let reference = record
                 .snapshot_ref
                 .as_deref()
@@ -1148,14 +1142,13 @@ impl WorktreeManager {
                 .as_deref()
                 .ok_or_else(|| "Source repository is unavailable".to_owned())?;
             restore_git_worktree(Path::new(git_common_dir), path, reference)?;
-            validate_record_worktree_identity(&record, path)?;
-            record.state = STATE_ACTIVE.to_owned();
             record.updated_at = now_ms();
             record.last_error = None;
         }
+        validate_record_worktree_identity(&record, path)?;
+        record.state = STATE_ACTIVE.to_owned();
         record.snapshot_orphaned_since = None;
-        state.records.insert(key, record.clone());
-        self.save(&state)?;
+        self.save_worktree_cleanup_record(&record, true)?;
         Ok(record)
     }
 
@@ -1201,7 +1194,7 @@ impl WorktreeManager {
 
     pub fn prune(&self, store: &RuntimeWorkStore) -> Result<Vec<ManagedWorktree>, String> {
         let mut removed = Vec::new();
-        let mut retirement_error = None;
+        let mut errors = Vec::new();
         let plan = self.prune_candidates(
             &store.list_task_summaries(true),
             store.task_index_is_readable(),
@@ -1211,13 +1204,14 @@ impl WorktreeManager {
             match self.delete_prune_candidate(&candidate, store, &mut None) {
                 Ok(Some(record)) => removed.push(record),
                 Ok(None) => {}
-                Err(error) if candidate.target == WorktreePruneTarget::RetiredCheckout => {
-                    retirement_error = Some(error);
-                }
-                Err(error) => return Err(error),
+                Err(error) => errors.push(format!("{}: {error}", candidate.record.path)),
             }
         }
-        retirement_error.map_or(Ok(removed), Err)
+        if errors.is_empty() {
+            Ok(removed)
+        } else {
+            Err(errors.join("\n"))
+        }
     }
 
     pub fn prune_auto_batch(
@@ -3422,11 +3416,33 @@ mod tests {
         let snapshot = snapshot_worktree(&path, root.path(), true)
             .unwrap()
             .unwrap();
+        let captured_head = git_output(&path, &["rev-parse", "HEAD"], None).unwrap();
+        run_git(&path, &["commit", "--allow-empty", "-m", "new head"]);
+        assert!(!cleanup::checkout_matches_snapshot(&path, &snapshot.commit, root.path()).unwrap());
+        run_git(&path, &["reset", "--soft", &captured_head]);
+
+        run_git(&source, &["config", "core.autocrlf", "true"]);
+        assert!(!cleanup::checkout_matches_snapshot(&path, &snapshot.commit, root.path()).unwrap());
+        run_git(&source, &["config", "core.autocrlf", "false"]);
+
+        #[cfg(unix)]
+        {
+            fs::write(path.join(" "), "staged only").unwrap();
+            run_git(&path, &["add", "--", " "]);
+            fs::remove_file(path.join(" ")).unwrap();
+            assert!(
+                !cleanup::checkout_matches_snapshot(&path, &snapshot.commit, root.path()).unwrap()
+            );
+            run_git(&path, &["reset", "HEAD", "--", " "]);
+        }
+
         record.promote_snapshot(snapshot);
         record.retired_checkout = Some(retired.clone());
+        manager.save_worktree_cleanup_record(&record, true).unwrap();
         git_output(&source, &["worktree", "move", &record.path, target], None).unwrap();
         fs::write(retired.join("tracked.txt"), "late change\n").unwrap();
-        assert!(!manager.remove_retired_checkout(&mut record).unwrap());
+        record = manager.restore(&path).unwrap();
+        assert!(record.retired_checkout.is_none());
         assert_eq!(
             fs::read_to_string(path.join("tracked.txt")).unwrap(),
             "late change\n"
