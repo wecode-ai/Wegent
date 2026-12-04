@@ -704,12 +704,30 @@ impl RuntimeWorkRpcHandler {
         let mut items = Vec::new();
         let mut seen = std::collections::HashSet::new();
         let mut warning = None;
-        let cloud_connected = self.backend_connection_snapshot()?.is_some();
-        if cloud_connected {
-            match self
-                .runtime_http(reqwest::Method::GET, "/devices", None)
-                .await
+        let snapshot = self.backend_connection_snapshot()?;
+        if let Some(conn) = snapshot.as_ref() {
+            if conn
+                .authenticated_user_id
+                .is_some_and(|owner| owner != identity.user)
             {
+                return Err(AppIpcError::new(
+                    "permission_denied",
+                    "The requested owner must match the connected account",
+                ));
+            }
+        }
+        let connection =
+            snapshot.filter(|value| !value.backend_url.is_empty() && !value.auth_token.is_empty());
+        let cloud_connected = connection.is_some();
+        if let Some(connection) = connection {
+            let owner = Self::connected_runtime_user(&connection).await?;
+            if owner != identity.user {
+                return Err(AppIpcError::new(
+                    "permission_denied",
+                    "The requested owner must match the connected account",
+                ));
+            }
+            match Self::runtime_http_on(&connection, reqwest::Method::GET, "/devices", None).await {
                 Ok(response) => {
                     for device in response["items"].as_array().into_iter().flatten() {
                         if let Some(entry) = project_stand_in_device(device, &self.device_id) {
@@ -1149,5 +1167,125 @@ mod operation_tests {
                 .code,
             "permission_denied"
         );
+    }
+
+    #[tokio::test]
+    async fn list_devices_enforces_connected_account_isolation() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let root = tempfile::tempdir().unwrap();
+        let device_hits = Arc::new(AtomicUsize::new(0));
+        let hits = Arc::clone(&device_hits);
+        let router = axum::Router::new()
+            .route(
+                "/api/devices",
+                axum::routing::get(move || {
+                    let hits = Arc::clone(&hits);
+                    async move {
+                        hits.fetch_add(1, Ordering::SeqCst);
+                        axum::Json(json!({
+                            "items": [{
+                                "device_id": "cloud-secret",
+                                "name": "New Account Cloud",
+                                "device_type": "cloud",
+                                "status": "online",
+                                "bind_shell": "claudecode",
+                                "is_default": false,
+                            }]
+                        }))
+                    }
+                }),
+            )
+            .route(
+                "/api/devices/runtime-owner",
+                axum::routing::get(|| async { axum::Json(json!({ "id": 8 })) }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let backend_url = format!("http://{addr}");
+
+        let mut handler = RuntimeWorkRpcHandler::new("mac", "unused");
+        handler.store = RuntimeWorkStore::new(root.path().join("runtime.json"));
+        handler.task_store_path = Arc::new(root.path().join("tasks.sqlite"));
+        let identity = StandInMcpIdentity {
+            task_id: "primary".into(),
+            user: 7,
+            device: "mac".into(),
+            role: None,
+            work: None,
+            project: None,
+            review: false,
+            memory_review: false,
+            readonly_worker: false,
+            ask_before_act: true,
+            coordinator_batch: None,
+        };
+
+        // 1. Account switched to user 8: old identity (user 7) must be denied with zero /devices calls.
+        *handler.backend_connection.lock().unwrap() = Some(ConnectionConfig {
+            backend_url: backend_url.clone(),
+            auth_token: "jwt-user-8".into(),
+            authenticated_user_id: Some(8),
+            authenticated_user_name: Some("other".into()),
+            ..Default::default()
+        });
+        let err = handler
+            .stand_in_task_operation(identity.clone(), "list_devices", json!({}))
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, "permission_denied");
+        assert_eq!(device_hits.load(Ordering::SeqCst), 0);
+
+        // 2. Unverified desktop token (authenticated_user_id=None): denied with zero /devices calls.
+        *handler.backend_connection.lock().unwrap() = Some(ConnectionConfig {
+            backend_url: backend_url.clone(),
+            auth_token: "jwt-unverified".into(),
+            authenticated_user_id: None,
+            authenticated_user_name: None,
+            ..Default::default()
+        });
+        let err = handler
+            .stand_in_task_operation(identity.clone(), "list_devices", json!({}))
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, "permission_denied");
+        assert_eq!(device_hits.load(Ordering::SeqCst), 0);
+
+        // 3. API-key token belonging to user 8 (/api/v1/users/me -> 8): denied with zero /devices calls.
+        *handler.backend_connection.lock().unwrap() = Some(ConnectionConfig {
+            backend_url: backend_url.clone(),
+            auth_token: "wg-foreign-key".into(),
+            authenticated_user_id: None,
+            authenticated_user_name: None,
+            ..Default::default()
+        });
+        let err = handler
+            .stand_in_task_operation(identity.clone(), "list_devices", json!({}))
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, "permission_denied");
+        assert_eq!(device_hits.load(Ordering::SeqCst), 0);
+
+        // 4. Matching account (user 7): allowed and returns cloud devices.
+        *handler.backend_connection.lock().unwrap() = Some(ConnectionConfig {
+            backend_url,
+            auth_token: "jwt-user-7".into(),
+            authenticated_user_id: Some(7),
+            authenticated_user_name: Some("owner".into()),
+            ..Default::default()
+        });
+        let listed = handler
+            .stand_in_task_operation(identity, "list_devices", json!({}))
+            .await
+            .unwrap();
+        assert_eq!(device_hits.load(Ordering::SeqCst), 1);
+        assert!(listed["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| item["deviceId"] == "cloud-secret"));
+
+        server.abort();
     }
 }

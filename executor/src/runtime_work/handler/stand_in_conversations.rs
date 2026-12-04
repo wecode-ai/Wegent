@@ -427,7 +427,42 @@ impl RuntimeWorkRpcHandler {
                     .undo_trained_ghost(user, &device, id, version)
                     .map_err(settings_error);
             }
+            if let Some(action) = payload["transferAction"].as_str() {
+                let lease_id = payload["leaseId"]
+                    .as_str()
+                    .filter(|value| !value.trim().is_empty())
+                    .ok_or_else(|| AppIpcError::new("bad_request", "leaseId is required"))?;
+                return match action {
+                    "claim" => store
+                        .claim_stand_in_proposal_transfer(user, &self.device_id, id, lease_id)
+                        .map_err(settings_error),
+                    "checkpoint" => store
+                        .checkpoint_stand_in_proposal_transfer(
+                            user,
+                            id,
+                            lease_id,
+                            payload["recovery"].clone(),
+                        )
+                        .map_err(settings_error),
+                    "release" => store
+                        .release_stand_in_proposal_transfer(
+                            user,
+                            id,
+                            lease_id,
+                            payload.get("recovery").filter(|v| v.is_object()).cloned(),
+                        )
+                        .map_err(settings_error),
+                    _ => Err(AppIpcError::new(
+                        "bad_request",
+                        "Unsupported transferAction",
+                    )),
+                };
+            }
             let skip_settings_save = payload["skipSettingsSave"] == true;
+            let lease_id = payload["leaseId"]
+                .as_str()
+                .filter(|value| !value.trim().is_empty())
+                .map(str::to_owned);
             let prepared = if accept && !skip_settings_save && !id.starts_with("ghost:") {
                 let previous = store
                     .personal_stand_in(user, &self.device_id)
@@ -454,7 +489,10 @@ impl RuntimeWorkRpcHandler {
                     accept,
                     prepared,
                     connection.as_ref().map(|entry| entry.backend_url.as_str()),
-                    wegent_local_task_store::store::ProposalResolveOptions { skip_settings_save },
+                    wegent_local_task_store::store::ProposalResolveOptions {
+                        skip_settings_save,
+                        lease_id,
+                    },
                 )
                 .map_err(settings_error)?;
             drop(_guard);

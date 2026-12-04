@@ -1,5 +1,9 @@
 import type { PersonalStandInSettings, StandInRole } from '@/api/personalStandIn'
-import type { StandInExecutorApi, StandInProposal } from '@/api/standIn'
+import type {
+  StandInExecutorApi,
+  StandInProposal,
+  StandInProposalTransferRecovery,
+} from '@/api/standIn'
 import { findWorkbenchDevice } from '@/lib/workbench-device'
 import type { DeviceInfo } from '@/types/api'
 import { dequal } from 'dequal'
@@ -24,11 +28,7 @@ interface ResolvedMoveOrigin {
   role: StandInRole
 }
 
-interface ProposalRecoveryCheckpoint {
-  proposalId: string
-  userId: number
-  localDeviceId: string
-  canonicalDeviceId: string
+interface ActiveTransferRecovery {
   originalBefore: PersonalStandInSettings
   expectedDeviceVersions: Map<string, number>
   movedRoles: Map<string, StandInRole>
@@ -58,50 +58,40 @@ const REMOTE_PRESERVED_ROLE_FIELDS = new Set<string>([
   ...DEVICE_BOUND_ROLE_FIELDS,
 ])
 
-const MAX_RECOVERY_CHECKPOINTS = 64
-const recoveryCheckpoints = new Map<string, ProposalRecoveryCheckpoint>()
-
-function checkpointKey(userId: number, canonicalDeviceId: string, proposalId: string): string {
-  return JSON.stringify([userId, canonicalDeviceId, proposalId])
-}
-
-function saveRecoveryCheckpoint(key: string, checkpoint: ProposalRecoveryCheckpoint): void {
-  if (recoveryCheckpoints.has(key)) recoveryCheckpoints.delete(key)
-  recoveryCheckpoints.set(key, checkpoint)
-  if (recoveryCheckpoints.size > MAX_RECOVERY_CHECKPOINTS) {
-    const oldest = recoveryCheckpoints.keys().next().value
-    if (oldest !== undefined) recoveryCheckpoints.delete(oldest)
+function hydrateRecovery(raw: StandInProposalTransferRecovery): ActiveTransferRecovery {
+  return {
+    originalBefore: structuredClone(raw.originalBefore),
+    expectedDeviceVersions: new Map(Object.entries(raw.expectedDeviceVersions)),
+    movedRoles: new Map(Object.entries(raw.movedRoles)),
+    appliedPrimary: Boolean(raw.appliedPrimary),
+    appliedLocalRoleIds: new Set(raw.appliedLocalRoleIds),
+    removedLocalRoleIds: new Set(raw.removedLocalRoleIds),
+    primaryBound: Boolean(raw.primaryBound),
   }
 }
 
-function clearProposalCheckpoints(userId: number, proposalId: string): void {
-  for (const [key, entry] of recoveryCheckpoints.entries()) {
-    if (entry.userId === userId && entry.proposalId === proposalId) {
-      recoveryCheckpoints.delete(key)
-    }
+function serializeRecovery(state: ActiveTransferRecovery): StandInProposalTransferRecovery {
+  return {
+    originalBefore: state.originalBefore,
+    expectedDeviceVersions: Object.fromEntries(state.expectedDeviceVersions),
+    movedRoles: Object.fromEntries(state.movedRoles),
+    appliedPrimary: state.appliedPrimary,
+    appliedLocalRoleIds: [...state.appliedLocalRoleIds],
+    removedLocalRoleIds: [...state.removedLocalRoleIds],
+    primaryBound: state.primaryBound,
   }
 }
 
-function hasCommittedWork(checkpoint: ProposalRecoveryCheckpoint): boolean {
-  return (
-    checkpoint.movedRoles.size > 0 ||
-    checkpoint.appliedPrimary ||
-    checkpoint.appliedLocalRoleIds.size > 0 ||
-    checkpoint.removedLocalRoleIds.size > 0 ||
-    checkpoint.primaryBound
-  )
-}
-
-/** Whether a partially applied proposal can safely resume from the current device version. */
+/** Whether a proposal carries durable recovery state matching the current device version. */
 export function canResumeStandInProposal(
-  proposalId: string,
-  userId: number,
+  proposal: Pick<StandInProposal, 'settings' | 'transferRecovery'>,
   deviceId: string,
   currentVersion: number
 ): boolean {
-  const checkpoint = recoveryCheckpoints.get(checkpointKey(userId, deviceId, proposalId))
-  if (!checkpoint || !hasCommittedWork(checkpoint)) return false
-  return checkpoint.expectedDeviceVersions.get(checkpoint.localDeviceId) === currentVersion
+  const versions = proposal.transferRecovery?.expectedDeviceVersions
+  if (!versions) return false
+  const expected = versions[deviceId] ?? versions[proposal.settings.executionDeviceId]
+  return expected === currentVersion
 }
 
 function versionConflictError(): Error & { code: 'version_conflict' } {
@@ -139,12 +129,57 @@ function stripProfileMetadata(settings: PersonalStandInSettings): Record<string,
   return { ...settings, version: undefined, cloudDefinitionRevision: undefined }
 }
 
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function normalizeComparable(key: string, value: unknown): unknown {
+  if (key === 'connections' && Array.isArray(value) && value.length === 0) return undefined
+  return value
+}
+
+function mergeThreeWayValue(
+  key: string,
+  remoteValue: unknown,
+  proposedValue: unknown,
+  previousValue: unknown
+): unknown {
+  const normRemote = normalizeComparable(key, remoteValue)
+  const normProposed = normalizeComparable(key, proposedValue)
+  const normPrevious = normalizeComparable(key, previousValue)
+  if (dequal(normProposed, normPrevious)) return remoteValue
+  if (isPlainObject(remoteValue) && isPlainObject(proposedValue) && isPlainObject(previousValue)) {
+    const merged: Record<string, unknown> = { ...remoteValue }
+    const keys = new Set([
+      ...Object.keys(remoteValue),
+      ...Object.keys(proposedValue),
+      ...Object.keys(previousValue),
+    ])
+    for (const childKey of keys) {
+      const next = mergeThreeWayValue(
+        childKey,
+        remoteValue[childKey],
+        proposedValue[childKey],
+        previousValue[childKey]
+      )
+      if (next === undefined) delete merged[childKey]
+      else merged[childKey] = next
+    }
+    return merged
+  }
+  if (!dequal(normRemote, normPrevious) && !dequal(normRemote, normProposed)) {
+    throw versionConflictError()
+  }
+  return proposedValue
+}
+
 function mergeRemoteRole(
   remoteRole: StandInRole,
   proposed: StandInRole,
   previous?: StandInRole
 ): StandInRole {
   const merged: Record<string, unknown> = { ...remoteRole }
+  const remoteRecord = remoteRole as unknown as Record<string, unknown>
   const proposedRecord = proposed as unknown as Record<string, unknown>
   const previousRecord = previous as unknown as Record<string, unknown> | undefined
   const keys = new Set([
@@ -152,11 +187,12 @@ function mergeRemoteRole(
     ...(previousRecord ? Object.keys(previousRecord) : []),
   ])
   for (const key of keys) {
-    if (REMOTE_PRESERVED_ROLE_FIELDS.has(key)) continue
-    if (previousRecord && dequal(proposedRecord[key], previousRecord[key])) continue
-    const value = proposedRecord[key]
-    if (value === undefined) delete merged[key]
-    else merged[key] = value
+    if (REMOTE_PRESERVED_ROLE_FIELDS.has(key) || key === 'executionDeviceId') continue
+    const next = previousRecord
+      ? mergeThreeWayValue(key, remoteRecord[key], proposedRecord[key], previousRecord[key])
+      : proposedRecord[key]
+    if (next === undefined) delete merged[key]
+    else merged[key] = next
   }
   merged.executionDeviceId = proposed.executionDeviceId
   return stripDeviceSpecificFields(merged as unknown as StandInRole)
@@ -277,15 +313,35 @@ async function preflightCrossDeviceTransfers(
   }
 }
 
+async function persistRecoveryCheckpoint(
+  api: StandInExecutorApi,
+  userId: number,
+  deviceId: string,
+  proposalId: string,
+  leaseId: string,
+  recovery: ActiveTransferRecovery
+): Promise<void> {
+  await api.proposalTransfer(
+    userId,
+    deviceId,
+    proposalId,
+    'checkpoint',
+    leaseId,
+    serializeRecovery(recovery)
+  )
+}
+
 async function reconcileCompensatedSourceVersion(
   api: StandInExecutorApi,
   userId: number,
+  deviceId: string,
+  proposalId: string,
+  leaseId: string,
   origin: ResolvedMoveOrigin,
-  checkpoint: ProposalRecoveryCheckpoint,
-  key: string,
+  recovery: ActiveTransferRecovery,
+  markDurable: () => void,
   cause: unknown
 ): Promise<void> {
-  if (!hasCommittedWork(checkpoint)) return
   if ((cause as { code?: string } | null)?.code === 'stand_in_role_device_incomplete') return
   const observed = await api.personalGet(userId, origin.sourceDevice).catch(() => null)
   if (
@@ -293,8 +349,11 @@ async function reconcileCompensatedSourceVersion(
     observed.version > origin.source.version &&
     dequal(stripProfileMetadata(observed), stripProfileMetadata(origin.source))
   ) {
-    checkpoint.expectedDeviceVersions.set(origin.sourceDevice, observed.version)
-    saveRecoveryCheckpoint(key, checkpoint)
+    recovery.expectedDeviceVersions.set(origin.sourceDevice, observed.version)
+    markDurable()
+    await persistRecoveryCheckpoint(api, userId, deviceId, proposalId, leaseId, recovery).catch(
+      () => {}
+    )
   }
 }
 
@@ -302,21 +361,23 @@ async function executeCrossDeviceRoleMoves(
   api: StandInExecutorApi,
   userId: number,
   deviceId: string,
+  proposalId: string,
+  leaseId: string,
   pendingRoles: readonly CrossDeviceRolePlan[],
-  checkpoint: ProposalRecoveryCheckpoint,
-  key: string,
+  recovery: ActiveTransferRecovery,
+  markDurable: () => void,
   devices?: readonly DeviceInfo[]
 ): Promise<void> {
   for (const plan of pendingRoles) {
     const latestLocal = await api.personalGet(userId, deviceId)
-    assertExpectedVersion(latestLocal.version, checkpoint.expectedDeviceVersions.get(deviceId))
+    assertExpectedVersion(latestLocal.version, recovery.expectedDeviceVersions.get(deviceId))
     const origin = await resolveMoveOrigin(
       api,
       userId,
       deviceId,
       latestLocal,
       plan,
-      checkpoint.expectedDeviceVersions,
+      recovery.expectedDeviceVersions,
       devices
     )
     const draft: PersonalStandInSettings = origin.previous
@@ -346,21 +407,32 @@ async function executeCrossDeviceRoleMoves(
         },
       })
     } catch (cause) {
-      await reconcileCompensatedSourceVersion(api, userId, origin, checkpoint, key, cause)
+      await reconcileCompensatedSourceVersion(
+        api,
+        userId,
+        deviceId,
+        proposalId,
+        leaseId,
+        origin,
+        recovery,
+        markDurable,
+        cause
+      )
       throw cause
     }
-    checkpoint.movedRoles.set(moved.id, moved)
-    checkpoint.expectedDeviceVersions.set(origin.sourceDevice, origin.source.version + 1)
+    recovery.movedRoles.set(moved.id, moved)
+    recovery.expectedDeviceVersions.set(origin.sourceDevice, origin.source.version + 1)
     if (
       moved.executionDeviceId !== origin.sourceDevice &&
-      checkpoint.expectedDeviceVersions.has(moved.executionDeviceId)
+      recovery.expectedDeviceVersions.has(moved.executionDeviceId)
     ) {
-      checkpoint.expectedDeviceVersions.set(
+      recovery.expectedDeviceVersions.set(
         moved.executionDeviceId,
-        checkpoint.expectedDeviceVersions.get(moved.executionDeviceId)! + 2
+        recovery.expectedDeviceVersions.get(moved.executionDeviceId)! + 2
       )
     }
-    saveRecoveryCheckpoint(key, checkpoint)
+    markDurable()
+    await persistRecoveryCheckpoint(api, userId, deviceId, proposalId, leaseId, recovery)
   }
 }
 
@@ -368,30 +440,32 @@ async function applyRemainingLocalChanges(
   api: StandInExecutorApi,
   userId: number,
   deviceId: string,
+  proposalId: string,
+  leaseId: string,
   proposed: PersonalStandInSettings,
-  checkpoint: ProposalRecoveryCheckpoint,
-  key: string
+  recovery: ActiveTransferRecovery,
+  markDurable: () => void
 ): Promise<void> {
-  const before = checkpoint.originalBefore
+  const before = recovery.originalBefore
   const beforeById = new Map(before.roles.map(role => [role.id, role]))
-  const movedIds = new Set(checkpoint.movedRoles.keys())
-  const primaryChanged = !checkpoint.appliedPrimary && !dequal(before.primary, proposed.primary)
+  const movedIds = new Set(recovery.movedRoles.keys())
+  const primaryChanged = !recovery.appliedPrimary && !dequal(before.primary, proposed.primary)
   const removedIds = before.roles
     .filter(
       role =>
-        !checkpoint.removedLocalRoleIds.has(role.id) &&
+        !recovery.removedLocalRoleIds.has(role.id) &&
         !proposed.roles.some(row => row.id === role.id)
     )
     .map(role => role.id)
   const localChanged = proposed.roles.filter(role => {
-    if (movedIds.has(role.id) || checkpoint.appliedLocalRoleIds.has(role.id)) return false
+    if (movedIds.has(role.id) || recovery.appliedLocalRoleIds.has(role.id)) return false
     const previous = beforeById.get(role.id)
     return !dequal({ ...role, version: undefined }, { ...previous, version: undefined })
   })
   if (!primaryChanged && !removedIds.length && !localChanged.length) return
 
   let latest = await api.personalGet(userId, deviceId)
-  assertExpectedVersion(latest.version, checkpoint.expectedDeviceVersions.get(deviceId))
+  assertExpectedVersion(latest.version, recovery.expectedDeviceVersions.get(deviceId))
   if (primaryChanged) {
     latest = await api.personalSave(
       userId,
@@ -400,12 +474,13 @@ async function applyRemainingLocalChanges(
       undefined,
       { kind: 'update', roleId: '@primary' }
     )
-    checkpoint.appliedPrimary = true
-    checkpoint.expectedDeviceVersions.set(deviceId, latest.version)
-    saveRecoveryCheckpoint(key, checkpoint)
+    recovery.appliedPrimary = true
+    recovery.expectedDeviceVersions.set(deviceId, latest.version)
+    markDurable()
+    await persistRecoveryCheckpoint(api, userId, deviceId, proposalId, leaseId, recovery)
   }
   for (const role of localChanged) {
-    assertExpectedVersion(latest.version, checkpoint.expectedDeviceVersions.get(deviceId))
+    assertExpectedVersion(latest.version, recovery.expectedDeviceVersions.get(deviceId))
     const exists = latest.roles.some(row => row.id === role.id)
     const nextRole: StandInRole =
       !exists && !role.migrationSource && !role.taskPermissions
@@ -423,12 +498,13 @@ async function applyRemainingLocalChanges(
       undefined,
       { kind: exists ? 'update' : 'create', roleId: role.id }
     )
-    checkpoint.appliedLocalRoleIds.add(role.id)
-    checkpoint.expectedDeviceVersions.set(deviceId, latest.version)
-    saveRecoveryCheckpoint(key, checkpoint)
+    recovery.appliedLocalRoleIds.add(role.id)
+    recovery.expectedDeviceVersions.set(deviceId, latest.version)
+    markDurable()
+    await persistRecoveryCheckpoint(api, userId, deviceId, proposalId, leaseId, recovery)
   }
   for (const id of removedIds) {
-    assertExpectedVersion(latest.version, checkpoint.expectedDeviceVersions.get(deviceId))
+    assertExpectedVersion(latest.version, recovery.expectedDeviceVersions.get(deviceId))
     if (latest.roles.some(row => row.id === id)) {
       latest = await api.personalSave(
         userId,
@@ -437,10 +513,11 @@ async function applyRemainingLocalChanges(
         undefined,
         { kind: 'delete', roleId: id }
       )
-      checkpoint.expectedDeviceVersions.set(deviceId, latest.version)
+      recovery.expectedDeviceVersions.set(deviceId, latest.version)
     }
-    checkpoint.removedLocalRoleIds.add(id)
-    saveRecoveryCheckpoint(key, checkpoint)
+    recovery.removedLocalRoleIds.add(id)
+    markDurable()
+    await persistRecoveryCheckpoint(api, userId, deviceId, proposalId, leaseId, recovery)
   }
 }
 
@@ -463,85 +540,146 @@ export async function resolveStandInProposal({
   onBindPrimaryDevice?: (targetDeviceId: string) => Promise<void>
 }): Promise<StandInProposalResolution> {
   if (!accept || proposal.id.startsWith('ghost:')) {
-    clearProposalCheckpoints(userId, proposal.id)
     const saved = await api.resolveProposal(userId, deviceId, proposal.id, accept)
     return { saved, movedRoles: [] }
   }
   const before = await api.personalGet(userId, deviceId)
-  const key = checkpointKey(userId, before.executionDeviceId, proposal.id)
-  const existingCheckpoint = recoveryCheckpoints.get(key)
-  const baselineBefore = existingCheckpoint ? existingCheckpoint.originalBefore : before
+  const initialRecovery = proposal.transferRecovery
+    ? hydrateRecovery(proposal.transferRecovery)
+    : undefined
+  const initialBaseline = initialRecovery ? initialRecovery.originalBefore : before
   const targetPrimaryDeviceId =
     proposal.targetPrimaryDeviceId && !sameDevice(proposal.targetPrimaryDeviceId, deviceId, devices)
       ? proposal.targetPrimaryDeviceId
       : undefined
-  const crossDeviceRoles = findCrossDeviceRoles(
-    baselineBefore,
+  const initialCrossDeviceRoles = findCrossDeviceRoles(
+    initialBaseline,
     proposal.settings,
     deviceId,
     devices
   )
-  if (!crossDeviceRoles.length && !targetPrimaryDeviceId && !existingCheckpoint) {
+  if (!initialCrossDeviceRoles.length && !targetPrimaryDeviceId && !initialRecovery) {
     const saved = await api.resolveProposal(userId, deviceId, proposal.id, true)
     return { saved, movedRoles: [] }
   }
-  const expectedLocalVersion = existingCheckpoint
-    ? existingCheckpoint.expectedDeviceVersions.get(deviceId)
+  const initialExpectedLocalVersion = initialRecovery
+    ? initialRecovery.expectedDeviceVersions.get(deviceId)
     : proposal.settings.version
-  assertExpectedVersion(before.version, expectedLocalVersion)
+  assertExpectedVersion(before.version, initialExpectedLocalVersion)
 
-  const checkpoint: ProposalRecoveryCheckpoint = existingCheckpoint ?? {
-    proposalId: proposal.id,
-    userId,
-    localDeviceId: deviceId,
-    canonicalDeviceId: before.executionDeviceId,
-    originalBefore: structuredClone(before),
-    expectedDeviceVersions: new Map([[deviceId, before.version]]),
-    movedRoles: new Map(),
-    appliedPrimary: false,
-    appliedLocalRoleIds: new Set(),
-    removedLocalRoleIds: new Set(),
-    primaryBound: false,
-  }
-  const pendingRoles = crossDeviceRoles.filter(plan => !checkpoint.movedRoles.has(plan.proposed.id))
+  const preflightVersions = new Map(
+    initialRecovery ? initialRecovery.expectedDeviceVersions : [[deviceId, before.version]]
+  )
+  const initialPendingRoles = initialCrossDeviceRoles.filter(
+    plan => !initialRecovery?.movedRoles.has(plan.proposed.id)
+  )
   await preflightCrossDeviceTransfers(
     api,
     userId,
     deviceId,
     before,
-    pendingRoles,
+    initialPendingRoles,
     targetPrimaryDeviceId,
-    checkpoint.primaryBound,
-    checkpoint.expectedDeviceVersions,
+    Boolean(initialRecovery?.primaryBound),
+    preflightVersions,
     devices,
     onBindPrimaryDevice
   )
-  await executeCrossDeviceRoleMoves(api, userId, deviceId, pendingRoles, checkpoint, key, devices)
-  await applyRemainingLocalChanges(api, userId, deviceId, proposal.settings, checkpoint, key)
-  if (targetPrimaryDeviceId && !checkpoint.primaryBound && onBindPrimaryDevice) {
-    const latestLocal = await api.personalGet(userId, deviceId)
-    assertExpectedVersion(latestLocal.version, checkpoint.expectedDeviceVersions.get(deviceId))
-    await onBindPrimaryDevice(targetPrimaryDeviceId)
-    checkpoint.primaryBound = true
-    saveRecoveryCheckpoint(key, checkpoint)
-  }
-  const settled = await api.resolveProposal(userId, deviceId, proposal.id, true, undefined, {
-    skipSettingsSave: true,
-  })
-  recoveryCheckpoints.delete(key)
 
-  const movedRoles = [...checkpoint.movedRoles.entries()].map(([id, role]) => ({
-    id,
-    targetDeviceId: role.executionDeviceId,
-    role,
-  }))
-  const appliedRoles = settled.roles.map(role => checkpoint.movedRoles.get(role.id) ?? role)
-  for (const [id, role] of checkpoint.movedRoles) {
-    if (!appliedRoles.some(row => row.id === id)) appliedRoles.push(role)
+  const leaseId = crypto.randomUUID()
+  const claimed = await api.proposalTransfer(userId, deviceId, proposal.id, 'claim', leaseId)
+  let hasDurableRecovery = Boolean(claimed.transferRecovery)
+  const markDurable = () => {
+    hasDurableRecovery = true
   }
-  return {
-    saved: { ...settled, roles: appliedRoles },
-    movedRoles,
-    targetPrimaryDeviceId,
+  const recovery: ActiveTransferRecovery = claimed.transferRecovery
+    ? hydrateRecovery(claimed.transferRecovery)
+    : {
+        originalBefore: structuredClone(before),
+        expectedDeviceVersions: new Map(preflightVersions),
+        movedRoles: new Map(),
+        appliedPrimary: false,
+        appliedLocalRoleIds: new Set(),
+        removedLocalRoleIds: new Set(),
+        primaryBound: false,
+      }
+  if (!recovery.expectedDeviceVersions.has(deviceId)) {
+    recovery.expectedDeviceVersions.set(deviceId, proposal.settings.version)
+  }
+
+  let settledOk = false
+  try {
+    const crossDeviceRoles = findCrossDeviceRoles(
+      recovery.originalBefore,
+      proposal.settings,
+      deviceId,
+      devices
+    )
+    const pendingRoles = crossDeviceRoles.filter(plan => !recovery.movedRoles.has(plan.proposed.id))
+    const postClaimLocal = await api.personalGet(userId, deviceId)
+    assertExpectedVersion(postClaimLocal.version, recovery.expectedDeviceVersions.get(deviceId))
+
+    await executeCrossDeviceRoleMoves(
+      api,
+      userId,
+      deviceId,
+      proposal.id,
+      leaseId,
+      pendingRoles,
+      recovery,
+      markDurable,
+      devices
+    )
+    await applyRemainingLocalChanges(
+      api,
+      userId,
+      deviceId,
+      proposal.id,
+      leaseId,
+      proposal.settings,
+      recovery,
+      markDurable
+    )
+    if (targetPrimaryDeviceId && !recovery.primaryBound && onBindPrimaryDevice) {
+      const latestLocal = await api.personalGet(userId, deviceId)
+      assertExpectedVersion(latestLocal.version, recovery.expectedDeviceVersions.get(deviceId))
+      await onBindPrimaryDevice(targetPrimaryDeviceId)
+      recovery.primaryBound = true
+      markDurable()
+      await persistRecoveryCheckpoint(api, userId, deviceId, proposal.id, leaseId, recovery)
+    }
+    const settled = await api.resolveProposal(userId, deviceId, proposal.id, true, undefined, {
+      skipSettingsSave: true,
+      leaseId,
+    })
+    settledOk = true
+
+    const movedRoles = [...recovery.movedRoles.entries()].map(([id, role]) => ({
+      id,
+      targetDeviceId: role.executionDeviceId,
+      role,
+    }))
+    const appliedRoles = settled.roles.map(role => recovery.movedRoles.get(role.id) ?? role)
+    for (const [id, role] of recovery.movedRoles) {
+      if (!appliedRoles.some(row => row.id === id)) appliedRoles.push(role)
+    }
+    return {
+      saved: { ...settled, roles: appliedRoles },
+      movedRoles,
+      targetPrimaryDeviceId,
+    }
+  } finally {
+    if (!settledOk) {
+      await api
+        .proposalTransfer(
+          userId,
+          deviceId,
+          proposal.id,
+          'release',
+          leaseId,
+          hasDurableRecovery ? serializeRecovery(recovery) : undefined
+        )
+        .catch(() => {})
+    }
   }
 }

@@ -172,12 +172,7 @@ export function StandInProposalCard({
   const stale =
     proposal.settings.executionDeviceId === current.executionDeviceId &&
     proposal.settings.version !== current.version &&
-    !canResumeStandInProposal(
-      proposal.id,
-      current.userId,
-      current.executionDeviceId,
-      current.version
-    )
+    !canResumeStandInProposal(proposal, current.executionDeviceId, current.version)
   const primaryDeviceChanged = Boolean(
     proposal.targetPrimaryDeviceId && proposal.targetPrimaryDeviceId !== current.executionDeviceId
   )

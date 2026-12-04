@@ -313,6 +313,7 @@ export function AssistantHome({
       source.refresh()
       setError(null)
     } catch (cause) {
+      source.refresh()
       setError(getStandInErrorMessage(cause))
     } finally {
       setResolving(false)

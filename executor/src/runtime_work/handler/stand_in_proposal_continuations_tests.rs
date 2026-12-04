@@ -1048,6 +1048,7 @@ async fn device_transfer_proposals_align_will_continue_promise_with_execution() 
             None,
             wegent_local_task_store::store::ProposalResolveOptions {
                 skip_settings_save: true,
+                ..Default::default()
             },
         )
         .unwrap();

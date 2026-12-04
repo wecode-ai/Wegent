@@ -31,9 +31,56 @@ pub(super) fn manual_proposal_on(
     Ok(proposal)
 }
 
-#[derive(Debug, Default, Clone, Copy)]
+#[derive(Debug, Default, Clone)]
 pub struct ProposalResolveOptions {
     pub skip_settings_save: bool,
+    pub lease_id: Option<String>,
+}
+
+const PROPOSAL_TRANSFER_LEASE_MS: i64 = 120_000;
+
+fn now_millis() -> i64 {
+    chrono::Utc::now().timestamp_millis()
+}
+
+fn active_transfer_lease(proposal: &Value, current_ms: i64) -> Option<&str> {
+    let lease = proposal.get("transferLease")?.as_object()?;
+    let expires_at = lease.get("expiresAt")?.as_i64()?;
+    if expires_at <= current_ms {
+        return None;
+    }
+    lease
+        .get("leaseId")?
+        .as_str()
+        .filter(|id| !id.trim().is_empty())
+}
+
+fn has_transfer_recovery(proposal: &Value) -> bool {
+    proposal
+        .get("transferRecovery")
+        .is_some_and(Value::is_object)
+}
+
+fn clear_transfer_state(proposal: &mut Value) {
+    if let Some(fields) = proposal.as_object_mut() {
+        fields.remove("transferLease");
+        fields.remove("transferRecovery");
+    }
+}
+
+fn load_stand_in_proposal_on(
+    connection: &Connection,
+    user: i64,
+    id: &str,
+) -> Result<(String, Value), TaskRuntimeError> {
+    let mut statement = connection.prepare(
+        "SELECT id,metadata FROM loop_items WHERE resource_type='stand_in_proposal' AND json_extract(metadata,'$.userId')=?1 AND json_extract(metadata,'$.id')=?2",
+    )?;
+    let (key, raw): (String, String) =
+        statement.query_row(params![user, id], |row| Ok((row.get(0)?, row.get(1)?)))?;
+    let proposal: Value =
+        serde_json::from_str(&raw).map_err(|error| TaskRuntimeError::Invalid(error.to_string()))?;
+    Ok((key, proposal))
 }
 
 fn is_cross_device_role_change(previous: &Value, role: &Value, device: &str) -> bool {
@@ -360,6 +407,20 @@ impl LocalTaskStore {
         }
         let mut guard = self.connection()?;
         let connection = guard.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let key = proposal_key(user, role);
+        let current_ms = now_millis();
+        if let Some(existing) = get_item_from(&connection, &key, "stand_in_proposal")?
+            .filter(|row| row.metadata["status"] == "pending")
+        {
+            if active_transfer_lease(&existing.metadata, current_ms).is_some()
+                || has_transfer_recovery(&existing.metadata)
+            {
+                return Err(TaskRuntimeError::Invalid(
+                    "An in-progress proposal cannot be replaced until it finishes or is rejected"
+                        .into(),
+                ));
+            }
+        }
         let previous = read_personal(&connection, user, device)?;
         let mut settings = draft.settings(&previous, device)?;
         strip_moved_role_device_settings(&previous, &mut settings, device);
@@ -464,12 +525,7 @@ impl LocalTaskStore {
         }
         let mut guard = self.connection()?;
         let connection = guard.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let mut statement = connection.prepare("SELECT id,metadata FROM loop_items WHERE resource_type='stand_in_proposal' AND json_extract(metadata,'$.userId')=?1 AND json_extract(metadata,'$.id')=?2")?;
-        let (key, raw): (String, String) =
-            statement.query_row(params![user, id], |row| Ok((row.get(0)?, row.get(1)?)))?;
-        drop(statement);
-        let mut proposal: Value = serde_json::from_str(&raw)
-            .map_err(|error| TaskRuntimeError::Invalid(error.to_string()))?;
+        let (key, mut proposal) = load_stand_in_proposal_on(&connection, user, id)?;
         if proposal["status"] != "pending" {
             return Err(TaskRuntimeError::Invalid(
                 "Proposal is no longer pending".into(),
@@ -478,6 +534,28 @@ impl LocalTaskStore {
         if proposal["continuation"].is_object() && proposal["continuation"]["deviceId"] != device {
             return Err(TaskRuntimeError::Invalid(
                 "Proposal belongs to another device".into(),
+            ));
+        }
+        let current_ms = now_millis();
+        let active_lease = active_transfer_lease(&proposal, current_ms);
+        if !accept {
+            if active_lease.is_some() {
+                return Err(TaskRuntimeError::Invalid(
+                    "Proposal is currently being applied".into(),
+                ));
+            }
+        } else if options.skip_settings_save {
+            if let Some(holder) = active_lease {
+                if options.lease_id.as_deref() != Some(holder) {
+                    return Err(TaskRuntimeError::Invalid(
+                        "Proposal is currently being applied by another request".into(),
+                    ));
+                }
+            }
+        } else if active_lease.is_some() || has_transfer_recovery(&proposal) {
+            return Err(TaskRuntimeError::Invalid(
+                "Cross-device proposal changes must be applied through Wework device transfer"
+                    .into(),
             ));
         }
         let previous = read_personal(&connection, user, device)?;
@@ -504,6 +582,7 @@ impl LocalTaskStore {
             previous
         };
         proposal["status"] = json!(if accept { "accepted" } else { "rejected" });
+        clear_transfer_state(&mut proposal);
         if accept && proposal["continuation"].is_object() {
             let outbox = json!({"proposalId":id,"deviceId":device,"ownerRequest":proposal["continuation"],"status":"pending"});
             connection.execute("INSERT INTO loop_items(id,resource_type,metadata,created_at,updated_at) VALUES (?1,'stand_in_proposal_continuation',?2,?3,?3)",params![format!("stand-in-proposal-continuation:{id}"),outbox.to_string(),now()])?;
@@ -514,6 +593,120 @@ impl LocalTaskStore {
         )?;
         connection.commit()?;
         Ok(saved)
+    }
+
+    pub fn claim_stand_in_proposal_transfer(
+        &self,
+        user: i64,
+        device: &str,
+        id: &str,
+        lease_id: &str,
+    ) -> Result<Value, TaskRuntimeError> {
+        let lease_id = lease_id.trim();
+        if lease_id.is_empty() {
+            return Err(TaskRuntimeError::Invalid("leaseId is required".into()));
+        }
+        let mut guard = self.connection()?;
+        let connection = guard.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let (key, mut proposal) = load_stand_in_proposal_on(&connection, user, id)?;
+        if proposal["status"] != "pending" {
+            return Err(TaskRuntimeError::Invalid(
+                "Proposal is no longer pending".into(),
+            ));
+        }
+        if proposal["continuation"].is_object() && proposal["continuation"]["deviceId"] != device {
+            return Err(TaskRuntimeError::Invalid(
+                "Proposal belongs to another device".into(),
+            ));
+        }
+        let current_ms = now_millis();
+        if let Some(holder) = active_transfer_lease(&proposal, current_ms) {
+            if holder != lease_id {
+                return Err(TaskRuntimeError::Invalid(
+                    "Proposal is currently being applied".into(),
+                ));
+            }
+        }
+        proposal["transferLease"] = json!({
+            "leaseId": lease_id,
+            "claimedAt": current_ms,
+            "expiresAt": current_ms + PROPOSAL_TRANSFER_LEASE_MS,
+        });
+        connection.execute(
+            "UPDATE loop_items SET metadata=?1,updated_at=?2 WHERE id=?3",
+            params![proposal.to_string(), now(), key],
+        )?;
+        connection.commit()?;
+        Ok(proposal)
+    }
+
+    pub fn checkpoint_stand_in_proposal_transfer(
+        &self,
+        user: i64,
+        id: &str,
+        lease_id: &str,
+        recovery: Value,
+    ) -> Result<Value, TaskRuntimeError> {
+        if !recovery.is_object() {
+            return Err(TaskRuntimeError::Invalid(
+                "recovery must be a JSON object".into(),
+            ));
+        }
+        let mut guard = self.connection()?;
+        let connection = guard.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let (key, mut proposal) = load_stand_in_proposal_on(&connection, user, id)?;
+        if proposal["status"] != "pending" {
+            return Err(TaskRuntimeError::Invalid(
+                "Proposal is no longer pending".into(),
+            ));
+        }
+        let current_ms = now_millis();
+        let holder = proposal["transferLease"]["leaseId"].as_str();
+        if holder != Some(lease_id) {
+            return Err(TaskRuntimeError::Invalid(
+                "Proposal transfer lease is no longer held by this request".into(),
+            ));
+        }
+        proposal["transferRecovery"] = recovery;
+        proposal["transferLease"] = json!({
+            "leaseId": lease_id,
+            "claimedAt": proposal["transferLease"]["claimedAt"].as_i64().unwrap_or(current_ms),
+            "expiresAt": current_ms + PROPOSAL_TRANSFER_LEASE_MS,
+        });
+        connection.execute(
+            "UPDATE loop_items SET metadata=?1,updated_at=?2 WHERE id=?3",
+            params![proposal.to_string(), now(), key],
+        )?;
+        connection.commit()?;
+        Ok(proposal)
+    }
+
+    pub fn release_stand_in_proposal_transfer(
+        &self,
+        user: i64,
+        id: &str,
+        lease_id: &str,
+        recovery: Option<Value>,
+    ) -> Result<Value, TaskRuntimeError> {
+        let mut guard = self.connection()?;
+        let connection = guard.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let (key, mut proposal) = load_stand_in_proposal_on(&connection, user, id)?;
+        if proposal["status"] == "pending"
+            && proposal["transferLease"]["leaseId"].as_str() == Some(lease_id)
+        {
+            if let Some(fields) = proposal.as_object_mut() {
+                fields.remove("transferLease");
+                if let Some(recovery) = recovery.filter(Value::is_object) {
+                    fields.insert("transferRecovery".into(), recovery);
+                }
+            }
+            connection.execute(
+                "UPDATE loop_items SET metadata=?1,updated_at=?2 WHERE id=?3",
+                params![proposal.to_string(), now(), key],
+            )?;
+        }
+        connection.commit()?;
+        Ok(proposal)
     }
 
     pub fn pending_stand_in_proposal_continuations(
@@ -1112,6 +1305,7 @@ mod tests {
                 None,
                 ProposalResolveOptions {
                     skip_settings_save: true,
+                    ..Default::default()
                 },
             )
             .unwrap();
@@ -1175,6 +1369,7 @@ mod tests {
                 None,
                 ProposalResolveOptions {
                     skip_settings_save: true,
+                    ..Default::default()
                 },
             )
             .unwrap();
@@ -1184,5 +1379,147 @@ mod tests {
             .pending_stand_in_proposal_continuations("mac")
             .unwrap()
             .is_empty());
+    }
+
+    #[test]
+    fn proposal_transfer_claim_and_recovery_persist_and_block_concurrent_replace_or_reject() {
+        let root = tempfile::tempdir().unwrap();
+        let db_path = root.path().join("tasks.sqlite");
+        let store = LocalTaskStore::open(&db_path).unwrap();
+        let previous = store.personal_stand_in(7, "mac").unwrap();
+
+        let proposal = store
+            .propose_stand_in_profile_with_target_device(
+                7,
+                "mac",
+                None,
+                "Move primary to cloud",
+                StandInProfileDraft::Edit(previous.clone()),
+                None,
+                Some("cloud-1"),
+            )
+            .unwrap();
+        let id = proposal["id"].as_str().unwrap().to_string();
+
+        // Claim occupies the exact proposal and blocks concurrent replace, reject, and second claim.
+        let claimed = store
+            .claim_stand_in_proposal_transfer(7, "mac", &id, "lease-1")
+            .unwrap();
+        assert_eq!(claimed["transferLease"]["leaseId"], "lease-1");
+        assert!(store
+            .claim_stand_in_proposal_transfer(7, "mac", &id, "lease-2")
+            .is_err());
+        assert!(store
+            .propose_stand_in_profile_with_target_device(
+                7,
+                "mac",
+                None,
+                "Replacement proposal Q",
+                StandInProfileDraft::Edit(previous.clone()),
+                None,
+                Some("cloud-2"),
+            )
+            .is_err());
+        assert!(store
+            .resolve_stand_in_proposal(7, "mac", &id, false, None)
+            .is_err());
+        assert!(store
+            .resolve_stand_in_proposal_with_options(
+                7,
+                "mac",
+                &id,
+                true,
+                None,
+                None,
+                ProposalResolveOptions {
+                    skip_settings_save: true,
+                    lease_id: Some("lease-other".into()),
+                },
+            )
+            .is_err());
+
+        // Checkpoint persists recovery state durably across store reopen, then release keeps recovery.
+        let recovery = json!({
+            "originalBefore": previous,
+            "expectedDeviceVersions": { "mac": 5 },
+            "movedRoles": {},
+            "appliedPrimary": false,
+            "appliedLocalRoleIds": [],
+            "removedLocalRoleIds": [],
+            "primaryBound": true
+        });
+        store
+            .checkpoint_stand_in_proposal_transfer(7, &id, "lease-1", recovery.clone())
+            .unwrap();
+        store
+            .release_stand_in_proposal_transfer(7, &id, "lease-1", None)
+            .unwrap();
+        drop(store);
+
+        let reopened = LocalTaskStore::open(&db_path).unwrap();
+        let reloaded = reopened.stand_in_proposal(7, None).unwrap();
+        assert_eq!(reloaded["id"], id);
+        assert_eq!(reloaded["transferRecovery"], recovery);
+        assert!(reloaded.get("transferLease").is_none());
+        // Unrecovered partial transfer cannot be silently overwritten by a replacement proposal.
+        assert!(reopened
+            .propose_stand_in_profile_with_target_device(
+                7,
+                "mac",
+                None,
+                "Silent overwrite",
+                StandInProfileDraft::Edit(previous.clone()),
+                None,
+                Some("cloud-2"),
+            )
+            .is_err());
+
+        // Re-claiming with a new lease returns the persisted recovery state and settles cleanly.
+        let reclaimed = reopened
+            .claim_stand_in_proposal_transfer(7, "mac", &id, "lease-2")
+            .unwrap();
+        assert_eq!(reclaimed["transferRecovery"], recovery);
+        reopened
+            .resolve_stand_in_proposal_with_options(
+                7,
+                "mac",
+                &id,
+                true,
+                None,
+                None,
+                ProposalResolveOptions {
+                    skip_settings_save: true,
+                    lease_id: Some("lease-2".into()),
+                },
+            )
+            .unwrap();
+        assert!(reopened.stand_in_proposal(7, None).unwrap().is_null());
+
+        // A proposal replaced before claim fails claim immediately.
+        let p = reopened
+            .propose_stand_in_profile_with_target_device(
+                7,
+                "mac",
+                None,
+                "Proposal P",
+                StandInProfileDraft::Edit(previous.clone()),
+                None,
+                Some("cloud-1"),
+            )
+            .unwrap();
+        let _q = reopened
+            .propose_stand_in_profile_with_target_device(
+                7,
+                "mac",
+                None,
+                "Proposal Q",
+                StandInProfileDraft::Edit(previous),
+                None,
+                Some("cloud-2"),
+            )
+            .unwrap();
+        assert!(reopened
+            .claim_stand_in_proposal_transfer(7, "mac", p["id"].as_str().unwrap(), "lease-p")
+            .is_err());
     }
 }

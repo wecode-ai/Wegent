@@ -340,14 +340,20 @@ export function createStandInOverviewSource(initial: {
       observation?.reload()
       return outcome
     } catch (cause) {
-      if (operation === revision && ownsScope(owner))
-        publish({
-          proposalSaveError: {
-            id: proposal.id,
-            message: getStandInErrorMessage(cause),
-            appliedLocally: cause instanceof PersonalAssistantDefinitionSaveError,
-          },
-        })
+      if (operation === revision && ownsScope(owner)) {
+        const refreshed = await owner.api
+          .proposal(owner.userId, owner.deviceId, snapshot.roleId)
+          .catch(() => snapshot.proposal)
+        if (operation === revision && ownsScope(owner))
+          publish({
+            proposal: refreshed,
+            proposalSaveError: {
+              id: proposal.id,
+              message: getStandInErrorMessage(cause),
+              appliedLocally: cause instanceof PersonalAssistantDefinitionSaveError,
+            },
+          })
+      }
     } finally {
       if (operation === revision && ownsScope(owner)) publish({ resolving: false })
     }
