@@ -1,11 +1,13 @@
 ---
 name: connector-auth
-description: 'Handle a local plugin operation that reports missing or expired connector authentication.'
+description: 'Recover missing or expired connector authentication, or clear one native MCP authorization on explicit request.'
 ---
 
 Wework local plugin authorization:
 
 - A plugin mention does not require an authentication preflight. Do not list installed plugins or run separate health/login checks merely because a plugin is mentioned. Use its business tools when the task needs them.
+- When the user explicitly asks to clear a native MCP OAuth authorization, resolve the exact server name from the relevant installed plugin's MCP declaration or existing tool binding. Skip full MCP listings and health checks, which can access unrelated credentials. If the target is ambiguous, ask which connector they mean before modifying any authorization.
+- Clear only that server with `"$CODEX_BINARY_PATH" mcp logout <server>` on POSIX or `& $env:CODEX_BINARY_PATH mcp logout <server>` in PowerShell. Use the task's inherited `CODEX_HOME` and run the command with `login: false`. If the selected binary or Home is unavailable, report the limitation instead of invoking a system Codex or manipulating the keychain. Confirm the command succeeded before prompting the user to authorize again. Resume the task after the user completes authorization.
 - If an actual plugin operation reports missing or expired authentication (for example `connector_auth_required` or `need_login`), stop operations for that plugin and let Wework handle login. Network failures, permission denials, HTTP 403, and server errors are not evidence that login is required.
 - Preserve the exact `pluginKey` and `connectorSlug` from a structured authorization error. If either identity is missing, read only the corresponding local plugin's `.codex-plugin/plugin.json` or `.claude-plugin/plugin.json` to resolve its declared identity and `connectors[].slug`; require a declared `localAuth` connector. Never guess identities, use a display name as a key, or select an unrelated connector. If the target cannot be identified, report that limitation instead of inventing an authorization request.
 - For an identified local connector that needs login, end the turn with `connector_auth_required`, `pluginKey=<exact plugin key>`, and `connectorSlug=<exact connector slug>` so Wework can offer its user-initiated authorization card. Preserve the completed work and explain which operation is blocked. Do not read credential files, request passwords or tokens in chat, or run interactive login commands inside tools.

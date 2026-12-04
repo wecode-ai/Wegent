@@ -4580,6 +4580,22 @@ fn codex_app_server_command(
         }
         command.arg("-c").arg(config_override);
     }
+    if env::var("WEGENT_PLUGIN_RUNTIME_TARGET").as_deref() == Ok("codex")
+        && Path::new(resolved_binary).is_absolute()
+    {
+        // Credential operations must use the same runtime and Home as the task,
+        // including when the tool shell restores a login snapshot.
+        let home = codex_home.to_string_lossy();
+        for (key, value) in [
+            ("CODEX_BINARY_PATH", resolved_binary),
+            (CODEX_HOME_ENV, home.as_ref()),
+        ] {
+            command.arg("-c").arg(format!(
+                "shell_environment_policy.set.{key}={}",
+                toml_value(value)
+            ));
+        }
+    }
     command.arg("app-server");
     for (key, value) in &launch_config.env {
         command.env(key, value);
