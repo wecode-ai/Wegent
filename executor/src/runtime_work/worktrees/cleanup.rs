@@ -2,6 +2,9 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
+use std::io::Seek as _;
+use std::process::Stdio;
+
 use super::*;
 
 pub(super) fn remove_existing_worktree(
@@ -40,6 +43,13 @@ pub(super) fn remove_existing_worktree(
     validated?;
     if automatic
         && (!git_output(path, &["diff", "--cached", "--name-only", "--"], None)?.is_empty()
+            || git_output(
+                path,
+                &["ls-files", "--others", "--exclude-standard", "-z"],
+                None,
+            )?
+            .split('\0')
+            .any(|entry| entry.ends_with('/'))
             || !git_output(
                 path,
                 &[
@@ -56,6 +66,9 @@ pub(super) fn remove_existing_worktree(
     {
         return Ok(false);
     }
+    if automatic && checkout_has_transforms(path, snapshot_dir)? {
+        return Ok(false);
+    }
     if preserve_snapshot {
         let Some(snapshot) = measure_stage(&record.worktree_id, "delete_snapshot", || {
             snapshot_worktree(path, snapshot_dir, automatic)
@@ -63,6 +76,9 @@ pub(super) fn remove_existing_worktree(
         else {
             return Ok(false);
         };
+        if automatic && !checkout_matches_snapshot(path, &snapshot.commit, snapshot_dir)? {
+            return Ok(false);
+        }
         record.pending_snapshot = Some(snapshot.clone());
         register_snapshot(record)?;
         git_output(
@@ -77,6 +93,160 @@ pub(super) fn remove_existing_worktree(
     measure_stage(&worktree_id, "delete_remove_git_worktree", || {
         remove_checkout(record)
     })
+}
+
+fn checkout_has_transforms(path: &Path, snapshot_dir: &Path) -> Result<bool, String> {
+    fs::create_dir_all(snapshot_dir).map_err(|error| error.to_string())?;
+    let files = git_workspace_command(
+        path,
+        &[
+            "ls-files",
+            "--cached",
+            "--others",
+            "--exclude-standard",
+            "-z",
+        ],
+        None,
+    )
+    .output()
+    .map_err(|error| error.to_string())?;
+    if !files.status.success() {
+        return command_result(files).map(|_| false);
+    }
+    let mut input = tempfile::tempfile_in(snapshot_dir).map_err(|error| error.to_string())?;
+    input
+        .write_all(&files.stdout)
+        .map_err(|error| error.to_string())?;
+    input.rewind().map_err(|error| error.to_string())?;
+    let output = git_workspace_command(
+        path,
+        &[
+            "check-attr",
+            "-z",
+            "--stdin",
+            "filter",
+            "working-tree-encoding",
+            "ident",
+            "eol",
+        ],
+        None,
+    )
+    .stdin(Stdio::from(input))
+    .output()
+    .map_err(|error| error.to_string())?;
+    if !output.status.success() {
+        return command_result(output).map(|_| false);
+    }
+    Ok(output
+        .stdout
+        .split(|byte| *byte == 0)
+        .skip(2)
+        .step_by(3)
+        .any(|value| value != b"unspecified" && value != b"unset"))
+}
+
+// Check the raw blob bytes, without allowing clean filters or line-ending
+// normalization to hide data the checkout cannot recover from the snapshot.
+pub(super) fn checkout_matches_snapshot(
+    path: &Path,
+    commit: &str,
+    snapshot_dir: &Path,
+) -> Result<bool, String> {
+    if !git_output(path, &["diff", "--cached", "--name-only", "--"], None)?.is_empty()
+        || checkout_has_transforms(path, snapshot_dir)?
+    {
+        return Ok(false);
+    }
+    let tree = git_workspace_command(path, &["ls-tree", "-rz", commit], None)
+        .output()
+        .map_err(|error| error.to_string())?;
+    if !tree.status.success() {
+        return command_result(tree).map(|_| false);
+    }
+    let Ok(tree) = String::from_utf8(tree.stdout) else {
+        return Ok(false);
+    };
+    let mut files = Vec::new();
+    for entry in tree.split_terminator('\0') {
+        let Some((header, name)) = entry.split_once('\t') else {
+            return Ok(false);
+        };
+        let mut fields = header.split_ascii_whitespace();
+        let Some(mode @ ("100644" | "100755")) = fields.next() else {
+            return Ok(false);
+        };
+        if fields.next() != Some("blob") {
+            return Ok(false);
+        }
+        let Some(hash) = fields.next() else {
+            return Ok(false);
+        };
+        let relative = Path::new(name);
+        if !relative
+            .components()
+            .all(|component| matches!(component, std::path::Component::Normal(_)))
+        {
+            return Ok(false);
+        }
+        let mut full_path = path.to_path_buf();
+        let mut components = relative.components().peekable();
+        while let Some(component) = components.next() {
+            full_path.push(component);
+            let metadata = match fs::symlink_metadata(&full_path) {
+                Ok(metadata) if !metadata.file_type().is_symlink() => metadata,
+                _ => return Ok(false),
+            };
+            if components.peek().is_none() {
+                if !metadata.is_file() {
+                    return Ok(false);
+                }
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    if (metadata.permissions().mode() & 0o100 != 0) != (mode == "100755") {
+                        return Ok(false);
+                    }
+                }
+                #[cfg(not(unix))]
+                let _ = mode;
+            }
+        }
+        files.push((name, hash));
+    }
+    let mut input = tempfile::tempfile_in(snapshot_dir).map_err(|error| error.to_string())?;
+    for (name, _) in &files {
+        let quoted = name
+            .replace('\\', "\\\\")
+            .replace('"', "\\\"")
+            .replace('\n', "\\n")
+            .replace('\r', "\\r")
+            .replace('\t', "\\t");
+        writeln!(input, "\"{quoted}\"").map_err(|error| error.to_string())?;
+    }
+    input.rewind().map_err(|error| error.to_string())?;
+    let hashes = git_workspace_command(
+        path,
+        &["hash-object", "--no-filters", "--stdin-paths"],
+        None,
+    )
+    .stdin(Stdio::from(input))
+    .output()
+    .map_err(|error| error.to_string())?;
+    if !hashes.status.success()
+        || !String::from_utf8_lossy(&hashes.stdout)
+            .lines()
+            .eq(files.iter().map(|(_, hash)| *hash))
+    {
+        return Ok(false);
+    }
+    let index = tempfile::tempdir_in(snapshot_dir).map_err(|error| error.to_string())?;
+    let index_path = index.path().join("index");
+    let envs = [(
+        "GIT_INDEX_FILE",
+        index_path.to_str().ok_or("Invalid snapshot index path")?,
+    )];
+    git_output(path, &["read-tree", commit], Some(&envs))?;
+    Ok(git_output(path, &["ls-files", "--others", "-z"], Some(&envs))?.is_empty())
 }
 
 fn is_orphaned_worktree_residue(record: &ManagedWorktree, path: &Path) -> bool {

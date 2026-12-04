@@ -737,7 +737,9 @@ impl RuntimeWorkStore {
             .index
             .lock()
             .map_err(|_| "Runtime task index lock is unavailable".to_owned())?;
-        if !self.index_file.lock().is_ok_and(|file| file.readable) {
+        if !self.index_file.lock().is_ok_and(|file| file.readable)
+            || fs::File::open(&self.index_path).is_err()
+        {
             return Err("Runtime task index is unreadable".to_owned());
         }
         let key = workspace_task_key(path);

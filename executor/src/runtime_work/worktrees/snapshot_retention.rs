@@ -80,6 +80,7 @@ impl WorktreeManager {
         &self,
         candidate: &ManagedWorktree,
         store: &RuntimeWorkStore,
+        next_expiration: &mut Option<Duration>,
     ) -> Result<Option<ManagedWorktree>, String> {
         let path = Path::new(&candidate.path);
         let worktree_lock = self.worktree_lock(path)?;
@@ -92,20 +93,28 @@ impl WorktreeManager {
         let Some((common_dir, reference, commit)) = snapshot_identity(&removed) else {
             return Ok(None);
         };
+        let mut newer_unlink = None;
         let deleted = store.with_reclaimable_worktree(
             &removed.worktree_id,
             &removed.path,
             false,
             |unlinked_at| {
                 if unlinked_at > removed.snapshot_orphaned_since {
-                    return Err(
-                        "Snapshot ownership changed during expiration; recompute its deadline"
-                            .to_owned(),
-                    );
+                    newer_unlink = unlinked_at;
+                    return Ok(false);
                 }
                 delete_unchanged_snapshot_ref(Path::new(common_dir), reference, commit)
             },
         )?;
+        if let Some(unlinked_at) = newer_unlink {
+            removed.snapshot_orphaned_since = Some(unlinked_at);
+            let expiration = expiration_at(&removed).expect("updated orphan deadline");
+            let remaining =
+                Duration::from_millis(expiration.saturating_sub(now_ms()).max(0) as u64);
+            *next_expiration =
+                Some(next_expiration.map_or(remaining, |current| current.min(remaining)));
+            self.save_worktree_cleanup_record(&removed, true)?;
+        }
         if deleted != Some(true) {
             return Ok(None);
         }
@@ -232,7 +241,7 @@ mod tests {
         );
         store.upsert_task(linked);
         assert!(manager
-            .delete_prune_candidate(&due, &store)
+            .delete_prune_candidate(&due, &store, &mut None)
             .unwrap()
             .is_none());
         assert!(git_ref_exists(&source, reference).unwrap());
