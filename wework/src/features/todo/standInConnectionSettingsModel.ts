@@ -131,7 +131,9 @@ export function createConnectionSettingsModel(
   let scopeTitle: string | null = null
   let scheduleDirty = false
   let emailDirty = false
-  let installing = false
+  const pendingInstalls = new Set<string>()
+  const installationKey = (deviceId: string, providerId: string | null) =>
+    JSON.stringify([deviceId, providerId])
   let mutationError: string | null = null
   const listeners = new Set<() => void>()
   const catalogSources = ['device', 'account'] as const
@@ -245,7 +247,7 @@ export function createConnectionSettingsModel(
       accountLoading: !!accountQuery && busy(accountQuery),
       loading:
         view !== 'time' &&
-        (installing ||
+        (pendingInstalls.has(installationKey(input.deviceId, view)) ||
           Boolean(
             input.api &&
             (detailQuery
@@ -386,7 +388,6 @@ export function createConnectionSettingsModel(
           detailSource = view?.startsWith('temporary-connection:') ? 'temporary' : 'device'
         }
         mutationError = null
-        installing = false
       }
       input = next
       listeners.add(listener)
@@ -435,9 +436,14 @@ export function createConnectionSettingsModel(
     reload,
     async install(item: ConnectionProviderDescriptor) {
       const owner = input
-      const source = detail
-      if (!owner.api || installing) return
-      installing = true
+      const key = installationKey(owner.deviceId, item.id)
+      if (!owner.api || pendingInstalls.has(key)) return
+      const isSelected = () =>
+        listeners.size > 0 &&
+        input.api === owner.api &&
+        input.deviceId === owner.deviceId &&
+        view === item.id
+      pendingInstalls.add(key)
       mutationError = null
       publish()
       try {
@@ -448,14 +454,12 @@ export function createConnectionSettingsModel(
             .filter(dependency => dependency.status === 'missing')
             .map(dependency => dependency.alias)
         )
-        if (detail === source && listeners.size) observeAccount()
+        if (isSelected()) observeAccount()
       } catch (cause) {
-        if (detail === source && listeners.size) mutationError = getStandInErrorMessage(cause)
+        if (isSelected()) mutationError = getStandInErrorMessage(cause)
       } finally {
-        if (input.api === owner.api && input.deviceId === owner.deviceId) {
-          installing = false
-          publish()
-        }
+        pendingInstalls.delete(key)
+        publish()
       }
     },
   }

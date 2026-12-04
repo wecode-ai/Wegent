@@ -153,7 +153,10 @@ export function createAccountPackages(inventory) {
             return item.catalog
           })().catch(error => {
             item.checkedCatalog = undefined
-            throw error
+            console.warn('[wework-connections] account package check failed', {
+              code: error.code ?? 'connection_package_unavailable',
+            })
+            return []
           })
           const page = await item.checkedCatalog
           return active.get(item.key) === item && desired.get(item.key) === item.checksum
@@ -161,7 +164,8 @@ export function createAccountPackages(inventory) {
             : []
         })
       )
-      return owner === accountKey ? pages.flat() : []
+      const authenticatedOwner = await currentOwner()
+      return authenticatedOwner === accountKey && owner === accountKey ? pages.flat() : []
     },
     has: id => Boolean(find(id)),
     async call(id, method, input, signal) {

@@ -170,6 +170,51 @@ it('resolves the selected provider again when the execution device changes', asy
   }
 })
 
+it('keeps an install in flight when returning to the same device and provider', async () => {
+  const pending = Promise.withResolvers<unknown>()
+  const provider = {
+    id: 'install-provider',
+    displayName: 'Install provider',
+    availability: { status: 'dependency_missing' },
+    dependencies: [{ alias: 'package', status: 'missing' }],
+  } as Parameters<ReturnType<typeof createConnectionSettingsModel>['install']>[0]
+  const installConnectionDependencies = vi.fn(() => pending.promise)
+  const input = {
+    api: {
+      connectionProviders: async () => ({ items: [provider] }),
+      installConnectionDependencies,
+    } as unknown as StandInExecutorApi,
+    deviceId: 'first',
+    locale: 'en',
+    timeTitle: 'Time',
+    projectsTitle: 'Projects',
+    unavailableTitle: 'Unavailable',
+  }
+  const model = createConnectionSettingsModel(input, false)
+  const stop = model.subscribe(() => {}, input)
+  const selectDevice = (deviceId: string) => model.subscribe(() => {}, { ...input, deviceId })
+  try {
+    model.setView(provider.id)
+    const attempt = model.install(provider)
+    selectDevice('second')()
+    const stopReturning = selectDevice('first')
+    try {
+      await waitFor(() => expect(model.getSnapshot().detailResolved).toBe(true))
+      expect(model.getSnapshot().loading).toBe(true)
+      await model.install(provider)
+      expect(installConnectionDependencies).toHaveBeenCalledTimes(1)
+      pending.resolve(undefined)
+      await attempt
+      await waitFor(() => expect(model.getSnapshot().loading).toBe(false))
+    } finally {
+      stopReturning()
+    }
+  } finally {
+    pending.resolve(undefined)
+    stop()
+  }
+})
+
 const cloudDevice = (id: string, status: DeviceInfo['status'] = 'online'): DeviceInfo =>
   ({
     id: 1,
