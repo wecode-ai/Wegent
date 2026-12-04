@@ -115,6 +115,61 @@ it('keeps device discovery and installed state available while independent reque
   }
 })
 
+it('resolves the selected provider again when the execution device changes', async () => {
+  const provider = {
+    id: 'shared-provider',
+    displayName: 'Shared provider',
+    availability: { status: 'unchecked' },
+    dependencies: [],
+  }
+  const connectionProviders = async (
+    deviceId: string,
+    { catalogSource }: { catalogSource: string }
+  ) => {
+    if (deviceId === 'offline-account' && catalogSource === 'account') {
+      throw new Error('Account catalog offline')
+    }
+    const source = deviceId === 'first' ? 'account' : 'device'
+    return { items: deviceId !== 'offline-account' && catalogSource === source ? [provider] : [] }
+  }
+  const input = {
+    api: { connectionProviders } as unknown as StandInExecutorApi,
+    deviceId: 'first',
+    locale: 'en',
+    timeTitle: 'Time',
+    projectsTitle: 'Projects',
+    unavailableTitle: 'Unavailable',
+  }
+  const model = createConnectionSettingsModel(input, false)
+  const stop = model.subscribe(() => {}, input)
+  try {
+    await waitFor(() => expect(model.getSnapshot().providers).toEqual([provider]))
+    model.setView(provider.id)
+    const stopSecond = model.subscribe(() => {}, { ...input, deviceId: 'second' })
+    try {
+      await waitFor(() =>
+        expect(model.getSnapshot()).toMatchObject({ provider, detailResolved: true })
+      )
+    } finally {
+      stopSecond()
+    }
+    const stopOffline = model.subscribe(() => {}, { ...input, deviceId: 'offline-account' })
+    try {
+      await waitFor(() =>
+        expect(model.getSnapshot()).toMatchObject({
+          detailResolved: false,
+          loading: false,
+          error: expect.any(String),
+        })
+      )
+    } finally {
+      stopOffline()
+    }
+  } finally {
+    stop()
+  }
+})
+
 const cloudDevice = (id: string, status: DeviceInfo['status'] = 'online'): DeviceInfo =>
   ({
     id: 1,

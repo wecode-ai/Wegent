@@ -145,7 +145,12 @@ export function createAccountPackages(inventory) {
               await retire(item)
               return []
             }
-            return item.packages.catalog(scope)
+            const checked = await item.packages.catalog(scope)
+            if (checked.length === item.catalog.length) return checked
+            // Worker failures can leave the checked page incomplete. Keep the
+            // directory entry discoverable and retry the check on the next read.
+            item.checkedCatalog = undefined
+            return item.catalog
           })().catch(error => {
             item.checkedCatalog = undefined
             throw error

@@ -180,6 +180,7 @@ export function createConnectionSettingsModel(
   let stopDetail: (() => void) | undefined
   let account: ReturnType<typeof createCatalog> | undefined
   let stopAccount: (() => void) | undefined
+  let accountCandidate: ReturnType<typeof createCatalog> | undefined
   let stopAccountCandidate: (() => void) | undefined
   let detailSource: CatalogSource = 'device'
   const inactiveDeviceProvider = (provider: ConnectionProviderDescriptor) =>
@@ -208,6 +209,7 @@ export function createConnectionSettingsModel(
     const queries = directories.map(({ query }) => query.getSnapshot())
     const detailQuery = detail?.getSnapshot()
     const accountQuery = account?.getSnapshot()
+    const candidateQuery = accountCandidate?.getSnapshot()
     const available = directoryProviders()
     const providers = [...available.values()].map(({ provider }) => provider)
     const installedProvider = detailQuery?.data?.find(item => item.id === view)
@@ -217,7 +219,7 @@ export function createConnectionSettingsModel(
       available.get(view ?? '')?.provider
     const busy = (query: (typeof queries)[number]) =>
       query.status === 'idle' || query.status === 'loading'
-    const failed = (detailQuery ? [detailQuery, accountQuery] : queries).find(
+    const failed = (detailQuery ? [detailQuery, accountQuery, candidateQuery] : queries).find(
       query => query?.status === 'error'
     )
     const title =
@@ -244,7 +246,12 @@ export function createConnectionSettingsModel(
       loading:
         view !== 'time' &&
         (installing ||
-          Boolean(input.api && (detailQuery ? busy(detailQuery) : queries.some(busy)))),
+          Boolean(
+            input.api &&
+            (detailQuery
+              ? busy(detailQuery) || (!installedProvider && candidateQuery && busy(candidateQuery))
+              : queries.some(busy))
+          )),
       error:
         view === 'time'
           ? null
@@ -316,6 +323,7 @@ export function createConnectionSettingsModel(
     account = undefined
     stopAccountCandidate?.()
     stopAccountCandidate = undefined
+    accountCandidate = undefined
     if (view && view !== 'time' && view !== 'projects' && input.api && listeners.size) {
       const providerId = view
       const owner = input
@@ -332,12 +340,17 @@ export function createConnectionSettingsModel(
           !stopAccountCandidate
         ) {
           const candidate = createCatalog(owner, 'account', providerId)
+          accountCandidate = candidate
           stopAccountCandidate = candidate.subscribe(() => {
             const matched = candidate.getSnapshot().data?.find(item => item.id === providerId)
-            if (!matched) return
+            if (!matched) {
+              publish()
+              return
+            }
             stopDetail?.()
             stopDetail = stopAccountCandidate
             stopAccountCandidate = undefined
+            accountCandidate = undefined
             detail = candidate
             detailSource = 'account'
             checkAccount(owner, 'account', matched)
@@ -369,6 +382,9 @@ export function createConnectionSettingsModel(
         stopDirectories.forEach(stop => stop())
         stopDirectories = []
         directories = createDirectories(next)
+        if (input.api !== next.api || input.deviceId !== next.deviceId) {
+          detailSource = view?.startsWith('temporary-connection:') ? 'temporary' : 'device'
+        }
         mutationError = null
         installing = false
       }
