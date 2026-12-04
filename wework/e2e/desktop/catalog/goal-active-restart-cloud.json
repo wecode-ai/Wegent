@@ -1,0 +1,17 @@
+{
+  "order": 175101,
+  "scenario": "./scenarios/goal-active-restart.scenario.mjs",
+  "scenarioOnly": true,
+  "cloudOnly": true,
+  "resourceBudget": {
+    "mode": "observe",
+    "mysqlStatements": { "expected": 2165, "max": 3248 },
+    "mysqlRowsExamined": { "expected": 420, "max": 630 },
+    "redisCommands": { "expected": 24818, "max": 37227 },
+    "reason": "Use the existing goal-lifecycle observation envelope from runs 46483107072 and 46487411607 until the narrower active restart scenario has its own measurements."
+  },
+  "paths": ["wework/e2e/desktop/modules/cloud-checkpoint-flows.mjs"],
+  "ci": {
+    "cloud": { "order": 19100, "shard": 2, "position": 2100 }
+  }
+}

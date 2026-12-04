@@ -1,0 +1,10 @@
+{
+  "order": 175100,
+  "scenario": "./scenarios/goal-active-restart.scenario.mjs",
+  "scenarioOnly": true,
+  "resourceBudget": "local",
+  "paths": ["wework/e2e/desktop/modules/executor-restart-readiness.mjs"],
+  "ci": {
+    "core": { "order": 91100, "shard": 8, "position": 3100 }
+  }
+}
