@@ -31,6 +31,7 @@
   },
   "paths": [
     "shared/assets/calendars/**",
+    "wework/e2e/desktop/modules/workspace-agent-setup.mjs",
     "wework/dsh/ui-automations/src/**",
     "wework/src/types/automation.ts",
     "wework/src/api/projectAutomations.ts",
