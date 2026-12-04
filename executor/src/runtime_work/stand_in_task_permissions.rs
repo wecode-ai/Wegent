@@ -15,12 +15,23 @@ fn is_git_source(origin: &Value) -> bool {
     )
 }
 
-pub(super) fn task_permissions(link: &RuntimeTaskLink) -> Option<StandInTaskPermissions> {
+pub(super) fn explicit_role_task_permissions(role: &Value) -> Option<StandInTaskPermissions> {
+    role.get(TASK_PERMISSIONS)
+        .filter(|value| !value.is_null())
+        .and_then(|value| StandInTaskPermissions::deserialize(value).ok())
+}
+
+pub(super) fn is_permission_editable(link: &RuntimeTaskLink) -> bool {
     let handle = &link.runtime_handle;
-    let origin = runtime_origin(handle)?;
-    let execution = handle
+    let Some(origin) = runtime_origin(handle) else {
+        return false;
+    };
+    let Some(execution) = handle
         .get("executionRequest")
-        .or_else(|| handle.get("execution_request"))?;
+        .or_else(|| handle.get("execution_request"))
+    else {
+        return false;
+    };
     if link.ephemeral
         || link.parent.is_some()
         || !is_codex_runtime(&link.runtime)
@@ -29,12 +40,14 @@ pub(super) fn task_permissions(link: &RuntimeTaskLink) -> Option<StandInTaskPerm
         || !origin["deviceId"].is_string()
         || is_git_source(origin)
     {
-        return None;
+        return false;
     }
 
-    let eligible = match origin["type"].as_str() {
+    match origin["type"].as_str() {
         Some("stand_in_task") => {
-            let delegation = execution.get("standInDelegation")?;
+            let Some(delegation) = execution.get("standInDelegation") else {
+                return false;
+            };
             origin["initiatedBy"] == "stand_in"
                 && origin["userId"] == delegation["userId"]
                 && origin["sourceTaskId"].is_string()
@@ -45,13 +58,36 @@ pub(super) fn task_permissions(link: &RuntimeTaskLink) -> Option<StandInTaskPerm
         }
         Some("stand_in_identity") => origin["initiatedBy"] == "stand_in_identity",
         _ => false,
-    };
-    if !eligible {
+    }
+}
+
+pub(super) fn task_permissions(link: &RuntimeTaskLink) -> Option<StandInTaskPermissions> {
+    if !is_permission_editable(link) {
         return None;
     }
-
-    if let Some(value) = handle.get(TASK_PERMISSIONS) {
+    let handle = &link.runtime_handle;
+    if let Some(value) = handle
+        .get(TASK_PERMISSIONS)
+        .filter(|value| !value.is_null())
+    {
         return StandInTaskPermissions::deserialize(value).ok();
     }
-    Some(StandInTaskPermissions::default())
+    let origin = runtime_origin(handle)?;
+    let execution = handle
+        .get("executionRequest")
+        .or_else(|| handle.get("execution_request"))?;
+    let delegation = execution.get("standInDelegation")?;
+    // Existing owner-delegated specialist work always defaulted to read-only.
+    // Other stand-in origins (direct assistant chats, issue workers, connection
+    // workers, and source-created tasks) keep their native execution profiles
+    // until explicit taskPermissions are configured on the role or task.
+    (origin["type"] == "stand_in_task"
+        && origin["workId"].is_null()
+        && origin["sourceProvider"].is_null()
+        && origin["cloudProjectId"].is_null()
+        && origin["loopItemId"].is_null()
+        && delegation["sourceMessageId"].is_null()
+        && origin["roleDelegation"].is_object()
+        && origin["roleDelegation"] == delegation["roleDelegation"])
+        .then(StandInTaskPermissions::default)
 }

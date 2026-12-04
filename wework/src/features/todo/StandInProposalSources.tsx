@@ -27,12 +27,16 @@ export function StandInProposalSources({
   const policyName = (policy?: StandInHandlingPolicy) => {
     if (!policy) return t('standIn.workspace.inherited_policy')
     if (!policy.automatic) return t('standIn.workspace.policy_manual')
-    const outbound = standInOutboundApproval(policy)
-    if (outbound === 'manual') return t('standIn.workspace.policy_confirm')
+    if (policy.outboundApproval === 'automatic') {
+      return t('standIn.authorization.mode_automatic')
+    }
+    if (policy.outboundApproval === 'ai') {
+      return t('standIn.authorization.mode_ai')
+    }
     return t(
-      outbound === 'automatic'
-        ? 'standIn.authorization.mode_automatic'
-        : 'standIn.authorization.mode_ai'
+      standInOutboundApproval(policy) === 'manual'
+        ? 'standIn.workspace.policy_confirm'
+        : 'standIn.workspace.policy_automatic'
     )
   }
   const sourceKey = (row: NonNullable<Sources['connections']>[number]) =>

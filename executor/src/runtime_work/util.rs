@@ -602,9 +602,6 @@ pub(crate) fn stand_in_requires_confirmation(request: &ExecutionRequest) -> bool
     {
         return true;
     }
-    if let Some(outbound) = stand_in_outbound_approval(request) {
-        return outbound == "manual";
-    }
     if request
         .extra
         .get("standInDelegation")
@@ -615,6 +612,9 @@ pub(crate) fn stand_in_requires_confirmation(request: &ExecutionRequest) -> bool
     let continuation = scheduled_continuation(request);
     if continuation.is_some_and(|schedule| schedule["askBeforeAct"] != false) {
         return true;
+    }
+    if let Some(outbound) = stand_in_outbound_approval(request) {
+        return outbound == "manual";
     }
     request.extra.get("origin").is_some_and(|origin| {
         // The previous calendar run's policy is superseded by this trigger.

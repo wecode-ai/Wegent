@@ -7138,10 +7138,15 @@ fn codex_full_access_command_approval(request: &ExecutionRequest) -> Option<&str
         return None;
     }
     if let Some(permissions) = request.stand_in_task_permissions {
+        let default_approval = if request.owner_stand_in_chat {
+            "ai"
+        } else {
+            "manual"
+        };
         return Some(
             permissions
                 .command_approval
-                .map_or("manual", |mode| mode.as_str()),
+                .map_or(default_approval, |mode| mode.as_str()),
         );
     }
     match request

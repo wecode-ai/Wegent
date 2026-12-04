@@ -527,6 +527,7 @@ impl RuntimeWorkRpcHandler {
                 .and_then(|roles| roles.iter().find(|role| role["id"] == id))
         });
         let mut account_team_ref = None;
+        let mut cloud_task_permissions = None;
         if let Some(id) = role_id.filter(|_| role.is_none()) {
             let missing = || AppIpcError::new("not_found", "Stand-in role no longer exists");
             if shared_prompt.is_none() {
@@ -544,6 +545,8 @@ impl RuntimeWorkRpcHandler {
                         .find(|definition| definition["roleId"] == id)
                 })
                 .ok_or_else(missing)?;
+            cloud_task_permissions =
+                super::stand_in_task_permissions::explicit_role_task_permissions(definition);
             account_team_ref = Some(
                 store
                     .import_account_execution_team(user, definition)
@@ -688,7 +691,19 @@ impl RuntimeWorkRpcHandler {
                     )
                 })?;
         }
-        let initial_permissions = Some(crate::protocol::StandInTaskPermissions::from_role(&config));
+        let initial_permissions = store
+            .personal_stand_in(user, &self.device_id)
+            .ok()
+            .and_then(|latest| {
+                let target = match role_id {
+                    Some(id) => latest["roles"]
+                        .as_array()
+                        .and_then(|roles| roles.iter().find(|item| item["id"] == id)),
+                    None => latest.get("primary"),
+                };
+                target.and_then(super::stand_in_task_permissions::explicit_role_task_permissions)
+            })
+            .or(cloud_task_permissions);
         if let Err(error) = self
             .dispatch_stand_in_conversation_with_permissions(
                 prepared,

@@ -1,5 +1,6 @@
 import {
   STAND_IN_DINGTALK_PROVIDER,
+  standInOutboundApproval,
   type StandInRole,
   type StandInSourceConnection,
 } from '@/api/personalStandIn'
@@ -189,17 +190,23 @@ export function createSourceConnectionsModel(initial: SourceConnectionsInput) {
     row.scope === 'all' &&
     row.profile === item.profile &&
     row.kind === item.kind
+  const outboundStrictness = { manual: 2, ai: 1, automatic: 0 } as const
   const inheritedPolicy = (
     rows: StandInSourceConnection[],
     profile: string,
     kind: string
   ): StandInSourceConnection['policy'] => {
-    const existing =
-      rows.find(
-        row => row.providerId === input.provider.id && row.profile === profile && row.kind === kind
-      ) ?? rows.find(row => row.providerId === input.provider.id && row.profile === profile)
-    if (existing) return { ...existing.policy }
-    return initialPolicy()
+    const matching = rows.filter(
+      row => row.providerId === input.provider.id && row.profile === profile && row.kind === kind
+    )
+    if (!matching.length) return initialPolicy()
+    const strictest = matching.reduce((strict, row) =>
+      outboundStrictness[standInOutboundApproval(row.policy)] >
+      outboundStrictness[standInOutboundApproval(strict.policy)]
+        ? row
+        : strict
+    )
+    return { ...strictest.policy }
   }
   const select = (item: Connection, checked: boolean) => {
     if (!listeners.size || state.busy || input.disabled) return

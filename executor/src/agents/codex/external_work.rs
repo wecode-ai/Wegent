@@ -30,19 +30,22 @@ pub(super) fn reviewer(request: &ExecutionRequest) -> &'static str {
     if git_work(request) {
         return "user";
     }
-    if let Some(outbound) = crate::runtime_work::stand_in_outbound_approval(request) {
-        match outbound {
-            "manual" => return "user",
-            "ai" => return "auto_review",
-            _ => {}
-        }
+    let outbound = crate::runtime_work::stand_in_outbound_approval(request);
+    if outbound == Some("manual") {
+        return "user";
     }
-    if request.stand_in_task_permissions.is_some() {
-        return if codex_full_access_command_approval(request) == Some("ai") {
-            "auto_review"
-        } else {
-            "user"
+    if let Some(permissions) = request.stand_in_task_permissions {
+        if permissions.permission_mode != StandInPermissionMode::FullAccess {
+            return "user";
+        }
+        return match codex_full_access_command_approval(request) {
+            Some("ai") => "auto_review",
+            Some("automatic") if outbound == Some("ai") => "auto_review",
+            _ => "user",
         };
+    }
+    if outbound == Some("ai") {
+        return "auto_review";
     }
     if crate::runtime_work::stand_in_requires_confirmation(request) {
         "user"
@@ -351,6 +354,38 @@ mod tests {
                 "mcp_servers.wework_stand_in.tools.send_email.approval_mode=\"{expected_reply_mode}\""
             )));
         }
+
+        // Fail closed: outbound AI review must never weaken manual internal command approval.
+        let mut strict_internal: ExecutionRequest = serde_json::from_value(json!({
+            "origin": {
+                "type": "connection_work",
+                "initiatedBy": "stand_in",
+                "askBeforeAct": false,
+                "outboundApproval": "ai",
+                "sourceProvider": "@wegent/dsh-connection-dingtalk/dingtalk"
+            }
+        }))
+        .unwrap();
+        strict_internal.stand_in_task_permissions = Some(StandInTaskPermissions {
+            permission_mode: StandInPermissionMode::FullAccess,
+            command_approval: Some(StandInCommandApproval::Manual),
+        });
+        assert_eq!(reviewer(&strict_internal), "user");
+
+        // Private assistant chat with FullAccess and omitted commandApproval keeps native AI review.
+        let mut owner_full: ExecutionRequest = serde_json::from_value(json!({
+            "origin": {
+                "type": "stand_in_identity",
+                "initiatedBy": "stand_in_identity"
+            }
+        }))
+        .unwrap();
+        owner_full.owner_stand_in_chat = true;
+        owner_full.stand_in_task_permissions = Some(StandInTaskPermissions {
+            permission_mode: StandInPermissionMode::FullAccess,
+            command_approval: None,
+        });
+        assert_eq!(codex_full_access_command_approval(&owner_full), Some("ai"));
 
         let mut identity_chat: ExecutionRequest = serde_json::from_value(json!({
             "origin": {

@@ -290,7 +290,11 @@ pub(crate) fn stand_in_mcp_client_config(
     context.stand_in_outbound_approval =
         crate::runtime_work::stand_in_outbound_approval(request).map(str::to_owned);
     let origin = &request.extra["origin"];
-    context.stand_in_manual = origin["manual"] == true;
+    context.stand_in_manual = request
+        .extra
+        .get("standInManualConfirmation")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
     context.stand_in_scheduled_read = ScheduledRead::from_origin(origin);
     context.stand_in_role_delegation =
         (crate::task_runtime::personal_stand_in::supports_role_delegation(origin)

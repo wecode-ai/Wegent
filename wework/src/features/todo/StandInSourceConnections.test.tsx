@@ -216,7 +216,7 @@ test('remote refresh clears a stored connector_auth_required error and restores 
   expect(screen.getByTestId('stand-in-dingtalk-connections')).toBeInTheDocument()
 })
 
-test('preserves outbound approval when switching DingTalk scope rules', () => {
+test('preserves strictest same-kind outbound approval without weakening unconfigured kinds', () => {
   const sources: StandInSourceConnection[] = [
     {
       providerId: STAND_IN_DINGTALK_PROVIDER,
@@ -257,11 +257,31 @@ test('preserves outbound approval when switching DingTalk scope rules', () => {
       </ConnectionScopeNavigation>
     )
   }
-  render(<Editor />)
+  const { unmount } = render(<Editor />)
   fireEvent.click(screen.getByTestId('stand-in-dingtalk-add-scope'))
   fireEvent.click(screen.getByTestId('stand-in-dingtalk-scope-all'))
   const group = draft.connections?.find(row => row.profile === 'work' && row.kind === 'group')
   const direct = draft.connections?.find(row => row.profile === 'work' && row.kind === 'direct')
   expect(group?.policy).toMatchObject({ askBeforeAct: false, outboundApproval: 'automatic' })
-  expect(direct?.policy).toMatchObject({ askBeforeAct: false, outboundApproval: 'automatic' })
+  expect(direct?.policy).toMatchObject({ askBeforeAct: true })
+  unmount()
+
+  // Mixed policies within the same kind must fail closed to the strictest mode.
+  const mixedSources: StandInSourceConnection[] = [
+    ...sources,
+    {
+      providerId: STAND_IN_DINGTALK_PROVIDER,
+      profile: 'work',
+      kind: 'group',
+      id: 'group-2',
+      name: 'Sensitive group',
+      policy: { automatic: true, askBeforeAct: true, outboundApproval: 'manual' },
+    },
+  ]
+  draft = { ...newStandInPrimaryRole('local'), connections: mixedSources }
+  render(<Editor />)
+  fireEvent.click(screen.getByTestId('stand-in-dingtalk-add-scope'))
+  fireEvent.click(screen.getByTestId('stand-in-dingtalk-scope-all'))
+  const mergedGroup = draft.connections?.find(row => row.profile === 'work' && row.kind === 'group')
+  expect(mergedGroup?.policy).toMatchObject({ askBeforeAct: true, outboundApproval: 'manual' })
 })

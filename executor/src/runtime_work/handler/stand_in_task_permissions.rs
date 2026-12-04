@@ -5,7 +5,9 @@ use crate::protocol::StandInTaskPermissions;
 use super::super::stand_in_task_permissions;
 use super::*;
 
-pub(super) use stand_in_task_permissions::{task_permissions, TASK_PERMISSIONS};
+pub(super) use stand_in_task_permissions::{
+    explicit_role_task_permissions, is_permission_editable, task_permissions, TASK_PERMISSIONS,
+};
 
 impl RuntimeWorkRpcHandler {
     pub(super) async fn set_stand_in_task_permissions(
@@ -19,32 +21,27 @@ impl RuntimeWorkRpcHandler {
             .map_err(|_| AppIpcError::new("bad_request", "Invalid Stand-in task permissions"))?;
         let gate = self.task_send_gate(task);
         let _guard = gate.lock().await;
-        let owned_permissions = |link: &RuntimeTaskLink| {
-            if link.status != "archived"
+        let editable = |link: &RuntimeTaskLink| {
+            link.status != "archived"
                 && super::stand_in_role_delegation::owned_role_task(link, user, &self.device_id)
-            {
-                task_permissions(link)
-            } else {
-                None
-            }
+                && is_permission_editable(link)
         };
         let (current, revision) = self
             .store
             .read_task(task, |link| {
-                owned_permissions(link)
-                    .map(|permissions| (permissions, link.snapshot_revision.clone()))
+                editable(link).then(|| (task_permissions(link), link.snapshot_revision.clone()))
             })
             .flatten()
             .ok_or_else(super::stand_in_role_delegation::denied)?;
-        if current == permissions {
-            return Ok(json!({"taskPermissions":current,"snapshotRevision":revision}));
+        if current == Some(permissions) {
+            return Ok(json!({"taskPermissions":permissions,"snapshotRevision":revision}));
         }
 
         let mut saved = false;
         let updated = self
             .store
             .try_update_task(task, |link| {
-                if owned_permissions(link).is_some() {
+                if editable(link) {
                     link.runtime_handle[TASK_PERMISSIONS] = json!(permissions);
                     saved = true;
                 }

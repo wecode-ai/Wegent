@@ -633,8 +633,11 @@ impl RuntimeWorkRpcHandler {
         let result = if self.local_task_link(task_id).is_some() {
             self.send_message_from_event(payload.take()).await
         } else {
-            let initial_permissions =
-                (!is_git).then(|| crate::protocol::StandInTaskPermissions::from_role(&role));
+            let initial_permissions = if is_git {
+                None
+            } else {
+                super::stand_in_task_permissions::explicit_role_task_permissions(&role)
+            };
             self.create_task_with_initial_permissions(
                 payload.take(),
                 super::tasks::TaskStartInput::Other,

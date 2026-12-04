@@ -149,7 +149,8 @@ impl RuntimeWorkRpcHandler {
         }
         let delegation = json!({"userId":identity.user,"sourceTaskId":identity.task_id,
             "sourceMessageId":message,"askBeforeAct":config["handlingPolicy"]["askBeforeAct"],"readSources":[]});
-        let initial_permissions = Some(crate::protocol::StandInTaskPermissions::from_role(&config));
+        let initial_permissions =
+            super::stand_in_task_permissions::explicit_role_task_permissions(&config);
         self.start_delegated_task(args, &id, &config, delegation, initial_permissions, None)
             .await
     }

@@ -507,7 +507,8 @@ impl RuntimeWorkRpcHandler {
         }
         // A binding reserves ownership, not completion. Keep it on failure so
         // reconciliation can resume the same task without a compensating DELETE.
-        let initial_permissions = Some(crate::protocol::StandInTaskPermissions::from_role(config));
+        let initial_permissions =
+            super::stand_in_task_permissions::explicit_role_task_permissions(config);
         self.dispatch_stand_in_task(payload, retry, initial_permissions)
             .await?;
         self.record_stand_in_issue_wakeup(&task_id, binding);

@@ -1014,7 +1014,8 @@ impl RuntimeWorkRpcHandler {
         if previous["primary"].get("taskPermissions") != saved["primary"].get("taskPermissions")
             && saved["primary"].is_object()
         {
-            let permissions = crate::protocol::StandInTaskPermissions::from_role(&saved["primary"]);
+            let permissions =
+                super::stand_in_task_permissions::explicit_role_task_permissions(&saved["primary"]);
             let primary = super::stand_in_conversations::conversation_task_id(user, None);
             updates.push((format!("{primary}-collaboration"), permissions));
             updates.push((primary, permissions));
@@ -1036,7 +1037,7 @@ impl RuntimeWorkRpcHandler {
             if before.and_then(|old| old.get("taskPermissions")) != role.get("taskPermissions") {
                 updates.push((
                     super::stand_in_conversations::conversation_task_id(user, Some(id)),
-                    crate::protocol::StandInTaskPermissions::from_role(role),
+                    super::stand_in_task_permissions::explicit_role_task_permissions(role),
                 ));
             }
         }
@@ -1045,11 +1046,21 @@ impl RuntimeWorkRpcHandler {
             self.store.update_task(&task_id, |link| {
                 if link.status != "archived"
                     && super::stand_in_role_delegation::owned_role_task(link, user, &self.device_id)
-                    && super::stand_in_task_permissions::task_permissions(link)
-                        .is_some_and(|current| current != permissions)
+                    && super::stand_in_task_permissions::is_permission_editable(link)
+                    && super::stand_in_task_permissions::task_permissions(link) != permissions
                 {
-                    link.runtime_handle[super::stand_in_task_permissions::TASK_PERMISSIONS] =
-                        json!(permissions);
+                    match permissions {
+                        Some(permissions) => {
+                            link.runtime_handle
+                                [super::stand_in_task_permissions::TASK_PERMISSIONS] =
+                                json!(permissions);
+                        }
+                        None => {
+                            if let Some(object) = link.runtime_handle.as_object_mut() {
+                                object.remove(super::stand_in_task_permissions::TASK_PERMISSIONS);
+                            }
+                        }
+                    }
                     changed = true;
                 }
             });
