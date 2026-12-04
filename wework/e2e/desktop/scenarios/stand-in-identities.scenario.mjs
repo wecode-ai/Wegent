@@ -31,6 +31,7 @@ const CHAT = `${ROOT} [data-testid="stand-in-conversation"]`
 const INPUT = `${CHAT} [data-testid="chat-message-input"]`
 const USER = 9001
 const ROLE = 'identity-reviewer'
+const EXISTING_ROLE = 'identity-cloud-assistant'
 const PROPOSE = 'IDENTITY_CREATE_REVIEW_ROLE'
 const FOLLOWUP = 'IDENTITY_FOLLOW_UP'
 
@@ -79,7 +80,7 @@ export function createDesktopScenario({
           directToolName: 'mcp__wework_stand_in__propose_profile',
           argumentsValue: {
             summary: '创建负责评审的场景角色，默认由你手动交办。',
-            settings: draft,
+            ...draft,
           },
           searchCallId: 'identity-search',
           toolCallId: 'identity-proposal',
@@ -103,7 +104,43 @@ export function createDesktopScenario({
       await ensureExperimentalFeaturesEnabled(control)
       await control.command('click', '[data-testid="workspace-tab-select-fixed-board"]')
       await control.command('click', '[data-testid="workspace-tab-select-fixed-task"]')
+      const existingRole = {
+        id: EXISTING_ROLE,
+        name: '云端助理',
+        prompt: '处理现有项目事项。',
+        enabled: false,
+        version: 0,
+        collaboration: {
+          enabled: false,
+          allProjects: false,
+          projects: [],
+          excludedProjects: [],
+          tags: [],
+        },
+      }
+      const profile = await requestExecutor(
+        control,
+        'runtime.stand_in.personal.get',
+        { userId: USER },
+        uiTimeoutMs
+      )
+      await requestExecutor(
+        control,
+        'runtime.stand_in.personal.save',
+        {
+          userId: USER,
+          settings: {
+            ...profile,
+            roles: [
+              ...profile.roles,
+              { ...existingRole, executionDeviceId: profile.executionDeviceId },
+            ],
+          },
+        },
+        uiTimeoutMs
+      )
       await openStoryPrimary(control)
+      await control.command('waitFor', `[data-testid="stand-in-overview-role-${EXISTING_ROLE}"]`)
       await verifyStandInLocalDeviceRecovery(control, CHAT)
       const initial = await requestExecutor(
         control,
@@ -141,25 +178,14 @@ export function createDesktopScenario({
       assert.equal(saved.primary.preferences, '回复简洁；需要决策时先问我。')
       assert.equal(saved.version, initial.version + 1)
       draft = {
-        ...saved,
-        roles: [
-          ...saved.roles,
-          {
-            id: ROLE,
-            name: '评审角色',
-            enabled: false,
-            prompt: '负责评审，遇到范围不清楚的事项先问我。',
-            executionDeviceId: saved.executionDeviceId,
-            version: 0,
-            collaboration: {
-              enabled: false,
-              allProjects: false,
-              projects: [],
-              excludedProjects: [],
-              tags: [],
-            },
-          },
-        ],
+        version: saved.version,
+        newRole: {
+          ...existingRole,
+          id: ROLE,
+          name: '评审角色',
+          prompt: '负责评审，遇到范围不清楚的事项先问我。',
+          executionDeviceId: saved.executionDeviceId,
+        },
       }
       await control.command('fill', INPUT, { value: PROPOSE })
       await control.command('waitFor', `${CHAT} [data-testid="send-message-button"]:enabled`)
@@ -190,9 +216,26 @@ export function createDesktopScenario({
       assert.equal(sentProposal, true, 'The real managed MCP must create the draft')
       await control.command('clickWhenEnabled', '[data-testid="stand-in-proposal-open"]')
       await control.command('waitFor', '[data-testid="stand-in-proposal"]')
+      const proposalText = await control.command(
+        'getText',
+        '[data-testid="stand-in-proposal-details"]'
+      )
+      assert.match(proposalText, /(?:添加助理：|Add assistant: ?)评审角色/)
+      assert.doesNotMatch(proposalText, /云端助理|调整默认助理|Update default assistant/)
       await captureScreenshot(control, '03-proposal-awaiting-confirmation.png', ROOT)
-      await control.command('click', '[data-testid="stand-in-proposal-accept"]')
+      await control.command('clickWhenEnabled', '[data-testid="stand-in-proposal-accept"]')
       await control.command('waitFor', `[data-testid="stand-in-overview-role-${ROLE}"]`)
+      const applied = await requestExecutor(
+        control,
+        'runtime.stand_in.personal.get',
+        { userId: USER },
+        uiTimeoutMs
+      )
+      assert.deepEqual(applied.primary, saved.primary)
+      assert.equal(
+        applied.roles.find(role => role.id === EXISTING_ROLE)?.prompt,
+        existingRole.prompt
+      )
       await captureScreenshot(control, '04-confirmed-role.png', ROOT)
       await control.command('fill', INPUT, { value: FOLLOWUP })
       await control.command('press', INPUT, { key: 'Enter' })
