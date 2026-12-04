@@ -22,6 +22,7 @@ import { UPGRADE_DIAGNOSTIC_CHECKPOINTS, rejectFailedReleaseCheckpoint } from '.
 import { checkpointScenarioEnv } from './checkpoint-scenario-env.mjs'
 import { rejectRecordedCheckpointFailure } from './checkpoint-result.mjs'
 import { createXvfbDisplayAllocator, prepareXvfbSocketDirectory } from './xvfb-display.mjs'
+import { createCheckpointWatchdog, validateCheckpointWatchdog } from './checkpoint-watcher.mjs'
 import { resolveDesktopCodexBinary } from './modules/desktop-build-flows.mjs'
 import {
   compactInactiveDesktopE2EResults,
@@ -35,6 +36,9 @@ import { runCommandToLog } from '../../scripts/lib/command-log.mjs'
 import { prepareBundledRuntimeCache } from './modules/bundled-runtime-cache.mjs'
 
 const HEARTBEAT_INTERVAL_MS = 30_000
+const DEFAULT_CHECKPOINT_TIMEOUT_MS = 15 * 60_000
+const DEFAULT_OUTPUT_SILENCE_TIMEOUT_MS = 5 * 60_000
+const CHECKPOINT_SIGNAL_GRACE_MS = 30_000
 const DEFAULT_PARALLEL_CHECKPOINTS = 1
 const COMPOSITE_CHECKPOINTS = DESKTOP_CHECKPOINT_GROUPS
 const DEFAULT_DESKTOP_CHECKPOINTS = DESKTOP_CHECKPOINTS.filter(
@@ -67,6 +71,22 @@ if (
 }
 const allocateXvfbDisplay = createXvfbDisplayAllocator()
 let realModelInterrupted = false
+
+function readPositiveIntegerEnvironmentValue(name, fallbackMs) {
+  const configured = Number(process.env[name])
+  return Number.isSafeInteger(configured) && configured > 0 ? configured : fallbackMs
+}
+
+const checkpointWatchdogBudgets = validateCheckpointWatchdog({
+  totalTimeoutMs: readPositiveIntegerEnvironmentValue(
+    'WEWORK_E2E_CHECKPOINT_TIMEOUT_MS',
+    DEFAULT_CHECKPOINT_TIMEOUT_MS
+  ),
+  outputSilenceTimeoutMs: readPositiveIntegerEnvironmentValue(
+    'WEWORK_E2E_OUTPUT_SILENCE_TIMEOUT_MS',
+    DEFAULT_OUTPUT_SILENCE_TIMEOUT_MS
+  ),
+})
 
 function formatDuration(durationMs) {
   const totalSeconds = Math.max(0, Math.floor(durationMs / 1000))
@@ -106,8 +126,26 @@ function runTaskFlow(args, env, label) {
       stdio: ['ignore', 'pipe', 'pipe'],
     })
 
+    const watchdog = createCheckpointWatchdog({
+      label,
+      startedAt,
+      totalTimeoutMs: checkpointWatchdogBudgets.totalTimeoutMs,
+      outputSilenceTimeoutMs: checkpointWatchdogBudgets.outputSilenceTimeoutMs,
+      onExpired: reason => {
+        console.error(
+          `[desktop-e2e] ${label} watchdog expired: ${JSON.stringify(reason)}; terminating its process group`
+        )
+        if (process.platform === 'win32') child.kill('SIGTERM')
+        else process.kill(-child.pid, 'SIGTERM')
+        setTimeout(() => {
+          if (child.exitCode !== null || child.signalCode !== null) return
+          if (process.platform === 'win32') child.kill('SIGKILL')
+          else process.kill(-child.pid, 'SIGKILL')
+        }, CHECKPOINT_SIGNAL_GRACE_MS).unref?.()
+      },
+    })
     const forward = (chunk, destination, captureStderr = false) => {
-      lastOutputAt = Date.now()
+      watchdog.observeOutput()
       const text = chunk.toString()
       destination.write(text)
       outputTail = `${outputTail}${text}`.slice(-12_000)
@@ -141,11 +179,13 @@ function runTaskFlow(args, env, label) {
 
     child.once('error', error => {
       clearInterval(heartbeat)
+      watchdog.stop()
       reject(error)
     })
     // Drain startup stderr before capturing failure details; exit can precede it.
     child.once('close', (code, signal) => {
       clearInterval(heartbeat)
+      watchdog.stop()
       rejectRecordedCheckpointFailure({
         code: code ?? 1,
         durationMs: Date.now() - startedAt,

@@ -1,0 +1,72 @@
+import assert from 'node:assert/strict'
+
+/** Values configured by the scheduler in milliseconds. */
+export function validateCheckpointWatchdog({ totalTimeoutMs, outputSilenceTimeoutMs }) {
+  assert.ok(
+    Number.isSafeInteger(totalTimeoutMs) && totalTimeoutMs > 0,
+    'WEWORK_E2E_CHECKPOINT_TIMEOUT_MS must be a positive integer'
+  )
+  assert.ok(
+    Number.isSafeInteger(outputSilenceTimeoutMs) && outputSilenceTimeoutMs > 0,
+    'WEWORK_E2E_OUTPUT_SILENCE_TIMEOUT_MS must be a positive integer'
+  )
+  assert.ok(
+    outputSilenceTimeoutMs <= totalTimeoutMs,
+    'WEWORK_E2E_OUTPUT_SILENCE_TIMEOUT_MS must not exceed the checkpoint timeout'
+  )
+  return { totalTimeoutMs, outputSilenceTimeoutMs }
+}
+
+export function createCheckpointWatchdog({
+  label,
+  startedAt = Date.now(),
+  now = Date.now,
+  totalTimeoutMs,
+  outputSilenceTimeoutMs,
+  onExpired,
+  intervalMs = 250,
+  installInterval = callback => setInterval(callback, intervalMs),
+}) {
+  validateCheckpointWatchdog({ totalTimeoutMs, outputSilenceTimeoutMs })
+  assert.ok(intervalMs > 0, 'The watchdog interval must be positive')
+  assert.equal(typeof onExpired, 'function', 'The watchdog requires an expiry callback')
+
+  let lastOutputAt = startedAt
+  let stopped = false
+  const tick = () => {
+    if (stopped) return
+    const observedAt = now()
+    const reason =
+      observedAt - lastOutputAt >= outputSilenceTimeoutMs
+        ? {
+            kind: 'output-silence',
+            elapsedMs: observedAt - startedAt,
+            silentMs: observedAt - lastOutputAt,
+          }
+        : observedAt - startedAt >= totalTimeoutMs
+          ? {
+              kind: 'total-timeout',
+              elapsedMs: observedAt - startedAt,
+              silentMs: observedAt - lastOutputAt,
+            }
+          : null
+    if (!reason) return
+    stopped = true
+    clearInterval(timer)
+    onExpired({ label, ...reason })
+  }
+  const timer = installInterval(tick)
+  if (typeof timer.unref === 'function') timer.unref()
+
+  return {
+    observeOutput(at = now()) {
+      if (stopped) return
+      lastOutputAt = at
+    },
+    stop() {
+      if (stopped) return
+      stopped = true
+      clearInterval(timer)
+    },
+  }
+}
