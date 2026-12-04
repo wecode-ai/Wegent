@@ -150,27 +150,29 @@ pub(in crate::agents) fn apply_role(
             ));
         }
     }
-    if let Some(leader_dir) = leader_skill_dir(request) {
-        let mut disabled = toml_edit::ArrayOfTables::new();
-        for name in selected.hidden_leader {
-            validate_skill_name(&name)?;
-            let mut entry = toml_edit::Table::new();
-            let path = leader_dir.join(name).join("SKILL.md");
-            entry["path"] = toml_edit::value(path.to_str().ok_or("Invalid Codex Skill path")?);
-            entry["enabled"] = toml_edit::value(false);
-            disabled.push(entry);
-        }
-        if !disabled.is_empty() {
-            layer["skills"]["config"] = toml_edit::Item::ArrayOfTables(disabled);
-        }
+    let leader_dir = leader_skill_dir(request, home);
+    let mut disabled = toml_edit::ArrayOfTables::new();
+    for name in selected.hidden_leader {
+        validate_skill_name(&name)?;
+        let mut entry = toml_edit::Table::new();
+        let path = leader_dir.join(name).join("SKILL.md");
+        entry["path"] = toml_edit::value(path.to_str().ok_or("Invalid Codex Skill path")?);
+        entry["enabled"] = toml_edit::value(false);
+        disabled.push(entry);
+    }
+    if !disabled.is_empty() {
+        layer["skills"]["config"] = toml_edit::Item::ArrayOfTables(disabled);
     }
     Ok(())
 }
 
-fn leader_skill_dir(request: &ExecutionRequest) -> Option<PathBuf> {
+fn leader_skill_dir(request: &ExecutionRequest, home: &Path) -> PathBuf {
+    // Managed Agent Homes own deployed Skills. Otherwise selected task Skills
+    // are deployed in the project, or discovered in the effective Codex home.
     super::super::super::instance_home::request_home(request)
         .map(|home| home.join("skills"))
         .or_else(|| project_workspace_path(request).map(|path| path.join(".codex/skills")))
+        .unwrap_or_else(|| home.join("skills"))
 }
 
 #[cfg(test)]
@@ -180,7 +182,7 @@ mod tests {
     #[test]
     fn coordinate_role_selects_its_own_version_of_a_same_named_skill() {
         let home = tempfile::tempdir().unwrap();
-        let request = ExecutionRequest {
+        let mut request = ExecutionRequest {
             task_id: "123".into(),
             project_workspace_path: Some(home.path().display().to_string()),
             bot: json!([
@@ -204,10 +206,24 @@ mod tests {
         assert!(!instructions.contains("shared"));
         let disabled = layer["skills"]["config"].as_array_of_tables().unwrap();
         assert_eq!(disabled.len(), 1);
-        assert!(disabled.get(0).unwrap()["path"]
-            .as_str()
-            .unwrap()
-            .ends_with(".codex/skills/plan/SKILL.md"));
+        assert!(
+            Path::new(disabled.get(0).unwrap()["path"].as_str().unwrap())
+                .ends_with(".codex/skills/plan/SKILL.md")
+        );
+        assert_eq!(disabled.get(0).unwrap()["enabled"].as_bool(), Some(false));
+
+        request.project_workspace_path = None;
+        apply_role(
+            &request,
+            home.path(),
+            &request.bot[1],
+            &mut layer,
+            &mut instructions,
+        )
+        .unwrap();
+        let disabled = layer["skills"]["config"].as_array_of_tables().unwrap();
+        let path = Path::new(disabled.get(0).unwrap()["path"].as_str().unwrap());
+        assert_eq!(path, home.path().join("skills/plan/SKILL.md"));
         assert_eq!(disabled.get(0).unwrap()["enabled"].as_bool(), Some(false));
     }
 

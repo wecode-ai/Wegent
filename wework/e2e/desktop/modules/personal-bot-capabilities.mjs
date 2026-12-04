@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
-import { dirname, join } from 'node:path'
+import { join, posix, win32 } from 'node:path'
 import { createZipFixture } from './zip-fixtures.mjs'
 import { startEmptyCommandHttpMcp } from './empty-command-http-mcp.mjs'
 import {
@@ -76,7 +76,9 @@ export function checkPersonalBotTurn({ cell, reviewer, body, headers, response, 
     const input = JSON.stringify([body.instructions, body.input])
     assert.ok(input.includes(capability.name), 'Selected Bot skill must be discoverable')
     const other = cell.capabilities.find(item => item !== capability)
-    const quote = value => "'" + value.replaceAll("'", "'\\''") + "'"
+    const windows = cell.runtime === 'codex' && process.platform === 'win32'
+    const paths = windows ? win32 : posix
+    const quote = value => "'" + value.replaceAll("'", windows ? "''" : "'\\''") + "'"
     let file
     let sibling
     if (cell.runtime === 'claude_code') {
@@ -100,17 +102,19 @@ export function checkPersonalBotTurn({ cell, reviewer, body, headers, response, 
             new RegExp('\\(file: ([^\\n)]+/' + capability.name + '/SKILL\\.md)\\)')
           )?.[1]
       assert.ok(entry, 'Codex did not receive the native skill path for ' + capability.name)
-      const [rootAlias, ...segments] = entry.split('/')
       let path = entry
-      if (rootAlias) {
+      if (!paths.isAbsolute(entry)) {
+        const [rootAlias, ...segments] = entry.split('/')
         const root = catalog.match(new RegExp('^- `' + rootAlias + '` = `([^`]+)`$', 'm'))?.[1]
         assert.ok(root, 'Codex did not receive the skill root for ' + rootAlias)
-        path = join(root, ...segments)
+        path = paths.join(root, ...segments)
       }
       file = quote(path)
-      sibling = quote(join(dirname(dirname(path)), other.name, 'SKILL.md'))
+      sibling = quote(paths.join(paths.dirname(paths.dirname(path)), other.name, 'SKILL.md'))
     }
-    const command = 'test ! -e ' + sibling + ' && cat ' + file
+    const command = windows
+      ? `if (Test-Path -LiteralPath ${sibling}) { throw 'Unexpected sibling Skill' }; Get-Content -Raw -LiteralPath ${file}`
+      : 'test ! -e ' + sibling + ' && cat ' + file
     if (cell.runtime === 'claude_code')
       writeToolCall(response, skillCall, skillCall, 'Bash', {
         command,
