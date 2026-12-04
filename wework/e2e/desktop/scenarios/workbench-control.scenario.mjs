@@ -586,19 +586,26 @@ export function createDesktopScenario({ uiTimeoutMs, modelResponseTimeoutMs }) {
       }),
       deviceId: () => CLOUD_DEVICE_ID,
       waitForOwner: created =>
-        withCloudRuntimeRequest(cloudEnvironment, async runtimeRequest => {
-          let task
-          await waitForCompletedOwnerTaskThread(
-            async taskId => {
-              const result = await runtimeRequest('runtime.tasks.get', { taskId }, created.deviceId)
-              task = result.task
-              return task
-            },
-            created.taskId,
-            modelResponseTimeoutMs
-          )
-          return task
-        }),
+        withCloudRuntimeRequest(
+          { backendUrl: cloudEnvironment.socketUrl, authToken: cloudEnvironment.authToken },
+          async runtimeRequest => {
+            let task
+            await waitForCompletedOwnerTaskThread(
+              async taskId => {
+                const result = await runtimeRequest(
+                  'runtime.tasks.get',
+                  { taskId },
+                  created.deviceId
+                )
+                task = result.task
+                return task
+              },
+              created.taskId,
+              modelResponseTimeoutMs
+            )
+            return task
+          }
+        ),
     })
   )
 
