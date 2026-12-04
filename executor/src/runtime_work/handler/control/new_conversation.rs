@@ -30,7 +30,24 @@ impl RuntimeWorkRpcHandler {
             if let Some(existing) =
                 self.creation_journal_begin(&device, &task, key, &fingerprint)?
             {
-                return Ok(existing);
+                return match existing {
+                    CreationReplay::Response(response) => Ok(response),
+                    CreationReplay::Rollback(binding) => {
+                        self.control_discard_creation(
+                            context,
+                            Some(&binding),
+                            &device,
+                            &task,
+                            Some(key),
+                        )
+                        .await?;
+                        Ok(json!({
+                            "accepted":false,"duplicate":true,"status":"rejected",
+                            "conversation_id":workbench_control::conversation_id(&device, &task),
+                            "device_id":device,"taskId":task
+                        }))
+                    }
+                };
             }
         }
         let binding_result = self
@@ -211,8 +228,22 @@ impl RuntimeWorkRpcHandler {
         task: &str,
         request_key: Option<&str>,
     ) -> Result<(), AppIpcError> {
+        if let (Some(key), Some(binding)) = (request_key, rollback_binding) {
+            // Persist the receipt before DELETE so an unconfirmed rollback can be retried.
+            self.creation_journal_status(device, key, "rollback_pending", Some(binding.clone()))?;
+        }
         self.control_rollback_creation_binding(context, rollback_binding, device, task)
-            .await?;
+            .await
+            .map_err(|error| {
+                if request_key.is_some() {
+                    AppIpcError::new(
+                        error.code,
+                        format!("{}; retry with the same request_key to finish the project binding rollback", error.message),
+                    )
+                } else {
+                    error
+                }
+            })?;
         if let Some(key) = request_key {
             self.creation_journal_remove(device, key)?;
         }
@@ -379,14 +410,14 @@ impl RuntimeWorkRpcHandler {
         task: &str,
         key: &str,
         fingerprint: &str,
-    ) -> Result<Option<Value>, AppIpcError> {
+    ) -> Result<Option<CreationReplay>, AppIpcError> {
         let path = self.creation_journal_path();
         let operation = creation_operation_id(device, key);
         let existing = workbench_control::journal::transact(&path, |state| {
             ensure_creations(state);
             let creations = state["creations"].as_object_mut().unwrap();
             if let Some(existing) = creations.get(&operation) {
-                if existing["fingerprint"] != fingerprint {
+                if existing["fingerprint"] != fingerprint || existing["task"] != task {
                     return Err(AppIpcError::new(
                         "conflict",
                         "request_key was already used with different creation arguments",
@@ -413,12 +444,26 @@ impl RuntimeWorkRpcHandler {
         if existing["status"] == "binding_pending" {
             return Ok(None);
         }
+        if existing["status"] == "rollback_pending" {
+            let binding = &existing["result"];
+            if binding["store"] == "local"
+                || binding["bindingId"]
+                    .as_str()
+                    .is_some_and(|id| !id.is_empty())
+            {
+                return Ok(Some(CreationReplay::Rollback(binding.clone())));
+            }
+            return Err(AppIpcError::new(
+                "invalid_configuration",
+                "The pending project binding rollback has no receipt",
+            ));
+        }
         if existing["result"].is_object() {
             let mut result = existing["result"].clone();
             result["duplicate"] = json!(true);
-            return Ok(Some(result));
+            return Ok(Some(CreationReplay::Response(result)));
         }
-        Ok(Some(json!({
+        Ok(Some(CreationReplay::Response(json!({
             "accepted":false,
             "duplicate":true,
             "status":existing["status"],
@@ -426,7 +471,7 @@ impl RuntimeWorkRpcHandler {
             "conversation_id":workbench_control::conversation_id(device, task),
             "device_id":device,
             "taskId":task
-        })))
+        }))))
     }
 
     fn creation_journal_status(
@@ -463,6 +508,12 @@ impl RuntimeWorkRpcHandler {
             Ok(())
         })
     }
+}
+
+#[derive(Debug)]
+enum CreationReplay {
+    Response(Value),
+    Rollback(Value),
 }
 
 fn deterministic_task_id(device: &str, key: &str) -> String {
@@ -503,15 +554,19 @@ fn prune_creations(creations: &mut serde_json::Map<String, Value>) {
     if creations.len() <= RETAINED {
         return;
     }
-    let mut ordered = creations
+    let (mut pending_rollbacks, mut recent): (Vec<_>, Vec<_>) = creations
         .iter()
-        .map(|(key, row)| (row["created_at"].as_i64().unwrap_or_default(), key.clone()))
-        .collect::<Vec<_>>();
-    ordered.sort_by_key(|(created_at, _)| *created_at);
-    for (_, key) in ordered
-        .into_iter()
-        .take(creations.len().saturating_sub(RETAINED))
-    {
+        .partition(|(_, row)| row["status"] == "rollback_pending");
+    let mut expired = Vec::new();
+    // Successful or unrelated creations must not evict receipts pending cleanup.
+    for entries in [&mut pending_rollbacks, &mut recent] {
+        let excess = entries.len().saturating_sub(RETAINED);
+        if excess > 0 {
+            entries.sort_by_key(|(_, row)| row["created_at"].as_i64().unwrap_or_default());
+            expired.extend(entries.iter().take(excess).map(|(key, _)| (*key).clone()));
+        }
+    }
+    for key in expired {
         creations.remove(&key);
     }
 }
@@ -542,6 +597,92 @@ fn creation_identity(source: &ExecutionRequest) -> ExecutionRequest {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::runtime_work::handler::control::tests::{context, seed};
+    use axum::{http::StatusCode, routing::delete, Json, Router};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[tokio::test]
+    async fn same_key_retries_the_exact_binding_rollback_without_dispatch() {
+        let root = tempfile::tempdir().unwrap();
+        let mut handler = RuntimeWorkRpcHandler::new("control-test-device", "/bin/false");
+        handler.store = RuntimeWorkStore::new(root.path().join("runtime.json"));
+        seed(&handler, "caller");
+        let device = &handler.device_id;
+        let key = "cleanup-retry";
+        let task = deterministic_task_id(device, key);
+        let args = json!({"request_key":key,"message":"Review the Issue",
+            "options":{"modelId":"runtime-model"},
+            "project_space":{"store":"backend","space_id":"42","item_id":"issue"}});
+        let fingerprint = creation_fingerprint(device, &args);
+        handler
+            .creation_journal_begin(device, &task, key, &fingerprint)
+            .unwrap();
+        handler
+            .creation_journal_status(device, key, "dispatching", None)
+            .unwrap();
+
+        let attempts = Arc::new(AtomicUsize::new(0));
+        let expected = json!({"taskId":task,"deviceId":device,"bindingId":"receipt"});
+        let app = Router::new().route(
+            "/api/v1/runtime-tasks/cloud-context",
+            delete({
+                let attempts = attempts.clone();
+                move |Json(body): Json<Value>| {
+                    let expected = expected.clone();
+                    let attempts = attempts.clone();
+                    async move {
+                        assert_eq!(body, expected);
+                        match attempts.fetch_add(1, Ordering::SeqCst) {
+                            0 => StatusCode::SERVICE_UNAVAILABLE,
+                            _ => StatusCode::NO_CONTENT,
+                        }
+                    }
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut caller = context("caller");
+        caller.request.backend_url = Some(format!("http://{}/api", listener.local_addr().unwrap()));
+        caller.request.auth_token = Some("synthetic-token".into());
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+        let binding =
+            json!({"store":"backend","space_id":"42","item_id":"issue","bindingId":"receipt"});
+        let error = handler
+            .control_discard_creation(&caller, Some(&binding), device, &task, Some(key))
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "backend_unavailable");
+        assert_eq!(attempts.load(Ordering::SeqCst), 1);
+        workbench_control::journal::transact(&handler.creation_journal_path(), |state| {
+            let creations = state["creations"].as_object_mut().unwrap();
+            creations
+                .get_mut(&creation_operation_id(device, key))
+                .unwrap()["created_at"] = json!(0);
+            for index in 1..=100 {
+                creations.insert(
+                    format!("unrelated-{index}"),
+                    json!({"created_at":index,"status":"accepted"}),
+                );
+            }
+            prune_creations(creations);
+            Ok(())
+        })
+        .unwrap();
+        assert!(handler
+            .creation_journal_begin(device, &task, key, "different")
+            .is_err());
+        let response = handler.control_create(&caller, args).await.unwrap();
+        assert_eq!(response["accepted"], false);
+        assert_eq!(response["status"], "rejected");
+        assert_eq!(attempts.load(Ordering::SeqCst), 2);
+        assert!(handler.store.get_task(&task).is_none());
+        assert!(handler
+            .creation_journal_begin(device, &task, key, &fingerprint)
+            .unwrap()
+            .is_none());
+        server.abort();
+    }
 
     #[test]
     fn creation_journal_is_idempotent_and_rejects_argument_drift() {
@@ -552,10 +693,13 @@ mod tests {
             .creation_journal_begin("device", "task", "request", "fingerprint")
             .unwrap()
             .is_none());
-        let preparing = handler
+        let CreationReplay::Response(preparing) = handler
             .creation_journal_begin("device", "task", "request", "fingerprint")
             .unwrap()
-            .unwrap();
+            .unwrap()
+        else {
+            panic!("expected pending response");
+        };
         assert_eq!(preparing["status"], "preparing");
         assert_eq!(preparing["accepted"], false);
         assert!(handler
@@ -571,10 +715,13 @@ mod tests {
         handler
             .creation_journal_status("device", "request", "dispatching", None)
             .unwrap();
-        let dispatching = handler
+        let CreationReplay::Response(dispatching) = handler
             .creation_journal_begin("device", "task", "request", "fingerprint")
             .unwrap()
-            .unwrap();
+            .unwrap()
+        else {
+            panic!("expected dispatching response");
+        };
         assert_eq!(dispatching["status"], "dispatching");
         handler
             .creation_journal_status(
@@ -584,10 +731,13 @@ mod tests {
                 Some(json!({"accepted":true,"taskId":"task","deviceId":"device"})),
             )
             .unwrap();
-        let duplicate = handler
+        let CreationReplay::Response(duplicate) = handler
             .creation_journal_begin("device", "task", "request", "fingerprint")
             .unwrap()
-            .unwrap();
+            .unwrap()
+        else {
+            panic!("expected accepted response");
+        };
         assert_eq!(duplicate["accepted"], true);
         assert_eq!(duplicate["duplicate"], true);
     }

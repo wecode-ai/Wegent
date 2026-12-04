@@ -59,7 +59,7 @@ def test_runtime_creation_binding_is_transactional_for_backend_projects(
     item_id = issue.id if attach_issue else None
     space = SimpleNamespace(store="backend", space_id=str(project.id), item_id=item_id)
     binding_id = runtime_work_service._bind_runtime_task_project_space(
-        test_db, test_user.id, space, values
+        test_db, test_user.id, space, values, "original"
     )
 
     binding = (
@@ -71,7 +71,7 @@ def test_runtime_creation_binding_is_transactional_for_backend_projects(
     assert binding.unlinked_at is None
     with pytest.raises(HTTPException) as exc:
         runtime_work_service._bind_runtime_task_project_space(
-            test_db, test_user.id, space, values
+            test_db, test_user.id, space, values, "different"
         )
     assert exc.value.status_code == 409
 
@@ -84,6 +84,17 @@ def test_runtime_creation_binding_is_transactional_for_backend_projects(
     ):
         loop_item_service.unbind_cloud_context(test_db, address, owner)
         assert binding.unlinked_at is None
+    # Another attempt recovered the receipt before the original dispatch rejected.
+    assert (
+        runtime_work_service._bind_runtime_task_project_space(
+            test_db, test_user.id, space, values, "original"
+        )
+        == binding_id
+    )
+    loop_item_service.unbind_cloud_context(
+        test_db, receipt, test_user.id, only_unreplayed=True
+    )
+    assert binding.unlinked_at is None
     loop_item_service.unbind_cloud_context(test_db, receipt, test_user.id)
     test_db.refresh(binding)
     assert binding.unlinked_at is not None
@@ -3497,6 +3508,83 @@ def test_materialize_cloud_creation_returns_persisted_binding_before_local_dispa
         == 1
     )
     dispatch.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_remote_cloud_creation_recovers_the_same_binding_after_dispatch_timeout(
+    test_db, test_user, authorized_issue, monkeypatch
+):
+    from app.schemas.runtime_work import RuntimeTaskCreateRequest
+    from app.services import runtime_work_service
+
+    project, issue = authorized_issue
+    monkeypatch.setattr(
+        runtime_work_service.device_service,
+        "get_device_by_device_id",
+        MagicMock(return_value=object()),
+    )
+    dispatch = AsyncMock(
+        side_effect=[
+            runtime_work_service.RuntimeRpcError(
+                "Timed out", code="runtime_rpc_timeout"
+            ),
+            runtime_work_service.RuntimeRpcError("Offline", code="device_not_found"),
+            {
+                "success": True,
+                "accepted": True,
+                "taskId": "remote-bound-task",
+                "deviceId": "remote-device",
+                "workspacePath": "/repo",
+                "runtime": "codex",
+            },
+        ]
+    )
+    monkeypatch.setattr(runtime_work_service.runtime_rpc_service, "call", dispatch)
+    request = RuntimeTaskCreateRequest(
+        schemaVersion=2,
+        compileOnDevice=True,
+        deviceId="remote-device",
+        taskId="remote-bound-task",
+        workspacePath="/repo",
+        runtime="codex",
+        message="Create for the Issue",
+        modelId="device-owned-model",
+        modelType="runtime",
+        projectSpace={
+            "store": "backend",
+            "space_id": str(project.id),
+            "item_id": issue.id,
+        },
+    )
+    with pytest.raises(HTTPException) as timeout:
+        await runtime_work_service.create_runtime_task(
+            db=test_db, user_id=test_user.id, request=request
+        )
+    assert timeout.value.status_code == 502
+    bindings = test_db.query(LoopItemTaskBinding).filter_by(task_id="remote-bound-task")
+    binding_id = bindings.one().id
+    with pytest.raises(HTTPException) as conflict:
+        await runtime_work_service.create_runtime_task(
+            db=test_db,
+            user_id=test_user.id,
+            request=request.model_copy(update={"message": "A different request"}),
+        )
+    assert conflict.value.status_code == 409
+    with pytest.raises(HTTPException) as offline:
+        await runtime_work_service.create_runtime_task(
+            db=test_db, user_id=test_user.id, request=request
+        )
+    assert offline.value.status_code == 502
+    assert bindings.one().unlinked_at is None
+    response = await runtime_work_service.create_runtime_task(
+        db=test_db, user_id=test_user.id, request=request
+    )
+    assert response.accepted is True
+    assert bindings.one().id == binding_id
+    assert dispatch.await_count == 3
+    assert [
+        call.kwargs["payload"]["commandId"] for call in dispatch.await_args_list
+    ] == [f"runtime-create:{binding_id}"] * 3
 
 
 def test_materialize_direct_task_rejects_unowned_device(

@@ -3733,6 +3733,9 @@ class LoopItemService:
             and str(existing.cloud_project_id) == str(project_id)
             and existing.loop_item_id == item_id
         ):
+            metadata = existing.metadata_json or {}
+            if not metadata.get("creation_replayed"):
+                existing.metadata_json = {**metadata, "creation_replayed": True}
             return existing
         raise HTTPException(status.HTTP_409_CONFLICT, "Runtime task is already bound")
 
@@ -3763,9 +3766,14 @@ class LoopItemService:
         return binding, project, item
 
     def unbind_cloud_context(
-        self, db: Session, values: LoopItemTaskBind, user_id: int
+        self,
+        db: Session,
+        values: LoopItemTaskBind,
+        user_id: int,
+        *,
+        only_unreplayed: bool = False,
     ) -> None:
-        self._unbind_task_bindings(db, values, user_id)
+        self._unbind_task_bindings(db, values, user_id, only_unreplayed=only_unreplayed)
 
     @staticmethod
     def _validate_backend_task(
@@ -3789,6 +3797,7 @@ class LoopItemService:
         user_id: int,
         *,
         item_id: str | None = None,
+        only_unreplayed: bool = False,
     ) -> None:
         if values.binding_id is not None:
             query = db.query(LoopItemTaskBinding).filter(
@@ -3801,9 +3810,17 @@ class LoopItemService:
             )
             if item_id is not None:
                 query = query.filter(LoopItemTaskBinding.loop_item_id == item_id)
-            binding = query.with_for_update().one_or_none()
+            binding = query.populate_existing().with_for_update().one_or_none()
+            if (
+                only_unreplayed
+                and binding is not None
+                and (binding.metadata_json or {}).get("creation_replayed")
+            ):
+                return
             bindings = [binding] if binding is not None else []
         else:
+            if only_unreplayed:
+                raise ValueError("Creation rollback requires an exact binding receipt")
             bindings = active_task_binding_query(
                 db,
                 user_id=user_id,

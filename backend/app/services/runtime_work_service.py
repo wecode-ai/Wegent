@@ -1513,6 +1513,10 @@ async def create_runtime_task(
         allow_personal_runtime_control=True,
     )
     binding = _prepare_runtime_creation_binding(db, user_id, request, compiled)
+    if binding is not None:
+        # A dispatch timeout can follow acceptance. Replay the Executor command
+        # attached to the same binding receipt instead of starting a second turn.
+        compiled.payload["commandId"] = f"runtime-create:{binding.binding_id}"
     try:
         response = await _dispatch_compiled_runtime_task(
             user_id=user_id,
@@ -1521,13 +1525,17 @@ async def create_runtime_task(
         )
     except RuntimeRpcError as exc:
         if binding is not None and exc.code in RUNTIME_BINDING_REJECTED_CODES:
-            loop_item_service.unbind_cloud_context(db, values=binding, user_id=user_id)
+            loop_item_service.unbind_cloud_context(
+                db, values=binding, user_id=user_id, only_unreplayed=True
+            )
         raise HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY,
             detail=str(exc),
         ) from exc
     if binding is not None and not response.accepted:
-        loop_item_service.unbind_cloud_context(db, values=binding, user_id=user_id)
+        loop_item_service.unbind_cloud_context(
+            db, values=binding, user_id=user_id, only_unreplayed=True
+        )
     return response
 
 
@@ -1565,9 +1573,7 @@ def _runtime_task_binding_request(
     )
 
 
-def _materialization_fingerprint(request: RuntimeTaskCreateRequest) -> str | None:
-    if not isinstance(request, RuntimeTaskMaterializeRequest):
-        return None
+def _runtime_creation_fingerprint(request: RuntimeTaskCreateRequest) -> str:
     body = request.model_dump(mode="json")
     return sha256(json.dumps(body, sort_keys=True).encode()).hexdigest()
 
@@ -1586,7 +1592,7 @@ def _prepare_runtime_creation_binding(
         user_id,
         request.project_space,
         binding,
-        _materialization_fingerprint(request),
+        _runtime_creation_fingerprint(request),
     )
     return binding
 
