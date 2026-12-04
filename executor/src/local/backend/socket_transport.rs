@@ -33,6 +33,7 @@ const NAMESPACE_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 
 mod completed_event_budget;
 mod connection_error;
+mod im_receipt;
 
 #[cfg(test)]
 mod completed_event_tests;
@@ -312,6 +313,42 @@ impl SocketIoTransport {
         });
         Ok(())
     }
+    async fn begin_call(
+        &self,
+        event: &str,
+        payload: Value,
+        timeout: Duration,
+    ) -> Result<oneshot::Receiver<Value>, String> {
+        let connected = self.connected_socket().await?;
+        let (event, payload) = completed_event_budget::fit_completed_event(event, payload)?;
+        let (sender, receiver) = oneshot::channel();
+        let sender = Arc::new(Mutex::new(Some(sender)));
+        let ack_sender = Arc::clone(&sender);
+
+        if let Err(error) = connected
+            .client
+            .emit_with_ack(
+                event.to_owned(),
+                payload,
+                timeout,
+                move |payload: Payload, _socket: Client| {
+                    let ack_sender = Arc::clone(&ack_sender);
+                    async move {
+                        if let Some(sender) = ack_sender.lock().expect("ack lock").take() {
+                            let _ = sender.send(payload_to_value(payload));
+                        }
+                    }
+                    .boxed()
+                },
+            )
+            .await
+        {
+            self.invalidate_generation(connected.generation).await;
+            return Err(format_socket_error("call", Some(event), &error));
+        }
+
+        Ok(receiver)
+    }
 }
 
 impl LocalBackendTransport for SocketIoTransport {
@@ -340,34 +377,7 @@ impl LocalBackendTransport for SocketIoTransport {
         timeout: Duration,
     ) -> TransportFuture<'a, Value> {
         Box::pin(async move {
-            let connected = self.connected_socket().await?;
-            let (event, payload) = completed_event_budget::fit_completed_event(event, payload)?;
-            let (sender, receiver) = oneshot::channel();
-            let sender = Arc::new(Mutex::new(Some(sender)));
-            let ack_sender = Arc::clone(&sender);
-
-            if let Err(error) = connected
-                .client
-                .emit_with_ack(
-                    event.to_owned(),
-                    payload,
-                    timeout,
-                    move |payload: Payload, _socket: Client| {
-                        let ack_sender = Arc::clone(&ack_sender);
-                        async move {
-                            if let Some(sender) = ack_sender.lock().expect("ack lock").take() {
-                                let _ = sender.send(payload_to_value(payload));
-                            }
-                        }
-                        .boxed()
-                    },
-                )
-                .await
-            {
-                self.invalidate_generation(connected.generation).await;
-                return Err(format_socket_error("call", Some(event), &error));
-            }
-
+            let receiver = self.begin_call(event, payload, timeout).await?;
             tokio::time::timeout(timeout, receiver)
                 .await
                 .map_err(|_| format!("{event} timed out"))?
@@ -377,6 +387,16 @@ impl LocalBackendTransport for SocketIoTransport {
 
     fn emit<'a>(&'a self, event: &'a str, payload: Value) -> TransportFuture<'a, ()> {
         Box::pin(async move {
+            if event == super::RUNTIME_EVENT_EVENT && im_receipt::requested(&payload) {
+                let timeout = Duration::from_secs(30);
+                let receiver = self.begin_call(event, payload, timeout).await?;
+                tokio::spawn(async move {
+                    if let Ok(Ok(ack)) = tokio::time::timeout(timeout, receiver).await {
+                        let _ = tokio::task::spawn_blocking(move || im_receipt::record(&ack)).await;
+                    }
+                });
+                return Ok(());
+            }
             let connected = self.connected_socket().await?;
             let (event, payload) = completed_event_budget::fit_completed_event(event, payload)?;
             if let Err(error) = connected.client.emit(event.to_owned(), payload).await {

@@ -343,6 +343,22 @@ test('saves a background review model independently from the assistant model', a
   expect(primary?.model).toBeUndefined()
 })
 
+test('choosing a learning model preserves the legacy instructions and review model setting', async () => {
+  const { model, save } = openPrimaryProfile()
+  fireEvent.click(screen.getByTestId('stand-in-learning-model-select'))
+  const option = `model-option-${runnerModelKey(model)}`
+  if (!screen.queryByTestId(option)) {
+    fireEvent.click(await screen.findByTestId('model-group-codex-provider:fixture'))
+  }
+  fireEvent.click(await screen.findByTestId(option))
+  const primary = save()
+  expect(primary?.selfLearningModel?.model?.model_id).toBe(model.model_id)
+  expect(primary?.model).toBeUndefined()
+  expect(primary?.reviewModel).toBeUndefined()
+  expect(primary?.prompt).toBe('Ask for evidence')
+  expect(primary?.preferences).toBe('Private context')
+})
+
 test('saves a confirmed task permission with the primary profile', async () => {
   const user = userEvent.setup()
   const { save } = openPrimaryProfile()
@@ -411,4 +427,36 @@ test('saving edits to a referenced Team requires explicit copy confirmation', as
     false,
     true
   )
+})
+
+test('saving a connection scope notifies parent and warns when other role edits remain unsaved', async () => {
+  const role = newStandInRole('device', 'default')
+  const { props } = standInOverviewFixture([
+    {
+      ...role,
+      name: 'Saved role',
+      enabled: true,
+      collaboration: { ...role.collaboration, enabled: true },
+    },
+  ])
+  const onScopeSaved = vi.fn()
+  render(
+    <StandInSettingsPage
+      {...props}
+      initialProfileId={role.id}
+      initialDeviceId={role.executionDeviceId}
+      onScopeSaved={onScopeSaved}
+    />
+  )
+  fireEvent.change(await screen.findByTestId('stand-in-role-name'), {
+    target: { value: 'Unsaved renamed role' },
+  })
+  fireEvent.click(screen.getByTestId('stand-in-connections-open'))
+  fireEvent.click(await screen.findByTestId('stand-in-add-projects-connection'))
+  fireEvent.click(await screen.findByTestId('stand-in-project-add-scope'))
+  fireEvent.click(await screen.findByTestId('stand-in-all-projects'))
+  fireEvent.click(screen.getByTestId('stand-in-save'))
+
+  await waitFor(() => expect(onScopeSaved).toHaveBeenCalledTimes(1))
+  expect(screen.getByTestId('stand-in-saved')).toHaveTextContent('接收范围已保存，其他修改仍需保存')
 })

@@ -2450,7 +2450,6 @@ describe('CollaborationPlatformApp real component flow', () => {
     await click(byTestId('collaboration-project-create-add-collaborator'))
     await click(portalByTestId('collaboration-project-create-member-' + member.user_id))
     expect(container.querySelector('[aria-label="取消 ' + member.user_name + '"]')).toBeTruthy()
-    await click(byTestId('collaboration-project-create-add-collaborator'))
     expect(
       document.body.querySelector(
         '[data-testid="collaboration-project-create-member-' + member.user_id + '"]'
@@ -2516,7 +2515,7 @@ describe('CollaborationPlatformApp real component flow', () => {
     await click(byTestId('collaboration-project-create-add-collaborator'))
     await click(portalByTestId('collaboration-project-create-member-' + member.user_id))
     await change(byTestId('collaboration-project-name-input') as HTMLInputElement, project.name)
-    await click(byTestId('collaboration-project-create-add-collaborator'))
+    expect(portalByTestId('collaboration-project-create-collaborator-menu')).toBeTruthy()
     await click(byTestId('collaboration-project-create-confirm'))
     expect(api.projects.create).toHaveBeenCalledOnce()
     expect(byTestId('collaboration-project-create-add-collaborator').matches(':disabled')).toBe(

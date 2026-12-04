@@ -434,9 +434,9 @@ path = "/api/plugins/installed/auto-update-batch"
 #path = "/api/plugins/installed/report-device"
 # Literal POST sibling of `/api/plugins/installed`; kept adjacent so the
 # plugins-installed cutover inventory stays explicit.
-#[[routes]]
-#methods = ["POST"]
-#path = "/api/plugins/installed/sync-device"
+[[routes]]
+methods = ["POST"]
+path = "/api/plugins/installed/sync-device"
 [[routes]]
 methods = ["GET"]
 path = "/api/tasks/:task_id/skills"

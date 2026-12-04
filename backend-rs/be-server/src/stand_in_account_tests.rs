@@ -147,6 +147,14 @@ pub(crate) async fn verify_concurrent_initialization(
         multiple["assistant"]["stopIntents"],
         json!([{"deviceId":"device-2","requestId":request_id},{"deviceId":"device-3","requestId":"third"}])
     );
+    mysql.execute(
+        "INSERT INTO loop_items (id,resource_type,user_id,status,metadata,description,created_at,updated_at) VALUES
+         ('retired-support','project_assistant_roster',?,'active',JSON_OBJECT('role_id','support','endpoint_kind','cloud_device'),'',NOW(),NOW()),
+         ('retired-legacy','project_assistant_roster',?,'active',JSON_OBJECT('role_id','legacy','endpoint_kind','local_wework'),'',NOW(),NOW()),
+         ('retained-project-agent','project_assistant_roster',?,'active',JSON_OBJECT('role_id','support','endpoint_kind','wegent_agent'),'',NOW(),NOW()),
+         ('retained-foreign-support','project_assistant_roster',?,'active',JSON_OBJECT('role_id','support','endpoint_kind','cloud_device'),'',NOW(),NOW())",
+        (user, user, user, foreign),
+    ).await?;
     let changes = || {
         let mut desired = request("updated on the second device");
         desired.definitions[0].execution_device_id = Some("device-2".into());
@@ -154,6 +162,7 @@ pub(crate) async fn verify_concurrent_initialization(
         DefinitionChange {
             revision: revision.to_owned(),
             desired,
+            retire_role_id: Some("legacy".into()),
         }
     };
     let updated = replace_definitions(mysql, user, changes()).await?.unwrap();
@@ -161,7 +170,33 @@ pub(crate) async fn verify_concurrent_initialization(
         updated["assistant"]["definitions"][0]["bot"]["spec"]["execution_policy"],
         json!({"mode":"fixed","environment_id":"device-2"})
     );
-    assert_eq!(updated["assistant"]["retiredRoleIds"], json!(["support"]));
+    assert_eq!(
+        updated["assistant"]["retiredRoleIds"],
+        json!(["legacy", "support"])
+    );
+    let roster: Vec<(String, String, i64)> = mysql.fetch_all(
+        "SELECT id,status,version FROM loop_items WHERE id IN ('retired-support','retired-legacy','retained-project-agent','retained-foreign-support') ORDER BY id",
+        (),
+    ).await?;
+    assert_eq!(
+        roster,
+        vec![
+            ("retained-foreign-support".into(), "active".into(), 1),
+            ("retained-project-agent".into(), "active".into(), 1),
+            ("retired-legacy".into(), "disabled".into(), 2),
+            ("retired-support".into(), "disabled".into(), 2),
+        ]
+    );
+    assert!(
+        mysql
+            .with_transaction(async |tx| role_is_retired(tx, user, "legacy").await)
+            .await?
+    );
+    assert!(
+        !mysql
+            .with_transaction(async |tx| role_is_retired(tx, foreign, "support").await)
+            .await?
+    );
     assert_eq!(
         updated["assistant"]["definitions"][0]["team"]["spec"],
         advanced["spec"]
@@ -317,7 +352,8 @@ async fn verify_legacy_stop_intent_migrates_account(
             user,
             DefinitionChange {
                 revision: "legacy".into(),
-                desired: request()
+                desired: request(),
+                retire_role_id: None,
             }
         )
         .await?

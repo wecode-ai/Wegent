@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import type { DeviceInfo } from '@/types/runtime'
-import type { PersonalAssistantAccount } from '@/domain/mobileAssistant'
+import type { PersonalAssistantAccount, PersonalStandInSettings } from '@/domain/mobileAssistant'
 import type { RuntimeApi } from './runtimeApi'
 import { rebindMobileAssistant, saveMobileAssistant } from './mobileAssistant'
 
@@ -66,6 +66,54 @@ describe('mobile assistant writes', () => {
       'revision-1'
     )
     expect(api.saveAssistantSettings).not.toHaveBeenCalled()
+  })
+
+  it('clears a desktop learning model on the same device while preserving other assistant settings', async () => {
+    const model = { runtime: 'codex' as const, provider: 'test', model_id: 'learning' }
+    const primary = {
+      enabled: false,
+      prompt: '',
+      selfLearningEnabled: true,
+      selfLearningModel: { model },
+      reviewModel: { model },
+    }
+    const current = {
+      userId: 7,
+      executionDeviceId: 'target-1',
+      version: 9,
+      primary,
+      roles: [
+        { ...primary, id: 'reviewer', name: 'Reviewer', version: 1, executionDeviceId: 'target-1' },
+      ],
+    }
+    let written: PersonalStandInSettings | undefined
+    const api = {
+      assistantAccount: async () => account,
+      assistantSettings: async () => current,
+      saveAssistantSettings: async (value: PersonalStandInSettings) => {
+        written = JSON.parse(JSON.stringify(value))
+      },
+      saveAssistantDefinitions: async () => account,
+    }
+    await saveMobileAssistant(
+      api as unknown as RuntimeApi,
+      7,
+      { ...app, device_type: 'remote' },
+      'target-1',
+      {
+        id: '@primary',
+        name: 'Assistant',
+        prompt: '',
+        settings: { selfLearningModel: undefined },
+      }
+    )
+    expect(written?.primary).toEqual({
+      enabled: false,
+      prompt: '',
+      selfLearningEnabled: true,
+      reviewModel: { model },
+    })
+    expect(written?.roles).toEqual(current.roles)
   })
 
   it('uses the existing account revision when an App device cannot accept runtime settings writes', async () => {

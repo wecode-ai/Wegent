@@ -187,6 +187,27 @@ pub(crate) async fn call(
     provider: Option<&str>,
     input: Value,
 ) -> Result<Value, AppIpcError> {
+    call_scoped(method, provider, input, None).await
+}
+
+pub(crate) fn is_temporary_provider(id: &str) -> bool {
+    id.starts_with("temporary-connection:")
+}
+
+pub(crate) fn task_scope(task: &str) -> String {
+    format!("task:{task}")
+}
+
+pub(crate) fn assistant_scope(user: i64, role: &str) -> String {
+    format!("assistant:{user}:{role}")
+}
+
+pub(crate) async fn call_scoped(
+    method: &str,
+    provider: Option<&str>,
+    input: Value,
+    scope: Option<&str>,
+) -> Result<Value, AppIpcError> {
     let host = HOST
         .get_or_init(|| Mutex::new(None))
         .lock()
@@ -196,21 +217,23 @@ pub(crate) async fn call(
     if !host_is_live(&host) {
         return Err(unavailable());
     }
+    let mut payload = json!({"method": method, "providerId": provider, "input": input});
+    if let Some(scope) = scope {
+        payload["scope"] = json!(scope);
+    }
     let response = reqwest::Client::builder()
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
-        .timeout(Duration::from_secs(
-            if method == "collectCloudObservation" {
-                420
-            } else {
-                60
-            },
-        ))
+        .timeout(Duration::from_secs(match method {
+            "stageTemporary" => 920,
+            "collectCloudObservation" => 420,
+            _ => 60,
+        }))
         .build()
         .map_err(|_| unavailable())?
         .post(host["url"].as_str().unwrap())
         .bearer_auth(host["token"].as_str().unwrap())
-        .json(&json!({"method": method, "providerId": provider, "input": input}))
+        .json(&payload)
         .send()
         .await
         .map_err(transport_error)?;

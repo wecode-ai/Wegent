@@ -199,8 +199,7 @@ function getUserPromptPreview(message: NavigationMessage) {
 }
 
 function getAssistantPreview(message: NavigationMessage) {
-  const textBlockContent = getFirstTextBlockContent(message)
-  const previewSource = message.content.trim() || textBlockContent
+  const previewSource = message.content.trim() || getFirstTextBlockContent(message)
   const prose = splitCodexInlineVisualizations(previewSource)
     .map(part => part.kind === 'markdown' ? part.content : (part.title ?? ''))
     .join('\n')

@@ -659,18 +659,16 @@ export function createIssueDetailProperties(model: IssueDetailModel) {
       {statusHistoryTrigger}
       {priorityChip}
       {showAssignee ? assigneeSelect : null}
-      {item && (
+      {item && !twoColumn ? (
         <span
           data-testid="cloud-todo-detail-creator"
           className={cn(propChipClass, 'text-text-secondary')}
         >
           <CircleUserRound className="h-3.5 w-3.5 text-text-muted" />
           <span className="text-text-secondary">{t('todo.creator', '创建人')}</span>
-          <span className="text-text-primary">
-            {creator ?? (item.created_by_user_id > 0 ? `#${item.created_by_user_id}` : '—')}
-          </span>
+          <span className="text-text-primary">{creator}</span>
         </span>
-      )}
+      ) : null}
       {!twoColumn && (!createProps?.draftForm || project) ? parentChip : null}
       {scheduleRangeControl(cn(propChipClass, !startDate && !dueDate && 'text-text-secondary'))}
     </>
@@ -709,6 +707,11 @@ export function createIssueDetailProperties(model: IssueDetailModel) {
   }
   const railProps = (
     <>
+      {item ? (
+        <RailProp label={t('todo.creator', '创建人')} testId="cloud-todo-detail-creator" wrapValue>
+          <span className="min-w-0 [overflow-wrap:anywhere]">{creator}</span>
+        </RailProp>
+      ) : null}
       <RailProp
         label={t('todo.collaborators', '参与者')}
         clickable={false}
@@ -792,11 +795,7 @@ export function createIssueDetailProperties(model: IssueDetailModel) {
             <RailProp label={t('todo.parent_issue', '父任务')} control={parentSelect}>
               <span className="task-detail-workspace-tag">{parentLabel}</span>
             </RailProp>
-          ) : (
-            <RailProp label={t('todo.creator', '创建人')} clickable={false}>
-              {creator ?? `#${item.created_by_user_id}`}
-            </RailProp>
-          )}
+          ) : null}
           {commentActions?.boardName ? (
             <RailProp label={t('todo.comment_board_position')} clickable={false} wrapValue>
               <span

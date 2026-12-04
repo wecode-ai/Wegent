@@ -28,7 +28,25 @@ fn block_goal_admission(handler: &RuntimeWorkRpcHandler) {
     scheduler.settings.max_concurrent_tasks = 1;
     scheduler
         .active_task_ids
-        .insert("another-task".into(), RuntimeTaskKind::Personal);
+        .insert("another-task".into(), RuntimeTaskKind::Personal.into());
+}
+
+#[test]
+fn restart_marks_active_goal_without_a_recovered_turn_as_needing_attention() {
+    run_goal_test(async {
+        let store = RuntimeWorkStore::from_env();
+        let mut link =
+            RuntimeTaskLink::new_pending("orphan".into(), "/project".into(), "Goal".into());
+        link.goal_status = Some("active".into());
+        link.goal_execution_status = Some("running".into());
+        store.upsert_task(link);
+
+        let handler = RuntimeWorkRpcHandler::new("device", "codex");
+        let task = handler.get_task(&json!({"taskId":"orphan"})).unwrap();
+        assert_eq!(task["task"]["goalStatus"], "active");
+        assert_eq!(task["task"]["goalExecutionStatus"], "needsAttention");
+        assert_eq!(task["task"]["running"], false);
+    });
 }
 
 #[test]

@@ -977,3 +977,28 @@ test('preserves a typed draft when another question arrives and submits both ans
     )
   )
 })
+
+test('disables option buttons and custom input when rendered without onSubmit', () => {
+  const payload: RequestUserInputPayload = {
+    kind: 'request_user_input',
+    interactionKind: 'mcp_form',
+    requestId: 0,
+    itemId: 'mcp_server_elicitation',
+    questions: [
+      {
+        id: '__mcp_approval',
+        question: 'Confirm sending message',
+        options: [{ label: 'Allow' }, { label: 'Decline' }],
+        is_other: true,
+      },
+    ],
+  }
+  render(<RequestUserInputCard payload={payload} />)
+  expect(screen.getByTestId('request-user-input-option-__mcp_approval-0')).toBeDisabled()
+  expect(screen.getByTestId('request-user-input-option-__mcp_approval-1')).toBeDisabled()
+  expect(screen.getByTestId('request-user-input-submit-button')).toBeDisabled()
+  expect(screen.getByTestId('request-user-input-custom-__mcp_approval')).toHaveAttribute(
+    'contenteditable',
+    'false'
+  )
+})

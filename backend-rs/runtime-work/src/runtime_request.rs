@@ -77,6 +77,7 @@ pub struct RuntimeRequestIdentity<'a> {
     pub user_name: &'a str,
     pub email: Option<&'a str>,
     pub credential_expires_at: Option<i64>,
+    pub personal_device_read: bool,
 }
 
 /// One failed command relay.
@@ -190,7 +191,7 @@ pub async fn handle(
         } else {
             None
         };
-        let result = runtime_rpc::call(
+        let result = runtime_rpc::call_with_device_read(
             app,
             rpc_user_id,
             &device_id,
@@ -201,6 +202,10 @@ pub async fn handle(
             identity
                 .credential_expires_at
                 .map(|expires_at| (identity.user_name.trim(), expires_at)),
+            identity
+                .personal_device_read
+                .then_some(user_id)
+                .filter(|_| !project_transcript),
         )
         .await;
         if let Some((retain, instance)) = owned_app {

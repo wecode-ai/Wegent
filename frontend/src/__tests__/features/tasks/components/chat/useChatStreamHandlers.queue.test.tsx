@@ -229,6 +229,28 @@ describe('useChatStreamHandlers queue integration', () => {
     expect(pendingView.result.current.queuedMessages).toEqual([])
   })
 
+  it('continues a prior request with its own attachments while preserving a pending draft', async () => {
+    isMachineStreamingMock = false
+    const view = renderQueueableHook({ isAttachmentReadyToSend: false })
+
+    await act(() =>
+      view.result.current.handleSendMessageWithModel(
+        'original connector request',
+        { name: 'ready-model', provider: 'openai', modelId: 'ready-model', type: 'user' },
+        [{ id: 47, context_type: 'attachment', name: 'original.txt' } as never],
+        { preserveDraft: true }
+      )
+    )
+
+    expect(mockContextSendMessage).toHaveBeenCalledWith(
+      expect.objectContaining({ message: 'original connector request', attachment_ids: [47] }),
+      expect.anything()
+    )
+    expect(mockSetTaskInputMessage).not.toHaveBeenCalled()
+    expect(mockResetAttachment).not.toHaveBeenCalled()
+    expect(mockResetContexts).not.toHaveBeenCalled()
+  })
+
   it.each(['normal', 'model-override'] as const)(
     'preserves the draft and attachments for %s submission until an agent is selected',
     async mode => {

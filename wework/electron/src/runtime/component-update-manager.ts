@@ -921,7 +921,12 @@ export class ComponentUpdateManager {
         interrupted = true
         break
       }
-      if (retainedBlobs(await this.readState()).get(target.id)?.has(target.archiveSha256)) continue
+      if (
+        retainedBlobs(await this.readState())
+          .get(target.id)
+          ?.has(target.archiveSha256)
+      )
+        continue
       const size = await directoryBytes(target.path)
       await rm(target.path, { recursive: true, force: true })
       this.log({

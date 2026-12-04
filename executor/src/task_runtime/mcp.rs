@@ -113,6 +113,7 @@ enum SpaceContextRole {
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 enum BoardToolCategory {
+    ProjectMembership,
     Management,
     Execution,
 }
@@ -151,6 +152,7 @@ pub(crate) struct SpaceMcpRequestContext {
     stand_in_private_conversation: bool,
     stand_in_scheduled_read: Option<stand_in::ScheduledRead>,
     control: Option<crate::workbench_control::ControlContext>,
+    personal_project_catalog: Option<crate::workbench_control::ControlContext>,
     current_device_id: Option<String>,
     principal_id: Option<String>,
     bound_project_store: Option<String>,
@@ -197,6 +199,14 @@ impl SpaceMcpRequestContext {
             && self.principal_id == other.principal_id
             && self.current_device_id == other.current_device_id
             && self.bound_project_store == other.bound_project_store
+            && self
+                .personal_project_catalog
+                .as_ref()
+                .map(|source| &source.task_id)
+                == other
+                    .personal_project_catalog
+                    .as_ref()
+                    .map(|source| &source.task_id)
     }
 
     pub(super) fn shares_control_conversation(&self, other: &Self) -> bool {
@@ -230,6 +240,7 @@ impl SpaceMcpRequestContext {
             stand_in_private_conversation: false,
             stand_in_scheduled_read: None,
             control: None,
+            personal_project_catalog: None,
             current_device_id: None,
             principal_id: None,
             bound_project_store: None,
@@ -252,6 +263,7 @@ impl SpaceMcpRequestContext {
             stand_in_private_conversation: false,
             stand_in_scheduled_read: None,
             control: None,
+            personal_project_catalog: None,
             current_device_id: None,
             principal_id: None,
             bound_project_store: None,
@@ -399,6 +411,10 @@ pub(crate) fn project_space_request_context(
             .filter(|value| !value.trim().is_empty()),
     );
     context.current_device_id = request.device_id.clone();
+    if context.grant.is_none() {
+        context.personal_project_catalog =
+            crate::workbench_control::ControlContext::for_personal_project_catalog(request);
+    }
     context.principal_id = request
         .extra
         .get("user_id")
@@ -650,7 +666,9 @@ pub(crate) async fn handle_request_with_context(
                     stand_in::tool_contract_diagnostics(&tools),
                 ));
             }
-            result_response(id, json!({"tools": tools}))
+            let mut result = json!({});
+            result["tools"] = Value::Array(tools);
+            result_response(id, result)
         }),
         "tools/call" => {
             let id = id?;
@@ -1146,6 +1164,26 @@ async fn call_individual_tool(
         && auth_token.is_some()
         && (matches!(name, "create_space" | "send_notification")
             || (requested_project_id.is_some() && !is_locally_routed));
+    if name == "update_space"
+        && arguments
+            .get("project")
+            .unwrap_or(&arguments)
+            .get("membership_mode")
+            .is_some()
+    {
+        if !grant_allows(grant, BoardToolCategory::ProjectMembership) {
+            return text_result(
+                "Issue dispatch does not grant project member management".into(),
+                true,
+            );
+        }
+        if !should_use_backend {
+            return text_result(
+                "Membership mode requires a connected Backend project".into(),
+                true,
+            );
+        }
+    }
     if should_use_backend {
         let project_id = requested_project_id.as_deref().unwrap_or_default();
         let backend_context = BackendToolContext {
@@ -3115,7 +3153,12 @@ fn delivery_fulfillments_schema() -> Value {
     })
 }
 
-fn tools() -> Vec<Value> {
+fn tools() -> &'static [Value] {
+    static TOOLS: std::sync::LazyLock<Vec<Value>> = std::sync::LazyLock::new(build_tools);
+    &TOOLS
+}
+
+fn build_tools() -> Vec<Value> {
     let mut tools = vec![
         human_requests::list_tool(),
         human_requests::assign_tool(),
@@ -3208,6 +3251,7 @@ fn tools() -> Vec<Value> {
                             "version": {"type": "integer"},
                             "name": {"type": "string"},
                             "description": {"type": "string"},
+                            "membership_mode": {"type": "string", "enum": ["inherit", "restricted"]},
                             "tags": {"type": "array", "items": {"type": "string"}}
                         },
                         "required": ["version"]
@@ -3685,30 +3729,21 @@ pub(crate) fn visible_tools(runtime: &TaskRuntime, context: &SpaceMcpRequestCont
     }
     if context.surface == WeworkMcpSurface::Notifications {
         return tools()
-            .into_iter()
+            .iter()
             .filter(|tool| tool["name"] == "send_notification")
+            .cloned()
             .collect();
     }
-    if is_manager_context(context.grant()) {
+    if is_role_bound(context.grant()) {
         return tools()
-            .into_iter()
+            .iter()
             .filter(|tool| {
                 tool["name"]
                     .as_str()
                     .and_then(board_tool_category)
                     .is_some_and(|category| grant_allows(context.grant(), category))
             })
-            .collect();
-    }
-    if is_executor_context(context.grant()) {
-        return tools()
-            .into_iter()
-            .filter(|tool| {
-                tool["name"]
-                    .as_str()
-                    .and_then(board_tool_category)
-                    .is_some_and(|category| grant_allows(context.grant(), category))
-            })
+            .cloned()
             .collect();
     }
     tools_for_bound_project(
@@ -3725,11 +3760,10 @@ fn is_manager_context(grant: Option<&SpaceContextGrant>) -> bool {
     grant.is_some_and(|grant| grant.role == Some(SpaceContextRole::Manager))
 }
 
-fn is_executor_context(grant: Option<&SpaceContextGrant>) -> bool {
-    grant.is_some_and(|grant| grant.role == Some(SpaceContextRole::Executor))
-}
-
 fn grant_allows(grant: Option<&SpaceContextGrant>, category: BoardToolCategory) -> bool {
+    if category == BoardToolCategory::ProjectMembership {
+        return !is_role_bound(grant);
+    }
     grant.is_none_or(|grant| grant.categories.is_empty() || grant.categories.contains(&category))
 }
 
@@ -3741,6 +3775,11 @@ fn board_tool_category(name: &str) -> Option<BoardToolCategory> {
         return Some(BoardToolCategory::Execution);
     }
     match name {
+        "list_space_members"
+        | "search_space_member_candidates"
+        | "add_space_member"
+        | "update_space_member"
+        | "remove_space_member" => Some(BoardToolCategory::ProjectMembership),
         "create_space"
         | "batch_update_board_items"
         | "batch_assign_board_items"
@@ -3797,7 +3836,7 @@ fn board_tool_category(name: &str) -> Option<BoardToolCategory> {
 
 fn tools_for_bound_project(runtime: &TaskRuntime, project_id: Option<&str>) -> Vec<Value> {
     let _ = (runtime, project_id);
-    tools()
+    tools().to_vec()
 }
 
 fn tool(name: &str, description: &str, input_schema: Value) -> Value {
@@ -3917,7 +3956,9 @@ fn text_result(text: String, is_error: bool) -> Value {
 }
 
 fn result_response(id: Value, result: Value) -> Value {
-    json!({"jsonrpc": "2.0", "id": id, "result": result})
+    let mut response = json!({"jsonrpc": "2.0", "id": id});
+    response["result"] = result;
+    response
 }
 
 fn error_response(id: Value, code: i64, message: &str) -> Value {
@@ -4384,7 +4425,7 @@ mod tests {
     #[test]
     fn exposes_task_search_tool() {
         let search = tools()
-            .into_iter()
+            .iter()
             .find(|tool| tool["name"] == "search_board_items")
             .expect("search_board_items tool");
 
@@ -4409,7 +4450,7 @@ mod tests {
             assign["inputSchema"]["properties"]["assignee_type"]["enum"],
             json!(["user", "agent", "group"])
         );
-        for exposed_tool in &exposed_tools {
+        for exposed_tool in exposed_tools {
             let public_surface = format!(
                 "{} {}",
                 exposed_tool["name"].as_str().unwrap_or_default(),
@@ -4440,9 +4481,7 @@ mod tests {
                 );
             }
         }
-        let serialized = serde_json::to_string(&exposed_tools)
-            .unwrap()
-            .to_lowercase();
+        let serialized = serde_json::to_string(exposed_tools).unwrap().to_lowercase();
         for required in [
             "list_spaces",
             "get_board_item",
@@ -5178,7 +5217,17 @@ mod tests {
             .filter_map(|tool| tool["name"].as_str())
             .collect::<Vec<_>>();
 
-        assert_eq!(names.len(), tools().len());
+        let personal = [
+            "list_space_members",
+            "search_space_member_candidates",
+            "add_space_member",
+            "update_space_member",
+            "remove_space_member",
+        ];
+        for name in personal {
+            assert!(!names.contains(&name));
+        }
+        assert_eq!(names.len() + personal.len(), tools().len());
         assert!(names.contains(&"update_board_item"));
         assert!(names.contains(&"update_issue_status"));
         assert!(names.contains(&"upload_item_attachment"));

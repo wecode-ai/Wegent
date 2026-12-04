@@ -781,6 +781,24 @@ fn projects_runtime_status_to_bound_issue_without_renderer_writeback() {
         )
         .unwrap();
 
+    assert!(store
+        .project_bound_task_statuses(
+            "local-device",
+            &[
+                ("runtime-status-1", "running", 100),
+                ("runtime-status-1", "unknown", 101),
+            ],
+        )
+        .is_err());
+    assert_eq!(
+        store
+            .get_task(DEFAULT_WORK_ITEM_PROJECT_ID, &task.id)
+            .unwrap()
+            .status
+            .as_deref(),
+        Some("in_review")
+    );
+
     assert_eq!(
         store
             .project_bound_task_status("local-device", "runtime-status-1", "running", 100)

@@ -822,10 +822,10 @@ async function createOfficialPluginMarketplaceFixture({ marketplaceRoot, reposit
     mkdir(marketplaceManifestDir, { recursive: true }),
     mkdir(marketplacePluginsDir, { recursive: true }),
   ])
-  await symlink(
+  await cp(
     join(repositoryRoot, 'plugins', OFFICIAL_PLUGIN_NAME),
     join(marketplacePluginsDir, OFFICIAL_PLUGIN_NAME),
-    'dir'
+    { recursive: true }
   )
   await writeFile(
     join(marketplaceManifestDir, 'marketplace.json'),

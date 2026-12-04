@@ -148,6 +148,9 @@ export function createDesktopScenario({
     const title = 'Remote task excerpt and artifact'
     await control.command('fill', selector('independent-issue-title'), { value: title })
     await inviteColleague(control)
+    const assignee = selector(`issue-participant-assignee-human:${colleague.id}`)
+    await click(control, `${assignee}[aria-pressed="true"]`)
+    await wait(control, `${assignee}[aria-pressed="false"]`)
     await control.command('markElementWithText', selector('task-issue-share-excerpt'), {
       text: reply,
       value: 'remote-share-excerpt',
@@ -173,6 +176,7 @@ export function createDesktopScenario({
     assert.equal(source.task_id, address.taskId)
     await request(`${issuePath}/source`, { token: colleagueToken, status: 404 })
     const detail = await request(issuePath, { token: colleagueToken })
+    assert.equal(detail.assignee_id, null)
     assert.ok(detail.description.includes(reply))
     assert.ok(!detail.description.includes(remotePrompt), 'Unselected remote prompt was shared')
     const files = detail.metadata.share.files
@@ -464,7 +468,10 @@ export function createDesktopScenario({
       await click(control, share)
       await wait(control, dialog, { visible: true })
       await inviteColleague(control)
-      await click(control, selector(`issue-participant-assignee-human:${colleague.id}`))
+      await wait(
+        control,
+        `${selector(`issue-participant-assignee-human:${colleague.id}`)}[aria-pressed="true"]`
+      )
       await control.command('fill', title, { value: 'Model error follow-up' })
       await control.command('fill', description, {
         value: 'Please verify the empty response case.',
@@ -749,6 +756,10 @@ export function createDesktopScenario({
       await wait(control, selector('issue-project-scope'), { visible: true })
       await wait(control, selector('independent-issue-search-people'), { visible: true })
       await inviteColleague(control, projectAssignee)
+      await wait(
+        control,
+        `${selector(`issue-participant-assignee-human:${colleague.id}`)}[aria-pressed="true"]`
+      )
       await click(control, selector(`issue-participant-assignee-human:${projectAssignee.id}`))
       await selectAttachment(control, 'project-notes.txt', 'Project reproduction')
       const recipientColumn = await metrics(selector('issue-participants'))

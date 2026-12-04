@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use super::*;
+use crate::runtime_work::conversation_sessions::PENDING_ISSUE_START;
 
 impl RuntimeWorkRpcHandler {
     pub(super) fn register_scoped_child_route(&self, parent_turn: &ActiveCodexTurn, child: &str) {
@@ -356,6 +357,23 @@ impl RuntimeWorkRpcHandler {
                         return;
                     }
                     self.persist_async_question_interaction(&local_task_id, &message);
+                    let native = codex_notification(&message);
+                    if native.method == "item/completed" {
+                        let item = &native.params["item"];
+                        if item["type"] == "agentMessage"
+                            && item["text"]
+                                .as_str()
+                                .is_some_and(|text| !text.trim().is_empty())
+                        {
+                            if let Some(id) = item["id"].as_str() {
+                                self.record_conversation_output(
+                                    &route_request,
+                                    &local_task_id,
+                                    json!([thread_id, native.params["turnId"], id]),
+                                );
+                            }
+                        }
+                    }
                     self.persist_public_issue_reply_for_request(
                         &local_task_id,
                         &message,
@@ -488,10 +506,7 @@ impl RuntimeWorkRpcHandler {
         request: ExecutionRequest,
         active: bool,
     ) {
-        if thread_id.trim().is_empty() {
-            return;
-        }
-        if !self.bind_runtime_thread(&local_task_id, thread_id) {
+        if !self.record_local_task_thread(&local_task_id, thread_id) {
             return;
         }
         let pending_id = pending_thread_event_route_id(&local_task_id);
@@ -579,20 +594,17 @@ impl RuntimeWorkRpcHandler {
         );
     }
 
-    pub(super) fn record_local_task_thread(&self, local_task_id: &str, thread_id: &str) {
+    pub(super) fn record_local_task_thread(&self, local_task_id: &str, thread_id: &str) -> bool {
         if thread_id.trim().is_empty() {
-            return;
+            return false;
         }
-        self.bind_runtime_thread(local_task_id, thread_id);
-    }
-
-    fn bind_runtime_thread(&self, local_task_id: &str, thread_id: &str) -> bool {
         let mut accepted = true;
         let durable_switch = self
             .store
             .read_task(local_task_id, |link| {
                 super::super::conversation_sessions::is_identity_conversation(link)
-                    && link.thread_id.as_deref() != Some(thread_id)
+                    && (link.thread_id.as_deref() != Some(thread_id)
+                        || link.runtime_handle[PENDING_ISSUE_START].is_string())
             })
             .unwrap_or(false);
         let update = |link: &mut RuntimeTaskLink| {
@@ -600,6 +612,9 @@ impl RuntimeWorkRpcHandler {
             accepted = super::super::conversation_sessions::bind_thread(link, thread_id, now_ms());
             if !accepted {
                 return;
+            }
+            if let Some(handle) = link.runtime_handle.as_object_mut() {
+                handle.remove(PENDING_ISSUE_START);
             }
             if changed {
                 clear_completed_transcript_messages(&mut link.runtime_handle);
@@ -611,18 +626,22 @@ impl RuntimeWorkRpcHandler {
             }
         };
         if durable_switch {
-            if let Err(error) = self.store.try_update_task(local_task_id, update) {
-                log_executor_event(
-                    "conversation session binding failed",
-                    &[
-                        ("local_task_id", local_task_id.into()),
-                        ("error", error.to_string()),
-                    ],
-                );
-                return false;
+            match self.store.try_update_task(local_task_id, update) {
+                Ok(Some(_)) => {}
+                Ok(None) => return false,
+                Err(error) => {
+                    log_executor_event(
+                        "conversation session binding failed",
+                        &[
+                            ("local_task_id", local_task_id.into()),
+                            ("error", error.to_string()),
+                        ],
+                    );
+                    return false;
+                }
             }
-        } else {
-            self.store.update_task(local_task_id, update);
+        } else if self.store.update_task(local_task_id, update).is_none() {
+            return false;
         }
         accepted
     }

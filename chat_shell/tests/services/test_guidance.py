@@ -13,12 +13,16 @@ from langchain_core.outputs import ChatGeneration, ChatResult
 from langchain_core.tools import tool
 
 from chat_shell.agents.graph_builder import LangGraphAgentBuilder
+from chat_shell.services.chat_service import ChatService
+from chat_shell.services.context import ChatContextResult
 from chat_shell.services.guidance import (
     GuidanceConsumer,
     GuidanceItem,
     RemoteGuidanceQueueClient,
 )
+from chat_shell.services.streaming.core import StreamingState
 from chat_shell.tools.base import ToolRegistry
+from shared.models.execution import ExecutionRequest
 
 
 class FakeGuidanceQueue:
@@ -242,6 +246,47 @@ async def test_expire_pending_retries_after_a_temporary_queue_error():
     await consumer.expire_pending()
 
     assert queue.expire.await_count == 2
+
+
+@pytest.mark.asyncio
+async def test_authorization_preflight_expires_guidance_before_finalizing():
+    queue = FakeGuidanceQueue(GuidanceItem(guidance_id="g-1", message="Keep it brief."))
+    core = MagicMock(
+        process_token=AsyncMock(return_value=True),
+        is_cancelled=MagicMock(return_value=False),
+    )
+    state = StreamingState(task_id=10, subtask_id=20, user_id=1)
+    request = ExecutionRequest(
+        task_id=10,
+        subtask_id=20,
+        connector_authorization=[{"slug": "docs", "name": "Docs", "preflight": True}],
+    )
+
+    async def finalize() -> None:
+        assert queue.expire_calls == [(10, 20, False)]
+
+    core.finalize = AsyncMock(side_effect=finalize)
+    with (
+        patch(
+            "chat_shell.services.chat_service.create_guidance_queue_client",
+            return_value=queue,
+        ),
+        patch(
+            "chat_shell.services.chat_service.ChatContext.prepare",
+            AsyncMock(return_value=ChatContextResult()),
+        ),
+        patch("chat_shell.services.chat_service.ChatContext.cleanup", AsyncMock()),
+        patch(
+            "chat_shell.services.sandbox_attachment_sync.sync_chat_attachments_to_sandbox",
+            AsyncMock(),
+        ),
+    ):
+        await ChatService()._process_chat(request, core, state, AsyncMock())
+
+    assert state.termination_reason == "connector_auth_required"
+    assert queue.expire_calls == [(10, 20, False)]
+    assert not queue.consume_calls
+    core.finalize.assert_awaited_once()
 
 
 @pytest.mark.asyncio

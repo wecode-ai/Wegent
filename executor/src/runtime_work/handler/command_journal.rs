@@ -651,8 +651,29 @@ impl RuntimeWorkRpcHandler {
         generation: u64,
         id: Option<&str>,
         outcome: Option<CommandState>,
+        reservation_owner: Option<ReservationOwner>,
     ) {
         let operation = self.turn_queue_operation.clone().lock_owned().await;
+        self.finish_command_execution_locked(
+            task,
+            generation,
+            id,
+            outcome,
+            reservation_owner,
+            operation,
+        )
+        .await;
+    }
+
+    pub(super) async fn finish_command_execution_locked(
+        &self,
+        task: &str,
+        generation: u64,
+        id: Option<&str>,
+        outcome: Option<CommandState>,
+        reservation_owner: Option<ReservationOwner>,
+        operation: tokio::sync::OwnedMutexGuard<()>,
+    ) {
         {
             if self
                 .active_local_executions
@@ -671,6 +692,9 @@ impl RuntimeWorkRpcHandler {
                         .lock()
                         .expect("command journal poisoned");
                     match commands.get_mut(&id) {
+                        Some(command) if command.turn.reservation_owner() != reservation_owner => {
+                            None
+                        }
                         Some(command)
                             if command.native.as_ref().is_some_and(|(recorded, _, _)| {
                                 *recorded != 0 && *recorded != generation
@@ -705,15 +729,9 @@ impl RuntimeWorkRpcHandler {
             }
         }
         // Native completion may already have admitted the next queued turn.
-        // Its reservation is committed before it acquires a local execution or native generation.
-        let admitted = self.store.read_task(task, |link| {
-            use crate::runtime_work::lifecycle::{native_execution_state, NativeExecutionPhase};
-            native_execution_state(link)
-                .is_some_and(|state| state.phase == NativeExecutionPhase::Starting)
-        }) == Some(true);
-        if !admitted {
-            self.finish_scheduled_turn_locked(task, operation).await;
-        }
+        // Its admission receipt, rather than its lifecycle phase, owns the new reservation.
+        self.finish_owned_scheduled_turn_locked(task, reservation_owner, operation)
+            .await;
     }
 }
 
@@ -751,7 +769,18 @@ impl RuntimeWorkRpcHandler {
                 // Binding proves acceptance, not the terminal outcome. Verify the
                 // exact native turn asynchronously when its receipt is requested.
                 command.native = Some((0, thread, turn));
-                continue;
+            } else if link.as_ref().is_some_and(|link| {
+                link.runtime_handle["origin"]["type"] == "issue_dispatch"
+                    && super::super::conversation_sessions::is_identity_conversation(link)
+                    && link.thread_id.is_none()
+                    && link.interaction_status.is_none()
+                    && link.status == "active"
+                    && link.runtime_handle["executionRequest"]["runtime_command_id"] == command.id
+                    && !self.is_busy_local_task(&command.turn.local_task_id)
+            }) {
+                if let Err(error) = command.require_confirmed_delivery() {
+                    self.retain_failed_runtime_task(&command.turn.local_task_id, &error);
+                }
             }
         }
     }
@@ -880,11 +909,15 @@ impl RuntimeWorkRpcHandler {
                     .lock()
                     .expect("command journal poisoned");
                 if let Some(command) = commands.get_mut(&key(&turn.local_task_id, &id)) {
-                    if command.native.is_some() {
-                        return;
+                    if command.turn.reservation_owner() == turn.reservation_owner() {
+                        if command.native.is_some() {
+                            return;
+                        }
+                        let previous = command.clone();
+                        command.finish(None, state).then_some(previous)
+                    } else {
+                        None
                     }
-                    let previous = command.clone();
-                    command.finish(None, state).then_some(previous)
                 } else {
                     None
                 }
@@ -898,8 +931,12 @@ impl RuntimeWorkRpcHandler {
                 }
             }
         }
-        self.finish_scheduled_turn_locked(&turn.local_task_id, operation)
-            .await;
+        self.finish_owned_scheduled_turn_locked(
+            &turn.local_task_id,
+            turn.reservation_owner(),
+            operation,
+        )
+        .await;
     }
 }
 

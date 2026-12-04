@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { spawn } from 'node:child_process'
+import { execFile, spawn } from 'node:child_process'
 import { access, mkdir, readFile, writeFile } from 'node:fs/promises'
 import { availableParallelism, freemem, loadavg } from 'node:os'
 import { join } from 'node:path'
@@ -36,6 +36,7 @@ import {
 } from './ai-verify-devtools.mjs'
 import {
   readRendererCatalogActivity,
+  readRendererCpuDiagnostics,
   sanitizeRendererCpuProfile,
 } from './renderer-profile-diagnostics.mjs'
 
@@ -418,12 +419,14 @@ async function measureConcurrentTasks({
   observeForegroundText,
   mark,
   windowState,
+  readRendererMetrics,
   sampleCpu,
   concurrentResponses,
   getForegroundToolsSent,
   startConcurrent,
   finishConcurrent,
   streamMilestones,
+  capturePendingExecutor,
 }) {
   const origin = await control.command('getLocationOrigin', 'body')
   const rpc = (method, params) => requestExecutor(control, method, params, uiTimeoutMs, { origin })
@@ -544,11 +547,13 @@ async function measureConcurrentTasks({
     '[data-testid="workspace-tab-select-pending-interactions"]'
   )
   await control.command('waitFor', pendingIssueSelector, { timeoutMs: uiTimeoutMs })
+  const pendingStartMetrics = await readRendererMetrics?.()
   assert.ok(
     [...concurrentResponses.values()].every(response => !response.writableEnded),
     'All ten streams must still be running when the pending Issues measurement starts'
   )
   await mark('concurrent-pending-start')
+  const pendingExecutorSample = capturePendingExecutor?.()
   const pendingSamples = [await sampleCpu()]
   const refreshes = []
   const boundIssues = issues.slice(0, taskIds.length)
@@ -586,9 +591,12 @@ async function measureConcurrentTasks({
   )
   pendingSamples.push(await sampleCpu())
   await mark('concurrent-pending-end')
+  const pendingEndMetrics = await readRendererMetrics?.()
+  await pendingExecutorSample
   return {
     boundRefresh: { databaseIssueCount, refreshes },
     concurrentCpuSamples: { foreground: foregroundSamples, pending: pendingSamples },
+    pendingRendererMetrics: { start: pendingStartMetrics, end: pendingEndMetrics },
     foregroundWindow: { before: foregroundBefore, after: foregroundAfter },
   }
 }
@@ -680,6 +688,8 @@ export function createDesktopScenario({
   const countReasoningDelta = () => reasoningDeltasSent++
   const measuredBatches = new Map()
   return {
+    // Capture GC timings from the processes whose CPU is measured in this run.
+    electronLaunchArguments: enforceBudgets ? ['--js-flags=--trace-gc'] : [],
     async prepareApp() {
       const runtimeWork = join(executorHome, 'runtime-work')
       await mkdir(runtimeWork, { recursive: true })
@@ -950,6 +960,9 @@ export function createDesktopScenario({
       }
       let recording = false
       const command = (method, params) => client({ action: 'command', target, method, params })
+      const readRendererMetrics = enforceBudgets
+        ? () => readRendererCpuDiagnostics(command)
+        : undefined
       let probingTurnUpdates = false
       try {
         // Bundled plugin synchronization can restart the shared app-server during warmup.
@@ -1027,6 +1040,9 @@ export function createDesktopScenario({
           recording = true
           if (threadTiming) markSingleTask = mark
         }
+        // Read same-run CDP counters outside the process CPU measurement windows.
+        if (enforceBudgets) await command('Performance.enable', { timeDomain: 'timeTicks' })
+        const idleStartMetrics = await readRendererMetrics?.()
         const executorPid = await currentExecutorPid(control)
         assert.ok(executorPid, 'The isolated executor did not report its PID')
         sampleCpu = () => cpuSnapshot(pids, executorPid)
@@ -1038,6 +1054,7 @@ export function createDesktopScenario({
         }
         const idleEnd = await sampleCpu()
         await mark('idle-end')
+        const idleEndMetrics = await readRendererMetrics?.()
         const idleMaintenanceEnd = await readStartupMaintenance(control, readCatalogActivity)
         if (measureProcesses) await sampleProcesses('idle')
         assert.ok(
@@ -1047,31 +1064,13 @@ export function createDesktopScenario({
         await evaluate(`(${installTurnUpdateProbe.toString()})()`)
         probingTurnUpdates = true
         if (enforceBudgets) {
-          await command('Performance.enable', { timeDomain: 'timeTicks' })
           const { metrics } = await command('Performance.getMetrics')
           const navigationStart = metrics.find(metric => metric.name === 'NavigationStart')?.value
           assert.ok(
             Number.isFinite(navigationStart),
             'The renderer did not report its navigation clock'
           )
-          // The failure-only capture owns V8 profiling, which consumes renderer CPU.
-          // Keep endpoint diagnostics outside the process CPU measurement window.
-          readSingleTaskRendererMetrics = async () => {
-            const system = { availableParallelism: availableParallelism(), loadAverage: loadavg() }
-            try {
-              const { metrics } = await withTimeout(
-                command('Performance.getMetrics'),
-                2000,
-                'The renderer did not report single-task CPU diagnostics'
-              )
-              return {
-                system,
-                renderer: Object.fromEntries(metrics.map(({ name, value }) => [name, value])),
-              }
-            } catch {
-              return { system, rendererMetricsUnavailable: true }
-            }
-          }
+          readSingleTaskRendererMetrics = readRendererMetrics
         }
 
         const controller = new AbortController()
@@ -1147,7 +1146,35 @@ export function createDesktopScenario({
         )
         await sampleHeap('settled')
         if (measureProcesses) await sampleProcesses('settled')
-        const { boundRefresh, concurrentCpuSamples, foregroundWindow } =
+        // Stack sampling runs only in the separate post-failure capture.
+        const capturePendingExecutor = threadTiming
+          ? () =>
+              new Promise(resolve => {
+                execFile(
+                  '/usr/bin/sample',
+                  [
+                    String(executorPid),
+                    '18',
+                    '2',
+                    '-file',
+                    join(resultDir, 'executor-pending.sample.txt'),
+                  ],
+                  // macOS still has to symbolize the stacks after the sampling interval.
+                  { timeout: 60000 },
+                  error => {
+                    if (error)
+                      console.warn('[renderer-profile] Executor sample failed:', {
+                        message: error.message,
+                        killed: error.killed,
+                        signal: error.signal,
+                        code: error.code,
+                      })
+                    resolve()
+                  }
+                )
+              })
+          : undefined
+        const { boundRefresh, concurrentCpuSamples, foregroundWindow, pendingRendererMetrics } =
           await measureConcurrentTasks({
             control,
             workspacePath,
@@ -1158,12 +1185,14 @@ export function createDesktopScenario({
             observeForegroundText: text => observeText(client, target, text, textTimeoutMs),
             mark,
             windowState,
+            readRendererMetrics,
             sampleCpu,
             concurrentResponses,
             getForegroundToolsSent: () => foregroundToolsSent,
             startConcurrent,
             finishConcurrent,
             streamMilestones,
+            capturePendingExecutor,
           })
         concurrentCpuEvidence = concurrentCpuSamples
         await sampleHeap('ten-tasks')
@@ -1213,7 +1242,10 @@ export function createDesktopScenario({
           startupMaintenance,
           idleMaintenanceEnd,
           boundRefresh,
-          idleWindow: { start: idleStart, end: idleEnd },
+          idleWindow: {
+            start: { ...idleStart, ...idleStartMetrics },
+            end: { ...idleEnd, ...idleEndMetrics },
+          },
           singleTaskWindow: {
             start: { ...start, ...singleTaskStartMetrics },
             end: { ...end, ...endMetrics },
@@ -1221,6 +1253,7 @@ export function createDesktopScenario({
           concurrentCpuPercent,
           executorConcurrentCpuPercent,
           concurrentCpuSamples,
+          pendingRendererMetrics,
           turnUpdates,
           heapSamples: samples,
           processSamples,

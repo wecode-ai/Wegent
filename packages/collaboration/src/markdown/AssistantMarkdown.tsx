@@ -398,15 +398,27 @@ const AssistantMarkdownContent = memo(function AssistantMarkdownContent({
         }
         return <AssistantMarkdownLink href={href}>{children}</AssistantMarkdownLink>
       },
-      img: ({ src, alt, node }: { src?: string | Blob; alt?: string } & ExtraProps) => (
+      img: ({
+        src,
+        alt,
+        title,
+        node,
+      }: { src?: string | Blob; alt?: string; title?: string } & ExtraProps) => (
         <AssistantMarkdownImage
           src={typeof src === 'string' ? src.trim() : undefined}
           alt={alt}
+          title={title}
           sourceLine={sourceLineAnchors ? node?.position?.start?.line : undefined}
         />
       ),
     }),
     [headingClasses, variant, sourceLineAnchors]
+  )
+  // Streamdown's memo comparator skips the plugin and component props. Refresh
+  // its context when those inputs change, and retain it across text deltas.
+  const linkSafety = useMemo(
+    () => ({ enabled: false }),
+    [components, remarkPlugins, isStreaming]
   )
 
   return (
@@ -433,7 +445,7 @@ const AssistantMarkdownContent = memo(function AssistantMarkdownContent({
                   }
                   isAnimating={false}
                   controls={false}
-                  linkSafety={{ enabled: false }}
+                  linkSafety={linkSafety}
                   lineNumbers={false}
                   urlTransform={transformMarkdownUrl}
                   components={components}

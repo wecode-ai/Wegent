@@ -27,6 +27,7 @@ use brz_mysql::{MysqlError, MysqlIsolationLevel, MysqlTransactionOptions};
 use brz_redis::Redis;
 use chrono::Local;
 use serde_json::Value;
+use tokio::time::{Instant, timeout_at};
 
 use crate::PluginState;
 use crate::device_identity::plugin_device_id_on;
@@ -43,8 +44,8 @@ use super::online_route::{
     OnlineRoute, OnlineRouteResolution, resolve_online_route, supports_plugin_delta,
 };
 use super::plugin_sync_protocol::{
-    load_versioned_registration_payload, register_plugin_snapshot_intent, supports_plugin_sync_v2,
-    validate_plugin_ack,
+    WRITE_BUDGET, load_versioned_registration_payload, register_plugin_snapshot_intent,
+    retry_plugin_receipt, supports_plugin_sync_v2, validate_plugin_ack,
 };
 use super::record_sync_result::{SyncResult, record_device_sync_result_for_installs};
 use super::report::{DESIRED_INSTALLS_QUERY, DEVICE_ROW_QUERY, INSERT_INSTALLATION_QUERY};
@@ -58,7 +59,8 @@ const SYNC_EVENT: &str = "device:sync_capabilities";
 /// `SYNC_NAMESPACE`.
 const SYNC_NAMESPACE: &str = "/local-executor";
 /// `SYNC_TIMEOUT_SECONDS`: the API-driven capability sync deadline.
-pub(super) const SYNC_TIMEOUT_SECONDS: std::time::Duration = std::time::Duration::from_secs(180);
+pub(super) const SYNC_TIMEOUT_SECONDS: std::time::Duration =
+    crate::socketio_emit::CAPABILITY_SYNC_ACK_TIMEOUT;
 /// `DESIRED_STATE_SYNC_ATTEMPTS`.
 pub(super) const DESIRED_STATE_SYNC_ATTEMPTS: usize = 3;
 /// Reason text used to roll back the reconcile request-session transaction
@@ -93,14 +95,45 @@ struct DesiredInstalledKind {
 async fn sync_installed_plugins_to_device(
     #[inject(state)] state: &PluginState,
     #[auth] actor: auth::SyncDeviceUser,
-    device_id: String,
-    reconcile: Option<bool>,
+    device_id: Option<String>,
+    reconcile: Option<String>,
 ) -> Result<Value, FastApiError> {
-    if reconcile.unwrap_or(false) {
-        reconcile_device_plugins(state, &actor, &device_id).await
-    } else {
-        sync_device(state, &actor, &device_id).await
+    let flag = auth::reconcile_flag(reconcile.as_deref());
+    let device_id = sync_query(device_id.as_deref(), flag);
+    match flag {
+        Ok(true) => reconcile_device_plugins(state, &actor, device_id).await,
+        Ok(false) => {
+            let user_id = request_session_user(state, &actor.user_name).await?;
+            sync_device(state, user_id, device_id?).await
+        }
+        Err(_) => Err(device_id.expect_err("invalid reconcile flag")),
     }
+}
+
+pub(super) fn sync_query<'a>(
+    device_id: Option<&'a str>,
+    reconcile: Result<bool, &str>,
+) -> Result<&'a str, FastApiError> {
+    if let (Some(device_id), Ok(_)) = (device_id, reconcile) {
+        return Ok(device_id.trim());
+    }
+    let mut errors = Vec::new();
+    let bool_error = reconcile.err().map(|input| {
+        serde_json::json!({
+            "type": "bool_parsing", "loc": ["query", "reconcile"],
+            "msg": "Input should be a valid boolean, unable to interpret input", "input": input,
+        })
+    });
+    errors.extend(bool_error.clone());
+    if device_id.is_none() {
+        errors.push(serde_json::json!({
+            "type": "missing", "loc": ["query", "device_id"],
+            "msg": "Field required", "input": null,
+        }));
+    }
+    // FastAPI validates the flag in both the authentication dependency and endpoint.
+    errors.extend(bool_error);
+    Err(FastApiError::request_validation(errors))
 }
 
 /// Source `get_current_user` on the request session: the active `users` row,
@@ -170,12 +203,9 @@ async fn request_session_user(state: &PluginState, user_name: &str) -> Result<i6
 /// is reproduced by its own `with_transaction_options(ReadCommitted)`.
 async fn sync_device(
     state: &PluginState,
-    actor: &auth::SyncDeviceUser,
+    user_id: i64,
     device_id: &str,
 ) -> Result<Value, FastApiError> {
-    // A device key authenticates only `reconcile=true`, so this branch always
-    // takes `get_current_user`'s in-session `users` read.
-    let user_id = request_session_user(state, &actor.user_name).await?;
     if device_id.trim().is_empty() {
         return Err(FastApiError::detail(
             brz_http_server::StatusCode::BAD_REQUEST,
@@ -227,10 +257,10 @@ async fn sync_device(
         // its code rather than an unhandled 500. Transport and statement
         // failures keep the unhandled mapping.
         if super::write_coordination::is_plugin_write_error(&error) {
-            tracing::warn!(%error, user_name = actor.user_name, "sync-device pending refresh deferred");
+            tracing::warn!(%error, user_id, "sync-device pending refresh deferred");
             return super::write_coordination::http_error(error);
         }
-        tracing::error!(%error, user_name = actor.user_name, "sync-device pending refresh failed");
+        tracing::error!(%error, user_id, "sync-device pending refresh failed");
         FastApiError::unhandled()
     })?;
 
@@ -259,12 +289,43 @@ async fn record_sync_result(
     result: &SyncResult,
 ) -> Result<(), FastApiError> {
     let ids = sync_result_installation_ids(result);
-    let lease = acquire_sync_installations(state, user_id, ids.as_deref())
-        .await
-        .map_err(super::write_coordination::http_error)?;
-    let outcome = state
-        .mysql
-        .with_transaction_options(
+    let deadline = Instant::now() + WRITE_BUDGET;
+    retry_plugin_receipt(deadline, || {
+        persist_sync_result(state, user_id, result, ids.as_deref(), deadline)
+    })
+    .await
+    .map_err(|error| {
+        if super::write_coordination::is_plugin_write_error(&error) {
+            tracing::warn!(%error, user_id, "sync-device result persistence deferred");
+            return super::write_coordination::http_error(error);
+        }
+        tracing::error!(%error, user_id, "sync-device result persistence failed");
+        FastApiError::unhandled()
+    })?;
+    let _ = state.mysql.execute("ROLLBACK", ()).await;
+    Ok(())
+}
+
+async fn persist_sync_result(
+    state: &PluginState,
+    user_id: i64,
+    result: &SyncResult,
+    installed_ids: Option<&[i64]>,
+    deadline: Instant,
+) -> MysqlResult<()> {
+    // The pending phase initialized sync state before dispatching the request.
+    let mut lease = PluginWriteLease::acquire_installed_until(
+        &state.mysql,
+        state.redis.as_ref(),
+        user_id,
+        installed_ids,
+        deadline,
+    )
+    .await?;
+    lease.deadline = lease.deadline.min(deadline);
+    let outcome = timeout_at(
+        deadline,
+        state.mysql.with_transaction_options(
             MysqlTransactionOptions::default()
                 .with_isolation_level(MysqlIsolationLevel::ReadCommitted),
             async |transaction| {
@@ -282,19 +343,16 @@ async fn record_sync_result(
                     .commit_plugin_revisions(&mut *session, revisions)
                     .await
             },
-        )
-        .await;
+        ),
+    )
+    .await
+    .unwrap_or_else(|_| {
+        Err(super::write_coordination::coordination_error(
+            "plugin_write_busy",
+        ))
+    });
     lease.release().await;
-    outcome.map_err(|error| {
-        if super::write_coordination::is_plugin_write_error(&error) {
-            tracing::warn!(%error, user_id, "sync-device result persistence deferred");
-            return super::write_coordination::http_error(error);
-        }
-        tracing::error!(%error, user_id, "sync-device result persistence failed");
-        FastApiError::unhandled()
-    })?;
-    let _ = state.mysql.execute("ROLLBACK", ()).await;
-    Ok(())
+    outcome
 }
 
 fn sync_result_installation_ids(result: &SyncResult) -> Option<Vec<i64>> {

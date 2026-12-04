@@ -14,7 +14,7 @@
         "installation": "INSTALLED_BY_DEFAULT",
         "authentication": "ON_INSTALL"
       },
-      "category": "Productivity"
+      "category": "Built-in Plugins"
     },
     {
       "name": "wework-space",
@@ -26,7 +26,7 @@
         "installation": "INSTALLED_BY_DEFAULT",
         "authentication": "ON_INSTALL"
       },
-      "category": "Productivity"
+      "category": "Built-in Plugins"
     },
     {
       "name": "smart-app-builder",
@@ -38,7 +38,7 @@
         "installation": "INSTALLED_BY_DEFAULT",
         "authentication": "ON_INSTALL"
       },
-      "category": "Productivity"
+      "category": "Built-in Plugins"
     },
     {
       "name": "wework-plugin-developer",
@@ -50,7 +50,7 @@
         "installation": "INSTALLED_BY_DEFAULT",
         "authentication": "ON_INSTALL"
       },
-      "category": "Developer Tools"
+      "category": "Built-in Plugins"
     },
     {
       "name": "wework-runtime",
@@ -62,7 +62,19 @@
         "installation": "INSTALLED_BY_DEFAULT",
         "authentication": "ON_INSTALL"
       },
-      "category": "Productivity"
+      "category": "Built-in Plugins"
+    },
+    {
+      "name": "wework-image-generation-builtin",
+      "source": {
+        "source": "local",
+        "path": "./plugins/wework-image-generation-builtin"
+      },
+      "policy": {
+        "installation": "INSTALLED_BY_DEFAULT",
+        "authentication": "ON_USE"
+      },
+      "category": "Built-in Plugins"
     }
   ]
 }

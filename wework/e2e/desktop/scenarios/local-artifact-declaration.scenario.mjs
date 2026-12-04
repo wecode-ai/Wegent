@@ -5,6 +5,7 @@ import { readFile } from 'node:fs/promises'
 import { createSingleRootLocalProject, selectE2EModel } from '../modules/shared.mjs'
 import { waitForRuntimePaneReadyToSend } from '../modules/streaming-text-fixture.mjs'
 import { assertMarkdownPreviewAndSource } from '../modules/markdown-file-preview.mjs'
+import { createBuiltinPluginImageChecks } from '../modules/builtin-plugin-image.mjs'
 import {
   assistantMessage,
   codexRequestKind,
@@ -27,12 +28,18 @@ const CARD = `${PANE} [data-testid="codex-reference-card"]`
 
 export function createDesktopScenario({
   workspacePath,
+  codexHome,
   uiTimeoutMs,
   workbenchReadyTimeoutMs,
   openProject = control =>
     createSingleRootLocalProject(control, workspacePath, 'local-artifact-e2e', uiTimeoutMs),
   expectedDeviceId,
 }) {
+  const pluginImage = createBuiltinPluginImageChecks({
+    codexHome,
+    uiTimeoutMs,
+    workbenchReadyTimeoutMs,
+  })
   let active = false
   let requested = false
   let artifact
@@ -57,6 +64,7 @@ export function createDesktopScenario({
       )
         return false
       const body = await readRequestBody(req)
+      if (await pluginImage.handleModelRequest(body, res)) return true
       if (!JSON.stringify(body).includes(PROMPT)) return false
       const id = `local-artifact-${Date.now()}`
       let events
@@ -111,8 +119,15 @@ export function createDesktopScenario({
       return true
     },
 
+    cleanup: pluginImage.cleanup,
+
     diagnostics() {
-      return { active, requested, declaration: declarationDiagnostics }
+      return {
+        active,
+        requested,
+        declaration: declarationDiagnostics,
+        pluginImage: pluginImage.diagnostics(),
+      }
     },
 
     async verify(control) {
@@ -148,6 +163,7 @@ export function createDesktopScenario({
       await control.command('reloadMainWindow', 'body')
       await control.awaitReadyAfter(readyCount)
       await verifyPreview(control)
+      if (!expectedDeviceId) await pluginImage.verify(control)
     },
   }
 }

@@ -1079,6 +1079,16 @@ jobs:
           WEGENT_HYBRID_STATE_FILE: ${{ github.workspace }}/backend/backend-hybrid.state
           RUST_LOG: info,brz_http_gateway::proxy=debug,brz_http_server::hyper::runtime=debug
         run: |
+          # Exercise native video completion in the API suite without starting embedded Python Celery.
+          cat > "$GITHUB_WORKSPACE/.ci-artifacts/wegent-video-e2e-backend" <<'RUST_E2E'
+          #!/usr/bin/env bash
+          export EMBEDDED_CELERY_ENABLED=true
+          export SCHEDULED_TASKS_ENABLED=false
+          export WEGENT_RS_JOB_ALLOWLIST=app.tasks.video_tasks.poll_video_job
+          exec "$(dirname "$0")/wegent-backend-rs" "$@"
+          RUST_E2E
+          chmod +x "$GITHUB_WORKSPACE/.ci-artifacts/wegent-video-e2e-backend"
+          export WEGENT_RS_BINARY_PATH="$GITHUB_WORKSPACE/.ci-artifacts/wegent-video-e2e-backend"
           nohup backend-rs/scripts/start-hybrid-backend.sh \
             > backend/backend.log 2>&1 &
           echo $! > backend/backend.pid

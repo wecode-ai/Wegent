@@ -122,6 +122,28 @@ impl RuntimeWorkRpcHandler {
             )
             .map_err(super::stand_in::settings_error);
         }
+        if name == "start_temporary_connection" {
+            let actor = self.owner_identity_conversation(&identity)?;
+            self.verify_local_stand_in_owner(identity.user)?;
+            let path = args["package_path"]
+                .as_str()
+                .filter(|value| !value.is_empty())
+                .ok_or_else(|| {
+                    AppIpcError::new("invalid_connection_package", "package_path is required")
+                })?;
+            let scope = crate::runtime_work::connection_host::assistant_scope(
+                identity.user,
+                identity.role.as_deref().unwrap_or("@primary"),
+            );
+            return self
+                .start_temporary_connection(
+                    &actor.local_task_id,
+                    &actor.workspace_path,
+                    path,
+                    &scope,
+                )
+                .await;
+        }
         if name == "propose_profile" {
             return self.propose_stand_in_profile(&identity, &args);
         }

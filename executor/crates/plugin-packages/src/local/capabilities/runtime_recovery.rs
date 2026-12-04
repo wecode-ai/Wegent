@@ -38,6 +38,67 @@ pub struct PluginRuntimeRecoveryReport {
 }
 
 impl GlobalCapabilityStore {
+    pub fn account_connection_packages(
+        &self,
+        account: &super::super::plugin_import::PluginAccountScope,
+        package: Option<(&str, &str)>,
+    ) -> Result<Value, CapabilitySyncError> {
+        self.read_account_connection_packages(account, package, false)
+    }
+
+    pub fn authorize_account_connection_package(
+        &self,
+        account: &super::super::plugin_import::PluginAccountScope,
+        key: &str,
+        checksum: &str,
+    ) -> Result<Value, CapabilitySyncError> {
+        self.read_account_connection_packages(account, Some((key, checksum)), true)
+    }
+
+    fn read_account_connection_packages(
+        &self,
+        account: &super::super::plugin_import::PluginAccountScope,
+        package: Option<(&str, &str)>,
+        authorize_only: bool,
+    ) -> Result<Value, CapabilitySyncError> {
+        let manifest = self.manifest.load()?;
+        let scope = serde_json::to_value(account)?;
+        let eligible = |entry: &Value| {
+            entry["connection_bundle"] == true
+                && entry["managed"] == true
+                && entry["enabled"] == true
+                && entry["account_scope"] == scope
+        };
+        let plugins = &manifest["plugins"];
+        if let Some((key, checksum)) = package {
+            let entry = &plugins[key];
+            let authorized = eligible(entry) && entry["checksum"].as_str() == Some(checksum);
+            if authorize_only {
+                return Ok(json!({"authorized": authorized}));
+            }
+            if !authorized {
+                return Err(CapabilitySyncError::invalid_payload(
+                    "Connection package is no longer approved for this device",
+                ));
+            }
+            let spec = PluginSyncSpec::from_manifest_entry(key, entry);
+            let verified = self.verified_plugin_package(checksum)?;
+            validate_package_identity(&verified.path, &spec)?;
+            return Ok(json!({"root": verified.path}));
+        }
+        let items = plugins
+            .as_object()
+            .into_iter()
+            .flatten()
+            .filter(|(_, entry)| eligible(entry))
+            .filter_map(|(key, entry)| {
+                let checksum = entry["checksum"].as_str()?;
+                Some(json!({"key": key, "checksum": checksum}))
+            })
+            .collect::<Vec<_>>();
+        Ok(json!({"items":items}))
+    }
+
     pub fn reconcile_managed_plugin_runtimes(
         &self,
     ) -> Result<PluginRuntimeRecoveryReport, CapabilitySyncError> {
@@ -59,7 +120,9 @@ impl GlobalCapabilityStore {
         let entries = object_map(manifest.get("plugins")).unwrap_or_default();
         let old_roots = historical_runtime_roots(&entries);
         for (key, entry) in entries {
-            if entry.get("managed").and_then(Value::as_bool) != Some(true) {
+            if entry["connection_bundle"] == true
+                || entry.get("managed").and_then(Value::as_bool) != Some(true)
+            {
                 continue;
             }
             match self.recover_plugin(&key, &entry, manifest) {
@@ -910,6 +973,28 @@ pub(super) fn validate_package_identity(
     path: &Path,
     spec: &PluginSyncSpec,
 ) -> Result<(), CapabilitySyncError> {
+    let standalone_manifest = path.join("package.json");
+    if spec.connection_bundle {
+        let manifest: Value = serde_json::from_slice(&fs::read(standalone_manifest)?)?;
+        if !manifest["wework"]["connections"].is_object()
+            || manifest["name"] != spec.name
+            || manifest["version"] != spec.version
+        {
+            return Err(CapabilitySyncError::invalid_payload(
+                "Connection package does not match the approved name and version",
+            ));
+        }
+        return Ok(());
+    }
+    if standalone_manifest.is_file()
+        && ![CODEX_PLUGIN_MANIFEST_PATH, CLAUDE_PLUGIN_MANIFEST_PATH]
+            .iter()
+            .any(|manifest| path.join(manifest).is_file())
+    {
+        return Err(CapabilitySyncError::invalid_payload(
+            "Standalone connection packages require explicit release confirmation",
+        ));
+    }
     for manifest in [CODEX_PLUGIN_MANIFEST_PATH, CLAUDE_PLUGIN_MANIFEST_PATH] {
         let source = path.join(manifest);
         if !source.is_file() {

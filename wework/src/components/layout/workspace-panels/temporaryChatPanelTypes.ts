@@ -62,6 +62,8 @@ export interface TemporaryChatPanelProps {
   showWorkbenchBackground?: boolean
   collapseComposerWhenIdle?: boolean
   readOnly?: boolean
+  /** Keep approvals and user-input cards interactive even when readOnly hides the composer. */
+  allowRequestUserInput?: boolean
   active?: boolean
   projectWork?: ProjectWorkControls
   showProjectWorkBar?: boolean

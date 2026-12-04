@@ -429,6 +429,16 @@ async function changeIssueStatus(control, request, issueId, status, uiTimeoutMs)
 }
 
 async function verifyManualCommentFlow(control, request, projectId, owner, uiTimeoutMs, capture) {
+  const activity = scoped('[data-testid="cloud-task-activity-list"]')
+  const verifyManualResult = async () => {
+    await control.command('waitFor', activity, { text: MANUAL_RESULT, timeoutMs: uiTimeoutMs })
+    await control.command('scrollIntoView', activity)
+    await control.command('waitFor', activity, {
+      text: MANUAL_RESULT,
+      visible: true,
+      timeoutMs: uiTimeoutMs,
+    })
+  }
   await control.command('click', '[data-testid="cloud-todo-detail-close"]')
   const manualIssue = await createIssue(
     control,
@@ -450,11 +460,7 @@ async function verifyManualCommentFlow(control, request, projectId, owner, uiTim
     'clickWhenEnabled',
     scoped('[data-testid="task-comment-form"] [data-testid="send-message-button"]')
   )
-  await control.command('waitFor', scoped('[data-testid="cloud-task-activity-list"]'), {
-    text: MANUAL_RESULT,
-    visible: true,
-    timeoutMs: uiTimeoutMs,
-  })
+  await verifyManualResult()
   await changeIssueStatus(control, request, manualIssue.id, 'in_review', uiTimeoutMs)
   await changeIssueStatus(control, request, manualIssue.id, 'completed', uiTimeoutMs)
   assert.deepEqual(await request(`/api/v1/loop-items/${manualIssue.id}/tasks`), [])
@@ -507,11 +513,7 @@ async function verifyManualCommentFlow(control, request, projectId, owner, uiTim
     { visible: true }
   )
   await control.command('click', card)
-  await control.command('waitFor', scoped('[data-testid="cloud-task-activity-list"]'), {
-    text: MANUAL_RESULT,
-    visible: true,
-    timeoutMs: uiTimeoutMs,
-  })
+  await verifyManualResult()
   const restarted = await changeIssueStatus(
     control,
     request,

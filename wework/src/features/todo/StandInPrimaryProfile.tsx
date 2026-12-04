@@ -21,8 +21,8 @@ import { Textarea as ControlTextarea } from '@wegent/collaboration/controls/Text
 import { dequal } from 'dequal'
 import type { ReactNode, Ref } from 'react'
 import { useCallback, useImperativeHandle, useRef, useState, useSyncExternalStore } from 'react'
-import { StandInComposer, StandInModelFields } from './StandInComposer'
-import { useStandInModels } from './useStandInModels'
+import { StandInComposer } from './StandInComposer'
+import { StandInBackgroundModel } from './StandInBackgroundModel'
 import type { StandInConnectionNavigationHandle } from './StandInConnectionSettings'
 import { StandInConnectionSettings } from './StandInConnectionSettings'
 import { StandInDeviceSelect } from './StandInDeviceSelect'
@@ -72,6 +72,7 @@ interface StandInPrimaryProfileProps {
   devices: DeviceInfo[]
   onSelectDevice(deviceId: string): void
   deviceReadOnly?: boolean
+  inDrawer?: boolean
   initialCalendar?: boolean
   onCalendarViewChange?(open: boolean): void
   onReload?(): void
@@ -106,6 +107,7 @@ function StandInPrimaryProfileEditor({
   devices,
   onSelectDevice,
   deviceReadOnly = false,
+  inDrawer = false,
   initialCalendar = false,
   onCalendarViewChange,
   onReload,
@@ -211,7 +213,8 @@ function StandInPrimaryProfileEditor({
   const dirty = profileDirty || scheduleDirty || connectionDraftDirty
   const preserveLegacyInstructions =
     !separatePrompt &&
-    draft.selfLearningEnabled === true &&
+    (draft.selfLearningEnabled === true ||
+      !dequal(draft.selfLearningModel, original.selfLearningModel)) &&
     draft.preferences === original.preferences
   const [confirmTeamCopy, setConfirmTeamCopy] = useState(false)
   const savePrimary = async (copyTeam = false) => {
@@ -285,11 +288,13 @@ function StandInPrimaryProfileEditor({
     if (connections && connectionDetailOpen) connectionRef.current?.back()
     else backToSettings()
   }
-  useImperativeHandle(ref, () => ({ requestClose: close, requestLeave }))
+  const requestEscape = view === 'main' ? close : back
+  useImperativeHandle(ref, () => ({ requestClose: close, requestEscape, requestLeave }))
   return (
     <StandInSettingsPanel
       testId="stand-in-primary-profile"
-      onClose={view === 'main' ? close : back}
+      active={!inDrawer}
+      onClose={requestEscape}
       suspended={discard}
       calendarOpen={calendarOpen}
     >
@@ -498,7 +503,8 @@ function StandInPrimaryProfileEditor({
               />
             }
           />
-          <PrimaryReviewModel
+          <StandInBackgroundModel
+            kind="review"
             role={role}
             value={draft.reviewModel}
             services={services}
@@ -551,7 +557,11 @@ function StandInPrimaryProfileEditor({
       )}
       {view === 'main' && experimental && (
         <StandInSelfLearningSetting
-          enabled={draft.selfLearningEnabled}
+          role={role}
+          services={services}
+          onModelChange={selfLearningModel =>
+            setDraft(current => ({ ...current, selfLearningModel }))
+          }
           disabled={blocked}
           onChange={selfLearningEnabled =>
             setDraft(current => ({ ...current, selfLearningEnabled }))
@@ -582,7 +592,7 @@ function StandInPrimaryProfileEditor({
             !(scopeView ? hasConnectionDraft(draft, original, scopeView) : profileDirty)
           }
           cancelLabel={scopeView ? t('standIn.personal.discard') : undefined}
-          onCancel={scopeView ? back : close}
+          onCancel={scopeView ? () => connectionRef.current?.discardScope() : close}
           onSave={() => {
             void savePrimary()
           }}
@@ -606,53 +616,5 @@ function StandInPrimaryProfileEditor({
         </StandInSettingsActions>
       )}
     </StandInSettingsPanel>
-  )
-}
-
-function PrimaryReviewModel({
-  role,
-  value,
-  services,
-  disabled,
-  onChange,
-}: {
-  role: Pick<StandInIdentity, 'enabled' | 'prompt'> & { executionDeviceId: string; version: number }
-  value: StandInIdentity['reviewModel']
-  services: WorkbenchServices
-  disabled: boolean
-  onChange(value: StandInIdentity['reviewModel']): void
-}) {
-  const { t } = useTranslation('common')
-  const draft = { ...role, model: value?.model, modelOptions: value?.modelOptions }
-  const models = useStandInModels(services, draft, 'codex')
-  return (
-    <fieldset
-      className="grid grid-cols-[5rem_minmax(0,1fr)] items-start gap-x-3 text-sm"
-      aria-labelledby="stand-in-review-model-label"
-      data-testid="stand-in-review-model"
-    >
-      <span id="stand-in-review-model-label" className="pt-1.5 text-text-secondary">
-        {t('standIn.workspace.review_model')}
-      </span>
-      <div className="min-w-0">
-        <StandInModelFields
-          draft={draft}
-          disabled={disabled}
-          models={models}
-          buttonTestId="stand-in-review-model-select"
-          loadingTestId="stand-in-review-model-loading"
-          retryTestId="stand-in-review-model-retry"
-          onChange={update => {
-            const next = typeof update === 'function' ? update(draft) : update
-            onChange(
-              next.model == null && next.model !== draft.model
-                ? undefined
-                : { model: next.model, modelOptions: next.modelOptions }
-            )
-          }}
-        />
-        <p className="text-xs text-text-secondary">{t('standIn.workspace.review_model_help')}</p>
-      </div>
-    </fieldset>
   )
 }

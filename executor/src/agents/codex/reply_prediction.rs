@@ -64,6 +64,29 @@ fn prediction_turn_is_eligible(turn: Option<&Value>, expected_turn_id: Option<&s
         && expected_turn_id.is_none_or(|id| turn.get("id").and_then(Value::as_str) == Some(id))
 }
 
+impl CodexNotificationHub {
+    // Prediction forks have their own consumer and never acquire a Runtime task route.
+    pub(super) fn is_prediction_notification(&self, id: &str, message: &Value) -> bool {
+        let mut threads = self
+            .prediction_threads
+            .lock()
+            .expect("prediction thread registry poisoned");
+        match message["method"].as_str() {
+            Some("thread/started")
+                if message
+                    .pointer("/params/thread/threadSource")
+                    .and_then(Value::as_str)
+                    == Some("composer_predictions") =>
+            {
+                threads.insert(id.to_owned());
+                true
+            }
+            Some("thread/closed") => threads.remove(id),
+            _ => threads.contains(id),
+        }
+    }
+}
+
 impl CodexAppServerClient {
     pub(crate) async fn predict_reply(
         &self,
