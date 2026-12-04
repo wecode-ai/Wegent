@@ -28,8 +28,8 @@ export function createDesktopScenario({ workspacePath }) {
         held.requests += 1
         await held.wait
       }
-      if (holdQuota && Date.now() >= resetAt * 1000) {
-        resetAt = Math.floor(Date.now() / 1000) + 5
+      if (holdQuota) {
+        resetAt = Math.max(resetAt, Math.floor(Date.now() / 1000) + 5)
       }
       console.info('[desktop-e2e] quota usage snapshot', { at: Date.now(), resetAt, holdQuota })
       return {
