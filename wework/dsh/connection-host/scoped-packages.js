@@ -91,12 +91,21 @@ export function createScopedPackages(providerPrefix = temporaryProviderPrefix) {
         throw error
       }
     },
-    async catalog(scope) {
+    async catalog(scope, { providerId, checkAccounts = true } = {}, signal) {
       if (!scope) return []
+      if (providerId) {
+        const entry = providers.get(providerId)
+        if (entry?.scope !== scope) return []
+        const page = await entry.worker.call('catalog', entry.nativeId, { checkAccounts }, signal)
+        return providers.get(providerId) === entry && page.length
+          ? [{ ...page[0], id: providerId }]
+          : []
+      }
       const scoped = [...(scopes.get(scope) ?? [])]
       const workers = new Map()
       for (const { worker } of scoped)
-        if (!workers.has(worker)) workers.set(worker, worker.call('catalog'))
+        if (!workers.has(worker))
+          workers.set(worker, worker.call('catalog', undefined, { checkAccounts }, signal))
       const pages = new Map()
       await Promise.all(
         [...workers].map(async ([worker, pending]) => {

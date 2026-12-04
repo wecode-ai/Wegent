@@ -139,6 +139,30 @@ fn live_provider_guidance(host: &Value) -> Vec<Value> {
         .unwrap_or_default()
 }
 
+pub(super) fn declared_dependency_sources(
+) -> Result<std::collections::BTreeSet<(String, String)>, AppIpcError> {
+    let guard = HOST
+        .get()
+        .ok_or_else(unavailable)?
+        .lock()
+        .map_err(|_| unavailable())?;
+    let host = guard
+        .as_ref()
+        .filter(|host| host_is_live(host))
+        .ok_or_else(unavailable)?;
+    Ok(host["dependencyReferences"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|source| {
+            Some((
+                source["marketplaceId"].as_str()?.to_owned(),
+                source["pluginId"].as_str()?.to_owned(),
+            ))
+        })
+        .collect())
+}
+
 pub(crate) fn declared_dependency(
     provider: &str,
     source: &Value,
