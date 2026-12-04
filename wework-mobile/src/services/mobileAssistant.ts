@@ -232,15 +232,22 @@ export async function saveMobileAssistant(
   if (!local && !ownerId) throw new Error('请先登录以配置云端助理')
   const account = local ? null : await api.assistantAccount()
   if (account?.retiredRoleIds.includes(input.id)) throw new Error('该助理已删除，请刷新列表')
+  const writable = assistantDeviceWritable(device)
+  if (!writable && (local || input.settings))
+    throw new Error('请在助理所属的执行设备上修改运行设置')
+  const current = writable ? await api.assistantSettings(ownerId, deviceId) : null
+  if (
+    writable &&
+    (!current || current.userId !== ownerId || current.executionDeviceId !== deviceId)
+  )
+    throw new Error('助理配置归属与目标设备不匹配')
+
   const actualId = !local && !account ? '@primary' : input.id
   const definitions = account ? assistantDefinitions(account) : []
   const hasDefinition = definitions.some(entry => entry.roleId === actualId)
   const creationDefaults = { taskPermissions: { permissionMode: 'full-access' } }
   const creating = input.creating && !hasDefinition
-  if (assistantDeviceWritable(device)) {
-    const current = await api.assistantSettings(ownerId, deviceId)
-    if (current.userId !== ownerId || current.executionDeviceId !== deviceId)
-      throw new Error('助理配置归属与目标设备不匹配')
+  if (current) {
     if (actualId === '@primary') {
       const defaults = newMobileAssistantRole(deviceId, '@primary')
       const primary = current.primary ?? { ...defaults, preferences: '' }
@@ -274,8 +281,6 @@ export async function saveMobileAssistant(
         : [...current.roles, role]
       await api.saveAssistantSettings({ ...current, roles }, deviceId)
     }
-  } else if (local || input.settings) {
-    throw new Error('请在助理所属的执行设备上修改运行设置')
   }
   if (!local) {
     const next = {
