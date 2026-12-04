@@ -1039,8 +1039,15 @@ export function createDesktopScenario({
       await wait(control, `${reviewArticle} [role="img"][aria-label]`, { visible: true })
       await captureScreenshot(control, '12-assigned-independent-issue-assistant-reply.png')
 
-      // A selected fragment in a middle message retains context, order and explicit scope.
       await click(control, selector('independent-issue-close'))
+      await click(control, selector('personal-home-tab-stand-in'))
+      await click(control, selector('personal-home-assistant-view-toggle'))
+      await wait(control, selector(`personal-home-role-${reviewer.id}`), {
+        text: revoked.title,
+        visible: true,
+      })
+
+      // A selected fragment in a middle message retains context, order and explicit scope.
       await click(control, selector('workspace-tab-select-fixed-task'))
       await click(control, selector('runtime-chat-section-new-chat-button'))
       await wait(control, composer, { visible: true })

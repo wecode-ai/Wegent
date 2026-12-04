@@ -212,7 +212,7 @@ impl RuntimeWorkRpcHandler {
             return Ok(());
         }
         match self
-            .start_local_role_request(id, &request, &actor, &settings, &evidence)
+            .start_local_role_request(store, id, &request, &actor, &settings, &evidence)
             .await
         {
             Ok(()) => store.record_stand_in_role_task_address(id, user, attempt, &self.device_id),
@@ -229,6 +229,7 @@ impl RuntimeWorkRpcHandler {
 
     async fn start_local_role_request(
         &self,
+        store: &LocalTaskStore,
         id: &str,
         request: &Value,
         actor: &RuntimeTaskLink,
@@ -238,6 +239,17 @@ impl RuntimeWorkRpcHandler {
         let intent = &request["intent"];
         let user = request["userId"].as_i64().ok_or_else(denied)?;
         let attempt = request["attempt"].as_u64().unwrap_or(0);
+        let routine = intent["roleDelegation"]["routineIssueOperation"].is_string();
+        if routine {
+            self.validate_routine_issue_target(
+                store,
+                actor,
+                settings,
+                intent["roleId"].as_str().ok_or_else(denied)?,
+                user,
+            )
+            .await?;
+        }
         let Some(mut role) = stand_in_identities(settings).into_iter().find(|role| {
             role["id"] == intent["roleId"]
                 && role["enabled"] == true
@@ -276,7 +288,11 @@ impl RuntimeWorkRpcHandler {
                 id,
                 &role,
                 delegation,
-                Some(StandInTaskPermissions::from_role(&role)),
+                Some(if routine {
+                    StandInTaskPermissions::default()
+                } else {
+                    StandInTaskPermissions::from_role(&role)
+                }),
                 None,
             )
             .await?;

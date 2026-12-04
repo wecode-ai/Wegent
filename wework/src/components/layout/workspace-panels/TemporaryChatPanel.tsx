@@ -19,6 +19,7 @@ import { useRuntimeInteractionInputHost } from '@/features/notifications/useRunt
 import { modelSelectionKey } from '@wegent/collaboration/controls/model-ui'
 import { useStandInActiveModelProvider } from './useStandInActiveModelProvider'
 import { StandInNotificationPrompt } from '@/features/todo/StandInNotificationPrompt'
+import { StandInIssueDelegatedWork } from '@/features/todo/StandInIssueDelegatedWork'
 import {
   createPluginTrialGuide,
   type PluginTrialGuide,
@@ -26,7 +27,11 @@ import {
 import { runtimePaneQueue } from './runtimePaneQueues'
 import { ComposerCatalogContext } from '@/components/chat/composer/ComposerCatalogContext'
 import { useRuntimeComposerCatalog } from '@/components/chat/composer/useRuntimeComposerCatalog'
-import { findWorkbenchDevice, resolveLocalWorkbenchDeviceId } from '@/lib/workbench-device'
+import {
+  findWorkbenchDevice,
+  getUnambiguousWorkbenchDeviceAliases,
+  resolveLocalWorkbenchDeviceId,
+} from '@/lib/workbench-device'
 import {
   runtimeQueuedMessageRequest,
   type RuntimeConversationQueuePort,
@@ -216,6 +221,17 @@ export function TemporaryChatPanel({
     contextUsageStore.getSnapshot
   )
   const taskLifecycle = useRuntimeTaskLifecycle(address)
+  const issueOrigin = (taskLifecycle?.task?.runtimeHandle ?? address?.runtimeHandle)?.origin as
+    | Record<string, unknown>
+    | undefined
+  const issueDelegation = Boolean(
+    address &&
+    issueOrigin?.type === 'issue_dispatch' &&
+    issueOrigin.initiatedBy === 'stand_in' &&
+    issueOrigin.publicConversation === true &&
+    issueOrigin.runtimeTaskId === address.taskId &&
+    issueOrigin.userId === state.user?.id
+  )
   const taskPermissions = useRuntimeTaskPermissions(
     address,
     taskLifecycle?.task,
@@ -1214,7 +1230,24 @@ export function TemporaryChatPanel({
         messageListClassName={`${DESKTOP_MESSAGE_LIST_CLASS} pb-4 pt-5`}
         renderGapAfterMessage={messageGaps && (message => messageGaps.get(message.id))}
         timelineItem={timelineItem}
-        contentFooter={contentFooter}
+        contentFooter={
+          issueDelegation && address && services.standInApi && state.user ? (
+            <>
+              {contentFooter}
+              <StandInIssueDelegatedWork
+                key={`${address.deviceId}:${address.taskId}`}
+                api={services.standInApi}
+                userId={state.user.id}
+                address={address}
+                aliases={getUnambiguousWorkbenchDeviceAliases(state.devices)}
+                active={active}
+                onOpenTask={onOpenRuntimeTask}
+              />
+            </>
+          ) : (
+            contentFooter
+          )
+        }
         contentFooterClassName={DESKTOP_MESSAGE_LIST_CLASS}
         scrollTestId="right-workspace-chat-scroll-area"
         onRetryFailedMessage={

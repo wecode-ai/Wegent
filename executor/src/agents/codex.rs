@@ -2690,9 +2690,12 @@ pub(crate) enum CodexTurnConnection<'a> {
 impl CodexTurnConnection<'_> {
     pub(crate) async fn run(
         self,
-        request: ExecutionRequest,
+        mut request: ExecutionRequest,
         options: CodexAppServerTurnOptions,
     ) -> Result<CodexAppServerTurn, String> {
+        if external_work::routine_issue_worker(&request) {
+            request.extra.insert("enable_tools".into(), json!(false));
+        }
         let client = match self {
             Self::Shared(client) => client,
             Self::Private(binary) => {
@@ -4983,6 +4986,16 @@ fn build_codex_launch_config_with_route_scope(
 
     if request.extra.get("enable_tools").and_then(Value::as_bool) == Some(false) {
         configure_text_generation(&mut launch_config);
+        if external_work::routine_issue_worker(request) {
+            let registration = launch_config
+                .local_proxy_registration
+                .as_deref()
+                .ok_or_else(|| {
+                    "Routine Issue delegation requires a text-only model proxy route".to_owned()
+                })?;
+            local_model_proxy::require_text_only(&registration.0)?;
+            external_work::configure_permission_profile(request, &mut launch_config);
+        }
     } else {
         external_work::configure(request, &mut launch_config, &codex_home)?;
     }

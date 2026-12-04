@@ -8,7 +8,11 @@ import {
 } from '@/api/personalStandIn'
 import { TemporaryChatPanel } from '@/components/layout/workspace-panels/TemporaryChatPanel'
 import { Tooltip } from '@/components/ui/tooltip'
-import { standInOrigin, standInState } from '@/features/notifications/standInNotifications'
+import {
+  standInIndependentIssueOrigin,
+  standInOrigin,
+  standInState,
+} from '@/features/notifications/standInNotifications'
 import { useStableEvent } from '@/features/workbench/useStableEvent'
 import { useTranslation } from '@/hooks/useTranslation'
 import type { WorkspaceNavigationDetail } from '@/lib/navigation'
@@ -409,15 +413,18 @@ export function StandInOverviewPage({
     state.draft?.roles.find(value => value.id === roleId)
   const visibleInbox = inbox.items.filter(work => work.messageCount > 0 || work.task)
   const items = mergeStandInWorkItems(taskReminderItems, inbox.items, deviceId, props.projects)
-    .filter(
-      item =>
+    .filter(item => {
+      const issue = standInIndependentIssueOrigin(item) ?? standInOrigin(item)
+      if (typeof issue?.userId === 'number' && issue.userId !== props.userId) return false
+      return (
         standInWorkRole(item) !== null &&
         (item.address.deviceId === deviceId ||
           (roleId &&
             role?.previousExecutionDevices?.includes(item.address.deviceId) &&
-            standInOrigin(item)?.userId === props.userId &&
+            issue?.userId === props.userId &&
             standInWorkRole(item) === roleId))
-    )
+      )
+    })
     .sort((a, b) => standInState(b).updatedAt.localeCompare(standInState(a).updatedAt))
   const identityTaskId = standInConversationTaskId(props.userId, roleId)
   const aliases = getUnambiguousWorkbenchDeviceAliases(props.devices)

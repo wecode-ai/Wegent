@@ -216,11 +216,14 @@ impl RuntimeWorkRpcHandler {
                 id,
                 &role,
                 delegation,
-                Some(if primary_task {
-                    StandInTaskPermissions::default()
-                } else {
-                    StandInTaskPermissions::from_role(&role)
-                }),
+                Some(
+                    if primary_task || intent["roleDelegation"]["routineIssueOperation"].is_string()
+                    {
+                        StandInTaskPermissions::default()
+                    } else {
+                        StandInTaskPermissions::from_role(&role)
+                    },
+                ),
                 None,
             )
             .await?;
@@ -283,6 +286,19 @@ impl RuntimeWorkRpcHandler {
         {
             return Ok(json!({"verified":false}));
         }
+        if intent["roleDelegation"]["routineIssueOperation"].is_string() {
+            if intent["followupRequestId"].is_string() || intent["dependsOn"].is_array() {
+                return Ok(json!({"verified":false}));
+            }
+            self.validate_routine_issue_target(
+                &store,
+                &actor,
+                &settings,
+                required(intent, "roleId")?,
+                user,
+            )
+            .await?;
+        }
         if intent["roleId"] == "@primary" {
             if actor.runtime_handle["origin"]["type"] != "stand_in_identity"
                 || !matches!(
@@ -309,7 +325,8 @@ impl RuntimeWorkRpcHandler {
             &settings,
             &actor.runtime_handle["executionRequest"]["standInDelegation"]["roleDirectory"],
         );
-        if (intent["followupRequestId"].is_string()
+        if (intent["roleDelegation"]["routineIssueOperation"].is_string()
+            || intent["followupRequestId"].is_string()
             || team_scope_id(&actor.runtime_handle["origin"]["conversationScope"]).is_some())
             && !directory.iter().any(|role| {
                 role["id"] == intent["roleId"]

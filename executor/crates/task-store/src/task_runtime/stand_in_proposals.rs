@@ -34,6 +34,7 @@ fn preserve_owner_choices(before: &Value, draft: &mut Value) {
     const OWNER_CHOICES: &[&str] = &[
         "selfLearningEnabled",
         "taskPermissions",
+        "routineIssueDelegationRoles",
         "reviewModel",
         "selfLearningModel",
     ];
@@ -583,6 +584,7 @@ mod tests {
         });
         draft["roles"][0]["modelOptions"] = json!({"reasoningEffort": "high"});
         draft["roles"][0]["taskPermissions"] = json!({"permissionMode": "full-access"});
+        draft["roles"][0]["routineIssueDelegationRoles"] = json!(["review"]);
         draft["roles"][1]["workspace"] = json!({
             "projectKey": "local-worktree-repo",
             "executionMode": "git_worktree",
@@ -613,6 +615,9 @@ mod tests {
             json!({"reasoning": "high"})
         );
         assert!(applied["roles"][0].get("taskPermissions").is_none());
+        assert!(applied["roles"][0]
+            .get("routineIssueDelegationRoles")
+            .is_none());
         assert_eq!(
             applied["roles"][1]["workspace"],
             json!({"projectKey": "local-worktree-repo", "executionMode": "git_worktree", "branch": null})

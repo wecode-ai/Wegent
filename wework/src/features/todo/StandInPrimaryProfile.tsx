@@ -28,6 +28,7 @@ import { StandInConnectionSettings } from './StandInConnectionSettings'
 import { StandInDeviceSelect } from './StandInDeviceSelect'
 import { StandInSelfLearningSetting } from './StandInSelfLearningSetting'
 import { StandInTaskPermissionSettings } from './StandInTaskPermissionSettings'
+import { StandInRoutineIssueDelegationSettings } from './StandInRoutineIssueDelegationSettings'
 import {
   StandInSettingsActions,
   StandInSettingsEntry,
@@ -511,6 +512,15 @@ function StandInPrimaryProfileEditor({
             value={draft.taskPermissions}
             disabled={blocked}
             onChange={taskPermissions => setDraft(current => ({ ...current, taskPermissions }))}
+          />
+          <StandInRoutineIssueDelegationSettings
+            sourceId="@primary"
+            roles={settings.roles}
+            value={draft.routineIssueDelegationRoles}
+            disabled={blocked}
+            onChange={routineIssueDelegationRoles =>
+              setDraft(current => ({ ...current, routineIssueDelegationRoles }))
+            }
           />
           <p className="text-xs text-text-secondary">
             {t('standIn.workspace.execution_device_help')}

@@ -3,7 +3,8 @@ use super::stand_in_task_results::completion_generation;
 use super::*;
 use crate::protocol::StandInTaskPermissions;
 use crate::task_runtime::personal_stand_in::{
-    stand_in_team, supports_role_delegation, team_scope_id,
+    routine_issue_delegation_allowed, stand_in_team, supports_role_delegation,
+    supports_routine_issue_delegation, team_scope_id, RoutineIssueOperation,
 };
 use crate::task_runtime::{
     mcp::StandInMcpIdentity, personal_stand_in::stand_in_identities, TaskRuntimeError,
@@ -46,6 +47,42 @@ pub(super) fn role_intent_matches_link(link: &RuntimeTaskLink, intent: &Value) -
 }
 
 impl RuntimeWorkRpcHandler {
+    pub(super) async fn validate_routine_issue_target(
+        &self,
+        store: &LocalTaskStore,
+        actor: &RuntimeTaskLink,
+        settings: &Value,
+        target: &str,
+        user: i64,
+    ) -> Result<Value, AppIpcError> {
+        let origin = &actor.runtime_handle["origin"];
+        if !supports_routine_issue_delegation(origin)
+            || origin["runtimeTaskId"] != actor.local_task_id
+            || !owned_role_task(actor, user, &self.device_id)
+            || !settings["lifecycle"]["status"].is_null()
+        {
+            return Err(denied());
+        }
+        let source_role = stand_in_identities(settings)
+            .into_iter()
+            .find(|role| {
+                role["id"] == origin["standInId"]
+                    && self.stand_in_role_runs_here(role)
+                    && routine_issue_delegation_allowed(role, target)
+            })
+            .ok_or_else(denied)?;
+        let (issue, config) = self
+            .validated_issue_followup(store, user, &source_role, origin)
+            .await?;
+        if origin["askBeforeAct"] == false && config["handlingPolicy"]["askBeforeAct"] != false {
+            return Err(denied());
+        }
+        if origin["projectStore"] == "cloud" && issue["permissions"]["execute"] != true {
+            return Err(denied());
+        }
+        Ok(issue)
+    }
+
     pub(super) fn has_current_stand_in_owner_request(&self, actor: &RuntimeTaskLink) -> bool {
         let owner = &actor.runtime_handle["executionRequest"]
             [super::stand_in_proposal_continuations::OWNER];
@@ -78,6 +115,15 @@ impl RuntimeWorkRpcHandler {
             .stand_in_role_request(id, user)
             .map_err(super::stand_in::settings_error)?
             .ok_or_else(denied)?;
+        if row["intent"]["roleDelegation"]["routineIssueOperation"].is_string() {
+            let actor = self.local_task_link(conversation).ok_or_else(denied)?;
+            let settings = store
+                .personal_stand_in(user, &self.device_id)
+                .map_err(super::stand_in::settings_error)?;
+            let target = row["intent"]["roleId"].as_str().ok_or_else(denied)?;
+            self.validate_routine_issue_target(&store, &actor, &settings, target, user)
+                .await?;
+        }
         if role_request_is_retry(&row)
             && attempt
                 .checked_add(1)
@@ -118,6 +164,15 @@ impl RuntimeWorkRpcHandler {
         let branch = &origin["roleDelegation"];
         let delegation = &actor.runtime_handle["executionRequest"]["standInDelegation"];
         let identity_conversation = supports_role_delegation(origin);
+        let routine_issue = supports_routine_issue_delegation(origin);
+        if (routine_issue
+            && (origin["runtimeTaskId"] != identity.task_id
+                || caller_command.is_none()
+                || name == "delegate_role_task"))
+            || (!routine_issue && name == "delegate_routine_issue")
+        {
+            return Err(denied());
+        }
         if identity.device != self.device_id
             || !owned_role_task(&actor, identity.user, &self.device_id)
             || matches!(actor.status.as_str(), "archived" | "cancelled")
@@ -125,8 +180,10 @@ impl RuntimeWorkRpcHandler {
             || identity.work.is_some()
             || identity.role.as_deref() != origin["standInId"].as_str()
             || !(identity_conversation
+                || routine_issue
                 || (origin["type"] == "stand_in_task"
                     && branch.is_object()
+                    && branch["routineIssueOperation"].is_null()
                     && delegation["roleDelegation"] == *branch
                     && delegation["userId"] == identity.user
                     && delegation["sourceTaskId"] == origin["sourceTaskId"]))
@@ -137,6 +194,9 @@ impl RuntimeWorkRpcHandler {
             return Err(denied());
         }
         if name == "list_role_tasks" {
+            if routine_issue && !args.as_object().is_some_and(|fields| fields.is_empty()) {
+                return Err(denied());
+            }
             let optional = |key: &str| args.get(key).filter(|value| !value.is_null());
             return match (optional("scope"), optional("cursor")) {
                 (None, None) => {
@@ -164,14 +224,15 @@ impl RuntimeWorkRpcHandler {
             return Err(denied());
         }
         let gate = self.task_send_gate(&format!("stand-in-processing:{}", identity.user));
-        let _guard = if name == "delegate_role_task" {
+        let creates_branch = matches!(name, "delegate_role_task" | "delegate_routine_issue");
+        let _guard = if creates_branch {
             Some(gate.lock().await)
         } else {
             None
         };
         let store = LocalTaskStore::open(self.task_store_path.as_ref())
             .map_err(super::stand_in::settings_error)?;
-        if name == "delegate_role_task"
+        if creates_branch
             && store
                 .stand_in_role_cancellation(&identity.task_id, identity.user)
                 .map_err(super::stand_in::settings_error)?
@@ -187,7 +248,41 @@ impl RuntimeWorkRpcHandler {
             .map_err(super::stand_in::settings_error)?;
         let roles = actor_role_directory(&actor, &settings, &delegation["roleDirectory"]);
         let actor_role = identity.role.as_deref().unwrap_or("@primary");
+        let source_role = routine_issue
+            .then(|| {
+                stand_in_identities(&settings)
+                    .into_iter()
+                    .find(|role| role["id"] == actor_role)
+            })
+            .flatten();
+        if routine_issue && (source_role.is_none() || !settings["lifecycle"]["status"].is_null()) {
+            return Err(denied());
+        }
+        let roles: Vec<_> = roles
+            .into_iter()
+            .filter(|role| {
+                !routine_issue
+                    || (role["enabled"] == true
+                        && role["id"].as_str().is_some_and(|id| {
+                            source_role
+                                .as_ref()
+                                .is_some_and(|source| routine_issue_delegation_allowed(source, id))
+                        }))
+            })
+            .collect();
         if name == "list_delegate_roles" {
+            if routine_issue {
+                if let Some(role_id) = roles.first().and_then(|role| role["id"].as_str()) {
+                    self.validate_routine_issue_target(
+                        &store,
+                        &actor,
+                        &settings,
+                        role_id,
+                        identity.user,
+                    )
+                    .await?;
+                }
+            }
             let team = team_scope_id(&origin["conversationScope"])
                 .and_then(|id| stand_in_team(&settings, id))
                 .filter(|team| team.lead_id == actor_role);
@@ -195,7 +290,7 @@ impl RuntimeWorkRpcHandler {
                 "roles":roles.iter().filter(|role| role["id"] != "@primary"
                     && (team.is_none() || role["id"] != actor_role))
                 .map(|role| {
-                    let mut entry = json!({"id":role["id"],"name":role["name"],"responsibilities":role["prompt"],
+                    let mut entry = json!({"id":role["id"],"name":role["name"],"responsibilities":if routine_issue { Value::Null } else { role["prompt"].clone() },
                         "enabled":role["enabled"],"deviceId":role["executionDeviceId"],
                         "available":role["enabled"] == true && (role["executionDeviceId"] == self.device_id
                             || self.require_runtime_connection().is_ok())});
@@ -228,17 +323,42 @@ impl RuntimeWorkRpcHandler {
         {
             return Err(denied());
         }
-        let metadata = delegation_metadata(&actor, actor_role, role_id)?;
+        let mut metadata = delegation_metadata(&actor, actor_role, role_id)?;
+        let routine_args = if routine_issue {
+            let operation: RoutineIssueOperation =
+                serde_json::from_value(args["operation"].clone()).map_err(|_| denied())?;
+            if !args.as_object().is_some_and(|fields| {
+                fields
+                    .keys()
+                    .all(|key| matches!(key.as_str(), "roleId" | "requestId" | "operation"))
+            }) {
+                return Err(denied());
+            }
+            let issue = self
+                .validate_routine_issue_target(&store, &actor, &settings, role_id, identity.user)
+                .await?;
+            metadata["routineIssueOperation"] = json!(operation);
+            Some(
+                json!({"roleId":role_id,"requestId":args["requestId"],"title":routine_issue_title(operation),"message":routine_issue_data(&issue)}),
+            )
+        } else {
+            None
+        };
+        let args = routine_args.as_ref().unwrap_or(args);
         let root = metadata["root"].as_str().ok_or_else(denied)?;
         let request = super::stand_in_tasks::required(args, "requestId")?;
         let brief = super::stand_in_tasks::required(args, "message")?;
-        let message = role["teamDuty"]
-            .as_str()
-            .filter(|duty| !duty.trim().is_empty())
-            .map_or_else(
-                || brief.to_owned(),
-                |duty| format!("Team duty: {duty}\n\n{brief}"),
-            );
+        let message = if routine_issue {
+            brief.to_owned()
+        } else {
+            role["teamDuty"]
+                .as_str()
+                .filter(|duty| !duty.trim().is_empty())
+                .map_or_else(
+                    || brief.to_owned(),
+                    |duty| format!("Team duty: {duty}\n\n{brief}"),
+                )
+        };
         let mut intent = json!({
             "sourceDevice":self.device_id, "sourceTaskId":identity.task_id,
             "targetDevice":role["executionDeviceId"], "roleId":role_id, "roleName":role["name"],
@@ -276,6 +396,14 @@ impl RuntimeWorkRpcHandler {
         intent["title"] = json!(super::stand_in_tasks::required(args, "title")?);
         let reservation = self
             .with_current_delegation_command(&actor, caller_command, false, || {
+                if routine_issue
+                    && store.personal_stand_in(identity.user, &self.device_id)?["version"]
+                        != settings["version"]
+                {
+                    return Err(TaskRuntimeError::Invalid(
+                        "Routine Issue delegation authorization changed".into(),
+                    ));
+                }
                 store.reserve_stand_in_role_request(
                     &id,
                     identity.user,
@@ -330,7 +458,11 @@ impl RuntimeWorkRpcHandler {
                     "askBeforeAct": true, "readSources": [], "roleDelegation": metadata,
                     "roleDirectory": delegation["roleDirectory"],
                 }),
-                Some(StandInTaskPermissions::from_role(&role)),
+                Some(if routine_issue {
+                    StandInTaskPermissions::default()
+                } else {
+                    StandInTaskPermissions::from_role(&role)
+                }),
                 identity_conversation.then_some(&actor),
             )
             .await;
@@ -456,6 +588,30 @@ impl RuntimeWorkRpcHandler {
         }));
         Ok(json!({"tasks":tasks}))
     }
+}
+
+fn routine_issue_title(operation: RoutineIssueOperation) -> &'static str {
+    match operation {
+        RoutineIssueOperation::Summarize => "Issue summary",
+        RoutineIssueOperation::Classify => "Issue classification",
+        RoutineIssueOperation::StatusSummary => "Issue status summary",
+    }
+}
+
+fn routine_issue_data(issue: &Value) -> String {
+    let bounded = |key: &str, limit| {
+        let mut chars = issue[key].as_str().unwrap_or_default().chars();
+        let mut text = chars.by_ref().take(limit).collect::<String>();
+        if chars.next().is_some() {
+            text.push_str(" [truncated]");
+        }
+        text
+    };
+    json!({
+        "title":bounded("title", 300),"description":bounded("description", 4000),
+        "status":bounded("status", 64),"priority":bounded("priority", 64)
+    })
+    .to_string()
 }
 
 pub(super) fn role_attempt(link: &RuntimeTaskLink) -> u64 {

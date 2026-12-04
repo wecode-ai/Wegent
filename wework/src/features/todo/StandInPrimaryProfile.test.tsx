@@ -24,9 +24,12 @@ import type { StandInSettingsHandle } from './StandInSettingsPage'
 function openPrimaryProfile(
   selfLearningEnabled?: boolean,
   cloudDefinitionRevision?: string,
-  teamRef?: string
+  teamRef?: string,
+  routineRoleEnabled = false
 ) {
   const { settings } = personalStandInFixture()
+  if (routineRoleEnabled)
+    settings.roles[0] = { ...settings.roles[0], enabled: true, name: 'Summary specialist' }
   settings.cloudDefinitionRevision = cloudDefinitionRevision
   const { services } = standInOverviewFixture().props
   const model: RunnerModel = {
@@ -373,6 +376,16 @@ test('saves a confirmed task permission with the primary profile', async () => {
   expect(save()).toMatchObject({
     taskPermissions: { permissionMode: 'full-access', commandApproval: 'ai' },
   })
+})
+
+test('saves only explicitly selected routine specialist grants in the primary profile', async () => {
+  const user = userEvent.setup()
+  const { save } = openPrimaryProfile(undefined, undefined, undefined, true)
+  await user.click(screen.getByTestId('stand-in-primary-execution-toggle'))
+  const option = screen.getByTestId('stand-in-routine-delegate-default')
+  expect(option).toHaveAttribute('aria-checked', 'false')
+  await user.click(option)
+  expect(save()?.routineIssueDelegationRoles).toEqual(['default'])
 })
 
 test('turning on learning alone preserves the existing Ghost and private preferences', () => {

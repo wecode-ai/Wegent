@@ -201,6 +201,7 @@ pub fn register_harness(route_scope: &str, mut upstream: LocalModelProxyUpstream
             gateway_credentials: None,
             vision_sidecar: None,
             text_only: false,
+            require_text_only: false,
             history: Default::default(),
             thread_ids: HashSet::new(),
             last_routed_model: None,
@@ -452,6 +453,7 @@ pub struct VisionSidecarUpstream {
 #[derive(Debug, Clone)]
 struct RegisteredUpstream {
     text_only: bool,
+    require_text_only: bool,
     upstream: LocalModelProxyUpstream,
     gateway_credentials: Option<GatewayCredentials>,
     vision_sidecar: Option<VisionSidecarUpstream>,
@@ -589,6 +591,7 @@ pub fn register_codex_route(
             gateway_credentials,
             vision_sidecar,
             text_only: false,
+            require_text_only: false,
             history,
             thread_ids,
             last_routed_model,
@@ -634,6 +637,17 @@ pub fn set_text_only(token: &str) {
     {
         route.text_only = true;
     }
+}
+
+/// Require text-only requests even when the selected provider uses Responses passthrough.
+pub fn require_text_only(token: &str) -> Result<(), String> {
+    let mut registry = registry().lock().expect("model registry lock");
+    let route = registry
+        .routes
+        .get_mut(token)
+        .ok_or_else(|| "Missing text-only model proxy route".to_owned())?;
+    route.require_text_only = true;
+    Ok(())
 }
 
 fn text_only_request(body: &[u8]) -> Result<Vec<u8>, HttpError> {

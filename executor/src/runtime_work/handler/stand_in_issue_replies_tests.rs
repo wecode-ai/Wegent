@@ -119,6 +119,75 @@ fn paused_issue_fixture(root: &Path) -> (RuntimeWorkRpcHandler, LocalTaskStore, 
 }
 
 #[tokio::test]
+async fn routine_issue_dispatch_rechecks_owner_scope_and_current_source() {
+    let root = tempfile::tempdir().unwrap();
+    let (handler, store, mut origin, mut settings) = paused_issue_fixture(root.path());
+    settings["roles"][0]["enabled"] = json!(true);
+    settings["roles"][0]["collaboration"]["policy"]["automatic"] = json!(true);
+    settings["roles"][0]["routineIssueDelegationRoles"] = json!(["specialist"]);
+    let mut specialist = crate::test_env::stand_in_role("mac");
+    specialist["id"] = json!("specialist");
+    specialist["enabled"] = json!(true);
+    settings["roles"].as_array_mut().unwrap().push(specialist);
+    let settings = store.save_personal_stand_in(7, "mac", settings).unwrap();
+    origin["deviceId"] = json!("mac");
+    origin["askBeforeAct"] = json!(false);
+    origin["trigger"] = json!("assignment");
+    handler.store.update_task("issue-chat", |link| {
+        link.runtime_handle = json!({"origin":origin,"executionRequest":{"user_id":7,"runtime_command_id":"turn"}});
+    });
+    let actor = handler.local_task_link("issue-chat").unwrap();
+    let request: ExecutionRequest =
+        serde_json::from_value(json!({"task_id":"issue-chat","origin":origin})).unwrap();
+    let identity = crate::task_runtime::mcp::stand_in_identity(&request).unwrap();
+    let listed = handler
+        .role_delegation_operation(&identity, "list_delegate_roles", &json!({}), Some("turn"))
+        .await
+        .unwrap();
+    assert_eq!(listed["roles"].as_array().unwrap().len(), 1);
+    assert_eq!(listed["roles"][0]["id"], "specialist");
+    assert!(handler
+        .read_stand_in_conversations(&identity, "read_task", &json!({"taskId":"issue-chat"}))
+        .await
+        .is_err());
+    for (name, args) in [
+        (
+            "delegate_role_task",
+            json!({"roleId":"specialist","requestId":"bad","message":"arbitrary work"}),
+        ),
+        (
+            "delegate_routine_issue",
+            json!({"roleId":"specialist","requestId":"bad","operation":"execute"}),
+        ),
+        (
+            "delegate_routine_issue",
+            json!({"roleId":"specialist","requestId":"bad","operation":"summarize","message":"arbitrary work"}),
+        ),
+    ] {
+        assert!(handler
+            .role_delegation_operation(&identity, name, &args, Some("turn"))
+            .await
+            .is_err());
+    }
+    let issue = handler
+        .validate_routine_issue_target(&store, &actor, &settings, "specialist", 7)
+        .await
+        .unwrap();
+    assert_eq!(issue["title"], "Review");
+    assert!(handler
+        .validate_routine_issue_target(&store, &actor, &settings, "unapproved", 7)
+        .await
+        .is_err());
+    let mut revoked = settings;
+    revoked["roles"][0]["routineIssueDelegationRoles"] = json!([]);
+    let revoked = store.save_personal_stand_in(7, "mac", revoked).unwrap();
+    assert!(handler
+        .validate_routine_issue_target(&store, &actor, &revoked, "specialist", 7)
+        .await
+        .is_err());
+}
+
+#[tokio::test]
 async fn issue_review_recovers_the_published_reply_and_stops_after_tag_revocation() {
     use crate::task_runtime::personal_stand_in::training_memory_scope;
     let root = tempfile::tempdir().unwrap();

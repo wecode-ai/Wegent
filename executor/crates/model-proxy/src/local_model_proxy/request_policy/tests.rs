@@ -425,7 +425,7 @@ fn invalid_modes_cannot_select_the_direct_provider_path() {
 
 #[tokio::test]
 async fn passthrough_http_forwards_business_fields_and_raw_response_with_provider_auth() {
-    for text_only in [false, true] {
+    for (text_only, require_text_only) in [(false, false), (true, false), (true, true)] {
         let captured = Arc::new(Mutex::new(None));
         let capture = Arc::clone(&captured);
         let raw_response =
@@ -452,6 +452,9 @@ async fn passthrough_http_forwards_business_fields_and_raw_response_with_provide
         if text_only {
             super::super::set_text_only(&token);
         }
+        if require_text_only {
+            super::super::require_text_only(&token).unwrap();
+        }
         let mut headers = HeaderMap::new();
         headers.insert(
             header::AUTHORIZATION,
@@ -474,7 +477,14 @@ async fn passthrough_http_forwards_business_fields_and_raw_response_with_provide
         let (headers, received) = captured.lock().await.take().expect("upstream request");
         assert_eq!(headers[header::AUTHORIZATION], "Bearer model-key");
         let mapped = encoded.replace("wework-gpt-5.6-sol", "moonshot-kimi-k3");
-        assert_eq!(received.as_ref(), mapped.as_bytes());
+        if require_text_only {
+            let received: Value = serde_json::from_slice(&received).unwrap();
+            assert_eq!(received["tools"], json!([]));
+            assert_eq!(received["tool_choice"], "none");
+            assert_eq!(received["model"], "moonshot-kimi-k3");
+        } else {
+            assert_eq!(received.as_ref(), mapped.as_bytes());
+        }
         super::super::unregister(&token);
         server.abort();
     }

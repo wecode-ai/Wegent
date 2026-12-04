@@ -46,6 +46,7 @@ import { useReferencedTeamPrompt } from './useReferencedTeamPrompt'
 import { StandInRequirements } from './StandInRequirements'
 import { StandInSelfLearningSetting } from './StandInSelfLearningSetting'
 import { StandInTaskPermissionSettings } from './StandInTaskPermissionSettings'
+import { StandInRoutineIssueDelegationSettings } from './StandInRoutineIssueDelegationSettings'
 import {
   connectionConfigurationChanges,
   hasConnectionDraft,
@@ -848,6 +849,15 @@ function StandInSettingsEditor({
                   disabled={saving || Boolean(changingDevice)}
                   onChange={taskPermissions =>
                     updateRole(role.id, current => ({ ...current, taskPermissions }))
+                  }
+                />
+                <StandInRoutineIssueDelegationSettings
+                  sourceId={role.id}
+                  roles={draft?.roles ?? []}
+                  value={changingDevice ? undefined : role.routineIssueDelegationRoles}
+                  disabled={saving || Boolean(changingDevice)}
+                  onChange={routineIssueDelegationRoles =>
+                    updateRole(role.id, current => ({ ...current, routineIssueDelegationRoles }))
                   }
                 />
                 <p className="text-xs text-text-secondary">

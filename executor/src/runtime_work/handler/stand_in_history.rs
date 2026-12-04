@@ -210,6 +210,43 @@ impl RuntimeWorkRpcHandler {
                 .ok_or_else(denied)?,
             None => &settings["primary"],
         };
+        if crate::task_runtime::personal_stand_in::supports_routine_issue_delegation(origin) {
+            if actor.status == "cancelled"
+                || role["enabled"] != true
+                || origin["runtimeTaskId"] != identity.task_id
+            {
+                return Err(denied());
+            }
+            let requests = store
+                .role_requests_for_conversation(identity.user, &self.device_id, &identity.task_id)
+                .map_err(super::stand_in::settings_error)?;
+            let tasks = requests
+                .into_iter()
+                .filter(|(task_id, _, metadata)| {
+                    let intent = &metadata["intent"];
+                    intent["sourceTaskId"] == identity.task_id
+                        && intent["sourceDevice"] == self.device_id
+                        && intent["roleDelegation"]["routineIssueOperation"].is_string()
+                        && self.local_task_link(task_id).is_some_and(|link| {
+                            super::stand_in_role_delegation::owned_role_task(
+                                &link,
+                                identity.user,
+                                &self.device_id,
+                            ) && super::stand_in_role_delegation::role_intent_matches_link(
+                                &link, intent,
+                            )
+                        })
+                })
+                .map(|(task_id, _, _)| task_id)
+                .collect();
+            return Ok(ReadScope {
+                source: None,
+                role: role.clone(),
+                coordinator_tasks: Some(tasks),
+                can_orchestrate: false,
+                window: None,
+            });
+        }
         if scheduled_history {
             if role["enabled"] != true {
                 return Err(denied());
