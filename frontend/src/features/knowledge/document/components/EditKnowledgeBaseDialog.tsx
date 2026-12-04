@@ -563,7 +563,7 @@ export function EditKnowledgeBaseDialog({
               }
               documentSyncSetting={
                 !isCodeWiki && (
-                  <>
+                  <div className="space-y-2">
                     <DingtalkAutoSyncSetting
                       checked={dingtalkAutoSyncEnabled}
                       onCheckedChange={setDingtalkAutoSyncEnabled}
@@ -572,7 +572,7 @@ export function EditKnowledgeBaseDialog({
                       key={fullKnowledgeBase.id}
                       knowledgeBaseId={fullKnowledgeBase.id}
                     />
-                  </>
+                  </div>
                 )
               }
               name={name}

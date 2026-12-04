@@ -6,9 +6,8 @@
 import { useEffect, useState } from 'react'
 import { getWebAutoUpdate, setWebAutoUpdate } from '@/apis/knowledge'
 import { Button } from '@/components/ui/button'
-import { Switch } from '@/components/ui/switch'
-import { SimpleConfigRow } from '@/features/settings/components/team-edit/SimpleConfigLayout'
 import { useTranslation } from '@/hooks/useTranslation'
+import { DocumentSyncSettingRow } from './DocumentSyncSettingRow'
 
 export function WebAutoUpdateSetting({ knowledgeBaseId }: { knowledgeBaseId: number }) {
   const { t } = useTranslation('knowledge')
@@ -50,31 +49,28 @@ export function WebAutoUpdateSetting({ knowledgeBaseId }: { knowledgeBaseId: num
   }
 
   return (
-    <SimpleConfigRow
-      className="!grid-cols-[minmax(0,1fr)_auto] items-center"
-      label={t('document.webAutoUpdate.label')}
+    <DocumentSyncSettingRow
+      title={t('document.webAutoUpdate.label')}
       description={t('document.webAutoUpdate.description')}
-    >
-      <div className="flex min-h-11 min-w-11 items-center justify-end gap-2">
-        {failed && (
+      switchProps={{
+        'data-testid': 'knowledge-web-auto-update',
+        checked,
+        disabled: pending || failed,
+        onCheckedChange: update,
+      }}
+      action={
+        failed && (
           <Button
             type="button"
             variant="outline"
+            className="min-h-11 whitespace-normal"
             onClick={() => setReload(value => value + 1)}
             data-testid="knowledge-web-auto-update-retry"
           >
             {t('document.webAutoUpdate.retry')}
           </Button>
-        )}
-        <Switch
-          className="relative after:absolute after:right-0 after:top-1/2 after:h-11 after:w-11 after:-translate-y-1/2"
-          aria-label={t('document.webAutoUpdate.label')}
-          data-testid="knowledge-web-auto-update"
-          checked={checked}
-          disabled={pending || failed}
-          onCheckedChange={update}
-        />
-      </div>
-    </SimpleConfigRow>
+        )
+      }
+    />
   )
 }
