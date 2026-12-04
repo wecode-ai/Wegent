@@ -205,7 +205,7 @@ impl RuntimeWorkRpcHandler {
         role["userId"] = json!(user);
         let mut prepared = RoleAttemptInput {
             user,
-            attempt,
+            attempt: Some(attempt),
             retrying,
             role_directory: &verified["roleDirectory"],
             evidence: &verified["dependencyEvidence"],
@@ -237,16 +237,7 @@ impl RuntimeWorkRpcHandler {
                 json!({"accepted":true,"taskId":id,"deviceId":target,"status":result["status"],"attempt":attempt}),
             );
         }
-        let result = self
-            .start_delegated_task(
-                &prepared.args,
-                id,
-                &role,
-                prepared.delegation,
-                Some(prepared.permissions),
-                None,
-            )
-            .await?;
+        let result = prepared.start(self, id, &role, None).await?;
         if result["accepted"] == true {
             store
                 .record_stand_in_role_task_address(id, user, attempt, target)

@@ -1,7 +1,7 @@
 //! Specialist tasks share the existing stand-in task lifecycle.
+use super::stand_in_role_dependencies::RoleAttemptInput;
 use super::stand_in_task_results::completion_generation;
 use super::*;
-use crate::protocol::StandInTaskPermissions;
 use crate::task_runtime::personal_stand_in::{
     routine_issue_delegation_allowed, stand_in_team, supports_role_delegation,
     supports_routine_issue_delegation, team_scope_id, RoutineIssueOperation,
@@ -513,24 +513,17 @@ impl RuntimeWorkRpcHandler {
                 .map_err(super::stand_in::settings_error)?;
             return Ok(json!({"taskId":id,"status":link.status,"alreadyExists":true}));
         }
-        role["handlingPolicy"] = json!({"automatic":true,"askBeforeAct":true});
-        let result = self
-            .start_delegated_task(
-                intent,
-                &id,
-                &role,
-                json!({
-                    "userId": identity.user, "sourceTaskId": identity.task_id,
-                    "askBeforeAct": true, "readSources": [], "roleDelegation": metadata,
-                    "roleDirectory": delegation["roleDirectory"],
-                }),
-                Some(if routine_issue {
-                    StandInTaskPermissions::default()
-                } else {
-                    StandInTaskPermissions::from_role(&role)
-                }),
-                identity_conversation.then_some(&actor),
-            )
+        let prepared = RoleAttemptInput {
+            user: identity.user,
+            attempt: None,
+            retrying: false,
+            role_directory: &delegation["roleDirectory"],
+            evidence: &Value::Null,
+            routine_issue_data: None,
+        }
+        .prepare(intent, &mut role);
+        let result = prepared
+            .start(self, &id, &role, identity_conversation.then_some(&actor))
             .await;
         match &result {
             Ok(result) if result["accepted"] == true => {
