@@ -203,7 +203,14 @@ export async function verifyInstalledPersonalPluginDeletion({
   const localId = `${name}@wework-personal`
   await prepareSource(name)
   await control.command('uninstallInstalledPlugin', 'body', { value: localId })
-  await openPersonalPlugin(control, { name, id: localId }, { refresh: true })
+  // An uninstalled author source can appear before the Codex catalog row is available.
+  const sourceRow = testId(`plugin-marketplace-row-personal-disk:${name}`)
+  const catalogRow = testId(`plugin-marketplace-row-${localId}`)
+  await openPersonalPlugin(
+    control,
+    { name, id: localId },
+    { refresh: true, catalogRowSelector: `:is(${sourceRow}, ${catalogRow})` }
+  )
   await control.command('clickWhenEnabled', 'button[data-testid^="plugin-detail-toggle-"]')
   await control.command('clickWhenEnabled', testId('install-plugin-dialog-confirm'))
   const listing = await until(
@@ -320,7 +327,11 @@ export async function assertPersonalSourceUnchanged(snapshot) {
   )
 }
 
-async function openPersonalPlugin(control, plugin, { refresh = false, expectedVersion } = {}) {
+async function openPersonalPlugin(
+  control,
+  plugin,
+  { refresh = false, expectedVersion, catalogRowSelector } = {}
+) {
   await control.command('navigate', 'body', { value: '/plugins' })
   await control.command('clickIfPresent', testId('plugin-detail-back-button'))
   await control.command('waitFor', testId('plugins-search-input'))
@@ -329,7 +340,7 @@ async function openPersonalPlugin(control, plugin, { refresh = false, expectedVe
   if (refresh) {
     await refreshPluginInventory(control, WORKBENCH_READY_TIMEOUT_MS)
   }
-  await openPersonalPluginDetail(control, plugin)
+  await openPersonalPluginDetail(control, plugin, catalogRowSelector)
   if (expectedVersion) {
     await control.command('waitFor', testId('plugin-version-submit-notice'), {
       text: expectedVersion,
@@ -337,8 +348,12 @@ async function openPersonalPlugin(control, plugin, { refresh = false, expectedVe
   }
 }
 
-async function openPersonalPluginDetail(control, plugin) {
-  await control.command('clickWhenEnabled', testId(`plugin-marketplace-row-${plugin.id}`))
+async function openPersonalPluginDetail(
+  control,
+  plugin,
+  selector = testId(`plugin-marketplace-row-${plugin.id}`)
+) {
+  await control.command('clickWhenEnabled', selector)
   await control.command('waitFor', 'button[data-testid^="plugin-detail-actions-"]')
 }
 
