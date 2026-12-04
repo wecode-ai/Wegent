@@ -1,5 +1,7 @@
 import { standInRoleFixture } from '../modules/stand-in-role-fixture.mjs'
 import assert from 'node:assert/strict'
+import { readFile } from 'node:fs/promises'
+import { join } from 'node:path'
 import { issueCommentFormSelector } from '../modules/issue-comment-selectors.mjs'
 import { setTimeout as poll } from 'node:timers/promises'
 import { requestExecutor } from '../modules/executor-rpc.mjs'
@@ -9,6 +11,8 @@ import {
   nativeSubagentCompletionPayload,
 } from '../modules/subagent-request.mjs'
 import { selectedToolCall } from '../modules/model-tool-calls.mjs'
+import { readMcpToolOutput } from '../modules/mcp-tool-results.mjs'
+import { openStandInDetails, openStandInSettings } from '../modules/stand-in-profile-navigation.mjs'
 import { verifyStandInRoleDeviceChange } from '../modules/stand-in-role-device-change.mjs'
 import { stopProcessGroup } from '../process-lifecycle.mjs'
 import {
@@ -16,8 +20,10 @@ import {
   createSse,
   handleModelMaintenanceRequest,
   isReplyPredictionRequest,
+  mcpToolRequestEvents,
   modelMessageText,
   readRequestBody,
+  requestContainsToolOutput,
   responseCompleted,
   responseCreated,
   selectTool,
@@ -38,10 +44,19 @@ const INDEPENDENT_RESULT = '已收到独立事项普通反馈。'
 const RAW_CHILD = 'ISSUE_ROOM_PRIVATE_CHILD_TRACE'
 const ROLE = 'issue-room-reviewer'
 const ROLE_NAME = '项目检查助理'
+const ROUTINE_ROLE = 'issue-room-summary'
+const ROUTINE = 'Routine administrative report'
+const ROUTINE_RESULT = 'Administrative report: routine status is recorded.'
+const ROUTINE_PUBLIC = 'Routine specialist summary received.'
 const ACTIVE = '[data-workspace-tab-content][aria-hidden="false"]'
 
 /** Real comments, inbox, Runtime and native subagents; only the model is scripted. */
-export function createDesktopScenario({ uiTimeoutMs, modelResponseTimeoutMs, captureScreenshot }) {
+export function createDesktopScenario({
+  uiTimeoutMs,
+  modelResponseTimeoutMs,
+  captureScreenshot,
+  resultDir,
+}) {
   let cloud, user, project, settings, environment, heldChild
   let duplicateExecutor, duplicateDeviceId
   let spawned = false
@@ -55,6 +70,7 @@ export function createDesktopScenario({ uiTimeoutMs, modelResponseTimeoutMs, cap
   let waitCount = 0
   let waitCallId
   let childName
+  let routineTaskId, heldRoutine
   const waitOutputs = []
   const messageVisibility = []
   const reply = (response, events) => {
@@ -130,6 +146,66 @@ export function createDesktopScenario({ uiTimeoutMs, modelResponseTimeoutMs, cap
         return true
       }
       const input = JSON.stringify(body.input)
+      const routineTool = (name, id, args = {}) =>
+        mcpToolRequestEvents(body, {
+          toolName: name,
+          directToolName: `mcp__wework_stand_in__${name}`,
+          argumentsValue: args,
+          searchCallId: `${id}-discovery`,
+          toolCallId: id,
+        }).events
+      const specialistInput = body.input?.some(
+        item =>
+          item.role === 'user' &&
+          JSON.stringify(item).includes(ROUTINE) &&
+          JSON.stringify(item).includes('Only provide an administrative summary')
+      )
+      if (specialistInput) {
+        assert.equal(body.tools?.length ?? 0, 0, 'The actual specialist request must be tool-free')
+        heldRoutine = response
+        return true
+      }
+      if (
+        routineTaskId &&
+        input.includes('Wework delegated task result:') &&
+        input.includes(routineTaskId)
+      ) {
+        if (!requestContainsToolOutput(body, 'routine-read')) {
+          reply(response, routineTool('read_task', 'routine-read', { taskId: routineTaskId }))
+        } else {
+          assert.ok(
+            readMcpToolOutput(body, 'routine-read').includes(ROUTINE_RESULT),
+            'The root must read the real delegated result'
+          )
+          reply(response, [assistantMessage(ROUTINE_PUBLIC)])
+        }
+        return true
+      }
+      if (input.includes(ROUTINE)) {
+        if (!requestContainsToolOutput(body, 'routine-directory')) {
+          reply(response, routineTool('list_delegate_roles', 'routine-directory'))
+        } else if (!requestContainsToolOutput(body, 'routine-delegate')) {
+          const directory = JSON.parse(readMcpToolOutput(body, 'routine-directory')).roles
+          assert.deepEqual(
+            directory.map(role => role.id),
+            [ROUTINE_ROLE]
+          )
+          reply(
+            response,
+            routineTool('delegate_routine_issue', 'routine-delegate', {
+              roleId: ROUTINE_ROLE,
+              requestId: 'routine-summary',
+              operation: 'summarize',
+            })
+          )
+        } else {
+          const accepted = JSON.parse(readMcpToolOutput(body, 'routine-delegate'))
+          assert.equal(accepted.accepted, true)
+          routineTaskId = accepted.taskId
+          reply(response, [assistantMessage('Waiting for the routine specialist result.')])
+        }
+        return true
+      }
       if (!input.includes(MARKER)) return false
       const latestUser = (Array.isArray(body.input) ? body.input : [])
         .filter(item => item.role === 'user')
@@ -306,6 +382,7 @@ export function createDesktopScenario({ uiTimeoutMs, modelResponseTimeoutMs, cap
               intakeRouted: true,
               triggerCommentId: 'saved-role-is-not-a-trigger',
               prompt: MARKER,
+              routineIssueDelegationRoles: [ROUTINE_ROLE],
               collaboration: {
                 enabled: true,
                 allProjects: false,
@@ -314,6 +391,12 @@ export function createDesktopScenario({ uiTimeoutMs, modelResponseTimeoutMs, cap
                 tags: ['room'],
                 policy: { automatic: true, askBeforeAct: false, immediate: true },
               },
+            },
+            {
+              ...standInRoleFixture(initial.executionDeviceId, ROUTINE_ROLE),
+              name: 'Summary specialist',
+              enabled: true,
+              prompt: 'Administrative summaries',
             },
           ],
         },
@@ -464,6 +547,20 @@ export function createDesktopScenario({ uiTimeoutMs, modelResponseTimeoutMs, cap
         'The follow-up did not settle'
       )
       assert.ok(first.task.threadId, 'The first conversation must have a real native thread')
+      const permissionLog = await readFile(join(resultDir, 'executor.log'), 'utf8')
+      assert.ok(
+        permissionLog
+          .split('\n')
+          .some(
+            line =>
+              line.includes('codex source sandbox applied ') &&
+              line.includes(` thread_id=${first.task.threadId} `) &&
+              line.includes(String.raw`\"id\":\"wework-issue-project\"`) &&
+              line.includes(String.raw`\"networkAccess\":false`) &&
+              line.includes(String.raw`reviewer="\"user\""`)
+          ),
+        'The actual Issue thread must use the network-restricted workspace profile with native human review'
+      )
       await control.command(
         'click',
         `${activity} [data-testid="cloud-task-activity-reply-toggle-${completed.find(row => row.body === RESULT).id}"]`
@@ -686,6 +783,63 @@ export function createDesktopScenario({ uiTimeoutMs, modelResponseTimeoutMs, cap
         'Saved manual flags must not mint manual authority'
       )
       assert.equal(transcript.origin.triggerCommentId, null)
+
+      const routine = await request(`/v1/cloud-projects/${project.id}/loop-items`, {
+        title: `${MARKER} ${ROUTINE}`,
+        tags: ['room'],
+        assignee_user_id: user.id,
+      })
+      const routineBinding = await until(
+        () => request(`/v1/loop-items/${routine.id}/tasks`),
+        rows => rows.length === 1,
+        'The routine Issue must dispatch'
+      )
+      const routineParent = routineBinding[0].task_id
+      await until(
+        () => Promise.resolve(Boolean(heldRoutine && routineTaskId)),
+        Boolean,
+        'The actual routine specialist must start without human approval'
+      )
+      const branchBefore = await rpc('runtime.stand_in.role_task.branches', {
+        userId: user.id,
+        taskId: routineParent,
+      })
+      const routineBranch = branchBefore.items.find(row => row.taskId === routineTaskId)
+      assert.ok(routineBranch, 'The branch must belong to the original Issue conversation')
+      reply(heldRoutine, [assistantMessage(ROUTINE_RESULT)])
+      heldRoutine = null
+      const routineComments = await until(
+        () => comments(routine),
+        rows => rows.some(row => row.body === ROUTINE_PUBLIC),
+        'The routine specialist result must be returned to the Issue'
+      )
+      assert.ok(
+        routineComments.every(row => !row.body.includes(ROUTINE_RESULT)),
+        'The raw specialist result must stay private'
+      )
+      await control.command('click', '[data-testid="workspace-tab-select-fixed-task"]')
+      await control.command('clickWhenEnabled', '[data-testid="personal-stand-in-button"]')
+      await control.command('clickWhenEnabled', `[data-testid="stand-in-overview-role-${ROLE}"]`)
+      await openStandInDetails(control)
+      await control.command(
+        'clickWhenEnabled',
+        `[data-testid="stand-in-details-task-${routineParent}"]`
+      )
+      const delegatedGroup = `[data-testid="stand-in-issue-delegated-work"] [data-delegation-root=${JSON.stringify(routineBranch.root)}]`
+      await control.command(
+        'clickWhenEnabled',
+        `${delegatedGroup} [data-testid="stand-in-delegated-work-toggle"]`
+      )
+      await control.command(
+        'waitFor',
+        `${delegatedGroup} [data-testid="stand-in-delegated-work-branch-${routineTaskId}"]`,
+        {
+          visible: true,
+          timeoutMs: uiTimeoutMs,
+        }
+      )
+      await control.command('click', '[data-testid="stand-in-details-back"]')
+      await control.command('click', '[data-testid="stand-in-details-open"]')
       const beforeIndependence = await rpc('runtime.stand_in.personal.get', { userId: user.id })
       await verifyStandInConversationAssignmentIndependence({
         control,
@@ -728,14 +882,41 @@ export function createDesktopScenario({ uiTimeoutMs, modelResponseTimeoutMs, cap
         existingResultText: '已完成本次指派。',
       })
       settings = await rpc('runtime.stand_in.personal.get', { userId: user.id })
+      const previousGrants = settings.primary?.routineIssueDelegationRoles ?? []
+      await control.command('click', '[data-testid="workspace-tab-select-fixed-task"]')
+      await control.command('clickWhenEnabled', '[data-testid="personal-stand-in-button"]')
+      await control.command('clickWhenEnabled', '[data-testid="stand-in-primary-open"]')
+      await openStandInSettings(control)
+      await control.command('clickWhenEnabled', '[data-testid="stand-in-primary-execution-toggle"]')
+      const grant = `[data-testid="stand-in-routine-delegate-${ROUTINE_ROLE}"]`
+      await control.command('waitFor', `${grant}[aria-checked="false"]`, { visible: true })
+      await control.command('clickWhenEnabled', grant)
+      await control.command('waitFor', `${grant}[aria-checked="true"]`, { visible: true })
+      await control.command('clickWhenEnabled', '[data-testid="stand-in-primary-save"]')
+      settings = await until(
+        () => rpc('runtime.stand_in.personal.get', { userId: user.id }),
+        saved => saved.primary?.routineIssueDelegationRoles?.includes(ROUTINE_ROLE),
+        'The primary assistant must persist its explicitly selected specialist grant',
+        uiTimeoutMs
+      )
+      assert.deepEqual(settings.primary.routineIssueDelegationRoles, [
+        ...previousGrants,
+        ROUTINE_ROLE,
+      ])
       await rpc('runtime.stand_in.personal.save', {
         userId: user.id,
-        settings: { ...settings, roles: settings.roles.filter(role => role.id !== ROLE) },
+        settings: {
+          ...settings,
+          primary: { ...settings.primary, routineIssueDelegationRoles: previousGrants },
+          roles: settings.roles.filter(role => role.id !== ROLE && role.id !== ROUTINE_ROLE),
+        },
       })
     },
     async cleanup() {
       heldChild?.destroy()
       heldChild = null
+      heldRoutine?.destroy()
+      heldRoutine = null
       if (duplicateExecutor) await stopProcessGroup(duplicateExecutor)
       if (duplicateDeviceId) {
         const response = await fetch(

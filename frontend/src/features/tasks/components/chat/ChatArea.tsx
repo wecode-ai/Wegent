@@ -8,6 +8,7 @@ import React, { useEffect, useCallback, useMemo, useState, useRef } from 'react'
 import { Command, MessageSquareText, ShieldX, X } from 'lucide-react'
 import { usePathname, useRouter, useSearchParams } from 'next/navigation'
 import MessagesArea from '../message/MessagesArea'
+import { OlderTaskHistoryButton } from './OlderTaskHistoryButton'
 import { QuickAccessCards } from './QuickAccessCards'
 import { SloganDisplay } from './SloganDisplay'
 import { ChatInputCard } from '../input/ChatInputCard'
@@ -349,6 +350,7 @@ function ChatAreaContent({
     selectTask,
     accessDenied,
     taskState: sessionTaskState,
+    loadOlderHistory,
   } = useTaskSession()
   const continuationUrl = usePlatformTaskContinuation(
     selectedTaskDetail?.id,
@@ -2829,6 +2831,16 @@ function ChatAreaContent({
                 : 'w-full max-w-5xl mx-auto px-4 sm:px-6 pt-12'
             }
           >
+            {taskState && !accessDenied && (
+              <OlderTaskHistoryButton
+                key={taskState.taskId}
+                before={taskState.historyBefore}
+                containerRef={scrollContainerRef}
+                load={(before, onBeforeMerge) =>
+                  loadOlderHistory(taskState.taskId, before, onBeforeMerge)
+                }
+              />
+            )}
             <MessagesArea
               selectedTeam={chatState.selectedTeam}
               selectedRepo={chatState.selectedRepo}

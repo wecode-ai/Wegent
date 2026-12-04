@@ -170,8 +170,8 @@ jest.mock('@/features/tasks/components/share/TaskShareModal', () => ({
 
 jest.mock('@/features/tasks/components/share/ExportSelectModal', () => ({
   __esModule: true,
-  default: ({ open }: { open: boolean }) =>
-    open ? <div role="dialog" aria-label="Export messages" /> : null,
+  default: ({ open, hasOlderHistory }: { open: boolean; hasOlderHistory: boolean }) =>
+    open ? <div role="dialog" aria-label="Export messages" data-partial={hasOlderHistory} /> : null,
 }))
 
 jest.mock('@/features/tasks/components/group-chat', () => ({
@@ -448,6 +448,9 @@ describe('MessagesArea memoization', () => {
 
   it.each([403, 404])('removes stale actions on %s and restores working export', async status => {
     mockTaskSession.selectedTaskDetail = { id: 707, title: 'Task 707', status: 'COMPLETED' }
+    mockTaskSession.taskState = createTaskStateSnapshot({
+      historyBefore: { id: 1, message_id: 50, created_at: '2026-01-01T00:00:00' },
+    })
     const user = userEvent.setup()
     function ChatHost({ error }: { error: number | null }) {
       const [actions, setActions] = React.useState<React.ReactNode>(null)
@@ -457,7 +460,10 @@ describe('MessagesArea memoization', () => {
           {error ? (
             <div role="alert">Task error {error}</div>
           ) : (
-            <MessagesArea onShareButtonRender={setActions} />
+            <MessagesArea
+              onShareButtonRender={setActions}
+              currentTaskId={mockTaskSession.selectedTaskDetail?.id}
+            />
           )}
         </>
       )
@@ -465,7 +471,14 @@ describe('MessagesArea memoization', () => {
     const { rerender } = render(<ChatHost error={null} />)
     await user.click(screen.getByTestId('message-export-menu'))
     await user.click(screen.getByRole('menuitem', { name: 'chat:export.export_pdf' }))
-    expect(screen.getByRole('dialog', { name: 'Export messages' })).toBeInTheDocument()
+    expect(screen.getByRole('dialog', { name: 'Export messages' })).toHaveAttribute(
+      'data-partial',
+      'true'
+    )
+
+    mockTaskSession.selectedTaskDetail = { id: 708, title: 'Task 708', status: 'COMPLETED' }
+    rerender(<ChatHost error={null} />)
+    expect(screen.queryByRole('dialog', { name: 'Export messages' })).not.toBeInTheDocument()
 
     mockTaskSession.selectedTaskDetail = null
     rerender(<ChatHost error={status} />)

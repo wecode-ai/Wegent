@@ -38,6 +38,7 @@ export async function apply(ctx) {
       method === 'plugin/installed'
         ? client.request('runtime.connections.dependencies.inventory', {
             localOnly: params.localOnly,
+            sources: params.sources,
           })
         : client.request('runtime.codex.app_server.request', { method, params }),
     satisfies
@@ -201,9 +202,10 @@ export async function apply(ctx) {
       handler: (req, res) =>
         handleConnectionRpc(req, res, token, async (body, signal) => {
           const { scope, providerId } = body
+          const catalogSource = body.method === 'catalog' ? body.input?.catalogSource : undefined
           const scopedTemporary =
             typeof scope === 'string' &&
-            (body.method === 'catalog' ||
+            ((body.method === 'catalog' && (!catalogSource || catalogSource === 'temporary')) ||
               body.method === 'stageTemporary' ||
               isTemporaryProvider(providerId))
           let accountKey
@@ -301,9 +303,38 @@ export async function apply(ctx) {
             return { status: 'approved', providerIds: providers }
           }
           if (body.method === 'catalog') {
-            await publishHost(false, signal)
             const options = body.input ?? {}
             const { providerId } = options
+            if (catalogSource === 'device') {
+              await publishHost(false, signal)
+              const active = await registry.catalog(options)
+              return {
+                items: await installedProviders(
+                  ctx.profileContext.dir,
+                  active,
+                  parseConnections,
+                  providerId
+                ),
+              }
+            }
+            if (catalogSource === 'account') {
+              if (!providerId || !account.has(providerId)) await refreshAccount(true)
+              return { items: await account.catalog(options, signal) }
+            }
+            if (catalogSource === 'temporary') {
+              if (!scopeOperations.has(packageScope)) {
+                await restoreTemporary(
+                  temporary,
+                  scope,
+                  packageScope,
+                  accountKey,
+                  undefined,
+                  providerId
+                )
+              }
+              return { items: (await temporary?.catalog(packageScope, options, signal)) ?? [] }
+            }
+            await publishHost(false, signal)
             const activeItems = await registry.catalog(options)
             if (providerId && activeItems.length) return { items: activeItems }
             const includesTemporary = !providerId || isTemporaryProvider(providerId)

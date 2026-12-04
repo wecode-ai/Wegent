@@ -126,6 +126,7 @@ export interface ComponentUpdateManagerOptions {
   resourcesRoot: string
   dataDirectory: string
   bundledComponentDirectory?: string
+  bundledPluginsCache?: string
   updateBaseUrl: string
   currentAppVersion: string
   platform?: NodeJS.Platform
@@ -142,6 +143,7 @@ export class ComponentUpdateManager {
   private readonly resourcesRoot: string
   private readonly root: string
   private readonly bundledRoot: string
+  private readonly bundledPluginsCache: string | undefined
   private readonly updateBaseUrl: string
   private readonly currentAppVersion: string
   private readonly platform: NodeJS.Platform
@@ -170,6 +172,7 @@ export class ComponentUpdateManager {
     this.resourcesRoot = resolve(options.resourcesRoot)
     this.root = join(resolve(options.dataDirectory), 'managed-components')
     this.bundledRoot = resolve(options.bundledComponentDirectory ?? this.root)
+    this.bundledPluginsCache = options.bundledPluginsCache
     this.updateBaseUrl = options.updateBaseUrl.replace(/\/+$/, '')
     this.currentAppVersion = options.currentAppVersion
     this.platform = options.platform ?? process.platform
@@ -599,7 +602,9 @@ export class ComponentUpdateManager {
     if (component.archive)
       return materializeBundledComponentArchive(
         this.resourcesRoot,
-        join(this.bundledRoot, 'packaged', id),
+        id === 'bundledPlugins' && this.bundledPluginsCache
+          ? this.bundledPluginsCache
+          : join(this.bundledRoot, 'packaged', id),
         component.archive,
         component.sha256,
         (step, status, details) =>

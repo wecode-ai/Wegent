@@ -1,7 +1,8 @@
-// Synthetic DingTalk protocol boundary; no credentials or network access.
+// Synthetic DingTalk protocol boundary; HTTP is confined to the test's loopback server.
 use std::{
     env, fs,
-    io::{self, Write},
+    io::{self, Read, Write},
+    net::TcpStream,
     path::PathBuf,
     process,
 };
@@ -101,10 +102,15 @@ fn main() {
             }
             ["chat", "message", "list-by-ids", ..] => {
                 let ids = option(&arguments, "--msg-ids").unwrap();
-                let group = ["training-alpha", "training-beta", "training-gamma", "training-delta"]
-                    .into_iter()
-                    .find(|group| ids == format!("{group}-fixture-user,{group}-participant"))
-                    .expect("Expected the exact IDs from the native training page");
+                let group = [
+                    "training-alpha",
+                    "training-beta",
+                    "training-gamma",
+                    "training-delta",
+                ]
+                .into_iter()
+                .find(|group| ids == format!("{group}-fixture-user,{group}-participant"))
+                .expect("Expected the exact IDs from the native training page");
                 print!(
                     "{}",
                     fs::read_to_string(root.join(format!("{group}.details.json"))).unwrap()
@@ -145,9 +151,22 @@ fn main() {
         ["version", "--format", "json"] => (r#"{"version":"1.0.58"}"#, 0),
         ["auth", "status", ..] => {
             record("auth-status");
+            if auth_state() == "network-pending" {
+                let mut socket =
+                    TcpStream::connect(env::var("WEWORK_E2E_DINGTALK_AUTH_ENDPOINT").unwrap())
+                        .unwrap();
+                socket
+                    .write_all(
+                        b"GET /auth HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+                    )
+                    .unwrap();
+                let mut response = String::new();
+                socket.read_to_string(&mut response).unwrap();
+                assert!(response.starts_with("HTTP/1.1 200"));
+            }
             (
                 match option(&arguments, "--profile") {
-                    _ if auth_state() == EXPIRED => {
+                    _ if [EXPIRED, "network-pending"].contains(&auth_state().as_str()) => {
                         r#"{"success":true,"authenticated":false,"reason":"token_refresh_failed"}"#
                     }
                     Some(SCOPED_PROFILE) => {

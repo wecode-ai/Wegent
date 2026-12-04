@@ -194,11 +194,13 @@ pub async fn run_with_shell_environment(
     // take the agent processes it drove down with us instead of letting them
     // outlive this executor, and release the blocking reads parked on their
     // stdio.
-    crate::agents::terminate_agent_processes().await;
+    let stopped = crate::agents::terminate_agent_processes()
+        .await
+        .map_err(AppError::Server);
     if let Some(task) = python_prewarm {
         task.abort();
     }
-    outcome
+    outcome.and(stopped.map(|_| ()))
 }
 
 fn recover_plugin_runtimes() {

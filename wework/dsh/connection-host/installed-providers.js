@@ -3,6 +3,7 @@ import { dirname, join } from 'node:path'
 
 // Read metadata only. Disabled plugins are never imported or executed for discovery.
 export async function installedProviders(profileRoot, activeItems, parseConnections, providerId) {
+  if (providerId && activeItems.some(item => item.id === providerId)) return activeItems
   if (!profileRoot) throw new Error('Connection profile root is required')
   const profile = join(profileRoot, 'package.json')
   let manifest

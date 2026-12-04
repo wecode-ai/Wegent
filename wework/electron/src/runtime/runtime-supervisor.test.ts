@@ -32,6 +32,31 @@ afterEach(async () => {
 })
 
 describe('RuntimeSupervisor', () => {
+  test.each([0, 23])(
+    'checks the managed process exit code %i after requesting shutdown',
+    async code => {
+      const supervisor = track(
+        new RuntimeSupervisor({
+          command: process.execPath,
+          args: [
+            '-e',
+            `process.stdin.resume(); process.stdin.on('end', () => process.exit(${code}))`,
+          ],
+          name: 'managed-shutdown-test',
+        })
+      )
+      const child = await supervisor.start()
+      const stopped = supervisor.stop({ request: () => child.stdin.end(), timeoutMs: 1_000 })
+      if (code === 0) {
+        await stopped
+        expect(supervisor.state()).toBe('stopped')
+      } else {
+        await expect(stopped).rejects.toThrow('Managed executor shutdown failed (exit: 23)')
+        expect(supervisor.state()).toBe('failed')
+      }
+    }
+  )
+
   test('stops when a Linux process group contains only orphaned dead members', async () => {
     await withLinuxProcessGroup(
       () => [linuxStat(12, 'Z'), linuxStat(13, 'X'), linuxStat(14, 'x')],
