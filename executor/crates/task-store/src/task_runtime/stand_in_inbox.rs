@@ -330,10 +330,27 @@ fn read_stand_in_messages(
     user: i64,
     work: &str,
 ) -> Result<Vec<Value>, TaskRuntimeError> {
-    let mut statement = connection.prepare("SELECT metadata FROM loop_items WHERE resource_type='stand_in_message' AND json_valid(metadata) AND json_extract(metadata,'$.userId')=?1 AND json_extract(metadata,'$.workId')=?2 ORDER BY created_at,id")?;
-    let rows = statement.query_map(params![user, work], |row| row.get::<_, String>(0))?;
-    rows.map(|raw| {
-        serde_json::from_str(&raw?).map_err(|error| TaskRuntimeError::Invalid(error.to_string()))
+    // An unreadable row may belong to an in-flight batch. Include it in the
+    // same snapshot because its user, work, and status cannot be recovered.
+    let mut statement = connection.prepare_cached(
+        "SELECT id, metadata, created_at FROM loop_items INDEXED BY ix_stand_in_work_messages
+           WHERE resource_type='stand_in_message' AND json_valid(metadata)
+             AND json_extract(metadata,'$.userId')=?1 AND json_extract(metadata,'$.workId')=?2
+         UNION ALL
+         SELECT id, NULL, created_at FROM loop_items INDEXED BY ix_stand_in_unreadable_messages
+           WHERE resource_type='stand_in_message' AND NOT json_valid(metadata)
+         ORDER BY created_at,id",
+    )?;
+    let rows = statement.query_map(params![user, work], |row| {
+        Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?))
+    })?;
+    rows.map(|row| {
+        let (id, metadata) = row?;
+        let metadata = metadata.ok_or_else(|| {
+            TaskRuntimeError::Invalid(format!("Unreadable stand-in message: {id}"))
+        })?;
+        serde_json::from_str(&metadata)
+            .map_err(|error| TaskRuntimeError::Invalid(error.to_string()))
     })
     .collect()
 }
@@ -1152,7 +1169,47 @@ mod organization_tests {
             .filter_map(|work| work["id"].as_str())
             .collect();
         assert_eq!(ids, BTreeSet::from(["pending", "sending"]));
-        assert_eq!(store.stand_in_messages(7, "settled").unwrap().len(), 1);
+        assert!(store.stand_in_messages(7, "settled").is_err());
+    }
+
+    #[test]
+    fn unreadable_sending_message_blocks_pending_dispatch() {
+        let root = tempfile::tempdir().unwrap();
+        let store = LocalTaskStore::open(root.path().join("tasks.sqlite")).unwrap();
+        let connection = store.connection().unwrap();
+        write_record(
+            &connection,
+            "work",
+            "stand_in_work",
+            &json!({"id":"work","userId":7,"status":"sending"}),
+        )
+        .unwrap();
+        for (id, status) in [("in-flight", "sending"), ("next", "pending")] {
+            write_record(
+                &connection,
+                id,
+                "stand_in_message",
+                &json!({"userId":7,"workId":"work","dispatchStatus":status}),
+            )
+            .unwrap();
+        }
+        connection
+            .execute(
+                "UPDATE loop_items SET metadata='{broken' WHERE id='in-flight'",
+                [],
+            )
+            .unwrap();
+        drop(connection);
+
+        assert!(store.stand_in_messages(7, "work").is_err());
+        assert!(store
+            .update_stand_in_dispatch(7, "work", &["next".into()], "sending", None)
+            .is_err());
+        let connection = store.connection().unwrap();
+        let pending = read_record(&connection, "next", "stand_in_message")
+            .unwrap()
+            .unwrap();
+        assert_eq!(pending["dispatchStatus"], "pending");
     }
 
     #[test]

@@ -2,7 +2,7 @@
 use super::*;
 
 pub(super) fn schema_is_current(connection: &Connection) -> Result<bool, rusqlite::Error> {
-    let sql = "SELECT count(*) = 17 FROM sqlite_master WHERE
+    let sql = "SELECT count(*) = 18 FROM sqlite_master WHERE
          (type='table' AND name IN ('stand_in_history','stand_in_history_refs','stand_in_retention_cursor'))
          OR (type='index' AND name IN (
            'ix_stand_in_history_status','ix_stand_in_history_batch',
@@ -10,7 +10,8 @@ pub(super) fn schema_is_current(connection: &Connection) -> Result<bool, rusqlit
            'ix_stand_in_history_event_ref','ix_stand_in_history_retention',
            'ix_loop_items_loop_item_id','ix_loop_items_delivery_id','ix_stand_in_live_work',
            'ix_stand_in_recent_actions','ix_stand_in_recent_suggestions',
-           'ix_stand_in_work_messages','ix_stand_in_pending_messages','ix_stand_in_sending_work'))";
+           'ix_stand_in_work_messages','ix_stand_in_unreadable_messages',
+           'ix_stand_in_pending_messages','ix_stand_in_sending_work'))";
     connection
         .prepare_cached(sql)?
         .query_row([], |row| row.get(0))
@@ -63,6 +64,9 @@ pub(super) fn ensure_schema(connection: &Connection) -> Result<(), rusqlite::Err
          CREATE INDEX IF NOT EXISTS ix_stand_in_work_messages
            ON loop_items(json_extract(metadata,'$.userId'),json_extract(metadata,'$.workId'),created_at,id)
            WHERE resource_type='stand_in_message' AND json_valid(metadata);
+         CREATE INDEX IF NOT EXISTS ix_stand_in_unreadable_messages
+           ON loop_items(created_at,id)
+           WHERE resource_type='stand_in_message' AND NOT json_valid(metadata);
          CREATE INDEX IF NOT EXISTS ix_stand_in_pending_messages
            ON loop_items(json_extract(metadata,'$.userId'),json_extract(metadata,'$.workId'))
            WHERE resource_type='stand_in_message' AND
