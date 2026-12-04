@@ -255,6 +255,11 @@ for artifact_spec in executor-e2e-binary:wegent-executor backend-rs-e2e-runtime:
     exit 1
   fi
 
+  rm -f "$temp_dir/producer-seen"
+  TEST_CASE=queued ACTIONS_ARTIFACT_WAIT_SECONDS=2 \
+    "$script_dir/download-actions-artifact.sh" "$TEST_ARTIFACT_NAME" "$destination/final-poll"
+  cmp "$temp_dir/fixture/$binary" "$destination/final-poll/$binary"
+
   TEST_CASE=producer-skipped ACTIONS_ARTIFACT_JOB="$TEST_PRODUCER_JOB" \
     "$script_dir/download-actions-artifact.sh" "$TEST_ARTIFACT_NAME" "$destination/eligible-run"
   cmp "$temp_dir/fixture/$binary" "$destination/eligible-run/$binary"

@@ -152,6 +152,7 @@ fi
 discovery_started=$SECONDS
 polls=0
 artifact_id=""
+final_poll=false
 while [[ -z "$artifact_id" ]]; do
   polls=$((polls + 1))
   source_run_status=""
@@ -231,11 +232,18 @@ if matches:
     echo "Workflow $source_workflow run $run_id completed without artifact $artifact_name for $source_head_sha" >&2
     exit 1
   fi
-  if ((SECONDS >= deadline)); then
+  remaining=$((deadline - SECONDS))
+  if ((remaining <= 0)) || [[ "$final_poll" == true ]]; then
     echo "Artifact $artifact_name was not available after ${wait_seconds}s" >&2
     exit 1
   fi
-  sleep 2
+  if ((remaining <= 2)); then
+    # Reserve the last second for a final discovery request.
+    final_poll=true
+    if ((remaining > 1)); then sleep "$((remaining - 1))"; fi
+  else
+    sleep 2
+  fi
 done
 
 printf '[actions-artifact] name=%s run=%s id=%s phase=discovery-wait seconds=%s polls=%s\n' \

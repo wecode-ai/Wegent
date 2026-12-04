@@ -625,6 +625,11 @@ export function createAccountStandInInstanceSource({
       ) {
         publishBinding({ version: ++version, status, target })
       }
+      if (status === 'active' && accountError) {
+        readinessError = accountError
+        readinessAccountError = accountError
+        nextReadinessAccountCheck = Date.now() + readinessAccountCheckIntervalMs
+      }
       publish({
         error: accountError ?? mutationError,
         initializingSources: status === 'active' ? profile.initializingSources : undefined,

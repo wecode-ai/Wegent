@@ -230,11 +230,11 @@ function AccountStandInWorkspace({
             readAccount,
             publishAccount,
             backendUrl,
-            isKnownAssistantDevice,
+            workspaceSource.isKnownDevice,
             deviceId
           )
         : services,
-    [services, readAccount, publishAccount, backendUrl, isKnownAssistantDevice, deviceId]
+    [services, readAccount, publishAccount, backendUrl, workspaceSource, deviceId]
   )
   const configuredDeviceOffline = findWorkbenchDevice(devices, deviceId)?.status === 'offline'
   const assistantServices = cloudAssistantServices
@@ -402,12 +402,22 @@ function AccountStandInWorkspace({
           active,
           embedded,
           entry: routeLocation,
+          isKnownDevice: isKnownAssistantDevice,
           requestLeave: action =>
             overview.current ? overview.current.requestLeave(action) : action(),
         },
         listener
       ),
-    [workspaceSource, api, accountScope, target, active, embedded, routeLocation]
+    [
+      workspaceSource,
+      api,
+      accountScope,
+      target,
+      active,
+      embedded,
+      routeLocation,
+      isKnownAssistantDevice,
+    ]
   )
   const view = useSyncExternalStore(
     subscribe,

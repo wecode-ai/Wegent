@@ -79,6 +79,7 @@ const testId = id => `[data-testid=${JSON.stringify(id)}]`
 
 // The existing cloud checkpoint owns binding, actual cancellation and offline recovery.
 export function createDesktopScenario({
+  executorHome,
   resultDir,
   uiTimeoutMs,
   workbenchReadyTimeoutMs,
@@ -1085,7 +1086,7 @@ export function createDesktopScenario({
       )
       await control.command('clickWhenEnabled', testId('stand-in-inactive-settings-close'))
       await stop(control)
-      const openStoppedRoleSettings = async () => {
+      const openInactiveRoleSettings = async () => {
         await control.command('clickWhenEnabled', testId('stand-in-inactive-settings-open'))
         await control.command(
           'clickWhenEnabled',
@@ -1093,8 +1094,55 @@ export function createDesktopScenario({
         )
         await control.command('waitFor', testId('stand-in-role-name'))
       }
+      // Seed the persisted state left by an incomplete cancellation. The task is
+      // real and already cancelled, so the normal retry can finish after the save.
+      const pendingStopTasks = [localCancelled.task.taskId]
+      const stoppedProfile = readProfile(executorHome, USER)
+      assert.equal(stoppedProfile.lifecycle.status, 'stopped')
+      const stoppedStore = new DatabaseSync(join(executorHome, 'data/tasks.sqlite'))
+      try {
+        const seeded = stoppedStore
+          .prepare(
+            "UPDATE loop_items SET status='stopping', metadata=json_set(metadata,'$.lifecycle.status','stopping','$.lifecycle.tasks',json(?)) WHERE resource_type='personal_stand_in' AND status='stopped' AND json_extract(metadata,'$.userId')=?"
+          )
+          .run(JSON.stringify(pendingStopTasks), USER)
+        assert.equal(seeded.changes, 1)
+      } finally {
+        stoppedStore.close()
+      }
+      await reloadMainWindow(control)
+      await control.command('waitFor', testId('stand-in-instance-stopping'), {
+        timeoutMs: workbenchReadyTimeoutMs,
+      })
+      await openInactiveRoleSettings()
+      const stoppingRoleName = 'Account-local history while stopping'
+      await control.command('fill', testId('stand-in-role-name'), { value: stoppingRoleName })
+      await control.command('clickWhenEnabled', testId('stand-in-save'))
+      await control.command('waitFor', testId(`stand-in-inactive-edit-role-${historyRole.id}`), {
+        text: stoppingRoleName,
+      })
+      const savedWhileStopping = readProfile(executorHome, USER)
+      assert.equal(savedWhileStopping.lifecycle.status, 'stopping')
+      assert.deepEqual(savedWhileStopping.lifecycle.tasks, pendingStopTasks)
+      assert.equal(
+        savedWhileStopping.roles.find(role => role.id === historyRole.id)?.name,
+        stoppingRoleName
+      )
+      await reloadMainWindow(control)
+      await control.command('waitFor', testId('stand-in-instance-stopping'), {
+        timeoutMs: workbenchReadyTimeoutMs,
+      })
+      await openInactiveRoleSettings()
+      assert.equal(
+        await control.command('getValue', testId('stand-in-role-name')),
+        stoppingRoleName
+      )
+      await control.command('clickWhenEnabled', testId('stand-in-close'))
+      await control.command('clickWhenEnabled', testId('stand-in-inactive-settings-close'))
+      await stop(control)
+
       const stoppedRoleName = 'Account-local history while stopped'
-      await openStoppedRoleSettings()
+      await openInactiveRoleSettings()
       await control.command('fill', testId('stand-in-role-name'), { value: stoppedRoleName })
       assert.equal(
         JSON.parse(
@@ -1125,7 +1173,7 @@ export function createDesktopScenario({
       })
       await reloadMainWindow(control)
       await control.command('waitFor', testId('stand-in-instance-stopped'))
-      await openStoppedRoleSettings()
+      await openInactiveRoleSettings()
       assert.equal(await control.command('getValue', testId('stand-in-role-name')), stoppedRoleName)
       await control.command('clickWhenEnabled', testId('stand-in-close'))
       await control.command('clickWhenEnabled', testId('stand-in-inactive-settings-close'))

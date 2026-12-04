@@ -294,6 +294,49 @@ it.each(['ready', 'stopped', 'moved', 'moved while offline'] as const)(
   }
 )
 
+it('clears a first-read account outage after readiness polling verifies the account', async () => {
+  const targetAccount = makeAccount('local')
+  const profile: PersonalStandInSettings = {
+    userId: 1,
+    executionDeviceId: 'local',
+    version: 1,
+    roles: [],
+    initializingSources: ['Inbox'],
+  }
+  const cause = new Error('Account temporarily unavailable')
+  const getAccount = vi.fn().mockResolvedValue(targetAccount).mockRejectedValueOnce(cause)
+  const personalGet = vi.fn<StandInExecutorApi['personalGet']>().mockResolvedValue(profile)
+  const services = {
+    standInApi: { personalGet, binding: makeBindingStore() },
+    personalAssistantAccountApi: { get: getAccount },
+    getLocalRuntimeSidebarIdentity: async () => ({ deviceId: 'local' }),
+  } as unknown as WorkbenchServices
+  const source = createStandInInstanceSource({
+    services,
+    api: services.standInApi,
+    ...account,
+    accountMode: true,
+    accountNavigationOnly: true,
+  })
+  vi.useFakeTimers()
+  const unsubscribe = source.subscribe(
+    { account: targetAccount, active: true, connected: true, devices: [] },
+    () => {}
+  )
+  try {
+    await vi.advanceTimersByTimeAsync(0)
+    expect(source.getSnapshot().error?.cause).toBe(cause)
+    personalGet.mockResolvedValue({ ...profile, initializingSources: undefined })
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(source.getSnapshot().initializingSources).toBeUndefined()
+    await vi.advanceTimersByTimeAsync(25_000)
+    expect(source.getSnapshot().error).toBeNull()
+  } finally {
+    unsubscribe()
+    vi.useRealTimers()
+  }
+})
+
 it.each(['local', 'denied', 'remote'] as const)(
   'uses the verified local target during an outage and backs off remote account checks (%s)',
   async outcome => {
