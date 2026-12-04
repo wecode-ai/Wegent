@@ -189,11 +189,24 @@ describe('local plugin source isolation', () => {
     }
   )
 
-  test('installs a disk-only personal plugin using its marketplace manifest', async () => {
+  test('resolves disk-only personal assets and installs using the marketplace manifest', async () => {
     const api = createLocalCodexPluginApi()
-    const [diskItem] = await listPersonalMarketplacePluginsFromDisk()
     const original = mocks.request.getMockImplementation()!
     mocks.request.mockImplementation(async (method, params) => {
+      if (method === 'executor.plugins.personal.list')
+        return {
+          ...personal,
+          plugins: [
+            {
+              ...personal.plugins[0],
+              logo: './assets/icon.png',
+              displayName: ' Personal Tool ',
+              description: 'Personal search',
+              version: '1.2.3',
+              category: 'Built-in Plugins',
+            },
+          ],
+        }
       if (method === 'codex.app_server_request' && params.method === 'plugin/install') {
         if (params.params.marketplacePath !== '/personal/.agents/plugins/marketplace.json')
           throw new Error('failed to read marketplace file: Is a directory')
@@ -205,6 +218,27 @@ describe('local plugin source isolation', () => {
       return original(method, params)
     })
 
+    const [diskItem] = await listPersonalMarketplacePluginsFromDisk()
+    expect(diskItem).toMatchObject({
+      id: 'personal-disk:personal-tool',
+      remotePluginId: 'personal-tool',
+      displayName: 'Personal Tool',
+      description: 'Personal search',
+      version: '1.2.3',
+      installed: false,
+      installedLocally: false,
+      sourceProvider: 'user',
+      visibility: 'personal',
+      interface: {
+        logo: '/personal/personal-tool/assets/icon.png',
+        category: 'Built-in Plugins',
+      },
+      manifest: {
+        marketplaceId: 'wework-personal',
+        marketplacePath: '/personal',
+        source: { source: 'local', path: '/personal/personal-tool' },
+      },
+    })
     const onCommit = vi.fn()
     await expect(api.installAvailablePlugin(diskItem!, onCommit)).resolves.toMatchObject({
       spec: { source: { pluginKey: 'personal-tool' } },

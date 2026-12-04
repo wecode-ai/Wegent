@@ -121,6 +121,46 @@ async function verifyWeworkMarketplaceInstall(control, cloud, timeoutMs, visibil
   }
 }
 
+async function verifyBundledCatalogImage(control, slug) {
+  const before = await inventory(control)
+  assert.ok(before.sharedInventory.deviceId)
+  assert.ok(Number.isSafeInteger(before.catalogRevalidation.sequence))
+  const observedAt = Date.now()
+  const selector = `${testId(`plugin-marketplace-row-personal-disk:${slug}`)} img`
+  const applied = await until(
+    async () => (await inventory(control)).catalogRevalidation,
+    value =>
+      value.sequence > before.catalogRevalidation.sequence &&
+      value.appliedAt >= observedAt &&
+      value.deviceId === before.sharedInventory.deviceId,
+    'Automatic cloud revalidation did not commit and publish the current device catalog',
+    DEFAULT_STEP_TIMEOUT_MS
+  )
+  const images = await until(
+    async () => JSON.parse(await control.command('getImageLoadState', selector)),
+    values =>
+      values.length === 1 &&
+      values[0].complete &&
+      values[0].naturalWidth > 0 &&
+      values[0].naturalHeight > 0,
+    'The personal-disk card image did not decode after automatic cloud revalidation applied',
+    DEFAULT_STEP_TIMEOUT_MS
+  )
+  const source = await control.command('getAttribute', selector, { value: 'src' })
+  assert.ok(decodeURIComponent(source).includes(`/${slug}/assets/`))
+  console.log(
+    '[bundled-marketplace-logo] PASS',
+    JSON.stringify({
+      slug,
+      source: 'personal-disk',
+      ...images[0],
+      observedAt,
+      beforeSequence: before.catalogRevalidation.sequence,
+      applied,
+    })
+  )
+}
+
 async function verifyBundledMarketplaceInstall(control, timeoutMs) {
   const slug = 'wework-web-search-builtin'
   const bundled = await until(
@@ -132,6 +172,7 @@ async function verifyBundledMarketplaceInstall(control, timeoutMs) {
   assert.ok(bundled.marketplace?.defaultPluginNames.includes(slug))
   await openPlugin(control, { slug })
   await refreshPluginInventory(control, timeoutMs)
+  await verifyBundledCatalogImage(control, slug)
   const listing = JSON.parse(await control.command('snapshot', 'body'))
   const rows = listing.testIds.filter(
     id => id.startsWith('plugin-marketplace-row-') && id.includes(slug)
