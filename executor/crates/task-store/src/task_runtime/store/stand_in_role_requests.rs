@@ -1,64 +1,11 @@
 //! Reserve the task address before either executor can start the work.
 use super::*;
-use sha2::{Digest, Sha256};
 
 mod admission;
 mod ledger;
 mod replica;
 
-fn cancelled_owner_key(owner: &Value) -> Option<String> {
-    let command = owner["commandId"].as_str()?;
-    let scope = json!([
-        owner["taskId"].as_str()?,
-        owner["userId"].as_i64()?,
-        owner["deviceId"].as_str()?,
-        owner["id"].as_str()?,
-        owner["revision"].as_u64()?,
-        command,
-    ]);
-    Some(format!(
-        "stand-in-owner-cancellation:{:x}",
-        Sha256::digest(scope.to_string())
-    ))
-}
-
-fn followup_owner_is_uncancelled(
-    connection: &Connection,
-    owner: &Value,
-) -> Result<bool, TaskRuntimeError> {
-    let Some(key) = cancelled_owner_key(owner) else {
-        return Ok(false);
-    };
-    Ok(connection.query_row(
-        "SELECT NOT EXISTS(SELECT 1 FROM loop_items WHERE id=?1 AND resource_type='stand_in_owner_cancellation')",
-        [key],
-        |row| row.get(0),
-    )?)
-}
-
 impl LocalTaskStore {
-    /// Keep the exact cancelled owner request when the conversation advances.
-    pub fn record_stand_in_followup_owner_cancellation(
-        &self,
-        owner: &Value,
-    ) -> Result<(), TaskRuntimeError> {
-        let key = cancelled_owner_key(owner).ok_or(TaskRuntimeError::VersionConflict)?;
-        self.connection()?.execute(
-            "INSERT INTO loop_items(id,resource_type,created_at,updated_at)
-             VALUES (?1,'stand_in_owner_cancellation',?2,?2) ON CONFLICT(id) DO NOTHING",
-            params![key, now()],
-        )?;
-        Ok(())
-    }
-
-    pub fn stand_in_followup_owner_is_uncancelled(
-        &self,
-        owner: &Value,
-    ) -> Result<bool, TaskRuntimeError> {
-        let connection = self.connection()?;
-        followup_owner_is_uncancelled(&connection, owner)
-    }
-
     pub fn matching_stand_in_role_request(
         &self,
         id: &str,

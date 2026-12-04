@@ -324,13 +324,6 @@ impl LocalTaskStore {
         {
             return Err(TaskRuntimeError::VersionConflict);
         }
-        let owner_cancelled = match intent.get("followupOwnerRequest") {
-            Some(owner) => !followup_owner_is_uncancelled(&tx, owner)?,
-            None => false,
-        };
-        if owner_cancelled {
-            return Err(TaskRuntimeError::StandInRoleRequestCancelled);
-        }
         if replayed_followup(&tx, &rows, id, user, request_root, intent)? {
             tx.commit()?;
             return Ok((row, true));

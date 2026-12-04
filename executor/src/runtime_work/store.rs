@@ -27,6 +27,7 @@ use indexed_tasks::IndexedTasks;
 const INDEX_VERSION: u64 = 1;
 const DELETED_ARCHIVED_TASK_ID_TTL_MS: i64 = 30 * 24 * 60 * 60 * 1_000;
 const DELETED_ARCHIVED_TASK_ID_MAX_COUNT: usize = 2_000;
+pub(super) const OWNER_STOPPED_THROUGH: &str = "standInOwnerStoppedThroughRevision";
 const PERSISTED_RUNTIME_HANDLE_KEYS: &[&str] = &[
     "standInIdentityHistorical",
     "answeredAsyncQuestions",
@@ -48,6 +49,7 @@ const PERSISTED_RUNTIME_HANDLE_KEYS: &[&str] = &[
     "origin",
     super::stand_in_task_permissions::TASK_PERMISSIONS,
     "standInOwnerRequest",
+    OWNER_STOPPED_THROUGH,
     "standInResult",
     "standInResultReceipt",
     "standInRoleConsumedResults",

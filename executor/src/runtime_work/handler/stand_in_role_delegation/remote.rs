@@ -311,9 +311,7 @@ impl RuntimeWorkRpcHandler {
                 let admitted = &intent["followupOwnerRequest"];
                 self.current_stand_in_owner_request(source)
                     .is_some_and(|current| admitted_primary_followup(admitted, &current))
-                    && store
-                        .stand_in_followup_owner_is_uncancelled(admitted)
-                        .map_err(settings_error)?
+                    && self.stand_in_followup_is_after_last_stop(source, admitted)
             } else {
                 self.has_current_stand_in_owner_request(&actor)
                     && intent["ownerRequest"]
@@ -407,7 +405,7 @@ mod primary_task_tests {
     #[tokio::test]
     async fn remote_primary_verifies_execution_selection_and_durable_owner_cancellation() {
         let root = tempfile::tempdir().unwrap();
-        let handler = {
+        let mut handler = {
             let _guard = crate::test_env::lock();
             let _home = super::super::super::tests::ScalarEnv::set(
                 "WEGENT_EXECUTOR_HOME",
@@ -523,18 +521,32 @@ mod primary_task_tests {
             handler.verify_remote_role_task(&verify).await.unwrap()["verified"],
             true
         );
+        let stopped = next_owner(&mut execution, "ordinary-command");
+        assert_eq!(
+            handler.verify_remote_role_task(&verify).await.unwrap()["verified"],
+            true
+        );
         handler
             .invalidate_stand_in_owner_request(source_id)
             .unwrap();
-        let latest = next_owner(&mut execution, "ordinary-command");
+        let latest = next_owner(&mut execution, "after-stop-command");
+        handler.store = crate::runtime_work::store::RuntimeWorkStore::new(
+            handler.store.index_path().to_path_buf(),
+        );
         assert!(admitted_primary_followup(&owner, &latest));
         assert_eq!(
             handler.current_stand_in_owner_request(source_id),
-            Some(latest)
+            Some(latest.clone())
         );
         assert_eq!(
             handler.verify_remote_role_task(&verify).await.unwrap()["verified"],
             false
         );
+        // A late cancellation of an older preparation cannot lower the stop boundary.
+        handler
+            .cancel_stand_in_owner_request(source_id, &owner)
+            .unwrap();
+        assert!(!handler.stand_in_followup_is_after_last_stop(source_id, &stopped));
+        assert!(handler.stand_in_followup_is_after_last_stop(source_id, &latest));
     }
 }

@@ -1,5 +1,6 @@
 //! Configuration acceptance resumes only its verified, still-current owner request.
 use super::*;
+use crate::runtime_work::store::OWNER_STOPPED_THROUGH;
 use crate::task_runtime::mcp::StandInMcpIdentity;
 
 pub(super) const OWNER: &str = "standInOwnerRequest";
@@ -223,15 +224,7 @@ impl RuntimeWorkRpcHandler {
     ) -> Result<(), AppIpcError> {
         let mut cancelled = merge_owner_state(expected, expected).ok_or_else(denied)?;
         cancelled["cancelled"] = json!(true);
-        if cancelled["commandId"].is_string()
-            && matches!(cancelled["roleId"].as_str(), None | Some("@primary"))
-        {
-            LocalTaskStore::open(self.task_store_path.as_ref())
-                .and_then(|store| store.record_stand_in_followup_owner_cancellation(&cancelled))
-                .map_err(|error| {
-                    AppIpcError::new("owner_request_persistence_failed", error.to_string())
-                })?;
-        }
+        let revision = cancelled["revision"].as_u64().ok_or_else(denied)?;
         let _lifecycle = self
             .stand_in_lifecycle_gate
             .lock()
@@ -243,12 +236,32 @@ impl RuntimeWorkRpcHandler {
                 {
                     link.runtime_handle[OWNER] = projected;
                 }
+                if cancelled["roleId"].is_null() || cancelled["roleId"] == "@primary" {
+                    let stopped_through = link.runtime_handle[OWNER_STOPPED_THROUGH]
+                        .as_u64()
+                        .unwrap_or(0);
+                    link.runtime_handle[OWNER_STOPPED_THROUGH] =
+                        json!(stopped_through.max(revision));
+                }
             })
             .map_err(|error| {
                 AppIpcError::new("owner_request_persistence_failed", error.to_string())
             })?
             .ok_or_else(denied)?;
         Ok(())
+    }
+
+    pub(super) fn stand_in_followup_is_after_last_stop(&self, task: &str, owner: &Value) -> bool {
+        let Some(revision) = owner["revision"].as_u64() else {
+            return false;
+        };
+        self.store
+            .read_task(task, |link| {
+                link.runtime_handle[OWNER_STOPPED_THROUGH]
+                    .as_u64()
+                    .is_none_or(|stopped_through| revision > stopped_through)
+            })
+            .unwrap_or(false)
     }
 
     pub(super) fn stand_in_owner_request_matches(
