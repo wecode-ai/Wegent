@@ -1125,6 +1125,21 @@ fn runtime_handle_with_thread_id(link: &RuntimeTaskLink) -> Map<String, Value> {
     runtime_handle
 }
 
+pub(crate) fn runtime_handle_team_id(runtime_handle: &Value) -> Option<i64> {
+    // Older Backend-created conversations recorded the Team in the execution
+    // profile. Publish the same narrow binding as the explicit handle.
+    runtime_handle["wegentTeam"]["id"]
+        .as_i64()
+        .filter(|id| *id > 0)
+        .or_else(|| {
+            runtime_handle
+                .get("executionRequest")
+                .or_else(|| runtime_handle.get("execution_request"))?["team_id"]
+                .as_i64()
+                .filter(|id| *id > 0)
+        })
+}
+
 pub(crate) fn runtime_handle_list_summary_map(runtime_handle: &Value) -> Map<String, Value> {
     let mut summary: Map<String, Value> = runtime_handle
         .as_object()
@@ -1136,18 +1151,7 @@ pub(crate) fn runtime_handle_list_summary_map(runtime_handle: &Value) -> Map<Str
                 .collect()
         })
         .unwrap_or_default();
-    // Older Backend-created conversations recorded the Team in the execution
-    // profile. Publish the same narrow binding as the explicit handle.
-    let team_id = runtime_handle["wegentTeam"]["id"]
-        .as_i64()
-        .filter(|id| *id > 0)
-        .or_else(|| {
-            runtime_handle
-                .get("executionRequest")
-                .or_else(|| runtime_handle.get("execution_request"))?["team_id"]
-                .as_i64()
-                .filter(|id| *id > 0)
-        });
+    let team_id = runtime_handle_team_id(runtime_handle);
     if let Some(team_id) = team_id {
         summary.insert("wegentTeam".into(), json!({"id": team_id}));
     }

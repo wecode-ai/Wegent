@@ -1,4 +1,5 @@
 use super::*;
+use crate::runtime_work::response::runtime_handle_team_id;
 
 pub(in crate::runtime_work::handler) fn continuation_operation_id(
     device: &str,
@@ -9,6 +10,21 @@ pub(in crate::runtime_work::handler) fn continuation_operation_id(
         "op_{:x}",
         Sha256::digest(format!("{device}\0{task}\0{key}"))
     )
+}
+
+fn continuation_intent(link: &RuntimeTaskLink, message: &str, message_id: &str) -> Value {
+    let selection = link
+        .runtime_handle
+        .get("modelSelection")
+        .or_else(|| link.runtime_handle.get("model_selection"));
+    json!({
+        "taskId": link.local_task_id,
+        "workspacePath": link.workspace_path,
+        "runtime": link.runtime,
+        "message": message,
+        "clientUserMessageId": message_id,
+        "modelSelection": selection,
+    })
 }
 
 impl RuntimeWorkRpcHandler {
@@ -22,14 +38,7 @@ impl RuntimeWorkRpcHandler {
         if let Some(config) = self.runtime_model_config(&link.local_task_id) {
             request.model_config = config;
         }
-        let selection = link
-            .runtime_handle
-            .get("modelSelection")
-            .or_else(|| link.runtime_handle.get("model_selection"))
-            .cloned()
-            .unwrap_or(Value::Null);
-        let mut payload = json!({"taskId":link.local_task_id,"workspacePath":link.workspace_path,
-            "runtime":link.runtime,"message":message,"clientUserMessageId":message_id,"modelSelection":selection});
+        let mut payload = continuation_intent(link, message, message_id);
         request.task_id = link.local_task_id.clone();
         request.subtask_id = message_id.to_owned();
         request.prompt = json!(message);
@@ -46,6 +55,7 @@ impl RuntimeWorkRpcHandler {
                 "Cannot compile conversation execution",
             )
         })?;
+        let selection = &payload["modelSelection"];
         let model_type = selection["modelType"]
             .as_str()
             .or_else(|| selection["model_type"].as_str())
@@ -115,12 +125,13 @@ impl RuntimeWorkRpcHandler {
             &link.local_task_id,
             &args,
             async |message, operation_id| {
-                let mut payload = self
-                    .control_execution_payload(&link, message, operation_id)
-                    .await?;
-                let team_id = link.runtime_handle["wegentTeam"]["id"]
-                    .as_u64()
-                    .filter(|id| *id > 0);
+                let team_id = runtime_handle_team_id(&link.runtime_handle);
+                let mut payload = if !from_event && team_id.is_some() {
+                    continuation_intent(&link, message, operation_id)
+                } else {
+                    self.control_execution_payload(&link, message, operation_id)
+                        .await?
+                };
                 if !from_event && (cloud_bound(&link) || team_id.is_some()) {
                     payload["origin"] = link.runtime_handle["origin"].clone();
                     payload["cloudProjectId"] = link.runtime_handle["cloudProjectId"]

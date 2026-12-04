@@ -721,7 +721,14 @@ fn cloud_mutations_use_the_authorized_backend_and_preserve_deployment_prefixes()
                     "/deployed/api/runtime-work/materialize",
                     post(|Json(body): Json<Value>| async move {
                         assert_eq!(body["newSession"], false);
-                        assert_eq!(body["compileOnDevice"], true);
+                        if body["taskId"] == "legacy-team-target" {
+                            assert_eq!(body["schemaVersion"], 3);
+                            assert_eq!(body["wegentTeamId"], 91);
+                            assert!(body.get("compileOnDevice").is_none());
+                        } else {
+                            assert_eq!(body["schemaVersion"], 2);
+                            assert_eq!(body["compileOnDevice"], true);
+                        }
                         assert!(body.get("executionRequest").is_none());
                         axum::http::StatusCode::FORBIDDEN
                     }),
@@ -765,6 +772,27 @@ fn cloud_mutations_use_the_authorized_backend_and_preserve_deployment_prefixes()
                     &ctx,
                     "continue_conversation",
                     json!({"conversation_id":id,"message":"Fix CI","request_key":"cloud-ci-run"}),
+                )
+                .await
+                .unwrap_err();
+            assert_eq!(error.code, "permission_denied");
+            let mut historical = seed(&handler, "legacy-team-target");
+            historical.runtime_handle["executionRequest"]["team_id"] = json!(91);
+            historical.runtime_handle["executionRequest"]["model_config"] =
+                json!({"base_url":"https://stale.invalid","model_id":"old"});
+            handler.store.upsert_task(historical);
+            let error = handler
+                .control_operation(
+                    &ctx,
+                    "continue_conversation",
+                    json!({
+                        "conversation_id": workbench_control::conversation_id(
+                            "control-test-device",
+                            "legacy-team-target",
+                        ),
+                        "message": "Continue the historical Team session",
+                        "request_key": "historical-team-continuation",
+                    }),
                 )
                 .await
                 .unwrap_err();
