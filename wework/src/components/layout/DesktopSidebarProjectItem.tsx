@@ -6,7 +6,6 @@ import {
   Edit3,
   FolderOpen,
   GitCompareArrows,
-  Loader2,
   MessageSquarePlus,
   Pin,
   Sparkles,
@@ -15,7 +14,7 @@ import {
 import { useContext, useMemo, useState } from 'react'
 
 import { ActionMenu, type ActionMenuItem } from '@/components/common/ActionMenu'
-import { CompositedSpinner } from '@/components/common/CompositedSpinner'
+import { SteppedDotSpinner } from '@/components/common/SteppedDotSpinner'
 
 import { TextInputDialog } from '@/components/common/TextInputDialog'
 
@@ -490,9 +489,9 @@ export function ProjectItem({
                     role="status"
                     aria-label={projectRunningLabel}
                     title={projectRunningLabel}
-                    className="shrink-0 text-[rgb(var(--color-sidebar-text-muted))]"
+                    className="inline-flex h-4 w-4 shrink-0 items-center justify-center text-[rgb(var(--color-sidebar-text-muted))]"
                   >
-                    <CompositedSpinner icon={Loader2} className="h-4 w-4" />
+                    <SteppedDotSpinner className="h-4 w-4" />
                   </span>
                 )}
                 <ChevronRight

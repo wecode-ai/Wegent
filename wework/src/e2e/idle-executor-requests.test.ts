@@ -39,29 +39,19 @@ test('real traffic summary excludes pre-navigation requests and never retains se
     timestamp: number,
     path: string,
     extra: Record<string, unknown> = {},
-    type?: string,
-    loaderId = 'reloaded'
+    type?: string
   ) => ({
     method: 'Network.requestWillBeSent',
     timestamp,
     params: {
       requestId,
-      loaderId,
       type,
       request: { url: `http://localhost${path}`, ...extra },
     },
   })
   const events = [
-    request('old', 1, '/wework/executor/v1', {}, undefined, 'outgoing'),
+    request('old', 1, '/wework/executor/v1'),
     request('nav', 2, '/', {}, 'Document'),
-    request(
-      'outgoing-icon',
-      3,
-      '/wework/executor/v1/plugin-image?path=private.svg',
-      { method: 'GET' },
-      'Image',
-      'outgoing'
-    ),
     request('rpc', 3, '/wework/executor/v1/rpc?token=secret', {
       headers: { Authorization: 'secret' },
       postData: JSON.stringify({
@@ -114,6 +104,58 @@ test('real traffic summary excludes pre-navigation requests and never retains se
   assert.throws(() => summarizeExecutorTraffic([]), /not reloaded/)
 })
 
+test('real traffic summary excludes outgoing-document requests emitted before reload commits', () => {
+  const events = [
+    {
+      method: 'Network.requestWillBeSent',
+      timestamp: 10,
+      params: {
+        requestId: 'nav',
+        frameId: 'main-frame',
+        loaderId: 'reloaded-loader',
+        type: 'Document',
+        request: { url: 'http://localhost/' },
+      },
+    },
+    {
+      method: 'Network.requestWillBeSent',
+      timestamp: 11,
+      params: {
+        requestId: 'stale-icon',
+        frameId: 'main-frame',
+        loaderId: 'previous-loader',
+        type: 'Image',
+        request: {
+          url: 'http://localhost/wework/executor/v1/plugin-image?path=old.svg',
+          method: 'GET',
+        },
+      },
+    },
+    {
+      method: 'Network.requestWillBeSent',
+      timestamp: 12,
+      params: {
+        requestId: 'fresh-icon',
+        frameId: 'main-frame',
+        loaderId: 'reloaded-loader',
+        type: 'Image',
+        request: {
+          url: 'http://localhost/wework/executor/v1/plugin-image?path=new.svg',
+          method: 'GET',
+        },
+      },
+    },
+    {
+      method: 'Network.responseReceived',
+      params: { requestId: 'fresh-icon', response: { status: 200 } },
+    },
+  ]
+
+  assert.deepEqual(summarizeExecutorTraffic(events), [
+    { resource: 'plugin-image', at: 12, status: 200, failed: false, repeated: false },
+  ])
+})
+
 test('idle contract retains pending discovery and identity fences in both native window states', () => {
   assertIdleExecutorTraffic(fixture(), windows)
   assertIdleExecutorTraffic([...fixture(), row('runtime.codex.models.list', 1200)], windows)
@@ -143,11 +185,7 @@ test('malformed RPCs and unclassified routes fail without printing request conte
   const navigation = {
     method: 'Network.requestWillBeSent',
     timestamp: 1,
-    params: {
-      type: 'Document',
-      loaderId: 'reloaded',
-      request: { url: 'http://localhost/wework/app/' },
-    },
+    params: { type: 'Document', request: { url: 'http://localhost/wework/app/' } },
   }
   for (const [path, postData, expected] of [
     ['/rpc', 'private-invalid-json', /not valid JSON/],
@@ -164,7 +202,6 @@ test('malformed RPCs and unclassified routes fail without printing request conte
             timestamp: 2,
             params: {
               requestId: 'rpc',
-              loaderId: 'reloaded',
               request: { url: `http://localhost/wework/executor/v1${path}`, postData },
             },
           },

@@ -31,8 +31,9 @@ export function summarizeExecutorTraffic(events) {
   const navigation = events.find(
     event => event.method === 'Network.requestWillBeSent' && event.params.type === 'Document'
   )
-  const loaderId = navigation?.params.loaderId
-  assert.ok(loaderId, 'The real main renderer was not reloaded during observation')
+  assert.ok(navigation, 'The real main renderer was not reloaded during observation')
+  const navigationLoaderId = navigation.params.loaderId
+  const navigationFrameId = navigation.params.frameId
   const responses = new Map()
   const failures = new Set()
   const pluginImages = new Set()
@@ -43,9 +44,17 @@ export function summarizeExecutorTraffic(events) {
     if (event.method === 'Network.loadingFailed') failures.add(event.params.requestId)
   }
   return events.flatMap(event => {
-    // The outgoing document can emit requests after the reload request starts.
-    if (event.method !== 'Network.requestWillBeSent' || event.params.loaderId !== loaderId)
+    if (event.method !== 'Network.requestWillBeSent' || event.timestamp < navigation.timestamp)
       return []
+    // Requests emitted by the outgoing document before reload commits carry the old loaderId.
+    if (
+      navigationLoaderId &&
+      event.params.loaderId &&
+      (!navigationFrameId || !event.params.frameId || event.params.frameId === navigationFrameId) &&
+      event.params.loaderId !== navigationLoaderId
+    ) {
+      return []
+    }
     const { request, requestId } = event.params
     const url = new URL(request.url)
     const path = url.pathname
