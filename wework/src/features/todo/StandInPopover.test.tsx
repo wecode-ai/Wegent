@@ -1,8 +1,11 @@
-import { render, screen, waitFor } from '@testing-library/react'
+import { act, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import type { ReactNode } from 'react'
 import { describe, expect, it, vi } from 'vitest'
-import type { PersonalAssistantAccount } from '@/api/personalAssistantAccount'
+import {
+  publishPersonalAssistantAccount,
+  type PersonalAssistantAccount,
+} from '@/api/personalAssistantAccount'
 import {
   newStandInRole,
   publishPersonalStandIn,
@@ -117,6 +120,125 @@ const localProject = {
 } as CollaborationProject
 
 describe('StandInPopover integration', () => {
+  it('shows an empty state and leaves assistant creation available', async () => {
+    const user = userEvent.setup()
+    const devices: DeviceInfo[] = []
+    const onCreateAssistant = vi.fn()
+    const services = {
+      getLocalRuntimeSidebarIdentity: async () => null,
+      personalAssistantAccountApi: { get: async () => null },
+      standInApi: { personalGet: vi.fn(), personalSave: vi.fn() },
+    } as unknown as WorkbenchServices
+    renderConnected(
+      <StandInPopover
+        project={cloudProject}
+        devices={devices}
+        services={services}
+        userId={7}
+        onCreateAssistant={onCreateAssistant}
+      />
+    )
+
+    await user.click(screen.getByTestId('stand-in-open'))
+    expect(await screen.findByText('暂无可用于此项目的已有助理。')).toBeVisible()
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+    expect(screen.queryByRole('switch')).not.toBeInTheDocument()
+    await user.click(screen.getByTestId('stand-in-project-create'))
+    expect(onCreateAssistant).toHaveBeenCalledOnce()
+  })
+
+  it('uses a scoped account publication without losing executor updates from a superseded read', async () => {
+    const user = userEvent.setup()
+    const devices: DeviceInfo[] = []
+    const primary = { roleId: '@primary', name: 'Default', deviceId: 'local-dev' }
+    const olderRead = Promise.withResolvers<PersonalStandInSettings>()
+    const currentRead = Promise.withResolvers<PersonalStandInSettings>()
+    const olderReadStarted = Promise.withResolvers<void>()
+    const currentReadStarted = Promise.withResolvers<void>()
+    let accountPublished = false
+    const accountApi = { get: vi.fn(async () => makeAccount([primary])) }
+    const profile: PersonalStandInSettings = {
+      userId: 7,
+      executionDeviceId: 'local-dev',
+      version: 1,
+      roles: [],
+    }
+    const services = {
+      getLocalRuntimeSidebarIdentity: async () => ({ deviceId: 'local-dev' }),
+      personalAssistantAccountApi: accountApi,
+      standInApi: {
+        personalGet: async (_userId: number, executionDeviceId: string) => {
+          if (executionDeviceId !== 'local-dev') return { ...profile, executionDeviceId }
+          if (accountPublished) {
+            currentReadStarted.resolve()
+            return currentRead.promise
+          }
+          olderReadStarted.resolve()
+          return olderRead.promise
+        },
+        personalSave: vi.fn(),
+      },
+    } as unknown as WorkbenchServices
+    renderConnected(
+      <StandInPopover project={cloudProject} devices={devices} services={services} userId={7} />
+    )
+
+    await user.click(screen.getByTestId('stand-in-open'))
+    await olderReadStarted.promise
+    expect(await screen.findByRole('status')).toBeVisible()
+    accountPublished = true
+    await act(async () => {
+      publishPersonalAssistantAccount(
+        {
+          ...makeAccount([
+            primary,
+            { roleId: 'new-role', name: 'New account assistant', deviceId: 'new-cloud-dev' },
+          ]),
+          revision: 'rev-2',
+        },
+        accountApi
+      )
+      await currentReadStarted.promise
+    })
+    await act(async () => {
+      publishPersonalStandIn({
+        ...profile,
+        version: 2,
+        primary: {
+          enabled: true,
+          prompt: '',
+          preferences: '',
+          collaboration: {
+            enabled: true,
+            allProjects: false,
+            projects: [{ id: 'proj-1', store: 'cloud' }],
+            excludedProjects: [],
+            tags: [],
+          },
+        },
+      })
+      olderRead.resolve(profile)
+    })
+    await act(async () => currentRead.resolve(profile))
+
+    expect(await screen.findByRole('switch', { name: 'New account assistant' })).toBeEnabled()
+    expect(screen.getByTestId('stand-in-project-assistant-new-role')).toHaveTextContent(
+      'new-cloud-dev'
+    )
+    expect(screen.getByTestId('stand-in-project-toggle-@primary')).toHaveAttribute(
+      'aria-checked',
+      'true'
+    )
+    await act(async () => {
+      publishPersonalAssistantAccount(
+        makeAccount([primary, { roleId: 'foreign', name: 'Foreign assistant' }]),
+        { get: vi.fn() }
+      )
+    })
+    expect(screen.queryByRole('switch', { name: 'Foreign assistant' })).not.toBeInTheDocument()
+    expect(screen.getByRole('switch', { name: 'New account assistant' })).toBeEnabled()
+  })
+
   it('toggles assistants across canonicalized cloud and local devices and updates header state', async () => {
     const user = userEvent.setup()
     const devices: DeviceInfo[] = [
@@ -469,6 +591,7 @@ describe('StandInPopover integration', () => {
     await user.click(screen.getByTestId('stand-in-open'))
     expect(await screen.findByRole('alert')).toBeInTheDocument()
     expect(screen.queryByTestId('stand-in-project-toggle-@primary')).not.toBeInTheDocument()
+    expect(screen.queryByText('暂无可用于此项目的已有助理。')).not.toBeInTheDocument()
 
     failAll = false
     await user.click(screen.getByTestId('stand-in-reload'))

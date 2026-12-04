@@ -145,7 +145,11 @@ export function StandInProjectSetup({
               )
             })}
           </ul>
-        ) : null}
+        ) : error ? null : (
+          <p role="status" className="px-3 py-6 text-text-secondary">
+            {t('standIn.personal.no_project_stand_ins')}
+          </p>
+        )}
         {error && (
           <div
             role="alert"
