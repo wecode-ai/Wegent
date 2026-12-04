@@ -31,7 +31,7 @@ export async function readRendererCpuDiagnostics(command) {
   }
 }
 
-function rendererCpuFrame(frame = {}, rendererOrigin) {
+export function rendererCpuFrame(frame = {}, rendererOrigin) {
   let asset
   try {
     const url = new URL(frame?.url)

@@ -39,6 +39,7 @@ import {
   readRendererCatalogActivity,
   readRendererCpuDiagnostics,
   sanitizeRendererCpuProfile,
+  rendererCpuFrame,
 } from './renderer-profile-diagnostics.mjs'
 
 import { measureBoundRefresh, seedIssueHistory } from './profile-renderer-bound-refresh.mjs'
@@ -120,6 +121,29 @@ const rendererTimingMarkers = new Set([
 ])
 const rendererThreadName =
   /^(?:CrRendererMain|Compositor|CompositorTileWorker\d*|ThreadPool(?:Foreground|Background)Worker|V8Worker|DedicatedWorker thread|ServiceWorkerThread|Chrome_ChildIOThread)$/
+const MAX_TIMER_FRAME_CONTEXTS = 64
+
+function rendererTimerKey({ pid, tid, args }) {
+  const data = args?.data
+  if (!Number.isSafeInteger(data?.timerId) || data.timerId < 0) return null
+  return `${pid}:${tid}:${typeof data.frame === 'string' ? data.frame : ''}:${data.timerId}`
+}
+
+function rendererInitiatorLocation(args, rendererOrigin) {
+  const stack = args?.beginData?.stackTrace ?? args?.data?.stackTrace
+  if (!Array.isArray(stack)) return {}
+  for (const frame of stack.slice(0, 8)) {
+    const location = rendererCpuFrame(frame, rendererOrigin)
+    if (location.asset && location.lineNumber > 0 && location.columnNumber > 0)
+      return {
+        bundle: location.asset,
+        // Blink trace stacks use one-based coordinates, unlike CPU profile CallFrames.
+        initiatorLineNumber: location.lineNumber - 1,
+        initiatorColumnNumber: location.columnNumber - 1,
+      }
+  }
+  return {}
+}
 
 // Export only renderer timing and static asset locations. The source trace and CDP events can
 // contain request headers, application data, and arbitrary script arguments.
@@ -148,18 +172,80 @@ export function formatRendererThreadTiming(trace, rendererPids, profile, rendere
     concurrentConversationWindowUs,
     concurrentPendingWindowUs,
   ].filter(window => Number.isFinite(window.start) && Number.isFinite(window.end))
+  const overlapsWindow = ({ ts, dur = 0 }) =>
+    Number.isFinite(ts) &&
+    Number.isFinite(dur) &&
+    windows.some(window => ts + dur >= window.start && ts <= window.end)
+  const firedTimers = new Set(
+    rendererEvents
+      .filter(
+        event =>
+          event.name === 'TimerFire' &&
+          event.ph === 'X' &&
+          Number.isInteger(event.tid) &&
+          Number.isFinite(event.dur) &&
+          event.dur >= 0 &&
+          overlapsWindow(event)
+      )
+      .map(rendererTimerKey)
+      .filter(key => key !== null)
+  )
+  // Browser frame IDs stay private; only bounded capture-local ordinals leave this formatter.
+  const timerFrames = new Map()
+  const timerFrameIndex = (pid, frame) => {
+    if (typeof frame !== 'string' || !frame) return null
+    const key = `${pid}:${frame}`
+    if (!timerFrames.has(key)) {
+      if (timerFrames.size >= MAX_TIMER_FRAME_CONTEXTS) return null
+      timerFrames.set(key, timerFrames.size + 1)
+    }
+    return timerFrames.get(key)
+  }
   const traceEvents = rendererEvents.flatMap(({ name, ph, pid, tid, ts, dur, tdur, tts, args }) => {
     if (!Number.isInteger(tid)) return []
     if (ph === 'M' && name === 'thread_name' && rendererThreadName.test(args?.name))
       return [{ name, ph, pid, tid, ts: 0, args: { name: args.name } }]
     if (ph === 'I' && rendererTimingMarkers.has(name) && Number.isFinite(ts))
       return [{ name, ph, pid, tid, ts, s: 't' }]
+    if (name === 'TimerInstall' || name === 'TimerRemove' || name === 'TimerFire') {
+      const key = rendererTimerKey({ pid, tid, args })
+      const fire = name === 'TimerFire'
+      if (
+        !key ||
+        !firedTimers.has(key) ||
+        !Number.isFinite(ts) ||
+        (fire
+          ? ph !== 'X' || !Number.isFinite(dur) || dur < 0 || !overlapsWindow({ ts, dur })
+          : ph !== 'I')
+      )
+        return []
+      const data = args.data
+      return [
+        {
+          name,
+          ph,
+          pid,
+          tid,
+          ts,
+          timerId: data.timerId,
+          frameIndex: timerFrameIndex(pid, data.frame),
+          ...(fire && { dur }),
+          ...(Number.isFinite(tdur) && { tdur }),
+          ...(Number.isFinite(tts) && { tts }),
+          ...(name === 'TimerInstall' && {
+            ...(Number.isFinite(data.timeout) && { timeout: data.timeout }),
+            ...(typeof data.singleShot === 'boolean' && { singleShot: data.singleShot }),
+            ...rendererInitiatorLocation(args, rendererOrigin),
+          }),
+        },
+      ]
+    }
     if (
       ph !== 'X' ||
       (!rendererTimingEvents.has(name) && !/^V8\.GC[A-Z0-9_a-z]+$/.test(name)) ||
       !Number.isFinite(ts) ||
       !Number.isFinite(dur) ||
-      !windows.some(window => ts + dur >= window.start && ts <= window.end)
+      !overlapsWindow({ ts, dur })
     )
       return []
     // Keep only packaged renderer bundle coordinates so hot callbacks can be located.
@@ -185,6 +271,8 @@ export function formatRendererThreadTiming(trace, rendererPids, profile, rendere
         // Thread time is optional. Wall time cannot substitute for CPU time.
         ...(Number.isFinite(tdur) && { tdur }),
         ...(Number.isFinite(tts) && { tts }),
+        ...((name === 'Layout' || name === 'UpdateLayoutTree') &&
+          rendererInitiatorLocation(args, rendererOrigin)),
       },
     ]
   })
