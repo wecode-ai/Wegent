@@ -334,8 +334,14 @@ impl RuntimeWorkRpcHandler {
         );
         request["standInDelegation"] = delegation;
         use sha2::{Digest, Sha256};
+        let owner_continuation = actor.runtime_handle["origin"]["type"] == "stand_in_identity"
+            && self.has_current_stand_in_owner_request(&actor);
         let command = format!("stand-in-task:{:x}", Sha256::digest(client.as_bytes()));
-        Box::pin(self.send_message(json!({"taskId":id,"message":message,"executionRequest":request,"clientUserMessageId":client,"commandId":command,"queueIfBusy":true,"automaticStandIn":true}))).await
+        Box::pin(self.send_message_from_owner(
+            json!({"taskId":id,"message":message,"executionRequest":request,"clientUserMessageId":client,"commandId":command,"queueIfBusy":true,"automaticStandIn":true}),
+            owner_continuation,
+        ))
+        .await
     }
 
     pub(super) async fn validate_primary_task_followup(

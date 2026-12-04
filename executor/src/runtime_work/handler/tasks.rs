@@ -2003,10 +2003,18 @@ impl RuntimeWorkRpcHandler {
         )?;
         // An owner's answer may start a new turn in an already authorized task.
         // Keep that task's grant without treating the answer as a new owner request.
-        let has_saved_stand_in_permissions = link_for_send
-            .and_then(super::stand_in_task_permissions::task_permissions)
-            .is_some();
-        let use_saved_stand_in_permissions = has_saved_stand_in_permissions
+        // Background coordinator continuations on owner-delegated stand_in_task
+        // must keep their own restricted execution policy unless initiated by an
+        // owner turn, while source-bound stand-in work keeps its assistant permissions.
+        let non_delegated_stand_in_work = link_for_send.is_some_and(|link| {
+            super::stand_in_task_permissions::task_permissions(link).is_some()
+                && matches!(
+                    super::super::util::runtime_origin(&link.runtime_handle)
+                        .and_then(|origin| origin["type"].as_str()),
+                    Some("issue_dispatch" | "connection_work" | "dingtalk_work")
+                )
+        });
+        let use_saved_stand_in_permissions = non_delegated_stand_in_work
             || matches!(owner_message, Some(OwnerMessage::Direct))
             || (matches!(owner_message, Some(OwnerMessage::Interrupt)) && !reply_input)
             || role_retry_attempt.is_some();
