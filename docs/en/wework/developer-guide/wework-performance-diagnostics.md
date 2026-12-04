@@ -74,6 +74,12 @@ When `/wework/executor/v1/rpc` and `/wework/electron-host/v1/invoke` slow down t
 
 Concurrent task reads in the hybrid workbench share an in-flight local device discovery when their device routes are missing. Once discovery settles, a later route miss can still read live state. The `idle-executor-requests` desktop E2E checks that 30 concurrent reads send one `runtime.worktrees.capabilities` request and retain their individual task results.
 
+### macOS Executor CPU Gate
+
+`node wework/scripts/profile-renderer.mjs --check --executor-only` runs an isolated performance scenario with a built desktop app and Executor. Set `WEWORK_E2E_APP_BIN`, `WEWORK_E2E_EXECUTOR_BIN`, and `WEWORK_E2E_CODEX_BIN` to compare two Executor binaries on the same machine.
+
+The scenario seeds 156 conversations with history and issues 48 bundled-plugin sync requests while a real Codex turn is running. Every request must return `deferred`, and Executor process CPU time for the batch must stay below 250 milliseconds. The scenario then sends 12 task-list requests and verifies that the initial response exceeds 1 MiB to exercise local IPC gzip. The reports `executor-plugin-sync-performance.json` and `executor-task-list-performance.json` record CPU time and elapsed time. macOS CI runs `--check` and `--check --executor-only` separately against the same build so the renderer gate retains its lightweight task inventory.
+
 ## Diagnosing Runtime Task Creation
 
 The frontend writes key task-creation stages to the persisted log with the `[Wework] Runtime task create diagnostic` prefix. This does not require Performance Diagnostics to be enabled. Records contain only the stage, task/device identifiers, model identifiers, elapsed time, and result; they do not contain message content, credentials, or model connection configuration.

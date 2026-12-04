@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use super::*;
+use crate::runtime_work::runtime_handle_messages::count_background_terminals;
 
 // A snapshot is one atomic file, but unchanged task records need encoding only once.
 // All mutable access to a link invalidates its persisted representation.
@@ -12,6 +13,8 @@ pub(super) struct IndexedTasks {
     links: HashMap<String, RuntimeTaskLink>,
     #[serde(skip)]
     encoded: HashMap<String, Vec<u8>>,
+    #[serde(skip)]
+    background_terminal_count: usize,
 }
 
 impl std::ops::Deref for IndexedTasks {
@@ -25,17 +28,32 @@ impl std::ops::Deref for IndexedTasks {
 impl IndexedTasks {
     pub(super) fn insert(&mut self, id: String, task: RuntimeTaskLink) -> Option<RuntimeTaskLink> {
         self.encoded.remove(&id);
-        self.links.insert(id, task)
+        let count = count_background_terminals(&task);
+        let previous = self.links.insert(id, task);
+        self.background_terminal_count += count;
+        self.background_terminal_count -= previous.as_ref().map_or(0, count_background_terminals);
+        previous
     }
 
     pub(super) fn remove(&mut self, id: &str) -> Option<RuntimeTaskLink> {
         self.encoded.remove(id);
-        self.links.remove(id)
+        let removed = self.links.remove(id)?;
+        self.background_terminal_count -= count_background_terminals(&removed);
+        Some(removed)
     }
 
-    pub(super) fn get_mut(&mut self, id: &str) -> Option<&mut RuntimeTaskLink> {
+    pub(super) fn update<T>(
+        &mut self,
+        id: &str,
+        update: impl FnOnce(&mut RuntimeTaskLink) -> T,
+    ) -> Option<T> {
         self.encoded.remove(id);
-        self.links.get_mut(id)
+        let task = self.links.get_mut(id)?;
+        let previous_count = count_background_terminals(task);
+        let result = update(task);
+        self.background_terminal_count =
+            self.background_terminal_count - previous_count + count_background_terminals(task);
+        Some(result)
     }
 
     pub(super) fn merge(&mut self, tasks: HashMap<String, PersistedRuntimeTask>) {
@@ -48,6 +66,11 @@ impl IndexedTasks {
                 self.links.insert(id, persisted.into_runtime());
             }
         }
+        self.background_terminal_count = self.links.values().map(count_background_terminals).sum();
+    }
+
+    pub(super) fn background_terminal_count(&self) -> usize {
+        self.background_terminal_count
     }
 
     pub(super) fn write_encoded(&mut self, output: &mut Vec<u8>) -> serde_json::Result<()> {

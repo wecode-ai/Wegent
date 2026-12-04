@@ -146,6 +146,7 @@ export async function saveStandInRoleDevice(
           enabled: role.enabled,
           executionDeviceId: targetDevice,
         })
+    // Preserve task permissions across both fresh activations and device transfers.
     const result = await api.personalSave(
       userId,
       {
@@ -157,12 +158,13 @@ export async function saveStandInRoleDevice(
                 ...row,
                 enabled: role.enabled,
                 connections,
+                taskPermissions: role.taskPermissions,
               }
             : row
         ),
       },
       targetDevice,
-      role.id,
+      previous ? role.id : undefined,
       copying ? { kind: 'update', roleId: role.id } : input.definitionChange
     )
     return result.roles.find(row => row.id === role.id)!

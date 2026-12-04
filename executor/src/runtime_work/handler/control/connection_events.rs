@@ -543,7 +543,7 @@ impl RuntimeWorkRpcHandler {
     ) -> Result<(), AppIpcError> {
         let records = event_store::read(
             &self.event_subscription_path(),
-            event_store::Scope::Active,
+            event_store::Scope::ActiveOperations,
             |state| {
                 Ok(state["operations"]
                     .as_object()
