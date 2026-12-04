@@ -177,10 +177,15 @@ impl RuntimeWorkRpcHandler {
                 .stand_in_dispatch_candidates(user)
                 .map_err(settings_error)?
             {
-                self.reconcile_connection_dispatch(&store, user, &mut work)?;
-                let messages = store
-                    .stand_in_messages(user, work["id"].as_str().unwrap_or_default())
-                    .map_err(settings_error)?;
+                let messages = match self.read_reconciled_stand_in_messages(&store, user, &mut work)
+                {
+                    Ok(messages) => messages,
+                    Err(error) if error.code == "stand_in_incomplete_dispatch" => {
+                        log_executor_event("Stand-in dispatch deferred", &[("code", error.code)]);
+                        continue;
+                    }
+                    Err(error) => return Err(error),
+                };
                 let Some(visible) = project_visible_work(&settings, work, messages) else {
                     continue;
                 };

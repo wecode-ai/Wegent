@@ -274,7 +274,7 @@ fn find_message(
     immutable_only: bool,
 ) -> Result<Option<Value>, TaskRuntimeError> {
     let raw: Option<String> = connection.query_row(
-        "SELECT metadata FROM loop_items WHERE resource_type='stand_in_message'
+        "SELECT metadata FROM loop_items WHERE resource_type='stand_in_message' AND json_valid(metadata)
          AND json_extract(metadata,'$.userId')=?1 AND json_extract(metadata,'$.roleId')=?2
          AND json_extract(metadata,'$.source.profile')=?3 AND json_extract(metadata,'$.source.kind')=?4
          AND json_extract(metadata,'$.source.id')=?5 AND json_extract(metadata,'$.id')=?6
@@ -311,7 +311,7 @@ fn find_event_message(
         );
     }
     let raw: Option<String> = connection.query_row(
-        "SELECT metadata FROM loop_items WHERE resource_type='stand_in_message'
+        "SELECT metadata FROM loop_items WHERE resource_type='stand_in_message' AND json_valid(metadata)
          AND json_extract(metadata,'$.userId')=?1 AND json_extract(metadata,'$.roleId')=?2
          AND json_extract(metadata,'$.source.providerId')=?3 AND json_extract(metadata,'$.source.profile')=?4
          AND json_extract(metadata,'$.objectId')=?5 AND json_extract(metadata,'$.version')=?6
@@ -330,37 +330,49 @@ fn read_stand_in_messages(
     user: i64,
     work: &str,
 ) -> Result<Vec<Value>, TaskRuntimeError> {
-    // An unreadable row may belong to an in-flight batch. Include it in the
-    // same snapshot because its user, work, and status cannot be recovered.
     let mut statement = connection.prepare_cached(
-        "SELECT id, metadata, created_at FROM loop_items INDEXED BY ix_stand_in_work_messages
+        "SELECT metadata FROM loop_items INDEXED BY ix_stand_in_work_messages
            WHERE resource_type='stand_in_message' AND json_valid(metadata)
              AND json_extract(metadata,'$.userId')=?1 AND json_extract(metadata,'$.workId')=?2
-         UNION ALL
-         SELECT id, NULL, created_at FROM loop_items INDEXED BY ix_stand_in_unreadable_messages
-           WHERE resource_type='stand_in_message' AND json_valid(metadata) IS NOT 1
          ORDER BY created_at,id",
     )?;
-    let rows = statement.query_map(params![user, work], |row| {
-        Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?))
-    })?;
-    rows.map(|row| {
-        let (id, metadata) = row?;
-        let metadata = metadata.ok_or_else(|| {
-            TaskRuntimeError::Invalid(format!("Unreadable stand-in message: {id}"))
-        })?;
-        serde_json::from_str(&metadata)
+    let rows = statement.query_map(params![user, work], |row| row.get::<_, String>(0))?;
+    rows.map(|metadata| {
+        serde_json::from_str(&metadata?)
             .map_err(|error| TaskRuntimeError::Invalid(error.to_string()))
     })
     .collect()
 }
 
-fn refresh_work(connection: &Connection, work: &mut Value) -> Result<(), TaskRuntimeError> {
+fn check_sending_message_count(
+    work: &Value,
+    count: usize,
+    added: usize,
+) -> Result<(), TaskRuntimeError> {
+    // A missing row may represent an unresolved send. The durable count
+    // belongs to this work and is maintained in the same transaction.
+    if work["status"] == "sending"
+        && work["messageCount"]
+            .as_u64()
+            .and_then(|count| count.checked_add(added as u64))
+            != Some(count as u64)
+    {
+        return Err(TaskRuntimeError::StandInIncompleteDispatch);
+    }
+    Ok(())
+}
+
+fn refresh_work(
+    connection: &Connection,
+    work: &mut Value,
+    added: usize,
+) -> Result<(), TaskRuntimeError> {
     let messages = read_stand_in_messages(
         connection,
         work["userId"].as_i64().unwrap_or_default(),
         work["id"].as_str().unwrap_or_default(),
     )?;
+    check_sending_message_count(work, messages.len(), added)?;
     work["messageCount"] = json!(messages.len());
     work["latestMessage"] = messages.last().cloned().unwrap_or(Value::Null);
     let status = ["sending", "needs_grouping", "pending", "failed"]
@@ -802,9 +814,15 @@ impl LocalTaskStore {
     }
 
     pub fn stand_in_messages(&self, user: i64, work: &str) -> Result<Vec<Value>, TaskRuntimeError> {
-        self.stand_in_work(user, work)?;
         let connection = self.connection()?;
-        read_stand_in_messages(&connection, user, work)
+        let snapshot = connection.unchecked_transaction()?;
+        let record = read_record(&snapshot, work, "stand_in_work")?
+            .filter(|record| record["userId"] == user)
+            .ok_or(TaskRuntimeError::TaskNotFound)?;
+        let messages = read_stand_in_messages(&snapshot, user, work)?;
+        check_sending_message_count(&record, messages.len(), 0)?;
+        snapshot.commit()?;
+        Ok(messages)
     }
 
     /// Authorization is projected by the caller from the complete history of
@@ -956,7 +974,13 @@ impl LocalTaskStore {
         if status == "needs_grouping" {
             work["error"] = json!(error);
         }
-        write_record(&connection, &key, "stand_in_message", &record)?;
+        // Preserve the identity of an unreadable duplicate. Replacing its row
+        // would allow an unresolved message to be dispatched as new work.
+        connection.execute(
+            "INSERT INTO loop_items(id,resource_type,metadata,created_at,updated_at)
+             VALUES (?1,'stand_in_message',?2,?3,?3)",
+            params![key, record.to_string(), now()],
+        )?;
         super::stand_in_telemetry::connection_received(
             &mut connection,
             user,
@@ -964,7 +988,7 @@ impl LocalTaskStore {
             source,
             message,
         );
-        refresh_work(&connection, &mut work)?;
+        refresh_work(&connection, &mut work, 1)?;
         connection.commit()?;
         Ok(work)
     }
@@ -1007,7 +1031,7 @@ impl LocalTaskStore {
             write_record(&connection, id, "stand_in_message", &message)?;
         }
         work["error"] = json!(error);
-        refresh_work(&connection, &mut work)?;
+        refresh_work(&connection, &mut work, 0)?;
         connection.commit()?;
         Ok(())
     }
@@ -1090,8 +1114,8 @@ impl LocalTaskStore {
             }
             write_record(&connection, id, "stand_in_message", message)?;
         }
-        refresh_work(&connection, &mut source)?;
-        refresh_work(&connection, &mut destination)?;
+        refresh_work(&connection, &mut source, 0)?;
+        refresh_work(&connection, &mut destination, 0)?;
         connection.commit()?;
         Ok(destination)
     }
@@ -1169,50 +1193,92 @@ mod organization_tests {
             .filter_map(|work| work["id"].as_str())
             .collect();
         assert_eq!(ids, BTreeSet::from(["pending", "sending"]));
-        assert!(store.stand_in_messages(7, "settled").is_err());
+        assert_eq!(store.stand_in_messages(7, "settled").unwrap().len(), 1);
     }
 
     #[test]
     fn unreadable_sending_message_blocks_pending_dispatch() {
         let root = tempfile::tempdir().unwrap();
         let store = LocalTaskStore::open(root.path().join("tasks.sqlite")).unwrap();
-        let connection = store.connection().unwrap();
-        write_record(
-            &connection,
-            "work",
-            "stand_in_work",
-            &json!({"id":"work","userId":7,"status":"sending"}),
-        )
-        .unwrap();
-        for (id, status) in [("in-flight", "sending"), ("next", "pending")] {
-            write_record(
-                &connection,
-                id,
-                "stand_in_message",
-                &json!({"userId":7,"workId":"work","dispatchStatus":status}),
-            )
+        let source = json!({"id":"group","profile":"owner","kind":"group"});
+        let first = json!({"id":"in-flight","text":"First"});
+        let work = store
+            .ingest_stand_in_message(7, "review", &source, &first, None)
             .unwrap();
-        }
-        drop(connection);
-
+        let work = work["id"].as_str().unwrap();
+        let first_id = store.stand_in_messages(7, work).unwrap()[0]["recordId"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        store
+            .update_stand_in_dispatch(7, work, std::slice::from_ref(&first_id), "sending", None)
+            .unwrap();
+        store
+            .ingest_stand_in_message(7, "review", &source, &json!({"id":"next"}), Some(work))
+            .unwrap();
+        let pending_id = store
+            .known_stand_in_message(7, "review", &source, "next")
+            .unwrap()
+            .unwrap()["recordId"]
+            .as_str()
+            .unwrap()
+            .to_owned();
         for metadata in [Some("{broken"), None] {
             store
                 .connection()
                 .unwrap()
                 .execute(
-                    "UPDATE loop_items SET metadata=?1 WHERE id='in-flight'",
-                    [metadata],
+                    "UPDATE loop_items SET metadata=?1 WHERE id=?2",
+                    params![metadata, first_id],
                 )
                 .unwrap();
-            assert!(store.stand_in_messages(7, "work").is_err());
+            assert!(matches!(
+                store.stand_in_messages(7, work),
+                Err(TaskRuntimeError::StandInIncompleteDispatch)
+            ));
+            assert!(matches!(
+                store.update_stand_in_dispatch(
+                    7,
+                    work,
+                    std::slice::from_ref(&pending_id),
+                    "sending",
+                    None
+                ),
+                Err(TaskRuntimeError::StandInIncompleteDispatch)
+            ));
             assert!(store
-                .update_stand_in_dispatch(7, "work", &["next".into()], "sending", None)
+                .ingest_stand_in_message(7, "review", &source, &first, None)
                 .is_err());
-            let connection = store.connection().unwrap();
-            let pending = read_record(&connection, "next", "stand_in_message")
+            assert!(matches!(
+                store.ingest_stand_in_message(
+                    7,
+                    "review",
+                    &source,
+                    &json!({"id":"another"}),
+                    Some(work)
+                ),
+                Err(TaskRuntimeError::StandInIncompleteDispatch)
+            ));
+            let pending = store
+                .known_stand_in_message(7, "review", &source, "next")
                 .unwrap()
                 .unwrap();
             assert_eq!(pending["dispatchStatus"], "pending");
+        }
+        for user in [7, 8] {
+            let healthy = store
+                .ingest_stand_in_message(user, "review", &source, &json!({"id":"healthy"}), None)
+                .unwrap();
+            let healthy = healthy["id"].as_str().unwrap();
+            let messages = store.stand_in_messages(user, healthy).unwrap();
+            let id = messages[0]["recordId"].as_str().unwrap().to_owned();
+            store
+                .update_stand_in_dispatch(user, healthy, &[id], "sending", None)
+                .unwrap();
+            assert_eq!(
+                store.stand_in_messages(user, healthy).unwrap()[0]["dispatchStatus"],
+                "sending"
+            );
         }
     }
 
