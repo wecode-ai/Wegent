@@ -142,7 +142,8 @@ mod marketplace_catalog;
 mod memory_review;
 mod native_provider;
 mod native_roles;
-use native_roles::{coordinate_role_overrides, coordinate_team};
+use native_roles::coordinate_role_overrides;
+pub(super) use native_roles::coordinate_team;
 mod plugin_cache;
 mod provider_migration;
 pub(crate) use provider_migration::{existing_rollout_path, is_rollout_path, read_rollout_header};
@@ -6098,7 +6099,7 @@ fn configure_global_mcps(
         );
         BTreeMap::new()
     });
-    let requested = runtime_capabilities::collect_request_mcp_servers(request);
+    let requested = runtime_capabilities::collect_request_mcp_servers(request)?;
     let mut servers = mcps
         .into_iter()
         // Requested definitions replace matching globals even when unavailable.

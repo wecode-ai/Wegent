@@ -172,9 +172,11 @@ export function personalNativeMatrix({
       ['claude_code', 'ClaudeCode'],
     ]) {
       assert.ok(catalog.runtimes.includes(runtime), 'Missing installed harness: ' + runtime)
-      for (const variant of ['solo', 'pipeline', 'coordinate', 'coordinate-denied']) {
+      const unequal = runtime === 'codex' ? 'coordinate-shared' : 'coordinate-denied'
+      for (const variant of ['solo', 'pipeline', 'coordinate', unequal]) {
         const denied = variant === 'coordinate-denied'
-        const mode = denied ? 'coordinate' : variant
+        const shared = variant === 'coordinate-shared'
+        const mode = variant === unequal ? 'coordinate' : variant
         const id = 'personal-' + runtime.replace('_', '-') + '-' + variant
         const definition = {
           id,
@@ -190,6 +192,7 @@ export function personalNativeMatrix({
           modelCalls: 0,
           capabilities,
           denied,
+          shared,
           probe,
           observed: {},
         }
@@ -220,7 +223,7 @@ export function personalNativeMatrix({
             description: 'Check the delivery',
           })
         const source =
-          runtime === 'codex' && !denied && mode !== 'solo'
+          runtime === 'codex' && !shared && mode !== 'solo'
             ? await adoption.createSource(id, mode, bots)
             : { name: id, bot: bots, collaboration_model: mode }
         const team = {
@@ -265,7 +268,13 @@ export function personalNativeMatrix({
             roleId: id,
             botGrants: team.bot.map((bot, index) => ({
               id: bot.id,
-              ...capabilities[mode === 'pipeline' || denied ? index : 0].grants,
+              ...capabilities[mode === 'pipeline' || variant === unequal ? index : 0].grants,
+              ...(shared &&
+                index === 1 && {
+                  mcp_servers: {
+                    personalprobe_review: capabilities[1].grants.mcp_servers.personalprobe,
+                  },
+                }),
             })),
           },
         })
