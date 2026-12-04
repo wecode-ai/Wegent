@@ -194,6 +194,24 @@ Plugins that the user has not selected are not injected into ordinary conversati
 
 When the user clicks "Try in chat" from plugin detail or marketplace rows, Wework writes one plugin mention according to the Codex protocol instead of writing both plugin and skill mentions. The trial content is placed into a new chat draft, and related templates are shown above the composer. After the user sends the message, the message bubble still renders `plugin://` mentions as badges so protocol strings are not shown as plain text.
 
+### Bundled Web Search Success Regression
+
+Bundled Web search reuses the existing `builtin-web-search` desktop checkpoint. After preparing the existing desktop E2E dependencies and application build, run from the repository root:
+
+```bash
+pnpm --filter wework e2e:desktop --segment builtin-web-search
+```
+
+The [scenario](../../../../wework/e2e/desktop/scenarios/builtin-web-search.scenario.mjs) preserves the unconfigured-service failure and conversation-continuation checks, then starts real Meilisearch `1.15.2` on demand. The service listens only on loopback and indexes a target document with a unique query token plus an unrelated document. The plugin uses a temporary Bearer credential stored in a private file to execute a `generic_json` query against the real index; a search without credentials must be rejected. Only the model service is simulated. Electron, Codex, MCP, HTTP search, and indexing execute their real flows.
+
+Before the MCP call, the model fixture verifies that the context does not contain the unique snippet or source URL. On the subsequent model request, it reads the real MCP output, validates the query, provider, retrieval time, and target result, then generates the assistant response from the returned title, snippet, and URL. The scenario waits for those values to appear in the desktop UI and verifies that successful search and the follow-up message retain the original task and Codex thread.
+
+The [search-service module](../../../../wework/e2e/desktop/modules/real-search-service.mjs) pins official binary assets for five platforms: Linux x64/arm64, macOS x64/arm64, and Windows x64. The first run downloads the current platform's asset, verifies its size and official SHA-256, and caches it under `wework/node_modules/.cache/desktop-search/`; cached files are checked again before reuse. Set `WEWORK_E2E_MEILISEARCH_BIN` to a predownloaded executable for the same platform to use an existing official binary. The override must pass the same pinned size and SHA-256 checks.
+
+The search service starts only for this checkpoint and adds no Docker, JVM, or separate CI job. Cleanup removes its process, temporary index, and credentials. Dependency version, digest, cache hit, preparation time, service logs, and existing runner resource logs remain in the run's `resultDir`; the service records are `real-search-service.json` and `real-search-service.log`. Report actual success from the corresponding execution and CI evidence.
+
+This regression verifies the complete desktop flow through the `generic_json` adapter and a real search service. It does not establish interface compatibility, authorization, or search quality for a real SearXNG or internal PaaS deployment.
+
 ## Backend Marketplace and Upload
 
 Backend accepts both Codex and Claude Code plugin packages for upload, cloud marketplace publication, installation, and device synchronization. It normalizes each stored package with manifests for both runtimes. Backend installation records are the source of truth for the Wegent cloud marketplace; local custom marketplaces and the OpenAI official marketplace still use the local Codex app-server.

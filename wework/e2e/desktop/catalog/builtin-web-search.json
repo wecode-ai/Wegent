@@ -5,6 +5,7 @@
   "scenarioOnly": true,
   "paths": [
     "wework/resources/bundled-plugins/wework-personal/plugins/wework-web-search-builtin/*",
+    "wework/e2e/desktop/modules/real-search-service.mjs",
     "wework/e2e/desktop/scenarios/builtin-web-search.scenario.mjs"
   ],
   "ci": {

@@ -194,6 +194,24 @@ Wework 会把当前模型类别写入本地运行时请求。Codex 官方模型�
 
 从插件详情或市场列表点击“在对话中试用”时，Wework 会按 Codex 协议写入单条 plugin mention，而不是同时写入 plugin 和 skill 两条 mention。试用内容会进入新对话草稿，相关模板会显示在输入框上方；用户发送后，消息气泡继续把 `plugin://` mention 渲染成 badge，避免把协议字符串作为普通文本展示。
 
+### 内置联网搜索成功链路回归
+
+内置联网搜索复用现有 `builtin-web-search` 桌面 checkpoint。完成现有桌面 E2E 的依赖和应用构建准备后，在仓库根目录运行：
+
+```bash
+pnpm --filter wework e2e:desktop --segment builtin-web-search
+```
+
+[场景实现](../../../../wework/e2e/desktop/scenarios/builtin-web-search.scenario.mjs)保留未配置服务的失败和继续对话检查，再按需启动真实 Meilisearch `1.15.2`。服务仅监听 loopback，在临时索引中写入一个带唯一查询词的目标文档和一个无关文档。插件使用私有文件中的临时 Bearer 凭据，向真实索引发起 `generic_json` 搜索；未带凭据的搜索必须被拒绝。只有模型服务被模拟，Electron、Codex、MCP、HTTP 搜索和索引均执行真实流程。
+
+模型 fixture 在 MCP 调用前确认上下文不含唯一摘要和来源 URL；收到后续模型请求时，读取真实 MCP output，校验查询词、provider、检索时间与目标结果，再从实际返回的标题、摘要和 URL 生成助手回答。场景等待这些内容在桌面中显示，并检查成功搜索及后续消息继续使用原任务和 Codex thread。
+
+[搜索服务模块](../../../../wework/e2e/desktop/modules/real-search-service.mjs)锁定五个平台的官方二进制资产：Linux x64/arm64、macOS x64/arm64 和 Windows x64。首次运行下载当前平台的文件，校验大小及官方 SHA-256 后缓存到 `wework/node_modules/.cache/desktop-search/`；复用缓存时仍校验完整性。可用 `WEWORK_E2E_MEILISEARCH_BIN` 指向预先下载且具有执行权限的同平台官方二进制，覆盖路径同样必须通过固定大小和 SHA-256 检查。
+
+搜索服务只在这个 checkpoint 中启用，不引入 Docker、JVM 或独立 CI job。进程和临时索引、凭据在清理阶段移除；依赖版本、摘要、缓存命中、准备耗时、服务日志和既有 runner 资源日志保留在本次 `resultDir` 中，其中服务记录为 `real-search-service.json` 和 `real-search-service.log`。实际通过情况以本次执行和 CI 证据为准。
+
+这条回归验证 `generic_json` 适配器连接真实搜索服务的完整桌面链路，不代表已验证真实 SearXNG 或内部 PaaS 部署的接口兼容性、授权或搜索结果质量。
+
 ## Backend 市场与上传
 
 Backend 同时接受 Codex 与 Claude Code 插件包，支持上传、云端市场发布、安装与设备同步，并为每个存储包标准化生成两个运行时的清单。Wegent 云端市场以 Backend 的安装记录为准；本地自定义市场和 OpenAI 官方市场仍以本机 Codex app-server 为准。
