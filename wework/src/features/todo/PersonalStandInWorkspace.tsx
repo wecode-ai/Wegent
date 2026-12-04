@@ -339,6 +339,7 @@ function AccountStandInWorkspace({
   const independentRole = verifiedStoppedPrimary ? verifiedRole : undefined
   const settingsRequest = entry.kind === 'identity' ? entry.settingsRequest : undefined
   const scheduled = 'scheduled' in entry && entry.scheduled
+  const creating = entry.kind === 'home' && Boolean(entry.create)
   const routeLocation = useMemo(
     () =>
       !entryError && !entryLoading
@@ -365,11 +366,12 @@ function AccountStandInWorkspace({
   )
   const [dashboardOpen, setDashboardOpen] = useState(false)
   const [pendingStarter, setPendingStarter] = useState<StandInStarterRequest>()
-  const starterHome = !embedded && !scheduled && entry.kind === 'home'
+  const starterHome = !embedded && !scheduled && !creating && entry.kind === 'home'
   const showAssistantExperience =
     experienceEnabled &&
     !embedded &&
     !scheduled &&
+    !creating &&
     !settingsRequest &&
     ((starterHome && dashboardOpen) ||
       entry.kind === 'conversation' ||
@@ -929,7 +931,7 @@ function AccountStandInWorkspace({
             entryRequestKey={entryRequestKey}
             entryRoute={contentRoute}
             settingsRequestKey={roleLocation?.settings ? settingsRequest : undefined}
-            initialWorkView={scheduled ? 'scheduled' : 'work'}
+            initialWorkView={scheduled ? 'scheduled' : creating ? 'create' : 'work'}
             onSelectLocation={
               independentRole
                 ? (device, role, openSettings) => {
