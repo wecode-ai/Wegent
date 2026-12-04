@@ -229,9 +229,12 @@ impl RuntimeWorkRpcHandler {
     }
 
     pub(super) fn canonical_local_task_id(&self, task_id: &str) -> String {
-        self.local_task_link(task_id)
-            .or_else(|| self.local_task_by_thread_id(task_id))
-            .map(|link| link.local_task_id)
+        self.store
+            .read_task(task_id, |link| link.local_task_id.clone())
+            .or_else(|| {
+                self.local_task_by_thread_id(task_id)
+                    .map(|link| link.local_task_id)
+            })
             .unwrap_or_else(|| task_id.to_owned())
     }
 

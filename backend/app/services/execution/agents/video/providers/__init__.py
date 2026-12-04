@@ -31,7 +31,7 @@ def get_video_provider(
     if protocol == "seedance":
         from .seedance import SeedanceProvider
 
-        video_config = dict(model_config.get("videoConfig", {}))
+        video_config = dict(model_config.get("videoConfig") or {})
         resolved_model = (
             model_config.get("model_id")
             or video_config.get("model")

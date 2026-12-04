@@ -428,7 +428,7 @@ pub(crate) fn restore_origin(request: &mut ExecutionRequest, runtime_handle: &Va
                 .extra
                 .insert("cloudProjectId".into(), project.clone());
         }
-    } else if !request.extra.contains_key("origin") {
+    } else if request.extra.get("origin").is_none_or(Value::is_null) {
         request.extra.insert("origin".into(), stored_origin.clone());
     }
 }
@@ -458,11 +458,44 @@ pub(crate) enum ExternalWorkKind {
 }
 
 pub(crate) fn external_work_kind(request: &ExecutionRequest) -> Option<ExternalWorkKind> {
-    if request.extra.contains_key("standInDelegation") || scheduled_continuation(request).is_some()
-    {
+    external_work_kind_from_origin(
+        request.extra.get("origin"),
+        request.extra.contains_key("standInDelegation")
+            || scheduled_continuation(request).is_some(),
+    )
+}
+
+pub(crate) fn saved_execution_origin(runtime_handle: &Value) -> (Option<&Value>, bool) {
+    let execution = runtime_handle
+        .get("executionRequest")
+        .or_else(|| runtime_handle.get("execution_request"));
+    let stored = runtime_origin(runtime_handle);
+    let origin = if immutable_execution_origin(runtime_handle) {
+        stored
+    } else {
+        execution
+            .and_then(|value| value.get("origin"))
+            .filter(|origin| !origin.is_null())
+            .or(stored)
+    };
+    let delegated_or_scheduled = runtime_handle
+        .pointer("/executionRequest/standInDelegation")
+        .is_some()
+        || execution.is_some_and(|value| {
+            value.get("standInDelegation").is_some()
+                || value.pointer("/standInSchedule/continuation") == Some(&Value::Bool(true))
+        });
+    (origin, delegated_or_scheduled)
+}
+
+pub(crate) fn external_work_kind_from_origin(
+    origin: Option<&Value>,
+    delegated_or_scheduled: bool,
+) -> Option<ExternalWorkKind> {
+    if delegated_or_scheduled {
         return Some(ExternalWorkKind::Message);
     }
-    let origin = request.extra.get("origin")?;
+    let origin = origin?;
     if matches!(
         origin["type"].as_str(),
         Some("dingtalk_work" | "connection_work" | "stand_in_coordinator" | "stand_in_task")
@@ -1292,6 +1325,26 @@ mod tests {
         assert_eq!(
             request.extra.get("origin"),
             Some(&json!({"type": "project_automation", "run_id": "run-1"}))
+        );
+    }
+
+    #[test]
+    fn null_saved_origin_preserves_the_scheduled_conversation_restriction() {
+        let handle = json!({
+            "origin": {"type": "stand_in_schedule"},
+            "executionRequest": {"origin": null}
+        });
+        let (origin, delegated) = saved_execution_origin(&handle);
+        assert_eq!(
+            external_work_kind_from_origin(origin, delegated),
+            Some(ExternalWorkKind::Message)
+        );
+        let mut request = ExecutionRequest::default();
+        request.extra.insert("origin".to_owned(), Value::Null);
+        restore_origin(&mut request, &handle);
+        assert_eq!(
+            external_work_kind(&request),
+            Some(ExternalWorkKind::Message)
         );
     }
 

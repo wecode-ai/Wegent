@@ -17,6 +17,9 @@ import { DEFAULT_STEP_TIMEOUT_MS, fetchJson, resultDir } from '../modules/shared
 import { TransportFaultProxy } from '../modules/transport-fault-proxy.mjs'
 import { signInDesktopCloud } from '../modules/desktop-cloud-login.mjs'
 import { createZipFixture } from '../modules/zip-fixtures.mjs'
+import { verifyAccountConnectionRelease } from '../modules/account-connection-release.mjs'
+import { prepareCloudConnectionExecutor } from '../modules/stand-in-cloud-dingtalk.mjs'
+import { createCloudTemporaryConnectionStory } from '../modules/cloud-temporary-connection.mjs'
 import {
   accountPlugin,
   assertInstallButton,
@@ -282,12 +285,17 @@ async function verifyBundledMarketplaceInstall(control, timeoutMs) {
 // Extend the CI-covered installation checkpoint without changing its existing assertions.
 export function createDesktopScenario(options) {
   const toggle = createToggleScenario(options)
+  const temporaryConnections = createCloudTemporaryConnectionStory(options)
   let cloud
   let apiProxy
   const publicationDeletion = {}
   const installedDeletion = {}
   return {
     ...toggle,
+    prepareRemoteExecutor: binary => prepareCloudConnectionExecutor(binary, resultDir),
+    async handleHttp(...args) {
+      return (await temporaryConnections.handleHttp(...args)) || toggle.handleHttp(...args)
+    },
     appEnvironment: {
       ...toggle.appEnvironment,
       WEWORK_E2E_OPEN_DIALOG_PATH: authorPluginImportPath,
@@ -345,6 +353,14 @@ export function createDesktopScenario(options) {
           visibility
         )
       }
+      await verifyAccountConnectionRelease(
+        control,
+        cloud,
+        (...args) => personalPluginRequest(cloud, ...args),
+        join(resultDir, 'account-connection-releases'),
+        options.uiTimeoutMs
+      )
+      await temporaryConnections.verify(control, cloud)
       await verifyPersonalPluginVersionSubmission({
         cloudEnvironment: cloud,
         control,

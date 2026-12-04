@@ -8,6 +8,35 @@
 use super::*;
 use serde_json::json;
 
+#[test]
+fn sync_query_matches_python_validation_result() {
+    use brz_http_server::{EphemeralBytesArena, IntoHttpError, ResponseBody, StatusCode};
+
+    assert_eq!(
+        sync_query(Some("  desktop  "), Ok(false)).unwrap(),
+        "desktop"
+    );
+    let response = sync_query(None, Err("invalid"))
+        .unwrap_err()
+        .into_http_error(&EphemeralBytesArena::new(1024));
+    assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    let ResponseBody::Arena(body) = response.body() else {
+        panic!("expected JSON validation response");
+    };
+    let invalid_flag = json!({
+        "type": "bool_parsing", "loc": ["query", "reconcile"],
+        "msg": "Input should be a valid boolean, unable to interpret input", "input": "invalid",
+    });
+    assert_eq!(
+        serde_json::from_slice::<Value>(body.as_ref()).unwrap(),
+        json!({
+            "error_code": 422,
+            "detail": "Request parameter validation failed",
+            "errors": [invalid_flag, {"type":"missing","loc":["query","device_id"],"msg":"Field required","input":null}, invalid_flag],
+        })
+    );
+}
+
 /// The reconcile request-session transaction is read-only and must end by
 /// rolling back, reproducing the source's `db.close()`. The sentinel error
 /// is distinguishable from a real failure only by this exact reason.

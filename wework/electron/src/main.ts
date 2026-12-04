@@ -7,6 +7,14 @@ import {
   normalizeLocalProxyUrl,
 } from './shared/local-proxy-config.js'
 import { readNativeDialogCopy } from './host/native-dialog-copy.js'
+import {
+  approveTemporaryConnectionPackage,
+  listTemporaryConnectionApprovals,
+  prepareConnectionPluginPackage,
+  restoreTemporaryConnectionPackage,
+  revokeTemporaryConnectionApproval,
+  saveTemporaryConnectionApproval,
+} from './host/connection-plugin-package.js'
 import { confirmCoreDshPluginInstall } from './host/core-dsh-plugin-approval.js'
 import './host/process-output-bootstrap.js'
 import { MCP_APP_SCHEME } from './host/mcp-app-documents.js'
@@ -2690,6 +2698,15 @@ function downloadsDirectory(): string {
   )
 }
 
+async function requireTemporaryConnectionAccount(expected: string): Promise<void> {
+  const current = await desktopRuntime?.requestExecutor<{ accountKey: string }>(
+    'runtime.connections.packages',
+    { accountOnly: true }
+  )
+  if (current?.accountKey !== expected)
+    throw new Error('Temporary connection approval account changed')
+}
+
 async function configureDesktopRuntime(): Promise<void> {
   if (desktopRuntime) return
   await rendererStorage?.validate()
@@ -2885,6 +2902,16 @@ async function configureDesktopRuntime(): Promise<void> {
     projectRoot: process.env.WEWORK_PLUGIN_DEVELOPMENT_ROOT?.trim() || null,
     registryDirectory: desktopControlRegistryDirectory(),
     window: () => mainWindow,
+    installPlugin: async projectRoot => {
+      if (!desktopRuntime) throw new Error('Desktop runtime is unavailable')
+      const { target, ...identity } = await prepareConnectionPluginPackage(
+        projectRoot,
+        join(app.getPath('userData'), 'connection-packages')
+      )
+      await desktopRuntime.installCoreDshPlugin(target, identity)
+      scheduleCoreDshRestart()
+      return identity
+    },
     smartApps: () => smartApps,
     ensurePython: pythonRuntimeEnabled
       ? async () => (await managedPythonRuntime()).ensure()
@@ -3018,6 +3045,55 @@ async function configureDesktopRuntime(): Promise<void> {
             environment.WEGENT_EXECUTOR_HOME?.trim() || join(app.getPath('home'), '.wework'),
           processExplorer: processExplorerService,
           appshots: appshots ?? undefined,
+          confirmRemoteTemporaryConnection: spec =>
+            confirmCoreDshPluginInstall(
+              { action: 'temporary', spec },
+              mainWindow,
+              nativeDialogLanguage
+            ),
+          approveTemporaryConnection: async (source, scope, account) => {
+            await requireTemporaryConnectionAccount(account)
+            const cache = join(app.getPath('userData'), 'connection-packages')
+            const approved = await approveTemporaryConnectionPackage(source, cache, identity =>
+              confirmCoreDshPluginInstall(
+                {
+                  action: 'temporary',
+                  spec: `${identity.name}@${identity.version} SHA-256 ${identity.sha256} (${scope})`,
+                },
+                mainWindow,
+                nativeDialogLanguage
+              )
+            )
+            try {
+              await requireTemporaryConnectionAccount(account)
+              const newReceipt = await saveTemporaryConnectionApproval(
+                cache,
+                account,
+                scope,
+                approved
+              )
+              return { ...approved, newReceipt }
+            } catch (error) {
+              await rm(approved.home, { recursive: true, force: true })
+              throw error
+            }
+          },
+          temporaryConnectionApproval: async (action, scope, account, digest) => {
+            await requireTemporaryConnectionAccount(account)
+            const cache = join(app.getPath('userData'), 'connection-packages')
+            if (action === 'list') return listTemporaryConnectionApprovals(cache, account, scope)
+            if (digest === undefined) throw new Error('Missing temporary connection SHA-256')
+            if (action === 'revoke')
+              return revokeTemporaryConnectionApproval(cache, account, scope, digest)
+            const restored = await restoreTemporaryConnectionPackage(cache, account, scope, digest)
+            try {
+              await requireTemporaryConnectionAccount(account)
+              return restored
+            } catch (error) {
+              await rm(restored.home, { recursive: true, force: true })
+              throw error
+            }
+          },
           coreDshPlugins: () => desktopRuntime,
           pluginDevelopment: () =>
             pluginDevelopment
