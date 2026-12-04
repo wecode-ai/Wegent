@@ -18,7 +18,6 @@
   "order": 183000,
   "paths": [
     "wework/e2e/desktop/modules/cloud-attachment-flow.mjs",
-    "wework/e2e/desktop/modules/conversation-menu-flow.mjs",
     "wework/e2e/desktop/modules/conversation-menu-mutations.mjs",
     "wework/e2e/desktop/modules/workspace-path-mentions.mjs",
     "wework/e2e/desktop/modules/temporary-chat-file-preview.mjs",

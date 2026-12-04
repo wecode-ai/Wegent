@@ -24,7 +24,8 @@ def test_cp01_no_new_database_columns_or_pending_migration(test_db):
         LoopNode.__table__.columns.keys()
     )
     scripts = ScriptDirectory.from_config(Config("alembic.ini"))
-    assert scripts.get_heads() == ["d91c4a7e2b50"]
+    # The runtime task address index leaves the permission schema unchanged.
+    assert scripts.get_heads() == ["f49df4b74c7d"]
 
 
 def test_cp01_new_project_preserves_v1_containment(test_db, scope):
