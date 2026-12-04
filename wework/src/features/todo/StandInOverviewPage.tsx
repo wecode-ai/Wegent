@@ -432,16 +432,18 @@ export function StandInOverviewPage({
   const role =
     roleLocations?.find(entry => entry.role.id === roleId && entry.deviceId === deviceId)?.role ??
     state.draft?.roles.find(value => value.id === roleId)
-  const visibleInbox = inbox.items.filter(work => work.messageCount > 0 || work.task)
+  const activityRoleId = roleId ?? '@primary'
+  const roleInbox = inbox.items.filter(
+    work => work.roleId === activityRoleId && (work.messageCount > 0 || work.task)
+  )
   const items = mergeStandInWorkItems(taskReminderItems, inbox.items, deviceId, props.projects)
     .filter(
       item =>
-        standInWorkRole(item) !== null &&
+        standInWorkRole(item) === activityRoleId &&
         (item.address.deviceId === deviceId ||
           (roleId &&
             role?.previousExecutionDevices?.includes(item.address.deviceId) &&
-            standInOrigin(item)?.userId === props.userId &&
-            standInWorkRole(item) === roleId))
+            standInOrigin(item)?.userId === props.userId))
     )
     .sort((a, b) => standInState(b).updatedAt.localeCompare(standInState(a).updatedAt))
   const identityTaskId = standInConversationTaskId(props.userId, roleId)
@@ -457,7 +459,6 @@ export function StandInOverviewPage({
         isStandInConversationInstance(item.task, identityTaskId)
     )?.address.taskId ?? identityTaskId
   const roleItems = items.filter(item => {
-    if (roleId && standInWorkRole(item) !== roleId) return false
     const origin = item.task.runtimeHandle?.origin as
       | { roleDelegation?: { ancestors?: string[] } }
       | undefined
@@ -740,7 +741,7 @@ export function StandInOverviewPage({
                   ?.inboxStatus
             )}
             activeDelegations={activeBranches}
-            inbox={visibleInbox}
+            inbox={roleInbox}
             sourceErrors={inbox.sourceErrors}
             overviewError={overviewError}
             processingError={processingError}
@@ -970,7 +971,7 @@ export function StandInOverviewPage({
                     ? undefined
                     : {
                         items: roleItems,
-                        inbox: visibleInbox,
+                        inbox: roleInbox,
                         onAllActivity: () => setReview('work'),
                       }
                 }
@@ -1107,7 +1108,7 @@ export function StandInOverviewPage({
           <StandInWorkList
             active={active && review === 'work'}
             items={roleItems}
-            inbox={roleId ? visibleInbox.filter(work => work.roleId === roleId) : visibleInbox}
+            inbox={roleInbox}
             api={api}
             userId={props.userId}
             deviceId={deviceId}
