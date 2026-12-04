@@ -343,19 +343,35 @@ async function createIssue(
 async function verifyIssueTags(control, request, issue, uiTimeoutMs) {
   const tag = `验收标签-${process.pid}`
   const temporaryTag = `临时标签-${process.pid}`
-  const trigger = scoped('[data-testid="cloud-todo-more-properties"]')
+  const add = scoped('[data-testid="issue-add-content"]')
+  const popup = '[data-testid="issue-add-content-menu"]'
   const metadata = scoped('[data-testid="issue-primary-metadata"]')
-  const properties = scoped('[data-testid="cloud-todo-more-properties-popover"]')
+  const properties = `${popup} [data-testid="cloud-todo-more-properties-popover"]`
   const input = `${metadata} [data-testid="cloud-todo-detail-tag-input"]`
   const chip = `${metadata} [data-testid="cloud-todo-detail-tag-tag-${tag}"]`
   const title = scoped('[data-testid="cloud-todo-detail-title"]')
-  const assertCollapsed = async () => {
-    await control.command('waitFor', properties, { visible: false, timeoutMs: uiTimeoutMs })
-    await control.command('waitFor', input, { visible: true, timeoutMs: uiTimeoutMs })
-    assert.equal(
-      await control.command('getAttribute', trigger, { value: 'aria-expanded' }),
-      'false'
+  const setAddMenuOpen = async open => {
+    await control.command('click', add)
+    await control.command('waitFor', `${add}[aria-expanded="${open}"]`, {
+      visible: true,
+      timeoutMs: uiTimeoutMs,
+    })
+    if (open) {
+      await control.command('waitFor', `${properties} [data-testid="cloud-todo-detail-parent"]`, {
+        visible: true,
+        timeoutMs: uiTimeoutMs,
+      })
+    }
+  }
+  const assertAddMenuClosed = async () => {
+    await waitForValue(
+      () => control.command('getElementCount', properties, { visible: true }),
+      value => Number(value) === 0,
+      'The closed Add menu must hide its properties',
+      uiTimeoutMs
     )
+    await control.command('waitFor', input, { visible: true, timeoutMs: uiTimeoutMs })
+    assert.equal(await control.command('getAttribute', add, { value: 'aria-expanded' }), 'false')
     assert.equal(
       Number(
         await control.command('getElementCount', scoped('[data-testid="cloud-todo-detail-title"]'))
@@ -365,7 +381,7 @@ async function verifyIssueTags(control, request, issue, uiTimeoutMs) {
   }
   // The list API can observe the new row before the create request finishes.
   await control.command('waitFor', input, { visible: true, timeoutMs: uiTimeoutMs })
-  await assertCollapsed()
+  await assertAddMenuClosed()
   assert.equal(
     await control.command('getComputedStyleValue', input, { value: 'opacity' }),
     '1',
@@ -377,12 +393,11 @@ async function verifyIssueTags(control, request, issue, uiTimeoutMs) {
   await control.command('focus', title)
   await control.command('waitFor', `${title}:focus`)
   await control.command('pointerClick', title)
-  await assertCollapsed()
-  await control.command('click', trigger)
-  await control.command('waitFor', properties, { visible: true, timeoutMs: uiTimeoutMs })
+  await assertAddMenuClosed()
+  await setAddMenuOpen(true)
   await control.command('waitFor', input, { visible: true, timeoutMs: uiTimeoutMs })
-  await control.command('click', trigger)
-  await assertCollapsed()
+  await setAddMenuOpen(false)
+  await assertAddMenuClosed()
   await control.command('waitFor', chip, { visible: true, timeoutMs: uiTimeoutMs })
   await control.command('fill', input, { value: tag })
   await control.command('press', input, { key: 'Enter' })
@@ -394,21 +409,20 @@ async function verifyIssueTags(control, request, issue, uiTimeoutMs) {
     `${metadata} [data-testid="cloud-todo-detail-tag-tag-remove-${temporaryTag}"]`
   )
   await control.command('pointerClick', scoped('[data-testid="cloud-todo-detail-title"]'))
-  await assertCollapsed()
+  await assertAddMenuClosed()
   await control.command('waitFor', chip, { visible: true, timeoutMs: uiTimeoutMs })
   await control.command('pointerClick', scoped('[data-testid="cloud-todo-detail-title"]'))
-  await assertCollapsed()
+  await assertAddMenuClosed()
   const updated = await waitForValue(
     () => request(`/api/v1/loop-items/${issue.id}`),
     value => value.tags?.length === 1 && value.tags[0] === tag,
     'Issue tags were not persisted after adding, deduplicating and removing tags',
     uiTimeoutMs
   )
-  await control.command('click', trigger)
-  await control.command('waitFor', properties, { visible: true, timeoutMs: uiTimeoutMs })
+  await setAddMenuOpen(true)
   await control.command('waitFor', chip, { visible: true, timeoutMs: uiTimeoutMs })
-  await control.command('click', trigger)
-  await assertCollapsed()
+  await setAddMenuOpen(false)
+  await assertAddMenuClosed()
   return updated
 }
 

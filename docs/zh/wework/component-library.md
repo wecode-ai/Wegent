@@ -94,6 +94,7 @@ Composer 上下文行使用 `ComposerContextButton`，选值时使用 `SelectFie
 | Storybook 分组                   | 检查行为                                       |
 | -------------------------------- | ---------------------------------------------- |
 | Business/IssueOwnerPicker        | 未分配、人员选择和禁用分配                     |
+| Business/IssueDetail             | 按宽度排列动态、按需添加内容、子任务进度和只读详情 |
 | Business/MemberSearchPicker      | 搜索、多选、加载、目录失败和保存中             |
 | Business/ProjectAgentPicker      | 智能体选择、空目录、加载、失败和保存中禁用操作 |
 | Business/GroupParticipantsEditor | 负责人、成员、职责和只读名单                   |

@@ -52,8 +52,14 @@ projectTest(
 
     await page.goto(path)
     await page.getByTestId(`cloud-todo-card-${issueId}`).click()
-    await page.getByTestId('cloud-todo-more-properties').click()
-    await page.getByTestId('cloud-todo-assignment-chain-trigger').click()
+    const openAssignmentHistory = async () => {
+      await page.getByTestId('issue-add-content').click()
+      await page
+        .getByTestId('issue-add-content-menu')
+        .getByTestId('cloud-todo-assignment-chain-trigger')
+        .click()
+    }
+    await openAssignmentHistory()
     const automatedRow = page
       .getByTestId('cloud-todo-assignment-chain-popover')
       .locator('.issue-assignment-history-route')
@@ -79,8 +85,7 @@ projectTest(
     })
     await page.reload()
     await expect(page.getByTestId('collaboration-issue-detail')).toBeVisible()
-    await page.getByTestId('cloud-todo-more-properties').click()
-    await page.getByTestId('cloud-todo-assignment-chain-trigger').click()
+    await openAssignmentHistory()
     const actors = page
       .getByTestId('cloud-todo-assignment-chain-popover')
       .locator('.issue-assignment-history-route > span:first-child')

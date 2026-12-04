@@ -151,6 +151,7 @@
 }
 
 .task-detail-workspace-layout {
+  container: issue-detail / inline-size;
   grid-template-columns: minmax(0, 1fr);
 }
 
@@ -313,10 +314,6 @@
     min-width: 420px;
   }
 
-  .task-detail-workspace-layout {
-    grid-template-columns: minmax(0, 1fr);
-  }
-
   @keyframes task-conversation-workspace-panel-enter {
     from {
       opacity: 0;
@@ -378,10 +375,6 @@
     display: none;
   }
 
-  .task-detail-workspace-layout {
-    grid-template-columns: minmax(0, 1fr);
-    grid-template-rows: minmax(0, 1fr) auto;
-  }
 }
 
 .task-detail-left {
@@ -484,13 +477,6 @@
   font-size: var(--text-xs);
 }
 
-.task-detail-workspace-description {
-  border: 1px solid rgb(var(--color-border));
-  border-radius: 10px;
-  background: transparent;
-  padding: 10px 12px 8px;
-}
-
 .task-detail-content-readonly {
   cursor: default;
 }
@@ -507,46 +493,6 @@
 
 .task-detail-workspace-panel .task-detail-title.task-detail-content-clickable {
   border-radius: 6px;
-}
-
-.task-detail-workspace-description.task-detail-content-readonly {
-  margin-top: 4px;
-}
-
-:where(html:not([data-input-modality='pointer'])) .task-detail-workspace-description:focus-within {
-  border-color: rgb(var(--color-focus) / 70%);
-}
-
-.task-detail-workspace-description .task-detail-description-readonly {
-  min-height: 0;
-  max-height: none;
-  overflow: visible;
-  resize: none;
-  border: 0;
-  padding: 0;
-  color: rgb(var(--color-text-secondary));
-  line-height: 1.75;
-}
-
-.task-detail-workspace-description.task-detail-content-readonly .task-description-editor,
-.task-detail-workspace-description.task-detail-content-readonly .bn-container,
-.task-detail-workspace-description.task-detail-content-readonly .bn-editor {
-  min-height: 0 !important;
-  border: 0 !important;
-  background: transparent !important;
-  box-shadow: none !important;
-}
-
-.task-detail-workspace-description.task-detail-content-readonly .bn-editor {
-  padding: 0 !important;
-  color: rgb(var(--color-text-secondary));
-  line-height: 1.75;
-}
-
-.task-detail-workspace-description.task-detail-content-readonly
-  .task-detail-desc.is-collapsed::after,
-.task-detail-workspace-description.task-detail-content-readonly .task-detail-desc-hint {
-  display: none;
 }
 
 .task-detail-context-attachments {
@@ -648,7 +594,7 @@
   margin-top: 8px;
   border-bottom: 0;
   grid-template-columns: minmax(0, 1fr) auto;
-  gap: 8px;
+  gap: 4px 8px;
 }
 
 .task-detail-property-grid {
@@ -710,20 +656,15 @@
   display: none;
 }
 
-.task-detail-primary-metadata,
-.task-detail-expanded-properties {
-  grid-column: 1 / -1;
-  min-width: 0;
-}
-
 .task-detail-primary-metadata {
+  grid-column: 1 / -1;
   display: grid;
+  min-width: 0;
   grid-template-columns: max-content minmax(0, 1fr);
   gap: 8px 12px;
 }
 
-.task-detail-primary-metadata .task-detail-rail-key,
-.task-detail-expanded-properties .task-detail-rail-key {
+.task-detail-primary-metadata .task-detail-rail-key {
   width: auto;
   min-width: 3em;
   flex-shrink: 0;
@@ -732,34 +673,31 @@
   line-height: inherit;
 }
 
-.task-detail-primary-metadata .task-detail-rail-prop,
-.task-detail-expanded-properties .task-detail-rail-prop {
+.task-detail-primary-metadata .task-detail-rail-prop {
+  display: grid;
   min-height: 36px;
+  grid-column: 1 / -1;
+  grid-template-columns: subgrid;
   gap: 12px;
   padding: 0;
 }
 
-.task-detail-primary-metadata .task-detail-rail-prop {
-  display: grid;
-  grid-column: 1 / -1;
-  grid-template-columns: subgrid;
-}
-
-.task-detail-primary-metadata .task-detail-rail-value,
-.task-detail-expanded-properties .task-detail-rail-value {
+.task-detail-primary-metadata .task-detail-rail-value {
   font-size: inherit;
   font-weight: 500;
   line-height: inherit;
 }
 
-.task-detail-primary-metadata .task-detail-rail-value-content,
-.task-detail-expanded-properties .task-detail-rail-value-content {
+.task-detail-primary-metadata .task-detail-rail-value-content {
   min-height: 30px;
   padding: 0 8px;
 }
 
 .task-detail-primary-metadata .task-detail-tag-editor input {
+  width: 10rem;
+  max-width: 100%;
   min-height: 30px;
+  flex: 0 1 auto;
   font-size: inherit;
   line-height: inherit;
 }
@@ -784,9 +722,7 @@
 
   .task-detail-property,
   .task-detail-primary-metadata .task-detail-rail-prop,
-  .task-detail-expanded-properties .task-detail-rail-prop,
   .task-detail-primary-metadata .task-detail-rail-value-content,
-  .task-detail-expanded-properties .task-detail-rail-value-content,
   .task-detail-primary-metadata .task-detail-tag-editor input {
     min-height: 44px;
   }
@@ -1137,138 +1073,7 @@
   }
 }
 
-.task-detail-workspace-description .task-detail-desc {
-  min-height: 0;
-}
-
-.task-detail-workspace-description .task-description-editor,
-.task-detail-workspace-description .bn-container,
-.task-detail-workspace-description .bn-editor {
-  min-height: 0;
-}
-
-.task-detail-workspace-description .task-detail-desc.is-collapsed {
-  display: block;
-  position: relative;
-}
-
-.task-detail-workspace-description .task-detail-desc.is-collapsed .bn-editor {
-  max-height: calc(var(--text-base) * 1.75 * 2 + 6px);
-  overflow: hidden;
-  color: rgb(var(--color-text-secondary));
-}
-
-.task-detail-workspace-description
-  .task-detail-desc.is-collapsed
-  .bn-editor
-  [data-content-type='heading'] {
-  padding-block: 0;
-  font-size: var(--text-base);
-  line-height: 1.75;
-}
-
-.task-detail-workspace-description
-  .task-detail-desc.is-collapsed
-  .bn-editor
-  [data-content-type='heading']
-  .bn-inline-content {
-  margin-block: 0;
-  font-size: inherit;
-  line-height: inherit;
-  font-weight: 500;
-}
-
-.task-detail-workspace-description
-  .task-detail-desc.is-collapsed[data-repeated-heading='true']
-  .bn-editor
-  > .bn-block-group
-  > .bn-block-outer:first-child:has([data-content-type='heading']) {
-  display: none;
-}
-
-.task-detail-workspace-description .task-detail-desc.is-collapsed textarea {
-  color: rgb(var(--color-text-secondary));
-  min-height: calc(var(--text-base) * 1.75);
-  max-height: calc(var(--text-base) * 1.75 * 2 + 4px);
-  overflow: hidden;
-  resize: none;
-  field-sizing: content;
-}
-
-.task-detail-workspace-description .task-detail-desc-toggle {
-  width: auto;
-  justify-content: flex-start;
-  gap: 4px;
-  margin-top: 0;
-  padding: 4px 0;
-  font-size: var(--text-xs);
-}
-
-.task-detail-workspace-description .task-detail-desc-footer {
-  display: flex;
-  flex-wrap: wrap;
-  min-height: 28px;
-  align-items: center;
-  gap: 12px;
-}
-
-.task-detail-workspace-description .task-detail-desc-hint {
-  flex: 1 1 240px;
-  min-width: 0;
-  margin: 0;
-}
-
-.task-detail-workspace-description .task-detail-desc-actions {
-  display: inline-flex;
-  flex: 0 0 auto;
-  align-items: center;
-  gap: 8px;
-  margin-left: auto;
-  white-space: nowrap;
-}
-
-.task-detail-workspace-description .task-detail-desc-actions > button {
-  flex: none;
-  white-space: nowrap;
-  min-height: 28px;
-  border-radius: 8px;
-  padding: 0 10px;
-  color: rgb(var(--color-text-secondary));
-  font-size: var(--text-xs);
-  font-weight: 500;
-}
-
-.task-detail-workspace-description .task-detail-desc-actions > button:hover:not(:disabled) {
-  background: rgb(var(--color-bg-muted));
-  color: rgb(var(--color-text-primary));
-}
-
-.task-detail-workspace-description .task-detail-desc-actions > button.task-detail-assignment-save {
-  color: rgb(var(--color-bg-base));
-  background: rgb(var(--color-text-primary));
-}
-
-.task-detail-workspace-description
-  .task-detail-desc-actions
-  > button.task-detail-assignment-save:hover:not(:disabled) {
-  color: rgb(var(--color-bg-base));
-  background: rgb(var(--color-text-primary));
-  opacity: 0.9;
-}
-
-.task-detail-workspace-description .task-detail-desc-actions > button:disabled {
-  cursor: default;
-  opacity: 0.45;
-}
-
-@media (max-width: 767px) {
-  .task-detail-workspace-description .task-detail-desc-actions > button {
-    min-height: 44px;
-  }
-}
-
-.task-detail-workspace-section,
-.task-detail-workspace-properties {
+.task-detail-workspace-section {
   margin-top: 20px;
 }
 
@@ -1352,62 +1157,11 @@
   text-decoration: line-through;
 }
 
-.task-detail-workspace-properties-toggle {
-  display: inline-flex;
-  width: fit-content;
-  min-height: 28px;
-  align-items: center;
-  gap: 6px;
-  margin-left: -6px;
-  padding: 4px 6px;
-  border-radius: 6px;
-  color: rgb(var(--color-text-secondary));
-  font-size: var(--text-sm);
-  font-weight: inherit;
-  cursor: pointer;
-  border: 0;
-  background: transparent;
-}
-
-.task-detail-workspace-properties-toggle:hover {
-  color: rgb(var(--color-text-primary));
-  background: rgb(var(--color-bg-muted));
-}
-
-.task-detail-expanded-properties .task-detail-workspace-properties {
-  margin-top: 8px;
-}
-
-@media (max-width: 767px) {
-  .task-detail-workspace-properties-toggle {
-    min-height: 44px;
-  }
-}
-
-.task-detail-workspace-properties-grid {
-  display: grid;
-}
-
-.task-detail-workspace-tag,
 .task-detail-workspace-tags {
   display: inline-flex;
   align-items: center;
-}
-
-.task-detail-workspace-tags {
   flex-wrap: wrap;
   gap: 6px;
-}
-
-.task-detail-workspace-tag {
-  min-height: 22px;
-  gap: 4px;
-  border-radius: 999px;
-  padding: 2px 9px;
-  color: rgb(var(--color-text-secondary));
-  background: rgb(var(--color-bg-muted));
-  font-size: var(--text-xs);
-  white-space: nowrap;
 }
 
 .task-detail-create-options:has(> :not(:empty)) {
@@ -1424,19 +1178,8 @@
   border-radius: 4px;
 }
 
-.task-detail-workspace-tag button:hover {
-  color: rgb(var(--color-focus));
-}
-
 .task-detail-workspace-layout .task-detail-rail-value > .pointer-events-none {
   display: none;
-}
-
-.task-detail-workspace-properties-grid [data-testid='cloud-todo-add-collaborator'] {
-  width: 20px;
-  height: 20px;
-  border-style: dashed;
-  background: transparent;
 }
 
 .issue-workflow-stages {
@@ -3822,9 +3565,7 @@
 
 @media (max-width: 767px) {
   .task-detail-primary-metadata .task-detail-rail-value,
-  .task-detail-expanded-properties .task-detail-rail-value,
   .task-detail-primary-metadata .task-detail-rail-value-content,
-  .task-detail-expanded-properties .task-detail-rail-value-content,
   .task-detail-left .task-detail-pill,
   .task-detail-workspace-description .task-detail-desc-toggle {
     min-height: 44px;

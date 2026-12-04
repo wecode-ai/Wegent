@@ -369,7 +369,9 @@ export function createIssueDetailProperties(model: IssueDetailModel) {
           ? 'disabled:cursor-default disabled:opacity-100 disabled:[&_svg]:hidden'
           : overlayControlClass
       }
-      triggerContent={workspacePanel ? <span className="truncate">{priorityLabel}</span> : undefined}
+      triggerContent={
+        workspacePanel ? <span className="truncate">{priorityLabel}</span> : undefined
+      }
       labels={priorityLabels}
     />
   )
@@ -518,6 +520,11 @@ export function createIssueDetailProperties(model: IssueDetailModel) {
     saveWithoutNotification: t('todo.save_without_notification', '仅保存不通知'),
     options: t('todo.save_options', '保存选项'),
   }
+  const parentLabel = parentItem
+    ? `${parentItem.id} · ${parentItem.title}`
+    : isCreate
+      ? t('todo.top_level_issue', '顶层任务')
+      : t('todo.no_parent_issue', '无父任务')
   const parentSelect = (
     <SearchableSelect
       testId={isCreate ? 'cloud-todo-create-parent' : 'cloud-todo-detail-parent'}
@@ -525,7 +532,17 @@ export function createIssueDetailProperties(model: IssueDetailModel) {
       value={parentId}
       onChange={value => changeProperty('parentId', value)}
       disabled={!editable}
-      className={overlayControlClass}
+      appearance={workspacePanel ? 'property' : undefined}
+      density={workspacePanel ? 'compact' : undefined}
+      className={workspacePanel ? 'w-full' : overlayControlClass}
+      triggerContent={
+        workspacePanel ? (
+          <>
+            <span className="min-w-0 flex-1 truncate">{parentLabel}</span>
+            <ChevronDown aria-hidden="true" className="h-3.5 w-3.5 shrink-0 text-text-muted" />
+          </>
+        ) : undefined
+      }
       searchPlaceholder={t('todo.search_parent_issue', '搜索父任务')}
       emptyLabel={t('todo.no_matching_parent_issue', '没有匹配的父任务')}
       options={[
@@ -647,11 +664,6 @@ export function createIssueDetailProperties(model: IssueDetailModel) {
       removeLabel={tag => t('todo.remove_name', '删除 {{name}}', { name: tag })}
     />
   )
-  const parentLabel = parentItem
-    ? `${parentItem.id} · ${parentItem.title}`
-    : isCreate
-      ? t('todo.top_level_issue', '顶层任务')
-      : t('todo.no_parent_issue', '无父任务')
   const parentChip = (
     <span className={propChipClass}>
       <ListTodo className="h-3.5 w-3.5 text-text-muted" />
@@ -682,7 +694,7 @@ export function createIssueDetailProperties(model: IssueDetailModel) {
       {scheduleRangeControl(cn(propChipClass, !startDate && !dueDate && 'text-text-secondary'))}
     </>
   )
-  // Participants and tags remain visible; secondary metadata can be expanded inline.
+  // Participants and tags stay beside the title; secondary properties live in the Add popover.
   const resourceParticipants = Boolean(item?.resource_participants?.length) && (
     <div className="my-2 flex flex-wrap gap-2" data-testid="issue-resource-participants">
       {item?.resource_participants?.map(resource => (
@@ -796,43 +808,42 @@ export function createIssueDetailProperties(model: IssueDetailModel) {
   const workspaceProperties =
     workspacePanel && item && (item.cloud_project_id || commentActions?.boardName) ? (
       <section
-        className="task-detail-workspace-properties"
+        aria-label={t('todo.more_properties', '更多信息')}
+        className="task-detail-add-properties grid"
         data-testid="cloud-todo-current-assignment"
       >
-        <div className="task-detail-workspace-properties-grid">
-          {item.cloud_project_id ? (
-            <RailProp label={t('todo.parent_issue', '父任务')} control={parentSelect}>
-              <span className="task-detail-workspace-tag">{parentLabel}</span>
-            </RailProp>
-          ) : null}
-          {commentActions?.boardName ? (
-            <RailProp label={t('todo.comment_board_position')} clickable={false} wrapValue>
-              <span
-                data-testid="issue-current-board-position"
-                className="flex min-w-0 flex-col gap-1"
-              >
-                <span className="text-xs text-text-secondary">{commentActions.boardName}</span>
-                <span>
-                  {commentActions.currentColumns.join(' · ') || t('todo.comment_board_unmatched')}
-                </span>
+        {item.cloud_project_id ? (
+          <RailProp label={t('todo.parent_issue', '父任务')} wrapValue>
+            {parentSelect}
+          </RailProp>
+        ) : null}
+        {commentActions?.boardName ? (
+          <RailProp label={t('todo.comment_board_position')} clickable={false} wrapValue>
+            <span
+              data-testid="issue-current-board-position"
+              className="flex min-w-0 flex-col gap-1 [overflow-wrap:anywhere]"
+            >
+              <span className="text-xs text-text-secondary">{commentActions.boardName}</span>
+              <span>
+                {commentActions.currentColumns.join(' · ') || t('todo.comment_board_unmatched')}
               </span>
+            </span>
+          </RailProp>
+        ) : null}
+        {showAssignee && item.cloud_project_id ? (
+          item.assignment_history?.length ? (
+            <IssueAssignmentHistoryDisclosure
+              key={item.id}
+              entries={item.assignment_history}
+              memberName={userId => memberNameById(projectMembers, userId)}
+              translate={t}
+            />
+          ) : (
+            <RailProp label={t('todo.assignment', '指派')} clickable={false}>
+              <span className="text-text-secondary">{t('todo.none', '暂无')}</span>
             </RailProp>
-          ) : null}
-          {showAssignee && item.cloud_project_id ? (
-            item.assignment_history?.length ? (
-              <IssueAssignmentHistoryDisclosure
-                key={item.id}
-                entries={item.assignment_history}
-                memberName={userId => memberNameById(projectMembers, userId)}
-                translate={t}
-              />
-            ) : (
-              <RailProp label={t('todo.assignment', '指派')} clickable={false}>
-                <span className="text-text-secondary">{t('todo.none', '暂无')}</span>
-              </RailProp>
-            )
-          ) : null}
-        </div>
+          )
+        ) : null}
       </section>
     ) : null
 

@@ -3,6 +3,7 @@ import zhModelConnections from '../src/i18n/locales/zh-CN/modelConnections.json'
 import enChat from '../src/i18n/locales/en/chat.json'
 import zhChat from '../src/i18n/locales/zh-CN/chat.json'
 import { CollaborationTheme } from '@wegent/collaboration/theme'
+import { personalIssueMessages } from '@wegent/collaboration/platform'
 import '@wegent/collaboration/styles.css'
 import { useLayoutEffect } from 'react'
 import type { Preview } from '@storybook/react-vite'
@@ -21,13 +22,21 @@ const i18n = createInstance()
 void i18n.use(initReactI18next).init({
   resources: {
     en: {
-      common: enCommon,
+      common: {
+        ...enCommon,
+        ...personalIssueMessages.en,
+        todo: { ...enCommon.todo, ...personalIssueMessages.en.todo },
+      },
       chat: enChat,
       componentCatalog: enCatalog,
       modelConnections: enModelConnections,
     },
     'zh-CN': {
-      common: zhCommon,
+      common: {
+        ...zhCommon,
+        ...personalIssueMessages['zh-CN'],
+        todo: { ...zhCommon.todo, ...personalIssueMessages['zh-CN'].todo },
+      },
       chat: zhChat,
       componentCatalog: zhCatalog,
       modelConnections: zhModelConnections,

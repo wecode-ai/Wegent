@@ -389,8 +389,6 @@ export function useSharedIssueDetailModel(props: TodoEditorProps) {
   }, [description, editingContent, title, workspacePanel])
   const descriptionCanExpand = descriptionOverflowing || repeatedDescriptionHeading
   const propertiesTriggerRef = useRef<HTMLButtonElement>(null)
-  const [propertiesExpanded, setPropertiesExpanded] = useState(false)
-  const propertiesId = useId()
   const [contentFocusRequest, setContentFocusRequest] = useState<{
     target: 'title' | 'description'
   } | null>(null)
@@ -892,9 +890,6 @@ export function useSharedIssueDetailModel(props: TodoEditorProps) {
     repeatedDescriptionHeading,
     descriptionCanExpand,
     propertiesTriggerRef,
-    propertiesExpanded,
-    setPropertiesExpanded,
-    propertiesId,
     beginContentEditing,
     editItemId,
     allAttachments,

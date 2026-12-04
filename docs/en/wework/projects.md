@@ -472,9 +472,13 @@ all tags; switching projects or views resets it. Filtering does not change share
 
 ## Edit Issue properties
 
-The description area shows a loading message while it fetches the body. If loading fails, select “Retry” to fetch the body again. An editable Issue with a confirmed empty description shows “Add a description with background, goals, or requirements…”; click the description area to start writing. Read-only Issues show “No description yet”. Hints are never saved as description content.
+Read the body in **Issue description** and expand long descriptions as needed. Select **Edit description** or click the editable body to start editing. Select **Retry** if loading fails. An empty description shows a writing prompt on editable Issues and “No description yet” on read-only Issues.
 
-Issue details show status, priority, assignee, milestone (when supported), date range, creator, tags, and participants below the title. Add or remove tags and participants directly; read-only Issues display existing values with editing disabled. Choose **Show more properties** in the same area to view the parent and assignment details. Select **Parent issue** to search for a parent; choose **No parent issue** to remove the association. Choose **Show fewer properties** to collapse these controls and remove them from the Tab sequence. Tags and participants remain visible. The top-right **Actions** menu provides archival when permitted. Narrow windows prioritize the detail dialog; closing it restores project navigation.
+Issue details show status, priority, assignee, milestone (when supported), date range, creator, tags, and participants below the title. Add or remove tags and participants directly. Read-only Issues show existing values. Open **Add** beside the title to see the parent issue, board location, and assignment in the menu. When no add actions are available, use **More** in the same place. With edit permission, use the **Parent issue** row to search for a parent or select **No parent issue** to remove the association. Open the assignment history in the same menu when records exist. The top-right **Actions** menu provides archival when permitted.
+
+Use **Add** beside the title to select **New sub-issue** or **Add attachment**. Sub-issues appear after you submit the form, and attachments appear when the upload succeeds. Find existing items below the description. The sub-issue list shows the direct children you can view and their completion count.
+
+**Activity** and its discussion composer sit on the right when the detail pane has room. In a narrow pane, find them below the Issue content. Select **Expand details** when the board offers it to gain reading space. Resizing retains the current discussion draft. Close the detail pane to return to project navigation.
 
 Tags, status, priority, assignee, parent, date range, and milestone save immediately
 for existing Issues. Press Enter or leave the title field to save a title change.

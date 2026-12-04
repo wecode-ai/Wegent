@@ -18,6 +18,7 @@
 @import './theme/theme.css';
 @import './issue-detail/issue-detail.css';
 @import './issue-detail/task-detail-layout.css';
+@import './issue-detail/task-detail-workspace-content.css';
 @import './platform/base.css';
 @import './platform/platform.css';
 @import './project-board/board-cursor.css';

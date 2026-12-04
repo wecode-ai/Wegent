@@ -1,0 +1,237 @@
+.task-detail-document {
+  min-width: 0;
+}
+
+.task-detail-add-properties .task-detail-rail-prop {
+  min-height: 32px;
+  padding-inline: 10px;
+}
+
+.task-detail-add-properties .task-detail-rail-key {
+  width: 5.5rem;
+}
+
+@media (max-width: 767px) {
+  .task-detail-add-properties .task-detail-rail-prop {
+    min-height: 44px;
+  }
+}
+
+.task-detail-discussion {
+  /* Keep the composer in the existing scrollport when the discussion is below the document. */
+  display: contents;
+}
+
+@container issue-detail (min-width: 820px) {
+  .task-detail-workspace-panel-shell
+    .task-detail-workspace-panel
+    .task-detail-left-inner.task-detail-with-discussion {
+    display: grid;
+    max-width: 1120px;
+    grid-template-columns: minmax(0, 1fr) minmax(348px, 42%);
+    gap: 20px;
+  }
+
+  .task-detail-discussion {
+    display: block;
+    min-width: 0;
+    border-inline-start: 1px solid rgb(var(--color-border));
+    padding-inline-start: 16px;
+  }
+
+  .task-detail-workspace-panel .task-detail-discussion .task-detail-comments {
+    margin-top: 0;
+  }
+}
+
+.task-detail-description-section {
+  min-width: 0;
+  margin-top: 16px;
+  border-top: 1px solid rgb(var(--color-border));
+  padding-top: 8px;
+}
+
+.task-detail-description-heading {
+  justify-content: space-between;
+  margin-bottom: 4px;
+}
+
+.task-detail-workspace-description {
+  --issue-description-preview-height: calc(var(--text-base) * 1.75 * 4 + 6px);
+
+  border: 1px solid rgb(var(--color-border));
+  border-radius: 10px;
+  background: transparent;
+  padding: 10px 12px 8px;
+}
+
+.task-detail-workspace-description.task-detail-content-readonly {
+  border-color: transparent;
+  padding: 0;
+}
+
+:where(html:not([data-input-modality='pointer'])) .task-detail-workspace-description:focus-within {
+  border-color: rgb(var(--color-focus) / 70%);
+}
+
+.task-detail-workspace-description .task-detail-description-readonly {
+  field-sizing: content;
+  min-height: 0;
+  max-height: none;
+  overflow: visible;
+  resize: none;
+  border: 0;
+  padding: 0;
+  color: rgb(var(--color-text-primary));
+  line-height: 1.75;
+}
+
+.task-detail-workspace-description.task-detail-content-readonly .task-description-editor,
+.task-detail-workspace-description.task-detail-content-readonly .bn-container,
+.task-detail-workspace-description.task-detail-content-readonly .bn-editor {
+  min-height: 0 !important;
+  border: 0 !important;
+  background: transparent !important;
+  box-shadow: none !important;
+}
+
+.task-detail-workspace-description.task-detail-content-readonly .bn-editor {
+  padding: 0 !important;
+  color: rgb(var(--color-text-primary));
+  line-height: 1.75;
+}
+
+.task-detail-workspace-description.task-detail-content-readonly
+  .task-detail-desc.is-collapsed::after {
+  display: none;
+}
+
+.task-detail-workspace-description .task-detail-desc {
+  min-height: 0;
+}
+
+.task-detail-workspace-description .task-description-editor,
+.task-detail-workspace-description .bn-container,
+.task-detail-workspace-description .bn-editor {
+  min-height: 0;
+}
+
+.task-detail-workspace-description .task-detail-desc.is-collapsed {
+  display: block;
+  position: relative;
+}
+
+.task-detail-workspace-description .task-detail-desc.is-collapsed .bn-editor {
+  max-height: var(--issue-description-preview-height);
+  overflow: hidden;
+}
+
+.task-detail-workspace-description
+  .task-detail-desc.is-collapsed
+  .bn-editor
+  [data-content-type='heading'] {
+  padding-block: 0;
+  font-size: var(--text-base);
+  line-height: 1.75;
+}
+
+.task-detail-workspace-description
+  .task-detail-desc.is-collapsed
+  .bn-editor
+  [data-content-type='heading']
+  .bn-inline-content {
+  margin-block: 0;
+  font-size: inherit;
+  line-height: inherit;
+  font-weight: 500;
+}
+
+.task-detail-workspace-description
+  .task-detail-desc.is-collapsed[data-repeated-heading='true']
+  .bn-editor
+  > .bn-block-group
+  > .bn-block-outer:first-child:has([data-content-type='heading']) {
+  display: none;
+}
+
+.task-detail-workspace-description .task-detail-desc.is-collapsed textarea {
+  min-height: calc(var(--text-base) * 1.75);
+  max-height: var(--issue-description-preview-height);
+  overflow: hidden;
+  resize: none;
+  field-sizing: content;
+}
+
+.task-detail-workspace-description .task-detail-desc-toggle {
+  width: auto;
+  min-height: 32px;
+  justify-content: flex-start;
+  gap: 4px;
+  margin-top: 0;
+  padding: 4px 0;
+  font-size: var(--text-xs);
+}
+
+.task-detail-workspace-description .task-detail-desc-footer {
+  display: flex;
+  flex-wrap: wrap;
+  min-height: 28px;
+  align-items: center;
+  gap: 12px;
+}
+
+.task-detail-workspace-description .task-detail-desc-hint {
+  flex: 1 1 240px;
+  min-width: 0;
+  margin: 0;
+}
+
+.task-detail-workspace-description .task-detail-desc-actions {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
+  white-space: nowrap;
+}
+
+.task-detail-workspace-description .task-detail-desc-actions > button {
+  flex: none;
+  white-space: nowrap;
+  min-height: 28px;
+  border-radius: 8px;
+  padding: 0 10px;
+  color: rgb(var(--color-text-secondary));
+  font-size: var(--text-xs);
+  font-weight: 500;
+}
+
+.task-detail-workspace-description .task-detail-desc-actions > button:hover:not(:disabled) {
+  background: rgb(var(--color-bg-muted));
+  color: rgb(var(--color-text-primary));
+}
+
+.task-detail-workspace-description .task-detail-desc-actions > button.task-detail-assignment-save {
+  color: rgb(var(--color-bg-base));
+  background: rgb(var(--color-text-primary));
+}
+
+.task-detail-workspace-description
+  .task-detail-desc-actions
+  > button.task-detail-assignment-save:hover:not(:disabled) {
+  color: rgb(var(--color-bg-base));
+  background: rgb(var(--color-text-primary));
+  opacity: 0.9;
+}
+
+.task-detail-workspace-description .task-detail-desc-actions > button:disabled {
+  cursor: default;
+  opacity: 0.45;
+}
+
+@media (max-width: 767px) {
+  .task-detail-workspace-description .task-detail-desc-toggle,
+  .task-detail-workspace-description .task-detail-desc-actions > button {
+    min-height: 44px;
+  }
+}

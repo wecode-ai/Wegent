@@ -150,6 +150,7 @@ These links open runnable Story source. Examples use production controls or trac
 | [RuntimeSettingsPage](../../../wework/src/stories/RuntimeSettingsPage.stories.tsx) | Production components and relevant states |
 | [Sortable](../../../wework/src/stories/Sortable.stories.tsx) | Production components and relevant states |
 | [TaskDescriptionEditor](../../../wework/src/stories/TaskDescriptionEditor.stories.tsx) | Production components and relevant states |
+| [IssueDetail](../../../wework/src/stories/IssueDetail.stories.tsx) | Responsive activity, optional content, sub-issue progress and read-only details |
 | [ViewportReview](../../../wework/src/stories/ViewportReview.stories.tsx) | Production components and relevant states |
 
 The public entry audit below excludes type-only exports. Parts are shown in valid compositions rather than isolated from their roots. This is source coverage, not acceptance of every product page.

@@ -2114,6 +2114,16 @@ component-level validation outlines to override the native-outline reset.
   Respect reduced motion and complete removal immediately when no animation runs.
   Board progress previews must close when an Issue opens and stay disabled while
   the drawer is present.
+  Inside Issue details, keep labeled properties near the title and give the
+  description its own reading section. The **Add** popover offers sub-issue
+  creation and attachment uploads when permitted, alongside the parent issue,
+  board location, and assignment fields. Use **More** in the same position when
+  the popover contains only properties.
+  Display the sub-issue and attachment sections when they contain
+  content, and surface attachment progress and errors in the attachment area.
+  At a detail width of 820 CSS pixels or more, place Activity to the right of the
+  document. At smaller widths, place it below the document in DOM order. Retain
+  the same discussion instance and draft as the layout changes.
   Load shared drawer CSS from the main shell entry: runtime-imported DSH plugin
   JavaScript does not automatically load its extracted CSS asset.
 

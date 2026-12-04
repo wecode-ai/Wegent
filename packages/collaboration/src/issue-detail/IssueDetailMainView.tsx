@@ -87,7 +87,6 @@ export function IssueDetailMainView({ model }: { model: IssueDetailModel }) {
     title,
     scheduleRangeInvalid,
     projectMembers,
-    setDescriptionExpanded,
     saving,
     descriptionDirty,
     savingDescription,
@@ -313,7 +312,6 @@ export function IssueDetailMainView({ model }: { model: IssueDetailModel }) {
                   onClick={() => {
                     if (props.panelExpansion) props.panelExpansion.onChange(!panelExpanded)
                     else setFullScreen(!panelExpanded)
-                    if (!panelExpanded && workspacePanel) setDescriptionExpanded(true)
                   }}
                   aria-pressed={props.panelExpansion ? panelExpanded : undefined}
                   className="flex h-7 w-7 items-center justify-center rounded-lg text-text-secondary transition hover:bg-muted hover:text-text-primary"
