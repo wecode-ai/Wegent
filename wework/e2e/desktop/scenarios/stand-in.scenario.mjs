@@ -994,25 +994,9 @@ export async function createDesktopScenario({
       await control.command('waitFor', replyComposer)
       await control.command('fill', editor, { value: DIRECT_FEEDBACK })
       await control.command('clickWhenEnabled', `${form} [data-testid="send-message-button"]`)
-      await control.command('openWeworkScheme', 'body', {
-        value: `wework://tasks/${encodeURIComponent(personal.executionDeviceId)}/${encodeURIComponent(feedbackTask.taskId)}`,
-      })
-      await control.command(
-        'waitFor',
-        '[data-testid="request-user-input-question-__mcp_approval"]',
-        {
-          text: 'follow_issue',
-          visible: true,
-          timeoutMs: modelResponseTimeoutMs,
-        }
-      )
-      await control.command(
-        'clickWhenEnabled',
-        '[data-testid="request-user-input-option-__mcp_approval-0"]'
-      )
       const directRows = await untilComment(
         FOLLOW_REGISTERED,
-        'Local reply without @ did not return to the assigned assistant'
+        'The automatic assistant did not register the Issue follow after a local reply without @'
       )
       const direct = directRows.find(row => row.content === DIRECT_FEEDBACK)
       assert.equal(direct.reply_to_message_id, publicResult.message_id)
