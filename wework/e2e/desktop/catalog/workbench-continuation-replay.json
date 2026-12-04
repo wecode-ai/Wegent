@@ -1,0 +1,19 @@
+{
+  "order": 181501,
+  "scenario": "./scenarios/workbench-continuation-replay.scenario.mjs",
+  "scenarioOnly": true,
+  "resourceBudget": {
+    "mode": "observe",
+    "mysqlStatements": { "expected": 3107, "max": 4661 },
+    "mysqlRowsExamined": { "expected": 1460, "max": 2190 },
+    "redisCommands": { "expected": 21553, "max": 32330 },
+    "reason": "Use the existing workbench-control observation envelope until this narrower replay checkpoint has real measurements."
+  },
+  "paths": [
+    "wework/e2e/desktop/modules/runtime-task-evidence.mjs",
+    "wework/e2e/desktop/modules/mcp-tool-results.mjs"
+  ],
+  "ci": {
+    "core": { "order": 119501, "shard": 5, "position": 18501 }
+  }
+}
