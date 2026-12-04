@@ -17,7 +17,9 @@ import { WorkbenchContext } from '@/features/workbench/useWorkbench'
 import type { WorkbenchContextValue } from '@/features/workbench/workbenchContextTypes'
 import { personalStandInFixture } from './personalStandInSettings.testFixtures'
 import { standInOverviewFixture } from './StandInOverviewPage.testFixtures'
+import { StandInCreateTeam } from './StandInCreateTeam'
 import { StandInPrimaryProfile } from './StandInPrimaryProfile'
+import { StandInReviewAdoption } from './StandInReviewAdoption'
 import { StandInSettingsPage } from './StandInSettingsPage'
 import type { StandInSettingsHandle } from './StandInSettingsPage'
 
@@ -163,6 +165,65 @@ test('creating an assistant has no instance stop action', async () => {
   )
   expect(await screen.findByTestId('stand-in-create-team')).toBeVisible()
   expect(screen.queryByRole('button', { name: 'Stop assistant' })).toBeNull()
+})
+
+test('StandInCreateTeam hides internal teamRef and marks missing referenced teams unavailable', async () => {
+  const { props } = standInOverviewFixture([])
+  const { rerender } = render(
+    <StandInCreateTeam
+      api={props.services.standInApi!}
+      userId={7}
+      deviceId="device"
+      teamRef="stand-in-team-eb5c79529a5f9e1654ba470dfb5e3872ce1f44edba"
+      disabled={false}
+      onSelect={vi.fn()}
+    />
+  )
+  const trigger = await screen.findByTestId('stand-in-create-team')
+  expect(trigger).toHaveAttribute('data-value', 'new')
+  expect(trigger).not.toHaveTextContent(/stand-in-team-/)
+
+  rerender(
+    <StandInCreateTeam
+      api={props.services.standInApi!}
+      userId={7}
+      deviceId="device"
+      teamRef="LA-missing-team"
+      disabled={false}
+      onSelect={vi.fn()}
+    />
+  )
+  await waitFor(() => expect(trigger).toHaveAttribute('data-value', 'LA-missing-team'))
+  expect(trigger).not.toHaveTextContent(/LA-missing-team/)
+  expect(trigger).toHaveTextContent('已选智能体不可用，请重新选择')
+})
+
+test('StandInReviewAdoption clears applied confirmation when adopted duties are reverted', async () => {
+  const receiptKey = 'stand-in-review-receipt-test'
+  localStorage.removeItem(receiptKey)
+  const save = vi.fn(async () => 2)
+  const props = {
+    name: 'Assistant',
+    baseline: 'Original duties',
+    candidate: 'Improved duties',
+    receiptKey,
+    linked: false,
+    save,
+  }
+  const { rerender } = render(
+    <StandInReviewAdoption {...props} version={1} current="Original duties" />
+  )
+
+  fireEvent.click(screen.getByTestId('stand-in-review-confirm'))
+  await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('已应用'))
+
+  rerender(<StandInReviewAdoption {...props} version={2} current="Improved duties" />)
+  expect(screen.getByRole('status')).toHaveTextContent('已应用')
+
+  rerender(<StandInReviewAdoption {...props} version={3} current="Original duties" />)
+  expect(screen.getByRole('status')).not.toHaveTextContent('已应用')
+  expect(screen.getByTestId('stand-in-review-confirm')).toBeVisible()
+  localStorage.removeItem(receiptKey)
 })
 
 test('closing role settings confirms unsaved role changes after discarding an unfinished project tag', async () => {
