@@ -48,6 +48,7 @@ mod user_input_attachments;
 use crate::services::workbench::archive_hash;
 pub use codex::prepare_codex_runtime;
 pub(crate) use codex::prepare_codex_runtime_locked;
+pub(super) mod codex_coordinate;
 pub(super) use codex_mcp::prepare_templates as configure_codex_mcp_servers;
 use skill_archive::{expected_hash, publish_archive};
 pub(crate) use user_input_attachments::{prepare_user_input_response, PreparedUserInputResponse};
@@ -589,7 +590,7 @@ pub fn configure_request_mcps(
     {
         return codex_mcp::prepare(&home, request, thread_config);
     }
-    let mut mcp_servers = collect_request_mcp_servers(request);
+    let mut mcp_servers = collect_request_mcp_servers(request)?;
     let configured_count = mcp_servers.len();
     configure_codex_mcp_servers(&mut mcp_servers, request, thread_config)?;
     let server_names = mcp_servers.keys().cloned().collect::<Vec<_>>().join(",");
@@ -707,13 +708,7 @@ async fn deploy_shared_role_skills(
         }
         // Task-level references belong to the lead. Let the existing downloader
         // resolve each member's exact references in the original Team context.
-        let member = ExecutionRequest {
-            task_id: request.task_id.clone(),
-            team_namespace: request.team_namespace.clone(),
-            auth_token: request.auth_token.clone(),
-            skill_identity_token: request.skill_identity_token.clone(),
-            ..Default::default()
-        };
+        let member = member_skill_request(request);
         let stage = tempfile::tempdir_in(skills_dir).map_err(|error| error.to_string())?;
         let Some(plan) = build_skill_deployment_plan(
             bot,
@@ -762,6 +757,16 @@ async fn deploy_shared_role_skills(
         aliases.insert(role, names);
     }
     Ok(aliases)
+}
+
+fn member_skill_request(request: &ExecutionRequest) -> ExecutionRequest {
+    ExecutionRequest {
+        task_id: request.task_id.clone(),
+        team_namespace: request.team_namespace.clone(),
+        auth_token: request.auth_token.clone(),
+        skill_identity_token: request.skill_identity_token.clone(),
+        ..Default::default()
+    }
 }
 
 fn clear_shared_role_skills(task_dir: &Path, exclusive: &BTreeSet<String>) -> Result<(), String> {
@@ -2027,6 +2032,7 @@ fn plan_coordinate_roles<'a>(
     {
         return Err("Native subagents cannot isolate the Issue manager grant".into());
     }
+    let shared_codex = shell == "Codex" && codex_coordinate::enabled(request)?;
     let mut member_request = cloud_native.then(|| claude_mcp::cloud_member_request(request));
     let exclusive_mcps = if cloud_native {
         super::coordinate_dispatch::exclusive_resources(request)
@@ -2046,8 +2052,8 @@ fn plan_coordinate_roles<'a>(
             return Err(format!("Duplicate native subagent name: {name}"));
         }
         let skills = role_preload_skills(bot);
-        // Both native engines inherit the parent process's MCP credentials.
-        // Compare the whole transport, including headers and approval modes.
+        // Keep comparing grants for native paths without role-specific Skills
+        // or an explicitly shared Team MCP table.
         let tools = if shell == "ClaudeCode"
             && project_manager
             && bot["capability_mode"] != "follow_device"
@@ -2057,7 +2063,7 @@ fn plan_coordinate_roles<'a>(
         {
             Some(Vec::new()) // Filled from role-owned MCP registrations on native stdin.
         } else {
-            match native_role_tools(leader, bot, shell, cloud_native) {
+            match native_role_tools(leader, bot, shell, cloud_native, shared_codex) {
                 Ok(_tools) if cloud_native => None,
                 Ok(tools) => tools,
                 Err(error) if cloud_native => {
@@ -2176,11 +2182,12 @@ fn native_role_tools(
     bot: &Value,
     shell: &str,
     shared_skills: bool,
+    shared_codex: bool,
 ) -> Result<Option<Vec<String>>, String> {
     let differing_field = BOT_GRANT_FIELDS.iter().copied().find(|key| {
         // Cloud Claude roles bind shared Skills and ordinary MCPs separately.
         if *key == "preload_skills"
-            || (shared_skills
+            || ((shared_skills || shared_codex)
                 && matches!(*key, "skills" | "skill_refs" | "mcpServers" | "mcp_servers"))
         {
             return false;
@@ -2593,11 +2600,18 @@ fn ensure_object<'a>(object: &'a mut Map<String, Value>, key: &str) -> &'a mut M
     value.as_object_mut().expect("value was just made object")
 }
 
-pub(super) fn collect_request_mcp_servers(request: &ExecutionRequest) -> BTreeMap<String, Value> {
+pub(super) fn collect_request_mcp_servers(
+    request: &ExecutionRequest,
+) -> Result<BTreeMap<String, Value>, String> {
+    validate_coordinate_grant_source(request)?;
+    if codex_coordinate::enabled(request)? {
+        coordinate_roles(request, "Codex")?;
+        return Ok(codex_coordinate::collect_mcps(request).servers);
+    }
     let mut servers = super::claude_options::extract_codex_mcp_templates(request, &BTreeMap::new());
     servers.remove(crate::workbench_control::SERVER_NAME);
     preserve_explicit_mcp_approval_modes(request, &mut servers);
-    servers
+    Ok(servers)
 }
 
 fn preserve_explicit_mcp_approval_modes(
@@ -3026,10 +3040,10 @@ mod tests {
         }
 
         request.bot[1]["skill_refs"] = json!({"plan":{"skill_id":42}});
-        for shell in ["ClaudeCode", "Codex"] {
-            let error = coordinate_roles(&request, shell).err().unwrap();
-            assert!(error.contains("member: planner, field: skill_refs"));
-        }
+        let error = coordinate_roles(&request, "ClaudeCode").err().unwrap();
+        assert!(error.contains("member: planner, field: skill_refs"));
+        let roles = coordinate_roles(&request, "Codex").unwrap();
+        assert_eq!(roles["planner"].skills, Some(vec!["plan"]));
 
         request.bot[1]["skill_refs"] = Value::Null;
         request.bot[1]["preload_skills"] = json!(["restricted", "plan"]);
@@ -3042,8 +3056,8 @@ mod tests {
         let roles = coordinate_roles(&request, "ClaudeCode").unwrap();
         assert_eq!(roles["planner"].skills, None);
         assert_eq!(roles["planner"].tools, Some(Vec::new()));
-        let error = coordinate_roles(&request, "Codex").err().unwrap();
-        assert!(error.contains("member: planner, field: skills"));
+        let roles = coordinate_roles(&request, "Codex").unwrap();
+        assert_eq!(roles["planner"].skills, None);
     }
 
     #[test]
@@ -3058,15 +3072,14 @@ mod tests {
         request.extra.insert("mode".into(), json!("coordinate"));
         assert!(validate_coordinate_grant_source(&request).is_err());
         request.bot[0]["native_capability_scope"] = json!("bot");
-        for shell in ["Codex", "ClaudeCode"] {
-            let error = coordinate_roles(&request, shell).err().unwrap();
-            assert!(error.contains("cannot isolate distinct Bot tool grants"));
-            assert!(error.contains("member: child, field: mcp_servers"));
-        }
+        let error = coordinate_roles(&request, "ClaudeCode").err().unwrap();
+        assert!(error.contains("cannot isolate distinct Bot tool grants"));
+        assert!(error.contains("member: child, field: mcp_servers"));
+        assert!(coordinate_roles(&request, "Codex").is_ok());
         request.bot[1]["mcp_servers"] = json!([]);
         let roles = coordinate_roles(&request, "ClaudeCode").unwrap();
         assert_eq!(roles.values().next().unwrap().tools, Some(Vec::new()));
-        assert!(coordinate_roles(&request, "Codex").is_err());
+        assert!(coordinate_roles(&request, "Codex").is_ok());
         request.bot[1]["mcp_servers"] = request.bot[0]["mcp_servers"].clone();
         assert!(coordinate_roles(&request, "Codex").is_ok());
         request.extra.insert("origin".into(), json!({
@@ -3074,6 +3087,9 @@ mod tests {
         }));
         assert!(coordinate_roles(&request, "Codex").is_ok());
         assert!(coordinate_roles(&request, "ClaudeCode").is_ok());
+        request.bot[1]["mcp_servers"][0]["headers"]["X-Grant"] = json!("b");
+        assert!(coordinate_roles(&request, "Codex").is_err());
+        request.bot[1]["mcp_servers"] = request.bot[0]["mcp_servers"].clone();
 
         let _lock = crate::test_env::lock();
         let root = tempfile::tempdir().unwrap();

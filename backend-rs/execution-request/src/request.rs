@@ -1001,6 +1001,7 @@ async fn build_request_with_runtime(
         system_prompt: &bot_system_prompt,
         mcp_servers: bot_mcp_servers,
         plugins: merged.plugins.clone(),
+        exclusive_resources: &merged.exclusive_resources,
         skills: skills
             .skills
             .iter()

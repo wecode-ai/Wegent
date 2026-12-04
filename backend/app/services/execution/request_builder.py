@@ -557,7 +557,16 @@ class TaskRequestBuilder:
                         self._sync_skill_refs_to_bot_configs([member], member_refs)
                         self._prepare_mcp_for_coding_executor(member, member_skills)
                 self._prepare_mcp_for_coding_executor(bot_config[0], resolved_skills)
-                if not has_local_device:
+                manual_codex_team = (
+                    shell_type == "Codex"
+                    and native_coordinate
+                    and len(bot_config) > 1
+                    and any(
+                        config.get("capability_mode") != "follow_device"
+                        for config in bot_config
+                    )
+                )
+                if not has_local_device and not manual_codex_team:
                     self._attach_connector_mcp_for_coding_shell(
                         bot_config[0],
                         user=user,

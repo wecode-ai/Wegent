@@ -5,7 +5,7 @@
 use super::*;
 use sha2::{Digest, Sha256};
 
-pub(super) fn coordinate_team(request: &ExecutionRequest) -> bool {
+pub(in crate::agents) fn coordinate_team(request: &ExecutionRequest) -> bool {
     wegent_execution_contracts::is_coordinate_team(request)
         && request.bot.as_array().is_some_and(|bots| bots.len() > 1)
         && !codex_collaboration_mode(request)
@@ -22,6 +22,20 @@ pub(super) fn coordinate_role_overrides(
         return Ok(overrides);
     }
     let roles = crate::agents::runtime_capabilities::coordinate_roles(request, "Codex")?;
+    let shared_mcps = runtime_capabilities::codex_coordinate::enabled(request)?;
+    let aliases = if shared_mcps {
+        runtime_capabilities::codex_coordinate::collect_mcps(request).role_aliases
+    } else {
+        BTreeMap::new()
+    };
+    let members: BTreeMap<_, _> = request
+        .bot
+        .as_array()
+        .into_iter()
+        .flatten()
+        .skip(1)
+        .map(|bot| (runtime_capabilities::native_role_name(bot), bot))
+        .collect();
     let dir = home.join("wegent-team-roles");
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let dir = std::fs::canonicalize(dir).map_err(|e| e.to_string())?;
@@ -34,6 +48,23 @@ pub(super) fn coordinate_role_overrides(
                 instructions.push_str("\n- ");
                 instructions.push_str(skill);
             }
+        }
+        if shared_mcps {
+            if let Some(aliases) = aliases.get(&name) {
+                instructions.push_str(
+                    "\n\nUse these Team MCP server aliases for this role's configured connections:",
+                );
+                for (server, alias) in aliases {
+                    instructions.push_str(&format!("\n- {}: {alias}", json!(server)));
+                }
+            }
+            runtime_capabilities::codex_coordinate::skills::apply_role(
+                request,
+                home,
+                members[&name],
+                &mut layer,
+                &mut instructions,
+            )?;
         }
         if !instructions.trim().is_empty() {
             layer["developer_instructions"] = toml_edit::value(instructions);

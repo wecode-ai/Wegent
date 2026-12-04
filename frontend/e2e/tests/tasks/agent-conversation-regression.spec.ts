@@ -1442,6 +1442,136 @@ test.describe('Agent conversation regression', () => {
     })
   }
 
+  test('Codex Coordinate shares different MCPs and uses each Bot’s own Skill', async ({
+    page,
+    request,
+  }) => {
+    const api = createApiClient(request, API_BASE_URL, token)
+    const name = makeContextToken('codex-team-grants').toLowerCase().replaceAll('_', '-')
+    const cleanup: string[] = []
+    const skillCleanup: number[] = []
+    const auditPath = coordinateAuditPath(name)
+    const prompt = `Coordinate the plan for ${name}`
+    const assignment = `Write the plan for ${name}`
+    const completed = `Plan and result delivered for ${name}`
+    try {
+      const grants = [
+        await createGroupBotCapability(api, 'leader', name, skillCleanup),
+        await createGroupBotCapability(api, 'worker', name, skillCleanup),
+      ]
+      const bots = []
+      for (const [index, role] of (['leader', 'worker'] as const).entries()) {
+        const grant = grants[index]
+        grant.config.mcp_servers[grant.serverId].args.push(CODEX_MODEL_SERVER_URL + auditPath)
+        const botName = `${name}-${role}`
+        const response = await request.post(`${API_BASE_URL}/api/bots`, {
+          headers: authHeaders(),
+          data: {
+            name: botName,
+            shell_name: CODEX_SHELL_NAME,
+            agent_config: { bind_model: CODEX_MODEL_NAME, bind_model_type: 'user' },
+            system_prompt: `Coordinate as ${botName}`,
+            namespace: 'default',
+            is_active: true,
+            inherit_base_capabilities: false,
+            ...grant.config,
+          },
+        })
+        expect(response.ok(), await response.text()).toBe(true)
+        cleanup.unshift(`bots/${botName}`)
+        bots.push({ bot_id: Number((await response.json()).id), role, bot_prompt: '' })
+      }
+      const created = await request.post(`${API_BASE_URL}/api/teams`, {
+        headers: authHeaders(),
+        data: {
+          name,
+          bots,
+          workflow: { mode: 'coordinate', leader_bot_id: bots[0].bot_id },
+          bind_mode: ['chat'],
+          namespace: 'default',
+          is_active: true,
+          requires_workspace: false,
+        },
+      })
+      expect(created.ok(), await created.text()).toBe(true)
+      cleanup.unshift(`teams/${name}`)
+      const teamId = Number((await created.json()).id)
+      const [leader, worker] = grants
+      const [leaderSkill, leaderMcp] = groupBotProbe('Codex', leader, worker)
+      const [, workerMcp] = groupBotProbe('Codex', worker, leader)
+      await configureToolScenario(request, prompt, [
+        leaderSkill,
+        leaderMcp,
+        {
+          toolCalls: [
+            {
+              toolName: 'spawn_agent',
+              arguments: {
+                task_name: 'plan',
+                agent_type: `${name}-worker-${bots[1].bot_id}`,
+                message: assignment,
+                fork_turns: 'none',
+              },
+            },
+          ],
+        },
+        { toolCalls: [{ toolName: 'wait_agent', arguments: { timeout_ms: 10000 } }] },
+        { responseContent: completed },
+      ])
+      await configureToolScenario(
+        request,
+        assignment,
+        [
+          {
+            toolCalls: [
+              {
+                toolName: 'exec_command',
+                arguments: {
+                  cmd: `find -L "$CODEX_HOME/wegent-role-skills" -path '*/skills/${worker.name}/SKILL.md' -exec cat {} \\; -quit`,
+                },
+              },
+            ],
+          },
+          workerMcp,
+          leaderMcp,
+          { responseContent: `Worker finished ${name}` },
+        ],
+        { 'x-openai-subagent': 'collab_spawn' }
+      )
+      await openTaskPage(page, '/chat', teamId, 'chat')
+      await sendMessage(page, prompt)
+      const taskId = await waitForTaskId(page)
+      createdTaskIds.add(taskId)
+      await expect(page.getByTestId('messages-container')).toContainText(completed, {
+        timeout: RESPONSE_TIMEOUT_MS,
+      })
+      await waitForBackendTerminal(request, taskId)
+      const captures = await loadCapturedModelRequests(request)
+      const root = captures.filter(
+        capture =>
+          !capture.headers['x-openai-subagent'] && JSON.stringify(capture.body).includes(prompt)
+      )
+      const child = captures.filter(
+        capture =>
+          capture.headers['x-openai-subagent'] === 'collab_spawn' &&
+          JSON.stringify(capture.body).includes(assignment)
+      )
+      for (const marker of [leader.marker, leader.result])
+        expect(
+          root.some(capture => toolOutputContains(capture.body, marker)),
+          marker
+        ).toBe(true)
+      for (const marker of [worker.marker, worker.result, leader.result])
+        expect(
+          child.some(capture => toolOutputContains(capture.body, marker)),
+          marker
+        ).toBe(true)
+    } finally {
+      await deleteBotCapabilityFixtures(api, cleanup, skillCleanup)
+      await request.delete(MOCK_MODEL_SERVER_URL + auditPath)
+    }
+  })
+
   test('Codex Coordinate delivers the native report of unfinished members by default', async ({
     page,
     request,
