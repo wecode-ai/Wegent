@@ -808,10 +808,14 @@ export function createDesktopScenario({
       assert.ok(routineBranch, 'The branch must belong to the original Issue conversation')
       reply(heldRoutine, [assistantMessage(ROUTINE_RESULT)])
       heldRoutine = null
-      await until(
+      const routineComments = await until(
         () => comments(routine),
         rows => rows.some(row => row.body === ROUTINE_PUBLIC),
         'The routine specialist result must be returned to the Issue'
+      )
+      assert.ok(
+        routineComments.every(row => !row.body.includes(ROUTINE_RESULT)),
+        'The raw specialist result must stay private'
       )
       await control.command('click', '[data-testid="workspace-tab-select-fixed-task"]')
       await control.command('clickWhenEnabled', '[data-testid="personal-stand-in-button"]')

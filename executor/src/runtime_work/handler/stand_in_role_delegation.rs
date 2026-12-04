@@ -152,10 +152,17 @@ impl RuntimeWorkRpcHandler {
             let target = row["intent"]["roleId"].as_str().ok_or_else(denied)?;
             self.validate_routine_issue_target(&store, &actor, &settings, target, user)
                 .await?;
-            if let Some(role) = stand_in_identities(&settings)
-                .into_iter()
-                .find(|role| role["id"] == target && role["executionDeviceId"] == self.device_id)
-            {
+            if row["intent"]["targetDevice"] == self.device_id {
+                let role = stand_in_identities(&settings)
+                    .into_iter()
+                    .find(|role| {
+                        role["id"] == target
+                            && role["enabled"] == true
+                            && role["executionDeviceId"] == self.device_id
+                    })
+                    .ok_or_else(|| {
+                        AppIpcError::new("role_unavailable", "The specialist role is unavailable")
+                    })?;
                 self.validate_routine_role_model(&role).await?;
             }
         }
@@ -657,7 +664,7 @@ fn routine_issue_title(operation: RoutineIssueOperation) -> &'static str {
     }
 }
 
-fn routine_issue_data(issue: &Value) -> String {
+pub(super) fn routine_issue_data(issue: &Value) -> String {
     let bounded = |key: &str, limit| {
         let mut chars = issue[key].as_str().unwrap_or_default().chars();
         let mut text = chars.by_ref().take(limit).collect::<String>();

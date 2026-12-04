@@ -178,6 +178,35 @@ async fn routine_issue_dispatch_rechecks_owner_scope_and_current_source() {
         .validate_routine_issue_target(&store, &actor, &settings, "unapproved", 7)
         .await
         .is_err());
+    let intent = json!({"sourceDevice":"mac","sourceTaskId":"issue-chat",
+        "targetDevice":"mac","roleId":"specialist",
+        "roleDelegation":{"root":"routine-root","ancestors":["issue-chat"],"roles":["default","specialist"],"routineIssueOperation":"summarize"}});
+    store
+        .reserve_stand_in_role_request("routine-branch", 7, "routine-root", &intent, 16)
+        .unwrap();
+    store
+        .record_stand_in_role_route_failure("routine-branch", 7, 0, "dispatch_rejected", false)
+        .unwrap();
+    let failed = store
+        .stand_in_role_request("routine-branch", 7)
+        .unwrap()
+        .unwrap();
+    let mut disabled = settings.clone();
+    disabled["roles"][1]["enabled"] = json!(false);
+    let settings = store.save_personal_stand_in(7, "mac", disabled).unwrap();
+    let error = handler
+        .request_role_retry(json!({"userId":7,"taskId":"issue-chat",
+        "root":"routine-root","branchTaskId":"routine-branch","attempt":0}))
+        .await
+        .unwrap_err();
+    assert_eq!(error.message, "The specialist role is unavailable");
+    assert_eq!(
+        store
+            .stand_in_role_request("routine-branch", 7)
+            .unwrap()
+            .unwrap(),
+        failed
+    );
     let mut revoked = settings;
     revoked["roles"][0]["routineIssueDelegationRoles"] = json!([]);
     let revoked = store.save_personal_stand_in(7, "mac", revoked).unwrap();

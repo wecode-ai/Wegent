@@ -2,7 +2,7 @@
 use super::stand_in::settings_error;
 use super::stand_in_role_delegation::{
     actor_role_directory, denied, owned_role_task, retryable_role_dispatch, role_attempt,
-    role_intent_matches_link, role_request_is_retry,
+    role_intent_matches_link, role_request_is_retry, routine_issue_data,
 };
 use super::*;
 use crate::protocol::StandInTaskPermissions;
@@ -240,16 +240,20 @@ impl RuntimeWorkRpcHandler {
         let user = request["userId"].as_i64().ok_or_else(denied)?;
         let attempt = request["attempt"].as_u64().unwrap_or(0);
         let routine = intent["roleDelegation"]["routineIssueOperation"].is_string();
-        if routine {
-            self.validate_routine_issue_target(
-                store,
-                actor,
-                settings,
-                intent["roleId"].as_str().ok_or_else(denied)?,
-                user,
+        let current_issue = if routine {
+            Some(
+                self.validate_routine_issue_target(
+                    store,
+                    actor,
+                    settings,
+                    intent["roleId"].as_str().ok_or_else(denied)?,
+                    user,
+                )
+                .await?,
             )
-            .await?;
-        }
+        } else {
+            None
+        };
         let Some(mut role) = stand_in_identities(settings).into_iter().find(|role| {
             role["id"] == intent["roleId"]
                 && role["enabled"] == true
@@ -271,7 +275,10 @@ impl RuntimeWorkRpcHandler {
         let retrying = role_request_is_retry(request);
         self.validate_role_attempt_start(link.as_ref(), intent, user, attempt, retrying)?;
         role["handlingPolicy"] = json!({"automatic":true,"askBeforeAct":true});
-        let args = with_prerequisite_results(intent, evidence);
+        let mut args = with_prerequisite_results(intent, evidence);
+        if let Some(issue) = current_issue {
+            args["message"] = json!(routine_issue_data(&issue));
+        }
         let mut delegation = json!({
             "userId":user,"sourceTaskId":intent["sourceTaskId"],"askBeforeAct":true,"readSources":[],
             "roleDelegation":intent["roleDelegation"],
