@@ -1035,19 +1035,21 @@ async function verifyTaskSupervisorLifecycle({
   })
 }
 
-async function verifyGoalRestartRecoveryLifecycle({
-  composerSelector,
+async function startRestartGoal({
   control,
-  executorLogPath,
-  restartDesktopApp,
+  composerSelector,
+  newChatSelector = '[data-testid="new-chat-button"]',
+  scenario,
+  prompt,
+  taskMarker,
 }) {
-  control.setScenario('goal_restart_blocker')
-  const taskRowsBeforeBlocker = new Set(
+  control.setScenario(scenario)
+  const previousRows = new Set(
     JSON.parse(await control.command('snapshot', 'body')).testIds.filter(testId =>
       testId.startsWith('runtime-local-task-row-')
     )
   )
-  await control.command('click', '[data-testid="new-chat-button"]')
+  await control.command('click', newChatSelector)
   await waitForBlankConversation(control, composerSelector)
   await selectE2EModel(control)
   await control.command('click', `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="add-context-button"]`)
@@ -1055,17 +1057,23 @@ async function verifyGoalRestartRecoveryLifecycle({
   await control.command('waitFor', `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="goal-draft-pill"]`, {
     timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
   })
-  await sendPromptUntilScenarioRequest(
+  await sendPromptUntilScenarioRequest(control, composerSelector, prompt, scenario)
+  return waitForNewTaskRow(control, previousRows, taskMarker)
+}
+
+async function verifyGoalRestartRecoveryLifecycle({
+  composerSelector,
+  control,
+  executorLogPath,
+  restartDesktopApp,
+}) {
+  const blockerTaskRowTestId = await startRestartGoal({
     control,
     composerSelector,
-    GOAL_RESTART_BLOCKER_PROMPT,
-    'goal_restart_blocker'
-  )
-  const blockerTaskRowTestId = await waitForNewTaskRow(
-    control,
-    taskRowsBeforeBlocker,
-    'WEWORK_DESKTOP_E2E_GOAL_RESTART_BLOCKER'
-  )
+    scenario: 'goal_restart_blocker',
+    prompt: GOAL_RESTART_BLOCKER_PROMPT,
+    taskMarker: 'WEWORK_DESKTOP_E2E_GOAL_RESTART_BLOCKER',
+  })
   const blockerTaskId = blockerTaskRowTestId.replace('runtime-local-task-row-', '')
   await withTimeout(
     control.awaitScenarioRequestCount('goal_restart_blocker', 2),
@@ -1073,31 +1081,13 @@ async function verifyGoalRestartRecoveryLifecycle({
     'The Goal restart blocker did not enter automatic continuation'
   )
 
-  control.setScenario('goal_restart')
-  const taskRowsBeforeGoal = new Set(
-    JSON.parse(await control.command('snapshot', 'body')).testIds.filter(testId =>
-      testId.startsWith('runtime-local-task-row-')
-    )
-  )
-  await control.command('click', '[data-testid="new-chat-button"]')
-  await waitForBlankConversation(control, composerSelector)
-  await selectE2EModel(control)
-  await control.command('click', `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="add-context-button"]`)
-  await control.command('click', '[data-testid="set-goal-button"]')
-  await control.command('waitFor', `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="goal-draft-pill"]`, {
-    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
-  })
-  await sendPromptUntilScenarioRequest(
+  const goalTaskRowTestId = await startRestartGoal({
     control,
     composerSelector,
-    GOAL_RESTART_PROMPT,
-    'goal_restart'
-  )
-  const goalTaskRowTestId = await waitForNewTaskRow(
-    control,
-    taskRowsBeforeGoal,
-    'WEWORK_DESKTOP_E2E_GOAL_RESTART'
-  )
+    scenario: 'goal_restart',
+    prompt: GOAL_RESTART_PROMPT,
+    taskMarker: 'WEWORK_DESKTOP_E2E_GOAL_RESTART',
+  })
   const goalTaskId = goalTaskRowTestId.replace('runtime-local-task-row-', '')
   const goalUnreadTestId = `runtime-local-task-unread-dot-${goalTaskId}`
   const goalRunningTestId = `runtime-local-task-running-${goalTaskId}`
@@ -1386,31 +1376,14 @@ async function verifyCloudGoalRestartRecoveryLifecycle({
   executorProcessId,
   restartDesktopApp,
 }) {
-  control.setScenario('cloud_goal_restart')
-  const taskRowsBeforeGoal = new Set(
-    JSON.parse(await control.command('snapshot', 'body')).testIds.filter(testId =>
-      testId.startsWith('runtime-local-task-row-')
-    )
-  )
-  await control.command('click', newChatSelector)
-  await waitForBlankConversation(control, composerSelector)
-  await selectE2EModel(control)
-  await control.command('click', `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="add-context-button"]`)
-  await control.command('click', '[data-testid="set-goal-button"]')
-  await control.command('waitFor', `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="goal-draft-pill"]`, {
-    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
-  })
-  await sendPromptUntilScenarioRequest(
+  const goalTaskRowTestId = await startRestartGoal({
     control,
     composerSelector,
-    GOAL_RESTART_PROMPT,
-    'cloud_goal_restart'
-  )
-  const goalTaskRowTestId = await waitForNewTaskRow(
-    control,
-    taskRowsBeforeGoal,
-    'WEWORK_DESKTOP_E2E_GOAL_RESTART'
-  )
+    newChatSelector,
+    scenario: 'cloud_goal_restart',
+    prompt: GOAL_RESTART_PROMPT,
+    taskMarker: 'WEWORK_DESKTOP_E2E_GOAL_RESTART',
+  })
   const goalTaskId = goalTaskRowTestId.replace('runtime-local-task-row-', '')
   await verifyTaskOwner?.(goalTaskId)
   const goalUnreadTestId = `runtime-local-task-unread-dot-${goalTaskId}`
