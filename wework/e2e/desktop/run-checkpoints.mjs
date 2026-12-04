@@ -22,7 +22,11 @@ import { UPGRADE_DIAGNOSTIC_CHECKPOINTS, rejectFailedReleaseCheckpoint } from '.
 import { checkpointScenarioEnv } from './checkpoint-scenario-env.mjs'
 import { rejectRecordedCheckpointFailure } from './checkpoint-result.mjs'
 import { createXvfbDisplayAllocator, prepareXvfbSocketDirectory } from './xvfb-display.mjs'
-import { createCheckpointWatchdog, validateCheckpointWatchdog } from './checkpoint-watcher.mjs'
+import {
+  CHECKPOINT_PROGRESS_PREFIX,
+  createCheckpointWatchdog,
+  validateCheckpointWatchdog,
+} from './checkpoint-watcher.mjs'
 import { resolveDesktopCodexBinary } from './modules/desktop-build-flows.mjs'
 import {
   compactInactiveDesktopE2EResults,
@@ -95,6 +99,19 @@ function formatDuration(durationMs) {
   return minutes > 0 ? `${minutes}m ${seconds}s` : `${seconds}s`
 }
 
+function signalCheckpointProcess(child, signal) {
+  if (child.exitCode !== null || child.signalCode !== null) return
+  if (process.platform === 'win32' || !Number.isInteger(child.pid)) {
+    child.kill(signal)
+    return
+  }
+  try {
+    process.kill(-child.pid, signal)
+  } catch (error) {
+    if (error?.code !== 'ESRCH') throw error
+  }
+}
+
 /** Run one checkpoint with an isolated display and retain fully drained failure evidence. */
 function runTaskFlow(args, env, label) {
   return new Promise((resolvePromise, reject) => {
@@ -124,6 +141,7 @@ function runTaskFlow(args, env, label) {
         ? { ...env, WEWORK_E2E_XVFB_SERVER_NUM: String(allocateXvfbDisplay()) }
         : env,
       stdio: ['ignore', 'pipe', 'pipe'],
+      detached: process.platform !== 'win32',
     })
 
     const watchdog = createCheckpointWatchdog({
@@ -135,20 +153,21 @@ function runTaskFlow(args, env, label) {
         console.error(
           `[desktop-e2e] ${label} watchdog expired: ${JSON.stringify(reason)}; terminating its process group`
         )
-        if (process.platform === 'win32') child.kill('SIGTERM')
-        else process.kill(-child.pid, 'SIGTERM')
-        setTimeout(() => {
-          if (child.exitCode !== null || child.signalCode !== null) return
-          if (process.platform === 'win32') child.kill('SIGKILL')
-          else process.kill(-child.pid, 'SIGKILL')
+        signalCheckpointProcess(child, 'SIGTERM')
+        const killTimer = setTimeout(() => {
+          signalCheckpointProcess(child, 'SIGKILL')
         }, CHECKPOINT_SIGNAL_GRACE_MS).unref?.()
+        child.once('close', () => clearTimeout(killTimer))
       },
     })
     const forward = (chunk, destination, captureStderr = false) => {
-      watchdog.observeOutput()
+      const observedAt = Date.now()
       const text = chunk.toString()
       destination.write(text)
       outputTail = `${outputTail}${text}`.slice(-12_000)
+      if (text.includes(CHECKPOINT_PROGRESS_PREFIX)) watchdog.observeProgress(observedAt)
+      else watchdog.observeOutput(observedAt)
+      lastOutputAt = observedAt
       const resultDirMatch = outputTail.match(
         /\[desktop-e2e] (?:temporary )?result directory: ([^\r\n]+)/
       )
@@ -157,16 +176,11 @@ function runTaskFlow(args, env, label) {
     }
     const interrupt = signal => {
       realModelInterrupted = true
-      child.kill(signal)
+      signalCheckpointProcess(child, signal)
+      if (!realModels.length) process.kill(process.pid, signal)
     }
-    if (realModels.length) {
-      process.on('SIGINT', interrupt)
-      process.on('SIGTERM', interrupt)
-      child.once('close', () => {
-        process.off('SIGINT', interrupt)
-        process.off('SIGTERM', interrupt)
-      })
-    }
+    process.on('SIGINT', interrupt)
+    process.on('SIGTERM', interrupt)
     child.stdout.on('data', chunk => forward(chunk, process.stdout))
     child.stderr.on('data', chunk => forward(chunk, process.stderr, true))
 
@@ -185,6 +199,8 @@ function runTaskFlow(args, env, label) {
     // Drain startup stderr before capturing failure details; exit can precede it.
     child.once('close', (code, signal) => {
       clearInterval(heartbeat)
+      process.off('SIGINT', interrupt)
+      process.off('SIGTERM', interrupt)
       watchdog.stop()
       rejectRecordedCheckpointFailure({
         code: code ?? 1,

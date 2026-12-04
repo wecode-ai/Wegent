@@ -100,7 +100,71 @@ test('uses the total deadline when output remains active', () => {
   watchdog.stop()
 })
 
-test('ignores ticks and output after expiry', () => {
+test('checkpoint progress resets the total deadline without weakening silence', () => {
+  const clock = manualClock()
+  const timers = intervalCallbacks()
+  const expired = []
+  const watchdog = createCheckpointWatchdog({
+    label: 'progress-checkpoint',
+    startedAt: 0,
+    now: clock.now,
+    totalTimeoutMs: 60_000,
+    outputSilenceTimeoutMs: 10_000,
+    intervalMs: 250,
+    onExpired: reason => expired.push(reason),
+    installInterval: timers.install,
+  })
+
+  clock.advance(9_750)
+  timers.callbacks.forEach(callback => callback())
+  watchdog.observeProgress(9_750)
+  clock.advance(10_250)
+  timers.callbacks.forEach(callback => callback())
+
+  assert.deepEqual(expired, [
+    {
+      label: 'progress-checkpoint',
+      kind: 'output-silence',
+      elapsedMs: 10_250,
+      silentMs: 10_250,
+    },
+  ])
+  watchdog.stop()
+})
+
+test('output alone does not reset the total deadline', () => {
+  const clock = manualClock()
+  const timers = intervalCallbacks()
+  const expired = []
+  const watchdog = createCheckpointWatchdog({
+    label: 'active-without-progress',
+    startedAt: 0,
+    now: clock.now,
+    totalTimeoutMs: 60_000,
+    outputSilenceTimeoutMs: 10_000,
+    intervalMs: 250,
+    onExpired: reason => expired.push(reason),
+    installInterval: timers.install,
+  })
+
+  for (let elapsedMs = 250; elapsedMs <= 60_000; elapsedMs += 250) {
+    clock.advance(250)
+    timers.callbacks.forEach(callback => callback())
+    if (elapsedMs % 5_000 === 0) watchdog.observeOutput(elapsedMs)
+  }
+
+  assert.deepEqual(expired, [
+    {
+      label: 'active-without-progress',
+      kind: 'total-timeout',
+      elapsedMs: 60_000,
+      silentMs: 5_000,
+    },
+  ])
+  watchdog.stop()
+})
+
+test('ignores ticks and progress after expiry', () => {
   const clock = manualClock()
   const timers = intervalCallbacks()
   const expired = []
@@ -118,6 +182,7 @@ test('ignores ticks and output after expiry', () => {
   clock.advance(10_250)
   timers.callbacks.forEach(callback => callback())
   watchdog.observeOutput(10_250)
+  watchdog.observeProgress(10_250)
   clock.advance(60_000)
   timers.callbacks.forEach(callback => callback())
   watchdog.stop()

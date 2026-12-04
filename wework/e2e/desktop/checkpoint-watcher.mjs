@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict'
 
+export const CHECKPOINT_PROGRESS_PREFIX = '[desktop-e2e] checkpoint progress:'
+
 /** Values configured by the scheduler in milliseconds. */
 export function validateCheckpointWatchdog({ totalTimeoutMs, outputSilenceTimeoutMs }) {
   assert.ok(
@@ -59,6 +61,12 @@ export function createCheckpointWatchdog({
   if (typeof timer.unref === 'function') timer.unref()
 
   return {
+    /** Progress is externally observable work and earns a new total budget. */
+    observeProgress(at = now()) {
+      if (stopped) return
+      startedAt = at
+      lastOutputAt = at
+    },
     observeOutput(at = now()) {
       if (stopped) return
       lastOutputAt = at

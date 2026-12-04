@@ -30,6 +30,7 @@ import { createUpgradeUpdateServer } from '../modules/upgrade-update-server.mjs'
 import { startRefreshedAppUpdate } from '../modules/app-update-refresh.mjs'
 import { finishFailedUpgradeRetry } from '../modules/failed-upgrade-retry.mjs'
 import { prepareReleaseProcess } from '../../../electron/src/runtime/release-preparation-progress.mjs'
+import { CHECKPOINT_PROGRESS_PREFIX } from '../checkpoint-watcher.mjs'
 import {
   stopProcessGroup,
   stopRecoveryProcess,
@@ -351,6 +352,9 @@ export async function createDesktopScenario(options) {
             version: pair.from.version,
             releaseId: 'source-preparation',
             stop: stopProcessGroup,
+            onProgress: ({ phase }) => {
+              console.log(`${CHECKPOINT_PROGRESS_PREFIX} source preparation phase=${phase}`)
+            },
           }
         )
         try {

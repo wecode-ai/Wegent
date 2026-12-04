@@ -55,7 +55,7 @@ export function spawnReleaseProcess(executable, args, { env, maxBuffer = 1024 * 
 export function prepareReleaseProcess(
   executable,
   args,
-  { env, progress, releaseId, version, stop }
+  { env, progress, releaseId, version, stop, onProgress }
 ) {
   const preparation = spawnReleaseProcess(executable, args, {
     env,
@@ -66,6 +66,7 @@ export function prepareReleaseProcess(
     preparation.child.stdout.on('data', chunk => {
       output += chunk
     })
+  let lastPhase = null
   const monitored = waitForReleasePreparation(
     preparation,
     async () => {
@@ -80,7 +81,14 @@ export function prepareReleaseProcess(
       }
       return releasePreparationProgress(log, releaseId, version)
     },
-    { stop }
+    {
+      stop,
+      onProgress: phase => {
+        if (phase === lastPhase) return
+        lastPhase = phase
+        onProgress?.({ phase })
+      },
+    }
   )
   monitored.child = preparation.child
   return monitored
@@ -111,7 +119,11 @@ export function releasePreparationProgress(log, releaseId, version, source = 'jo
   return { phase }
 }
 
-export async function waitForReleasePreparation(preparation, readProgress, { stop, ...timing }) {
+export async function waitForReleasePreparation(
+  preparation,
+  readProgress,
+  { stop, onProgress, ...timing }
+) {
   let outcome
   const settled = preparation.then(
     value => {
@@ -124,7 +136,11 @@ export async function waitForReleasePreparation(preparation, readProgress, { sto
   try {
     await waitForPreparationPhases(
       async () => {
-        if (!outcome) return readProgress()
+        if (!outcome) {
+          const progress = await readProgress()
+          onProgress?.(progress.phase)
+          return progress
+        }
         if (outcome.error) {
           if (!preparation.child && typeof outcome.error.stderr !== 'string') throw outcome.error
           const { phase } = await readProgress()
