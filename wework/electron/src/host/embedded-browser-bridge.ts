@@ -1,9 +1,8 @@
 import { randomBytes } from 'node:crypto'
 import { createServer, type Server } from 'node:http'
-import { chmod, mkdir, readFile, realpath, rename, rm, stat, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, realpath, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, isAbsolute, join } from 'node:path'
-import { fileURLToPath } from 'node:url'
 import { setTimeout as delay } from 'node:timers/promises'
 import type {
   BrowserNativeClickTargetSnapshot,
@@ -27,6 +26,7 @@ import {
   type ApprovedUploadSnapshot,
 } from './browser-approved-uploads.js'
 import { runEmbeddedBrowserBatch } from './embedded-browser-batch.js'
+import { loadBrowserRuntimeScript } from './browser-runtime-scripts.js'
 import { BrowserMutationLeaseManager } from './embedded-browser-mutation-lease.js'
 
 const RUNTIME_FILE = 'embedded-browser-bridge.json'
@@ -93,7 +93,6 @@ export class EmbeddedBrowserBridge {
   private readonly inFlight = new Set<AbortController>()
   private readonly activeObservableOps = new Map<string, number>()
   private readonly mutationLeases = new BrowserMutationLeaseManager()
-  private readonly scripts = new Map<string, string>()
 
   constructor(
     private readonly browser: EmbeddedBrowserManager,
@@ -439,10 +438,9 @@ export class EmbeddedBrowserBridge {
           signal
         )
       case 'inspect': {
-        const inspectScript = (await this.loadScript('embedded_browser_inspect.js')).replace(
-          '__WEWORK_INSPECT_OPTIONS__',
-          () => JSON.stringify(request.options ?? {})
-        )
+        const inspectScript = (
+          await loadBrowserRuntimeScript('embedded_browser_inspect.js')
+        ).replace('__WEWORK_INSPECT_OPTIONS__', () => JSON.stringify(request.options ?? {}))
         if (
           request.expectedGuestId != null &&
           typeof this.browser.guestIdentity === 'function' &&
@@ -955,7 +953,7 @@ export class EmbeddedBrowserBridge {
       DEFAULT_EVAL_TIMEOUT_MS
     )
     const actionDeadline = performance.now() + timeoutMs
-    const scriptTemplate = await this.loadScript('embedded_browser_action.js')
+    const scriptTemplate = await loadBrowserRuntimeScript('embedded_browser_action.js')
     const preCheck = await this.checkMutationDispatchState(
       baseLabel,
       label,
@@ -1109,7 +1107,7 @@ export class EmbeddedBrowserBridge {
     const startedAt = performance.now()
     const deadline = startedAt + timeoutMs
     const waitId = `electron-wait-${randomBytes(8).toString('hex')}`
-    const script = await this.loadScript('embedded_browser_wait.js')
+    const script = await loadBrowserRuntimeScript('embedded_browser_wait.js')
     const input = {
       waitId,
       selector: request.selector ?? null,
@@ -1455,15 +1453,6 @@ export class EmbeddedBrowserBridge {
       capturedAtUnixMs: Date.now(),
       warnings: [],
     }
-  }
-
-  private async loadScript(filename: string): Promise<string> {
-    const cached = this.scripts.get(filename)
-    if (cached) return cached
-    const path = join(dirname(fileURLToPath(import.meta.url)), 'browser-runtime', filename)
-    const script = await readFile(path, 'utf8')
-    this.scripts.set(filename, script)
-    return script
   }
 }
 

@@ -1,8 +1,12 @@
 ;(() => {
+  __WEWORK_VISIBILITY_HELPER__
   const input = __WEWORK_WAIT_INPUT__
   const startedAt = performance.now()
   const warnings = []
+  const textWhitespace = /[\t\n\f\r ]/
+  let bodyText
   const guarded = input.probeMode === 'guarded'
+  if (!guarded) settlePendingFiniteAnimations(document)
   const agent = guarded ? window.__WEWORK_BROWSER_AGENT__ : ensureAgentRuntime()
   if (guarded && (!agent?.waitDocumentId || agent.waitDocumentId !== input.waitState?.documentId)) {
     return { ok: false, kind: 'browser.wait', reason: 'observation_unavailable' }
@@ -42,7 +46,7 @@
     const matched = evaluateCondition(condition, observed, waitState.initial, quietMs)
     if (matched.ok) {
       if (!guarded) completeWaitState()
-      observed.textSample = trimText(document.body?.innerText || '', 500)
+      observed.textSample = trimText(renderedBodyText(), 500)
       return {
         ok: true,
         kind: 'browser.wait',
@@ -194,7 +198,7 @@
       viewportRevision: Number(agent.viewportRevision || 0),
       domQuietMs: Math.max(0, performance.now() - lastDomActivityAt),
       viewportQuietMs: Math.max(0, performance.now() - Number(agent.lastViewportMutationAt || 0)),
-      textSample: includeTextSample ? trimText(document.body?.innerText || '', 500) : '',
+      textSample: includeTextSample ? trimText(renderedBodyText(), 500) : '',
       target: target.summary,
     }
   }
@@ -208,15 +212,14 @@
       })
     }
     if (currentCondition.selectorVisible) {
-      const element = query(currentCondition.selectorVisible)
       checks.push({
-        ok: Boolean(element && visibilityFor(element).visible),
+        ok: Boolean(queryVisible(currentCondition.selectorVisible)),
         reason: 'selector_visible',
       })
     }
     if (currentCondition.textVisible) {
       checks.push({
-        ok: (document.body?.innerText || '').includes(String(currentCondition.textVisible)),
+        ok: visibleTextIncludes(String(currentCondition.textVisible)),
         reason: 'text_visible',
       })
     }
@@ -333,9 +336,10 @@
     return { element: null, summary: undefined }
   }
 
-  function query(selector) {
+  function query(selector, all = false) {
     try {
-      return document.querySelector(String(selector).replace(/^css=/, ''))
+      const css = String(selector).replace(/^css=/, '')
+      return all ? document.querySelectorAll(css) : document.querySelector(css)
     } catch {
       warnings.push({
         code: 'selector_invalid',
@@ -345,17 +349,317 @@
     }
   }
 
-  function visibilityFor(element) {
-    const rect = element.getBoundingClientRect()
-    const style = getComputedStyle(element)
-    const visible =
-      rect.width > 0 &&
-      rect.height > 0 &&
-      style.display !== 'none' &&
-      style.visibility !== 'hidden' &&
-      style.visibility !== 'collapse' &&
-      Number(style.opacity || '1') > 0.01 &&
-      !element.hidden
+  function queryVisible(selector) {
+    const first = query(selector)
+    if (!first) return null
+    // This cache belongs to one probe. Chromium's read-only guard permits a
+    // fresh Map but rejects writes to WeakMap.
+    const cache = createAncestorVisibilityCache(new Map())
+    if (firstVisibleElement([first], cache)) return first
+    return firstVisibleElement(query(selector, true) || [], cache)
+  }
+
+  function visibleTextIncludes(text) {
+    const body = document.body
+    const rendered = renderedBodyText()
+    if (!rendered.includes(text)) return false
+
+    const cache = createAncestorVisibilityCache(new Map())
+    const bodyBlocker = findSubtreeVisibilityBlocker(body, cache)
+    if (canPruneVisibilitySubtree(body, cache, bodyBlocker)) return false
+    const partition = partitionTextTree(body, cache, text)
+    if (partition.matched) return true
+    const { blocked, deferred, mixed, omitted, leafTexts, hasUnblockedText } = partition
+    if (!blocked.size) return true
+    if (!hasUnblockedText && text.trim()) return false
+
+    // Keep Chromium's rendered text, including its actual whitespace and text
+    // transforms. Split it only at contributions from suppressed subtrees.
+    const pending = [body]
+    const parts = []
+    const textStyles = new Map()
+    while (pending.length) {
+      const node = pending.pop()
+      if (omitted.has(node)) continue
+      if (domNodeType(node) === 3) {
+        const parent = domAssignedSlot(node) || domParentElement(node)
+        const style = textParentStyle(parent, textStyles)
+        if (!style.rendered) continue
+        parts.push({
+          value: renderedTextValue(node.nodeValue, style.transform, style.locale),
+          blocked: blocked.has(node),
+          transform: style.transform,
+          locale: style.locale,
+          raw: true,
+        })
+      } else if (domNodeType(node) === 1) {
+        if (mixed.has(node) || !('innerText' in node)) {
+          pushTextChildren(pending, node)
+        } else if (blocked.has(node) || deferred.has(node)) {
+          // Hidden fragments are needed only if the visible fragments could
+          // contain the requested text.
+          parts.push({ node, blocked: true, checkLayout: deferred.has(node) })
+        } else {
+          const value = leafTexts.get(node) ?? domInnerText(node)
+          if (!value) continue
+          // A complete rendered subtree can establish a match independently of
+          // text alignment in an unrelated mixed subtree.
+          if (value.includes(text) && hasTextLayout(node)) return true
+          parts.push({ value, blocked: false })
+        }
+      }
+    }
+    if (!visiblePartsMayInclude(parts, text)) return false
+    return renderedPartsInclude(rendered, parts, text)
+  }
+
+  function partitionTextTree(root, cache, text) {
+    const blocked = new Set()
+    const deferred = new Set()
+    const mixed = new Set()
+    const omitted = new Set()
+    const leafTexts = new Map()
+    const slotLayoutCache = createAncestorVisibilityCache(new Map())
+    let hasUnblockedText = false
+    const pending = [root]
+    while (pending.length) {
+      const node = pending.pop()
+      const slot = domAssignedSlot(node)
+      const parentElement = domParentElement(node)
+      // Unassigned light DOM and slots without layout contribute no text.
+      if (
+        (domShadowRoot(parentElement) && !slot) ||
+        (slot && findSubtreeVisibilityBlocker(slot, slotLayoutCache, undefined, textLayoutReason))
+      ) {
+        omitted.add(node)
+        continue
+      }
+      if (domNodeType(node) === 1 && domFirstChild(node)) {
+        // Once a parent is already mixed, an ordinary transparent sibling
+        // cannot change the visible partition. Check its own layout only if
+        // exact text alignment is subsequently needed.
+        if (mixed.has(parentElement) && 'innerText' in node) {
+          const inherited = cachedSubtreeVisibilityBlocker(node, cache)
+          if (
+            inherited?.reason === 'near-zero opacity' &&
+            canPruneVisibilitySubtree(node, cache, inherited)
+          ) {
+            deferred.add(node)
+            continue
+          }
+        }
+        const style = visibilityStyle(node)
+        if (textLayoutReason(node, style)) {
+          omitted.add(node)
+          continue
+        }
+        const blocker = findSubtreeVisibilityBlocker(node, cache, style)
+        if (
+          !blocker ||
+          !('innerText' in node) ||
+          !canPruneVisibilitySubtree(node, cache, blocker)
+        ) {
+          if (
+            !blocker &&
+            domChildElementCount(node) === 0 &&
+            !domShadowRoot(node) &&
+            'innerText' in node &&
+            domTextContent(node)?.includes(text)
+          ) {
+            // The full partition also covers transformed text and matches
+            // spanning multiple nodes.
+            const value = domInnerText(node)
+            leafTexts.set(node, value)
+            if (value.includes(text) && hasTextLayout(node)) return { matched: true }
+          }
+          pushTextChildren(pending, node, blocker ? cache.topLayerSubtrees : null)
+          continue
+        }
+      } else if (domNodeType(node) === 3) {
+        const parent = slot || parentElement
+        if (!findSubtreeVisibilityBlocker(parent, cache)) {
+          if (node.nodeValue.trim()) hasUnblockedText = true
+          continue
+        }
+      } else {
+        continue
+      }
+      blocked.add(node)
+      for (
+        let parent = parentElement;
+        parent && !mixed.has(parent);
+        parent = domParentElement(parent)
+      ) {
+        mixed.add(parent)
+      }
+    }
+    return { blocked, deferred, mixed, omitted, leafTexts, hasUnblockedText }
+  }
+
+  function renderedBodyText() {
+    bodyText ??= domInnerText(document.body) || ''
+    return bodyText
+  }
+
+  function hasTextLayout(element) {
+    const rect = domRect(element)
+    return rect.width > 0 && rect.height > 0
+  }
+
+  function textLayoutReason(element, style = visibilityStyle(element)) {
+    return style.display === 'none' ||
+      (style.display !== 'contents' && style.contentVisibility === 'hidden')
+      ? 'suppressed text layout'
+      : null
+  }
+
+  function textParentStyle(parent, cache) {
+    let result = cache.get(parent)
+    if (!result) {
+      const style = visibilityStyle(parent)
+      // Chromium exposes the effective language used for CSS text transforms.
+      const locale = style.webkitLocale || ''
+      result = {
+        rendered:
+          style.visibility !== 'hidden' &&
+          style.visibility !== 'collapse' &&
+          ('innerText' in parent || hasTextLayout(parent)),
+        transform: style.textTransform || '',
+        locale: locale.startsWith('"') ? locale.slice(1, -1) : '',
+      }
+      cache.set(parent, result)
+    }
+    return result
+  }
+
+  function pushTextChildren(pending, element, priority = null) {
+    if (
+      domTagName(element) === 'details' &&
+      !element.open &&
+      visibilityStyle(element, '::details-content').contentVisibility === 'hidden'
+    ) {
+      const summary = element.querySelector(':scope > summary')
+      if (summary) pending.push(summary)
+      return
+    }
+    const children = domChildNodes(element)
+    for (let index = children.length - 1; index >= 0; index--) {
+      if (!priority?.get(children[index])) pending.push(children[index])
+    }
+    // The partition only needs the set of blocked branches. It can confirm
+    // visible top-layer text before examining ordinary transparent siblings.
+    if (priority) {
+      for (let index = children.length - 1; index >= 0; index--) {
+        if (priority.get(children[index])) pending.push(children[index])
+      }
+    }
+  }
+
+  function renderedPartsInclude(rendered, parts, text) {
+    let offset = 0
+    let visibleStart = 0
+    let matched = false
+    for (const part of parts) {
+      if (part.checkLayout && textLayoutReason(part.node)) continue
+      const value = part.node ? domInnerText(part.node) : part.value
+      if (part.node && !value) continue
+      const span = renderedPartSpan(rendered, offset, part, value || '')
+      if (!span) return false
+      offset = span.end
+      if (part.blocked) {
+        matched ||= rendered.slice(visibleStart, span.start).includes(text)
+        visibleStart = offset
+      }
+    }
+    // Do not match unaccounted-for text if a node's context changes its
+    // contribution to innerText.
+    return (
+      skipTextWhitespace(rendered, offset) === rendered.length &&
+      (matched || rendered.slice(visibleStart).includes(text))
+    )
+  }
+
+  function visiblePartsMayInclude(parts, text) {
+    const wanted = text.replace(/[\t\n\f\r ]+/g, '')
+    if (!wanted) return true
+    const fragments = []
+    for (const part of parts) {
+      if (part.blocked) continue
+      const value = part.value.replace(/[\t\n\f\r ]+/g, '')
+      if (!value) continue
+      // Capitalization can be resolved only against Chromium's actual
+      // rendered characters. Keep those cases on the exact alignment path.
+      if (part.raw && part.transform.includes('capitalize')) return true
+      fragments.push(value)
+    }
+    // Any successful exact match must also appear in the visible text with
+    // collapsible whitespace and suppressed contributions removed.
+    return fragments.join('').includes(wanted)
+  }
+
+  function renderedTextValue(value, transform, locale) {
+    if (transform.includes('uppercase')) value = textCase(value, true, locale)
+    if (transform.includes('lowercase')) value = textCase(value, false, locale)
+    return value
+  }
+
+  function renderedPartSpan(rendered, offset, part, value) {
+    const transform = part.transform || ''
+    const first = value.search(/[^\t\n\f\r ]/)
+    if (first < 0) {
+      if (!part.raw && rendered.startsWith(value, offset)) {
+        return { start: offset, end: offset + value.length }
+      }
+      return {
+        start: offset,
+        end: part.blocked ? skipTextWhitespace(rendered, offset) : offset,
+      }
+    }
+    const contentStart = skipTextWhitespace(rendered, offset)
+    // Native innerText fragments include the whitespace actually owned by
+    // their subtree. Preserve that boundary before matching raw text nodes.
+    const nativeStart = contentStart - first
+    if (!part.raw && nativeStart >= offset && rendered.startsWith(value, nativeStart)) {
+      return { start: nativeStart, end: nativeStart + value.length }
+    }
+    const start = first === 0 ? contentStart : offset
+    for (let index = 0; index < value.length; index++) {
+      if (textWhitespace.test(value[index])) continue
+      offset = skipTextWhitespace(rendered, offset)
+      const actual = rendered[offset++]
+      if (
+        value[index] !== actual &&
+        (!actual ||
+          !transform.includes('capitalize') ||
+          textCase(value[index], true, part.locale) !== textCase(actual, true, part.locale))
+      ) {
+        return null
+      }
+    }
+    if (part.blocked && textWhitespace.test(value[value.length - 1])) {
+      offset = skipTextWhitespace(rendered, offset)
+    }
+    return { start, end: offset }
+  }
+
+  function skipTextWhitespace(value, offset) {
+    while (offset < value.length && textWhitespace.test(value[offset])) offset++
+    return offset
+  }
+
+  function textCase(value, uppercase, locale) {
+    if (locale) {
+      try {
+        return uppercase ? value.toLocaleUpperCase(locale) : value.toLocaleLowerCase(locale)
+      } catch {
+        // An invalid page language uses the default Unicode casing.
+      }
+    }
+    return uppercase ? value.toUpperCase() : value.toLowerCase()
+  }
+
+  function visibilityFor(element, rect = domRect(element)) {
+    const visible = !elementVisibilityBlocker(element, rect)
     const inViewport =
       rect.x + rect.width >= 0 &&
       rect.y + rect.height >= 0 &&
@@ -367,20 +671,20 @@
   function summarizeElement(element) {
     if (!element) return undefined
     const value = valueFor(element)
-    const rect = element.getBoundingClientRect()
+    const rect = domRect(element)
     return {
-      tagName: element.tagName?.toLowerCase() || '',
+      tagName: domTagName(element),
       id: element.id || undefined,
       name: trimText(
-        element.getAttribute?.('aria-label') ||
-          element.getAttribute?.('title') ||
-          element.innerText ||
-          element.textContent ||
+        domAttribute(element, 'aria-label') ||
+          domAttribute(element, 'title') ||
+          domInnerText(element) ||
+          domTextContent(element) ||
           '',
         120
       ),
       value,
-      visible: visibilityFor(element).visible,
+      visible: visibilityFor(element, rect).visible,
       rect: {
         x: round(rect.x),
         y: round(rect.y),
@@ -393,7 +697,7 @@
   function valueFor(element) {
     if (!element || !element.isConnected) return undefined
     if (element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement) {
-      if ((element.getAttribute('type') || '').toLowerCase() === 'password') return '[redacted]'
+      if ((domAttribute(element, 'type') || '').toLowerCase() === 'password') return '[redacted]'
       return String(element.value || '')
     }
     if (element instanceof HTMLSelectElement) {
@@ -401,7 +705,7 @@
         .map(option => option.value)
         .join(',')
     }
-    if (element.isContentEditable) return element.innerText || element.textContent || ''
+    if (element.isContentEditable) return domInnerText(element) || domTextContent(element) || ''
     return undefined
   }
 

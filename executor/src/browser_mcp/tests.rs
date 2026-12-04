@@ -185,6 +185,77 @@ fn browser_tools_declare_conservative_read_only_and_destructive_annotations() {
 }
 
 #[test]
+fn login_page_results_follow_the_browser_skill_sign_in_rules() {
+    let inspect_text = "Page: Sign in\nURL: https://example.test/login";
+    for data in [
+        json!({ "kind": "browser.inspect", "inspectText": inspect_text }),
+        json!({ "kind": "browser.combined", "ok": true, "inspect": { "inspectText": inspect_text } }),
+        json!({ "kind": "browser.batch", "ok": true, "inspect": { "inspectText": inspect_text } }),
+    ] {
+        let result = text_result(data, false);
+        let text = result
+            .pointer("/content/0/text")
+            .and_then(Value::as_str)
+            .unwrap();
+        assert!(text.contains("Auth warning:"));
+        assert!(text.contains("Wework browser skill's sign-in rules"));
+        assert!(text.contains("browser permissions and sensitive-action approvals"));
+        assert!(text.contains("wait for their confirmation"));
+        assert!(text.contains("Continue authenticated work only after sign-in succeeds"));
+        assert!(!text.contains("Action guidance: Continue"));
+    }
+
+    let result = text_result(
+        json!({ "kind": "browser.inspect", "inspectText": "Page: Dashboard\nURL: https://example.test/dashboard" }),
+        false,
+    );
+    let text = result
+        .pointer("/content/0/text")
+        .and_then(Value::as_str)
+        .unwrap();
+    assert!(!text.contains("Auth warning:"));
+    assert!(text.contains("Action guidance: Continue"));
+}
+
+#[test]
+fn approval_error_results_do_not_advise_blind_retries() {
+    let expired = text_result(
+        json!({
+            "action": "fill",
+            "ok": false,
+            "error": { "code": "approval_expired", "message": "Browser action approval was expired." }
+        }),
+        false,
+    );
+    let expired_text = expired
+        .pointer("/content/0/text")
+        .and_then(Value::as_str)
+        .unwrap();
+    assert!(expired_text.contains("Browser full control is currently disabled"));
+    assert!(expired_text.contains("Settings > Browser"));
+    assert!(expired_text.contains("Do not retry automatically"));
+    assert!(!expired_text.contains("Recovery: Call browser_inspect"));
+
+    let rejected_batch = text_result(
+        json!({
+            "kind": "browser.batch",
+            "ok": false,
+            "completedSteps": 1,
+            "totalSteps": 2,
+            "steps": [],
+            "error": { "code": "approval_rejected", "message": "Browser action approval was rejected." }
+        }),
+        false,
+    );
+    let rejected_text = rejected_batch
+        .pointer("/content/0/text")
+        .and_then(Value::as_str)
+        .unwrap();
+    assert!(rejected_text.contains("declined or canceled this sensitive browser action"));
+    assert!(rejected_text.contains("Do not retry automatically"));
+}
+
+#[test]
 fn batch_payload_maps_steps_and_formats_summary_with_inspect() {
     let payload = batch_payload(&json!({
         "steps": [

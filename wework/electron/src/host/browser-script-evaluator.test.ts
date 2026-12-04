@@ -1,10 +1,105 @@
-import { readFile } from 'node:fs/promises'
 import { Session as InspectorSession } from 'node:inspector'
-import { fileURLToPath } from 'node:url'
+import { runInNewContext } from 'node:vm'
 import type { WebContents } from 'electron'
 import { expect, test } from 'vitest'
 import { FakeWebContents } from '../../test-fixtures/embedded-browser.js'
+import {
+  FixtureDomElement,
+  FixtureDomHTMLElement,
+  FixtureDomNode,
+  FixtureDomShadowRoot,
+  FixtureDomText,
+} from '../../test-fixtures/browser-dom.js'
 import { BrowserScriptEvaluator } from './browser-script-evaluator.js'
+import { loadBrowserRuntimeScript } from './browser-runtime-scripts.js'
+
+test('negative text waits avoid layout and rendered-text reads proportional to hidden siblings', async () => {
+  const script = await loadBrowserRuntimeScript('embedded_browser_wait.js')
+  const needle = 'Hidden needle text'
+  const rendered = script.replace('__WEWORK_WAIT_INPUT__', () =>
+    JSON.stringify({ waitId: 'negative-text', options: { condition: { textVisible: needle } } })
+  )
+  const probe = (count: number) => {
+    let styleReads = 0
+    let textReads = 0
+    class CountingHTMLElement extends FixtureDomHTMLElement {
+      get innerText(): string {
+        textReads++
+        return super.innerText
+      }
+    }
+    const window = {
+      Node: FixtureDomNode,
+      Element: FixtureDomElement,
+      HTMLElement: CountingHTMLElement,
+      Text: FixtureDomText,
+      ShadowRoot: FixtureDomShadowRoot,
+      __WEWORK_BROWSER_AGENT__: { revisionObserverInstalled: true },
+      getComputedStyle: (node: { opacity: string }) => {
+        styleReads++
+        return { display: 'block', visibility: 'visible', opacity: node.opacity }
+      },
+    }
+    const document: Record<string, unknown> = {
+      readyState: 'complete',
+      defaultView: window,
+    }
+    const element = (tagName: string, parentElement: object | null, text = '', opacity = '1') => {
+      const node = Object.setPrototypeOf(
+        {
+          nodeType: 1,
+          tagName,
+          parentElement,
+          ownerDocument: document,
+          innerText: text,
+          textContent: text,
+          opacity,
+          children: [],
+          childNodes: [],
+          firstChild: null,
+          getBoundingClientRect: () => ({ x: 0, y: 0, width: 100, height: 20 }),
+        },
+        FixtureDomElement.prototype
+      )
+      if (text) {
+        const child = Object.setPrototypeOf(
+          { nodeType: 3, nodeValue: text, parentElement: node },
+          FixtureDomText.prototype
+        )
+        Object.assign(node, { firstChild: child, childNodes: [child] })
+      }
+      return node
+    }
+    const setChildren = (parent: object, children: object[]) =>
+      Object.assign(parent, { children, childNodes: children, firstChild: children[0] })
+
+    const root = element('HTML', null)
+    const body = element('BODY', root)
+    const panel = element('DIV', body, '', '0')
+    const hidden = Array.from({ length: count }, () => element('P', panel, needle))
+    const popup = element('DIV', panel, 'Unrelated popup content')
+    popup.getAttribute = (name: string) => (name === 'popover' ? 'manual' : null)
+    root.querySelectorAll = () => [popup]
+    setChildren(panel, [...hidden, popup])
+    setChildren(body, [panel])
+    setChildren(root, [body])
+    body.innerText = [...hidden, popup].map(node => node.innerText).join('\n')
+    Object.assign(document, { body, documentElement: root })
+
+    const result = runInNewContext(rendered, {
+      window,
+      document,
+      location: { href: 'https://example.test/fixture' },
+      performance,
+    }) as { ok: boolean; reason: string }
+    expect(result).toMatchObject({ ok: false, reason: 'text_visible' })
+    return { styleReads, textReads }
+  }
+  const small = probe(16)
+  expect(probe(256)).toEqual(small)
+  expect(small.styleReads).toBeLessThan(20)
+  expect(small.textReads).toBeLessThanOrEqual(3)
+})
 
 test('read-only diagnostics use the engine side-effect check and never retry without it', async () => {
   const contents = new FakeWebContents()
@@ -152,27 +247,97 @@ test('forwards CDP timeout and avoids guest-wide termination on abort while trac
 })
 
 test('embedded_browser_wait.js guarded probe passes V8 throwOnSideEffect read-only check', async () => {
-  const waitScriptPath = fileURLToPath(
-    new URL('./browser-runtime/embedded_browser_wait.js', import.meta.url)
-  )
   // Node's C++ performance.now() is not Blink-whitelisted; replace only the clock call.
-  const script = (await readFile(waitScriptPath, 'utf8')).replaceAll('performance.now()', '1000')
+  const script = (await loadBrowserRuntimeScript('embedded_browser_wait.js')).replaceAll(
+    'performance.now()',
+    '1000'
+  )
   const g = globalThis as Record<string, unknown>
   const previous = {
     window: g.window,
+    Node: g.Node,
+    Element: g.Element,
+    HTMLElement: g.HTMLElement,
+    Text: g.Text,
+    ShadowRoot: g.ShadowRoot,
     location: g.location,
     document: g.document,
     __WEWORK_BROWSER_AGENT__: g.__WEWORK_BROWSER_AGENT__,
   }
   g.window = g
+  g.Node = FixtureDomNode
+  g.Element = FixtureDomElement
+  g.HTMLElement = FixtureDomHTMLElement
+  g.Text = FixtureDomText
+  g.ShadowRoot = FixtureDomShadowRoot
   g.location = { href: 'http://example.test/creator/chat' }
-  g.document = {
+  const ElementType = FixtureDomElement
+  const fixtureDocument: Record<string, unknown> = {
     readyState: 'complete',
     title: 'Creator',
-    body: { innerText: 'ready text' },
-    documentElement: {},
-    querySelector: () => null,
+    defaultView: {
+      Element: ElementType,
+      frameElement: null,
+      getComputedStyle: (element: { opacity: string }) => ({
+        display: 'block',
+        visibility: 'visible',
+        opacity: element.opacity,
+      }),
+    },
   }
+  const element = (tagName: string, parentElement: object | null, opacity = '1') =>
+    Object.setPrototypeOf(
+      {
+        nodeType: 1,
+        tagName,
+        parentElement,
+        ownerDocument: fixtureDocument,
+        hidden: false,
+        opacity,
+        textContent: '',
+        childElementCount: 0,
+        firstChild: null,
+        childNodes: [],
+        getBoundingClientRect: () => ({ x: 0, y: 0, width: 100, height: 20 }),
+      },
+      ElementType.prototype
+    )
+  const root = element('HTML', null)
+  const body = Object.assign(element('BODY', root), {
+    innerText: 'ready text\nhidden text',
+    childElementCount: 2,
+  })
+  const paragraph = (text: string, opacity: string) => {
+    const node = Object.assign(element('P', body, opacity), {
+      innerText: text,
+      textContent: text,
+      childElementCount: 0,
+    })
+    const child = Object.setPrototypeOf(
+      { nodeType: 3, nodeValue: text, parentElement: node },
+      FixtureDomText.prototype
+    )
+    return Object.assign(node, { firstChild: child, childNodes: [child] })
+  }
+  const readyText = paragraph('ready text', '1')
+  const hiddenText = paragraph('hidden text', '0')
+  Object.assign(body, { firstChild: readyText, childNodes: [readyText, hiddenText] })
+  fixtureDocument.body = body
+  const visible = element('INPUT', root)
+  class AdoptedElementType extends FixtureDomNode {}
+  const hiddenParent = element('DIV', root, '0')
+  Object.setPrototypeOf(hiddenParent, AdoptedElementType.prototype)
+  const hidden = element('INPUT', hiddenParent)
+  fixtureDocument.documentElement = root
+  fixtureDocument.querySelector = (selector: string) =>
+    selector === '#visible'
+      ? visible
+      : selector === '#hidden' || selector === '.multiple'
+        ? hidden
+        : null
+  fixtureDocument.querySelectorAll = (selector: string) =>
+    selector === '.multiple' ? [hidden, visible] : selector === '#visible' ? [visible] : [hidden]
+  g.document = fixtureDocument
   g.__WEWORK_BROWSER_AGENT__ = {
     waitDocumentId: 'wait-side-effect-test',
     domRevision: 1,
@@ -184,46 +349,55 @@ test('embedded_browser_wait.js guarded probe passes V8 throwOnSideEffect read-on
   const session = new InspectorSession()
   session.connect()
   try {
-    const guardedInput = JSON.stringify({
-      waitId: 'wait-side-effect-test',
-      selector: null,
-      text: null,
-      url: null,
-      timeoutMs: 3000,
-      options: { condition: { waitUntil: 'pageStable', text: 'ready text' } },
-      probeMode: 'guarded',
-      waitState: {
-        documentId: 'wait-side-effect-test',
-        initial: { domRevision: 1, viewportRevision: 1 },
-        startedAt: 0,
-      },
-    })
-    const expression = script.replace(
-      '__WEWORK_WAIT_INPUT__',
-      () =>
-        `${guardedInput.slice(0, -1)},"evaluateExpression":() => (document.readyState === 'complete')}`
-    )
-    const response = await new Promise<{
-      exceptionDetails?: { exception?: { description?: string } }
-      result?: { value?: { ok?: boolean } }
-    }>((resolve, reject) => {
-      session.post(
-        'Runtime.evaluate',
-        { expression, returnByValue: true, throwOnSideEffect: true },
-        (error, result) => {
-          if (error) reject(error)
-          else
-            resolve(
-              result as {
-                exceptionDetails?: { exception?: { description?: string } }
-                result?: { value?: { ok?: boolean } }
-              }
-            )
-        }
+    for (const [selector, text, expected] of [
+      ['#visible', 'ready text', true],
+      ['.multiple', 'ready text', true],
+      ['#hidden', 'ready text', false],
+      ['#visible', 'hidden text', false],
+    ] as const) {
+      const guardedInput = JSON.stringify({
+        waitId: 'wait-side-effect-test',
+        selector: null,
+        text: null,
+        url: null,
+        timeoutMs: 3000,
+        options: {
+          condition: { waitUntil: 'pageStable', text, selectorVisible: selector },
+        },
+        probeMode: 'guarded',
+        waitState: {
+          documentId: 'wait-side-effect-test',
+          initial: { domRevision: 1, viewportRevision: 1 },
+          startedAt: 0,
+        },
+      })
+      const expression = script.replace(
+        '__WEWORK_WAIT_INPUT__',
+        () =>
+          `${guardedInput.slice(0, -1)},"evaluateExpression":() => (document.readyState === 'complete')}`
       )
-    })
-    expect(response.exceptionDetails).toBeUndefined()
-    expect(response.result?.value?.ok).toBe(true)
+      const response = await new Promise<{
+        exceptionDetails?: { exception?: { description?: string } }
+        result?: { value?: { ok?: boolean } }
+      }>((resolve, reject) => {
+        session.post(
+          'Runtime.evaluate',
+          { expression, returnByValue: true, throwOnSideEffect: true },
+          (error, result) => {
+            if (error) reject(error)
+            else
+              resolve(
+                result as {
+                  exceptionDetails?: { exception?: { description?: string } }
+                  result?: { value?: { ok?: boolean } }
+                }
+              )
+          }
+        )
+      })
+      expect(response.exceptionDetails).toBeUndefined()
+      expect(response.result?.value?.ok).toBe(expected)
+    }
   } finally {
     session.disconnect()
     for (const [key, value] of Object.entries(previous)) {

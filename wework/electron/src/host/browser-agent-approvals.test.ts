@@ -61,4 +61,31 @@ describe('BrowserAgentApprovals', () => {
     expect(vi.getTimerCount()).toBe(0)
     expect(() => approvals.resolve('browser', approval.approvalId, true)).toThrow('not found')
   })
+
+  test('attaches sanitized page origin/path and title while stripping query secrets', () => {
+    const approvals = new BrowserAgentApprovals(vi.fn())
+    const approval = approvals.register(
+      'browser',
+      'fill',
+      { error: { code: 'approval_required' } },
+      {
+        pageUrl: 'https://user:secret@monitor.example.test:8443/login?token=abc#frag',
+        pageTitle: '  Example Monitor Login  ',
+      }
+    )!
+    expect(approval.pageUrl).toBe('https://monitor.example.test:8443/login')
+    expect(approval.pageTitle).toBe('Example Monitor Login')
+
+    const nonHttp = approvals.register(
+      'browser',
+      'fill',
+      { error: { code: 'approval_required' } },
+      {
+        pageUrl: 'javascript:alert(1)',
+        pageTitle: '   ',
+      }
+    )!
+    expect(nonHttp.pageUrl).toBeNull()
+    expect(nonHttp.pageTitle).toBeNull()
+  })
 })

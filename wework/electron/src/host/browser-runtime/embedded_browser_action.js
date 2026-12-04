@@ -1,4 +1,5 @@
 ;(() => {
+  __WEWORK_VISIBILITY_HELPER__
   const input = __WEWORK_ACTION_INPUT__
   const startedAt = performance.now()
   const warnings = []
@@ -26,6 +27,7 @@
 
   try {
     if (isExpired()) return expiredFailure()
+    settlePendingFiniteAnimations(document)
     const target = resolveTarget(input)
     if (!target.ok) return failure(action, target, startedAt, warnings)
 
@@ -36,6 +38,15 @@
     const surface = edit?.surface ?? requestedElement
     if (!target.summary?.coordinateTarget) {
       const scrollTarget = target.element.isContentEditable ? target.element : surface
+      const blocker = elementVisibilityBlocker(scrollTarget, domRect(scrollTarget))
+      if (blocker) {
+        const result = errorResult(
+          'element_not_visible',
+          `Target element is not visible (${blocker}).`,
+          'inspect'
+        )
+        return failure(action, result, startedAt, warnings, target, observePage(target.element))
+      }
       scrollTarget.scrollIntoView?.({ block: 'center', inline: 'center', behavior: 'instant' })
     }
 
@@ -238,7 +249,7 @@
       }
       let selected = matches[0]
       if (matches.length > 1) {
-        const visibleMatch = matches.find(match => isElementVisible(match))
+        const visibleMatch = firstVisibleElement(matches, createAncestorVisibilityCache())
         if (visibleMatch) selected = visibleMatch
         warnings.push(
           warning(
@@ -385,7 +396,7 @@
     }
     const summary = summarizeElement(element)
     const hitElement = element.isContentEditable ? element : surface
-    const clip = hitElement !== surface ? surface.getBoundingClientRect() : null
+    const clip = hitElement !== surface ? domRect(surface) : null
     const geometry = geometryFor(hitElement, clip)
     const visibility = visibilityFor(hitElement, geometry, clip)
     const states = statesFor(element)
@@ -401,7 +412,11 @@
     }
 
     if (!visibility.visible) {
-      return errorResult('element_not_visible', 'Target element is not visible.', 'inspect')
+      return errorResult(
+        'element_not_visible',
+        `Target element is not visible (${visibility.blocker}).`,
+        'inspect'
+      )
     }
     if (!visibility.inViewport) {
       return errorResult(
@@ -432,7 +447,7 @@
     if (
       (actionName === 'type' || actionName === 'fill') &&
       (!isEditable(element) ||
-        [element, surface].some(node => node.getAttribute('aria-readonly') === 'true'))
+        [element, surface].some(node => domAttribute(node, 'aria-readonly') === 'true'))
     ) {
       return errorResult('element_not_editable', 'Target element is not editable.', 'inspect')
     }
@@ -441,7 +456,7 @@
         warning('actionability_heuristic', 'Click target actionability is heuristic.')
       )
     }
-    if (actionName === 'select' && element.tagName?.toLowerCase() !== 'select') {
+    if (actionName === 'select' && domTagName(element) !== 'select') {
       return errorResult(
         'unsupported_select_target',
         'Select action requires a native select element.',
@@ -482,7 +497,7 @@
       const clientX = rect.x + rect.width / 2
       const clientY = rect.y + rect.height / 2
       const mouseInit = { bubbles: true, cancelable: true, composed: true, clientX, clientY }
-      const view = element.ownerDocument.defaultView || window
+      const view = domOwnerDocument(element).defaultView || window
       const PointerEventCtor = view.PointerEvent
       const MouseEventCtor = view.MouseEvent || MouseEvent
       if (typeof PointerEventCtor === 'function') {
@@ -581,7 +596,7 @@
 
     if (actionName === 'focus') {
       element.focus?.({ preventScroll: true })
-      const activeElement = element.ownerDocument.activeElement
+      const activeElement = domOwnerDocument(element).activeElement
       if (activeElement !== element && !element.contains(activeElement)) {
         return {
           ok: false,
@@ -780,7 +795,7 @@
     let input = surface
     if (surface.isContentEditable) {
       input = surface.closest('[contenteditable]') || surface
-      const doc = input.ownerDocument
+      const doc = domOwnerDocument(input)
       const scrollport = nearestScrollContainer(input)
       return {
         input,
@@ -798,12 +813,12 @@
     }
 
     // A visual editor can delegate keyboard input to a transparent textarea.
-    const parent = input.parentElement
-    if (input.tagName?.toLowerCase() !== 'textarea' || !parent?.matches('div, [role="textbox"]')) {
+    const parent = domParentElement(input)
+    if (domTagName(input) !== 'textarea' || !parent?.matches('div, [role="textbox"]')) {
       return null
     }
-    const style = input.ownerDocument.defaultView.getComputedStyle(input)
-    return !input.hidden &&
+    const style = domOwnerDocument(input).defaultView.getComputedStyle(input)
+    return !domHasAttribute(input, 'hidden') &&
       style.display !== 'none' &&
       style.visibility === 'visible' &&
       style.opacity === '0'
@@ -812,7 +827,7 @@
   }
 
   function writeEditorText(element, text, replace) {
-    const doc = element.ownerDocument
+    const doc = domOwnerDocument(element)
     const view = doc.defaultView
     const rejected = {
       ok: false,
@@ -857,7 +872,7 @@
   }
 
   function dispatchEditorKey(element, key, keyCode) {
-    const view = element.ownerDocument.defaultView
+    const view = domOwnerDocument(element).defaultView
     const init = { ...keyboardEventInit(key), keyCode }
     const handled = !element.dispatchEvent(new view.KeyboardEvent('keydown', init))
     element.dispatchEvent(new view.KeyboardEvent('keyup', init))
@@ -900,11 +915,11 @@
   }
 
   function setNativeValue(element, value) {
-    const view = element.ownerDocument.defaultView
+    const view = domOwnerDocument(element).defaultView
     const prototype =
-      element.tagName?.toLowerCase() === 'textarea'
+      domTagName(element) === 'textarea'
         ? view.HTMLTextAreaElement.prototype
-        : element.tagName?.toLowerCase() === 'select'
+        : domTagName(element) === 'select'
           ? view.HTMLSelectElement.prototype
           : view.HTMLInputElement.prototype
     const setter = Object.getOwnPropertyDescriptor(prototype, 'value')?.set
@@ -913,7 +928,7 @@
   }
 
   function observePage(element) {
-    const doc = element?.ownerDocument || document
+    const doc = domOwnerDocument(element) || document
     const active = doc.activeElement
     const bodyTextHash = hashText(doc.body?.innerText || '')
     const pageBodyTextHash =
@@ -942,7 +957,7 @@
           : undefined,
       targetStillConnected: Boolean(element?.isConnected),
       targetRect: element && element.isConnected ? rectFor(element) : undefined,
-      dialogCount: visibleDialogs(doc).length,
+      dialogCount: visibleDialogCount(doc),
     }
   }
 
@@ -1046,11 +1061,11 @@
       actionName,
       role,
       name,
-      element.getAttribute?.('type'),
-      element.getAttribute?.('aria-label'),
-      element.getAttribute?.('title'),
-      element.getAttribute?.('href'),
-      element.closest?.('form')?.getAttribute('action'),
+      domAttribute(element, 'type'),
+      domAttribute(element, 'aria-label'),
+      domAttribute(element, 'title'),
+      domAttribute(element, 'href'),
+      domAttribute(element.closest?.('form'), 'action'),
     ]
       .filter(Boolean)
       .join(' ')
@@ -1100,10 +1115,10 @@
   function isSearchLikeSubmission(element, combined) {
     const form = element.closest?.('form')
     const formText = [
-      form?.getAttribute('role'),
-      form?.getAttribute('aria-label'),
-      form?.getAttribute('action'),
-      form?.getAttribute('name'),
+      domAttribute(form, 'role'),
+      domAttribute(form, 'aria-label'),
+      domAttribute(form, 'action'),
+      domAttribute(form, 'name'),
       form?.id,
       form?.className,
     ]
@@ -1122,7 +1137,7 @@
   }
 
   function isSensitiveInput(element, text) {
-    if (!['input', 'textarea'].includes(element.tagName?.toLowerCase())) {
+    if (!['input', 'textarea'].includes(domTagName(element))) {
       return false
     }
     const type = inputType(element)
@@ -1132,7 +1147,7 @@
       element.id,
       element.autocomplete,
       element.placeholder,
-      element.getAttribute('aria-label'),
+      domAttribute(element, 'aria-label'),
     ]
       .filter(Boolean)
       .join(' ')
@@ -1252,7 +1267,7 @@
   }
 
   function isValueElement(element) {
-    return ['input', 'textarea'].includes(element.tagName?.toLowerCase())
+    return ['input', 'textarea'].includes(domTagName(element))
   }
 
   function isClickActionable(element) {
@@ -1275,25 +1290,17 @@
     ) {
       return true
     }
-    const style = element.ownerDocument.defaultView.getComputedStyle(element)
+    const style = domOwnerDocument(element).defaultView.getComputedStyle(element)
     return Boolean(element.onclick || element.tabIndex >= 0 || style.cursor === 'pointer')
   }
 
   function closestActionable(element) {
     let current = element
-    while (current) {
+    const visited = new Set()
+    while (current && !visited.has(current)) {
+      visited.add(current)
       if (isClickActionable(current) || isEditable(current)) return current
-      if (current.parentElement) {
-        current = current.parentElement
-        continue
-      }
-      const root = current.getRootNode?.()
-      if (root?.host) {
-        current = root.host
-        continue
-      }
-      const frame = safeFrameElement(current.ownerDocument?.defaultView)
-      current = frame || null
+      current = visibilityParent(current)
     }
     return null
   }
@@ -1308,11 +1315,11 @@
   }
 
   function nearestScrollContainer(element, axis = 'y') {
-    const doc = element?.ownerDocument || document
+    const doc = domOwnerDocument(element) || document
     let current = element
     while (current && current !== doc.documentElement) {
       if (isScrollable(current, axis)) return current
-      current = current.parentElement || current.getRootNode?.().host
+      current = domParentElement(current) || visibilityShadowHost(domParentNode(current))
     }
     return doc.scrollingElement || doc.documentElement
   }
@@ -1320,7 +1327,7 @@
   function deepestElementFromPoint(doc, x, y, depth = 0) {
     if (!doc || depth > 20) return null
     const element = deepestElementInDocument(doc, x, y)
-    if (element?.tagName?.toLowerCase() === 'iframe') {
+    if (domTagName(element) === 'iframe') {
       const childPoint = pointInFrameContent(element, x, y)
       const childDoc = safeContentDocument(element)
       if (childPoint && childDoc) {
@@ -1333,8 +1340,9 @@
 
   function deepestElementInDocument(doc, x, y) {
     let element = doc.elementFromPoint(x, y)
-    while (element?.shadowRoot) {
-      const nested = element.shadowRoot.elementFromPoint(x, y)
+    let shadow
+    while ((shadow = domShadowRoot(element))) {
+      const nested = shadow.elementFromPoint(x, y)
       if (!nested || nested === element) break
       element = nested
     }
@@ -1342,7 +1350,7 @@
   }
 
   function isScrollable(element, axis) {
-    const doc = element?.ownerDocument
+    const doc = domOwnerDocument(element)
     if (!element || element === doc?.body || element === doc?.documentElement) return false
     const style = doc.defaultView.getComputedStyle(element)
     const overflow = axis === 'x' ? style.overflowX : style.overflowY
@@ -1355,9 +1363,9 @@
   }
 
   function scrollStateFor(element) {
-    const doc = element?.ownerDocument || document
+    const doc = domOwnerDocument(element) || document
     return {
-      tagName: element?.tagName?.toLowerCase() || 'document',
+      tagName: domTagName(element) || 'document',
       id: element?.id || undefined,
       top: round(element?.scrollTop || 0),
       left: round(element?.scrollLeft || 0),
@@ -1370,7 +1378,7 @@
 
   function scrollWarnings(container, before, after) {
     const result = []
-    const doc = container?.ownerDocument || document
+    const doc = domOwnerDocument(container) || document
     if (container === doc.scrollingElement || container === doc.documentElement) {
       result.push(warning('body_scroll_fallback', 'Scroll used the document scrolling element.'))
     } else {
@@ -1400,15 +1408,15 @@
     if (!element) return false
     const marker = `${element.id || ''} ${element.className || ''}`.toLowerCase()
     if (/virtual|infinite|react-window|virtualized/.test(marker)) return true
-    if (element.getAttribute?.('aria-rowcount')) return true
-    const children = Array.from(element.children || [])
+    if (domAttribute(element, 'aria-rowcount')) return true
+    const children = Array.from(domChildren(element))
     return (
       element.scrollHeight > element.clientHeight * 4 &&
       children.length > 0 &&
       children.length < 40 &&
       children.some(child =>
         /translate(?:3d|y)?\(/i.test(
-          child.ownerDocument.defaultView.getComputedStyle(child).transform || ''
+          domOwnerDocument(child).defaultView.getComputedStyle(child).transform || ''
         )
       )
     )
@@ -1416,8 +1424,8 @@
 
   function isCheckable(element) {
     return (
-      element.tagName?.toLowerCase() === 'input' &&
-      ['checkbox', 'radio'].includes((element.getAttribute('type') || '').toLowerCase())
+      domTagName(element) === 'input' &&
+      ['checkbox', 'radio'].includes((domAttribute(element, 'type') || '').toLowerCase())
     )
   }
 
@@ -1451,32 +1459,9 @@
     return aliases[key] || key
   }
 
-  function isElementVisible(element, rect = element.getBoundingClientRect()) {
-    const view = element.ownerDocument.defaultView || window
-    const style = view.getComputedStyle(element)
-    const hasBox = rect.width > 0 && rect.height > 0
-    if (
-      !hasBox ||
-      style.display === 'none' ||
-      style.visibility === 'hidden' ||
-      style.visibility === 'collapse' ||
-      Number(style.opacity || '1') <= 0.01 ||
-      element.hidden
-    ) {
-      return false
-    }
-    let ancestor = element.parentElement
-    for (let depth = 0; ancestor && depth < 32; depth += 1) {
-      if (ancestor.hidden) return false
-      const ancestorStyle = view.getComputedStyle(ancestor)
-      if (Number(ancestorStyle.opacity || '1') <= 0.01) return false
-      ancestor = ancestor.parentElement
-    }
-    return true
-  }
-
   function visibilityFor(element, geometry, clip) {
-    const visible = isElementVisible(element, geometry.rect)
+    const blocker = elementVisibilityBlocker(element, geometry.rect)
+    const visible = !blocker
     const rect = geometry.viewportRect
     const inViewport =
       rect.x + rect.width >= 0 &&
@@ -1487,14 +1472,15 @@
     const occluded = visible && inViewport && !hitTest.ok
     return {
       visible,
+      blocker,
       inViewport,
       occluded,
       occlusionStage: occluded ? hitTest.stage : undefined,
     }
   }
 
-  function hitTestTarget(element, rect = element.getBoundingClientRect()) {
-    const doc = element.ownerDocument
+  function hitTestTarget(element, rect = domRect(element)) {
+    const doc = domOwnerDocument(element)
     if (rect.width <= 0 || rect.height <= 0) {
       return { ok: false, stage: 'target' }
     }
@@ -1509,7 +1495,7 @@
     for (let index = frames.length - 1; index >= 0; index--) {
       const frame = frames[index]
       point = pointInParentFrame(frame, point)
-      const frameHit = deepestElementInDocument(frame.ownerDocument, point.x, point.y)
+      const frameHit = deepestElementInDocument(domOwnerDocument(frame), point.x, point.y)
       if (!isHitAccepted(frame, frameHit)) {
         return {
           ok: false,
@@ -1523,7 +1509,7 @@
   }
 
   function rectFor(element) {
-    const rect = element.getBoundingClientRect()
+    const rect = domRect(element)
     return {
       x: round(rect.x),
       y: round(rect.y),
@@ -1533,7 +1519,7 @@
   }
 
   function geometryFor(element, clip) {
-    const bounds = element.getBoundingClientRect()
+    const bounds = domRect(element)
     const x = clip ? Math.max(bounds.x, clip.x) : bounds.x
     const y = clip ? Math.max(bounds.y, clip.y) : bounds.y
     const localRect = clip
@@ -1552,12 +1538,12 @@
     let scaleY = 1
     let approximate = false
     for (const frame of frames) {
-      const frameRect = frame.getBoundingClientRect()
+      const frameRect = domRect(frame)
       const metrics = frameContentMetrics(frame, frameRect)
       approximate = approximate || !isAxisAlignedTransform(frame)
       framePath.push({
         id: frame.id || undefined,
-        name: frame.title || frame.getAttribute?.('aria-label') || undefined,
+        name: frame.title || domAttribute(frame, 'aria-label') || undefined,
         rect: {
           x: round(frameRect.x),
           y: round(frameRect.y),
@@ -1598,36 +1584,18 @@
 
   function frameChainFor(element) {
     const frames = []
-    let doc = element?.ownerDocument
+    let doc = domOwnerDocument(element)
     for (let depth = 0; doc && depth < 20; depth++) {
       const frame = safeFrameElement(doc.defaultView)
       if (!frame) break
       frames.unshift(frame)
-      doc = frame.ownerDocument
+      doc = domOwnerDocument(frame)
     }
     return frames
   }
 
-  function frameContentMetrics(frame, rect) {
-    const style = frame.ownerDocument.defaultView.getComputedStyle(frame)
-    const paddingLeft = Number.parseFloat(style.paddingLeft) || 0
-    const paddingRight = Number.parseFloat(style.paddingRight) || 0
-    const paddingTop = Number.parseFloat(style.paddingTop) || 0
-    const paddingBottom = Number.parseFloat(style.paddingBottom) || 0
-    const layoutWidth = Number(frame.offsetWidth) || rect.width
-    const layoutHeight = Number(frame.offsetHeight) || rect.height
-    return {
-      scaleX: layoutWidth > 0 && rect.width > 0 ? rect.width / layoutWidth : 1,
-      scaleY: layoutHeight > 0 && rect.height > 0 ? rect.height / layoutHeight : 1,
-      left: frame.clientLeft + paddingLeft,
-      top: frame.clientTop + paddingTop,
-      width: Math.max(0, frame.clientWidth - paddingLeft - paddingRight),
-      height: Math.max(0, frame.clientHeight - paddingTop - paddingBottom),
-    }
-  }
-
   function pointInFrameContent(frame, x, y) {
-    const rect = frame.getBoundingClientRect()
+    const rect = domRect(frame)
     const metrics = frameContentMetrics(frame, rect)
     const localX = (x - rect.x) / metrics.scaleX - metrics.left
     const localY = (y - rect.y) / metrics.scaleY - metrics.top
@@ -1638,7 +1606,7 @@
   }
 
   function pointInParentFrame(frame, point) {
-    const rect = frame.getBoundingClientRect()
+    const rect = domRect(frame)
     const metrics = frameContentMetrics(frame, rect)
     return {
       x: rect.x + metrics.scaleX * (metrics.left + point.x),
@@ -1663,7 +1631,7 @@
   }
 
   function isAxisAlignedTransform(element) {
-    const view = element.ownerDocument?.defaultView
+    const view = domOwnerDocument(element)?.defaultView
     const transform = view?.getComputedStyle(element).transform
     if (!transform || transform === 'none') return true
     const values = transform.match(/matrix(3d)?\(([^)]+)\)/i)
@@ -1678,8 +1646,8 @@
   function isHitAccepted(element, hit) {
     if (!hit) return false
     if (hit === element || element.contains(hit)) return true
-    if (hit.tagName?.toLowerCase() === 'label' && hit.control === element) return true
-    if (element.tagName?.toLowerCase() === 'label' && element.contains(hit)) return true
+    if (domTagName(hit) === 'label' && hit.control === element) return true
+    if (domTagName(element) === 'label' && element.contains(hit)) return true
     const root = hit.getRootNode?.()
     return Boolean(root?.host && (root.host === element || element.contains(root.host)))
   }
@@ -1690,7 +1658,7 @@
     return {
       role,
       name: trimText(accessibleName(element, role), 120),
-      tagName: element.tagName?.toLowerCase() || '',
+      tagName: domTagName(element) || '',
       inputType: inputType(element) || undefined,
     }
   }
@@ -1699,19 +1667,22 @@
     const states = []
     if (element.disabled || element.closest?.('fieldset[disabled]')) states.push('disabled')
     if (element.readOnly) states.push('readonly')
-    if (element.getAttribute?.('aria-disabled') === 'true') states.push('aria-disabled')
+    if (domAttribute(element, 'aria-disabled') === 'true') states.push('aria-disabled')
     if (element.checked) states.push('checked')
     if (element.selected) states.push('selected')
-    if (element.ownerDocument.activeElement === element) states.push('focused')
+    if (domOwnerDocument(element).activeElement === element) states.push('focused')
     return states
   }
 
   function inferRole(element) {
-    const explicit = element.getAttribute?.('role')
+    const explicit = domAttribute(element, 'role')
     if (explicit) return explicit.trim().split(/\s+/)[0]
-    const tag = element.tagName?.toLowerCase()
+    const tag = domTagName(element)
     const type = inputType(element)
-    if (tag === 'a' && (element.hasAttribute('href') || element.hasAttribute('xlink:href'))) {
+    if (
+      tag === 'a' &&
+      (domHasAttribute(element, 'href') || domHasAttribute(element, 'xlink:href'))
+    ) {
       return 'link'
     }
     if (tag === 'button') return 'button'
@@ -1722,7 +1693,7 @@
       if (type === 'checkbox') return 'checkbox'
       if (type === 'radio') return 'radio'
       if (type === 'range') return 'slider'
-      if (type === 'search' && !element.hasAttribute('list')) return 'searchbox'
+      if (type === 'search' && !domHasAttribute(element, 'list')) return 'searchbox'
       return 'textbox'
     }
     if (element.isContentEditable) return 'textbox'
@@ -1753,12 +1724,12 @@
   function isActionSuitableForSemantic(element, role) {
     if (action === 'fill' || action === 'type') return isEditable(element)
     if (action === 'select') {
-      return element.tagName?.toLowerCase() === 'select' || role === 'combobox'
+      return domTagName(element) === 'select' || role === 'combobox'
     }
     if (action === 'setChecked') {
       return (
         ['checkbox', 'radio', 'switch', 'menuitemcheckbox', 'menuitemradio'].includes(role) ||
-        element.tagName?.toLowerCase() === 'input'
+        domTagName(element) === 'input'
       )
     }
     return isClickActionable(element) || isEditable(element)
@@ -1802,7 +1773,7 @@
   }
 
   function isInViewportWithFrameClipping(node, localRect) {
-    if (node.ownerDocument === document) {
+    if (domOwnerDocument(node) === document) {
       return (
         localRect.x + localRect.width >= 0 &&
         localRect.y + localRect.height >= 0 &&
@@ -1817,7 +1788,7 @@
     const frames = frameChainFor(node)
     for (let i = frames.length - 1; i >= 0; i -= 1) {
       const frame = frames[i]
-      const frameRect = frame.getBoundingClientRect()
+      const frameRect = domRect(frame)
       const metrics = frameContentMetrics(frame, frameRect)
       const contentWidth = metrics.width
       const contentHeight = metrics.height
@@ -1843,16 +1814,19 @@
     let bestTieCount = 0
     let tiedNames = []
     let hiddenMatches = 0
+    let firstVisibilityBlocker = null
+    const ancestorCache = createAncestorVisibilityCache()
 
     while (stack.length > 0) {
       const node = stack.pop()
-      if (!node || node.nodeType !== 1) continue
-      const tag = node.tagName?.toLowerCase() || ''
+      if (!isVisibilityElement(node)) continue
+      const tag = domTagName(node) || ''
       if (isSemanticSkipTag(tag)) continue
 
-      if (node.shadowRoot?.children?.length) {
-        for (let i = node.shadowRoot.children.length - 1; i >= 0; i -= 1) {
-          stack.push(node.shadowRoot.children[i])
+      const shadowChildren = domShadowRoot(node)?.children
+      if (shadowChildren) {
+        for (let i = shadowChildren.length - 1; i >= 0; i -= 1) {
+          stack.push(shadowChildren[i])
         }
       }
       if (tag === 'iframe' || tag === 'frame') {
@@ -1863,17 +1837,16 @@
           // Cross-origin frame cannot be traversed.
         }
       }
-      if (node.children?.length) {
-        for (let i = node.children.length - 1; i >= 0; i -= 1) {
-          stack.push(node.children[i])
-        }
+      const children = domChildren(node)
+      for (let i = children.length - 1; i >= 0; i -= 1) {
+        stack.push(children[i])
       }
 
       const role = inferRole(node)
       if (wantedRole && !matchesSemanticRole(role, wantedRole)) continue
       const actionable = isActionSuitableForSemantic(node, role)
       if (!wantedRole && !actionable) {
-        const isLeafLike = !node.children || node.children.length === 0
+        const isLeafLike = children.length === 0
         if (!isLeafLike || !wantedNameLower) continue
       }
 
@@ -1881,9 +1854,11 @@
       const tier = semanticNameScore(candidateName, wantedNameLower, exact, hasWantedName)
       if (tier < 0) continue
 
-      const rect = node.getBoundingClientRect()
-      if (!isElementVisible(node, rect)) {
+      const rect = domRect(node)
+      const blocker = elementVisibilityBlocker(node, rect, null, ancestorCache)
+      if (blocker) {
         hiddenMatches += 1
+        firstVisibilityBlocker ??= blocker
         continue
       }
       const inViewport = isInViewportWithFrameClipping(node, rect)
@@ -1923,7 +1898,7 @@
       if (hiddenMatches > 0) {
         return errorResult(
           'element_not_visible',
-          `Matched ${hiddenMatches} hidden element(s) for ${descriptor}, but none were visible.`,
+          `Matched ${hiddenMatches} hidden element(s) for ${descriptor}, but none were visible. First blocked match: ${firstVisibilityBlocker}.`,
           'inspect'
         )
       }
@@ -1959,10 +1934,10 @@
   }
 
   function accessibleName(element, role) {
-    const labelledBy = element.getAttribute?.('aria-labelledby')
+    const labelledBy = domAttribute(element, 'aria-labelledby')
     if (labelledBy) {
       const root = element.getRootNode?.()
-      const doc = element.ownerDocument
+      const doc = domOwnerDocument(element)
       const labelText = labelledBy
         .split(/\s+/)
         .map(id => {
@@ -1973,7 +1948,7 @@
       if (normalizeWhitespace(labelText)) return normalizeWhitespace(labelText)
     }
     for (const attr of ['aria-label', 'alt', 'title']) {
-      const value = element.getAttribute?.(attr)
+      const value = domAttribute(element, attr)
       if (normalizeWhitespace(value)) return normalizeWhitespace(value)
     }
     if (
@@ -1990,7 +1965,7 @@
     ) {
       const id = element.id
       if (id) {
-        const label = element.ownerDocument.querySelector(`label[for="${cssEscape(id)}"]`)
+        const label = domOwnerDocument(element).querySelector(`label[for="${cssEscape(id)}"]`)
         if (label && normalizeWhitespace(label.innerText || label.textContent)) {
           return normalizeWhitespace(label.innerText || label.textContent)
         }
@@ -2002,15 +1977,15 @@
       ) {
         return normalizeWhitespace(wrappingLabel.innerText || wrappingLabel.textContent)
       }
-      const placeholder = element.getAttribute?.('placeholder')
+      const placeholder = domAttribute(element, 'placeholder')
       if (normalizeWhitespace(placeholder)) return normalizeWhitespace(placeholder)
     }
-    return normalizeWhitespace(element.innerText || element.textContent || '')
+    return normalizeWhitespace(domInnerText(element) || domTextContent(element) || '')
   }
 
   function valueFor(element) {
     if (!element || !element.isConnected) return undefined
-    if (element.tagName?.toLowerCase() === 'select') {
+    if (domTagName(element) === 'select') {
       return Array.from(element.selectedOptions || [])
         .map(option => option.value)
         .join(',')
@@ -2020,23 +1995,25 @@
       return trimText(String(element.value || ''), 120)
     }
     if (element.isContentEditable)
-      return trimText(element.innerText || element.textContent || '', 120)
+      return trimText(domInnerText(element) || domTextContent(element) || '', 120)
     return undefined
   }
 
-  function visibleDialogs(doc) {
-    const docs = []
+  function visibleDialogCount(doc) {
+    const ancestorCache = createAncestorVisibilityCache()
+    let count = 0
     let current = doc
     for (let depth = 0; current && depth < 20; depth++) {
-      docs.push(current)
+      for (const element of current.querySelectorAll(
+        'dialog[open], [role="dialog"], [role="alertdialog"]'
+      )) {
+        if (cachedSubtreeVisibilityBlocker(element, ancestorCache)) continue
+        if (!elementVisibilityBlocker(element, rectFor(element), null, ancestorCache)) count++
+      }
       const frame = safeFrameElement(current.defaultView)
-      current = frame?.ownerDocument || null
+      current = domOwnerDocument(frame) || null
     }
-    return docs.flatMap(candidate => {
-      return Array.from(
-        candidate.querySelectorAll('dialog[open], [role="dialog"], [role="alertdialog"]')
-      ).filter(element => visibilityFor(element, geometryFor(element)).visible)
-    })
+    return count
   }
 
   function documentTokenFor(doc) {
@@ -2051,8 +2028,8 @@
   }
 
   function inputType(element) {
-    return element.tagName?.toLowerCase() === 'input'
-      ? (element.getAttribute('type') || 'text').toLowerCase()
+    return domTagName(element) === 'input'
+      ? (domAttribute(element, 'type') || 'text').toLowerCase()
       : ''
   }
 

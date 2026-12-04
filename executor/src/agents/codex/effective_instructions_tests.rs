@@ -527,3 +527,79 @@ fn application_and_source_context_stay_separate_from_codex_turn_input() {
         assert_eq!(params["additionalContext"][key], context[key]);
     }
 }
+
+#[test]
+fn updated_wework_runtime_skill_rotates_policy_revision_for_resumed_threads() {
+    let home = tempfile::tempdir().unwrap();
+    let plugin_root = home
+        .path()
+        .join("plugins/cache/wework-personal/wework-runtime/0.1.7");
+    let manifest_dir = plugin_root.join(".codex-plugin");
+    let browser_skill = plugin_root.join("skills/browser/SKILL.md");
+    std::fs::create_dir_all(&manifest_dir).unwrap();
+    std::fs::create_dir_all(browser_skill.parent().unwrap()).unwrap();
+    std::fs::write(
+        manifest_dir.join("plugin.json"),
+        r#"{"name":"wework-runtime","version":"0.1.7","skills":"./skills/"}"#,
+    )
+    .unwrap();
+    std::fs::write(&browser_skill, "---\nname: browser\n---\nOld login rule\n").unwrap();
+
+    let policy_root = home.path().join("runtime-policies");
+    let request = ExecutionRequest::default();
+    let initial_revisions = host_skills::runtime_skill_revisions(home.path()).unwrap();
+    assert!(initial_revisions.contains("browser="));
+    let initial_launch = CodexLaunchConfig {
+        runtime_policy_root: Some(policy_root.clone()),
+        runtime_skill_revisions: Some(initial_revisions.clone()),
+        ..Default::default()
+    };
+    let unchanged_launch = CodexLaunchConfig {
+        runtime_policy_root: Some(policy_root.clone()),
+        runtime_skill_revisions: host_skills::runtime_skill_revisions(home.path()),
+        ..Default::default()
+    };
+    assert_eq!(
+        policy_turn_params(&request, &initial_launch)["additionalContext"][MANIFEST_KEY],
+        policy_turn_params(&request, &unchanged_launch)["additionalContext"][MANIFEST_KEY]
+    );
+
+    std::fs::write(&browser_skill, "---\nname: browser\n---\nNew login rule\n").unwrap();
+    let updated_revisions = host_skills::runtime_skill_revisions(home.path()).unwrap();
+    assert_ne!(initial_revisions, updated_revisions);
+    let updated_launch = CodexLaunchConfig {
+        runtime_policy_root: Some(policy_root.clone()),
+        runtime_skill_revisions: Some(updated_revisions.clone()),
+        ..Default::default()
+    };
+    effective_instructions::publish(&request, &updated_launch).unwrap();
+
+    let initial_manifest = policy_turn_params(&request, &initial_launch)["additionalContext"]
+        [MANIFEST_KEY]["value"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let updated_manifest = policy_turn_params(&request, &updated_launch)["additionalContext"]
+        [MANIFEST_KEY]["value"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert_ne!(initial_manifest, updated_manifest);
+    assert!(updated_manifest.contains("previously loaded wework-runtime skills"));
+
+    let published_dir = std::fs::read_dir(&policy_root)
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap();
+    let published = std::fs::read_to_string(published_dir.path().join("SKILL.md")).unwrap();
+    assert!(published.contains(&updated_revisions));
+    assert!(published.contains("its revision changed"));
+
+    let mut text_only_request = ExecutionRequest::default();
+    text_only_request
+        .extra
+        .insert("enable_tools".into(), json!(false));
+    let text_only = effective_instructions::native_instructions(&text_only_request, &updated_launch);
+    assert!(!text_only.contains("Wework runtime skill revisions"));
+}

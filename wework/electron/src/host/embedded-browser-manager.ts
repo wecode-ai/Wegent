@@ -1251,7 +1251,12 @@ export class EmbeddedBrowserManager {
   }
 
   registerAgentApproval(label: string, action: string, result: Record<string, unknown>) {
-    return this.agentApprovals.register(requiredLabel(label), action, result)
+    const normalizedLabel = requiredLabel(label)
+    const page = this.entries.has(normalizedLabel) ? this.state(normalizedLabel) : null
+    return this.agentApprovals.register(normalizedLabel, action, result, {
+      pageUrl: page?.url ?? null,
+      pageTitle: page?.title ?? null,
+    })
   }
 
   waitForAgentApproval(

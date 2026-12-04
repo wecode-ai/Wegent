@@ -8,7 +8,33 @@ export interface BrowserAgentApproval {
   actionKind: string
   reason: string
   target: unknown
+  pageUrl: string | null
+  pageTitle: string | null
   expiresAtUnixMs: number
+}
+
+export interface BrowserAgentApprovalPageContext {
+  pageUrl?: string | null
+  pageTitle?: string | null
+}
+
+function sanitizeApprovalPageUrl(rawUrl: unknown): string | null {
+  if (typeof rawUrl !== 'string') return null
+  const trimmed = rawUrl.trim()
+  if (!trimmed) return null
+  try {
+    const parsed = new URL(trimmed)
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null
+    return `${parsed.origin}${parsed.pathname}`
+  } catch {
+    return null
+  }
+}
+
+function sanitizeApprovalPageTitle(rawTitle: unknown): string | null {
+  if (typeof rawTitle !== 'string') return null
+  const trimmed = rawTitle.trim()
+  return trimmed ? trimmed.slice(0, 120) : null
 }
 
 export type BrowserApprovalDecision = 'approved' | 'rejected' | 'expired' | 'cancelled'
@@ -28,7 +54,8 @@ export class BrowserAgentApprovals {
   register(
     label: string,
     action: string,
-    result: Record<string, unknown>
+    result: Record<string, unknown>,
+    pageContext?: BrowserAgentApprovalPageContext
   ): BrowserAgentApproval | null {
     const error = result.error as { code?: unknown } | undefined
     if (error?.code !== 'approval_required') return null
@@ -42,6 +69,8 @@ export class BrowserAgentApprovals {
           ? source.reason
           : 'This browser action may change data on the page.',
       target: source.target ?? null,
+      pageUrl: sanitizeApprovalPageUrl(pageContext?.pageUrl ?? source.pageUrl),
+      pageTitle: sanitizeApprovalPageTitle(pageContext?.pageTitle ?? source.pageTitle),
       expiresAtUnixMs: Date.now() + BROWSER_APPROVAL_TIMEOUT_MS,
     }
     let resolve!: (decision: BrowserApprovalDecision) => void

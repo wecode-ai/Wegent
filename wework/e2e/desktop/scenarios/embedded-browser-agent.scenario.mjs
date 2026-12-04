@@ -55,6 +55,7 @@ const WORKBENCH_BROWSER_LABEL_SELECTOR =
   '[data-testid="desktop-workbench-content"][data-embedded-browser-label]'
 const BROWSER_LABEL = 'workspace-browser'
 const FIXTURE_PATH = '/embedded-browser-agent-fixture'
+const VISIBILITY_FIXTURE_PATH = '/embedded-browser-visibility-fixture'
 const REDIRECT_PATH = '/embedded-browser-agent-redirect'
 const BRIDGE_RUNTIME_FILE = 'embedded-browser-bridge.json'
 const READY_TEXT = 'Embedded Browser Agent Fixture'
@@ -215,6 +216,98 @@ function localFixtureHtml() {
   </head>
   <body>
     <h1>${LOCAL_FILE_TEXT}</h1>
+  </body>
+</html>`
+}
+
+function visibilityFixtureHtml() {
+  return `<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" /><title>Browser visibility fixture</title>
+    <style>iframe { display:block; width:240px; height:50px; border:0; }</style>
+  </head>
+  <body>
+    <div style="opacity:0"><input id="hidden-first-match" class="visibility-match" aria-label="Hidden first match" /><p>Browser ready text</p></div>
+    <div style="display:contents;opacity:0">
+      <form>
+        <input type="hidden" name="hidden" value="metadata" />
+        <input type="hidden" name="tagName" value="fixture" />
+        <input type="hidden" name="parentElement" />
+        <input type="hidden" name="assignedSlot" />
+        <input type="hidden" name="ownerDocument" />
+        <input type="hidden" name="parentNode" />
+        <label>Visible field <input id="visible-field" class="visibility-match" /></label>
+        <p id="visible-wait-text" style="opacity:0">Browser <strong>ready</strong> text<span style="opacity:0"> hidden suffix</span></p>
+      </form>
+    </div>
+    <div id="visible-shadow-host"></div>
+    <iframe id="visible-frame" title="Visible frame" srcdoc="<input aria-label=&quot;Visible frame field&quot;>"></iframe>
+    <iframe title="Zero-size frame" style="width:0;height:0;border:2px solid" srcdoc="<input aria-label=&quot;Zero-size frame field&quot;>"></iframe>
+    <div id="adopted-visible-container"></div>
+    <div id="adopted-hidden-container" style="opacity:0"></div>
+    <div style="opacity:0">
+      <iframe id="hidden-frame" title="Hidden frame" srcdoc="<input aria-label=&quot;Hidden frame field&quot;>"></iframe>
+      <iframe title="Hidden isolated frame" sandbox srcdoc="<p>Hidden isolated content</p>"></iframe>
+      <div id="hidden-shadow-host"></div>
+      <label>Hidden ancestor field <input id="hidden-field" /></label>
+      <p>Browser ready text</p>
+      <p style="display:none">Unrendered layout text</p>
+      <div id="visible-popover" popover="manual" style="position:fixed;inset:8px 8px auto auto;margin:0;padding:4px">
+        <label>Visible popover field <input id="visible-popover-field" size="10" /></label>
+        <p>Top layer ready text</p>
+      </div>
+    </div>
+    <div id="slot-host"><input id="hidden-slotted" aria-label="Hidden slotted field" /></div>
+    <output id="result">unchanged</output>
+    <script>
+      const result = document.getElementById('result');
+      const reportHiddenChange = () => { result.textContent = 'hidden field was changed'; };
+      document.getElementById('visible-field').addEventListener('input', event => {
+        result.textContent = 'visible field: ' + event.target.value;
+        document.getElementById('visible-wait-text').style.opacity = '1';
+      });
+      document.getElementById('hidden-first-match').addEventListener('input', reportHiddenChange);
+      document.getElementById('hidden-field').addEventListener('input', reportHiddenChange);
+      document.getElementById('visible-shadow-host').attachShadow({mode:'open'}).innerHTML = '<input aria-label="Visible shadow field">';
+      const hiddenShadow = document.getElementById('hidden-shadow-host').attachShadow({mode:'open'});
+      hiddenShadow.innerHTML = '<input aria-label="Hidden shadow field"><div popover="manual" style="position:fixed;inset:auto 8px 8px auto;margin:0;padding:4px"><input size="10" aria-label="Visible shadow popover field"></div>';
+      hiddenShadow.querySelector('input').addEventListener('input', reportHiddenChange);
+      hiddenShadow.querySelector('[popover]').showPopover();
+      document.getElementById('visible-popover').showPopover();
+      const slotHost = document.getElementById('slot-host');
+      slotHost.attachShadow({mode:'open'}).innerHTML = '<div style="opacity:0"><slot></slot></div>';
+      slotHost.querySelector('input').addEventListener('input', reportHiddenChange);
+      const hiddenFrame = document.getElementById('hidden-frame');
+      const observeHiddenFrame = () => hiddenFrame.contentDocument?.querySelector('input')?.addEventListener('input', reportHiddenChange);
+      hiddenFrame.addEventListener('load', observeHiddenFrame);
+      observeHiddenFrame();
+      const sourceFrame = document.getElementById('visible-frame');
+      const addAdoptedFields = () => {
+        const sourceDoc = sourceFrame.contentDocument;
+        if (!sourceDoc?.querySelector('input') || document.getElementById('visible-adopted')) return;
+        const adopt = (containerId, id, name, shadow = false) => {
+          const parent = sourceDoc.createElement('div');
+          parent.id = id + '-parent';
+          const field = sourceDoc.createElement('input');
+          field.id = id;
+          field.setAttribute('aria-label', name);
+          if (containerId === 'adopted-hidden-container') field.addEventListener('input', reportHiddenChange);
+          const container = shadow ? parent.attachShadow({mode:'open'}) : parent;
+          container.appendChild(field);
+          document.getElementById(containerId).appendChild(document.adoptNode(parent));
+          return parent;
+        };
+        const visible = adopt('adopted-visible-container', 'visible-adopted', 'Visible adopted field');
+        const hidden = adopt('adopted-hidden-container', 'hidden-adopted', 'Hidden adopted field');
+        const shadow = adopt('adopted-hidden-container', 'hidden-adopted-shadow', 'Hidden adopted shadow field', true);
+        if ([visible, hidden, shadow].every(node => node.ownerDocument === document && !(node instanceof window.Element)) && !(shadow.shadowRoot instanceof window.ShadowRoot)) {
+          document.body.setAttribute('data-adopted-realm', 'foreign');
+        }
+      };
+      sourceFrame.addEventListener('load', addAdoptedFields);
+      addAdoptedFields();
+    </script>
   </body>
 </html>`
 }
@@ -767,6 +860,11 @@ export function createDesktopScenario({
       if (request.method === 'GET' && url.pathname === REDIRECT_PATH) {
         response.writeHead(302, { location: FIXTURE_PATH })
         response.end()
+        return true
+      }
+      if (request.method === 'GET' && url.pathname === VISIBILITY_FIXTURE_PATH) {
+        response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' })
+        response.end(visibilityFixtureHtml())
         return true
       }
       if (request.method === 'GET' && url.pathname === BROWSER_DATA_COOKIE_PATH) {
@@ -2320,6 +2418,139 @@ export function createDesktopScenario({
           browserLabel,
           uiTimeoutMs
         )
+
+        // Inspection and execution must agree on controls within transparent ancestors.
+        const visibilityOpen = parseToolJson(
+          await callTool('browser_open_and_inspect', {
+            url: `${control.url}${VISIBILITY_FIXTURE_PATH}`,
+            inspectOptions: { interactiveOnly: true },
+          })
+        )
+        assert.equal(visibilityOpen.ok, true)
+        assert.equal(visibilityOpen.inspect.frames.length, 2, 'Hidden frames were traversed')
+        assert.ok(visibilityOpen.inspect.frames.every(frame => frame.accessible))
+        const hiddenNames = [
+          'Hidden first match',
+          'Hidden ancestor field',
+          'Hidden shadow field',
+          'Hidden frame field',
+          'Hidden slotted field',
+          'Hidden adopted field',
+          'Hidden adopted shadow field',
+        ]
+        assert.ok(
+          !visibilityOpen.inspect.nodes.some(node => hiddenNames.includes(node.name)),
+          'Inspection advertised a transparent descendant as actionable'
+        )
+        const hiddenTextWait = parseToolJson(
+          await callTool(
+            'browser_wait_for',
+            {
+              condition: {
+                textVisible: 'Browser ready text',
+                expression: 'document.readyState === "complete"',
+              },
+              timeoutMs: 500,
+            },
+            true
+          )
+        )
+        assert.equal(hiddenTextWait.error?.code, 'wait_timeout')
+        assert.equal(hiddenTextWait.condition?.expressionMatched, true)
+        const visibleNames = [
+          'Visible field',
+          'Visible shadow field',
+          'Visible frame field',
+          'Visible adopted field',
+          'Visible popover field',
+          'Visible shadow popover field',
+        ]
+        const steps = visibleNames.map(name => ({
+          action: 'fill',
+          ref: findNode(visibilityOpen.inspect, node => node.name === name, name).ref,
+          text: 'Updated',
+        }))
+        steps.push({ action: 'fill', selector: '.visibility-match', text: 'Matched visible' })
+        const visibleBatch = parseToolJson(
+          await callTool('browser_batch', {
+            steps,
+            inspectAfter: true,
+          })
+        )
+        assert.equal(visibleBatch.ok, true, JSON.stringify(visibleBatch))
+        assert.equal(visibleBatch.completedSteps, steps.length)
+        for (const name of visibleNames) {
+          assert.equal(
+            findNode(visibleBatch.inspect, node => node.name === name, name).value,
+            name === 'Visible field' ? 'Matched visible' : 'Updated'
+          )
+        }
+        for (const name of hiddenNames) {
+          const hiddenFill = parseToolJson(
+            await callTool(
+              'browser_fill',
+              { role: 'textbox', name, exact: true, text: 'Unexpected' },
+              true
+            )
+          )
+          assert.equal(hiddenFill.error?.code, 'element_not_visible', name)
+          assert.ok(
+            hiddenFill.error?.message.includes('ancestor <div> has near-zero opacity'),
+            name
+          )
+        }
+        const zeroFrameFill = parseToolJson(
+          await callTool(
+            'browser_fill',
+            { role: 'textbox', name: 'Zero-size frame field', exact: true, text: 'Unexpected' },
+            true
+          )
+        )
+        assert.equal(zeroFrameFill.error?.code, 'element_not_visible')
+        assert.ok(zeroFrameFill.error?.message.includes('ancestor <iframe> has no layout bounds'))
+        const visibleWait = parseToolJson(
+          await callTool('browser_wait_for', {
+            condition: {
+              selectorVisible: '.visibility-match',
+              textVisible: 'Browser ready text',
+              expression:
+                'document.readyState === "complete" && document.body.getAttribute("data-adopted-realm") === "foreign"',
+            },
+            timeoutMs: 2_000,
+          })
+        )
+        assert.equal(visibleWait.ok, true)
+        assert.equal(visibleWait.condition?.expressionMatched, true)
+        const topLayerWait = parseToolJson(
+          await callTool('browser_wait_for', {
+            condition: {
+              selectorVisible: '#visible-popover-field',
+              textVisible: 'Top layer ready text',
+              expression: 'document.querySelector(":popover-open")?.id === "visible-popover"',
+            },
+            timeoutMs: 2_000,
+          })
+        )
+        assert.equal(topLayerWait.ok, true)
+        assert.equal(topLayerWait.condition?.expressionMatched, true)
+        const hiddenWait = parseToolJson(
+          await callTool(
+            'browser_wait_for',
+            {
+              condition: {
+                selectorVisible: '#hidden-field, #hidden-adopted, #hidden-slotted',
+                expression: 'document.readyState === "complete"',
+              },
+              timeoutMs: 500,
+            },
+            true
+          )
+        )
+        assert.equal(hiddenWait.error?.code, 'wait_timeout')
+        assert.equal(hiddenWait.condition?.expressionMatched, true)
+        const renderedVisibilityState = await callTool('browser_inspect')
+        assert.ok(renderedVisibilityState.includes('visible field: Matched visible'))
+        assert.ok(!renderedVisibilityState.includes('hidden field was changed'))
       })
 
       // file:// local file support: the bridge renders a local HTML page, and

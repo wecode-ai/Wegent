@@ -135,6 +135,8 @@ export interface EmbeddedBrowserAgentApproval {
   actionKind: string
   reason: string
   target: unknown | null
+  pageUrl?: string | null
+  pageTitle?: string | null
   expiresAtUnixMs: number
 }
 
