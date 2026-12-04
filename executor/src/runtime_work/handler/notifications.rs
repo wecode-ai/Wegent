@@ -6,6 +6,35 @@ use super::*;
 use crate::runtime_work::conversation_sessions::PENDING_ISSUE_START;
 
 impl RuntimeWorkRpcHandler {
+    pub(super) fn live_stand_in_command_approval(
+        &self,
+        task: &str,
+        mut request: ExecutionRequest,
+    ) -> Option<ExecutionRequest> {
+        let Some(started) = request.stand_in_task_permissions else {
+            return Some(request);
+        };
+        let current = self
+            .store
+            .read_task(task, |link| {
+                let origin = &link.runtime_handle["origin"];
+                if matches!(link.status.as_str(), "archived" | "cancelled")
+                    || origin["deviceId"] != self.device_id
+                    || request.extra.get("user_id") != origin.get("userId")
+                {
+                    return None;
+                }
+                super::stand_in_task_permissions::task_permissions(link)
+            })
+            .flatten()?;
+        // A running sandbox cannot gain access in place. The current setting
+        // still controls whether the host may auto-answer its next approval.
+        if started.permission_mode == crate::protocol::StandInPermissionMode::FullAccess {
+            request.stand_in_task_permissions = Some(current);
+        }
+        Some(request)
+    }
+
     pub(super) fn register_scoped_child_route(&self, parent_turn: &ActiveCodexTurn, child: &str) {
         if parent_turn.thread_id == child {
             return;
@@ -311,6 +340,9 @@ impl RuntimeWorkRpcHandler {
                     .get(&local_task_id)
                     .map(|execution| execution.stop_requested);
                 let method = codex_notification(&message).method;
+                let approval_request = approval_request.and_then(|request| {
+                    self.live_stand_in_command_approval(&local_task_id, request)
+                });
                 if stop_requested == Some(true)
                     && !command_notification
                     && method.starts_with("item/")
@@ -328,11 +360,14 @@ impl RuntimeWorkRpcHandler {
                 }
                 let root_turn =
                     !route_nested && is_root_codex_turn_event(codex_notification(&message).params);
-                // The root execution listener handles only its own thread. Child
-                // approvals go through this router even while that listener is active.
+                // Assistant approvals always use the router, including active
+                // root turns, so the launch snapshot cannot auto-answer them.
                 let routes_command_approval = method == "item/commandExecution/requestApproval"
                     && stop_requested != Some(true)
-                    && (route_nested || (root_turn && stop_requested.is_none()));
+                    && (route_nested
+                        || (root_turn
+                            && (stop_requested.is_none()
+                                || route_request.stand_in_task_permissions.is_some())));
                 if routes_command_approval
                     && (if route_nested {
                         approval_request.as_ref()
@@ -340,8 +375,16 @@ impl RuntimeWorkRpcHandler {
                         Some(&route_request)
                     })
                     .is_some_and(|request| {
-                        self.codex_app_server
-                            .answer_routed_command_approval(request, &message)
+                        if route_nested {
+                            self.codex_app_server
+                                .answer_routed_command_approval(request, &message)
+                        } else {
+                            self.live_stand_in_command_approval(&local_task_id, request.clone())
+                                .is_some_and(|current| {
+                                    self.codex_app_server
+                                        .answer_routed_command_approval(&current, &message)
+                                })
+                        }
                     })
                 {
                     return;

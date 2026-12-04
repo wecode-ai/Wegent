@@ -56,6 +56,10 @@ const PERSISTED_RUNTIME_HANDLE_KEYS: &[&str] = &[
     OWNER_STOPPED_THROUGH,
     "standInResult",
     "standInResultReceipt",
+    "standInResultDiscarded",
+    "standInResultTurns",
+    "standInFieldRevisions",
+    "standInLifecycleRevision",
     assistant_admissions::ASSISTANT_CHILD_PROCESSED_RESULT,
     "standInRoleConsumedResults",
     "standInIssueWakeups",
@@ -433,6 +437,7 @@ impl PersistedRuntimeTask {
     }
 
     fn apply_to(self, task: &mut RuntimeTaskLink) {
+        task.snapshot_revision = self.snapshot_revision;
         task.gateway_binding = self.gateway_binding;
         task.execution_backend = self.execution_backend;
         task.thread_id = self.thread_id;
@@ -542,6 +547,52 @@ fn next_snapshot_revision(previous: Option<&str>) -> String {
 struct MetadataSnapshot {
     fingerprint: Vec<u8>,
     revision: Option<String>,
+    stand_in_fields: Vec<Vec<Option<Value>>>,
+    unavailable: Option<&'static str>,
+}
+
+fn unavailable_stand_in_state(task: &RuntimeTaskLink) -> Option<&'static str> {
+    match task.status.as_str() {
+        "archived" => Some("archived"),
+        "cancelled" => Some("cancelled"),
+        _ => None,
+    }
+}
+
+// Execution metadata and its conclusion share a generation. An independent
+// permission change or consumption receipt must survive a peer's execution update.
+const STAND_IN_FIELD_GROUPS: &[&[&str]] = &[
+    &["taskPermissions"],
+    &[
+        "executionRequest",
+        "lastTurnId",
+        "standInResult",
+        "standInResultTurns",
+    ],
+    &[assistant_admissions::ASSISTANT_CHILD_PROCESSED_RESULT],
+    &["standInResultDiscarded"],
+];
+
+fn versioned_stand_in_fields(handle: &Value) -> bool {
+    handle["origin"]["initiatedBy"] == "stand_in"
+        || handle.get("taskPermissions").is_some()
+        || handle.get("standInResult").is_some()
+}
+
+fn stand_in_fields(handle: &Value) -> Vec<Vec<Option<Value>>> {
+    if !versioned_stand_in_fields(handle) {
+        return Vec::new();
+    }
+    STAND_IN_FIELD_GROUPS
+        .iter()
+        .map(|group| group.iter().map(|key| handle.get(key).cloned()).collect())
+        .collect()
+}
+
+fn stand_in_field_revision(handle: &Value, group: &[&str]) -> u64 {
+    handle["standInFieldRevisions"][group[0]]
+        .as_u64()
+        .unwrap_or_default()
 }
 
 impl MetadataSnapshot {
@@ -549,6 +600,8 @@ impl MetadataSnapshot {
         Self {
             fingerprint: persisted_task_fingerprint(task),
             revision: task.snapshot_revision.clone(),
+            stand_in_fields: stand_in_fields(&task.runtime_handle),
+            unavailable: unavailable_stand_in_state(task),
         }
     }
 
@@ -559,6 +612,23 @@ impl MetadataSnapshot {
         } else {
             self.revision.clone()
         };
+        if changed {
+            let revision = task
+                .snapshot_revision
+                .as_deref()
+                .and_then(|value| value.parse::<u64>().ok());
+            for (i, values) in stand_in_fields(&task.runtime_handle).iter().enumerate() {
+                if self.stand_in_fields.get(i) != Some(values) {
+                    task.runtime_handle["standInFieldRevisions"][STAND_IN_FIELD_GROUPS[i][0]] =
+                        serde_json::json!(revision);
+                }
+            }
+            if versioned_stand_in_fields(&task.runtime_handle)
+                && self.unavailable != unavailable_stand_in_state(task)
+            {
+                task.runtime_handle["standInLifecycleRevision"] = serde_json::json!(revision);
+            }
+        }
         changed
     }
 }

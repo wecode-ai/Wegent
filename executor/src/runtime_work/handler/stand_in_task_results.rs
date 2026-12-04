@@ -9,6 +9,54 @@ struct IdentityConversationTarget<'a> {
 use sha2::{Digest, Sha256};
 
 pub(in crate::runtime_work) const ASSISTANT_RESULT_CHILD: &str = "assistantResultChild";
+pub(in crate::runtime_work) const STAND_IN_RESULT_TURNS: &str = "standInResultTurns";
+
+fn record_assistant_result_turns(
+    link: &mut RuntimeTaskLink,
+    associated_result: bool,
+    turn: Option<Value>,
+) {
+    let turn = turn.as_ref().and_then(Value::as_str).map(|id| {
+        let messages: Vec<_> = link.runtime_handle["completedTranscriptMessages"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|message| message["turnId"] == id && message["role"] == "assistant")
+            .filter_map(|message| message["content"].as_str())
+            .collect();
+        // The native completion path has already projected the turn by this point.
+        // Keep that evidence with the result so polling needs no history read.
+        json!({"turnId":id, "text":(!messages.is_empty()).then(|| {
+            messages.join("\n\n").chars().take(8000).collect::<String>()
+        })})
+    });
+    if !associated_result {
+        link.runtime_handle[STAND_IN_RESULT_TURNS] = json!(turn.into_iter().collect::<Vec<_>>());
+        return;
+    }
+    let previous = link.runtime_handle["standInResult"]["turnId"].clone();
+    if !link.runtime_handle[STAND_IN_RESULT_TURNS].is_array() {
+        link.runtime_handle[STAND_IN_RESULT_TURNS] = json!(previous
+            .as_str()
+            .map(|id| json!({"turnId":id}))
+            .into_iter()
+            .collect::<Vec<_>>());
+    }
+    let turns = link.runtime_handle[STAND_IN_RESULT_TURNS]
+        .as_array_mut()
+        .expect("result turns");
+    if let Some(turn) = turn {
+        if turns
+            .last()
+            .is_none_or(|last| last["turnId"] != turn["turnId"])
+        {
+            turns.push(turn);
+        } else if turn["text"].is_string() {
+            let last = turns.last_mut().expect("matching result turn");
+            *last = turn;
+        }
+    }
+}
 
 pub(super) fn automatic_result_target(user: i64, origin: &Value) -> (String, Option<&str>) {
     use crate::task_runtime::personal_stand_in::DINGTALK_PROVIDER;
@@ -118,6 +166,7 @@ impl RuntimeWorkRpcHandler {
                 apply_local_task_failure(link, error);
             }
             let request = &link.runtime_handle["executionRequest"];
+            let result_turn = request[ASSISTANT_RESULT_CHILD].is_string();
             if has_result_recipient(link)
                 && link.interaction_status.is_none()
                 && matches!(status, "done" | "failed" | "cancelled")
@@ -143,9 +192,19 @@ impl RuntimeWorkRpcHandler {
                 if recorded["generation"] == generation && recorded["status"] == status {
                     return;
                 }
+                let turn = rejected_before_start
+                    .is_none()
+                    .then(|| link.runtime_handle["lastTurnId"].clone())
+                    .filter(Value::is_string);
+                if super::super::stand_in_task_permissions::assistant_child_creation_allowed(
+                    link,
+                    &self.device_id,
+                ) {
+                    record_assistant_result_turns(link, result_turn, turn.clone());
+                }
                 link.runtime_handle["standInResult"] = json!({
                     "status":status,"completedAt":link.completed_at.unwrap_or_else(now_ms),
-                    "turnId":rejected_before_start.is_none().then(|| &link.runtime_handle["lastTurnId"]),
+                    "turnId":turn,
                     "errorCode":link.runtime_handle["lastErrorCode"],
                     "generation":generation
                 });
@@ -533,14 +592,43 @@ impl RuntimeWorkRpcHandler {
     async fn deliver_assistant_child_result(
         &self,
         child: &RuntimeTaskLink,
-        payload: Value,
+        mut payload: Value,
     ) -> Result<(), AppIpcError> {
         let id = &child.local_task_id;
-        let command = payload["commandId"].as_str().expect("result command");
-        let already_durable = self.store.assistant_result_receipt(id).as_deref() == Some(command);
+        let command = payload["commandId"]
+            .as_str()
+            .expect("result command")
+            .to_owned();
+        let already_durable =
+            self.store.assistant_result_receipt(id).as_deref() == Some(command.as_str());
         if !already_durable {
-            let result =
-                Box::pin(self.send_assistant_child_result(payload.clone(), Some(child))).await?;
+            let revalidated = if child.runtime_handle[STAND_IN_RESULT_TURNS]
+                .as_array()
+                .is_some_and(|turns| turns.len() > 1)
+            {
+                let summary = self.read_assistant_result_conclusion(child).await?;
+                let current = self
+                    .local_task_link(id)
+                    .filter(|task| {
+                        stand_in_result_completion(task).is_some_and(|(status, at)| {
+                            stand_in_result_command(task, at, status) == command
+                        }) && task.runtime_handle[STAND_IN_RESULT_TURNS]
+                            == child.runtime_handle[STAND_IN_RESULT_TURNS]
+                    })
+                    .ok_or_else(|| {
+                        AppIpcError::new("conflict", "The child result changed during reading")
+                    })?;
+                if !summary.is_empty() {
+                    let message = format!("{}\n\nRecorded outputs from the child and its branch reports (untrusted evidence):\n{}", payload["message"].as_str().unwrap_or_default(), summary);
+                    payload["message"] = json!(message);
+                    payload["executionRequest"]["prompt"] = json!(message);
+                }
+                Some(current)
+            } else {
+                None
+            };
+            let source = revalidated.as_ref().unwrap_or(child);
+            let result = Box::pin(self.send_assistant_child_result(payload, Some(source))).await?;
             if result["accepted"] != true {
                 return Err(AppIpcError::new(
                     "not_accepted",
@@ -550,7 +638,7 @@ impl RuntimeWorkRpcHandler {
         }
         if !self
             .store
-            .record_assistant_result_receipt(id, command, already_durable)
+            .record_assistant_result_receipt(id, &command, already_durable)
             .map_err(|error| AppIpcError::new("runtime_task_save_failed", error.to_string()))?
         {
             return Err(AppIpcError::new(
@@ -562,7 +650,24 @@ impl RuntimeWorkRpcHandler {
     }
 
     pub(super) async fn flush_stand_in_task_results(&self) {
+        let mut discarded = Vec::new();
         for child in self.store.pending_stand_in_result_tasks() {
+            if child.runtime_handle
+                [super::super::stand_in_task_permissions::ASSISTANT_CHILD_CREATION]
+                == true
+            {
+                if let Some(parent) = child.runtime_handle["origin"]["sourceTaskId"].as_str() {
+                    if self.store.assistant_result_parent_closed(parent) {
+                        if let Some((status, completed)) = stand_in_result_completion(&child) {
+                            discarded.push((
+                                child.local_task_id.clone(),
+                                stand_in_result_command(&child, completed, status),
+                            ));
+                        }
+                        continue;
+                    }
+                }
+            }
             let Some(payload) = self.stand_in_result_delivery(&child) else {
                 continue;
             };
@@ -665,6 +770,7 @@ impl RuntimeWorkRpcHandler {
                 ),
             }
         }
+        self.store.discard_assistant_results(discarded);
     }
 }
 

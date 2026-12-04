@@ -1400,6 +1400,18 @@ impl RuntimeWorkRpcHandler {
                 None
             }
         };
+        self.apply_backend_connection_from(request, connection);
+    }
+
+    fn apply_backend_connection_from(
+        &self,
+        request: &mut ExecutionRequest,
+        connection: Option<ConnectionConfig>,
+    ) {
+        if request.is_local_project() {
+            request.clear_backend_credentials();
+            return;
+        }
         // A saved assistant execution profile keeps its model route without its bearer.
         if let Some(connection) = connection.as_ref() {
             runner_cloud_models::restore_stand_in_gateway_credential(request, connection);

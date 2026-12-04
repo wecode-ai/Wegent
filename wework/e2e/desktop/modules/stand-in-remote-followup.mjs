@@ -18,6 +18,9 @@ const nextWork = 'REMOTE_FOLLOWUP_WORK_LS'
 const childWork = 'REMOTE_FOLLOWUP_CONTROL_CHILD_WORK'
 const childDone = 'REMOTE_FOLLOWUP_CONTROL_CHILD_DONE'
 const childCall = 'remote-control-child'
+const siblingCall = 'remote-control-sibling'
+const siblingWork = 'REMOTE_FOLLOWUP_CONTROL_SIBLING_WORK'
+const siblingDone = 'REMOTE_FOLLOWUP_CONTROL_SIBLING_DONE'
 const grandchildWork = 'REMOTE_FOLLOWUP_CONTROL_GRANDCHILD_WORK'
 const grandchildDone = 'REMOTE_FOLLOWUP_CONTROL_GRANDCHILD_DONE'
 const grandchildReported = 'REMOTE_FOLLOWUP_CONTROL_GRANDCHILD_REPORTED'
@@ -30,21 +33,22 @@ export function standInRemoteFollowup(deviceId) {
   let taskId
   let childTaskId
   let grandchildTaskId
+  let siblingTaskId
   let workingDirectory
   let completed = 0
 
-  function createChild(body, message) {
-    if (!requestContainsToolOutput(body, childCall)) {
+  function createChild(body, message, call = childCall) {
+    if (!requestContainsToolOutput(body, call)) {
       const { events } = mcpToolRequestEvents(body, {
         toolName: 'create_conversation',
         directToolName: 'mcp__wework_control__create_conversation',
-        argumentsValue: { message, request_key: childCall },
-        toolCallId: childCall,
-        searchCallId: `${childCall}-search`,
+        argumentsValue: { message, request_key: call },
+        toolCallId: call,
+        searchCallId: `${call}-search`,
       })
       return { events }
     }
-    const receipt = JSON.parse(readMcpToolOutput(body, childCall))
+    const receipt = JSON.parse(readMcpToolOutput(body, call))
     assert.equal(receipt.accepted, true, JSON.stringify(receipt))
     assert.equal(receipt.device_id, deviceId)
     assert.ok(receipt.taskId)
@@ -82,7 +86,16 @@ export function standInRemoteFollowup(deviceId) {
           childTaskId,
           'remote-child-result',
           `${grandchildReported} ${grandchildDone}`,
-          `${firstDone} ${grandchildDone}`
+          grandchildDone
+        )
+      }
+      if (siblingTaskId && latest.includes(`taskId=${siblingTaskId},`)) {
+        return readChildResult(
+          body,
+          siblingTaskId,
+          'remote-sibling-result',
+          siblingDone,
+          siblingDone
         )
       }
     }
@@ -98,9 +111,13 @@ export function standInRemoteFollowup(deviceId) {
       assert.ok(message)
       const outcome = JSON.parse(message.slice(message.indexOf('\n') + 1))
       if (outcome.conclusion === nextDone) return [assistantMessage(nextDone)]
-      assert.equal(outcome.conclusion, `${firstDone} ${grandchildDone}`)
-      return [assistantMessage(`${ownerReported} ${grandchildDone}`)]
+      assert.deepEqual(
+        new Set(outcome.conclusion.split('\n\n')),
+        new Set([`${firstDone} ${workingDirectory}`, grandchildDone, siblingDone])
+      )
+      return [assistantMessage(`${ownerReported} ${outcome.conclusion}`)]
     }
+    if (latest.includes(siblingWork)) return [assistantMessage(siblingDone)]
     if (latest.includes(grandchildWork)) return [assistantMessage(grandchildDone)]
     if (latest.includes(childWork)) {
       const created = createChild(body, grandchildWork)
@@ -130,9 +147,12 @@ export function standInRemoteFollowup(deviceId) {
         )
         if (created.events) return created.events
         childTaskId = created.id
+        const sibling = createChild(body, siblingWork, siblingCall)
+        if (sibling.events) return sibling.events
+        siblingTaskId = sibling.id
       }
       completed++
-      return [assistantMessage(followup ? nextDone : firstDone)]
+      return [assistantMessage(followup ? nextDone : `${firstDone} ${workingDirectory}`)]
     }
     if (!latest.includes(first) && !latest.includes(next)) return null
     const followup = latest.includes(next)
@@ -176,6 +196,7 @@ export function standInRemoteFollowup(deviceId) {
         catalog.models.some(model => model.runtime === 'codex' && model.is_default),
         'The cloud executor must have a native default to exercise model priority'
       )
+      const approved = new Set()
       const approveCreation = async (getTaskId, failureMessage) => {
         const pending = await until(
           async () => {
@@ -187,6 +208,7 @@ export function standInRemoteFollowup(deviceId) {
               .find(
                 payload =>
                   payload?.interactionStatus === 'pending' &&
+                  !approved.has(JSON.stringify([taskId, payload.requestId])) &&
                   payload.questions?.some(
                     question =>
                       question.id.startsWith('mcp_tool_call_approval_') &&
@@ -212,11 +234,16 @@ export function standInRemoteFollowup(deviceId) {
           },
         })
         assert.equal(confirmed.accepted, true, JSON.stringify(confirmed))
+        approved.add(JSON.stringify([getTaskId(), pending.requestId]))
       }
       await send(first)
       await approveCreation(
         () => taskId,
         'The cloud task must request native confirmation to create its child'
+      )
+      await approveCreation(
+        () => taskId,
+        'The cloud task must request native confirmation to create the second branch'
       )
       await approveCreation(
         () => childTaskId,
@@ -249,6 +276,7 @@ export function standInRemoteFollowup(deviceId) {
       }
       await verifyDescendant(childTaskId, taskId, childDone)
       await verifyDescendant(grandchildTaskId, childTaskId, grandchildDone)
+      await verifyDescendant(siblingTaskId, taskId, siblingDone)
       await until(
         () => remote('runtime.tasks.transcript', { taskId: childTaskId }),
         transcript =>

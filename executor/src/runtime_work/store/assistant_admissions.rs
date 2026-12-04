@@ -34,13 +34,24 @@ pub(super) fn assistant_start_owner(link: &RuntimeTaskLink) -> Option<i64> {
 }
 
 pub(super) fn pending_result(link: &RuntimeTaskLink) -> bool {
+    let origin = &link.runtime_handle["origin"];
+    let routed_elsewhere = origin["roleDelegation"].is_object()
+        && origin["sourceDeviceId"].is_string()
+        && origin["deviceId"].is_string()
+        && origin["sourceDeviceId"] != origin["deviceId"];
     link.status != "archived"
         && link.interaction_status.is_none()
+        && !(origin["type"] == "stand_in_schedule" && origin["memoryReview"] == true)
+        && !routed_elsewhere
         && has_result_recipient(link)
         && stand_in_result_completion(link).is_some_and(|(status, completed)| {
-            !link.runtime_handle["standInResultReceipt"].is_string()
-                || link.runtime_handle["standInResultReceipt"]
-                    != stand_in_result_command(link, completed, status)
+            let receipt = &link.runtime_handle["standInResultReceipt"];
+            let discarded = &link.runtime_handle["standInResultDiscarded"];
+            if !receipt.is_string() && !discarded.is_string() {
+                return true;
+            }
+            let command = stand_in_result_command(link, completed, status);
+            *receipt != command && *discarded != command
         })
 }
 
@@ -162,11 +173,61 @@ impl RuntimeWorkStore {
         // preparing an unrelated change. Carry those committed children forward.
         let persisted = read_persisted_index_from_path(&self.index_path);
         for (id, task) in persisted.tasks {
-            if task.runtime_handle[ASSISTANT_CHILD_CREATION] == true
-                && removed_task != Some(id.as_str())
-                && !index.tasks.contains_key(&id)
-                && !index.deleted_archived_task_ids.contains_key(&id)
+            if removed_task == Some(id.as_str())
+                || index.deleted_archived_task_ids.contains_key(&id)
             {
+                continue;
+            }
+            if let Some(local) = index.tasks.get(&id) {
+                let peer = &task.runtime_handle;
+                let newer: Vec<_> = STAND_IN_FIELD_GROUPS
+                    .iter()
+                    .filter(|group| {
+                        stand_in_field_revision(peer, group)
+                            > stand_in_field_revision(&local.runtime_handle, group)
+                    })
+                    .collect();
+                let lifecycle = "standInLifecycleRevision";
+                let newer_lifecycle = peer[lifecycle].as_u64().unwrap_or_default()
+                    > local.runtime_handle[lifecycle].as_u64().unwrap_or_default();
+                if !newer.is_empty() || newer_lifecycle {
+                    let mut local = local.clone();
+                    let handle = local
+                        .runtime_handle
+                        .as_object_mut()
+                        .expect("stand-in task metadata object");
+                    for group in newer {
+                        for &key in *group {
+                            if let Some(value) = peer.get(key) {
+                                handle.insert(key.into(), value.clone());
+                            } else {
+                                handle.remove(key);
+                            }
+                        }
+                        handle
+                            .entry("standInFieldRevisions")
+                            .or_insert_with(|| serde_json::json!({}))[group[0]] =
+                            serde_json::json!(stand_in_field_revision(peer, group));
+                    }
+                    if newer_lifecycle {
+                        handle.insert(lifecycle.into(), peer[lifecycle].clone());
+                        if task.archived {
+                            local.status = "archived".into();
+                            local.running = false;
+                        } else {
+                            if unavailable_stand_in_state(&local).is_some() {
+                                local.status = "active".into();
+                            }
+                            if let Some(execution) = task.local_execution {
+                                execution.restore(&mut local);
+                            }
+                        }
+                    }
+                    local.snapshot_revision =
+                        Some(next_snapshot_revision(local.snapshot_revision.as_deref()));
+                    index.insert_task(local);
+                }
+            } else if task.runtime_handle[ASSISTANT_CHILD_CREATION] == true {
                 index.insert_task(task.into_runtime());
             }
         }
@@ -196,6 +257,7 @@ impl RuntimeWorkStore {
         let directory = admission_dir(&self.index_path);
         let _admission = self.lock_snapshot_publication().map_err(write_failed)?;
         let mut index = self.index.lock().map_err(|_| write_failed(poisoned()))?;
+        self.include_peer_assistant_children(&mut index, None);
         let path = admission_path(&self.index_path, &child.local_task_id);
         if index.tasks.contains_key(&child.local_task_id)
             || index
@@ -333,6 +395,44 @@ impl RuntimeWorkStore {
 
     pub(in crate::runtime_work) fn assistant_result_receipt(&self, child: &str) -> Option<String> {
         fs::read_to_string(assistant_receipt_path(&self.index_path, child)).ok()
+    }
+
+    pub(in crate::runtime_work) fn assistant_result_parent_closed(&self, parent: &str) -> bool {
+        self.refresh_task_from_disk(parent);
+        self.index.lock().is_ok_and(|index| {
+            index
+                .tasks
+                .get(parent)
+                .is_some_and(|link| matches!(link.status.as_str(), "archived" | "cancelled"))
+                || index
+                    .deleted_archived_task_ids
+                    .get(parent)
+                    .is_some_and(|at| valid_archive_tombstone(parent, *at, current_time_ms()))
+        })
+    }
+
+    pub(in crate::runtime_work) fn discard_assistant_results(
+        &self,
+        results: Vec<(String, String)>,
+    ) {
+        let mut changed = false;
+        for (child, command) in results {
+            self.update_task_with_persistence(
+                &child,
+                |link| {
+                    if has_result_command(link, &command) {
+                        link.runtime_handle["standInResultDiscarded"] = Value::String(command);
+                        changed = true;
+                    }
+                },
+                false,
+                false,
+                |_| (),
+            );
+        }
+        if changed {
+            self.persist_current_index();
+        }
     }
 
     pub(in crate::runtime_work) fn record_assistant_result_receipt(
@@ -629,5 +729,53 @@ mod tests {
         assert!(peer.read_loaded_task("child", |_| ()).is_none());
         peer.persist_current_index();
         assert!(RuntimeWorkStore::new(path).get_task("child").is_some());
+    }
+
+    #[test]
+    fn assistant_child_peer_publication_preserves_committed_downgrade_and_archive() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("index.json");
+        let writer = RuntimeWorkStore::new(path.clone());
+        writer.upsert_task(delegated_task("parent", "owner"));
+        writer
+            .admit_assistant_child(delegated_task("existing", "parent"))
+            .unwrap();
+        writer.persist_current_index();
+        let peer = RuntimeWorkStore::new(path.clone());
+        {
+            let mut index = peer.index.lock().unwrap();
+            index.tasks.update("parent", |task| {
+                let before = MetadataSnapshot::capture(task);
+                task.title = "unrelated task edit".into();
+                before.advance(task);
+            });
+        }
+        writer
+            .try_update_task("parent", |task| {
+                task.runtime_handle["taskPermissions"] =
+                    json!({"permissionMode":"full-access","commandApproval":"manual"});
+            })
+            .unwrap()
+            .unwrap();
+        writer
+            .try_update_task("existing", |task| task.status = "archived".into())
+            .unwrap()
+            .unwrap();
+        peer.persist_current_index();
+        let latest = RuntimeWorkStore::new(path);
+        let parent = latest.get_task("parent").unwrap();
+        assert_eq!(parent.title, "unrelated task edit");
+        assert_eq!(
+            parent.runtime_handle["taskPermissions"]["commandApproval"],
+            "manual"
+        );
+        assert_eq!(latest.get_task("existing").unwrap().status, "archived");
+        assert_eq!(
+            latest
+                .admit_assistant_child(delegated_task("stale-child", "parent"))
+                .unwrap_err()
+                .code,
+            "permission_denied"
+        );
     }
 }

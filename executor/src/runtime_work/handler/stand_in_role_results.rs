@@ -4,6 +4,7 @@ use super::stand_in_role_delegation::{
 };
 use super::stand_in_task_results::{
     completion_generation, stand_in_result_command, stand_in_result_completion,
+    STAND_IN_RESULT_TURNS,
 };
 use super::*;
 use crate::runtime_work::reader::RuntimeReader;
@@ -297,15 +298,15 @@ impl RuntimeWorkRpcHandler {
             return Ok(json!({"taskId":id,"status":"running"}));
         }
         let recorded = &link.runtime_handle["standInResult"];
-        let mut conclusion = String::new();
-        if let Some(turn) = recorded["turnId"].as_str() {
-            let transcript = self.transcript(json!({"taskId":id,"limit":24})).await?;
-            conclusion = role_conclusion(&transcript, turn);
+        let conclusion = self.read_assistant_result_conclusion(link).await?;
+        if recorded["turnId"].is_string() || link.runtime_handle[STAND_IN_RESULT_TURNS].is_array() {
             // Reading native history can race a retry or cancellation on the target or its child.
             if self.is_busy_local_task(id)
                 || !self.local_task_link(id).is_some_and(|current| {
                     completion_generation(&current.runtime_handle) == recorded["generation"]
                         && current.runtime_handle["standInResult"] == *recorded
+                        && current.runtime_handle[STAND_IN_RESULT_TURNS]
+                            == link.runtime_handle[STAND_IN_RESULT_TURNS]
                         && !self.role_task_has_unprocessed_children(&current, user)
                 })
             {
@@ -317,6 +318,49 @@ impl RuntimeWorkRpcHandler {
             json!({"taskId":id,"attempt":role_attempt(link),"status":status,"resultId":receipt,"conclusion":conclusion,
             "errorCode":recorded["errorCode"]}),
         )
+    }
+
+    pub(super) async fn read_assistant_result_conclusion(
+        &self,
+        link: &RuntimeTaskLink,
+    ) -> Result<String, AppIpcError> {
+        let recorded = &link.runtime_handle["standInResult"];
+        let Some(turns) = link.runtime_handle[STAND_IN_RESULT_TURNS].as_array() else {
+            let Some(turn) = recorded["turnId"].as_str() else {
+                return Ok(String::new());
+            };
+            let page = self
+                .transcript(json!({"taskId":link.local_task_id,"limit":24}))
+                .await?;
+            return Ok(role_conclusion(&page, turn));
+        };
+        let mut outputs: HashMap<&str, Vec<String>> = turns
+            .iter()
+            .filter(|turn| !turn["text"].is_string())
+            .filter_map(|turn| turn["turnId"].as_str())
+            .map(|turn| (turn, Vec::new()))
+            .collect();
+        let mut outstanding: HashSet<&str> = outputs.keys().copied().collect();
+        let mut before = Value::Null;
+        // New completions already carry their outputs. Limit native history
+        // work to old or recovered records that did not capture an output.
+        for _ in 0..8 {
+            if outstanding.is_empty() {
+                break;
+            }
+            let mut request = json!({"taskId":link.local_task_id,"limit":24});
+            if before.is_string() {
+                request["beforeCursor"] = before.clone();
+            }
+            let page = self.transcript(request).await?;
+            collect_assistant_result_page(&page, &mut outputs, &mut outstanding);
+            let next = &page["beforeCursor"];
+            if !next.is_string() || *next == before {
+                break;
+            }
+            before = next.clone();
+        }
+        Ok(assistant_result_text(turns, &mut outputs, &outstanding))
     }
 
     pub(super) async fn reconcile_remote_role_result(
@@ -589,6 +633,58 @@ pub(super) fn matches_role_reply(result: &Value, id: &str, intent: &Value, attem
             || (result["attempt"].is_null() && intent["followupRequestId"].is_null()))
 }
 
+fn assistant_result_text(
+    turns: &[Value],
+    recovered: &mut HashMap<&str, Vec<String>>,
+    outstanding: &HashSet<&str>,
+) -> String {
+    let mut output = Vec::new();
+    for turn in turns {
+        if let Some(text) = turn["text"].as_str() {
+            output.push(text.to_owned());
+        } else if let Some(id) = turn["turnId"].as_str() {
+            if let Some(messages) = recovered.remove(id) {
+                output.extend(messages.into_iter().rev());
+            }
+            if outstanding.contains(id) {
+                output.push(format!("Recorded output for turn {id} is incomplete."));
+            }
+        }
+    }
+    output.join("\n\n")
+}
+
+fn collect_assistant_result_page<'a>(
+    page: &Value,
+    outputs: &mut HashMap<&'a str, Vec<String>>,
+    outstanding: &mut HashSet<&'a str>,
+) {
+    let Some(messages) = page["messages"].as_array() else {
+        return;
+    };
+    // A turn can span multiple pages. Its opening user message is older than
+    // every assistant response for that turn.
+    for message in messages.iter().rev() {
+        let Some(turn) = message["turnId"].as_str() else {
+            continue;
+        };
+        let Some(output) = outputs.get_mut(turn) else {
+            continue;
+        };
+        match message["role"].as_str() {
+            Some("assistant") => {
+                if let Some(content) = message["content"].as_str() {
+                    output.push(content.chars().take(8_000).collect());
+                }
+            }
+            Some("user") => {
+                outstanding.remove(turn);
+            }
+            _ => {}
+        }
+    }
+}
+
 fn role_conclusion(transcript: &Value, turn: &str) -> String {
     transcript["messages"]
         .as_array()
@@ -652,6 +748,19 @@ mod followup_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn assistant_child_conclusion_preserves_original_and_each_branch_output() {
+        let turns = [
+            json!({"turnId":"original","text":"Root output"}),
+            json!({"turnId":"first","text":"Grandchild output"}),
+            json!({"turnId":"second","text":"Sibling output"}),
+        ];
+        assert_eq!(
+            assistant_result_text(&turns, &mut HashMap::new(), &HashSet::new()),
+            "Root output\n\nGrandchild output\n\nSibling output"
+        );
+    }
 
     #[tokio::test]
     async fn routine_issue_result_cannot_target_an_unrelated_parent() {

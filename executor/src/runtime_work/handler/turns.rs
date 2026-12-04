@@ -714,6 +714,12 @@ impl RuntimeWorkRpcHandler {
             && self
                 .resolve_retired_codex_default(&mut turn.request)
                 .await?;
+        // Model selection can await I/O. Do not commit a recovered first turn
+        // if its original account disconnected while it was being prepared.
+        self.verify_assistant_recovery_connection(&turn.request)?;
+        turn.request
+            .extra
+            .remove(super::assistant_child_lifecycle::RECOVERED_ASSISTANT_OWNER);
         if resolved_default {
             self.retain_runtime_model_config(&local_task_id, &turn.request.model_config);
             self.store.update_task(&local_task_id, |link| {
@@ -2558,6 +2564,9 @@ impl RuntimeWorkRpcHandler {
                                 request.clone(),
                                 CodexAppServerTurnOptions {
                                     gateway_credentials,
+                                    runtime_routes_command_approvals: request
+                                        .stand_in_task_permissions
+                                        .is_some(),
                                     input_admission: handler
                                         .automatic_input_admission(&turn_local_task_id, &request),
                                     event_goal,

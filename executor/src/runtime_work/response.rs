@@ -1186,6 +1186,7 @@ fn runtime_handle_list_payload_key(key: &str) -> bool {
             | "collaborationMemberRuntimeProfiles"
             | "personalPipeline"
             | "assistantChildInitial"
+            | "standInResultTurns"
             | "messages"
             | "userMessagePresentations"
             | "cachedMessage"

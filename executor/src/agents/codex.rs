@@ -218,6 +218,7 @@ pub type CodexInputAdmission = Box<dyn Fn() -> Result<(), String> + Send + Sync 
 #[derive(Default)]
 pub struct CodexAppServerTurnOptions {
     pub input_admission: Option<CodexInputAdmission>,
+    pub runtime_routes_command_approvals: bool,
     #[doc(hidden)]
     pub gateway_credentials: Option<local_model_proxy::GatewayCredentials>,
     #[doc(hidden)]
@@ -2767,6 +2768,7 @@ async fn drive_codex_turn(
     let CodexAppServerTurnOptions {
         mut event_goal,
         input_admission,
+        runtime_routes_command_approvals,
         gateway_credentials,
         recover_usage_limits,
         quota_resume,
@@ -3178,7 +3180,8 @@ async fn drive_codex_turn(
                 overload_turn_recovering,
                 wait_for_goal_continuation,
                 mcp_tool_approval,
-                auto_approve_commands: codex_auto_approve_commands(request),
+                auto_approve_commands: !runtime_routes_command_approvals
+                    && codex_auto_approve_commands(request),
                 stand_in_single_approval: crate::runtime_work::stand_in_requires_confirmation(request),
             },
         )
@@ -7224,7 +7227,8 @@ pub(crate) fn prepare_codex_runtime_notification(
     let auto_approve_mcp_tool_calls = mcp_approval.auto_approve(message);
     let single_approval = crate::runtime_work::stand_in_requires_confirmation(request)
         && mcp_approval.requires_single_approval(message);
-    automatic_command_approval_id(message, codex_auto_approve_commands(request)).is_none()
+    (request.stand_in_task_permissions.is_some()
+        || automatic_command_approval_id(message, codex_auto_approve_commands(request)).is_none())
         && prepare_runtime_notification(message, auto_approve_mcp_tool_calls, single_approval)
 }
 
