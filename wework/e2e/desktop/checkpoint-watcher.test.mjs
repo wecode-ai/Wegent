@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { spawn } from 'node:child_process'
 import test from 'node:test'
 
 import {
@@ -25,6 +26,24 @@ function intervalCallbacks() {
   }
 }
 
+async function waitFor(predicate, message) {
+  const deadline = Date.now() + 10_000
+  while (Date.now() < deadline) {
+    if (predicate()) return
+    await new Promise(resolve => setTimeout(resolve, 100))
+  }
+  assert.ok(predicate(), message)
+}
+
+function processGroupAlive(processGroupId) {
+  try {
+    process.kill(-processGroupId, 0)
+    return true
+  } catch {
+    return false
+  }
+}
+
 test('consumes each checkpoint progress marker only once across chunks', () => {
   const first = consumeCheckpointProgress('', '[desktop-e2e] checkpoint pro')
   assert.deepEqual(first, {
@@ -44,6 +63,30 @@ test('consumes each checkpoint progress marker only once across chunks', () => {
     progress: false,
   })
 })
+
+test(
+  'terminates a stalled POSIX process group and its descendant',
+  { skip: process.platform === 'win32' },
+  async () => {
+    const child = spawn('sh', ['-c', 'sleep 60 & wait'], {
+      detached: true,
+      stdio: ['ignore', 'ignore', 'ignore'],
+    })
+    assert.ok(Number.isInteger(child.pid), 'The checkpoint test process must own a process group')
+
+    try {
+      await waitFor(() => processGroupAlive(child.pid), 'The stalled process group did not start')
+      process.kill(-child.pid, 'SIGTERM')
+      await new Promise((resolve, reject) => {
+        child.once('error', reject)
+        child.once('close', resolve)
+      })
+      await waitFor(() => !processGroupAlive(child.pid), 'The stalled process group did not exit')
+    } finally {
+      if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL')
+    }
+  }
+)
 
 test('rejects invalid watchdog budgets before starting a checkpoint', () => {
   for (const value of [0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY]) {

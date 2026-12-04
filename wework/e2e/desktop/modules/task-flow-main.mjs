@@ -1276,11 +1276,16 @@ async function main() {
   const stopAsyncDiagnostics = startAsyncResourceDiagnostics(
     join(resultDir, 'node-async-resource-diagnostics.jsonl')
   )
-  const interrupt = () => control.fail(new Error('Real model compatibility test interrupted'))
-  if (realModel) {
-    process.on('SIGINT', interrupt)
-    process.on('SIGTERM', interrupt)
-  }
+  const interrupt = () =>
+    control.fail(
+      new Error(
+        realModel
+          ? 'Real model compatibility test interrupted'
+          : 'Desktop E2E checkpoint interrupted'
+      )
+    )
+  process.on('SIGINT', interrupt)
+  process.on('SIGTERM', interrupt)
   try {
     await control.start()
     // Publish bound ports for scenarios without releasing the listening sockets.
