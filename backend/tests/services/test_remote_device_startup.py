@@ -98,11 +98,12 @@ def test_remote_process_command_repairs_missing_connection_runtime_or_dws(
     curl_stub = stub_bin / "curl"
     curl_stub.write_text(
         "#!/usr/bin/env bash\n"
-        f"printf '%s\\n' \"touch {install_marker}; "
-        f"mkdir -p {executor_home}/bin/connection-runtime; "
-        f"echo '{{\\\"schemaVersion\\\":1}}' > {executor_home}/bin/connection-runtime/connection-runtime.json; "
-        f"printf '#!/usr/bin/env bash\\nexit 0\\n' > {executor_home}/bin/dws; "
-        f'chmod +x {executor_home}/bin/dws"\n',
+        f"printf '%s\\n' 'touch {install_marker}; "
+        'mkdir -p "$WEGENT_EXECUTOR_HOME/bin/connection-runtime"; '
+        'echo "{"schemaVersion":1}" > "$WEGENT_EXECUTOR_HOME/bin/connection-runtime/connection-runtime.json"; '
+        'printf "#!/usr/bin/env bash\\nexit 0\\n" > "$WEGENT_EXECUTOR_HOME/bin/dws"; '
+        'chmod +x "$WEGENT_EXECUTOR_HOME/bin/dws"; '
+        'printf "runtime-archive\\n" > "$WEGENT_EXECUTOR_HOME/bin/.install-mode"\'\n',
         encoding="utf-8",
     )
     curl_stub.chmod(curl_stub.stat().st_mode | stat.S_IXUSR)
@@ -122,6 +123,7 @@ def test_remote_process_command_repairs_missing_connection_runtime_or_dws(
     )
     assert first_run.returncode == 0, first_run.stderr
     assert install_marker.exists()
+    assert (executor_home / "bin" / "dws").exists()
 
     # Once wegent-executor, connection-runtime, and dws are present, startup skips reinstall.
     install_marker.unlink()
@@ -134,3 +136,27 @@ def test_remote_process_command_repairs_missing_connection_runtime_or_dws(
     )
     assert second_run.returncode == 0, second_run.stderr
     assert not install_marker.exists()
+
+    # A supported standalone fallback reaches a stable startup state even offline.
+    standalone_home = tmp_path / "standalone-home"
+    (standalone_home / "bin").mkdir(parents=True)
+    standalone_executor = standalone_home / "bin" / "wegent-executor"
+    standalone_executor.write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
+    standalone_executor.chmod(standalone_executor.stat().st_mode | stat.S_IXUSR)
+    (standalone_home / "bin" / ".install-mode").write_text(
+        "standalone\n", encoding="utf-8"
+    )
+    curl_stub.write_text("#!/usr/bin/env bash\nexit 7\n", encoding="utf-8")
+
+    standalone_run = subprocess.run(
+        ["bash", "-c", command],
+        env={
+            "PATH": f"{stub_bin}:{os.environ['PATH']}",
+            "HOME": str(tmp_path),
+            "WEGENT_EXECUTOR_HOME": str(standalone_home),
+        },
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert standalone_run.returncode == 0, standalone_run.stderr

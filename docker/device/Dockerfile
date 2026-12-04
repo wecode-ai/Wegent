@@ -165,7 +165,7 @@ COPY --from=connection-runtime-builder /opt/wegent/connection-runtime /connectio
 # Extract the platform-matched DingTalk Workspace CLI (dws) outside the final image.
 FROM node-runtime AS dws-builder
 WORKDIR /build/dws
-COPY wework/package.json ./package.json
+COPY wework/package.json /tmp/wework-package.json
 COPY wework/scripts/prepare-dws-binary.mjs ./scripts/prepare-dws-binary.mjs
 RUN set -e; \
     case "$DEVICE_IMAGE_PLATFORM" in \
@@ -173,12 +173,13 @@ RUN set -e; \
         linux/arm64) dws_target=aarch64-unknown-linux-gnu ;; \
         *) echo "Unsupported DEVICE_IMAGE_PLATFORM=$DEVICE_IMAGE_PLATFORM" >&2; exit 1 ;; \
     esac; \
-    dws_version="$(node -p "require('./package.json').devDependencies['dingtalk-workspace-cli']")"; \
-    jszip_version="$(node -p "require('./package.json').dependencies['jszip']")"; \
+    dws_version="$(node -p "require('/tmp/wework-package.json').devDependencies['dingtalk-workspace-cli']")"; \
+    jszip_version="$(node -p "require('/tmp/wework-package.json').dependencies['jszip']")"; \
     test -n "$dws_version" && test -n "$jszip_version"; \
-    npm install --prefix /build/dws --ignore-scripts --no-audit --no-fund --no-package-lock \
+    npm install --prefix /build/dws --no-save --ignore-scripts --no-audit --no-fund --no-package-lock \
       --registry "$NPM_REGISTRY" \
       "dingtalk-workspace-cli@${dws_version}" "jszip@${jszip_version}"; \
+    rm -f /tmp/wework-package.json; \
     WEWORK_DWS_TARGET="$dws_target" node ./scripts/prepare-dws-binary.mjs; \
     install -d /opt/wegent; \
     install -m 0755 "./resources/binaries/dws-${dws_target}" /opt/wegent/dws

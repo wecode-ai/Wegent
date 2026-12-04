@@ -309,6 +309,7 @@ test("Unix installer verifies SHA-256 and installs executor, dws, and connection
       readFileSync(join(installDir, "connection-runtime", "connection-runtime.json"), "utf8"),
       '{"schemaVersion":1}\n',
     );
+    assert.equal(readFileSync(join(installDir, ".install-mode"), "utf8").trim(), "runtime-archive");
     assert.equal(existsSync(join(installDir, "connection-runtime", "stale.txt")), false);
 
     // Mismatched checksum must fail without overwriting the installed files.
@@ -320,6 +321,121 @@ test("Unix installer verifies SHA-256 and installs executor, dws, and connection
     assert.equal(
       readFileSync(join(installDir, "connection-runtime", "connection-runtime.json"), "utf8"),
       '{"schemaVersion":1}\n',
+    );
+
+    // Failure after replacing connection-runtime and wegent-executor must roll back all components.
+    const rollbackStage = join(workDir, "rollback-stage");
+    mkdirSync(join(rollbackStage, "connection-runtime", "node"), { recursive: true });
+    writeFileSync(join(rollbackStage, "wegent-executor"), "#!/bin/sh\necho 2.0.40\n");
+    writeFileSync(join(rollbackStage, "dws"), "#!/bin/sh\necho '{\"version\":\"1.0.59\"}'\n");
+    chmodSync(join(rollbackStage, "wegent-executor"), 0o755);
+    chmodSync(join(rollbackStage, "dws"), 0o755);
+    writeFileSync(
+      join(rollbackStage, "connection-runtime", "connection-runtime.json"),
+      '{"schemaVersion":2}\n',
+    );
+    const rollbackArchive = join(workDir, "rollback-runtime.tar.gz");
+    const rollbackTar = spawnSync(
+      "tar",
+      ["-czf", rollbackArchive, "-C", rollbackStage, "wegent-executor", "dws", "connection-runtime"],
+      { encoding: "utf8" },
+    );
+    assert.equal(rollbackTar.status, 0, rollbackTar.stderr);
+
+    const partialFailure = spawnSync(
+      "bash",
+      [
+        "-c",
+        `
+        set -euo pipefail
+        BINARY_NAME=wegent-executor
+        INSTALL_DIR="$TEST_INSTALL_DIR"
+        print_info() { :; }
+        print_success() { :; }
+        print_warning() { printf '%s\\n' "$*" >&2; }
+        print_error() { printf '%s\\n' "$*" >&2; }
+        mv() {
+          if [[ "$1" == "$INSTALL_DIR/.dws.new."* && "$2" == "$INSTALL_DIR/dws" ]]; then
+            return 1
+          fi
+          command mv "$@"
+        }
+        ${installFunctions}
+        if ! install_runtime_archive "$TEST_ARCHIVE"; then
+          exit 42
+        fi
+        exit 0
+      `,
+      ],
+      {
+        encoding: "utf8",
+        env: {
+          ...process.env,
+          TEST_INSTALL_DIR: installDir,
+          TEST_ARCHIVE: rollbackArchive,
+        },
+      },
+    );
+    assert.equal(partialFailure.status, 42, partialFailure.stderr);
+    assert.match(readFileSync(join(installDir, "wegent-executor"), "utf8"), /2\.0\.39/);
+    assert.match(readFileSync(join(installDir, "dws"), "utf8"), /1\.0\.58/);
+    assert.equal(
+      readFileSync(join(installDir, "connection-runtime", "connection-runtime.json"), "utf8"),
+      '{"schemaVersion":1}\n',
+    );
+    assert.equal(readFileSync(join(installDir, ".install-mode"), "utf8").trim(), "runtime-archive");
+
+    // Standalone fallback marks .install-mode=standalone and honors WEGENT_EXECUTOR_HOME.
+    const customHome = join(workDir, "custom-home");
+    const standaloneSource = join(workDir, "standalone-bin");
+    writeFileSync(standaloneSource, "#!/bin/sh\necho standalone\n");
+    const standaloneResult = spawnSync(
+      "bash",
+      [
+        "-c",
+        `
+        set -euo pipefail
+        eval "$(grep -E '^(EXECUTOR_HOME_DIR|INSTALL_DIR|BINARY_NAME)=' "$INSTALLER_SCRIPT")"
+        mkdir -p "$INSTALL_DIR"
+        INSTALL_ASSET_KIND="binary"
+        DOWNLOAD_URL="file://$TEST_STANDALONE"
+        CHECKSUM_URL=""
+        FALLBACK_DOWNLOAD_URL=""
+        print_info() { :; }
+        print_success() { :; }
+        print_warning() { printf '%s\\n' "$*" >&2; }
+        print_error() { printf '%s\\n' "$*" >&2; }
+        curl() {
+          local out="" url=""
+          while [[ $# -gt 0 ]]; do
+            case "$1" in
+              -o) out="$2"; shift 2 ;;
+              -*) shift ;;
+              *) url="$1"; shift ;;
+            esac
+          done
+          cp "\${url#file://}" "$out"
+        }
+        ${installFunctions}
+        download_binary
+        verify_installation
+      `,
+      ],
+      {
+        encoding: "utf8",
+        env: {
+          ...process.env,
+          WEGENT_EXECUTOR_HOME: customHome,
+          INSTALLER_SCRIPT: new URL("../../executor/scripts/local_executor_install.sh", import.meta.url).pathname,
+          TEST_STANDALONE: standaloneSource,
+        },
+      },
+    );
+    assert.equal(standaloneResult.status, 0, standaloneResult.stderr);
+    assert.equal(existsSync(join(customHome, "bin", "wegent-executor")), true);
+    assert.equal(
+      readFileSync(join(customHome, "bin", ".install-mode"), "utf8").trim(),
+      "standalone",
     );
   } finally {
     rmSync(workDir, { recursive: true, force: true });

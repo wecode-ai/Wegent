@@ -23,7 +23,7 @@ NC='\033[0m' # No Color
 
 # Configuration
 GITHUB_REPO="wecode-ai/Wegent"
-EXECUTOR_HOME_DIR="${HOME}/.wegent-executor"
+EXECUTOR_HOME_DIR="${WEGENT_EXECUTOR_HOME:-${HOME}/.wegent-executor}"
 INSTALL_DIR="${EXECUTOR_HOME_DIR}/bin"
 BINARY_NAME="wegent-executor"
 VERSION=""
@@ -35,9 +35,9 @@ INSTALL_ASSET_KIND="binary"
 # Claude Code minimum version requirement
 # Claude Code defer requires 2.1.89+.
 MIN_CLAUDE_CODE_VERSION="2.1.89"
-MIN_CODEX_CLI_VERSION="0.155.1"
+MIN_CODEX_CLI_VERSION="0.171.0"
 MIN_NODE_VERSION="18"
-CODEX_CLI_PACKAGE="@openai/codex@0.155.1"
+CODEX_CLI_PACKAGE="@openai/codex@0.171.0"
 
 # Feature flags
 # Claude Code is bundled for Linux and Windows, but not for macOS
@@ -657,9 +657,14 @@ verify_archive_checksum() {
 
 install_runtime_archive() {
     local archive_path="$1"
-    local stage_dir staged_bin staged_dws staged_runtime old_runtime
+    local stage_dir staged_bin staged_dws staged_runtime staged_mode staged_release
+    local old_bin old_dws old_runtime old_mode
+    local replaced_runtime=false replaced_bin=false replaced_dws=false
 
-    stage_dir="$(mktemp -d)"
+    stage_dir="$(mktemp -d)" || {
+        print_error "Failed to create temporary extraction directory"
+        return 1
+    }
     if ! tar -xzf "$archive_path" -C "$stage_dir"; then
         rm -rf "$stage_dir"
         print_error "Failed to extract runtime bundle ${archive_path}"
@@ -677,44 +682,154 @@ install_runtime_archive() {
     staged_bin="${INSTALL_DIR}/.${BINARY_NAME}.new.$$"
     staged_dws="${INSTALL_DIR}/.dws.new.$$"
     staged_runtime="${INSTALL_DIR}/.connection-runtime.new.$$"
+    staged_mode="${INSTALL_DIR}/.install-mode.new.$$"
+    staged_release="${INSTALL_DIR}/.release.json.new.$$"
+    old_bin="${INSTALL_DIR}/.${BINARY_NAME}.old.$$"
+    old_dws="${INSTALL_DIR}/.dws.old.$$"
     old_runtime="${INSTALL_DIR}/.connection-runtime.old.$$"
+    old_mode="${INSTALL_DIR}/.install-mode.old.$$"
 
-    rm -rf "$staged_bin" "$staged_dws" "$staged_runtime" "$old_runtime"
-    cp "${stage_dir}/${BINARY_NAME}" "$staged_bin"
-    chmod 755 "$staged_bin"
-    cp "${stage_dir}/dws" "$staged_dws"
-    chmod 755 "$staged_dws"
-    mv "${stage_dir}/connection-runtime" "$staged_runtime"
+    cleanup_runtime_staging() {
+        rm -rf "$staged_bin" "$staged_dws" "$staged_runtime" "$staged_mode" "$staged_release" "$stage_dir"
+    }
 
-    if [[ -e "${INSTALL_DIR}/connection-runtime" ]]; then
-        mv "${INSTALL_DIR}/connection-runtime" "$old_runtime"
-    fi
-    if ! mv "$staged_runtime" "${INSTALL_DIR}/connection-runtime"; then
-        if [[ -e "$old_runtime" ]]; then
+    rollback_runtime_swap() {
+        if [[ "$replaced_dws" == true ]]; then
+            rm -f "${INSTALL_DIR}/dws"
+            if [[ -e "$old_dws" ]]; then
+                mv "$old_dws" "${INSTALL_DIR}/dws" || true
+            fi
+        elif [[ -e "$old_dws" && ! -e "${INSTALL_DIR}/dws" ]]; then
+            mv "$old_dws" "${INSTALL_DIR}/dws" || true
+        fi
+
+        if [[ "$replaced_bin" == true ]]; then
+            rm -f "${INSTALL_DIR}/${BINARY_NAME}"
+            if [[ -e "$old_bin" ]]; then
+                mv "$old_bin" "${INSTALL_DIR}/${BINARY_NAME}" || true
+            fi
+        elif [[ -e "$old_bin" && ! -e "${INSTALL_DIR}/${BINARY_NAME}" ]]; then
+            mv "$old_bin" "${INSTALL_DIR}/${BINARY_NAME}" || true
+        fi
+
+        if [[ "$replaced_runtime" == true ]]; then
+            rm -rf "${INSTALL_DIR}/connection-runtime"
+            if [[ -e "$old_runtime" ]]; then
+                mv "$old_runtime" "${INSTALL_DIR}/connection-runtime" || true
+            fi
+        elif [[ -e "$old_runtime" && ! -e "${INSTALL_DIR}/connection-runtime" ]]; then
             mv "$old_runtime" "${INSTALL_DIR}/connection-runtime" || true
         fi
-        rm -rf "$staged_bin" "$staged_dws" "$staged_runtime" "$stage_dir"
-        print_error "Failed to install connection-runtime into ${INSTALL_DIR}"
+
+        if [[ -e "$old_mode" && ! -e "${INSTALL_DIR}/.install-mode" ]]; then
+            mv "$old_mode" "${INSTALL_DIR}/.install-mode" || true
+        fi
+        cleanup_runtime_staging
+    }
+
+    rm -rf "$staged_bin" "$staged_dws" "$staged_runtime" "$staged_mode" "$staged_release" \
+        "$old_bin" "$old_dws" "$old_runtime" "$old_mode"
+
+    if ! cp "${stage_dir}/${BINARY_NAME}" "$staged_bin" \
+        || ! chmod 755 "$staged_bin" \
+        || ! cp "${stage_dir}/dws" "$staged_dws" \
+        || ! chmod 755 "$staged_dws" \
+        || ! mv "${stage_dir}/connection-runtime" "$staged_runtime" \
+        || ! printf '%s\n' "runtime-archive" > "$staged_mode"; then
+        cleanup_runtime_staging
+        print_error "Failed to stage runtime bundle files in ${INSTALL_DIR}"
         return 1
     fi
 
-    mv -f "$staged_bin" "${INSTALL_DIR}/${BINARY_NAME}"
-    mv -f "$staged_dws" "${INSTALL_DIR}/dws"
     if [[ -f "${stage_dir}/release.json" ]]; then
-        cp "${stage_dir}/release.json" "${INSTALL_DIR}/release.json"
+        if ! cp "${stage_dir}/release.json" "$staged_release"; then
+            cleanup_runtime_staging
+            print_error "Failed to stage release.json in ${INSTALL_DIR}"
+            return 1
+        fi
     fi
 
-    rm -rf "$old_runtime" "$stage_dir"
+    if [[ -e "${INSTALL_DIR}/connection-runtime" ]]; then
+        if ! mv "${INSTALL_DIR}/connection-runtime" "$old_runtime"; then
+            rollback_runtime_swap
+            print_error "Failed to back up existing connection-runtime in ${INSTALL_DIR}"
+            return 1
+        fi
+    fi
+    if ! mv "$staged_runtime" "${INSTALL_DIR}/connection-runtime"; then
+        rollback_runtime_swap
+        print_error "Failed to install connection-runtime into ${INSTALL_DIR}"
+        return 1
+    fi
+    replaced_runtime=true
+
+    if [[ -e "${INSTALL_DIR}/${BINARY_NAME}" ]]; then
+        if ! mv "${INSTALL_DIR}/${BINARY_NAME}" "$old_bin"; then
+            rollback_runtime_swap
+            print_error "Failed to back up existing ${BINARY_NAME} in ${INSTALL_DIR}"
+            return 1
+        fi
+    fi
+    if ! mv "$staged_bin" "${INSTALL_DIR}/${BINARY_NAME}"; then
+        rollback_runtime_swap
+        print_error "Failed to install ${BINARY_NAME} into ${INSTALL_DIR}"
+        return 1
+    fi
+    replaced_bin=true
+
+    if [[ -e "${INSTALL_DIR}/dws" ]]; then
+        if ! mv "${INSTALL_DIR}/dws" "$old_dws"; then
+            rollback_runtime_swap
+            print_error "Failed to back up existing dws in ${INSTALL_DIR}"
+            return 1
+        fi
+    fi
+    if ! mv "$staged_dws" "${INSTALL_DIR}/dws"; then
+        rollback_runtime_swap
+        print_error "Failed to install dws into ${INSTALL_DIR}"
+        return 1
+    fi
+    replaced_dws=true
+
+    if [[ -e "${INSTALL_DIR}/.install-mode" ]]; then
+        if ! mv "${INSTALL_DIR}/.install-mode" "$old_mode"; then
+            rollback_runtime_swap
+            print_error "Failed to back up install mode marker in ${INSTALL_DIR}"
+            return 1
+        fi
+    fi
+    if ! mv "$staged_mode" "${INSTALL_DIR}/.install-mode"; then
+        rollback_runtime_swap
+        print_error "Failed to write install mode marker in ${INSTALL_DIR}"
+        return 1
+    fi
+
+    if [[ -f "$staged_release" ]]; then
+        if ! mv -f "$staged_release" "${INSTALL_DIR}/release.json"; then
+            rm -f "$staged_release"
+            print_warning "Failed to update ${INSTALL_DIR}/release.json"
+        fi
+    fi
+
+    rm -rf "$old_bin" "$old_dws" "$old_runtime" "$old_mode" "$stage_dir"
     print_success "Installed ${BINARY_NAME}, dws, and connection-runtime to ${INSTALL_DIR}"
 }
 
 install_standalone_binary() {
     local binary_path="$1"
     local staged_bin="${INSTALL_DIR}/.${BINARY_NAME}.new.$$"
+    local staged_mode="${INSTALL_DIR}/.install-mode.new.$$"
 
-    mv "$binary_path" "$staged_bin"
-    chmod 755 "$staged_bin"
-    mv -f "$staged_bin" "${INSTALL_DIR}/${BINARY_NAME}"
+    rm -f "$staged_bin" "$staged_mode"
+    if ! mv "$binary_path" "$staged_bin" \
+        || ! chmod 755 "$staged_bin" \
+        || ! printf '%s\n' "standalone" > "$staged_mode" \
+        || ! mv -f "$staged_bin" "${INSTALL_DIR}/${BINARY_NAME}" \
+        || ! mv -f "$staged_mode" "${INSTALL_DIR}/.install-mode"; then
+        rm -f "$staged_bin" "$staged_mode"
+        print_error "Failed to install standalone ${BINARY_NAME} to ${INSTALL_DIR}"
+        return 1
+    fi
     print_success "Downloaded ${BINARY_NAME} to ${INSTALL_DIR}/${BINARY_NAME}"
     print_warning "This release/platform installed only the standalone ${BINARY_NAME} binary without connection-runtime or dws."
 }
@@ -773,7 +888,10 @@ download_binary() {
         rm -f "$tmp_file"
         exit 1
     fi
-    install_standalone_binary "$tmp_file"
+    if ! install_standalone_binary "$tmp_file"; then
+        rm -f "$tmp_file"
+        exit 1
+    fi
 }
 
 # Verify installation
