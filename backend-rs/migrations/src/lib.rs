@@ -78,12 +78,23 @@ async fn initialize(mysql: &MysqlService, graph: &graph::Graph) -> Result<()> {
     #[derive(serde::Deserialize)]
     struct Schema {
         revision: String,
+        #[serde(default)]
+        post_snapshot_revisions: Vec<String>,
         tables: Vec<Table>,
     }
     let schema: Schema = serde_json::from_str(include_str!("../schema.json"))?;
     // The snapshot may precede the graph head. Stamp its own revision so that
     // later migrations can resume if fresh provisioning fails after this point.
-    graph.upgrade(&BTreeSet::from([schema.revision.clone()]), &graph.head)?;
+    let plan = graph.upgrade(&BTreeSet::from([schema.revision.clone()]), &graph.head)?;
+    ensure!(
+        plan.iter()
+            .map(|revision| revision.revision.as_str())
+            .eq(schema.post_snapshot_revisions.iter().map(String::as_str)),
+        "snapshot and declared post-snapshot revisions must reach head"
+    );
+    for revision in plan {
+        legacy::validate(revision, false)?;
+    }
     let tables = schema.tables;
     let existing: Vec<Name> = mysql.fetch_all("SELECT CAST(TABLE_NAME AS CHAR) AS name FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE()", ()).await?;
     let existing: BTreeSet<_> = existing.into_iter().map(|r| r.name).collect();

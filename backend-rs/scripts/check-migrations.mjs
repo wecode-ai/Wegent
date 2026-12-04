@@ -17,9 +17,18 @@ for (const parent of parents) assert.ok(index.has(parent), `Missing parent ${par
 const heads = revisions.filter(revision => !parents.has(revision.revision))
 assert.equal(heads.length, 1, 'Expected one latest revision')
 const schema = JSON.parse(readFileSync(new URL('schema.json', root), 'utf8'))
-assert.equal(schema.revision, heads[0].revision, 'Update the latest schema together with its revision')
+assert.ok(index.has(schema.revision), 'Snapshot revision must exist in the migration graph')
+let bootstrappedHead = schema.revision
+for (const id of schema.post_snapshot_revisions ?? []) {
+  const revision = index.get(id)
+  assert.ok(revision, `Unknown post-snapshot revision ${id}`)
+  assert.deepEqual(revision.parents, [bootstrappedHead], `Non-linear post-snapshot revision ${id}`)
+  assert.ok(revision.upgrade?.length, `Missing upgrade steps for post-snapshot revision ${id}`)
+  bootstrappedHead = id
+}
+assert.equal(bootstrappedHead, heads[0].revision, 'Snapshot and explicit post-snapshot revisions must reach head')
 assert.equal(new Set(schema.tables.map(table => table.table)).size, schema.tables.length)
 const embedded = readFileSync(new URL('src/assets.rs', root), 'utf8')
 const embeddedIds = [...embedded.matchAll(/revisions\/([^/]+)\.json/g)].map(match => match[1])
 assert.deepEqual(embeddedIds.sort(), [...index.keys()].sort(), 'Embedded migration assets differ from source files')
-console.log(`Native MySQL assets: ${revisions.length} revisions, ${schema.tables.length} tables, head ${schema.revision}`)
+console.log(`Native MySQL assets: ${revisions.length} revisions, ${schema.tables.length} tables, snapshot ${schema.revision}, head ${bootstrappedHead}`)
