@@ -18,7 +18,7 @@ use std::{
 use chrono::Local;
 use futures_util::{stream, StreamExt};
 use serde_json::{json, Map, Value};
-use tokio::sync::{broadcast, mpsc, oneshot, Mutex as AsyncMutex, Semaphore};
+use tokio::sync::{broadcast, mpsc, oneshot, watch, Mutex as AsyncMutex, Semaphore};
 use tokio::time::sleep;
 
 use crate::{
@@ -332,7 +332,6 @@ const ARCHIVED_BACKGROUND_FORK_RETRY_DELAY: Duration = Duration::from_secs(1);
 const WORKTREE_AUTO_CLEANUP_IDLE_DELAY: Duration = Duration::from_secs(5 * 60);
 const WORKTREE_AUTO_CLEANUP_BATCH_DELAY: Duration = Duration::from_secs(30);
 const WORKTREE_AUTO_CLEANUP_ERROR_DELAY: Duration = Duration::from_secs(5 * 60);
-const WORKTREE_AUTO_CLEANUP_MAX_EMPTY_ROUNDS: usize = 3;
 const CODEX_OFFICIAL_PROVIDER_ID: &str = "openai";
 const CODEX_OFFICIAL_PROVIDER_NAME: &str = "CodeX";
 const DEFAULT_MAX_CONCURRENT_TASKS: usize = 10;
@@ -634,7 +633,7 @@ pub struct RuntimeWorkRpcHandler {
     store: RuntimeWorkStore,
     worktrees: WorktreeManager,
     worktree_reconciliation_state: Arc<AsyncMutex<WorktreeReconciliationState>>,
-    worktree_cleanup_generation: Arc<AtomicU64>,
+    worktree_cleanup_wake: Arc<Mutex<watch::Sender<()>>>,
     opened_workspace_roots: Arc<Mutex<HashSet<PathBuf>>>,
     hook_service: HookService,
     connectors: ConnectorRuntime,
@@ -1227,7 +1226,7 @@ impl RuntimeWorkRpcHandler {
             worktree_reconciliation_state: Arc::new(AsyncMutex::new(
                 WorktreeReconciliationState::default(),
             )),
-            worktree_cleanup_generation: Arc::new(AtomicU64::new(0)),
+            worktree_cleanup_wake: Arc::new(Mutex::new(watch::channel(()).0)),
             opened_workspace_roots: Arc::new(Mutex::new(HashSet::new())),
             hook_service: HookService::new(
                 crate::hooks::registry::HookRegistryStore::from_env(),
@@ -1575,9 +1574,11 @@ impl RuntimeWorkRpcHandler {
             }
         }
         if configure_before_startup_recovery && result.is_ok() {
-            self.startup_recovery_deferred
-                .store(false, Ordering::Release);
+            let was_deferred = self.startup_recovery_deferred.swap(false, Ordering::AcqRel);
             dispatch::boxed_rpc(|| self.reconcile_and_resume_persisted_turns()).await;
+            if was_deferred {
+                self.schedule_worktree_prune();
+            }
         }
         result
     }

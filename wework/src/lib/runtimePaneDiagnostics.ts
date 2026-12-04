@@ -28,7 +28,17 @@ export function summarizeRuntimeDisplayItems(message: WorkbenchMessage): Display
 }
 
 /** Keep lifecycle evidence from before a failing scenario releases its model response. */
-export function recordRuntimePaneTransition(snapshot: RuntimePaneDebugSnapshot): void {
+export function recordRuntimePaneTransition(
+  snapshot: Pick<
+    RuntimePaneDebugSnapshot,
+    'updatedAt' | 'currentRuntimeTask' | 'messageSummary'
+  > & {
+    status: Pick<
+      RuntimePaneDebugSnapshot['status'],
+      'isAssistantStreaming' | 'isWaitingForAssistantIndicator' | 'isBusy'
+    >
+  }
+): void {
   const state = {
     taskId: snapshot.currentRuntimeTask?.taskId ?? null,
     streaming: snapshot.status.isAssistantStreaming,

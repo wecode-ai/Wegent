@@ -910,7 +910,7 @@ async fn automatic_prune_removes_old_archived_worktree_and_preserves_snapshot() 
 
     let batch = handler
         .worktrees
-        .prune_auto_batch(&handler.store.list_task_summaries(true))
+        .prune_auto_batch(&handler.store.list_task_summaries(true), &handler.store)
         .expect("automatic prune batch should succeed");
 
     assert_eq!(batch.removed.len(), 1);

@@ -53,6 +53,16 @@ export function summarizeMessages(messages: WorkbenchMessage[]): MessageSummary 
   return { total: messages.length, byRole, byStatus, activeAssistantMessage, lastMessage }
 }
 
+export function summarizeActiveAssistantMessage(
+  message: WorkbenchMessage | null,
+  summary: MessageSummary
+): MessageSummaryItem | null {
+  if (!message) return null
+  if (summary.activeAssistantMessage?.id === message.id) return summary.activeAssistantMessage
+  if (summary.lastMessage?.id === message.id) return summary.lastMessage
+  return createMessageSummaryItem(message)
+}
+
 function createMessageSummaryItem(message: WorkbenchMessage): MessageSummaryItem {
   const generatedImages = (message.blocks ?? []).flatMap(block => {
     if (block.type !== 'tool' || block.toolName !== 'image_generation') return []
