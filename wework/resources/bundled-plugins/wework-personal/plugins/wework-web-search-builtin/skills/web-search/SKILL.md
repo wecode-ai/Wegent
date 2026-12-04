@@ -1,6 +1,6 @@
 ---
 name: web-search
-description: Search the web through configured SearXNG or JSON search services when the current task has no available native search tool, or the user explicitly selects this plugin or one of its configured provider profiles. Return traceable source links and distinguish retrieved snippets from page contents.
+description: Search the web when this task has no available native search tool, or the user explicitly chooses this plugin or a configured provider.
 ---
 
 # Web search

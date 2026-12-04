@@ -1,6 +1,6 @@
 ---
 name: connection-provider
-description: Implement a missing Wework event source as a DSH connection provider for an ordinary task or an assistant's own conversation. Use for creating or adapting an event connector, including its collection baseline, checkpoints, and provider declaration.
+description: Build or adapt a missing Wework event connector for ordinary tasks or assistant-owned conversations.
 ---
 
 # Build an event connector
