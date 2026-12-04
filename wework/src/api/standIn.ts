@@ -167,6 +167,7 @@ import {
   type PersonalStandInSettings,
   type StandInDelegationRoute,
   type StandInHandlingPolicy,
+  type StandInRole,
   type StandInSourceConnection,
   type StandInTaskPermissions,
 } from './personalStandIn'

@@ -2136,6 +2136,16 @@ export function createHybridWorkbenchServices(
           options
         )
       },
+      async proposalTransfer(userId, deviceId, proposalId, action, leaseId, recovery) {
+        return (await standInApiForDevice(deviceId)).proposalTransfer(
+          userId,
+          deviceId,
+          proposalId,
+          action,
+          leaseId,
+          recovery
+        )
+      },
       async notifyAssignment(projectId, issueId, assignmentId, userId, deviceId) {
         return (await standInApiForDevice(deviceId)).notifyAssignment(
           projectId,
