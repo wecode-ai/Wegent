@@ -364,7 +364,11 @@ export function createIssueDetailProperties(model: IssueDetailModel) {
       disabled={!editable}
       appearance={workspacePanel ? 'property' : undefined}
       density={workspacePanel ? 'compact' : undefined}
-      className={workspacePanel ? undefined : overlayControlClass}
+      className={
+        workspacePanel
+          ? 'disabled:cursor-default disabled:opacity-100 disabled:[&_svg]:hidden'
+          : overlayControlClass
+      }
       triggerContent={workspacePanel ? <span className="truncate">{priorityLabel}</span> : undefined}
       labels={priorityLabels}
     />
@@ -890,7 +894,6 @@ export function createIssueDetailProperties(model: IssueDetailModel) {
     scheduleRangeControl,
     statusValue,
     issueSecurityLabel,
-    priorityLabel,
     collaboratorPreview,
     statusChip,
     statusHistoryTrigger,
