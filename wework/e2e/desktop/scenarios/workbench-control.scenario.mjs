@@ -344,34 +344,6 @@ export function createDesktopScenario({ uiTimeoutMs, modelResponseTimeoutMs }) {
         )
       },
     }),
-    cloudProjectCreation({
-      message: REMOTE_PROJECT_CREATED,
-      title: 'Control cloud project on remote Executor',
-      options: () => ({
-        deviceId: CLOUD_DEVICE_ID,
-        runtime: 'codex',
-        modelSelection: {
-          modelName: CLOUD_PUBLIC_MODEL_NAME,
-          modelType: 'public',
-          options: CLOUD_PUBLIC_MODEL_OPTIONS,
-        },
-      }),
-      deviceId: () => CLOUD_DEVICE_ID,
-      waitForOwner: created =>
-        withCloudRuntimeRequest(cloudEnvironment, async runtimeRequest => {
-          let task
-          await waitForCompletedOwnerTaskThread(
-            async taskId => {
-              const result = await runtimeRequest('runtime.tasks.get', { taskId }, created.deviceId)
-              task = result.task
-              return task
-            },
-            created.taskId,
-            modelResponseTimeoutMs
-          )
-          return task
-        }),
-    }),
     [
       'continue_conversation',
       () => ({
@@ -599,7 +571,35 @@ export function createDesktopScenario({ uiTimeoutMs, modelResponseTimeoutMs }) {
       'read_conversation',
       () => ({ conversation_id: id(), count: 100 }),
       value => assert.ok(JSON.stringify(value).includes(UNIFIED_HISTORY)),
-    ])
+    ]),
+    cloudProjectCreation({
+      message: REMOTE_PROJECT_CREATED,
+      title: 'Control cloud project on remote Executor',
+      options: () => ({
+        deviceId: CLOUD_DEVICE_ID,
+        runtime: 'codex',
+        modelSelection: {
+          modelName: CLOUD_PUBLIC_MODEL_NAME,
+          modelType: 'public',
+          options: CLOUD_PUBLIC_MODEL_OPTIONS,
+        },
+      }),
+      deviceId: () => CLOUD_DEVICE_ID,
+      waitForOwner: created =>
+        withCloudRuntimeRequest(cloudEnvironment, async runtimeRequest => {
+          let task
+          await waitForCompletedOwnerTaskThread(
+            async taskId => {
+              const result = await runtimeRequest('runtime.tasks.get', { taskId }, created.deviceId)
+              task = result.task
+              return task
+            },
+            created.taskId,
+            modelResponseTimeoutMs
+          )
+          return task
+        }),
+    })
   )
 
   return {

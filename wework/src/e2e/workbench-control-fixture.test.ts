@@ -140,7 +140,7 @@ async function prepareFixture({
   vi.stubGlobal(
     'fetch',
     vi.fn(async (url: string, options?: RequestInit) => {
-      const path = new URL(url).pathname
+      const { pathname: path, searchParams } = new URL(url)
       if (options?.body instanceof FormData) {
         expect(path).toBe('/api/attachments/upload')
         expect(options.headers).toEqual({ Authorization: 'Bearer synthetic' })
@@ -171,7 +171,17 @@ async function prepareFixture({
         }
       else if (path === '/api/v1/workspaces') result = { id: 'workspace' }
       else if (path === '/api/v1/cloud-projects') result = { id: 'project' }
-      else if (path === '/api/teams') result = { items: [{ id: 'team' }] }
+      else if (path === '/api/v1/runtime-tasks/cloud-context') {
+        expect(searchParams.get('device_id')).toBe(SOURCE_DEVICE.device_id)
+        expect(searchParams.get('task_id')).toBe('cloud-task')
+        result = {
+          id: 'cloud-task-binding',
+          cloud_project_id: 'project',
+          device_id: SOURCE_DEVICE.device_id,
+          task_id: 'cloud-task',
+          loop_item_id: null,
+        }
+      } else if (path === '/api/teams') result = { items: [{ id: 'team' }] }
       else if (path === '/api/tasks/create') result = { id: 'cloud-history' }
       else if (path === '/api/v1/cloud-projects/project/loop-items') result = { id: 'issue' }
       else if (path === '/api/admin/setup-complete') result = {}
