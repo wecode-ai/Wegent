@@ -13,7 +13,7 @@
       "expected": 21553,
       "max": 32330
     },
-    "reason": "Observed in Wework E2E runs 46483107072 and 46487411607, including background work. The paired cloud-project creation adds one remote model turn and one binding read per device."
+    "reason": "Observed in Wework E2E runs 46483107072 and 46487411607, including background work. The paired cloud-project creation adds one remote model turn, targeted reads for its completion, and one binding read per device."
   },
   "order": 181500,
   "scenario": "./scenarios/workbench-control.scenario.mjs",

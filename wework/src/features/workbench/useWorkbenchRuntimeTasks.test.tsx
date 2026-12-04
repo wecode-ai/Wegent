@@ -130,7 +130,7 @@ describe('opening an unlisted original task', () => {
     const reopeningResponse = Promise.withResolvers<unknown>()
     readTask.mockImplementationOnce(() => reopeningResponse.promise)
     const reopening = result.current.actions.openRuntimeTask(address)
-    expect(state.currentRuntimeTask?.runtimeHandle?.taskPermissions).toEqual(taskPermissions)
+    expect(state.currentRuntimeTask?.runtimeHandle?.taskPermissions).toBeNull()
     expect(readTask).toHaveBeenCalledTimes(2)
     await act(async () => {
       reopeningResponse.resolve({
