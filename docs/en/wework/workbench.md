@@ -151,6 +151,8 @@ New tasks appear immediately at the top of their project's task list. Tasks with
 
 Open **top tab bar → + → Needs your input**, or choose **Needs your input** from the title-bar notification bell. The tab collects structured questions from task conversations, projects and your stand-in, plus ordinary Issues currently awaiting you in native local and cloud projects. Its left list groups entries under **Tasks, Projects, and Stand-in**, newest recorded time first within each group. Empty groups are hidden. Each question appears once; project questions initiated by your stand-in belong to Stand-in, and an Issue with a question entry is not repeated as ordinary work.
 
+The Needs your input tab shows the number of pending entries. The count continues to update while you work in Tasks or Collaboration.
+
 In a wide window, drag the right edge of the pending list or use the arrow keys after focusing the divider to resize it. Drag the divider to the left to hide the list and select **Expand sidebar** in the content area to restore it. In narrow windows, **Back to list** switches between the list and details.
 
 List entries and detail headers show a timestamp: the request time for pending questions and the recorded handling time for handled entries. Today's entries show hours and minutes; other dates show month and day, including the year for a different year. Hover over the timestamp for the complete date and time in your local timezone. Missing or invalid timestamps are omitted.
@@ -175,7 +177,7 @@ After discussing, select the text you want to use and choose **Fill answer** fro
 
 Async business-question replies use the destination task's model configuration and are not blocked by a model catalog still loading in the current view. Model resolution, device connectivity, and native runtime validation still apply. A question becomes handled only after its answer is accepted.
 
-Answering or cancelling a question in its original task or project view automatically synchronizes and archives it. Handled history retains the source groups. Both handled and dismissed records are stored locally for the current account and survive restarts. Already loaded questions remain available offline and synchronize when the device reconnects. Discovery of questions on a healthy local executor does not depend on its cloud device status.
+Answering or cancelling a question in its original task or project view automatically synchronizes and archives it. Handled history retains the source groups. Both handled and dismissed records are stored locally for the current account and survive restarts. Already loaded task conversation questions remain available offline and synchronize when the device reconnects. Project handoff questions come from the project inbox. Discovery of questions on a healthy local executor does not depend on its cloud device status.
 
 If a system-notification reply fails while the original question is handled in the task view, **Unsent replies** appears above the left list. Its text and question metadata must be durably saved for this account before the native reply queue releases its copy; failed writes leave the original reply queued. Recovery remains available across restarts and after the latest 100 handled-history entries evict an older question. Select and copy the text to continue in the original conversation; it is never automatically resent and does not reopen the question. Use **Discard this draft** when it is no longer needed. An explicitly accepted answer in the task conversation can also settle a cached native question when task discovery or history reads fail, without granting the cache reply permission. Issue handoff questions remain owned by their authoritative inbox.
 
@@ -241,6 +243,8 @@ When no task is running, the Wework Popout Window uses a compact composer with a
 
 ## Files and terminals
 
+<a id="file-tree-path-menu-and-ide"></a>
+
 ### File tree, path menu and IDE
 
 1. Open **Files** in the right workspace. Search names/paths in the tree toolbar, refresh the directory or retry a failed load.
@@ -256,6 +260,20 @@ When no task is running, the Wework Popout Window uses a compact composer with a
 | Reveal location                | Locate the local file or directory in the system file manager                                         |
 
 The titlebar's **Open workspace location** and neighboring IDE dropdown open the working directory and select an available IDE, with a remembered preference. This differs from the device-oriented IDE entry under bottom-panel +; verify device and directory first.
+
+### Choose apps and order
+
+<!-- ui-source: src/components/settings/WorkspaceOpenersSettingsPage.tsx -->
+
+Use **Open location → Manage open-with apps** or **Settings → Coding → Open with** to manage apps detected on the current computer. The list includes only applications found locally. Use the arrows to order apps shown in the menu. Hidden apps appear in a separate **Hidden from menu** section and do not take part in reordering. Hiding does not uninstall the application, and showing it again reuses its previous relative position. **Reset** clears visibility and order preferences.
+
+Wework refreshes local tool detection when the opening menu is shown or the settings page opens. When the application regains focus, it checks again only after the 30-second cooldown. Applications installed or removed during the cooldown may not appear immediately, so use **Refresh** in the settings page for an immediate update. If a listed application was moved or uninstalled, a failed launch refreshes the list and shows a recovery message. The host log records the opener ID, operation, target path and underlying error for investigation in Wework logs and developer tools.
+
+macOS presets include VS Code, VSCodium, Cursor, Zed, Neovide, Emacs, MacVim, Sublime Text, Windsurf, IntelliJ IDEA, PyCharm, WebStorm, GoLand, CLion, Rider, PhpStorm, Android Studio, BBEdit, Nova, Rex, Xcode, Terminal, iTerm2, Ghostty, Warp and Finder.
+
+Windows presets include VS Code, VSCodium, Cursor, Zed, Neovide, Emacs, Sublime Text, Windsurf, IntelliJ IDEA, PyCharm, WebStorm, GoLand, CLion, Rider, PhpStorm, Android Studio, Visual Studio 2022, EditPlus, Windows Terminal, CMD, PowerShell and File Explorer. MacVim is macOS-only. The Linux desktop app only offers a file manager entry, with no other preset editors or terminals.
+
+Presets use each application's stable path-opening behavior. Terminal-only TUI tools such as `nvim`, `hx` and `vim` require a terminal host and are not offered as open-with apps here.
 
 The right workspace displays project files, previews, and change reviews. Multi-root projects show a folder selector in the Files tab. Switching folders changes only the file-tree and preview root; it does not change the execution directory used by the task, terminal, or conversation.
 

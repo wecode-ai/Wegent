@@ -7,12 +7,10 @@ use super::*;
 // Build the selected future outside the dispatcher: debug builds otherwise reserve
 // stack temporaries for every branch even though only one route executes.
 #[inline(never)]
-pub(super) fn boxed_rpc<'a, T, F, Fut>(
-    operation: F,
-) -> Pin<Box<dyn Future<Output = Result<T, AppIpcError>> + Send + 'a>>
+pub(super) fn boxed_rpc<'a, T, F, Fut>(operation: F) -> Pin<Box<dyn Future<Output = T> + Send + 'a>>
 where
     F: FnOnce() -> Fut,
-    Fut: Future<Output = Result<T, AppIpcError>> + Send + 'a,
+    Fut: Future<Output = T> + Send + 'a,
 {
     Box::pin(operation())
 }
@@ -197,12 +195,13 @@ impl RuntimeWorkRpcHandler {
                 super::super::local_connector_auth::gitlab_cli::target(&payload)
             }),
             "runtime.connections.dependencies.inventory" => boxed_rpc(move || async move {
-                {
-                    self.handle_codex_app_server_rpc(
-                        json!({"method":"plugin/installed","params":{"cwds":[]}}),
-                    )
-                    .await
+                if payload["localOnly"] == true {
+                    return super::super::connection_dependencies::local_inventory().await;
                 }
+                self.handle_codex_app_server_rpc(
+                    json!({"method":"plugin/installed","params":{"cwds":[]}}),
+                )
+                .await
             }),
             "runtime.connections.resources" => boxed_rpc(move || async move {
                 {

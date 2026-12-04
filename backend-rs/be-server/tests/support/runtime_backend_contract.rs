@@ -14,6 +14,8 @@ const EXPIRED_KEY: &str = "wg-runtime-contract-test-expired";
 const EVENTS: &str = "/api/v1/stand-in-issue-events";
 const OWNER: &str = "/api/devices/runtime-owner";
 const PROFILE: &str = "/api/users/me";
+const TASKS: &str = "/api/tasks";
+const OWNED_TASK_ID: i64 = 7411;
 const SHARES: &str = "/api/v1/assistant-shares/owner-sync";
 const SHARED_DIRECT: &str = "/api/v1/assistant-shares/7/assistant/fixture/snapshot/direct";
 const SHARED_COPY: &str = "/api/v1/assistant-shares/7/assistant/fixture/snapshot/copy";
@@ -46,8 +48,10 @@ pub async fn verify(base: &str, mysql: &MysqlService) {
     for (method, path, session_status, device_status, denied_status) in [
         ("GET", EVENTS, 200, 200, 401),
         ("GET", OWNER, 401, 200, 401),
-        ("GET", PROFILE, 200, 401, 401),
+        ("GET", PROFILE, 200, 200, 401),
         ("GET", "/api/devices", 200, 200, 401),
+        ("GET", TASKS, 200, 200, 401),
+        ("GET", "/api/tasks/9999999", 404, 404, 401),
         ("GET", "/api/quota/claude/quota", 200, 200, 401),
         ("GET", SHARES, 200, 200, 401),
         ("PUT", SHARES, 200, 200, 401),
@@ -84,7 +88,15 @@ pub async fn verify(base: &str, mysql: &MysqlService) {
                 _ => None,
             };
             let (status, body) = request_path(base, method, path, Some(key), body).await;
-            assert_eq!(status, expected, "{method} {path} as {credential}");
+            assert_eq!(
+                status, expected,
+                "{method} {path} as {credential}: {}",
+                body["detail"]
+            );
+            if path == TASKS && expected == 200 {
+                assert_eq!(body["total"], 1);
+                assert_eq!(body["items"][0]["id"], OWNED_TASK_ID);
+            }
             if path == CLOUD_CONTEXT && expected == 404 {
                 assert_eq!(body, json!({"detail":"Cloud context not found"}));
             }
@@ -95,6 +107,15 @@ pub async fn verify(base: &str, mysql: &MysqlService) {
             if path == OWNER && expected == 200 {
                 assert_eq!(body["id"], 7);
             }
+            if path == PROFILE && credential == "device" {
+                assert_eq!(body, json!({"id":7,"user_name":"assignment-e2e-7"}));
+            }
+            if path == PROFILE && credential == "session" {
+                assert_eq!(body["id"], 7);
+                assert_eq!(body["user_name"], "assignment-e2e-7");
+                assert!(body.get("preferences").is_some());
+                assert!(body.get("git_info").is_some());
+            }
             if path == BOUND_CONTEXT && expected == 200 {
                 assert_eq!(body["cloud_project_id"], "1001");
                 assert_eq!(body["task_user_id"], 7);
@@ -102,6 +123,10 @@ pub async fn verify(base: &str, mysql: &MysqlService) {
         }
     }
 
+    assert_eq!(
+        request_path(base, "GET", PROFILE, Some(OTHER_KEY), None).await,
+        (200, json!({"id":8,"user_name":"assignment-e2e-8"}))
+    );
     let (status, page) = request_path(base, "GET", EVENTS, Some(OTHER_KEY), None).await;
     assert_eq!(status, 200);
     assert!(page["events"].as_array().unwrap().is_empty());
@@ -278,6 +303,20 @@ async fn seed(mysql: &MysqlService) {
          ('contract-wakeup','stand_in_issue_event','stand-in-inbox:7',7,1,'',JSON_OBJECT('itemId','issue-1'),NOW(),NOW())",
     ] {
         mysql.execute(sql, ()).await.unwrap();
+    }
+    mysql
+        .execute(wegent_backend_test_support::TASKS_DDL, ())
+        .await
+        .unwrap();
+    for (id, user) in [(OWNED_TASK_ID, 7), (7412, 8)] {
+        mysql
+            .execute(
+                "INSERT INTO tasks (id,user_id,kind,name,namespace,json,created_at,updated_at)
+                 VALUES (?,?,'Task',CONCAT('task-',?), 'default',JSON_OBJECT(),NOW(),NOW())",
+                (id, user, id),
+            )
+            .await
+            .unwrap();
     }
     for (user, key, expiry) in [
         (7, DEVICE_KEY, "2999-01-01 00:00:00"),

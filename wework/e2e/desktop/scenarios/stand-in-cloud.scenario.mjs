@@ -11,6 +11,7 @@ import { openStandInSettings } from '../modules/stand-in-profile-navigation.mjs'
 import { verifyCloudAssignmentReceipts } from '../modules/issue-assignment-receipts.mjs'
 import { verifyStandInAssignmentDelivery } from '../modules/stand-in-assignment-delivery.mjs'
 import { verifyRemoteStandInProjectScope } from '../modules/stand-in-project-connections.mjs'
+import { createRemoteControlAuthProbe } from '../modules/remote-control-auth.mjs'
 import assert from 'node:assert/strict'
 import { createRequire } from 'node:module'
 import { CLOUD_DEVICE_ID, REMOTE_DOCKER_DEVICE_ID } from '../modules/shared.mjs'
@@ -79,9 +80,10 @@ export function createDesktopScenario({
   let project
   let workspace
   let remote
-  const request = async (path, body, token = authToken) => {
+  const remoteControlAuth = createRemoteControlAuthProbe()
+  const request = async (path, body, token = authToken, method = body ? 'POST' : 'GET') => {
     const response = await fetch(`${backendUrl}/api${path}`, {
-      method: body ? 'POST' : 'GET',
+      method,
       headers: { Authorization: `Bearer ${token}`, 'content-type': 'application/json' },
       ...(body ? { body: JSON.stringify(body) } : {}),
       signal: AbortSignal.timeout(uiTimeoutMs),
@@ -90,6 +92,14 @@ export function createDesktopScenario({
     assert.equal(response.ok, true, `${path}: ${JSON.stringify(result)}`)
     return result
   }
+  const patchPersonalAssistant = body => request('/v1/personal-assistant', body, authToken, 'PATCH')
+  const assistantDefinitionInputs = account =>
+    account.definitions.map(definition => ({
+      roleId: definition.roleId,
+      name: definition.team?.metadata?.displayName ?? definition.bot?.metadata?.displayName ?? '',
+      prompt: definition.ghost?.spec?.systemPrompt ?? '',
+      executionDeviceId: definition.bot?.spec?.execution_policy?.environment_id,
+    }))
   const requestAck = (method, params, deviceId = REMOTE_DOCKER_DEVICE_ID) =>
     socket.timeout(uiTimeoutMs).emitWithAck('runtime:request', {
       type: 'request',
@@ -187,13 +197,14 @@ export function createDesktopScenario({
       response.end(
         createSse([
           responseCreated(id),
-          ...(actionEvents ?? [
-            assistantMessage(
-              latestModelInputText(body).includes(NOTIFICATION_FOLLOW_UP)
-                ? NOTIFICATION_REPLY
-                : '任务已核对，请检查结果。'
-            ),
-          ]),
+          ...(remoteControlAuth.respond(body) ??
+            actionEvents ?? [
+              assistantMessage(
+                latestModelInputText(body).includes(NOTIFICATION_FOLLOW_UP)
+                  ? NOTIFICATION_REPLY
+                  : '任务已核对，请检查结果。'
+              ),
+            ]),
           responseCompleted(id),
         ])
       )
@@ -399,6 +410,12 @@ export function createDesktopScenario({
           assertStandInAccountDevice(user.id, currentDevice, uiTimeoutMs, cloudEnvironment)
         )
         await control.command('click', '[data-testid="workspace-tab-select-fixed-board"]')
+        // Secondary role on the old primary device keeps its sidebar badge after @primary migrates.
+        await control.command(
+          'waitFor',
+          `${CONTENT} [data-testid="stand-in-project-${project.id}"]`,
+          { timeoutMs: uiTimeoutMs }
+        )
         const localEnabled = await requestExecutor(
           control,
           'runtime.stand_in.save',
@@ -669,6 +686,15 @@ export function createDesktopScenario({
           [[cloud.deviceId, cloud.taskId]],
           'Following up after a notification must keep the original Issue binding'
         )
+        await remoteControlAuth.verify({
+          request,
+          rpc,
+          until,
+          timeoutMs: modelResponseTimeoutMs,
+          projectId: project.id,
+          transcriptTask: cloud,
+          expectedReply: NOTIFICATION_REPLY,
+        })
         const requestsBeforeArchive = agentRequests
         await verifyArchivedStandInNotification({
           control,
@@ -705,6 +731,251 @@ export function createDesktopScenario({
           projectId: String(project.id),
           uiTimeoutMs,
           modelResponseTimeoutMs,
+        })
+
+        // Verify stop intent and role retirement clear the sidebar badge and block new intake.
+        await control.command('click', '[data-testid="workspace-tab-select-fixed-board"]')
+        const projectBadge = `${CONTENT} [data-testid="stand-in-project-${project.id}"]`
+        const projectRowSelector = `${CONTENT} [data-testid="collaboration-workspace-project-${project.id}"]`
+        const reenabledRemote = await rpc('runtime.stand_in.get', settingsParams())
+        await rpc('runtime.stand_in.save', {
+          ...settingsParams(),
+          settings: { ...reenabledRemote, enabled: true, tags: [] },
+        })
+        await reloadMainWindow(
+          control,
+          'Renderer did not reload after re-enabling remote secondary role'
+        )
+        await control.command('waitFor', projectBadge, { timeoutMs: uiTimeoutMs })
+
+        const stopRequestId = `stop-remote-${process.pid}`
+        await patchPersonalAssistant({
+          stopIntent: {
+            deviceId: REMOTE_DOCKER_DEVICE_ID,
+            operation: 'mark',
+            requestId: stopRequestId,
+            expectedRequestId: null,
+          },
+        })
+        await reloadMainWindow(control, 'Renderer did not reload after stopping remote device')
+        await control.command('waitFor', projectRowSelector, { timeoutMs: uiTimeoutMs })
+        await control.command('waitFor', projectBadge, { visible: false, timeoutMs: uiTimeoutMs })
+        assert.deepEqual(
+          (await rpc('runtime.stand_in.list', { userId: user.id })).items,
+          [],
+          'Stopped remote Executor must not list automatic stand-in projects'
+        )
+        const requestsBeforeStop = requests
+        const stoppedIssue = await createIssue('已停止远端设备不应自动接手')
+        await waitForStandInSchedulerCycle()
+        assert.equal(
+          (await bindings(stoppedIssue)).length,
+          0,
+          'Stopped remote device must not accept new Issues'
+        )
+        assert.equal(requests, requestsBeforeStop)
+        assert.equal(
+          await control.command('getElementCount', projectBadge),
+          '0',
+          'Stopped remote device must keep its sidebar badge hidden'
+        )
+
+        // Retire the secondary role in the cloud account, then clear stopIntent on the device.
+        const accountBeforeRetire = (await request('/v1/personal-assistant')).assistant
+        assert.ok(accountBeforeRetire, 'Cloud personal assistant account must exist')
+        const baseDefinitions = assistantDefinitionInputs(accountBeforeRetire)
+        const registered = await patchPersonalAssistant({
+          revision: accountBeforeRetire.revision,
+          desired: {
+            definitions: [
+              ...baseDefinitions.filter(entry => entry.roleId !== 'default'),
+              {
+                roleId: 'default',
+                name: 'Remote secondary role',
+                prompt: MARKER,
+                executionDeviceId: REMOTE_DOCKER_DEVICE_ID,
+              },
+            ],
+          },
+        })
+        const retired = await patchPersonalAssistant({
+          revision: registered.assistant.revision,
+          desired: {
+            definitions: baseDefinitions.filter(entry => entry.roleId !== 'default'),
+          },
+        })
+        assert.ok(
+          retired.assistant.retiredRoleIds.includes('default'),
+          'Removing the secondary role definition must record it in retiredRoleIds'
+        )
+        await patchPersonalAssistant({
+          stopIntent: {
+            deviceId: REMOTE_DOCKER_DEVICE_ID,
+            operation: 'clear',
+            requestId: stopRequestId,
+          },
+        })
+        await reloadMainWindow(control, 'Renderer did not reload after retiring secondary role')
+        await control.command('waitFor', projectRowSelector, { timeoutMs: uiTimeoutMs })
+        await control.command('waitFor', projectBadge, { visible: false, timeoutMs: uiTimeoutMs })
+        assert.deepEqual(
+          (await rpc('runtime.stand_in.list', { userId: user.id })).items,
+          [],
+          'Retired secondary role must not be listed on the remote Executor'
+        )
+        const retiredIssue = await createIssue('已退休次级角色不应自动接手')
+        await waitForStandInSchedulerCycle()
+        assert.equal(
+          (await bindings(retiredIssue)).length,
+          0,
+          'Retired secondary role must not accept new Issues'
+        )
+        assert.equal(
+          (await bindings(stoppedIssue)).length,
+          0,
+          'Clearing stopIntent must not let a retired role accept earlier Issues'
+        )
+        assert.equal(requests, requestsBeforeStop)
+        assert.equal(
+          await control.command('getElementCount', projectBadge),
+          '0',
+          'Retired secondary role must keep its sidebar badge hidden'
+        )
+
+        // Verify project assistant modal surfaces partial read failure with retry and writes cross-device.
+        await control.command('click', projectRowSelector)
+        await control.command('waitFor', `${CONTENT} [data-testid="stand-in-open"]`, {
+          timeoutMs: uiTimeoutMs,
+        })
+        const accountForPopover = (await request('/v1/personal-assistant')).assistant
+        assert.ok(accountForPopover, 'Cloud personal assistant account must exist')
+        const popoverBaseDefinitions = assistantDefinitionInputs(accountForPopover)
+        const probeRoleId = 'cross-device-probe'
+        const withUnreachableProbe = await patchPersonalAssistant({
+          revision: accountForPopover.revision,
+          desired: {
+            definitions: [
+              ...popoverBaseDefinitions.filter(entry => entry.roleId !== probeRoleId),
+              {
+                roleId: probeRoleId,
+                name: 'Cross Device Probe',
+                prompt: MARKER,
+                executionDeviceId: `unreachable-probe-${process.pid}`,
+              },
+            ],
+          },
+        })
+        await control.command('clickWhenEnabled', `${CONTENT} [data-testid="stand-in-open"]`)
+        await control.command('waitFor', '[data-testid="stand-in-project-setup"]', {
+          timeoutMs: uiTimeoutMs,
+        })
+        await control.command('waitFor', '[data-testid="stand-in-project-assistant-@primary"]', {
+          timeoutMs: uiTimeoutMs,
+        })
+        await control.command(
+          'waitFor',
+          `[data-testid="stand-in-project-assistant-${probeRoleId}"]`,
+          { timeoutMs: uiTimeoutMs }
+        )
+        await control.command('waitFor', '[data-testid="stand-in-dialog"] [role="alert"]', {
+          timeoutMs: uiTimeoutMs,
+        })
+        await control.command('waitFor', '[data-testid="stand-in-reload"]', {
+          timeoutMs: uiTimeoutMs,
+        })
+        assert.equal(
+          await control.command(
+            'getElementCount',
+            `[data-testid="stand-in-project-toggle-${probeRoleId}"][disabled]`
+          ),
+          '1',
+          'Assistant on an unreachable device must have its project toggle disabled'
+        )
+        await patchPersonalAssistant({
+          revision: withUnreachableProbe.assistant.revision,
+          desired: {
+            definitions: [
+              ...popoverBaseDefinitions.filter(entry => entry.roleId !== probeRoleId),
+              {
+                roleId: probeRoleId,
+                name: 'Cross Device Probe',
+                prompt: MARKER,
+                executionDeviceId: REMOTE_DOCKER_DEVICE_ID,
+              },
+            ],
+          },
+        })
+        await control.command('clickWhenEnabled', '[data-testid="stand-in-reload"]')
+        await control.command('waitFor', '[data-testid="stand-in-dialog"] [role="alert"]', {
+          visible: false,
+          timeoutMs: uiTimeoutMs,
+        })
+        await control.command(
+          'clickWhenEnabled',
+          `[data-testid="stand-in-project-toggle-${probeRoleId}"]`
+        )
+        await control.command(
+          'waitFor',
+          `[data-testid="stand-in-project-toggle-${probeRoleId}"][data-checked]:not([disabled])`,
+          { timeoutMs: uiTimeoutMs }
+        )
+        await control.command('waitFor', `${CONTENT} [data-testid="stand-in-enabled"]`, {
+          timeoutMs: uiTimeoutMs,
+        })
+        const remoteAfterToggleOn = await rpc(
+          'runtime.stand_in.personal.get',
+          { userId: user.id },
+          REMOTE_DOCKER_DEVICE_ID
+        )
+        const remoteProbeOn = remoteAfterToggleOn.roles.find(row => row.id === probeRoleId)
+        assert.ok(
+          remoteProbeOn,
+          'Cross-device toggle must materialize the role on its remote device'
+        )
+        assert.equal(remoteProbeOn.enabled, true)
+        assert.ok(
+          remoteProbeOn.collaboration.projects.some(
+            item => item.id === String(project.id) && item.store === 'cloud'
+          ),
+          'Cross-device toggle must connect the cloud project on the remote device'
+        )
+        const localAfterRemoteToggle = await requestExecutor(
+          control,
+          'runtime.stand_in.personal.get',
+          { userId: user.id },
+          uiTimeoutMs
+        )
+        assert.equal(
+          localAfterRemoteToggle.roles.some(row => row.id === probeRoleId && row.enabled),
+          false,
+          'Cross-device toggle must not leak onto the local desktop Executor'
+        )
+        await control.command(
+          'clickWhenEnabled',
+          `[data-testid="stand-in-project-toggle-${probeRoleId}"]`
+        )
+        await control.command(
+          'waitFor',
+          `[data-testid="stand-in-project-toggle-${probeRoleId}"][aria-checked="false"]:not([disabled])`,
+          { timeoutMs: uiTimeoutMs }
+        )
+        const remoteAfterToggleOff = await rpc(
+          'runtime.stand_in.personal.get',
+          { userId: user.id },
+          REMOTE_DOCKER_DEVICE_ID
+        )
+        const remoteProbeOff = remoteAfterToggleOff.roles.find(row => row.id === probeRoleId)
+        assert.equal(
+          remoteProbeOff?.collaboration?.projects?.some(
+            item => item.id === String(project.id) && item.store === 'cloud'
+          ) ?? false,
+          false,
+          'Cross-device toggle off must disconnect the cloud project on the remote device'
+        )
+        await control.command('clickWhenEnabled', '[data-testid="stand-in-close"]')
+        await control.command('waitFor', '[data-testid="stand-in-dialog"]', {
+          visible: false,
+          timeoutMs: uiTimeoutMs,
         })
       } finally {
         socket.disconnect()

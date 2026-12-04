@@ -64,6 +64,10 @@ export interface SendMessageOptions {
   }>
 }
 
+export interface SendWithModelOptions {
+  preserveDraft?: boolean
+}
+
 function isVirtualKnowledgeBasePath(path: string): boolean {
   return path.startsWith('/knowledge/') && !path.startsWith('/knowledge/document/')
 }
@@ -192,7 +196,8 @@ export interface ChatStreamHandlers {
   handleSendMessageWithModel: (
     overrideMessage: string,
     modelOverride: Model,
-    existingContexts?: SubtaskContextBrief[]
+    existingContexts?: SubtaskContextBrief[],
+    options?: SendWithModelOptions
   ) => Promise<void>
   handleRetry: (message: {
     content: string
@@ -425,7 +430,7 @@ export function useChatStreamHandlers({
 
   // Helper: handle send errors
   const handleSendError = useCallback(
-    (error: Error, message: string, options?: SendMessageOptions) => {
+    (error: Error, message: string, options?: SendMessageOptions, offerRetry = true) => {
       if (runtimeDerived?.blocksQueuedDispatch) {
         void recoverCurrentTask('manual-refresh')
         return
@@ -433,10 +438,13 @@ export function useChatStreamHandlers({
 
       resetStreamingState()
       const parsedError = parseError(error)
-      // A user-initiated retry is independent of the original URL action.
-      lastFailedMessageRef.current = {
-        message,
-        options: options?.urlAutoSend ? { ...options, urlAutoSend: undefined } : options,
+      const canRetry = parsedError.retryable && offerRetry
+      if (offerRetry) {
+        // A user-initiated retry is independent of the original URL action.
+        lastFailedMessageRef.current = {
+          message,
+          options: options?.urlAutoSend ? { ...options, urlAutoSend: undefined } : options,
+        }
       }
 
       // Use getErrorDisplayMessage for consistent error display logic
@@ -445,7 +453,7 @@ export function useChatStreamHandlers({
       toast({
         variant: 'destructive',
         title: errorMessage,
-        action: parsedError.retryable
+        action: canRetry
           ? createRetryButton(() => {
               if (lastFailedMessageRef.current && handleSendMessageRef.current) {
                 const failedMessage = lastFailedMessageRef.current
@@ -1329,13 +1337,14 @@ export function useChatStreamHandlers({
     async (
       overrideMessage: string,
       modelOverride: Model,
-      existingContexts?: SubtaskContextBrief[]
+      existingContexts?: SubtaskContextBrief[],
+      options?: SendWithModelOptions
     ) => {
       if (!selectedTeam) return
       const message = overrideMessage.trim()
       if (!message && !shouldHideChatInput) return
 
-      if (!isAttachmentReadyToSend) {
+      if (!options?.preserveDraft && !isAttachmentReadyToSend) {
         toast({
           variant: 'destructive',
           title: t('chat:upload.wait_for_upload'),
@@ -1368,7 +1377,7 @@ export function useChatStreamHandlers({
         return
       }
 
-      setTaskInputMessage('')
+      if (!options?.preserveDraft) setTaskInputMessage('')
       // Note: Don't reset attachments/contexts for regeneration since we're reusing existing ones
 
       // Use the override model instead of the selected model
@@ -1578,7 +1587,7 @@ export function useChatStreamHandlers({
               }
             },
             onError: (error: Error) => {
-              handleSendError(error, message)
+              handleSendError(error, message, undefined, !options?.preserveDraft)
             },
           }
         )
@@ -1593,7 +1602,7 @@ export function useChatStreamHandlers({
 
         setTimeout(() => scrollToBottom(true), 0)
       } catch (err) {
-        handleSendError(err as Error, message)
+        handleSendError(err as Error, message, undefined, !options?.preserveDraft)
       }
     },
     [

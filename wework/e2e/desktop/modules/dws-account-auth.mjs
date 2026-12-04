@@ -54,7 +54,7 @@ async function usePreparedFixture(resultDir, timeoutMs) {
   return { archive, sourceRoot }
 }
 
-async function connectCloudRuntimeRpc(cloud, timeoutMs) {
+export async function connectCloudRuntimeRpc(cloud, timeoutMs) {
   const { io } = createRequire(
     new URL('../../../../packages/chat-core/package.json', import.meta.url)
   )(process.env.WEWORK_E2E_SOCKET_IO_CLIENT || 'socket.io-client')

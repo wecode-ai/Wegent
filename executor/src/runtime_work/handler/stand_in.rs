@@ -117,6 +117,9 @@ pub(super) fn settings_error(error: crate::task_runtime::TaskRuntimeError) -> Ap
     let code = match &error {
         crate::task_runtime::TaskRuntimeError::VersionConflict => "version_conflict",
         crate::task_runtime::TaskRuntimeError::MemorySuppressed => "memory_suppressed",
+        crate::task_runtime::TaskRuntimeError::StandInIncompleteDispatch => {
+            "stand_in_incomplete_dispatch"
+        }
         _ => "stand_in_settings",
     };
     AppIpcError::new(code, error.to_string())
@@ -376,11 +379,11 @@ impl RuntimeWorkRpcHandler {
         let user_id = payload["userId"]
             .as_i64()
             .ok_or_else(|| AppIpcError::new("bad_request", "userId is required"))?;
-        let rows = self.personal_stand_in_projects().await?;
-        Ok(json!({"items": rows
-            .into_iter()
-            .filter(|row| row["userId"] == user_id && (payload["includeDisabled"] == true || row["enabled"] == true))
-            .collect::<Vec<_>>() }))
+        let include_disabled = payload["includeDisabled"] == true;
+        let rows = self
+            .personal_stand_in_projects(user_id, include_disabled)
+            .await?;
+        Ok(json!({"items": rows}))
     }
 
     pub(super) fn start_local_stand_in_scheduler(&self) {
@@ -889,11 +892,32 @@ impl RuntimeWorkRpcHandler {
         self.execute_stand_in_task(config, issue, binding).await
     }
 
-    /// Prepare an independent stand-in profile using only its own explicit model selection.
+    /// Prepare an independent stand-in profile using its model policy.
     pub(super) async fn prepare_stand_in_execution(
         &self,
         payload: Value,
         config: &Value,
+    ) -> Result<Value, AppIpcError> {
+        self.prepare_stand_in_execution_mode(payload, config, false)
+            .await
+    }
+
+    pub(super) async fn prepare_stand_in_execution_mode(
+        &self,
+        payload: Value,
+        config: &Value,
+        background: bool,
+    ) -> Result<Value, AppIpcError> {
+        self.prepare_stand_in_execution_from_catalog(payload, config, background, None)
+            .await
+    }
+
+    pub(super) async fn prepare_stand_in_execution_from_catalog(
+        &self,
+        payload: Value,
+        config: &Value,
+        background: bool,
+        native_catalog: Option<Value>,
     ) -> Result<Value, AppIpcError> {
         let user = config["userId"]
             .as_i64()
@@ -931,18 +955,37 @@ impl RuntimeWorkRpcHandler {
             config
         };
         super::dispatch::boxed_rpc(|| {
-            self.prepare_stand_in_execution_with_agent(payload, config, agent)
+            self.prepare_stand_in_agent_turn(payload, config, agent, background, native_catalog)
         })
         .await
     }
 
     pub(super) async fn prepare_stand_in_execution_with_agent(
         &self,
+        payload: Value,
+        config: &Value,
+        agent: Value,
+        native_catalog: Option<Value>,
+    ) -> Result<Value, AppIpcError> {
+        self.prepare_stand_in_agent_turn(payload, config, agent, false, native_catalog)
+            .await
+    }
+
+    async fn prepare_stand_in_agent_turn(
+        &self,
         mut payload: Value,
         config: &Value,
         agent: Value,
+        background: bool,
+        native_catalog: Option<Value>,
     ) -> Result<Value, AppIpcError> {
         payload["runtime"] = agent["runtime"].clone();
+        if background && payload["runtime"] != "codex" {
+            return Err(AppIpcError::new(
+                "model_unavailable",
+                "Configure an available Codex model for the primary stand-in",
+            ));
+        }
         let mut options = config
             .get("modelOptions")
             .map(super::creation::normalized_model_options)
@@ -955,43 +998,57 @@ impl RuntimeWorkRpcHandler {
         {
             *effort = json!(normalize_reasoning_effort_alias(effort.as_str().unwrap()));
         }
-        let needs_routing = config["model"].is_object()
+        let needs_routing = background
+            || config["model"].is_object()
             || options.contains_key("reasoning")
             || agent["model_policy"]["mode"] == "fixed"
             || payload["origin"]["type"] == "project_coordinator";
-        let can_use_cloud_codex_fallback = config["model"].is_null()
+        let can_use_cloud_codex_default = config["model"].is_null()
             && agent["model_policy"]["mode"] != "fixed"
-            && agent["runtime"].as_str().unwrap_or("codex") == "codex"
-            && self.active_backend_connection().is_some();
+            && agent["runtime"].as_str().unwrap_or("codex") == "codex";
 
-        let (catalog, fallback_cloud_model) = if needs_routing || can_use_cloud_codex_fallback {
-            let catalog = self.runner_catalog().await?;
-            let cloud_model = if can_use_cloud_codex_fallback
-                && !super::stand_in_agent::default_stand_in_model(&catalog, "codex")
-                    .is_some_and(super::stand_in_agent::native_codex_default_is_usable)
-            {
-                self.default_cloud_codex_model().await
-            } else {
-                None
-            };
-            (Some(catalog), cloud_model)
+        let cloud = if can_use_cloud_codex_default {
+            self.stand_in_cloud_catalog().await
         } else {
-            (None, None)
+            None
         };
-
-        if needs_routing || fallback_cloud_model.is_some() {
-            let catalog = catalog.as_ref().expect("catalog loaded for routing");
-            let selected_model = config
+        let cloud_default = cloud.as_ref().and_then(|catalog| catalog.preferred_model());
+        if needs_routing || cloud_default.is_some() {
+            let mut selected = config
                 .get("model")
                 .filter(|model| model.is_object())
-                .or(fallback_cloud_model.as_ref());
-            apply_stand_in_agent(
-                &mut payload,
-                &agent,
-                catalog,
-                &self.device_id,
-                selected_model,
-            )?;
+                .or(cloud_default.as_ref());
+            let effective_model = if agent["model_policy"]["mode"] == "fixed" {
+                agent.pointer("/model_policy/model")
+            } else {
+                selected
+            };
+            let catalog = if effective_model
+                .is_some_and(|model| model["source"] == "cloud" && model["runtime"] == "codex")
+            {
+                let available = self.codex_app_server.binary_available().await;
+                json!({"runtimes":if available { vec!["codex"] } else { Vec::new() }})
+            } else if let Some(catalog) = native_catalog {
+                catalog
+            } else {
+                self.runner_catalog().await?
+            };
+            let background_model;
+            if background && agent["model_policy"]["mode"] != "fixed" && cloud_default.is_none() {
+                background_model =
+                    super::stand_in_agent::background_stand_in_model(config, &catalog)?;
+                if selected.is_none()
+                    && self.active_backend_connection().is_some()
+                    && !super::stand_in_agent::native_codex_default_is_usable(&background_model)
+                {
+                    return Err(AppIpcError::new(
+                        "model_unavailable",
+                        "Configure an available Codex model for the primary stand-in",
+                    ));
+                }
+                selected = Some(&background_model);
+            }
+            apply_stand_in_agent(&mut payload, &agent, &catalog, &self.device_id, selected)?;
             if let Some(effort) = options.get("reasoning").and_then(Value::as_str) {
                 let selected = &payload["runnerRouting"]["model"];
                 let model = catalog["models"].as_array().and_then(|models| {
@@ -1021,7 +1078,8 @@ impl RuntimeWorkRpcHandler {
                     ));
                 }
             }
-            self.materialize_runner_cloud_models(&mut payload).await?;
+            self.materialize_runner_cloud_models_from(&mut payload, cloud.as_ref())
+                .await?;
         } else {
             super::stand_in_agent::copy_stand_in_team(&mut payload, &agent)?;
             crate::task_runtime::runner_routing::resolve_pending(

@@ -5,6 +5,10 @@ import {
   getConversationViewportCacheStats,
 } from '@wegent/collaboration/conversation/conversationViewportCache'
 import { getDesktopE2ERuntimeConfig } from '@/e2e/runtime-config'
+import {
+  logRuntimeTaskCreateStage,
+  runtimeSubscriberSources,
+} from '@/lib/runtime-create-diagnostics'
 import { getUnambiguousWorkbenchDeviceAliases } from '@/lib/workbench-device'
 import type {
   DeviceInfo,
@@ -28,6 +32,7 @@ type Listener = (action?: RuntimePaneMessageAction, coalesced?: boolean) => void
 interface Subscription {
   key: string
   listener: Listener
+  registration?: Error
 }
 
 export interface RuntimeConversationMetadata {
@@ -341,7 +346,8 @@ export function subscribeRuntimeConversation(
   options?: { retainWhileSubscribed?: boolean }
 ): () => void {
   const key = runtimeConversationKey(address)
-  const subscription = { key, listener }
+  const subscription: Subscription = { key, listener }
+  if (import.meta.env.VITE_WEWORK_E2E === 'true') subscription.registration = new Error()
   const listeners = listenersByConversation.get(key) ?? new Set()
   listeners.add(subscription)
   listenersByConversation.set(key, listeners)
@@ -382,8 +388,21 @@ export function notifyRuntimeConversation(
   coalesced = false
 ): void {
   listenersByConversation.get(key)?.forEach(subscription => {
+    const registration =
+      action?.type === 'assistant_started' ? subscription.registration : undefined
+    const startedAt = registration ? performance.now() : 0
     if (coalesced) subscription.listener(action, true)
     else subscription.listener(action)
+    if (registration) {
+      const durationMs = performance.now() - startedAt
+      if (durationMs >= 16) {
+        logRuntimeTaskCreateStage('slow-conversation-start-subscriber', {
+          startedAt,
+          durationMs,
+          sources: runtimeSubscriberSources(registration),
+        })
+      }
+    }
   })
 }
 
@@ -428,15 +447,26 @@ function reconcileAcceptedQueuedMessages(key: string, turns: RuntimeConversation
     message =>
       message.status !== 'sending' ||
       message.deliveryMode !== 'message' ||
-      !turns.some(
-        turn =>
-          turn.id !== null &&
-          turn.status !== 'pending' &&
-          turnContainsClientUserMessage(turn, message.id)
-      )
+      !hasStartedTurnForMessage(turns, message.id)
   )
   if (remaining.length === queuedMessages.length) return
   cacheRuntimeConversationQueuedMessagesByKey(key, remaining)
+}
+
+export function hasStartedTurnForMessage(
+  turns: RuntimeConversationTurn[],
+  messageId: string
+): boolean {
+  return turns.some(
+    turn =>
+      turn.id !== null &&
+      turn.status !== 'pending' &&
+      (turn.clientUserMessageId === messageId ||
+        turn.items.some(
+          item =>
+            item.type === 'user_message' && item.id === messageId && !item.message.runtimeGuidance
+        ))
+  )
 }
 
 export function turnContainsClientUserMessage(

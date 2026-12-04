@@ -18,7 +18,11 @@ import {
   type StandInConnectionNavigationHandle,
 } from './StandInConnectionSettings'
 import { createGitConnectionsModel } from './standInGitConnectionsModel'
-import { hasConnectionDraft, rebaseConnectionDraft } from './standInConnectionSettingsModel'
+import {
+  createConnectionSettingsModel,
+  hasConnectionDraft,
+  rebaseConnectionDraft,
+} from './standInConnectionSettingsModel'
 import { useStandInInbox } from './useStandInInbox'
 import { useStandInInstance } from './useStandInInstance'
 import { createStandInInstanceSource } from './standInInstanceSource'
@@ -28,6 +32,32 @@ import { newStandInRole } from '@/api/personalStandIn'
 
 const devices: DeviceInfo[] = []
 const account = { userId: 1, backendUrl: 'https://current.example/api' }
+
+it('shows the selected connection when the connection directory fails', async () => {
+  const provider = { id: 'test-provider', displayName: 'Test provider' }
+  const connectionProviders = vi.fn(async (_deviceId: string, options: { providerId?: string }) => {
+    if (options.providerId !== provider.id) throw new Error('Directory unavailable')
+    return { items: [provider] }
+  })
+  const input = {
+    api: { connectionProviders } as unknown as StandInExecutorApi,
+    deviceId: 'mac',
+    locale: 'en',
+    timeTitle: 'Time',
+    projectsTitle: 'Projects',
+    unavailableTitle: 'Unavailable',
+  }
+  const model = createConnectionSettingsModel(input, false)
+  const unsubscribe = model.subscribe(() => {}, input)
+  try {
+    await waitFor(() => expect(model.getSnapshot().error).toBeTruthy())
+    model.setView(provider.id)
+    await waitFor(() => expect(model.getSnapshot().provider).toEqual(provider))
+    expect(model.getSnapshot()).toMatchObject({ title: provider.displayName, error: null })
+  } finally {
+    unsubscribe()
+  }
+})
 
 const cloudDevice = (id: string, status: DeviceInfo['status'] = 'online'): DeviceInfo =>
   ({
@@ -173,7 +203,7 @@ it('adopts a refreshed DingTalk boundary after saving a project while retaining 
   )
 })
 
-it('drops the active wizard on Back and changes the scope list only after Save', async () => {
+it('confirms before dropping an unsaved scope on Back and allows explicit discard', async () => {
   const initial = newStandInPrimaryRole('local')
   function Editor() {
     const navigation = useRef<StandInConnectionNavigationHandle>(null)
@@ -183,6 +213,9 @@ it('drops the active wizard on Back and changes the scope list only after Save',
       <>
         <button type="button" onClick={() => navigation.current?.back()}>
           Back
+        </button>
+        <button type="button" onClick={() => navigation.current?.discardScope()}>
+          Discard
         </button>
         <button
           type="button"
@@ -217,6 +250,17 @@ it('drops the active wizard on Back and changes the scope list only after Save',
   await add()
   await all()
   await user.click(screen.getByRole('button', { name: 'Back' }))
+  expect(screen.getByTestId('stand-in-scope-discard')).toBeVisible()
+  await user.click(screen.getByTestId('stand-in-scope-keep-editing'))
+  expect(screen.queryByTestId('stand-in-scope-discard')).not.toBeInTheDocument()
+  expect(screen.getByTestId('stand-in-processing-settings')).toBeVisible()
+  await user.click(screen.getByRole('button', { name: 'Back' }))
+  await user.click(screen.getByTestId('stand-in-scope-discard'))
+  expect(screen.queryByTestId(row)).not.toBeInTheDocument()
+  await add()
+  await all()
+  await user.click(screen.getByRole('button', { name: 'Discard' }))
+  expect(screen.queryByTestId('stand-in-scope-discard')).not.toBeInTheDocument()
   expect(screen.queryByTestId(row)).not.toBeInTheDocument()
   await add()
   await all()

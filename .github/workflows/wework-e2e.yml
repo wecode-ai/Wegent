@@ -85,9 +85,10 @@ jobs:
               case "$path" in
                 wework/src/api/runtime/*|wework/src/stream/*|wework/src/e2e/runtime-config.ts|\
                 wework/src/components/chat/*|wework/src/components/layout/*|\
-                wework/src/desktop/tray*.ts|\
+                wework/src/desktop/tray*.ts|wework/src/desktop/localExecutor.ts|\
                 wework/src/features/notifications/*|wework/src/features/workbench/*|\
-                wework/dsh/ui-reply-predictions/*|wework/src/features/reply-predictions/*|\
+                wework/dsh/ui-reply-predictions/*|wework/dsh/executor-runtime/local-endpoint-transport.js|\
+                wework/src/features/reply-predictions/*|\
                 wework/src/features/todo/IssueAssignmentReceipts*|\
                 wework/electron/*|wework/scripts/profile-renderer*|wework/scripts/ai-verify-devtools*|\
                 wework/e2e/desktop/modules/streaming-text-fixture.mjs|\
@@ -98,7 +99,8 @@ jobs:
                 packages/collaboration/src/composer/*|\
                 executor/src/runtime_work/*|executor/src/agents/codex/*|\
                 executor/src/local/app_ipc*|executor/src/local/event_stream.rs|\
-                executor/crates/execution-stream/*|executor/crates/task-store/*)
+                executor/src/local/backend/runtime_rpc_encoding.rs|\
+                executor/crates/execution-stream/*|executor/crates/task-store/*|executor/crates/plugin-packages/*)
                   echo 'renderer_profile=true' >> "$GITHUB_OUTPUT"
                   break
                   ;;
@@ -505,7 +507,7 @@ jobs:
         with:
           setup-toolchain: "false"
 
-      - name: Configure the native log-folder opener
+      - name: Configure the native directory opener
         if: contains(matrix.segments, 'startup-fault-isolation')
         run: |
           command -v file
@@ -1450,11 +1452,16 @@ jobs:
           publish: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
           include-backend: ${{ env.MACOS_COMPLETE_BUILD }}
 
-      - name: Enforce renderer and executor performance budgets
+      - name: Enforce renderer performance budgets
         id: renderer-profile
         if: needs.changes.outputs.wework_desktop_renderer_profile == 'true'
         timeout-minutes: 8
         run: node wework/scripts/profile-renderer.mjs --check
+
+      - name: Enforce Executor performance budgets
+        if: ${{ !cancelled() && steps.macos-build.outcome == 'success' && needs.changes.outputs.wework_desktop_renderer_profile == 'true' }}
+        timeout-minutes: 4
+        run: node wework/scripts/profile-renderer.mjs --check --executor-only
 
       - name: Capture renderer thread timing after performance failure
         if: failure() && steps.renderer-profile.outcome == 'failure'
@@ -1470,12 +1477,14 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: wework-desktop-macos-renderer-thread-timing
-          path: ${{ runner.temp }}/wework-renderer-capture/*/renderer-performance-timing.json
+          path: |
+            ${{ runner.temp }}/wework-renderer-capture/*/renderer-performance-timing.json
+            ${{ runner.temp }}/wework-renderer-capture/*/executor-pending.sample.txt
           if-no-files-found: ignore
           retention-days: 7
 
       - name: Run Wework desktop memory E2E
-        if: github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'ci:all')
+        if: ${{ !cancelled() && steps.macos-build.outcome == 'success' && github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'ci:all') }}
         env:
           CI: true
         run: |
@@ -1522,6 +1531,8 @@ jobs:
           path: |
             wework/test-results/desktop-e2e/*/failure.txt
             wework/test-results/desktop-e2e/*/renderer-threshold-measurements.json
+            wework/test-results/desktop-e2e/*/executor-plugin-sync-performance.json
+            wework/test-results/desktop-e2e/*/executor-task-list-performance.json
             wework/test-results/desktop-e2e/*/scenario-state.json
             wework/test-results/desktop-e2e/*/model-requests.json
             wework/test-results/desktop-e2e/*/*.log

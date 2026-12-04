@@ -60,6 +60,8 @@ export interface DisplayMessage {
   result?: {
     value?: string
     thinking?: unknown[]
+    termination_reason?: string
+    correction?: import('@/apis/correction').CorrectionData
     workbench?: Record<string, unknown>
     shell_type?: string // Shell type for frontend display (Chat, ClaudeCode, Agno, etc.)
     sources?: SourceReference[] // RAG knowledge base sources

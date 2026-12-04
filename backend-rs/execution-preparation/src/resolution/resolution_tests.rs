@@ -9,9 +9,98 @@
 //! repository's file-size bound; the tests exercise the parent module's
 //! pools, statements and cached-reader fakes.
 
+use super::model_binding::follow_model_bindings;
 use super::*;
 use brz_mysql::MysqlResult;
 use std::sync::Mutex;
+
+#[test]
+fn recorded_provider_is_selected_after_shadowing_visible_models() {
+    let row = |id, user_id, namespace: &str| NamedKindRow {
+        requested_name: "video-provider".into(),
+        kind: KindRow {
+            id,
+            user_id,
+            kind: "Model".into(),
+            name: "video-provider".into(),
+            namespace: namespace.into(),
+            json: Json(Value::Null),
+            is_active: 1,
+            created_at: None,
+            updated_at: None,
+        },
+    };
+    let recorded = RecordedModel {
+        name: "video-provider",
+        namespace: Some("default"),
+        owner_id: Some(0),
+    };
+    assert_eq!(
+        first_visible_model(
+            vec![
+                row(1, 42, "default"),
+                row(2, 0, "team"),
+                row(3, 0, "default")
+            ],
+            recorded.name,
+            Some(recorded),
+        )
+        .unwrap()
+        .id,
+        3
+    );
+    assert!(
+        first_visible_model(vec![row(1, 42, "default")], recorded.name, Some(recorded)).is_none()
+    );
+    assert_eq!(
+        first_visible_model(vec![row(1, 42, "default")], recorded.name, None)
+            .unwrap()
+            .id,
+        1
+    );
+}
+
+#[tokio::test]
+async fn a_model_binding_resolves_to_the_provider_config_within_the_callers_scope() {
+    let lookup = |name: String| async move {
+        let config = match name.as_str() {
+            "video-wrapper" => serde_json::json!({"bind_model": " video-provider "}),
+            "video-provider" => serde_json::json!({"env": {"model": "seedance"}}),
+            "cycle" => serde_json::json!({"bind_model": "cycle"}),
+            "unavailable" => serde_json::json!({"bind_model": "hidden"}),
+            _ => return Ok(None),
+        };
+        Ok(Some(KindRow {
+            id: 1,
+            user_id: 0,
+            kind: "Model".into(),
+            name,
+            namespace: "default".into(),
+            json: Json(serde_json::json!({"spec": {"modelConfig": config}})),
+            is_active: 1,
+            created_at: None,
+            updated_at: None,
+        }))
+    };
+
+    let model = follow_model_bindings("video-wrapper", lookup)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(model.name, "video-provider");
+    assert_eq!(
+        model.json.0["spec"]["modelConfig"]["env"]["model"],
+        "seedance"
+    );
+    assert!(matches!(
+        follow_model_bindings("cycle", lookup).await,
+        Err(ModelResolutionError::Invalid(message)) if message.contains("cyclic")
+    ));
+    assert!(matches!(
+        follow_model_bindings("unavailable", lookup).await,
+        Err(ModelResolutionError::Invalid(message)) if message.contains("not found")
+    ));
+}
 
 /// Records the statement each handle read issues.
 #[derive(Default)]

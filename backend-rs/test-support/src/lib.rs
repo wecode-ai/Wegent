@@ -12,6 +12,7 @@ pub mod redis_lease;
 pub use database_name::unique_database_name;
 
 pub const LOOP_ITEMS_NULLABLE_SQL: &str = include_str!("../fixtures/loop_items_nullable.sql");
+pub const TASKS_DDL: &str = include_str!("../fixtures/tasks.sql");
 
 use brz_mysql::{
     FromMysqlRow, Mysql, MysqlArgs, MysqlExecution, MysqlResult, MysqlRouteKey, MysqlRouting,

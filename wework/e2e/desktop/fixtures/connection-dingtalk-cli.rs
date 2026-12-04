@@ -79,7 +79,7 @@ fn main() {
                     .unwrap()[1];
                 assert!(matches!(
                     group,
-                    "training-alpha" | "training-beta" | "training-gamma"
+                    "training-alpha" | "training-beta" | "training-gamma" | "training-delta"
                 ));
                 print!(
                     "{}",
@@ -91,7 +91,7 @@ fn main() {
                 let group = option(&arguments, "--group").unwrap();
                 assert!(matches!(
                     group,
-                    "training-alpha" | "training-beta" | "training-gamma"
+                    "training-alpha" | "training-beta" | "training-gamma" | "training-delta"
                 ));
                 print!(
                     "{}",
@@ -101,7 +101,7 @@ fn main() {
             }
             ["chat", "message", "list-by-ids", ..] => {
                 let ids = option(&arguments, "--msg-ids").unwrap();
-                let group = ["training-alpha", "training-beta", "training-gamma"]
+                let group = ["training-alpha", "training-beta", "training-gamma", "training-delta"]
                     .into_iter()
                     .find(|group| ids == format!("{group}-fixture-user,{group}-participant"))
                     .expect("Expected the exact IDs from the native training page");
@@ -143,21 +143,24 @@ fn main() {
             (r#"{"status":"ok"}"#, 0)
         }
         ["version", "--format", "json"] => (r#"{"version":"1.0.58"}"#, 0),
-        ["auth", "status", ..] => (
-            match option(&arguments, "--profile") {
-                _ if auth_state() == EXPIRED => {
-                    r#"{"success":true,"authenticated":false,"reason":"token_refresh_failed"}"#
-                }
-                Some(SCOPED_PROFILE) => {
-                    r#"{"success":true,"authenticated":true,"token_valid":true,"user_id":"fixture-user","corp_id":"fixture-org"}"#
-                }
-                Some(OTHER_PROFILE) => {
-                    r#"{"success":true,"authenticated":true,"token_valid":true,"user_id":"fixture-user","corp_id":"other-org"}"#
-                }
-                _ => r#"{"success":true,"authenticated":true,"token_valid":true}"#,
-            },
-            0,
-        ),
+        ["auth", "status", ..] => {
+            record("auth-status");
+            (
+                match option(&arguments, "--profile") {
+                    _ if auth_state() == EXPIRED => {
+                        r#"{"success":true,"authenticated":false,"reason":"token_refresh_failed"}"#
+                    }
+                    Some(SCOPED_PROFILE) => {
+                        r#"{"success":true,"authenticated":true,"token_valid":true,"user_id":"fixture-user","corp_id":"fixture-org"}"#
+                    }
+                    Some(OTHER_PROFILE) => {
+                        r#"{"success":true,"authenticated":true,"token_valid":true,"user_id":"fixture-user","corp_id":"other-org"}"#
+                    }
+                    _ => r#"{"success":true,"authenticated":true,"token_valid":true}"#,
+                },
+                0,
+            )
+        }
         ["profile", "list", ..] if auth_state().starts_with("scoped-") => (
             r#"{"currentProfile":"fixture-org:fixture-user","profiles":[{"profile":"fixture-org:fixture-user","userName":"Fixture","userId":"fixture-user","corpId":"fixture-org","corpName":"Fixture Organization","isCurrent":true,"isOrgCurrent":true,"status":"active"},{"profile":"other-org:fixture-user","userName":"Fixture","userId":"fixture-user","corpId":"other-org","corpName":"Other Organization","isCurrent":false,"isOrgCurrent":false,"status":"active"}]}"#,
             0,
@@ -261,21 +264,26 @@ fn main() {
                 Some("scoped-group")
             );
             assert_eq!(
-                option(&arguments, "--ref-msg-id"),
-                Some("welcome-launch-handbook")
-            );
-            assert_eq!(
                 option(&arguments, "--ref-sender"),
                 Some("fixture-colleague")
             );
-            assert_eq!(
+            match (
+                option(&arguments, "--ref-msg-id"),
                 option(&arguments, "--text"),
-                Some("根据《产品客服手册》v3 第 2 节，本次验收窗口是 18:00。")
-            );
-            (
-                r#"{"success":true,"result":{"openMessageId":"welcome-handbook-reply"}}"#,
-                0,
-            )
+            ) {
+                (
+                    Some("welcome-launch-handbook"),
+                    Some("根据《产品客服手册》v3 第 2 节，本次验收窗口是 18:00。"),
+                ) => (
+                    r#"{"success":true,"result":{"openMessageId":"welcome-handbook-reply"}}"#,
+                    0,
+                ),
+                (Some("welcome-launch-rule-v2"), Some("版本 v2.0 已就绪。")) => (
+                    r#"{"success":true,"result":{"openMessageId":"welcome-rule-v2-reply"}}"#,
+                    0,
+                ),
+                other => panic!("Unexpected handbook fixture reply arguments: {other:?}"),
+            }
         }
         ["chat", "message", "reply" | "send" | "send-by-bot", ..] => {
             record("send");

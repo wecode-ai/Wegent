@@ -443,6 +443,7 @@ export function createDesktopScenario(options, { controlContextOnly = false } = 
           'review_feedback',
           'workflow',
           'workflow_conflict',
+          'timeout',
           'goal',
           'human',
           'cancel',
@@ -455,6 +456,21 @@ export function createDesktopScenario(options, { controlContextOnly = false } = 
           })
           await control.command('waitFor', ACTIVE_SEND_BUTTON_SELECTOR, { enabled: true })
           await control.command('press', ACTIVE_COMPOSER_SELECTOR, { key: 'Enter' })
+          if (phase === 'timeout') {
+            await control.command('waitFor', assistant, {
+              text: `${MARKER}_timeout_RENEWED`,
+              timeoutMs: modelResponseTimeoutMs,
+            })
+            events.push(event('after-timeout', `${MARKER}_timeout_EVENT_RECEIVED`))
+            await saveEvents()
+            await control.command('waitFor', assistant, {
+              text: `${MARKER}_timeout_DONE`,
+              timeoutMs: modelResponseTimeoutMs,
+            })
+            const resumed = await rpc(control, 'runtime.tasks.get', { address: originalAddress })
+            assert.equal(resumed.task.threadId, initialThread)
+            continue
+          }
           if (phase === 'human') {
             assert.ok(originalAddress)
             await waitForValue(

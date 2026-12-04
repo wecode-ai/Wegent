@@ -76,6 +76,7 @@ iPhone 和 Android 的主页、搜索、设备筛选与会话入口见 [Wework �
 | 查看等待我回应的请求与项目事项  | 顶部标签栏 → + → 待你处理                                                                  | 汇总需要本人接手的事项，不是归档历史；见[处理提问与项目待办](./workbench.md#ai-questions)                                                                                                                                                                       |
 | 快筛某项目待我处理的 Issue      | 协作 → 选择项目 → 看板工具栏 → 待我处理                                                    | 临时过滤，不改保存视图；见[项目待办与等待时间](./workbench.md#project-pending-work)                                                                                                                                                                             |
 | 查看流程在我这里等了多久        | 待你处理 → 选择项目事项或问题                                                              | 有可靠本轮交接证据才显示计时；见[等待时长与流程分析](./personal-stand-in.md#等待时长与流程分析)                                                                                                                                                                 |
+| 管理打开方式的显示、隐藏与顺序  | 打开位置 → 管理打开方式；或设置 → 编码 → 打开方式                                          | 只列出当前电脑检测到的应用；见[文件树、路径菜单与 IDE](./workbench.md#文件树路径菜单与-ide)                                                                                                                                                                     |
 | 配置项目执行设备、仓库、初始化  | 项目空间 → 项目设置 → 执行环境                                                             | 与全局设置的执行环境不是同一页；AI 执行前需在线设备完成初始化                                                                                                                                                                                                   |
 | 项目 AI / 项目管理者            | 项目设置 → AI 配置 / 自动处理                                                              | 当前入口与旧称差异见[项目 AI 管理者](./project-ai-manager.md)；不要寻找旧版底部按钮                                                                                                                                                                             |
 | 开启助理自主学习 | 我的助理 → 选择助理 → 助理详情 → 管理助理 → 底部的助理自主学习 | 在通用设置中显示实验性功能后可见。每个身份单独开启并保存。见[助理自主学习](./personal-stand-in.md#assistant-learning)。 |
@@ -100,6 +101,7 @@ iPhone 和 Android 的主页、搜索、设备筛选与会话入口见 [Wework �
 | 配置助理任务权限 | 我的助理 → 选择助理 → 助理详情 → 管理助理 → 运行环境 → 任务默认权限；单条任务在其对话底部调整 | 适用于你主动交办后由助理创建的 Codex 任务。见[助理任务权限](./personal-stand-in.md#stand-in-task-permissions)。 |
 | 配置助理运行环境                | 我的助理 → 选择助理 → 助理详情 → 管理助理 → 运行环境                        | 默认助理在运行环境页选择执行设备，选择后立即生效，点击运行环境行可配置模型、思考档位和工作目录。见[助理档案逐项操作](./personal-stand-in.md#role-execution-device)                                                                                                                                                          |
 | 停止助理 / 切换设备 | 左侧栏 → 我的助理 → 助理中心顶部“停止助理”（开启预览），或 默认助理 → 助理详情 → 管理助理 → 设置面板左下角“停止助理”（关闭预览） | 停止默认助理当前执行设备上的助理接收与任务。设备离线且绑定仍处于运行状态时，可在离线提示中停止。停止后可恢复启用或切换设备，停止中也可切换到其他在线执行设备。见[执行设备与旧档案恢复](./personal-stand-in.md#instance-binding-and-stopping)。 |
+| 删除已停止的助理 | 左侧栏 → 我的助理 → 在停止页面找到自己添加的助理 → 删除助理 | 删除后设备保持停止。见[设置助理](./personal-stand-in.md#assistant-first-use)。 |
 | 迁移助理 | 左侧栏 → 我的助理 → 停止助理或待处理的旧档案、旧设备 | 有可用目标设备时显示迁移流程。复制成功后打开导入助理的设置；未复制档案的恢复返回「我的助理」。见[执行设备与旧档案恢复](./personal-stand-in.md#instance-binding-and-stopping)。 |
 | 下载助理定义备份 | 左侧栏 → 我的助理 → 默认助理 → 助理详情 → 管理助理 → 下载助理定义备份 | 登录云端后导出此实例发现的冲突定义。见[执行设备与旧档案恢复](./personal-stand-in.md#instance-binding-and-stopping)。 |
 | 从 IM 联系助理 | 已登记的机器人私聊 → 发送 `/standin` | 使用账号的默认助理。见[连接 IM 对话](./personal-stand-in.md#im-conversations)。 |
@@ -128,6 +130,8 @@ iPhone 和 Android 的主页、搜索、设备筛选与会话入口见 [Wework �
 从这些入口打开的反馈对话框均提供两个选项。选择 **让 AI 排查** 可打开本机排障草稿，选择 **人工反馈** 可打开反馈表单。详见[让本机 AI 排查 Wework](./troubleshooting.md#ai-troubleshooting)。
 
 如果看到页面错误或启动失败界面，可在 **刷新页面** 旁选择 **复制调试信息**。详见[获取帮助](./troubleshooting.md#getting-help)。
+
+更新准备失败或启动遇到本地数据问题时，Wework 会显示出错的阶段或文件，并提供诊断信息。**修复启动**的适用情况见[设置与数据](./settings.md)。
 
 待回答的业务问题提供 **先聊聊** 入口：从任务问题卡片或 **待你处理** 的问题详情进入，会在原任务右侧栏打开讨论标签页，与浏览器、文件并列。用途与限制见[处理 AI 的提问](./workbench.md#ai-questions)。
 
@@ -229,6 +233,7 @@ Issue 详情的 **参与者 → +** 支持搜索多选，负责人选择器也�
 | 集成 → 插件         | Codex 插件运行配置，见[插件与 Skills](./plugins-and-skills.md)                        | `/settings/plugins`                     |
 | 集成 → 浏览器       | 下载目录、浏览器数据与缓存                                                            | `/settings/browser`                     |
 | 编码 → 执行环境     | Node.js 等执行环境配置，见[设置与数据](./settings.md)                                 | `/settings/execution-environments`      |
+| 编码 → 打开方式     | 管理本机已检测应用的显示、隐藏、顺序和刷新；仅桌面，见[工作台操作](./workbench.md#文件树路径菜单与-ide) | `/settings/coding/openers`              |
 | 编码 → 编码工具     | OpenCode、Claude Code、Kimi Code；实验性功能                                          | `/settings/harnesses`                   |
 | 编码 → Hooks        | 配置工具与异步生命周期钩子；见[设置说明](./settings.md#hooks-controls)                | `/settings/hooks`                       |
 | 编码 → 代码托管     | GitHub / GitLab 等连接；开发者模式的 Git 插件入口，见[Git 连接](./git-connections.md) | `/settings/git-hosting`                 |

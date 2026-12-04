@@ -62,6 +62,12 @@ impl RuntimeWorkHandler for RuntimeWorkRpcHandler {
         payload: Value,
         grant: Value,
     ) -> Pin<Box<dyn Future<Output = Result<Value, AppIpcError>> + Send + 'a>> {
+        if method == "runtime.connections.packages" {
+            return Box::pin(self.account_connection_packages(payload));
+        }
+        if method == "runtime.connections.temporary.approved" {
+            return Box::pin(self.approved_temporary_connections(payload));
+        }
         Box::pin(super::super::connection_reader::read(
             &self.codex_app_server,
             method,
@@ -99,6 +105,19 @@ impl RuntimeWorkHandler for RuntimeWorkRpcHandler {
                 .cloned()
                 .filter(Value::is_object)
                 .unwrap_or_else(|| json!({}));
+            if matches!(
+                method.as_str(),
+                "runtime.connections.temporary.approval.list"
+                    | "runtime.connections.temporary.approval.resolve"
+            ) {
+                return self
+                    .resolve_temporary_connection_approval(
+                        data["connectionApprovalOwnerId"].as_i64(),
+                        payload,
+                        method.ends_with(".resolve"),
+                    )
+                    .await;
+            }
             if matches!(
                 method.as_str(),
                 "runtime.stand_in.role_task.start"
@@ -191,7 +210,28 @@ impl RuntimeWorkHandler for RuntimeWorkRpcHandler {
             if let Some(token) = data["personalRuntimeToken"].as_str() {
                 bind_personal_runtime_token(&mut payload, token);
             }
-            self.dispatch(&method, payload).await
+            let device_transcript_method = match method.as_str() {
+                "runtime.device_read.transcript" => Some("runtime.tasks.transcript"),
+                "runtime.device_read.transcript.search" => Some("runtime.tasks.transcript.search"),
+                _ => None,
+            };
+            if let Some(read_method) = device_transcript_method {
+                let owner = data["personalDeviceReadUserId"].as_i64().ok_or_else(|| {
+                    AppIpcError::new(
+                        "permission_denied",
+                        "A verified device read route is required",
+                    )
+                })?;
+                super::dispatch::boxed_rpc(|| self.authorize_device_transcript(owner, &payload))
+                    .await?;
+                return self.dispatch(read_method, payload).await;
+            }
+            if data["personalRuntimeControl"] == true {
+                self.dispatch_with_personal_control(&method, payload, true)
+                    .await
+            } else {
+                self.dispatch(&method, payload).await
+            }
         })
     }
 

@@ -3,6 +3,7 @@
 
 //! Startup recovery of interrupted native Codex commands.
 use super::*;
+use crate::runtime_work::conversation_sessions::PENDING_ISSUE_START;
 
 pub(in crate::runtime_work::handler) const INTERRUPTED_TURN: &str = "wegent_interrupted_turn";
 pub(in crate::runtime_work::handler) const CONTINUATION_BINDING: &str =
@@ -14,7 +15,7 @@ pub(in crate::runtime_work::handler) fn restore_interrupted_turns(
     state: &mut turns::RuntimeTurnQueueState,
 ) {
     for command in state.commands.values_mut() {
-        let task = &command.turn.local_task_id;
+        let task = command.turn.local_task_id.clone();
         if command.state != CommandState::RecoveryRequired
             || command.is_owner_abandoned()
             || !is_codex_runtime(&command.turn.runtime)
@@ -25,42 +26,50 @@ pub(in crate::runtime_work::handler) fn restore_interrupted_turns(
                 .request
                 .extra
                 .contains_key(quota_recovery::MARKER)
-            || state.active_goal_turns.contains_key(task)
+            || state.active_goal_turns.contains_key(&task)
         {
             continue;
         }
-        let Some((thread, native_turn, workspace, roots)) = store
-            .read_task(task, |link| {
-                let (thread, turn) = interrupted_native_binding(link, command)?;
-                Some((
-                    thread,
-                    turn,
-                    link.workspace_path.clone(),
-                    link.runtime_workspace_roots.clone(),
-                ))
-            })
+        if let Some(turn) = store
+            .read_task(&task, |link| recover_turn(link, command))
             .flatten()
-        else {
-            continue;
-        };
-        let mut turn = command.turn.clone();
-        turn.prepare_native_continuation(thread.clone());
-        turn.request.project_workspace_path = (!workspace.is_empty()).then_some(workspace);
-        turn.request.runtime_workspace_roots = roots;
-        for field in [
-            "creation_branch",
-            "deferred_worktree_source_path",
-            project_preparation::DEFERRED_ENVIRONMENT,
-        ] {
-            turn.request.extra.remove(field);
+        {
+            command.state = CommandState::Queued;
+            state.queued_turns.push_front(turn);
         }
-        turn.request
-            .extra
-            .insert(INTERRUPTED_TURN.into(), json!(native_turn));
-        command.native = Some((0, thread, native_turn));
-        command.state = CommandState::Queued;
-        state.queued_turns.push_front(turn);
     }
+}
+
+fn recover_turn(link: &RuntimeTaskLink, command: &mut RuntimeCommand) -> Option<SpawnTurnRequest> {
+    // A pending binding is durable evidence that the first input was never submitted.
+    if command.native.is_none()
+        && link.thread_id.is_none()
+        && link.runtime_handle[PENDING_ISSUE_START] == command.id
+        && link.runtime_handle["executionRequest"]["runtime_command_id"] == command.id
+        && link.interaction_status.is_none()
+        && !matches!(link.status.as_str(), "archived" | "cancelled" | "failed")
+    {
+        return Some(command.turn.clone());
+    }
+
+    let (thread, native_turn) = interrupted_native_binding(link, command)?;
+    let mut turn = command.turn.clone();
+    turn.prepare_native_continuation(thread.clone());
+    turn.request.project_workspace_path =
+        (!link.workspace_path.is_empty()).then(|| link.workspace_path.clone());
+    turn.request.runtime_workspace_roots = link.runtime_workspace_roots.clone();
+    for field in [
+        "creation_branch",
+        "deferred_worktree_source_path",
+        project_preparation::DEFERRED_ENVIRONMENT,
+    ] {
+        turn.request.extra.remove(field);
+    }
+    turn.request
+        .extra
+        .insert(INTERRUPTED_TURN.into(), json!(native_turn));
+    command.native = Some((0, thread, native_turn));
+    Some(turn)
 }
 
 pub(super) fn interrupted_native_binding(

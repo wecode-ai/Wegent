@@ -130,14 +130,18 @@ pub(crate) async fn readiness(
         .context("Wegent Team member Shell is unavailable")?;
         if !spec["execution_policy"].is_object() && override_model.is_none() {
             let name = resolution::resolve_model_name(spec, false, None).unwrap_or_default();
-            let model = resolution::resolve_model_for_bot(
+            let model = resolution::resolve_execution_model(
                 &state.mysql,
                 &resolvers,
                 state.redis.as_ref(),
                 execution_user,
                 &name,
             )
-            .await?
+            .await
+            .map_err(|error| match error {
+                resolution::ModelResolutionError::Mysql(error) => anyhow::Error::from(error),
+                resolution::ModelResolutionError::Invalid(message) => anyhow::Error::msg(message),
+            })?
             .context("Wegent Team member Model is unavailable")?;
             crate::responses::create::model_config::extract_model_config(&model.json.0["spec"])
                 .context("Wegent Team member Model configuration is unavailable")?;

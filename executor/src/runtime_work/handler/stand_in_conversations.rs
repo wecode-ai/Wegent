@@ -616,9 +616,9 @@ impl RuntimeWorkRpcHandler {
             config["teamRef"] = json!(reference);
         }
         config["handlingPolicy"] = json!({"automatic":false,"askBeforeAct":true});
-        config = self.conversation_model(config, &payload["options"]).await?;
+        let (config, native_catalog) = self.conversation_model(config, &payload["options"]).await?;
         let client_user_message_id = conversation_client_message_id(&payload);
-        let mut prepared=self.prepare_stand_in_execution(json!({"taskId":task_id,"title":title,"message":message,"origin":origin,"attachments":payload["options"]["attachments"],"clientUserMessageId":client_user_message_id}),&config).await?;
+        let mut prepared=self.prepare_stand_in_execution_from_catalog(json!({"taskId":task_id,"title":title,"message":message,"origin":origin,"attachments":payload["options"]["attachments"],"clientUserMessageId":client_user_message_id}),&config,false,native_catalog).await?;
         if let Some(source) = payload["options"].get("source") {
             prepared["source"] = source.clone();
         }
@@ -718,7 +718,7 @@ impl RuntimeWorkRpcHandler {
         &self,
         mut config: Value,
         options: &Value,
-    ) -> Result<Value, AppIpcError> {
+    ) -> Result<(Value, Option<Value>), AppIpcError> {
         if options["modelOptions"].is_object() {
             config["modelOptions"] = options["modelOptions"].clone();
         }
@@ -760,9 +760,10 @@ impl RuntimeWorkRpcHandler {
                     ));
                 }
                 config["model"] = models[0].clone();
+                return Ok((config, Some(catalog)));
             }
         }
-        Ok(config)
+        Ok((config, None))
     }
 }
 

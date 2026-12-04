@@ -91,7 +91,7 @@ mod stand_in_lifecycle;
 
 #[path = "stand_in_ghost_proposals.rs"]
 mod stand_in_ghost_proposals;
-pub use stand_in_ghost_proposals::GHOST_LEARNING_AXES;
+pub use stand_in_ghost_proposals::{GhostSampling, GHOST_LEARNING_AXES};
 #[path = "stand_in_proposals.rs"]
 mod stand_in_proposals;
 
@@ -158,6 +158,8 @@ pub enum TaskRuntimeError {
     VersionConflict,
     #[error("Continuation requires a successful specialist turn and delivery of its result to the parent conversation")]
     StandInRoleTurnIncomplete,
+    #[error("An in-flight stand-in work has unreadable messages")]
+    StandInIncompleteDispatch,
     #[error("This request reached its specialist task limit")]
     StandInRoleRequestLimit,
     #[error("This delegation branch or request has been cancelled")]
@@ -178,6 +180,57 @@ pub enum TaskRuntimeError {
 pub struct LocalTaskStore {
     connection: Arc<Mutex<Connection>>,
     path: PathBuf,
+}
+
+/// Keep one idle connection for a runtime owner. Concurrent callers can still open
+/// independent SQLite connections. Only cache files whose native identity we can verify.
+#[derive(Default)]
+pub struct LocalTaskStorePool {
+    #[cfg(unix)]
+    cached: Mutex<Option<((u64, u64), LocalTaskStore)>>,
+}
+
+impl LocalTaskStorePool {
+    pub fn open(&self, path: &Path) -> Result<LocalTaskStore, TaskRuntimeError> {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            let identity = || std::fs::metadata(path).ok().map(|m| (m.dev(), m.ino()));
+            let before = identity();
+            let mut cached = self
+                .cached
+                .lock()
+                .map_err(|_| TaskRuntimeError::LockPoisoned)?;
+            if let Some((key, store)) = cached.as_ref() {
+                if before == Some(*key) && store.path() == path {
+                    if Arc::strong_count(&store.connection) != 1 {
+                        drop(cached);
+                        return LocalTaskStore::open(path);
+                    }
+                    if let Ok(connection) = store.connection.lock() {
+                        if store_is_current(&connection)? {
+                            return Ok(store.clone());
+                        }
+                    }
+                }
+            }
+            *cached = None;
+            let store = LocalTaskStore::open(path)?;
+            if let Some(key) = before.filter(|key| Some(*key) == identity()) {
+                *cached = Some((key, store.clone()));
+            }
+            Ok(store)
+        }
+        #[cfg(not(unix))]
+        LocalTaskStore::open(path)
+    }
+}
+
+fn store_is_current(connection: &Connection) -> Result<bool, rusqlite::Error> {
+    Ok(schema_is_current(connection)?
+        && default_work_item_project_is_current(connection)?
+        && stand_in_history_index::schema_is_current(connection)?
+        && schema::runtime_query_indexes_are_current(connection)?)
 }
 
 impl LocalTaskStore {
@@ -211,11 +264,7 @@ impl LocalTaskStore {
         connection.pragma_update(None, "foreign_keys", "ON")?;
         // Current stores can be read while another connection owns the writer slot.
         // Only schema initialization and default-board repair need serialization.
-        if schema_is_current(&connection)?
-            && default_work_item_project_is_current(&connection)?
-            && stand_in_history_index::schema_is_current(&connection)?
-            && schema::runtime_query_indexes_are_current(&connection)?
-        {
+        if store_is_current(&connection)? {
             return Ok(Self {
                 connection: Arc::new(Mutex::new(connection)),
                 path,

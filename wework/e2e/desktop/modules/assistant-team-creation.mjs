@@ -32,6 +32,14 @@ export async function verifyAssistantTeamCreation(control, rpc, settings, captur
     await click('stand-in-create-team')
     await click('stand-in-create-team-option-' + (teamId ?? 'new'))
     await fill('stand-in-role-name', name)
+    const mode = `${select('stand-in-task-permissions')} ${select('permission-mode-menu-button')}`
+    await click('stand-in-advanced-open')
+    await control.command(
+      'waitFor',
+      `${mode}:is([aria-label*="完整访问"][aria-label*="人工确认高危命令"], [aria-label*="Full access"][aria-label*="Confirm risky commands manually"])`,
+      { visible: true, timeoutMs: 5000 }
+    )
+    await click('stand-in-back')
     await captureScreenshot(
       control,
       teamId ? 'assistant-reference-existing.png' : 'assistant-create-new.png'
@@ -41,6 +49,7 @@ export async function verifyAssistantTeamCreation(control, rpc, settings, captur
     const added = (await read()).filter(role => !previous.has(role.id))
     assert.equal(added.length, 1)
     assert.equal(added[0].name, name)
+    assert.equal(added[0].taskPermissions?.permissionMode, 'full-access')
     return added[0]
   }
 
@@ -114,4 +123,5 @@ export async function verifyAssistantTeamCreation(control, rpc, settings, captur
   assert.equal(await control.command('getValue', select('stand-in-prompt')), editedPrompt)
   await captureScreenshot(control, 'assistant-copied-team-saved.png')
   await click('stand-in-close')
+  return updated
 }

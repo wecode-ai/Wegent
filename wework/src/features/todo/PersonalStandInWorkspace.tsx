@@ -61,6 +61,7 @@ import { StandInHomeSetup } from './StandInHomeSetup'
 import { StandInHomeWorkspace } from './StandInHomeWorkspace'
 import { StandInMigration } from './StandInMigration'
 import { StandInOverviewPage } from './StandInOverviewPage'
+import { StoppedStandInRoles } from './StoppedStandInRoles'
 import type { StandInStarterRequest } from './StandInWelcome'
 import { StandInRouteFailure, StandInRouteLoading } from './StandInRouteState'
 import type { StandInSettingsHandle } from './StandInSettingsPage'
@@ -338,6 +339,7 @@ function AccountStandInWorkspace({
   const independentRole = verifiedStoppedPrimary ? verifiedRole : undefined
   const settingsRequest = entry.kind === 'identity' ? entry.settingsRequest : undefined
   const scheduled = 'scheduled' in entry && entry.scheduled
+  const creating = entry.kind === 'home' && Boolean(entry.create)
   const routeLocation = useMemo(
     () =>
       !entryError && !entryLoading
@@ -364,11 +366,12 @@ function AccountStandInWorkspace({
   )
   const [dashboardOpen, setDashboardOpen] = useState(false)
   const [pendingStarter, setPendingStarter] = useState<StandInStarterRequest>()
-  const starterHome = !embedded && !scheduled && entry.kind === 'home'
+  const starterHome = !embedded && !scheduled && !creating && entry.kind === 'home'
   const showAssistantExperience =
     experienceEnabled &&
     !embedded &&
     !scheduled &&
+    !creating &&
     !settingsRequest &&
     ((starterHome && dashboardOpen) ||
       entry.kind === 'conversation' ||
@@ -750,6 +753,15 @@ function AccountStandInWorkspace({
           <h2 className="text-heading-sm font-medium">{t('standIn.instance.stopped')}</h2>
           <p className="text-sm text-text-secondary">{t('standIn.instance.bind_help')}</p>
           {renderBindChoices(deviceChoices)}
+          {verifiedStoppedPrimary && (
+            <StoppedStandInRoles
+              key={accountScope}
+              services={assistantServices}
+              userId={ownerId}
+              deviceId={target.deviceId}
+              active={active}
+            />
+          )}
         </section>
       ) : binding.status === 'stopping' ? (
         <section className="space-y-4 p-5" data-testid="stand-in-instance-stopping">
@@ -919,7 +931,7 @@ function AccountStandInWorkspace({
             entryRequestKey={entryRequestKey}
             entryRoute={contentRoute}
             settingsRequestKey={roleLocation?.settings ? settingsRequest : undefined}
-            initialWorkView={scheduled ? 'scheduled' : 'work'}
+            initialWorkView={scheduled ? 'scheduled' : creating ? 'create' : 'work'}
             onSelectLocation={
               independentRole
                 ? (device, role, openSettings) => {

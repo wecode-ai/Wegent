@@ -1,6 +1,7 @@
 import { loadedCompactionModelUrl } from './loaded-compaction-profile.mjs'
 import { conversationReferenceReadEvents } from '../modules/conversation-reference-model.mjs'
 import { selectedToolCall } from '../modules/model-tool-calls.mjs'
+import { readMcpToolOutput } from '../modules/mcp-tool-results.mjs'
 import { readRequestBody as readJson } from '../modules/response-protocol.mjs'
 import assert from 'node:assert/strict'
 import { join } from 'node:path'
@@ -301,10 +302,20 @@ export function createDesktopScenario({
           false,
           'Large referenced text must not be embedded before the tool read'
         )
-        output = conversationReferenceReadEvents(
-          body,
-          isLarge ? 'read-large-reference' : 'read-reference'
-        )
+        if (CLOUD_ONLY && !isLarge) {
+          const failedCall = 'read-mistyped-reference'
+          if (requestContainsToolOutput(body, failedCall)) {
+            assert.match(readMcpToolOutput(body, failedCall), /device_not_found/)
+            output = conversationReferenceReadEvents(body, 'read-reference')
+          } else {
+            output = conversationReferenceReadEvents(body, failedCall, { mistypeDevice: true })
+          }
+        } else {
+          output = conversationReferenceReadEvents(
+            body,
+            isLarge ? 'read-large-reference' : 'read-reference'
+          )
+        }
       } else if (requestContainsToolOutput(body, LARGE_TOOL_CALL_ID)) {
         completion = LARGE_SOURCE_COMPLETION
       } else if (serialized.includes(LARGE_SOURCE_PROMPT) && requestAdvertisesShellTool(body)) {

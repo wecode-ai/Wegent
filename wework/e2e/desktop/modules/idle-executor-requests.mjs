@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 
 const EXECUTOR_PATH = '/wework/executor/v1'
+const READ_PLUGIN_MANIFEST = 'executor.plugins.manifest.read'
 const BOOTSTRAP_REQUESTS = new Set([
   'runtime.keybindings.get',
   'executor.backend.configure',
@@ -15,13 +16,14 @@ const BOOTSTRAP_REQUESTS = new Set([
   'executor.plugins.personal.list',
   'executor.plugins.store.list',
   'executor.plugins.links.list',
-  'executor.plugins.image.read',
+  READ_PLUGIN_MANIFEST,
   'executor.codex_home.config.read',
   'codex.app_server_request',
   'device.execute_command',
   'projects.list',
   'files.list',
   'todos.list',
+  'todos.my_work',
 ])
 
 /** Retain protocol identity and flags, never RPC bodies, headers or query strings. */
@@ -32,6 +34,8 @@ export function summarizeExecutorTraffic(events) {
   assert.ok(navigation, 'The real main renderer was not reloaded during observation')
   const responses = new Map()
   const failures = new Set()
+  const pluginImages = new Set()
+  const pluginManifests = new Set()
   for (const event of events) {
     if (event.method === 'Network.responseReceived')
       responses.set(event.params.requestId, event.params.response.status)
@@ -41,8 +45,25 @@ export function summarizeExecutorTraffic(events) {
     if (event.method !== 'Network.requestWillBeSent' || event.timestamp < navigation.timestamp)
       return []
     const { request, requestId } = event.params
-    const path = new URL(request.url).pathname
+    const url = new URL(request.url)
+    const path = url.pathname
     if (path !== EXECUTOR_PATH && !path.startsWith(`${EXECUTOR_PATH}/`)) return []
+    const transport = {
+      at: event.timestamp,
+      status: responses.get(requestId),
+      failed: failures.has(requestId),
+    }
+    if (path === `${EXECUTOR_PATH}/plugin-image`) {
+      assert.ok(
+        request.method === 'GET' && event.params.type === 'Image',
+        'Unexpected plugin image request'
+      )
+      const imagePath = url.searchParams.get('path')
+      assert.ok(imagePath && url.searchParams.size === 1, 'Invalid plugin image request')
+      const repeated = pluginImages.has(imagePath)
+      pluginImages.add(imagePath)
+      return [{ ...transport, resource: 'plugin-image', repeated }]
+    }
     let method = path === EXECUTOR_PATH ? 'executor.describe' : 'executor.events'
     let params = {}
     if (path === `${EXECUTOR_PATH}/rpc`) {
@@ -55,25 +76,33 @@ export function summarizeExecutorTraffic(events) {
       assert.equal(typeof body?.method, 'string', 'Executor RPC method is missing')
       method = body.method
       params = body.params ?? {}
-    } else if (
-      path === `${EXECUTOR_PATH}/plugin-image` &&
-      (request.method === 'GET' || request.method === 'HEAD')
-    ) {
-      method = 'executor.plugins.image.read'
     } else {
       assert.ok(
         [EXECUTOR_PATH, `${EXECUTOR_PATH}/events`].includes(path),
         'Unexpected Executor route'
       )
     }
+    let manifestRead
+    if (method === READ_PLUGIN_MANIFEST) {
+      const { marketplacePath, pluginName } = params
+      assert.ok(
+        typeof marketplacePath === 'string' &&
+          marketplacePath &&
+          typeof pluginName === 'string' &&
+          pluginName,
+        'Plugin manifest read has no source identity'
+      )
+      const key = JSON.stringify([marketplacePath, pluginName])
+      manifestRead = { repeated: pluginManifests.has(key) }
+      pluginManifests.add(key)
+    }
     return [
       {
         method,
-        at: event.timestamp,
-        status: responses.get(requestId),
-        failed: failures.has(requestId),
+        ...transport,
         pendingOnly: params.pendingOnly === true,
         preferCached: params.preferCached === true,
+        ...manifestRead,
         ...(method === 'runtime.stand_in.telemetry.configure'
           ? { consentEnabled: params.enabled }
           : {}),
@@ -95,11 +124,16 @@ export function assertIdleExecutorTraffic(rows, windows) {
     'Consent was written more than once'
   )
   assert.equal(count('executor.events'), 1, 'Renderer subscribers opened duplicate SSE streams')
+  assert.equal(count('todos.my_work'), 1, 'Pending Issues must load once at startup')
   const consent = rows.find(row => row.method === 'runtime.stand_in.telemetry.configure')
   assert.equal(consent.consentEnabled, false, 'The isolated fixture must decline telemetry')
   assert.equal(consent.status, 200, 'Consent synchronization did not succeed')
   for (const row of rows) {
-    assert.equal(row.failed, false, `Executor transport failed: ${row.method}`)
+    assert.equal(row.failed, false, `Executor transport failed: ${row.method ?? row.resource}`)
+    if (row.resource === 'plugin-image') {
+      assert.equal(row.status, 200, 'Plugin image did not load')
+      continue
+    }
     assert.ok(row.status === undefined || row.status === 200, `Executor RPC failed: ${row.method}`)
     assert.ok(
       [
@@ -115,6 +149,16 @@ export function assertIdleExecutorTraffic(rows, windows) {
   for (const window of windows) {
     assert.ok(window.end - window.start >= 6_000, `${window.name} did not cross a poll interval`)
     const observed = rows.filter(row => row.at >= window.start && row.at <= window.end)
+    assert.ok(
+      !observed.some(row => row.resource === 'plugin-image' && row.repeated),
+      `${window.name} reloaded plugin images while idle`
+    )
+    assert.ok(
+      !observed.some(
+        row => row.method === READ_PLUGIN_MANIFEST && (row.repeated || window.name === 'background')
+      ),
+      `${window.name} reread plugin manifests while idle`
+    )
     const pending = observed.filter(row => row.method === 'runtime.tasks.list')
     assert.ok(pending.length > 0, `${window.name} stopped pending-interaction discovery`)
     assert.ok(
@@ -132,6 +176,7 @@ export function assertIdleExecutorTraffic(rows, windows) {
           'runtime.worktrees.capabilities',
           'runtime.stand_in.telemetry.configure',
           'executor.events',
+          'todos.my_work',
         ].includes(row.method)
       ),
       `${window.name} repeated startup configuration or discovery`

@@ -1,5 +1,6 @@
 import {
   openStandInSettings,
+  verifyStandInProfileBackdrop,
   verifyStandInProfileNavigation,
 } from '../modules/stand-in-profile-navigation.mjs'
 import { createStandInDingTalkFixture } from '../modules/stand-in-dingtalk-fixture.mjs'
@@ -154,6 +155,7 @@ export function createDesktopScenario(options) {
           nextButtonPattern: /^stand-in-(?:overview-role-.+|create-role)$/,
         })
         await verifyStandInProfileNavigation(control, options.captureScreenshot)
+        await verifyStandInProfileBackdrop(control)
         await openStandInSettings(control)
         await verifyProjectFieldFocus(control, 'stand-in-preferences', {
           includeParent: true,
