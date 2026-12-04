@@ -91,6 +91,23 @@ for argument in "$@"; do
   previous="$argument"
 done
 : "${output:?curl response output is required}"
+if [[ "$url" == */runs/42/jobs\?* ]]; then
+  case "$TEST_CASE" in
+    producer-502)
+      if [[ ! -f "$TEST_TEMP_DIR/gateway-failure" ]]; then
+        touch "$TEST_TEMP_DIR/gateway-failure"
+        printf 502
+        exit 22
+      fi
+      ;;
+    producer-403) printf 403; exit 22 ;;
+    producer-rate-limited) printf '429 60'; exit 22 ;;
+  esac
+fi
+if [[ "$url" == */runs/7 && "$TEST_CASE" == "metadata-still-502" ]]; then
+  printf 502
+  exit 22
+fi
 if [[ "$url" != */zip ]]; then exec >"$output"; fi
 case "$url" in
   */runs/7)
@@ -245,6 +262,37 @@ for artifact_spec in executor-e2e-binary:wegent-executor backend-rs-e2e-runtime:
   fi
   grep -Fq 'ACTIONS_ARTIFACT_HEAD_SHA is required' "$temp_dir/error"
 done
+
+export TEST_ARTIFACT_NAME=executor-e2e-binary
+export ACTIONS_ARTIFACT_JOB='Prepare Executor E2E Runtime'
+rm -f "$temp_dir/requests"
+TEST_CASE=producer-502 ACTIONS_ARTIFACT_WAIT_SECONDS=30 \
+  "$script_dir/download-actions-artifact.sh" "$TEST_ARTIFACT_NAME" "$temp_dir/producer-recovered" \
+  2>"$temp_dir/gateway-timing"
+cmp "$temp_dir/fixture/wegent-executor" "$temp_dir/producer-recovered/wegent-executor"
+test "$(grep -Fc '/runs/42/jobs?' "$temp_dir/requests")" = 2
+grep -Fq 'phase=discovery-request-retry http=502 curl=22' "$temp_dir/gateway-timing"
+for failure_case in producer-403 producer-rate-limited; do
+  rm -f "$temp_dir/requests"
+  if TEST_CASE="$failure_case" ACTIONS_ARTIFACT_WAIT_SECONDS=30 \
+    "$script_dir/download-actions-artifact.sh" "$TEST_ARTIFACT_NAME" "$temp_dir/$failure_case" \
+    >"$temp_dir/error" 2>&1; then
+    echo "Downloader unexpectedly accepted $failure_case" >&2
+    exit 1
+  fi
+  test "$(grep -Fc '/runs/42/jobs?' "$temp_dir/requests")" = 1
+  test ! -e "$temp_dir/$failure_case/wegent-executor"
+done
+
+rm -f "$temp_dir/requests"
+if TEST_CASE=metadata-still-502 ACTIONS_ARTIFACT_WORKFLOW= ACTIONS_ARTIFACT_WAIT_SECONDS=2 \
+  "$script_dir/download-actions-artifact.sh" "$TEST_ARTIFACT_NAME" "$temp_dir/discovery-expired" \
+  >"$temp_dir/error" 2>&1; then
+  echo "Downloader unexpectedly accepted a failed metadata lookup after the wait budget ran out" >&2
+  exit 1
+fi
+test "$(grep -Fc '/runs/7' "$temp_dir/requests")" = 1
+test ! -e "$temp_dir/discovery-expired/wegent-executor"
 
 unset ACTIONS_ARTIFACT_WORKFLOW
 export TEST_ARTIFACT_NAME=frontend-next-build

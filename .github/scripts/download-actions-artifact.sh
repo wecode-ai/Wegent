@@ -19,6 +19,7 @@ if [[ -n "$source_workflow" || -n "$source_job" ]]; then
 fi
 temp_dir="$(mktemp -d)"
 archive="$temp_dir/artifact.zip"
+deadline=$((SECONDS + wait_seconds))
 
 cleanup() {
   rm -rf "$temp_dir"
@@ -27,29 +28,65 @@ trap cleanup EXIT
 
 request() {
   local output="$1" url="$2"
+  shift 2
+  if (($# == 0)); then
+    set -- --retry 5 --retry-all-errors --retry-delay 2
+  fi
   curl \
     --fail \
     --silent \
     --show-error \
     --location \
-    --retry 5 \
-    --retry-all-errors \
-    --retry-delay 2 \
     --connect-timeout 10 \
     --header "Authorization: Bearer $token" \
     --header "Accept: application/vnd.github+json" \
     --header "Cache-Control: no-cache" \
     --header "X-GitHub-Api-Version: 2022-11-28" \
     --output "$output" \
+    "$@" \
     "$url"
 }
 
 request_json() {
-  local response="$temp_dir/response.json"
+  local response="$temp_dir/response.json" response_info http_status curl_status remaining retry_after delay
   # curl can truncate a regular output file before retrying an interrupted transfer.
   # A retried response written to stdout can concatenate partial and complete JSON.
-  request "$response" "$1" || return
-  cat "$response"
+  if ((wait_seconds == 0)); then
+    request "$response" "$1" || return
+    cat "$response"
+    return
+  fi
+  while true; do
+    remaining=$((deadline - SECONDS))
+    if ((remaining <= 0)); then
+      printf '[actions-artifact] name=%s phase=discovery-request-timeout\n' "$artifact_name" >&2
+      return 28
+    fi
+    curl_status=0
+    response_info="$(request "$response" "$1" --retry 0 --max-time "$remaining" \
+      --write-out '%{http_code} %header{retry-after}')" || curl_status=$?
+    if ((curl_status == 0)); then
+      cat "$response"
+      return
+    fi
+    read -r http_status retry_after <<<"$response_info"
+    case "$http_status:$curl_status" in
+      429:22|5??:22|*:5|*:6|*:7|*:18|*:28|*:52|*:55|*:56) ;;
+      *) return "$curl_status" ;;
+    esac
+    delay=2
+    if [[ -n "$retry_after" ]]; then
+      delay="$(node -e '
+const [value, remaining] = process.argv.slice(1)
+const seconds = /^\d+$/.test(value) ? Number(value) : Math.ceil((Date.parse(value) - Date.now()) / 1000)
+console.log(Math.min(Number(remaining), Math.max(2, seconds || 0)))
+' -- "$retry_after" "$remaining")"
+    fi
+    if ((SECONDS + delay >= deadline)); then return "$curl_status"; fi
+    printf '[actions-artifact] name=%s phase=discovery-request-retry http=%s curl=%s delay=%s\n' \
+      "$artifact_name" "$http_status" "$curl_status" "$delay" >&2
+    sleep "$delay"
+  done
 }
 
 producer_state_for() {
@@ -85,7 +122,6 @@ if (run.head_sha !== sha || run.event !== event)
 ' "$source_head_sha" "$source_event" <<<"$run_json"
 fi
 
-deadline=$((SECONDS + wait_seconds))
 discovery_started=$SECONDS
 polls=0
 artifact_id=""
