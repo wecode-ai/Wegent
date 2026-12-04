@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
+import { isDeepStrictEqual } from 'node:util'
 import {
   ACTIVE_COMPOSER_SELECTOR,
   ACTIVE_SEND_BUTTON_SELECTOR,
@@ -10,7 +11,8 @@ import {
 } from '../modules/shared.mjs'
 import { requestExecutor } from '../modules/executor-rpc.mjs'
 import { readMcpToolOutput } from '../modules/mcp-tool-results.mjs'
-import { startRealSearchService } from '../modules/real-search-service.mjs'
+import { modelRequestTexts } from '../modules/model-tool-output.mjs'
+import { createSearchApiFixture } from '../modules/search-api-fixture.mjs'
 import { waitForValue } from '../modules/workspace-agent-setup.mjs'
 import {
   assistantMessage,
@@ -30,18 +32,31 @@ const PROVIDER = 'desktop-unconfigured-search'
 const ENDPOINT = 'https://search.example.invalid/never-requested'
 const CONFIG_CALL = 'builtin-search-configuration'
 const SEARCH_CALL = 'builtin-search-unconfigured'
-const SUCCESS_PROVIDER = 'desktop-real-search'
+const SUCCESS_PROVIDER = 'desktop-search-fixture'
 const SUCCESS_CALL = 'builtin-search-success'
+const SOURCE_LABEL = 'Search source'
 
-/** Use the bundled MCP with isolated settings; only the model service is simulated. */
+function readSearchOutput(body, callId) {
+  try {
+    const output = readMcpToolOutput(body, callId)
+    return { output, result: JSON.parse(output) }
+  } catch {
+    throw new Error('Bundled search MCP output could not be decoded')
+  }
+}
+
+const visibleText = value => value.replace(/\s+/gu, ' ').trim()
+const literalMarkdown = value => value.replace(/[\\`*_[\]{}()#+\-.!|<>$~&]/g, '\\$&')
+
+/** Protocol integration: simulate the model and search API; keep the desktop and MCP real. */
 export function createDesktopScenario({
   workspacePath,
-  resultDir,
   codexHome,
   uiTimeoutMs,
   workbenchReadyTimeoutMs,
 }) {
   let configFile
+  let ownsConfigDirectory = false
   let missingCredential
   let displayName
   let active = false
@@ -55,14 +70,21 @@ export function createDesktopScenario({
   let searchFailureObserved = false
   let searchSuccessObserved = false
   let successfulAnswerObserved = false
-  let searchService
+  let searchApi
   let successfulResult
+  let beforeSuccessInput
+  let searchResultCount = 0
   const completed = new Set()
   const completion = () => `${PREFIX}_${phase}_COMPLETE`
 
+  function assertPublicOutput(output) {
+    for (const value of [configFile, missingCredential, ENDPOINT, searchApi.provider.base_url])
+      assert.equal(output.includes(value), false, 'Search output disclosed private configuration')
+  }
+
   function inspectConfiguration(body) {
-    const output = readMcpToolOutput(body, CONFIG_CALL)
-    const configuration = JSON.parse(output)
+    const { output, result: configuration } = readSearchOutput(body, CONFIG_CALL)
+    assertPublicOutput(output)
     assert.equal(configuration.default_provider, PROVIDER)
     assert.equal(configuration.providers.length, 1)
     assert.equal(configuration.providers[0].id, PROVIDER)
@@ -79,8 +101,8 @@ export function createDesktopScenario({
   }
 
   function inspectFailure(body) {
-    const output = readMcpToolOutput(body, SEARCH_CALL)
-    const failure = JSON.parse(output)
+    const { output, result: failure } = readSearchOutput(body, SEARCH_CALL)
+    assertPublicOutput(output)
     assert.equal(failure.status, 'failed')
     assert.equal(failure.error.code, 'configuration_required')
     assert.deepEqual(failure.results, [])
@@ -91,23 +113,72 @@ export function createDesktopScenario({
   }
 
   function inspectSuccess(body) {
-    const output = readMcpToolOutput(body, SUCCESS_CALL)
-    searchService.assertPublicOutput(output)
-    const result = JSON.parse(output)
-    assert.equal(result.error, undefined)
-    assert.equal(result.provider, SUCCESS_PROVIDER)
-    assert.equal(result.query, searchService.query)
-    assert.ok(Number.isFinite(Date.parse(result.retrieved_at)))
-    assert.deepEqual(result.results, [searchService.expectedResult])
+    const { output, result } = readSearchOutput(body, SUCCESS_CALL)
+    assertPublicOutput(output)
+    assert.equal(result?.error === undefined, true, 'Search protocol returned a tool error')
+    assert.equal(
+      result?.provider === SUCCESS_PROVIDER,
+      true,
+      'Search protocol used another provider'
+    )
+    assert.equal(result?.query === searchApi.query, true, 'Search protocol used another query')
+    assert.ok(
+      typeof result?.retrieved_at === 'string' && Number.isFinite(Date.parse(result.retrieved_at)),
+      'Search protocol did not include a valid retrieval timestamp'
+    )
+    assert.ok(
+      isDeepStrictEqual(result.results, [searchApi.expectedResult]),
+      'MCP search results did not preserve the synthetic API source and content'
+    )
+    assert.equal(typeof beforeSuccessInput, 'string', 'Search was not requested by the model')
     successfulResult = result.results[0]
+    for (const value of [successfulResult.snippet, successfulResult.url])
+      assert.equal(
+        beforeSuccessInput.includes(value),
+        false,
+        'Search result entered context before the MCP call'
+      )
+    assert.equal(
+      searchApi.diagnostics().requestCount,
+      1,
+      'MCP did not issue exactly one API request'
+    )
+    searchResultCount = result.results.length
     searchSuccessObserved = true
-    return `${successfulResult.title}\n\n${successfulResult.snippet}\n\n${successfulResult.url}\n\n${completion()}`
+    return `${literalMarkdown(successfulResult.title)}\n\n${literalMarkdown(successfulResult.snippet)}\n\n[${SOURCE_LABEL}](<${successfulResult.url}>)\n\n${completion()}`
+  }
+
+  async function verifySuccessfulAnswer(control) {
+    assert.equal(searchSuccessObserved, true)
+    const content = `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="assistant-message-content"]`
+    await waitForValue(
+      async () => {
+        const text = visibleText(await control.command('getText', content, { visible: true }))
+        const links = Number(await control.command('getElementCount', `${content} a`))
+        const href = links
+          ? await control.command('getAttribute', `${content} a`, {
+              text: SOURCE_LABEL,
+              value: 'href',
+            })
+          : ''
+        return {
+          titlePresent: text.includes(successfulResult.title),
+          snippetPresent: text.includes(successfulResult.snippet),
+          markerPresent: text.includes(completion()),
+          linkPresent: href === successfulResult.url,
+        }
+      },
+      value => Object.values(value).every(Boolean),
+      'The assistant did not visibly answer from the real MCP result with its source link',
+      uiTimeoutMs
+    )
+    successfulAnswerObserved = true
   }
 
   async function send(control, next, expectedTask) {
     phase = next
     await control.command('fill', ACTIVE_COMPOSER_SELECTOR, {
-      value: `${PREFIX}_${phase}${phase === 'success' ? ` ${searchService.query}` : ''} [$${displayName}](plugin://${PLUGIN}@wework-personal)`,
+      value: `${PREFIX}_${phase}${phase === 'success' ? ` ${searchApi.query}` : ''} [$${displayName}](plugin://${PLUGIN}@wework-personal)`,
     })
     await control.command('clickWhenEnabled', ACTIVE_SEND_BUTTON_SELECTOR)
     await Promise.race([
@@ -120,20 +191,7 @@ export function createDesktopScenario({
       }),
     ])
     if (modelFailure) throw modelFailure
-    if (phase === 'success') {
-      assert.equal(searchSuccessObserved, true)
-      const content = `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="assistant-message-content"]`
-      for (const text of [successfulResult.title, successfulResult.snippet, completion()])
-        await control.command('waitFor', content, { text, timeoutMs: uiTimeoutMs })
-      await control.command(
-        'waitFor',
-        `${content} a[href=${JSON.stringify(successfulResult.url)}]`,
-        {
-          timeoutMs: uiTimeoutMs,
-        }
-      )
-      successfulAnswerObserved = true
-    }
+    if (phase === 'success') await verifySuccessfulAnswer(control)
     const address = JSON.parse(await control.command('getWorkbenchDebugSnapshot', 'body')).workbench
       .currentRuntimeTask
     assert.ok(address.taskId, 'Search verification did not open a real local task')
@@ -168,30 +226,37 @@ export function createDesktopScenario({
   }
 
   return {
-    async prepareApp({ appEnvironment }) {
+    async prepareApp({ appEnvironment, control }) {
       assert.ok(appEnvironment.HOME, 'The desktop runner must provide an isolated HOME')
       // Node uses USERPROFILE for homedir on Windows; keep both paths inside the runner's home.
       appEnvironment.USERPROFILE = appEnvironment.HOME
+      delete appEnvironment.WEWORK_SEARCH_CONFIG
+      searchApi = createSearchApiFixture(control.url)
       configFile = join(appEnvironment.HOME, '.config', 'wework-web-search', 'config.json')
-      missingCredential = join(resultDir, 'web-search-missing-credential')
-      await assert.rejects(readFile(missingCredential), { code: 'ENOENT' })
-      await mkdir(dirname(configFile), { recursive: true, mode: 0o700 })
-      await writeFile(
-        configFile,
-        JSON.stringify({
-          version: 1,
-          default_provider: PROVIDER,
-          providers: {
-            [PROVIDER]: {
-              adapter: 'generic_json',
-              base_url: ENDPOINT,
-              auth: { mode: 'bearer', value_file: missingCredential },
+      missingCredential = join(dirname(configFile), 'missing-credential')
+      await mkdir(dirname(dirname(configFile)), { recursive: true, mode: 0o700 })
+      await mkdir(dirname(configFile), { mode: 0o700 })
+      ownsConfigDirectory = true
+      try {
+        await writeFile(
+          configFile,
+          JSON.stringify({
+            version: 1,
+            default_provider: PROVIDER,
+            providers: {
+              [PROVIDER]: {
+                adapter: 'generic_json',
+                base_url: ENDPOINT,
+                auth: { mode: 'bearer', value_file: missingCredential },
+              },
             },
-          },
-        }),
-        { mode: 0o600 }
-      )
-      appEnvironment.WEWORK_SEARCH_CONFIG = configFile
+          }),
+          { mode: 0o600 }
+        )
+      } catch {
+        await rm(dirname(configFile), { recursive: true, force: true })
+        throw new Error('Isolated search failure configuration could not be prepared')
+      }
     },
 
     async verify(control) {
@@ -225,9 +290,8 @@ export function createDesktopScenario({
       assert.equal(configurationObserved, true)
       await send(control, 'unconfigured', original)
       assert.equal(searchFailureObserved, true)
-      searchService = await startRealSearchService(resultDir, workbenchReadyTimeoutMs)
       const configuration = JSON.parse(await readFile(configFile, 'utf8'))
-      configuration.providers[SUCCESS_PROVIDER] = searchService.provider
+      configuration.providers[SUCCESS_PROVIDER] = searchApi.provider
       configuration.default_provider = SUCCESS_PROVIDER
       await writeFile(configFile, JSON.stringify(configuration), { mode: 0o600 })
       await send(control, 'success', original)
@@ -239,17 +303,22 @@ export function createDesktopScenario({
         '[builtin-web-search-success]',
         JSON.stringify({
           configurationObserved,
+          verification: 'protocol-integration',
+          searchApiMocked: true,
+          searchRequestCount: searchApi.diagnostics().requestCount,
           searchFailureObserved,
           searchSuccessObserved,
           successfulAnswerObserved,
+          searchResultCount,
           continuedSameTaskAndThread: true,
           completed: [...completed],
-          service: searchService.diagnostics(),
+          searchApi: searchApi.diagnostics(),
         })
       )
     },
 
     async handleHttp(request, response, url) {
+      if (searchApi?.handleHttp(request, response, url)) return true
       if (
         !active ||
         request.method !== 'POST' ||
@@ -261,7 +330,7 @@ export function createDesktopScenario({
       const input = JSON.stringify(body.input ?? [])
       if (!input.includes(PREFIX)) return false
       try {
-        if (searchService) searchService.assertPublicOutput(input)
+        assertPublicOutput(input)
         const id = `${PREFIX}_${phase}`
         let events
         if (codexRequestKind(body) === 'prewarm') {
@@ -291,14 +360,12 @@ export function createDesktopScenario({
               )
             if (isSuccess) {
               assert.equal(searchFailureObserved, true)
-              for (const text of [
-                searchService.expectedResult.snippet,
-                searchService.expectedResult.url,
-              ])
+              beforeSuccessInput ??= visibleText(modelRequestTexts(body))
+              for (const value of [searchApi.expectedResult.snippet, searchApi.expectedResult.url])
                 assert.equal(
-                  input.includes(text),
+                  input.includes(value),
                   false,
-                  'Search result entered context before the real MCP call'
+                  'Search results were supplied before MCP'
                 )
             }
             events = mcpToolRequestEvents(body, {
@@ -306,7 +373,7 @@ export function createDesktopScenario({
               argumentsValue: isConfiguration
                 ? {}
                 : {
-                    query: isSuccess ? searchService.query : PREFIX,
+                    query: isSuccess ? searchApi.query : PREFIX,
                     provider: isSuccess ? SUCCESS_PROVIDER : PROVIDER,
                     max_results: 3,
                   },
@@ -328,11 +395,7 @@ export function createDesktopScenario({
     },
 
     async cleanup() {
-      try {
-        await searchService?.stop()
-      } finally {
-        if (configFile) await rm(configFile, { force: true })
-      }
+      if (ownsConfigDirectory) await rm(dirname(configFile), { recursive: true, force: true })
     },
 
     diagnostics: () => ({
@@ -341,7 +404,10 @@ export function createDesktopScenario({
       searchFailureObserved,
       searchSuccessObserved,
       successfulAnswerObserved,
-      searchService: searchService?.diagnostics(),
+      searchResultCount,
+      verification: 'protocol-integration',
+      searchApiMocked: true,
+      searchApi: searchApi?.diagnostics(),
       completed: [...completed],
       failure: modelFailure?.message,
     }),

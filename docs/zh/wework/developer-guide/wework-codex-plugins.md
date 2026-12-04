@@ -196,21 +196,19 @@ Wework 会把当前模型类别写入本地运行时请求。Codex 官方模型�
 
 ### 内置联网搜索成功链路回归
 
-内置联网搜索复用现有 `builtin-web-search` 桌面 checkpoint。完成现有桌面 E2E 的依赖和应用构建准备后，在仓库根目录运行：
+内置联网搜索的**协议集成 E2E**复用现有 `builtin-web-search` 桌面 checkpoint。完成现有桌面 E2E 的依赖和应用构建准备后，在仓库根目录运行：
 
 ```bash
 pnpm --filter wework e2e:desktop --segment builtin-web-search
 ```
 
-[场景实现](../../../../wework/e2e/desktop/scenarios/builtin-web-search.scenario.mjs)保留未配置服务的失败和继续对话检查，再按需启动真实 Meilisearch `1.15.2`。服务仅监听 loopback，在临时索引中写入一个带唯一查询词的目标文档和一个无关文档。插件使用私有文件中的临时 Bearer 凭据，向真实索引发起 `generic_json` 搜索；未带凭据的搜索必须被拒绝。只有模型服务被模拟，Electron、Codex、MCP、HTTP 搜索和索引均执行真实流程。
+[场景实现](../../../../wework/e2e/desktop/scenarios/builtin-web-search.scenario.mjs)覆盖配置检查、未配置服务的失败、成功搜索和继续对话四个阶段。[搜索 API fixture](../../../../wework/e2e/desktop/modules/search-api-fixture.mjs)复用现有 `DesktopE2EServer` 的 loopback HTTP 路由，返回符合 SearXNG JSON 协议的测试响应。这个用例模拟搜索 API 和模型服务；Electron、Codex、生产 MCP 工具、HTTP 传输、搜索结果规范化、模型上下文传递及桌面 UI 均执行真实流程。
 
-模型 fixture 在 MCP 调用前确认上下文不含唯一摘要和来源 URL；收到后续模型请求时，读取真实 MCP output，校验查询词、provider、检索时间与目标结果，再从实际返回的标题、摘要和 URL 生成助手回答。场景等待这些内容在桌面中显示，并检查成功搜索及后续消息继续使用原任务和 Codex thread。
+模型 fixture 在 MCP 调用前确认上下文不含测试响应中的唯一摘要和来源 URL；收到后续模型请求时，读取实际 MCP output，校验查询词、provider、检索时间与预期结果，再从返回的标题、摘要和 URL 生成助手回答。场景等待这些内容和来源链接在助手正文中显示，并检查成功搜索及后续消息继续使用原任务和 Codex thread。
 
-[搜索服务模块](../../../../wework/e2e/desktop/modules/real-search-service.mjs)锁定五个平台的官方二进制资产：Linux x64/arm64、macOS x64/arm64 和 Windows x64。首次运行下载当前平台的文件，校验大小及官方 SHA-256 后缓存到 `wework/node_modules/.cache/desktop-search/`；复用缓存时仍校验完整性。可用 `WEWORK_E2E_MEILISEARCH_BIN` 指向预先下载且具有执行权限的同平台官方二进制，覆盖路径同样必须通过固定大小和 SHA-256 检查。
+测试沿用既有 checkpoint、HTTP server 和 CI 分片，不新增搜索服务进程、搜索引擎或镜像下载，也不需要外部服务地址或凭据。测试配置写入本次隔离 HOME 的默认配置路径，结束后只清理本次创建的配置。实际通过情况以本次执行和 CI 证据为准。
 
-搜索服务只在这个 checkpoint 中启用，不引入 Docker、JVM 或独立 CI job。进程和临时索引、凭据在清理阶段移除；依赖版本、摘要、缓存命中、准备耗时、服务日志和既有 runner 资源日志保留在本次 `resultDir` 中，其中服务记录为 `real-search-service.json` 和 `real-search-service.log`。实际通过情况以本次执行和 CI 证据为准。
-
-这条回归验证 `generic_json` 适配器连接真实搜索服务的完整桌面链路，其他搜索部署的接口兼容性、授权或搜索结果质量仍需单独验证。
+这条协议集成 E2E 验证桌面到搜索 API 的协议链路；**真实 SearXNG 部署的兼容性、鉴权、可用性和搜索结果质量仍未验证**。
 
 ## Backend 市场与上传
 
