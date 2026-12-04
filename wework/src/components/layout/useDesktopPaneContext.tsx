@@ -146,6 +146,17 @@ export function useDesktopPaneContext({
   )
   const paneModelChat = useMemo<ProjectChatControls>(() => {
     if (!currentRuntimeTask) {
+      if (
+        !projectChat.activeModel &&
+        !projectChat.activeModelSelection &&
+        !projectChat.activeModelProvider &&
+        !projectChat.supportsModelProviderSwitch &&
+        !projectChat.hasConversationContext &&
+        projectChat.contextUsage === undefined &&
+        !projectChat.isOptionsLocked
+      ) {
+        return projectChat
+      }
       return {
         ...projectChat,
         activeModel: null,
