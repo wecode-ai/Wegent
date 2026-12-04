@@ -8,7 +8,14 @@
  * - real local executors registered as Wework app and traditional devices for WebSocket tasks
  */
 
-import { APIRequestContext, Page, expect, test, type Route } from '@playwright/test'
+import {
+  APIRequestContext,
+  Page,
+  expect,
+  test,
+  type Route,
+  type WebSocketRoute,
+} from '@playwright/test'
 import { spawnSync } from 'node:child_process'
 import { readdir, readFile, stat } from 'node:fs/promises'
 import { basename, join } from 'node:path'
@@ -44,6 +51,7 @@ import {
   inspectExecutorSessionProof,
   prepareIsolatedDatabaseState,
   removeExecutorSessionProof,
+  runIsolatedDatabasePython,
 } from '../../utils/isolated-database-state'
 
 const API_BASE_URL = process.env.E2E_API_URL || 'http://localhost:8000'
@@ -223,6 +231,117 @@ test.describe('Agent conversation regression', () => {
     const secondRequest = await waitForCapturedModelRequest(request, followUpPrompt)
     expect(extractText(secondRequest.body)).toContain(contextToken)
     expect(extractText(secondRequest.body)).toContain(firstPrompt)
+  })
+
+  test('preserves fork history and its scroll anchor across pagination and reconnect', async ({
+    page,
+    request,
+  }) => {
+    const title = `${TEST_PREFIX}-history`
+    const seedHistory = (taskId: number, segment: string, count: number) =>
+      runIsolatedDatabasePython('tests/e2e/seed_task_history.py', {
+        task_id: taskId,
+        team_id: chatShellTeam.id,
+        title,
+        marker_prefix: `${title} ${segment}`,
+        count,
+      })
+    const sourceId = await seedMentionTask(request, { title, prompt: 'Start the conversation' })
+    await waitForBackendTerminal(request, sourceId)
+    await seedHistory(sourceId, 'source', 52)
+    const fork = await request.post(`${API_BASE_URL}/api/tasks/${sourceId}/fork`, {
+      headers: authHeaders(),
+      data: { target: { type: 'managed' } },
+    })
+    expect(fork.ok(), await fork.text()).toBe(true)
+    const { task_id: taskId } = (await fork.json()) as { task_id: number }
+    createdTaskIds.add(taskId)
+    await seedHistory(taskId, 'fork', 120)
+
+    let socket: WebSocketRoute | undefined
+    const reconnectGate: { offlineHistory?: Promise<string> } = {}
+    await page.routeWebSocket(/\/socket\.io\/.*transport=websocket/, async route => {
+      // Hold the upstream handshake until the offline writes have committed.
+      await reconnectGate.offlineHistory
+      route.connectToServer()
+      socket = route
+    })
+
+    await openTaskPage(page, `/chat?taskId=${taskId}`, chatShellTeam.id, 'chat')
+    const messages = page.getByTestId('messages-container').locator('[data-message-type]')
+    const loadOlder = page.getByTestId('load-older-task-messages')
+    await expect(messages, 'Initial fork history window').toHaveCount(100, { timeout: 15_000 })
+    const anchor = messages.filter({ hasText: `${title} fork message 020` })
+    await expect(messages.first()).toContainText(`${title} fork message 020`)
+    await loadOlder.scrollIntoViewIfNeeded()
+    const anchorTop = await anchor.evaluate(element => element.getBoundingClientRect().top)
+
+    const loadHistoryPage = async () => {
+      const [response] = await Promise.all([
+        page.waitForResponse(
+          response => {
+            const url = new URL(response.url())
+            return (
+              url.pathname === '/api/subtasks' &&
+              url.searchParams.get('task_id') === String(taskId) &&
+              url.searchParams.has('before_subtask_id')
+            )
+          },
+          { timeout: 10_000 }
+        ),
+        loadOlder.click(),
+      ])
+      expect(response.ok(), await response.text()).toBe(true)
+      return response
+    }
+    const firstPage = await loadHistoryPage()
+    const { items } = (await firstPage.json()) as {
+      items: Array<{ id: number; message_id: number; created_at: string; inherited: boolean }>
+    }
+    expect(items.map(item => item.inherited)).toEqual([
+      ...Array<boolean>(30).fill(true),
+      ...Array<boolean>(20).fill(false),
+    ])
+    await expect(messages, 'Loaded page crosses the fork boundary').toHaveCount(150)
+    await expect(messages.nth(29)).toContainText(`${title} source message 051`)
+    await expect(messages.nth(30)).toContainText(`${title} fork message 000`)
+    await expect
+      .poll(
+        async () =>
+          Math.abs(
+            (await anchor.evaluate(element => element.getBoundingClientRect().top)) - anchorTop
+          ),
+        {
+          message: 'Prepending a fork history page must preserve the visible anchor',
+          timeout: 3_000,
+        }
+      )
+      .toBeLessThanOrEqual(2)
+
+    await expect.poll(() => Boolean(socket), { message: 'Open the real chat socket' }).toBe(true)
+    const previousSocket = socket!
+    reconnectGate.offlineHistory = previousSocket
+      .close({ code: 1012 })
+      .then(() => seedHistory(taskId, 'offline', 104))
+    await reconnectGate.offlineHistory
+    await expect
+      .poll(() => socket !== previousSocket, { message: 'Reconnect to the real chat socket' })
+      .toBe(true)
+    await expect(messages, 'Reconnect fills the gap and retains loaded pages').toHaveCount(254, {
+      timeout: 15_000,
+    })
+    await expect(messages.first()).toContainText(`${title} source message 022`)
+    await expect(messages.nth(150)).toContainText(`${title} offline message 000`)
+    await expect(messages.last()).toContainText(`${title} offline message 103`)
+
+    const resumedPage = await loadHistoryPage()
+    const resumedCursor = new URL(resumedPage.url()).searchParams
+    expect(resumedCursor.get('before_subtask_id')).toBe(String(items[0].id))
+    expect(resumedCursor.get('before_message_id')).toBe(String(items[0].message_id))
+    expect(resumedCursor.get('before_created_at')).toBe(items[0].created_at)
+    await expect(messages, 'Complete fork history after reconnect').toHaveCount(278)
+    await expect(messages.first()).toContainText('Start the conversation')
+    await expect(loadOlder, 'No earlier history remains').toHaveCount(0)
   })
 
   test('Chat Shell applies guidance sent during the final model call in the same turn', async ({

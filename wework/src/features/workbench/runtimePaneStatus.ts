@@ -53,16 +53,18 @@ export function deriveRuntimePaneStatus({
   currentRuntimeTask: RuntimeTaskAddress | null
   lifecycle: RuntimeTaskLifecycleSnapshot | null
 }): RuntimePaneStatus {
+  const tailMessage = !currentRuntimeTask && !lifecycle ? messages.at(-1) : undefined
+  const hasPendingDraftMessage = tailMessage?.role === 'user' && tailMessage.status === 'pending'
   const turnPhase = lifecycle?.turn.phase ?? 'idle'
   const sendPhase: RuntimePaneSendPhase =
-    turnPhase === 'submitting'
+    turnPhase === 'submitting' || hasPendingDraftMessage
       ? 'submitting'
       : turnPhase === 'awaiting'
         ? 'awaiting_assistant'
         : 'idle'
   const activeAssistantMessage =
     turnPhase === 'streaming' ? (findActiveAssistantMessage(messages) ?? null) : null
-  const isSubmitting = turnPhase === 'submitting'
+  const isSubmitting = turnPhase === 'submitting' || hasPendingDraftMessage
   const isAwaitingAssistant = turnPhase === 'awaiting'
   const isAssistantStreaming = turnPhase === 'streaming'
   const isResponseActive = lifecycle?.derived.isTurnActive ?? false

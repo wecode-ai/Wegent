@@ -69,6 +69,7 @@ import type {
   UnifiedModel,
 } from '@/types/api'
 import type { WorkbenchMessage, WorkbenchState } from '@/types/workbench'
+import { findModelForSelection } from './runtimeContextUsage'
 import { normalizeTurnFileChanges } from './turnFileChanges'
 import type {
   CreateProjectRuntimeTaskOptions,
@@ -1131,11 +1132,13 @@ export function useWorkbenchRuntimeMessaging({
       const overrideSelection = options?.modelSelection ?? null
       const selectedModel = hasOverrideSelection
         ? overrideSelection
-          ? (modelSelection.models.find(
+          ? (findModelForSelection(modelSelection.models, overrideSelection) ??
+            modelSelection.models.find(
               model =>
                 model.name === overrideSelection.modelName &&
                 (!overrideSelection.modelType || model.type === overrideSelection.modelType)
-            ) ?? null)
+            ) ??
+            null)
           : null
         : (modelSelection.getSelectedModel?.() ??
           modelSelection.selectedModel ??

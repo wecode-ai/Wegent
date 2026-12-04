@@ -220,6 +220,12 @@ export interface RuntimeTaskModelSelectionControls {
   selectedModelOptions: ModelOptions
 }
 
+export interface BlankPaneModelSelectionControls {
+  selectionReady: boolean
+  selectedModel: UnifiedModel | null
+  selectedModelOptions: ModelOptions
+}
+
 export interface WorkbenchContextValue {
   services: WorkbenchServices
   workspaceTabId?: string
@@ -279,6 +285,27 @@ export interface WorkbenchContextValue {
       address: RuntimeTaskAddress,
       optionId: string,
       value: string
+    ) => void
+    resolveBlankPaneModelSelection?: (
+      scopeKey: string,
+      projectId?: number | null
+    ) => BlankPaneModelSelectionControls
+    setBlankPaneSelectedModel?: (
+      scopeKey: string,
+      model: UnifiedModel | null,
+      projectId?: number | null
+    ) => void
+    setBlankPaneSelectedModelAndOptions?: (
+      scopeKey: string,
+      model: UnifiedModel,
+      options: ModelOptions,
+      projectId?: number | null
+    ) => void
+    setBlankPaneSelectedModelOption?: (
+      scopeKey: string,
+      optionId: string,
+      value: string,
+      projectId?: number | null
     ) => void
     onBlockedModelSelect: (model: UnifiedModel, message?: string) => void
     setInput: (value: string) => void
