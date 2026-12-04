@@ -1114,6 +1114,44 @@ async fn default_personal_task_needs_no_project_environment() {
 }
 
 #[tokio::test]
+async fn primary_delegation_prepares_the_same_task_and_prompt_with_remote_receipt_metadata() {
+    let root = tempfile::tempdir().unwrap();
+    let mut handler = RuntimeWorkRpcHandler::new("owner-device", "unused");
+    handler.task_store_path = Arc::new(root.path().join("tasks.sqlite"));
+    let store = LocalTaskStore::open(handler.task_store_path.as_ref()).unwrap();
+    store
+        .materialize_implicit_primary(7, "owner-device")
+        .unwrap();
+    let settings = store.personal_stand_in(7, "owner-device").unwrap();
+    let role = crate::task_runtime::personal_stand_in::stand_in_identities(&settings)
+        .into_iter()
+        .find(|role| role["id"] == "@primary")
+        .unwrap();
+    let args = json!({"title":"Review Issue","message":"Check the requested changes"});
+    let same_input =
+        json!({"userId":7,"sourceTaskId":"owner","askBeforeAct":true,"readSources":[]});
+    let branch = json!({"root":"owner","roles":["@owner","@primary"],"ancestors":["owner"],"rootDevice":"source"});
+    let mut remote_input = same_input.clone();
+    remote_input["roleDelegation"] = branch.clone();
+    remote_input["sourceDeviceId"] = json!("source");
+    let local = handler
+        .prepare_delegated_turn(&args, "delegated", &role, same_input)
+        .await
+        .unwrap();
+    let remote = handler
+        .prepare_delegated_turn(&args, "delegated", &role, remote_input)
+        .await
+        .unwrap();
+    assert_eq!(local["executionRequest"]["task_id"], "delegated");
+    assert_eq!(remote["executionRequest"]["task_id"], "delegated");
+    assert_eq!(remote["origin"]["roleDelegation"], branch);
+    assert_eq!(
+        local["executionRequest"]["system_prompt"],
+        remote["executionRequest"]["system_prompt"]
+    );
+}
+
+#[tokio::test]
 async fn routine_issue_worker_uses_text_only_execution_without_role_workspace() {
     let root = tempfile::tempdir().unwrap();
     let mut handler = RuntimeWorkRpcHandler::new("mac", "unused");

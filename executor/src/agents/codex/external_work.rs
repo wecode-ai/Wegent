@@ -431,6 +431,31 @@ mod tests {
     }
 
     #[test]
+    fn primary_delegation_review_is_selected_from_the_grant_on_either_device() {
+        for device in ["local", "remote"] {
+            let mut request: ExecutionRequest = serde_json::from_value(json!({
+                "task_id": "delegated",
+                "origin": {"type": "stand_in_task", "initiatedBy": "stand_in",
+                    "standInId": "@primary", "deviceId": device, "userId": 7},
+                "standInDelegation": {"sourceTaskId": "owner", "userId": 7, "askBeforeAct": true},
+            }))
+            .unwrap();
+            if device == "remote" {
+                request.extra.get_mut("origin").unwrap()["roleDelegation"] =
+                    json!({"root":"owner","roles":["@owner","@primary"]});
+            }
+            assert_eq!(reviewer(&request), "user");
+            request.stand_in_task_permissions = Some(StandInTaskPermissions::default());
+            assert_eq!(reviewer(&request), "user");
+            request.stand_in_task_permissions = Some(StandInTaskPermissions {
+                permission_mode: StandInPermissionMode::FullAccess,
+                command_approval: Some(StandInCommandApproval::Ai),
+            });
+            assert_eq!(reviewer(&request), "auto_review");
+        }
+    }
+
+    #[test]
     fn native_review_evidence_preserves_identity_and_never_marks_denial_as_approved() {
         for status in ["approved", "denied", "timedOut", "aborted"] {
             let notification = project_review_notification(json!({
