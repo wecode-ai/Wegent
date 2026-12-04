@@ -32,6 +32,7 @@ fn options(cancellation: Option<oneshot::Receiver<()>>) -> SharedTurnNotificatio
         wait_for_goal_continuation: false,
         mcp_tool_approval: crate::agents::codex::McpToolApproval::Native,
         auto_approve_commands: false,
+        route_command_approvals: false,
         stand_in_single_approval: false,
     }
 }
