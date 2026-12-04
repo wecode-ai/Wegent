@@ -6197,6 +6197,7 @@
       "keep_editing": "继续编辑",
       "current_project": "当前项目：{{project}}",
       "project_title": "项目助理",
+      "no_project_stand_ins": "暂无可用于此项目的已有助理。",
       "project_description": "助理会代你处理本项目中分配给你的任务。",
       "use_stand_in": "选择助理",
       "choose_stand_in": "请选择助理",
