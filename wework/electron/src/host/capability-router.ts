@@ -162,6 +162,8 @@ export const HOST_CAPABILITIES = [
   'modelConfiguration.discover',
   'preferences.get',
   'preferences.update',
+  'rendererStorage.readRetirements',
+  'rendererStorage.acknowledgeRetirement',
   'rendererStorage.initialize',
   'rendererStorage.update',
   'pluginCatalog.readOpenAi',

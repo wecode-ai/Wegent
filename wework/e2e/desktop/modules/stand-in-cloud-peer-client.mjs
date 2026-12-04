@@ -152,7 +152,9 @@ export function createStandInCloudPeerClient({
         ]) {
           await setPrimaryDevice(foreignDesktopDevice)
           await reloadMainWindow(control)
-          await control.command('clickWhenEnabled', testId('stand-in-primary-open'))
+          await control.command('clickWhenEnabled', testId('stand-in-primary-open'), {
+            timeoutMs: CLOUD_ASSISTANT_READY_TIMEOUT_MS,
+          })
           // This reply was persisted only on the local Executor while the selected
           // cloud device was offline. Reopening it verifies the effective source.
           await control.command('waitFor', primaryConversation, {

@@ -1061,6 +1061,7 @@ export function createStandInExecutorApi(
         {
           userId,
           settings: configuration,
+          ...(change?.kind === 'delete' ? { deleteRoleId: change.roleId } : {}),
           ...(change?.copyTeamPrompt !== undefined
             ? { copyTeamPrompt: change.copyTeamPrompt }
             : {}),

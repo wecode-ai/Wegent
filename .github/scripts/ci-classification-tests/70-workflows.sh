@@ -611,7 +611,7 @@ wework_memory_job+="$(cat "$repo_root/.github/actions/build-wework-macos-e2e/act
 memory_step_gate="$(
   sed -n '/^      - name: Run Wework desktop memory E2E$/{n;p;}' "$wework_workflow"
 )"
-if [[ "$memory_step_gate" != "        if: github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'ci:all')" ]]; then
+if [[ "$memory_step_gate" != "        if: \${{ !cancelled() && steps.macos-build.outcome == 'success' && github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'ci:all') }}" ]]; then
   printf 'Wework memory E2E must run only for ci:all PRs\n' >&2
   exit 1
 fi

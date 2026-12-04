@@ -753,6 +753,25 @@ impl RuntimeWorkRpcHandler {
             let previous = store
                 .personal_stand_in(user, &self.device_id)
                 .map_err(settings_error)?;
+            if let Some(role_id) = payload.get("deleteRoleId") {
+                let role_id = role_id
+                    .as_str()
+                    .filter(|id| !id.is_empty() && *id != "@primary")
+                    .ok_or_else(|| AppIpcError::new("bad_request", "Invalid role to delete"))?;
+                let version = payload["settings"]["version"].as_i64().ok_or_else(|| {
+                    AppIpcError::new("bad_request", "Settings version is required")
+                })?;
+                let connection = self.backend_connection_snapshot()?;
+                return store
+                    .delete_personal_stand_in_role(
+                        user,
+                        &self.device_id,
+                        connection.as_ref().map(|entry| entry.backend_url.as_str()),
+                        role_id,
+                        version,
+                    )
+                    .map_err(settings_error);
+            }
             let mut settings = payload["settings"].clone();
             if let Some(fields) = settings.as_object_mut() {
                 fields.remove("transferredTeamDefinition");
