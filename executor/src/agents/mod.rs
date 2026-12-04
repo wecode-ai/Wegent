@@ -92,8 +92,8 @@ pub(crate) use instance_home::{
 /// Terminates every agent process owned by this executor.
 ///
 /// Call this when the executor's owner goes away, so the agents it was driving
-/// cannot outlive it. Returns the number of terminated agents.
-pub async fn terminate_agent_processes() -> usize {
+/// cannot outlive it. Returns the number of confirmed terminations.
+pub async fn terminate_agent_processes() -> Result<usize, String> {
     codex::terminate_shared_codex_app_servers().await
 }
 
