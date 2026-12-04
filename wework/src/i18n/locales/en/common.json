@@ -4541,6 +4541,7 @@
     "diagram_retry": "Retry",
     "plugin_python_temporary": "The plugin temporarily uses local Python {{version}} while the managed environment is being prepared.",
     "runtime_task_load_failed": "Unable to load this task. Refresh and try again.",
+    "task_permissions_load_failed": "Unable to load task permissions. Check the execution device connection and try again.",
     "plugins_install_authorization_pending": "{{name}} is installed. Connect your account in plugin details if required.",
     "plugins_local_sync_network_error": "The service is temporarily unavailable. Check your network and retry; submitted operations can resume after recovery.",
     "plugins_local_sync_busy": "Plugin state is still synchronizing. Try again shortly.",

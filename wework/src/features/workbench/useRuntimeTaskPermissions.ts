@@ -43,7 +43,8 @@ export function useRuntimeTaskPermissions(
   userId: number | undefined,
   api: WorkbenchServices['standInApi'],
   refreshWorkLists: RefreshWorkLists,
-  active = true
+  active = true,
+  retryRead?: (address: RuntimeTaskAddress) => void
 ): ComposerControls {
   const [mutation, setMutation] = useState<PermissionMutation | null>(null)
   const inFlight = useRef(new Set<string>())
@@ -62,6 +63,24 @@ export function useRuntimeTaskPermissions(
   const current = mutation?.scope === scope ? mutation : null
   if (hasIssueProjection && addressPermissions === null && current && !current.pending) {
     setMutation(null)
+  }
+  const readError = address?.runtimeHandle?.taskPermissionsLoadError
+  if (
+    address &&
+    issueTask &&
+    origin.userId === userId &&
+    userId !== undefined &&
+    task?.status !== 'archived' &&
+    addressPermissions === null &&
+    typeof readError === 'string'
+  ) {
+    return {
+      ...HIDDEN_TASK_PERMISSIONS,
+      permissionError: {
+        message: readError,
+        retry: active && retryRead ? () => retryRead(address) : undefined,
+      },
+    }
   }
   if (
     !address ||

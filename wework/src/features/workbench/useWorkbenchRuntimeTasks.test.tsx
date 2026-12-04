@@ -1,6 +1,7 @@
 import { act, renderHook } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 import type { ExecutorClient } from '@/api/executorAccess'
+import { navigateTo } from '@/lib/navigation'
 import type { RuntimeTaskAddress, RuntimeTaskSummary } from '@/types/api'
 import { initialWorkbenchState, workbenchReducer } from './workbenchReducer'
 import type { WorkbenchServices } from './workbenchServices'
@@ -103,7 +104,7 @@ describe('opening an unlisted original task', () => {
     const listed = { ...task, runtimeHandle: { ...task.runtimeHandle, origin, taskPermissions } }
     const response = Promise.withResolvers<unknown>()
     const readTask = vi.fn(() => response.promise)
-    const { result, state, rerender } = setup(readTask)
+    const { result, state, rerender, dispatch } = setup(readTask)
     state.user = { id: 7, user_name: 'owner', email: 'owner@example.com' }
     state.runtimeWork = {
       projects: [],
@@ -126,12 +127,27 @@ describe('opening an unlisted original task', () => {
       await Promise.all([opening, duplicateOpening])
     })
     expect(state.currentRuntimeTask?.runtimeHandle?.taskPermissions).toEqual(taskPermissions)
+    readTask.mockRejectedValueOnce(new Error('Executor unavailable'))
+    await act(() => result.current.actions.openRuntimeTask(address))
+    expect(state.currentRuntimeTask).toMatchObject({
+      ...address,
+      runtimeHandle: { taskPermissions: null, taskPermissionsLoadError: expect.any(String) },
+    })
+    expect(state.error).toBe(initialWorkbenchState.error)
+
     const restored = { permissionMode: 'workspace-write' }
     const reopeningResponse = Promise.withResolvers<unknown>()
     readTask.mockImplementationOnce(() => reopeningResponse.promise)
-    const reopening = result.current.actions.openRuntimeTask(address)
+    vi.mocked(navigateTo).mockClear()
+    dispatch.mockClear()
+    const project = { id: 42 } as typeof state.currentProject
+    state.currentProject = project
+    state.runtimeWork = { projects: [], chats: [], totalTasks: 0 }
+    rerender()
+    const reopening = result.current.actions.retryIssuePermissions(state.currentRuntimeTask!)
     expect(state.currentRuntimeTask?.runtimeHandle?.taskPermissions).toBeNull()
-    expect(readTask).toHaveBeenCalledTimes(2)
+    expect(state.currentRuntimeTask?.runtimeHandle?.taskPermissionsLoadError).toBeNull()
+    expect(readTask).toHaveBeenCalledTimes(3)
     await act(async () => {
       reopeningResponse.resolve({
         success: true,
@@ -140,6 +156,15 @@ describe('opening an unlisted original task', () => {
       await reopening
     })
     expect(state.currentRuntimeTask?.runtimeHandle?.taskPermissions).toEqual(restored)
+    expect(readTask).toHaveBeenLastCalledWith(address.deviceId, address.taskId, {
+      issuePermissionsOnly: true,
+    })
+    expect(dispatch.mock.calls.map(([action]) => action.type)).toEqual([
+      'runtime_task_address_reconciled',
+      'runtime_task_address_reconciled',
+    ])
+    expect(state.currentProject).toBe(project)
+    expect(navigateTo).not.toHaveBeenCalled()
   })
 
   it('preserves the exact popup file owner address when its task is already listed', async () => {

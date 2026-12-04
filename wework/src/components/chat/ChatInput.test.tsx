@@ -1177,6 +1177,29 @@ describe('ChatInput', () => {
     }
   )
 
+  test('retries a failed permission read beside the composer without submitting a message', async () => {
+    const retry = vi.fn()
+    const onSubmit = vi.fn()
+    render(
+      <ChatInput
+        value="Draft reply"
+        onChange={vi.fn()}
+        onSubmit={onSubmit}
+        disabled={false}
+        projectChat={projectChatControls({
+          permissionControls: null,
+          permissionError: { message: 'Task permissions unavailable', retry },
+        })}
+      />
+    )
+
+    expect(screen.getByTestId('chat-input-error')).toHaveTextContent('Task permissions unavailable')
+    expect(screen.queryByTestId('permission-mode-menu-button')).not.toBeInTheDocument()
+    await userEvent.click(screen.getByTestId('retry-task-permissions'))
+    expect(retry).toHaveBeenCalledOnce()
+    expect(onSubmit).not.toHaveBeenCalled()
+  })
+
   test('shows compact pause button while the assistant is streaming', async () => {
     const onPause = vi.fn()
 

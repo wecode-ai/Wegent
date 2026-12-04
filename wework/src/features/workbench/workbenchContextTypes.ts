@@ -370,6 +370,7 @@ export interface WorkbenchContextValue {
   startStandaloneChat: () => void
   startNewProjectChat: (projectId: number) => void
   openRuntimeTask: (address: RuntimeTaskAddress) => Promise<void>
+  retryIssuePermissions: (address: RuntimeTaskAddress) => Promise<void>
   cancelRuntimeTask: (address: RuntimeTaskAddress) => Promise<void>
   forceStartRuntimeTask: (address: RuntimeTaskAddress) => Promise<void>
   reorderQueuedRuntimeTask: (data: RuntimeTaskQueueReorderRequest) => Promise<void>

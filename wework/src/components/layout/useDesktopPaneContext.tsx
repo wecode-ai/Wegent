@@ -92,6 +92,7 @@ export function useDesktopPaneContext({
     startNewChat,
     services,
     openRuntimeTask,
+    retryIssuePermissions,
     workspaceTabId,
     loadRuntimeTranscriptForPane,
     sendRuntimePaneMessage,
@@ -147,7 +148,8 @@ export function useDesktopPaneContext({
     state.user?.id,
     services?.standInApi,
     refreshWorkLists,
-    paneActive && paneVisible && workbenchVisible
+    paneActive && paneVisible && workbenchVisible,
+    retryIssuePermissions
   )
   const paneModelChat = useMemo<ProjectChatControls>(() => {
     if (!currentRuntimeTask) {

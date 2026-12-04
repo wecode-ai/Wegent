@@ -19,6 +19,7 @@ export interface WorkbenchSessionOperations {
   stableStartStandaloneChat: WorkbenchPaneContextValue['startStandaloneChat']
   stableStartNewProjectChat: WorkbenchPaneContextValue['startNewProjectChat']
   stableOpenRuntimeTask: WorkbenchPaneContextValue['openRuntimeTask']
+  retryIssuePermissions: WorkbenchPaneContextValue['retryIssuePermissions']
   stableSearchRuntimeWork: WorkbenchPaneContextValue['searchRuntimeWork']
   stableSearchRuntimeTranscriptForPane: WorkbenchPaneContextValue['searchRuntimeTranscriptForPane']
   stableLoadRuntimeTranscriptForPane: WorkbenchPaneContextValue['loadRuntimeTranscriptForPane']
@@ -139,6 +140,7 @@ export function createWorkbenchSessionOperations(
     stableOpenRuntimeTask: (
       ...args: Parameters<WorkbenchSessionOperations['stableOpenRuntimeTask']>
     ) => read().stableOpenRuntimeTask(...args),
+    retryIssuePermissions: address => read().retryIssuePermissions(address),
     stableSearchRuntimeWork: (
       ...args: Parameters<WorkbenchSessionOperations['stableSearchRuntimeWork']>
     ) => read().stableSearchRuntimeWork(...args),

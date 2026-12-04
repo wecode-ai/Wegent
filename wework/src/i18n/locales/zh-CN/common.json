@@ -4531,6 +4531,7 @@
     "diagram_retry": "重试",
     "plugin_python_temporary": "插件临时使用本机 Python {{version}}，托管环境继续准备。",
     "runtime_task_load_failed": "无法加载该任务，请刷新后重试。",
+    "task_permissions_load_failed": "无法读取任务权限。请检查执行设备连接后重试。",
     "plugins_install_authorization_pending": "{{name}} 已安装，可在插件详情中完成授权",
     "plugins_local_sync_network_error": "暂时无法连接服务，请检查网络后重试；已提交的操作会在恢复后继续。",
     "plugins_local_sync_busy": "插件状态仍在同步，请稍后重试。",

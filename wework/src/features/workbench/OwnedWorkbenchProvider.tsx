@@ -967,6 +967,7 @@ export function OwnedWorkbenchProvider({
     stableStartStandaloneChat: startStandaloneChat,
     stableStartNewProjectChat: startNewProjectChat,
     stableOpenRuntimeTask: runtimeTasks.openRuntimeTask,
+    retryIssuePermissions: runtimeTasks.retryIssuePermissions,
     stableSearchRuntimeWork: runtimeTasks.searchRuntimeWork,
     stableSearchRuntimeTranscriptForPane: runtimeTasks.searchRuntimeTranscriptForPane,
 

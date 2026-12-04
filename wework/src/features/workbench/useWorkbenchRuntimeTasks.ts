@@ -98,6 +98,7 @@ export function useWorkbenchRuntimeTasks({
   canNavigate = () => true,
 }: UseWorkbenchRuntimeTasksOptions) {
   const { t } = useTranslation('common')
+  const userId = state.user?.id
   const openedRuntimeTaskKeysRef = useRef<Set<string>>(new Set())
   const issuePermissionReads = useRef(new Map<string, ReturnType<StandInExecutorApi['readTask']>>())
   const openGeneration = useRef(0)
@@ -207,6 +208,86 @@ export function useWorkbenchRuntimeTasks({
     [services.chatStream]
   )
 
+  const isStillOpening = useCallback(
+    (address: RuntimeTaskAddress, generation: number) => {
+      const route = parseRuntimeTaskRoute(
+        stripAppBasePath(window.location.pathname),
+        window.location.search
+      )
+      return (
+        isHeld() &&
+        generation === openGeneration.current &&
+        isCurrentRuntimeTask(address) &&
+        Boolean(route && isSameRuntimeTaskIdentity(address, route))
+      )
+    },
+    [isCurrentRuntimeTask, isHeld]
+  )
+
+  const refreshIssuePermissions = useCallback(
+    async (address: RuntimeTaskAddress, generation: number) => {
+      const applyPermissions = (runtimeHandle: RuntimeTaskAddress['runtimeHandle']) =>
+        reconcileCurrentRuntimeTaskAddress(address, {
+          deviceId: address.deviceId,
+          taskId: address.taskId,
+          runtimeHandle,
+        })
+      try {
+        const api = services.standInApi
+        const result = api
+          ? await readIssuePermissions(api, address, userId, issuePermissionReads.current)
+          : undefined
+        if (!isStillOpening(address, generation)) return
+        const task = result?.task
+        if (
+          !result?.success ||
+          !task ||
+          task.taskId !== address.taskId ||
+          (address.workspacePath && task.workspacePath !== address.workspacePath)
+        ) {
+          throw new Error(t('workbench.runtime_task_load_failed'))
+        }
+        const taskPermissions = task.runtimeHandle?.taskPermissions
+        if (taskPermissions) {
+          applyPermissions({
+            taskPermissions,
+            taskPermissionsSnapshotRevision: task.snapshotRevision,
+          })
+        }
+      } catch (cause) {
+        if (!isStillOpening(address, generation)) return
+        reportStandInError('read_issue_task_permissions', cause, address.deviceId)
+        applyPermissions({ taskPermissionsLoadError: t('workbench.task_permissions_load_failed') })
+      }
+    },
+    [isStillOpening, reconcileCurrentRuntimeTaskAddress, services.standInApi, t, userId]
+  )
+
+  const retryIssuePermissions = useCallback(
+    async (address: RuntimeTaskAddress) => {
+      const currentAddress = getCurrentRuntimeTask()
+      const generation = openGeneration.current
+      if (
+        !currentAddress?.runtimeHandle?.taskPermissionsLoadError ||
+        !isStillOpening(address, generation)
+      ) {
+        return
+      }
+      reconcileCurrentRuntimeTaskAddress(currentAddress, {
+        deviceId: currentAddress.deviceId,
+        taskId: currentAddress.taskId,
+        runtimeHandle: { taskPermissions: null, taskPermissionsLoadError: null },
+      })
+      await refreshIssuePermissions(currentAddress, generation)
+    },
+    [
+      getCurrentRuntimeTask,
+      isStillOpening,
+      reconcileCurrentRuntimeTaskAddress,
+      refreshIssuePermissions,
+    ]
+  )
+
   const openRuntimeTask = useCallback(
     async (
       address: RuntimeTaskAddress,
@@ -221,7 +302,6 @@ export function useWorkbenchRuntimeTasks({
         : (options?.fallbackProject ?? null)
       const listed = findRuntimeTask(state.runtimeWork, address)
       const cached = listed ?? lifecycleStore.getTask(address)?.task
-      const userId = state.user?.id
       const listedOrigin = listed?.runtimeHandle?.origin
       const needsIssuePermissions =
         isAssistantIssueTaskOrigin(listedOrigin) &&
@@ -231,7 +311,11 @@ export function useWorkbenchRuntimeTasks({
       const openingAddress = needsIssuePermissions
         ? {
             ...address,
-            runtimeHandle: { ...address.runtimeHandle, taskPermissions: null },
+            runtimeHandle: {
+              ...address.runtimeHandle,
+              taskPermissions: null,
+              taskPermissionsLoadError: null,
+            },
           }
         : address
 
@@ -245,27 +329,13 @@ export function useWorkbenchRuntimeTasks({
         }
       )
       // Inherited permissions can change at the assistant after opening the conversation.
-      if (listed && !needsIssuePermissions) return
-      const stillOpening = () => {
-        const route = parseRuntimeTaskRoute(
-          stripAppBasePath(window.location.pathname),
-          window.location.search
-        )
-        return (
-          isHeld() &&
-          generation === openGeneration.current &&
-          isCurrentRuntimeTask(address) &&
-          Boolean(route && isSameRuntimeTaskIdentity(address, route))
-        )
+      if (listed) {
+        if (needsIssuePermissions) await refreshIssuePermissions(openingAddress, generation)
+        return
       }
       try {
-        const api = services.standInApi
-        if (listed && !api) return
-        const result =
-          listed && api
-            ? await readIssuePermissions(api, address, userId, issuePermissionReads.current)
-            : await api?.readTask(address.deviceId, address.taskId)
-        if (!stillOpening()) return
+        const result = await services.standInApi?.readTask(address.deviceId, address.taskId)
+        if (!isStillOpening(address, generation)) return
         if (
           !result?.success ||
           !result.task ||
@@ -275,45 +345,25 @@ export function useWorkbenchRuntimeTasks({
           throw new Error(t('workbench.runtime_task_load_failed'))
         }
         const task = result.task
-        if (listed) {
-          const taskPermissions = task.runtimeHandle?.taskPermissions
-          if (!taskPermissions) return
-          openRuntimeTaskView(
-            {
-              ...openingAddress,
-              runtimeHandle: {
-                ...openingAddress.runtimeHandle,
-                taskPermissions,
-                taskPermissionsSnapshotRevision: task.snapshotRevision,
-              },
-            },
-            project
-          )
-          return
-        }
         if (!lifecycleStore.syncRuntimeTask(address, task)) return
         openRuntimeTaskView(taskAddressWithMetadata(address, task), project, { navigate: true })
-      } catch (cause) {
-        if (!stillOpening()) return
-        if (listed) {
-          reportStandInError('read_issue_task_permissions', cause, address.deviceId)
-          return
-        }
+      } catch {
+        if (!isStillOpening(address, generation)) return
         dispatch({ type: 'error_set', error: t('workbench.runtime_task_load_failed') })
       }
     },
     [
       dispatch,
-      isCurrentRuntimeTask,
-      isHeld,
+      isStillOpening,
       lifecycleStore,
       openRuntimeTaskView,
+      refreshIssuePermissions,
       services.standInApi,
       state.projects,
       state.runtimeWork,
-      state.user?.id,
       t,
       ownershipKey,
+      userId,
     ]
   )
 
@@ -682,6 +732,7 @@ export function useWorkbenchRuntimeTasks({
     searchRuntimeTranscriptForPane,
     subscribeRuntimeTaskStream,
     openRuntimeTask,
+    retryIssuePermissions,
     renameRuntimeTask,
     archiveRuntimeTask,
     archiveProjectConversations,

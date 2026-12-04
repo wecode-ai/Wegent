@@ -88,7 +88,7 @@ export interface ProjectChatControls {
   onSessionStartConfirmed?(model: UnifiedModel): void
   selectedModelOptions: ModelOptions
   permissionControls?: ComposerPermissionControls | null
-  permissionError?: { message: string; dismiss(): void }
+  permissionError?: { message: string; dismiss?(): void; retry?(): void }
   isModelSelectionReady?: boolean
   trialTemplates?: PluginPathComponent[]
   trialPluginName?: string
@@ -662,24 +662,38 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
     followUpBehavior,
     isStreaming,
   }
-  const dismissError = controls.permissionError?.dismiss ?? onDismissError
+  const permissionError = controls.permissionError
+  const dismissError = permissionError ? permissionError.dismiss : onDismissError
   const errorBanner = (
     <ComposerErrorBanner
-      error={controls.permissionError?.message ?? error}
+      error={permissionError?.message ?? error}
       action={
-        dismissError && (
+        permissionError?.retry ? (
           <Button
             type="button"
             variant="ghost"
-            size="icon"
-            className="h-11 w-11 shrink-0 text-current md:h-7 md:w-7"
-            aria-label={t('workbench.dismiss_composer_error')}
-            title={t('workbench.dismiss_composer_error')}
-            data-testid="dismiss-chat-input-error"
-            onClick={dismissError}
+            size="sm"
+            className="h-11 shrink-0 text-current md:h-7"
+            data-testid="retry-task-permissions"
+            onClick={permissionError.retry}
           >
-            <X className="h-4 w-4" aria-hidden="true" />
+            {t('workbench.retry')}
           </Button>
+        ) : (
+          dismissError && (
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon"
+              className="h-11 w-11 shrink-0 text-current md:h-7 md:w-7"
+              aria-label={t('workbench.dismiss_composer_error')}
+              title={t('workbench.dismiss_composer_error')}
+              data-testid="dismiss-chat-input-error"
+              onClick={dismissError}
+            >
+              <X className="h-4 w-4" aria-hidden="true" />
+            </Button>
+          )
         )
       }
     />
