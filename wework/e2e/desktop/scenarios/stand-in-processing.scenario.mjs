@@ -118,13 +118,26 @@ export function createDesktopScenario({
     modelResponseTimeoutMs,
     captureScreenshot,
   })
-  async function waitFor(read, ready, timeoutMs, description = 'Expected silent processing state') {
+  async function waitFor(
+    read,
+    ready,
+    timeoutMs,
+    description = 'Expected silent processing state',
+    readTimeoutDiagnostics
+  ) {
     const deadline = Date.now() + timeoutMs
     let latest
     while (Date.now() < deadline) {
       latest = await read()
       if (ready(latest)) return latest
       await new Promise(resolve => setTimeout(resolve, 100))
+    }
+    if (latest == null && readTimeoutDiagnostics) {
+      try {
+        latest = await readTimeoutDiagnostics()
+      } catch (error) {
+        latest = { diagnosticsError: String(error) }
+      }
     }
     assert.fail(`${description}: ${JSON.stringify(latest)}`)
   }
@@ -541,15 +554,15 @@ export function createDesktopScenario({
           const logOffset = (await readFile(issueLog, 'utf8')).length
           const sent = await sendOwnerTurn(method, probe.input, probe.kind, options)
           assert.equal(sent.success, true, `${probe.kind} owner send must succeed`)
+          const readTranscript = () =>
+            rpc(control, 'runtime.tasks.transcript', { taskId, limit: 20 })
           await waitFor(
-            () =>
-              startedOwnerProbes.has(probe.kind)
-                ? rpc(control, 'runtime.tasks.transcript', { taskId, limit: 20 })
-                : null,
+            () => (startedOwnerProbes.has(probe.kind) ? readTranscript() : null),
             transcript =>
               transcript?.messages?.some(message => message.content?.includes(probe.done)),
             modelResponseTimeoutMs,
-            `The ${probe.kind} owner turn must finish its command without approval`
+            `The ${probe.kind} owner turn must finish its command without approval`,
+            readTranscript
           )
           const settled = await waitFor(
             () => rpc(control, 'runtime.tasks.get', { taskId }),
