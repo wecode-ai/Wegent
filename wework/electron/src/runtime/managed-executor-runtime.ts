@@ -24,7 +24,6 @@ export class ManagedExecutorRuntime {
   private readonly ownerToken = randomBytes(32).toString('base64url')
   private readonly process: RuntimeSupervisor
   private ownerSocket: Socket | null = null
-  private started = false
   private stopPromise: Promise<void> | null = null
 
   constructor(private readonly options: ManagedExecutorRuntimeOptions) {
@@ -47,18 +46,23 @@ export class ManagedExecutorRuntime {
       extraPipeCount: process.platform === 'win32' ? 0 : 1,
       name: 'wegent-executor',
       log: { path: managedExecutorLogPath(options) },
-      probe: async (_child, signal) => {
+      probe: async (child, signal) => {
         recordReleaseDiagnostic('executor-probe', { phase: 'authentication-start' }, true)
         await waitForEndpointAuthentication(this.endpoint, this.token, signal)
         recordReleaseDiagnostic('executor-probe', { phase: 'authentication-finish' }, true)
-        this.ownerSocket?.destroy()
         recordReleaseDiagnostic('executor-probe', { phase: 'owner-start' }, true)
-        this.ownerSocket = await connectExecutorSocket(
+        const owner = await connectExecutorSocket(
           this.endpoint,
           this.ownerToken,
           this.options.onEvent ?? (() => undefined),
           signal
         )
+        if (signal.aborted || this.process.current() !== child) {
+          owner.destroy()
+          throw new Error('Executor exited before the owner connection was ready')
+        }
+        this.ownerSocket?.destroy()
+        this.ownerSocket = owner
         recordReleaseDiagnostic('executor-probe', { phase: 'owner-finish' }, true)
       },
     })
@@ -70,7 +74,6 @@ export class ManagedExecutorRuntime {
 
   async start(): Promise<void> {
     await this.process.start()
-    this.started = true
   }
 
   environment(): NodeJS.ProcessEnv {
@@ -98,21 +101,18 @@ export class ManagedExecutorRuntime {
     return this.stopPromise
   }
 
-  private disconnectOwner(): void {
-    this.ownerSocket?.destroy()
-    this.ownerSocket = null
-  }
-
   private async stopOwnedProcess(): Promise<void> {
-    if (process.platform === 'win32' && (this.started || this.ownerSocket)) {
+    const owner = this.ownerSocket
+    this.ownerSocket = null
+    if (process.platform === 'win32' && owner) {
       await this.process.stop({
-        request: () => this.disconnectOwner(),
+        request: () => owner.destroy(),
         // Allow the executor's Job wait and Tokio shutdown budgets to elapse.
         timeoutMs: 10_000,
       })
       return
     }
-    this.disconnectOwner()
+    owner?.destroy()
     await this.process.stop()
     if (process.platform !== 'win32') {
       await rm(this.endpoint, { force: true })
