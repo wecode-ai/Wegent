@@ -1,5 +1,16 @@
-import { access, chmod, mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises'
-import { join, resolve } from 'node:path'
+import {
+  access,
+  chmod,
+  mkdir,
+  readFile,
+  readdir,
+  realpath,
+  rm,
+  symlink,
+  writeFile,
+} from 'node:fs/promises'
+import { createRequire } from 'node:module'
+import { dirname, join, resolve } from 'node:path'
 import semver from 'semver'
 import { hashComponentPath } from './component-update-manager.js'
 import { copyManagedPlugin } from './managed-plugin-files.js'
@@ -397,6 +408,7 @@ async function prepareProfile(options: {
     coreDependenciesAreCurrent &&
     installationBundlesAreCurrent
   ) {
+    await linkConnectionRuntimeDependencies(options.runtime, profileRoot)
     return
   }
 
@@ -472,10 +484,38 @@ async function prepareProfile(options: {
     const failure = results.find(result => result.status === 'rejected')
     if (failure) throw failure.reason
   }
+  await linkConnectionRuntimeDependencies(options.runtime, profileRoot)
   await ensureNodePtySpawnHelpersExecutable(profileRoot)
   await writeFile(join(profileRoot, PROFILE_STAMP), `${JSON.stringify(expectedStamp, null, 2)}\n`, {
     mode: 0o600,
   })
+}
+
+async function linkConnectionRuntimeDependencies(runtime: CoreDshRuntime, profileRoot: string) {
+  const name = '@wegent/dsh-plugin-runtime'
+  const manifest = objectRecord(await readJsonFile(join(runtime.pluginRoots[name], 'package.json')))
+  const dependencies = stringRecord(manifest.dependencies)
+  const require = createRequire(await realpath(runtime.entry))
+  const modules = join(profileRoot, 'node_modules', name, 'node_modules')
+  for (const [dependency, range] of Object.entries(dependencies)) {
+    try {
+      const path = require.resolve(`${dependency}/package.json`)
+      const { version } = objectRecord(await readJsonFile(path))
+      if (typeof version !== 'string' || !semver.satisfies(version, range))
+        throw new Error('Incompatible packaged connection dependency')
+      const source = await realpath(dirname(path))
+      const target = join(modules, dependency)
+      if ((await realpath(target).catch(() => null)) === source) continue
+      await mkdir(dirname(target), { recursive: true, mode: 0o700 })
+      await rm(target, { recursive: true, force: true })
+      await symlink(source, target, process.platform === 'win32' ? 'junction' : 'dir')
+    } catch (error) {
+      console.warn('[wework-connections] could not link packaged worker dependency', {
+        dependency,
+        code: (error as NodeJS.ErrnoException).code,
+      })
+    }
+  }
 }
 
 async function ensureCoreWorkspace(workspacePath: string): Promise<void> {

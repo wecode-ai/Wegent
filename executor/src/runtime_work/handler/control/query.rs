@@ -13,6 +13,20 @@ impl RuntimeWorkRpcHandler {
         context: &ControlContext,
         budget: ReadBudget,
     ) -> Result<crate::runtime_work::reader::RuntimeReader, AppIpcError> {
+        let account = budget
+            .read(
+                "devices",
+                "runtime.account",
+                self.control_account_connection(context),
+            )
+            .await?;
+        if let Some(connection) = account {
+            return crate::runtime_work::reader::RuntimeReader::connect_account(
+                &connection,
+                budget,
+            )
+            .await;
+        }
         let connection = self.backend_connection_snapshot()?.ok_or_else(|| {
             AppIpcError::new(
                 "backend_connection_unavailable",
@@ -119,6 +133,12 @@ impl RuntimeWorkRpcHandler {
             },
         };
         let result = match task_view {
+            Ok(_) if operation != "get_conversation" && reader.enforces_transcript_access() => {
+                reader
+                    .transcript(&device, history_request(&args, &task))
+                    .await
+                    .map(native_message_page)
+            }
             Ok(view) => match self.authorize_remote_view(context, &device, &view).await {
                 Ok(()) if operation == "get_conversation" => Ok(view),
                 Ok(()) => reader
@@ -382,8 +402,9 @@ fn remote_view_cloud_bound(view: &Value) -> bool {
         || view["cloud_project_id"].is_string()
         || origin["cloudProjectId"].is_string()
         || origin["cloud_project_id"].is_string()
-        || origin["projectStore"] == "cloud"
-        || origin["project_store"] == "cloud"
+        || ["projectStore", "project_store"]
+            .iter()
+            .any(|key| matches!(origin[*key].as_str(), Some("backend" | "cloud")))
 }
 fn page(mut items: Vec<Value>, args: &Value) -> Result<Value, AppIpcError> {
     items.sort_by_key(|item| std::cmp::Reverse(key(item)));

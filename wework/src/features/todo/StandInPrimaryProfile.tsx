@@ -73,6 +73,7 @@ interface StandInPrimaryProfileProps {
   devices: DeviceInfo[]
   onSelectDevice(deviceId: string): void
   deviceReadOnly?: boolean
+  inDrawer?: boolean
   initialCalendar?: boolean
   onCalendarViewChange?(open: boolean): void
   onReload?(): void
@@ -107,6 +108,7 @@ function StandInPrimaryProfileEditor({
   devices,
   onSelectDevice,
   deviceReadOnly = false,
+  inDrawer = false,
   initialCalendar = false,
   onCalendarViewChange,
   onReload,
@@ -287,11 +289,13 @@ function StandInPrimaryProfileEditor({
     if (connections && connectionDetailOpen) connectionRef.current?.back()
     else backToSettings()
   }
-  useImperativeHandle(ref, () => ({ requestClose: close, requestLeave }))
+  const requestEscape = view === 'main' ? close : back
+  useImperativeHandle(ref, () => ({ requestClose: close, requestEscape, requestLeave }))
   return (
     <StandInSettingsPanel
       testId="stand-in-primary-profile"
-      onClose={view === 'main' ? close : back}
+      active={!inDrawer}
+      onClose={requestEscape}
       suspended={discard}
       calendarOpen={calendarOpen}
     >
@@ -598,7 +602,7 @@ function StandInPrimaryProfileEditor({
             !(scopeView ? hasConnectionDraft(draft, original, scopeView) : profileDirty)
           }
           cancelLabel={scopeView ? t('standIn.personal.discard') : undefined}
-          onCancel={scopeView ? back : close}
+          onCancel={scopeView ? () => connectionRef.current?.discardScope() : close}
           onSave={() => {
             void savePrimary()
           }}

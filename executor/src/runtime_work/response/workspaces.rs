@@ -7,8 +7,8 @@ use super::super::util::{
     workspace_label,
 };
 use super::{
-    compare_runtime_task_links, git_info_for_workspace, local_task_json, RuntimeTaskLink,
-    RuntimeWorkspaceLink,
+    apply_workspace_git_info, compare_runtime_task_links, git_workspace_info, local_task_json,
+    RuntimeTaskLink, RuntimeWorkspaceLink,
 };
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -106,8 +106,12 @@ pub(crate) fn workspace_response(
             .or_insert_with(|| (Some(workspace), Vec::new()));
     }
 
+    let mut git_by_path = HashMap::new();
     for mut link in links {
-        link.git_info = git_info_for_workspace(link.git_info.take(), &link.workspace_path);
+        let git = git_by_path
+            .entry(link.workspace_path.clone())
+            .or_insert_with_key(|path| git_workspace_info(path));
+        link.git_info = apply_workspace_git_info(link.git_info.take(), git);
         let path = link
             .group_workspace_path
             .clone()

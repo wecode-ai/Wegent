@@ -371,7 +371,7 @@ impl RuntimeWorkRpcHandler {
         if let Some(task_id) = args.get("taskId") {
             intent["taskId"] = task_id.clone();
             return self
-                .continue_role_task(&store, identity, &actor, &mut role, intent, caller_command)
+                .continue_role_task(&store, &actor, &mut role, intent, caller_command, None)
                 .await;
         }
         let id = role_task_id(root, &identity.task_id, request);

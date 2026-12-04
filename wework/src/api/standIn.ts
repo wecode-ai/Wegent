@@ -154,6 +154,7 @@ import {
   publishPersonalStandIn,
   type PersonalStandInSettings,
   type StandInDelegationRoute,
+  type StandInHandlingPolicy,
   type StandInSourceConnection,
   type StandInTaskPermissions,
 } from './personalStandIn'
@@ -338,6 +339,7 @@ export type StandInProjectSettings = WorkspaceStandInSettings & {
   projectId: string
   projectStore: ProjectStore
   userId: number
+  handlingPolicy?: StandInHandlingPolicy
 }
 export type StandInTelemetryFact = {
   [Name in keyof StandInGeneratedEventMap]: {
@@ -451,7 +453,10 @@ export interface StandInExecutorApi {
   ): Promise<void>
   telemetryFacts(userId: number, deviceId: string): Promise<{ items: StandInTelemetryFact[] }>
   acknowledgeTelemetry(userId: number, deviceId: string, ids: string[]): Promise<void>
-  connectionProviders(deviceId: string): Promise<{ items: ConnectionProviderDescriptor[] }>
+  connectionProviders(
+    deviceId: string,
+    options?: { checkAccounts?: boolean; providerId?: string }
+  ): Promise<{ items: ConnectionProviderDescriptor[] }>
   connectionReadiness(
     deviceId: string,
     providerId: string,
@@ -771,7 +776,8 @@ export function createStandInExecutorApi(
     acknowledgeTelemetry: async (userId, deviceId, ids) => {
       await request('runtime.stand_in.telemetry.ack', { userId, ids }, deviceId)
     },
-    connectionProviders: deviceId => request('runtime.connections.catalog', {}, deviceId),
+    connectionProviders: (deviceId, options) =>
+      request('runtime.connections.catalog', options ?? {}, deviceId),
     connectionReadiness: (deviceId, providerId, profile, sources) =>
       request(
         'runtime.connections.readiness',
@@ -1059,6 +1065,7 @@ export function createStandInExecutorApi(
         {
           userId,
           settings: configuration,
+          ...(change?.kind === 'delete' ? { deleteRoleId: change.roleId } : {}),
           ...(change?.copyTeamPrompt !== undefined
             ? { copyTeamPrompt: change.copyTeamPrompt }
             : {}),

@@ -114,4 +114,5 @@ export async function verifyAssistantTeamCreation(control, rpc, settings, captur
   assert.equal(await control.command('getValue', select('stand-in-prompt')), editedPrompt)
   await captureScreenshot(control, 'assistant-copied-team-saved.png')
   await click('stand-in-close')
+  return updated
 }

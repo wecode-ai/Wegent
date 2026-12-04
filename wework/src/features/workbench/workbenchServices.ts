@@ -91,6 +91,7 @@ export interface LocalProjectMigrationSnapshot {
   migration_fingerprint: string | null
 }
 export type LocalProjectSpaceApi = DeliveryApi & {
+  subscribeMyWorkChanges?(listener: () => void): () => void
   adoptPersonalTeam?(
     userId: number,
     projectId: string,
@@ -194,6 +195,7 @@ export interface LocalParticipationIdentity {
 }
 
 export interface WorkbenchServices {
+  temporaryConnectionApprovalApi?: import('@/api/backend/temporaryConnectionApproval').TemporaryConnectionApprovalApi
   localParticipationIdentity?: LocalParticipationIdentity
   issueHumanRequestsApi?: import('@/api/issueHumanRequests').IssueHumanRequestsApi
   localIssueHumanRequestsApi?: import('@/api/issueHumanRequests').IssueHumanRequestsApi

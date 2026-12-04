@@ -11,7 +11,6 @@ import {
 } from './pendingRuntimeTaskArchives'
 import { SidebarConnectionEventStatus } from './SidebarConnectionEventStatus'
 
-import { CompositedSpinner } from '@/components/common/CompositedSpinner'
 import { TextInputDialog } from '@/components/common/TextInputDialog'
 import {
   AlarmClock,
@@ -651,24 +650,21 @@ export const RuntimeTaskRow = memo(function RuntimeTaskRow({
                     }
                     className="flex h-[30px] w-[30px] items-center justify-center"
                   >
-                    {hasActiveGoal ? (
-                      <span
-                        data-testid={`runtime-local-task-goal-dot-${task.taskId}`}
-                        className="relative flex h-4 w-4 items-center justify-center text-[rgb(var(--color-sidebar-text-muted))]"
-                        aria-hidden="true"
-                      >
-                        <CompositedSpinner icon={Loader2} className="absolute inset-0 h-4 w-4" />
+                    <span
+                      data-testid={
+                        hasActiveGoal ? `runtime-local-task-goal-dot-${task.taskId}` : undefined
+                      }
+                      className="relative h-4 w-4 text-[rgb(var(--color-sidebar-text-muted))]"
+                      aria-hidden="true"
+                    >
+                      <Loader2 className="h-full w-full" />
+                      {hasActiveGoal && (
                         <span
                           data-testid={`runtime-local-task-goal-center-${task.taskId}`}
-                          className="h-1 w-1 rounded-full bg-current"
+                          className="absolute inset-0 m-auto h-1 w-1 rounded-full bg-current"
                         />
-                      </span>
-                    ) : (
-                      <CompositedSpinner
-                        icon={Loader2}
-                        className="h-4 w-4 text-[rgb(var(--color-sidebar-text-muted))]"
-                      />
-                    )}
+                      )}
+                    </span>
                   </span>
                 ) : unread ? (
                   <span

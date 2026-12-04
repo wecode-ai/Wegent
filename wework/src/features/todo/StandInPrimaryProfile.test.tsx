@@ -441,3 +441,35 @@ test('saving edits to a referenced Team requires explicit copy confirmation', as
     true
   )
 })
+
+test('saving a connection scope notifies parent and warns when other role edits remain unsaved', async () => {
+  const role = newStandInRole('device', 'default')
+  const { props } = standInOverviewFixture([
+    {
+      ...role,
+      name: 'Saved role',
+      enabled: true,
+      collaboration: { ...role.collaboration, enabled: true },
+    },
+  ])
+  const onScopeSaved = vi.fn()
+  render(
+    <StandInSettingsPage
+      {...props}
+      initialProfileId={role.id}
+      initialDeviceId={role.executionDeviceId}
+      onScopeSaved={onScopeSaved}
+    />
+  )
+  fireEvent.change(await screen.findByTestId('stand-in-role-name'), {
+    target: { value: 'Unsaved renamed role' },
+  })
+  fireEvent.click(screen.getByTestId('stand-in-connections-open'))
+  fireEvent.click(await screen.findByTestId('stand-in-add-projects-connection'))
+  fireEvent.click(await screen.findByTestId('stand-in-project-add-scope'))
+  fireEvent.click(await screen.findByTestId('stand-in-all-projects'))
+  fireEvent.click(screen.getByTestId('stand-in-save'))
+
+  await waitFor(() => expect(onScopeSaved).toHaveBeenCalledTimes(1))
+  expect(screen.getByTestId('stand-in-saved')).toHaveTextContent('接收范围已保存，其他修改仍需保存')
+})

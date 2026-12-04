@@ -46,6 +46,19 @@ class _AgentBuilder:
 
 
 @pytest.mark.asyncio
+async def test_connector_continuation_tracks_other_tools_as_soon_as_they_start():
+    builder = SimpleNamespace(tool_registry={}, all_tools=[])
+    handler = create_tool_event_handler(_State(), AsyncMock(), builder)
+
+    handler("tool_start", {"name": "load_skill", "run_id": "load"})
+    assert not handler.started_non_skill_tool
+
+    handler("tool_start", {"name": "publish_document", "run_id": "publish"})
+    assert handler.started_non_skill_tool
+    await handler.wait_pending()
+
+
+@pytest.mark.asyncio
 async def test_card_result_stores_block_without_tool_name_coupling():
     emitter = AsyncMock()
     tool = SimpleNamespace(

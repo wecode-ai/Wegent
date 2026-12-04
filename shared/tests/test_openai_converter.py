@@ -46,7 +46,40 @@ def test_resource_owner_and_namespace_survive_both_wire_formats():
     assert restored.team_owner == owner
     assert restored.team_namespace == "wecode-ai/design"
     assert ExecutionRequest.from_dict(request.to_dict()).team_owner == owner
+
+
+def test_connector_authorization_survives_chat_shell_dispatch():
+    actions = [
+        {
+            "slug": "dingtalk_docs",
+            "name": "钉钉文档",
+            "preflight": True,
+            "provider_skills": ["dingtalk-docs"],
+            "personal_skills": ["dingtalk-docs"],
+        }
+    ]
+    request = ExecutionRequest(connector_authorization=actions)
+    wire = OpenAIRequestConverter.from_execution_request(request)
+    restored = OpenAIRequestConverter.to_execution_request(wire)
+
+    assert restored.connector_authorization == actions
     assert ExecutionRequest().team_owner == {}
+
+
+@pytest.mark.parametrize(
+    "actions",
+    [1, "docs", {"slug": "docs"}, [{"slug": "docs", "provider_skills": 1}]],
+)
+def test_chat_shell_ignores_malformed_connector_authorization(actions: object):
+    restored = OpenAIRequestConverter.to_execution_request(
+        {
+            "model": "test",
+            "input": "hello",
+            "metadata": {"connector_authorization": actions},
+        }
+    )
+
+    assert restored.connector_authorization == []
 
 
 def test_legacy_session_bindings_round_trip_without_seeding_inherited_sessions():

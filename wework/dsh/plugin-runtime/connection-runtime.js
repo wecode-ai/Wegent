@@ -19,7 +19,7 @@ function queryKey({ observationId: _observationId, ...value }) {
 /** Provider execution depends on read capabilities, never on a model session. */
 export function createConnectionRuntime({ dependencies, request, satisfies, beforeRequest }) {
   const registry = new ConnectionRegistry({
-    inventory: () => dependencies.inventory(),
+    inventory: options => dependencies.inventory(options),
     satisfies,
     context: identity =>
       Object.freeze({

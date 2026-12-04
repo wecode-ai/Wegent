@@ -220,8 +220,23 @@ export async function verifyPrimaryDingTalkConnections(control, userId, fixture,
   await captureScreenshot(control, 'connection-projects-custom-issue-triggers.png', panel)
   await control.command('clickWhenEnabled', id('stand-in-connections-back'))
 
+  const accountChecks = async () =>
+    (await fixture.operations()).filter(operation => operation === 'auth-status').length
+  const beforeAccountCheck = await accountChecks()
+  await control.command('waitFor', id('stand-in-add-dingtalk-connection'), {
+    text: '打开后检查账号',
+  })
+  assert.equal(
+    await accountChecks(),
+    beforeAccountCheck,
+    'Opening the connection directory must not check the DingTalk account'
+  )
   await enterSource(control, 'dingtalk')
   await control.command('waitFor', dingtalk('connections'))
+  assert.ok(
+    (await accountChecks()) > beforeAccountCheck,
+    'Opening DingTalk must check the actual account'
+  )
   const beforeGroup = (await load()).primary
   await control.command('clickWhenEnabled', dingtalk('add-scope'))
   await captureScreenshot(control, 'connection-dingtalk-choose-scope.png', panel)
@@ -234,9 +249,28 @@ export async function verifyPrimaryDingTalkConnections(control, userId, fixture,
   await control.command('waitFor', id('stand-in-primary-cancel'), { text: '放弃', enabled: true })
   await captureScreenshot(control, 'connection-dingtalk-all-groups-before-discard.png', panel)
   await control.command('clickWhenEnabled', id('stand-in-connections-back'))
+  await control.command('waitFor', id('stand-in-scope-keep-editing'))
+  await control.command('clickWhenEnabled', id('stand-in-scope-keep-editing'))
+  await control.command('waitFor', id('stand-in-primary-save'), {
+    text: '保存接收范围',
+    enabled: true,
+  })
+  await control.command('clickWhenEnabled', id('stand-in-connections-back'))
+  await control.command('clickWhenEnabled', id('stand-in-scope-discard'))
   await control.command('waitFor', dingtalk('add-scope'))
   await control.command('waitFor', dingtalk('open-scope-group-*'), { visible: false })
   assert.deepEqual((await load()).primary, beforeGroup, 'Back discards the new all-groups scope')
+  await control.command('clickWhenEnabled', dingtalk('add-scope'))
+  await control.command('clickWhenEnabled', dingtalk('kind-group'))
+  await control.command('clickWhenEnabled', dingtalk('choose-all'))
+  await control.command('clickWhenEnabled', id('stand-in-primary-cancel'))
+  await control.command('waitFor', dingtalk('add-scope'))
+  await control.command('waitFor', id('stand-in-scope-discard'), { visible: false })
+  assert.deepEqual(
+    (await load()).primary,
+    beforeGroup,
+    'Explicit Discard button leaves the scope directly without double-confirming'
+  )
   await control.command('clickWhenEnabled', dingtalk('add-scope'))
   await control.command('clickWhenEnabled', dingtalk('kind-group'))
   await control.command('waitFor', dingtalk('query'), { visible: false })
@@ -250,11 +284,23 @@ export async function verifyPrimaryDingTalkConnections(control, userId, fixture,
   await saveScope(control, dingtalk('add-scope'))
   const savedGroup = dingtalk('open-scope-group-scoped-group')
   await control.command('waitFor', savedGroup)
+  assert.deepEqual(
+    selectedSources((await load()).primary).find(row => row.id === 'scoped-group')?.policy,
+    {
+      automatic: true,
+      immediate: true,
+      askBeforeAct: true,
+    }
+  )
   await control.command('clickWhenEnabled', dingtalk('add-scope'))
   await control.command('clickWhenEnabled', dingtalk('kind-direct'))
   await control.command('clickWhenEnabled', dingtalk('choose-all'))
   await saveScope(control, dingtalk('add-scope'))
   await control.command('waitFor', dingtalk('open-scope-direct-*'))
+  assert.equal(
+    selectedSources((await load()).primary).find(row => row.kind === 'direct')?.policy.immediate,
+    true
+  )
   await captureScreenshot(control, 'connection-dingtalk-group-and-all-private.png', panel)
   const beforeRemoval = (await load()).primary
   await control.command('clickWhenEnabled', dingtalk('open-scope-group-scoped-group-remove'))
@@ -307,10 +353,15 @@ export async function verifyPrimaryDingTalkConnections(control, userId, fixture,
   await captureScreenshot(control, 'connection-dingtalk-all-messages.png', panel)
   await save(control)
   const all = selectedSources((await load()).primary)
-  assert.deepEqual(all.map(row => [row.kind, row.id, row.scope, row.policy.askBeforeAct]).sort(), [
-    ['direct', '*', 'all', true],
-    ['group', '*', 'all', true],
-  ])
+  assert.deepEqual(
+    all
+      .map(row => [row.kind, row.id, row.scope, row.policy.immediate, row.policy.askBeforeAct])
+      .sort(),
+    [
+      ['direct', '*', 'all', true, true],
+      ['group', '*', 'all', true, true],
+    ]
+  )
   assert.equal(all.find(row => row.kind === 'group').collectionKey, 'all-messages')
   assert.equal(new Set(all.map(row => row.profile)).size, 1)
 

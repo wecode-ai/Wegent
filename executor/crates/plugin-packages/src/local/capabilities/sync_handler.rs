@@ -205,6 +205,7 @@ where
                     &mut manifest,
                     preparation_lease.clone(),
                     sync_guard.clone(),
+                    &mut activation,
                 )
                 .await,
             );
@@ -342,9 +343,10 @@ where
         manifest: &mut Value,
         lease: std::sync::Arc<plugin_preparation::PreparationLease>,
         publication: Arc<tokio::sync::OwnedMutexGuard<()>>,
+        activation: &mut activation_revision::ActivationRevision<'_>,
     ) -> Value {
         match self
-            .try_sync_plugin(spec, manifest, lease, publication)
+            .try_sync_plugin(spec, manifest, lease, publication, activation)
             .await
         {
             Ok(()) if manifest["plugins"][&spec.key]["materialization"] == "author_source" => {
@@ -385,6 +387,7 @@ where
         manifest: &mut Value,
         lease: std::sync::Arc<plugin_preparation::PreparationLease>,
         publication: Arc<tokio::sync::OwnedMutexGuard<()>>,
+        activation: &mut activation_revision::ActivationRevision<'_>,
     ) -> Result<(), PluginSyncFailure> {
         let mut prepared = self
             .prepare_plugin(spec, manifest, lease, Some(publication))
@@ -394,9 +397,51 @@ where
             .lock_active()
             .map_err(PluginSyncFailure::runtime_metadata)?;
         if !prepared.unchanged {
-            prepared.publish(&self.store, manifest)?;
+            self.commit_prepared_installation(&mut prepared, manifest, activation)?;
         }
         Ok(())
+    }
+
+    pub(super) fn commit_prepared_installation(
+        &self,
+        prepared: &mut plugin_preparation::PreparedPlugin,
+        manifest: &mut Value,
+        activation: &mut activation_revision::ActivationRevision<'_>,
+    ) -> Result<(), PluginSyncFailure> {
+        let key = prepared.spec.key.clone();
+        let previous = &manifest["plugins"][&key];
+        if !prepared.spec.connection_bundle
+            || previous.is_null()
+            || previous["connection_bundle"] == true
+        {
+            return prepared.publish(&self.store, manifest);
+        }
+        if previous["managed"] != true {
+            return Err(PluginSyncFailure::runtime_metadata(
+                CapabilitySyncError::invalid_payload("Refusing to replace an unmanaged plugin"),
+            ));
+        }
+        // Prepare the replacement before removing any native registration.
+        let mut replacement = json!({});
+        prepared.publish(&self.store, &mut replacement)?;
+        let next = ensure_object_field(&mut replacement, "plugins")
+            .remove(&key)
+            .expect("connection package publication produces a manifest entry");
+        let desired = manifest["plugins"]
+            .as_object()
+            .into_iter()
+            .flatten()
+            .filter(|(other_key, item)| *other_key != &key && item["connection_bundle"] != true)
+            .map(|(other_key, _)| other_key.clone())
+            .collect();
+        self.remove_managed_plugins(
+            vec![(key.clone(), previous.clone())],
+            &desired,
+            manifest,
+            activation,
+            Some((key, next)),
+        )
+        .map_err(PluginSyncFailure::runtime_metadata)
     }
 
     pub(super) fn remove_stale_managed_skills(
@@ -454,7 +499,7 @@ where
             return Ok(());
         }
 
-        self.remove_managed_plugins(stale, desired, manifest, activation)
+        self.remove_managed_plugins(stale, desired, manifest, activation, None)
     }
 
     pub(super) fn remove_managed_plugins(
@@ -463,6 +508,7 @@ where
         desired: &BTreeSet<String>,
         manifest: &mut Value,
         activation: &mut activation_revision::ActivationRevision<'_>,
+        replacement: Option<(String, Value)>,
     ) -> Result<(), CapabilitySyncError> {
         for (key, plugin) in &stale {
             if plugin["materialization"] != "author_source" {
@@ -607,6 +653,9 @@ where
                 &stale_marketplaces,
                 &desired_marketplaces,
             )?;
+            if let Some((key, plugin)) = replacement {
+                ensure_object_field(manifest, "plugins").insert(key, plugin);
+            }
             if self.store.shared_packages || manifest.get("plugin_sync").is_some() {
                 self.store
                     .manifest

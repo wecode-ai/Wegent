@@ -76,22 +76,65 @@ impl RuntimeWorkRpcHandler {
         operation().map_err(reservation_error)
     }
 
-    pub(super) async fn continue_role_task(
+    pub(in crate::runtime_work::handler) async fn continue_remote_primary_task(
         &self,
-        store: &LocalTaskStore,
         identity: &StandInMcpIdentity,
         actor: &RuntimeTaskLink,
-        role: &mut Value,
-        mut input: Value,
+        args: &Value,
         caller_command: Option<&str>,
     ) -> Result<Value, AppIpcError> {
-        let mut branch = input["roleDelegation"].take();
-        let request_root = branch["root"].as_str().ok_or_else(denied)?.to_owned();
-        let id = super::super::stand_in_tasks::required(&input, "taskId")?;
+        use super::super::stand_in_tasks::required;
+        let id = required(args, "taskId")?;
+        let store = LocalTaskStore::open(self.task_store_path.as_ref()).map_err(settings_error)?;
         let saved = store
             .stand_in_role_request(id, identity.user)
             .map_err(settings_error)?
             .ok_or_else(denied)?;
+        let intent = &saved["intent"];
+        if intent["roleId"] != "@primary"
+            || intent["sourceRoute"].is_null()
+            || !matches_delegation_command(actor, caller_command, true)
+        {
+            return Err(denied());
+        }
+        let mut role = json!({"id":"@primary","executionDeviceId":intent["targetDevice"]});
+        let message = required(args, "message")?;
+        let input = json!({
+            "taskId":id, "roleDelegation":delegation_metadata(actor, "@owner", "@primary")?,
+            "requestId":required(args, "requestId")?, "message":message, "requestBrief":message,
+        });
+        let mut result = self
+            .continue_role_task(&store, actor, &mut role, input, caller_command, Some(saved))
+            .await?;
+        if let Some(device) = result["deviceId"].as_str() {
+            result["conversationId"] = json!(crate::workbench_control::conversation_id(device, id));
+        }
+        Ok(result)
+    }
+
+    pub(super) async fn continue_role_task(
+        &self,
+        store: &LocalTaskStore,
+        actor: &RuntimeTaskLink,
+        role: &mut Value,
+        mut input: Value,
+        caller_command: Option<&str>,
+        saved: Option<Value>,
+    ) -> Result<Value, AppIpcError> {
+        let user = actor.runtime_handle["origin"]["userId"]
+            .as_i64()
+            .ok_or_else(denied)?;
+        let source = actor.local_task_id.as_str();
+        let mut branch = input["roleDelegation"].take();
+        let request_root = branch["root"].as_str().ok_or_else(denied)?.to_owned();
+        let id = super::super::stand_in_tasks::required(&input, "taskId")?;
+        let saved = match saved {
+            Some(row) => row,
+            None => store
+                .stand_in_role_request(id, user)
+                .map_err(settings_error)?
+                .ok_or_else(denied)?,
+        };
         let mut intent = saved["intent"].clone();
         // An explicit owner message may select an older task. The task's original
         // group still owns its ancestry, dependencies, cancellation and routing.
@@ -102,7 +145,7 @@ impl RuntimeWorkRpcHandler {
         }
         branch["root"] = json!(task_root);
         if intent["roleDelegation"] != branch
-            || intent["sourceTaskId"] != identity.task_id
+            || intent["sourceTaskId"] != source
             || intent["sourceDevice"] != self.device_id
             || intent["roleId"] != role["id"]
         {
@@ -117,6 +160,10 @@ impl RuntimeWorkRpcHandler {
         intent["followupRequestId"] = input["requestId"].clone();
         intent["requestBrief"] = input["requestBrief"].clone();
         intent["message"] = input["message"].clone();
+        if role["id"] == "@primary" {
+            intent["followupOwnerRequest"] =
+                actor.runtime_handle["executionRequest"][OWNER].clone();
+        }
         if input["dependsOn"].is_null() {
             intent
                 .as_object_mut()
@@ -128,15 +175,14 @@ impl RuntimeWorkRpcHandler {
 
         if !intent["sourceRoute"].is_null() {
             let connection = self.require_runtime_connection()?;
-            if Self::connected_runtime_user(&connection).await? != identity.user
+            if Self::connected_runtime_user(&connection).await? != user
                 || intent["backendUrl"] != connection.backend_url
                 || intent["sourceRoute"] != self.cloud_device_id()?
             {
                 return Err(denied());
             }
         }
-        let lookup =
-            || store.replayed_stand_in_role_followup(id, identity.user, &request_root, &intent);
+        let lookup = || store.replayed_stand_in_role_followup(id, user, &request_root, &intent);
         // A cross-request replay can bind the old receipt to this new request.
         let replay = if later_message {
             self.with_current_delegation_command(actor, caller_command, later_message, lookup)
@@ -145,13 +191,13 @@ impl RuntimeWorkRpcHandler {
             lookup().map_err(reservation_error)?
         };
         if let Some(previous) = replay {
-            return Ok(self.role_submission_response(identity.user, id, &previous, true));
+            return Ok(self.role_submission_response(user, id, &previous, true));
         }
         let attempt = saved["attempt"].as_u64().unwrap_or(0);
         let next = attempt.checked_add(1).ok_or_else(denied)?;
         if intent["sourceRoute"].is_null() {
             let link = self.local_task_link(id).ok_or_else(denied)?;
-            self.validate_role_attempt_start(Some(&link), &intent, identity.user, next, false)?;
+            self.validate_role_attempt_start(Some(&link), &intent, user, next, false)?;
             if role_attempt(&link) != attempt {
                 return Err(AppIpcError::new(
                     "conflict",
@@ -164,25 +210,19 @@ impl RuntimeWorkRpcHandler {
             // The parent queue can accept the result before the relay records its receipt.
             let receipt = role_result_receipt(&saved["pendingResult"])?;
             if self
-                .parent_role_result_receipt(&identity.task_id, identity.user, receipt)
+                .parent_role_result_receipt(source, user, receipt)
                 .await?
                 .is_some()
             {
                 store
-                    .record_remote_stand_in_role_result(
-                        id,
-                        identity.user,
-                        attempt,
-                        "done",
-                        Some(receipt),
-                    )
+                    .record_remote_stand_in_role_result(id, user, attempt, "done", Some(receipt))
                     .map_err(settings_error)?;
             }
         }
         let prepared = if intent["sourceRoute"].is_null() && intent["dependsOn"].is_null() {
             role["handlingPolicy"] = json!({"automatic":true,"askBeforeAct":true});
             let delegation = json!({
-                "userId":identity.user,"sourceTaskId":identity.task_id,
+                "userId":user,"sourceTaskId":source,
                 "askBeforeAct":true,"readSources":[],"roleDelegation":branch,
                 "roleDirectory":actor.runtime_handle["executionRequest"]["standInDelegation"]["roleDirectory"],
                 "attempt":next,"followupRequestId":intent["followupRequestId"],"retrying":false
@@ -199,7 +239,7 @@ impl RuntimeWorkRpcHandler {
             .with_current_delegation_command(actor, caller_command, later_message, || {
                 store.continue_stand_in_role_request(
                     id,
-                    identity.user,
+                    user,
                     &request_root,
                     &intent,
                     Some(attempt),
@@ -212,13 +252,13 @@ impl RuntimeWorkRpcHandler {
                 .await
             {
                 Ok(_) => store
-                    .record_stand_in_role_task_address(id, identity.user, next, &self.device_id)
+                    .record_stand_in_role_task_address(id, user, next, &self.device_id)
                     .map_err(settings_error)?,
                 Err(error) => {
                     store
                         .record_stand_in_role_route_failure(
                             id,
-                            identity.user,
+                            user,
                             next,
                             &error.code,
                             retryable_role_dispatch(&error.code),
@@ -228,7 +268,7 @@ impl RuntimeWorkRpcHandler {
                 }
             }
         }
-        Ok(self.role_submission_response(identity.user, id, &row, replayed))
+        Ok(self.role_submission_response(user, id, &row, replayed))
     }
 
     pub(in crate::runtime_work::handler) fn role_submission_response(
