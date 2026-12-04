@@ -4,6 +4,7 @@ import { createWorkbenchHomeScenario } from '../modules/workbench-home.mjs'
 import { verifyCustomModelOutputBudget } from '../modules/custom-model-output-budget.mjs'
 import { DEFAULT_STEP_TIMEOUT_MS } from '../modules/shared.mjs'
 import { waitForValue } from '../modules/workspace-agent-setup.mjs'
+import { createNativeContentImportScenario } from '../modules/native-content-import.mjs'
 
 const WORKBENCH_READY_TIMEOUT_MS = 120_000
 
@@ -119,11 +120,18 @@ async function assertHome(control, mode) {
 
 export async function createDesktopScenario(options) {
   const workbenchHome = createWorkbenchHomeScenario(options)
+  const nativeContentImport = createNativeContentImportScenario(options)
   return {
     ...workbenchHome,
 
+    async prepareApp(context) {
+      await workbenchHome.prepareApp(context)
+      await nativeContentImport.prepare()
+    },
+
     async verify(control) {
       await workbenchHome.verify(control)
+      await nativeContentImport.verify(control)
       await verifyCustomModelOutputBudget(control)
       await openGeneralSettings(control)
       await assertMode(control, 'developer')

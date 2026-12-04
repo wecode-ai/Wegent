@@ -4,6 +4,8 @@
   "scenario": "./scenarios/workbench-mode.scenario.mjs",
   "scenarioOnly": true,
   "paths": [
+    "executor/src/local/codex_home.rs",
+    "wework/e2e/desktop/modules/native-content-import.mjs",
     ".github/actions/prepare-electron-installer-cache/*",
     ".github/scripts/prime-ci-electron-installer-cache.mjs",
     "wework/scripts/lib/electron-installer-cache.mjs"
