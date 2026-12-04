@@ -33,6 +33,19 @@ impl RuntimeWorkRpcHandler {
         let materialized = self
             .control_backend(context, "/runtime-work/materialize", body)
             .await?;
+        if intent["bindProjectSpace"] == true {
+            let binding_id = materialized["projectBindingId"]
+                .as_str()
+                .filter(|id| !id.is_empty())
+                .ok_or_else(|| {
+                    AppIpcError::new(
+                        "invalid_response",
+                        "The Backend did not confirm preparing the project binding",
+                    )
+                })?;
+            intent["projectBindingId"] = json!(binding_id);
+            intent.as_object_mut().unwrap().remove("bindProjectSpace");
+        }
         let mut compiled = materialized["payload"].clone();
         if !compiled.is_object()
             || compiled["taskId"] != intent["taskId"]

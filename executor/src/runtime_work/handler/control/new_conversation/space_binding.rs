@@ -9,6 +9,17 @@ impl RuntimeWorkRpcHandler {
         args: &Value,
         intent: &mut Value,
     ) -> Result<Option<Value>, AppIpcError> {
+        self.prepare_creation_binding(context, args, intent, false)
+            .await
+    }
+
+    pub(super) async fn prepare_creation_binding(
+        &self,
+        context: &ControlContext,
+        args: &Value,
+        intent: &mut Value,
+        use_backend_admission: bool,
+    ) -> Result<Option<Value>, AppIpcError> {
         let Some(space) = args.get("project_space") else {
             return Ok(None);
         };
@@ -17,6 +28,10 @@ impl RuntimeWorkRpcHandler {
             .ok_or_else(|| AppIpcError::new("invalid_creation_options", "Invalid Issue binding"))?;
         let item = space["item_id"].as_str();
         let local_space = space["store"] == "local";
+        let mut binding = space.clone();
+        if space["store"] == "cloud" {
+            binding["store"] = json!("backend");
+        }
         let remote_device = intent["deviceId"] != self.device_id;
         if local_space && remote_device {
             return Err(AppIpcError::new(
@@ -24,9 +39,9 @@ impl RuntimeWorkRpcHandler {
                 "Local project spaces require their local executor",
             ));
         }
-        if remote_device {
-            // The Backend validates and writes the binding as part of remote admission.
-            intent["projectSpace"] = space.clone();
+        if remote_device || (!local_space && use_backend_admission) {
+            // Backend admission validates and writes the binding before either transport.
+            intent["projectSpace"] = binding.clone();
         } else {
             self.control_bind_local_creation(context, intent, project, item, local_space)
                 .await?;
@@ -40,7 +55,7 @@ impl RuntimeWorkRpcHandler {
         if let Some(item) = item {
             intent["origin"]["loopItemId"] = json!(item);
         }
-        Ok(Some(space.clone()))
+        Ok(Some(binding))
     }
 
     async fn control_bind_local_creation(
@@ -119,13 +134,18 @@ impl RuntimeWorkRpcHandler {
                 .unbind_task(device, task, item)
                 .map_err(binding_error)?;
         } else {
+            let path = if binding["bindingId"].is_string() {
+                // The receipt identifies the owner's exact binding even after project access changes.
+                "/v1/runtime-tasks/cloud-context".to_owned()
+            } else {
+                item.map(|item| format!("/v1/loop-items/{}/tasks", segment(item)))
+                    .unwrap_or_else(|| "/v1/runtime-tasks/cloud-context".into())
+            };
             self.control_http(
                 context,
                 reqwest::Method::DELETE,
-                &item
-                    .map(|item| format!("/v1/loop-items/{}/tasks", segment(item)))
-                    .unwrap_or_else(|| "/v1/runtime-tasks/cloud-context".into()),
-                Some(json!({"deviceId":device,"taskId":task})),
+                &path,
+                Some(json!({"deviceId":device,"taskId":task,"bindingId":binding["bindingId"]})),
             )
             .await?;
         }
@@ -149,20 +169,22 @@ mod tests {
     #[tokio::test]
     async fn backend_project_space_sets_origin_and_passes_binding() {
         let handler = RuntimeWorkRpcHandler::new("device", "/bin/false");
-        let mut intent = json!({"deviceId":"remote"});
         let arguments = json!({
             "project_space":{"space_id":"42","item_id":"ISSUE-1","store":"backend"}
         });
-        let binding = handler
-            .control_prepare_creation_binding(&context("caller"), &arguments, &mut intent)
-            .await
-            .unwrap()
-            .unwrap();
-        assert_eq!(binding["space_id"], "42");
-        assert_eq!(intent["cloudProjectId"], "42");
-        assert_eq!(intent["origin"]["type"], "board_task");
-        assert_eq!(intent["origin"]["loopItemId"], "ISSUE-1");
-        assert_eq!(intent["projectSpace"]["store"], "backend");
+        for device in ["device", "remote"] {
+            let mut intent = json!({"deviceId":device});
+            let binding = handler
+                .prepare_creation_binding(&context("caller"), &arguments, &mut intent, true)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(binding["space_id"], "42");
+            assert_eq!(intent["cloudProjectId"], "42");
+            assert_eq!(intent["origin"]["type"], "board_task");
+            assert_eq!(intent["origin"]["loopItemId"], "ISSUE-1");
+            assert_eq!(intent["projectSpace"]["store"], "backend");
+        }
     }
 
     #[tokio::test]

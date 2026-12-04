@@ -561,7 +561,7 @@ fn remote_creation_passes_project_space_to_backend_without_client_binding() {
             let _backend = EnvGuard::set("WEGENT_BACKEND_URL", "");
             let _domain = EnvGuard::set("TASK_API_DOMAIN", "");
             let calls = Arc::new(Mutex::new(Vec::<String>::new()));
-            let reject = Arc::new(AtomicBool::new(false));
+            let reject = Arc::new(Mutex::new(None::<StatusCode>));
             let create_calls = calls.clone();
             let rejected = reject.clone();
             let app = Router::new().route(
@@ -590,8 +590,9 @@ fn remote_creation_passes_project_space_to_backend_without_client_binding() {
                             assert!(body.get("executionRequest").is_none());
                             assert!(body.get("inheritModelConfiguration").is_none());
                             calls.lock().unwrap().push("create".into());
-                            if reject.load(Ordering::SeqCst) {
-                                StatusCode::FORBIDDEN.into_response()
+                            let rejected_status = *reject.lock().unwrap();
+                            if let Some(status) = rejected_status {
+                                status.into_response()
                             } else {
                                 Json(json!({
                                     "accepted":true,
@@ -645,9 +646,9 @@ fn remote_creation_passes_project_space_to_backend_without_client_binding() {
             assert_eq!(changed["payload"]["deviceId"], "target-device");
             assert_eq!(changed["payload"]["taskId"], result["taskId"]);
 
-            reject.store(true, Ordering::SeqCst);
+            *reject.lock().unwrap() = Some(StatusCode::FORBIDDEN);
             let error = handler
-                .control_operation(&ctx, "create_conversation", args)
+                .control_operation(&ctx, "create_conversation", args.clone())
                 .await
                 .unwrap_err();
             assert_eq!(error.code, "backend_request_rejected");
@@ -656,6 +657,22 @@ fn remote_creation_passes_project_space_to_backend_without_client_binding() {
                 event_rx.try_recv(),
                 Err(broadcast::error::TryRecvError::Empty)
             ));
+
+            *reject.lock().unwrap() = Some(StatusCode::CONFLICT);
+            let mut conflict = args;
+            conflict["request_key"] = json!("same-project-creation");
+            let error = handler
+                .control_operation(&ctx, "create_conversation", conflict.clone())
+                .await
+                .unwrap_err();
+            assert_eq!(error.code, "backend_creation_conflict");
+            let repeated = handler
+                .control_operation(&ctx, "create_conversation", conflict)
+                .await
+                .unwrap();
+            assert_eq!(repeated["status"], "unknown");
+            assert_eq!(repeated["duplicate"], true);
+            assert_eq!(*calls.lock().unwrap(), vec!["create", "create", "create"]);
             server.abort();
         });
 }

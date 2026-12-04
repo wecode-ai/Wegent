@@ -184,6 +184,9 @@ class LoopNode(Base):
         ),
         Index("idx_loop_items_project_path", "cloud_project_id", "path"),
         Index("idx_loop_items_assignee_agent_id", "assignee_agent_id"),
+        Index(
+            "idx_loop_items_execution_address", "task_user_id", "task_id", "device_id"
+        ),
         {"mysql_engine": "InnoDB", "mysql_charset": "utf8mb4"},
     )
 

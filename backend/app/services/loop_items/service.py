@@ -121,6 +121,7 @@ from app.services.loop_items.participation import participating_item_filter
 from app.services.loop_items.read_context import LoopItemReadContext
 from app.services.loop_items.task_bindings import (
     active_task_binding_query,
+    creation_task_binding,
     owned_binding_cancellation_targets,
     uncovered_binding_cancellation_targets,
 )
@@ -3464,6 +3465,8 @@ class LoopItemService:
         user_id: int,
         stage_snapshot: dict[str, Any] | None = None,
         commit: bool = True,
+        create_only: bool = False,
+        creation_fingerprint: str | None = None,
     ) -> LoopItemTaskBinding:
         """Bind a trusted Issue execution, optionally to its workflow stage."""
 
@@ -3475,6 +3478,8 @@ class LoopItemService:
             allow_automated_stage=True,
             stage_snapshot=stage_snapshot,
             commit=commit,
+            create_only=create_only,
+            creation_fingerprint=creation_fingerprint,
         )
 
     def _task_binding_issue(
@@ -3518,6 +3523,8 @@ class LoopItemService:
         allow_automated_stage: bool,
         stage_snapshot: dict[str, Any] | None = None,
         commit: bool = True,
+        create_only: bool = False,
+        creation_fingerprint: str | None = None,
     ) -> LoopItemTaskBinding:
         item = self._task_binding_issue(db, item_id, user_id, for_update=True)
         if values.stand_in_conversation_id:
@@ -3540,13 +3547,28 @@ class LoopItemService:
             values.wegent_team_id,
             values.model_selection is not None,
         )
-        bindings = active_task_binding_query(
-            db,
-            user_id=user_id,
-            device_id=values.device_id,
-            task_id=values.task_id,
-            lock=True,
-        ).all()
+        if create_only:
+            existing = self._recover_creation_binding(
+                db,
+                values,
+                user_id,
+                item.cloud_project_id,
+                item_id,
+                creation_fingerprint,
+            )
+            if existing is not None:
+                return existing
+        bindings = (
+            []
+            if create_only
+            else active_task_binding_query(
+                db,
+                user_id=user_id,
+                device_id=values.device_id,
+                task_id=values.task_id,
+                lock=True,
+            ).all()
+        )
         active = bindings[0] if bindings else None
         for duplicate in bindings[1:]:
             duplicate.unlinked_at = self._now()
@@ -3587,6 +3609,11 @@ class LoopItemService:
             linked_at=self._now(),
             metadata_json=_task_binding_metadata(values) or None,
         )
+        if creation_fingerprint:
+            binding.metadata_json = {
+                **(binding.metadata_json or {}),
+                "creation_fingerprint": creation_fingerprint,
+            }
         db.add(binding)
         if item.cloud_project_id:
             self.ensure_collaborator(db, item, user_id, user_id, "task", commit=False)
@@ -3605,18 +3632,30 @@ class LoopItemService:
         user_id: int,
         *,
         commit: bool = True,
+        create_only: bool = False,
+        creation_fingerprint: str | None = None,
     ) -> LoopItemTaskBinding:
         """Associate a runtime Task with a cloud project without choosing a TODO."""
 
         require_cloud_project_role(db, cloud_project_id, user_id, BaseRole.Viewer)
         self._validate_backend_task(db, values.backend_task_id, user_id)
-        bindings = active_task_binding_query(
-            db,
-            user_id=user_id,
-            device_id=values.device_id,
-            task_id=values.task_id,
-            lock=True,
-        ).all()
+        if create_only:
+            existing = self._recover_creation_binding(
+                db, values, user_id, cloud_project_id, None, creation_fingerprint
+            )
+            if existing is not None:
+                return existing
+        bindings = (
+            []
+            if create_only
+            else active_task_binding_query(
+                db,
+                user_id=user_id,
+                device_id=values.device_id,
+                task_id=values.task_id,
+                lock=True,
+            ).all()
+        )
         active = bindings[0] if bindings else None
         for duplicate in bindings[1:]:
             duplicate.unlinked_at = self._now()
@@ -3659,6 +3698,11 @@ class LoopItemService:
             metadata_json=_task_binding_metadata(values, include_workflow_node=False)
             or None,
         )
+        if creation_fingerprint:
+            binding.metadata_json = {
+                **(binding.metadata_json or {}),
+                "creation_fingerprint": creation_fingerprint,
+            }
         db.add(binding)
         if commit:
             db.commit()
@@ -3667,17 +3711,30 @@ class LoopItemService:
             db.flush()
         return binding
 
-    def unbind_runtime_task(
-        self,
+    @staticmethod
+    def _recover_creation_binding(
         db: Session,
-        *,
-        item_id: str | None,
         values: LoopItemTaskBind,
         user_id: int,
-    ) -> None:
-        """Remove a runtime task binding after a failed Backend dispatch."""
-
-        self._unbind_task_bindings(db, values, user_id, item_id=item_id)
+        project_id: str | int | None,
+        item_id: str | None,
+        fingerprint: str | None,
+    ) -> LoopItemTaskBinding | None:
+        existing = creation_task_binding(
+            db, user_id=user_id, device_id=values.device_id, task_id=values.task_id
+        )
+        if existing is None:
+            return None
+        if (
+            fingerprint
+            and (existing.metadata_json or {}).get("creation_fingerprint")
+            == fingerprint
+            and existing.device_id == values.device_id
+            and str(existing.cloud_project_id) == str(project_id)
+            and existing.loop_item_id == item_id
+        ):
+            return existing
+        raise HTTPException(status.HTTP_409_CONFLICT, "Runtime task is already bound")
 
     def find_cloud_context(
         self,
@@ -3733,16 +3790,28 @@ class LoopItemService:
         *,
         item_id: str | None = None,
     ) -> None:
-        query = active_task_binding_query(
-            db,
-            user_id=user_id,
-            device_id=values.device_id,
-            task_id=values.task_id,
-            lock=True,
-        )
-        if item_id is not None:
-            query = query.filter(LoopItemTaskBinding.loop_item_id == item_id)
-        bindings = query.all()
+        if values.binding_id is not None:
+            query = db.query(LoopItemTaskBinding).filter(
+                LoopItemTaskBinding.id == values.binding_id,
+                LoopItemTaskBinding.task_user_id == user_id,
+                LoopItemTaskBinding.device_id == values.device_id,
+                LoopItemTaskBinding.task_id == values.task_id,
+                loop_datetime_is_unset(LoopItemTaskBinding.unlinked_at),
+                loop_datetime_is_unset(LoopItemTaskBinding.deleted_at),
+            )
+            if item_id is not None:
+                query = query.filter(LoopItemTaskBinding.loop_item_id == item_id)
+            binding = query.with_for_update().one_or_none()
+            bindings = [binding] if binding is not None else []
+        else:
+            bindings = active_task_binding_query(
+                db,
+                user_id=user_id,
+                device_id=values.device_id,
+                task_id=values.task_id,
+                item_id=item_id,
+                lock=True,
+            ).all()
         if not bindings:
             return
         now = self._now()

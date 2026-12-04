@@ -1,0 +1,21 @@
+{
+  "revision": "f49df4b74c7d",
+  "parents": [
+    "d91c4a7e2b50"
+  ],
+  "source": "20261205_f49df4b74c7d_index_runtime_binding_address.py",
+  "upgrade": [
+    {
+      "sql": [
+        "CREATE INDEX idx_loop_items_execution_address ON loop_items (task_user_id, task_id, device_id)"
+      ]
+    }
+  ],
+  "downgrade": [
+    {
+      "sql": [
+        "DROP INDEX idx_loop_items_execution_address ON loop_items"
+      ]
+    }
+  ]
+}

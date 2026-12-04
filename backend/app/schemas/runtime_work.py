@@ -1165,6 +1165,19 @@ class RuntimeTaskMaterializeRequest(RuntimeTaskCreateRequest):
     """Native or Team intent compiled for direct local Executor dispatch."""
 
     new_session: bool = Field(default=True, alias="newSession")
+    bind_project_space: bool = Field(
+        default=False, alias="bindProjectSpace", strict=True
+    )
+
+    @model_validator(mode="after")
+    def validate_binding(self) -> "RuntimeTaskMaterializeRequest":
+        if self.bind_project_space and (
+            not self.new_session or self.project_space is None
+        ):
+            raise ValueError(
+                "bindProjectSpace requires a new session with projectSpace"
+            )
+        return self
 
 
 class RuntimeTaskCreatePayload(BaseModel):
@@ -1265,6 +1278,7 @@ class RuntimeTaskMaterializeResponse(BaseModel):
     model_config = ConfigDict(populate_by_name=True)
 
     payload: RuntimeTaskCreatePayload
+    project_binding_id: Optional[str] = Field(default=None, alias="projectBindingId")
     runtime_handle: Optional[dict[str, Any]] = Field(
         default=None,
         alias="runtimeHandle",

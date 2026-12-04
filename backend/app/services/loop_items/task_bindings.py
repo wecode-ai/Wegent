@@ -10,6 +10,7 @@ from sqlalchemy.orm import Query, Session
 from app.models.delivery import LoopItemTaskBinding, loop_datetime_is_unset
 from app.models.loop_item_execution import LoopItemExecution
 from app.services.device.identity import (
+    creation_device_aliases,
     owned_device_aliases,
     resolve_owned_device_alias,
 )
@@ -122,3 +123,36 @@ def active_task_binding_query(
         LoopItemTaskBinding.linked_at.desc(), LoopItemTaskBinding.id.desc()
     )
     return query.with_for_update() if lock else query
+
+
+def creation_task_binding(
+    db: Session, *, user_id: int, device_id: str, task_id: str
+) -> LoopItemTaskBinding | None:
+    """Check a new admission without loading the owner's device catalog."""
+    candidates = (
+        db.query(LoopItemTaskBinding)
+        .filter(
+            LoopItemTaskBinding.task_user_id == user_id,
+            LoopItemTaskBinding.task_id == task_id,
+            loop_datetime_is_unset(LoopItemTaskBinding.unlinked_at),
+            loop_datetime_is_unset(LoopItemTaskBinding.deleted_at),
+        )
+        .order_by(None)
+    )
+    if candidates.with_entities(LoopItemTaskBinding.id).first() is None:
+        return None
+    exact = (
+        candidates.filter(LoopItemTaskBinding.device_id == device_id)
+        .with_for_update()
+        .first()
+    )
+    if exact is not None:
+        return exact
+    # Existing task addresses can predate the canonical device identifier.
+    aliases = creation_device_aliases(db, user_id=user_id, device_id=device_id)
+    return (
+        candidates.filter(LoopItemTaskBinding.device_id.in_(aliases))
+        .order_by(LoopItemTaskBinding.linked_at.desc(), LoopItemTaskBinding.id.desc())
+        .with_for_update()
+        .first()
+    )

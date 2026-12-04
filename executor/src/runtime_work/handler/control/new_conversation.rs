@@ -23,6 +23,8 @@ impl RuntimeWorkRpcHandler {
             .as_str()
             .filter(|value| !value.is_empty())
             .map(str::to_owned);
+        let creation_gate = self.task_send_gate(&format!("control-create:{device}:{task}"));
+        let _guard = creation_gate.lock().await;
         let fingerprint = creation_fingerprint(&device, &args);
         if let Some(key) = request_key.as_deref() {
             if let Some(existing) =
@@ -32,7 +34,7 @@ impl RuntimeWorkRpcHandler {
             }
         }
         let binding_result = self
-            .control_prepare_creation_binding(context, &args, &mut intent)
+            .prepare_creation_binding(context, &args, &mut intent, true)
             .await;
         let binding = match binding_result {
             Ok(binding) => binding,
@@ -44,30 +46,63 @@ impl RuntimeWorkRpcHandler {
             }
         };
         // The Backend owns the binding lifecycle when it dispatches to a remote device.
-        let rollback_binding = if backend_owned {
+        let mut rollback_binding = if backend_owned {
             None
         } else {
-            binding.as_ref()
+            binding
+                .as_ref()
+                .filter(|binding| binding["store"] == "local")
+                .cloned()
         };
+        let binding_requires_receipt = !backend_owned
+            && binding
+                .as_ref()
+                .is_some_and(|space| space["store"] == "backend");
+        if binding_requires_receipt {
+            if let Some(key) = request_key.as_deref() {
+                self.creation_journal_status(&device, key, "binding_pending", None)?;
+            }
+        }
         let result = self
-            .control_dispatch_creation(context, intent, backend_owned)
+            .control_dispatch_creation(
+                context,
+                intent,
+                backend_owned,
+                &mut rollback_binding,
+                request_key.as_deref(),
+            )
             .await;
         let mut result = match result {
             Ok(result) => result,
             Err(error) => {
                 // A transport failure can follow acceptance. Keep the binding inspectable.
-                let rejected = (!backend_owned && self.store.get_task(&task).is_none())
+                let rejected = (!backend_owned
+                    && (!binding_requires_receipt || rollback_binding.is_some())
+                    && self.store.get_task(&task).is_none())
                     || error.code == "backend_request_rejected";
                 if rejected {
                     self.control_discard_creation(
                         context,
-                        rollback_binding,
+                        rollback_binding.as_ref(),
                         &device,
                         &task,
                         request_key.as_deref(),
                     )
                     .await?;
                     return Err(error);
+                }
+                let retry_binding = binding_requires_receipt
+                    && rollback_binding.is_none()
+                    && error.code != "backend_creation_conflict"
+                    && request_key.is_some();
+                if retry_binding {
+                    return Err(AppIpcError::new(
+                        error.code,
+                        format!(
+                            "{}; retry with the same request_key to recover the project binding",
+                            error.message
+                        ),
+                    ));
                 }
                 if let Some(key) = request_key.as_deref() {
                     self.creation_journal_status(&device, key, "unknown", None)?;
@@ -84,7 +119,7 @@ impl RuntimeWorkRpcHandler {
                 ));
             }
         };
-        let response_error = if !result.is_object() {
+        let response_error = if result["accepted"].as_bool().is_none() {
             Some("Invalid creation response")
         } else if result["accepted"] == true
             && (result["taskId"] != task || result["deviceId"] != device)
@@ -93,18 +128,21 @@ impl RuntimeWorkRpcHandler {
         } else {
             None
         };
-        if response_error.is_some() || result["accepted"] == false || result["success"] == false {
+        if let Some(error) = response_error {
+            if let Some(key) = request_key.as_deref() {
+                self.creation_journal_status(&device, key, "unknown", None)?;
+            }
+            return Err(AppIpcError::new("invalid_response", error));
+        }
+        if result["accepted"] == false || result["success"] == false {
             self.control_discard_creation(
                 context,
-                rollback_binding,
+                rollback_binding.as_ref(),
                 &device,
                 &task,
                 request_key.as_deref(),
             )
             .await?;
-        }
-        if let Some(error) = response_error {
-            return Err(AppIpcError::new("invalid_response", error));
         }
         result.as_object_mut().unwrap().remove("runtimeHandle");
         result["conversation_id"] = json!(workbench_control::conversation_id(&device, &task));
@@ -114,9 +152,9 @@ impl RuntimeWorkRpcHandler {
         }
         if result["accepted"] == true && result["success"] != false {
             emit_runtime_work_changed(&self.event_tx, &device, &task);
-        }
-        if let Some(key) = request_key.as_deref() {
-            self.creation_journal_status(&device, key, "accepted", Some(result.clone()))?;
+            if let Some(key) = request_key.as_deref() {
+                self.creation_journal_status(&device, key, "accepted", Some(result.clone()))?;
+            }
         }
         Ok(result)
     }
@@ -126,6 +164,8 @@ impl RuntimeWorkRpcHandler {
         context: &ControlContext,
         mut intent: Value,
         backend_owned: bool,
+        rollback_binding: &mut Option<Value>,
+        request_key: Option<&str>,
     ) -> Result<Value, AppIpcError> {
         if backend_owned {
             let fields = intent.as_object_mut().unwrap();
@@ -143,11 +183,23 @@ impl RuntimeWorkRpcHandler {
             || (intent["origin"]["projectStore"] != "local"
                 && intent["cloudProjectId"].is_string());
         if requires_materialization {
+            if intent["projectSpace"]["store"] == "backend" {
+                intent["bindProjectSpace"] = json!(true);
+            }
             intent = self
                 .control_materialize_local(context, intent, true)
                 .await?;
+            let binding_id = intent.as_object_mut().unwrap().remove("projectBindingId");
+            if let Some(binding_id) = binding_id {
+                let mut binding = intent["projectSpace"].clone();
+                binding["bindingId"] = binding_id;
+                *rollback_binding = Some(binding);
+            }
         }
         let intent = self.compile_creation_intent(intent).await?;
+        if let Some(key) = request_key {
+            self.creation_journal_status(&self.device_id, key, "dispatching", None)?;
+        }
         self.create_task(intent).await
     }
 
@@ -159,11 +211,12 @@ impl RuntimeWorkRpcHandler {
         task: &str,
         request_key: Option<&str>,
     ) -> Result<(), AppIpcError> {
+        self.control_rollback_creation_binding(context, rollback_binding, device, task)
+            .await?;
         if let Some(key) = request_key {
             self.creation_journal_remove(device, key)?;
         }
-        self.control_rollback_creation_binding(context, rollback_binding, device, task)
-            .await
+        Ok(())
     }
 
     async fn control_creation_intent(
@@ -357,6 +410,9 @@ impl RuntimeWorkRpcHandler {
         let Some(existing) = existing else {
             return Ok(None);
         };
+        if existing["status"] == "binding_pending" {
+            return Ok(None);
+        }
         if existing["result"].is_object() {
             let mut result = existing["result"].clone();
             result["duplicate"] = json!(true);
@@ -505,6 +561,21 @@ mod tests {
         assert!(handler
             .creation_journal_begin("device", "task", "request", "different")
             .is_err());
+        handler
+            .creation_journal_status("device", "request", "binding_pending", None)
+            .unwrap();
+        assert!(handler
+            .creation_journal_begin("device", "task", "request", "fingerprint")
+            .unwrap()
+            .is_none());
+        handler
+            .creation_journal_status("device", "request", "dispatching", None)
+            .unwrap();
+        let dispatching = handler
+            .creation_journal_begin("device", "task", "request", "fingerprint")
+            .unwrap()
+            .unwrap();
+        assert_eq!(dispatching["status"], "dispatching");
         handler
             .creation_journal_status(
                 "device",

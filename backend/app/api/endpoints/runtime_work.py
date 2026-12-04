@@ -12,7 +12,6 @@ from app.core.security import (
     RuntimeAccount,
     get_current_user,
     get_model_inference_user,
-    get_runtime_account,
     get_runtime_control_account,
     get_runtime_control_user,
 )
@@ -786,10 +785,19 @@ async def create_runtime_task_endpoint(
 async def materialize_runtime_task_endpoint(
     request: RuntimeTaskMaterializeRequest,
     db: Session = Depends(get_db),
-    account: RuntimeAccount = Depends(get_runtime_account),
+    account: RuntimeAccount = Depends(get_runtime_control_account),
 ):
     """Compile an authorized task for direct dispatch by a local runtime."""
 
+    if (
+        request.bind_project_space
+        and account.via_device_key
+        and not account.via_control_task
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="A personal execution for the connected account is required",
+        )
     compiled = runtime_work_service.materialize_runtime_task_create(
         db=db,
         user_id=account.user.id,
@@ -797,6 +805,9 @@ async def materialize_runtime_task_endpoint(
     )
     return RuntimeTaskMaterializeResponse(
         payload=compiled.payload,
+        projectBindingId=(
+            compiled.project_binding_id if request.bind_project_space else None
+        ),
         runtimeHandle=(
             {"wegentTeam": {"id": compiled.team_id}}
             if compiled.team_id is not None

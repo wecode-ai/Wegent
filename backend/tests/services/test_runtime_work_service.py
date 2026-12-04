@@ -40,8 +40,9 @@ def authorized_issue(test_db, test_user):
     return project, issue
 
 
+@pytest.mark.parametrize("attach_issue", [False, True])
 def test_runtime_creation_binding_is_transactional_for_backend_projects(
-    test_db, test_user, authorized_issue
+    test_db, test_user, authorized_issue, attach_issue
 ):
     from app.schemas.delivery import LoopItemTaskBind
     from app.services import runtime_work_service
@@ -55,15 +56,10 @@ def test_runtime_creation_binding_is_transactional_for_backend_projects(
         executionContext={"runtime": "codex", "workspacePath": "/repo"},
     )
 
-    runtime_work_service._bind_runtime_task_project_space(
-        test_db,
-        test_user.id,
-        SimpleNamespace(
-            store="backend",
-            space_id=str(project.id),
-            item_id=issue.id,
-        ),
-        values,
+    item_id = issue.id if attach_issue else None
+    space = SimpleNamespace(store="backend", space_id=str(project.id), item_id=item_id)
+    binding_id = runtime_work_service._bind_runtime_task_project_space(
+        test_db, test_user.id, space, values
     )
 
     binding = (
@@ -71,15 +67,24 @@ def test_runtime_creation_binding_is_transactional_for_backend_projects(
         .filter(LoopItemTaskBinding.task_id == "runtime-1")
         .one()
     )
-    assert binding.loop_item_id == issue.id
+    assert binding.loop_item_id == item_id
     assert binding.unlinked_at is None
+    with pytest.raises(HTTPException) as exc:
+        runtime_work_service._bind_runtime_task_project_space(
+            test_db, test_user.id, space, values
+        )
+    assert exc.value.status_code == 409
 
-    loop_item_service.unbind_runtime_task(
-        test_db,
-        item_id=issue.id,
-        values=values,
-        user_id=test_user.id,
-    )
+    receipt = values.model_copy(update={"binding_id": binding_id})
+    for owner, address in (
+        (test_user.id + 1, receipt),
+        (test_user.id, receipt.model_copy(update={"device_id": "other-device"})),
+        (test_user.id, receipt.model_copy(update={"task_id": "other-task"})),
+        (test_user.id, receipt.model_copy(update={"binding_id": "another-binding"})),
+    ):
+        loop_item_service.unbind_cloud_context(test_db, address, owner)
+        assert binding.unlinked_at is None
+    loop_item_service.unbind_cloud_context(test_db, receipt, test_user.id)
     test_db.refresh(binding)
     assert binding.unlinked_at is not None
 
@@ -3438,6 +3443,62 @@ def test_materialize_owned_direct_task_without_remote_dispatch(
     dispatch.assert_not_awaited()
 
 
+def test_materialize_cloud_creation_returns_persisted_binding_before_local_dispatch(
+    test_db, test_user, authorized_issue, monkeypatch
+):
+    from app.schemas.runtime_work import RuntimeTaskMaterializeRequest
+    from app.services import runtime_work_service
+
+    project, issue = authorized_issue
+    owned = MagicMock(return_value=object())
+    monkeypatch.setattr(
+        runtime_work_service.device_service, "get_device_by_device_id", owned
+    )
+    dispatch = AsyncMock()
+    monkeypatch.setattr(runtime_work_service.runtime_rpc_service, "call", dispatch)
+    request = RuntimeTaskMaterializeRequest(
+        schemaVersion=2,
+        compileOnDevice=True,
+        bindProjectSpace=True,
+        deviceId="local-device-1",
+        taskId="direct-local-task",
+        workspacePath="/repo",
+        runtime="codex",
+        message="Create for the Issue",
+        modelId="device-owned-model",
+        modelType="runtime",
+        projectSpace={
+            "store": "backend",
+            "space_id": str(project.id),
+            "item_id": issue.id,
+        },
+    )
+    compiled = runtime_work_service.materialize_runtime_task_create(
+        db=test_db, user_id=test_user.id, request=request
+    )
+    assert compiled.project_binding_id
+    binding = test_db.get(LoopItemTaskBinding, compiled.project_binding_id)
+    assert binding.task_id == "direct-local-task"
+    assert binding.device_id == "local-device-1"
+    assert binding.loop_item_id == issue.id
+    recovered = runtime_work_service.materialize_runtime_task_create(
+        db=test_db, user_id=test_user.id, request=request
+    )
+    assert recovered.project_binding_id == compiled.project_binding_id
+    with pytest.raises(HTTPException) as exc:
+        runtime_work_service.materialize_runtime_task_create(
+            db=test_db,
+            user_id=test_user.id,
+            request=request.model_copy(update={"message": "A different request"}),
+        )
+    assert exc.value.status_code == 409
+    assert (
+        test_db.query(LoopItemTaskBinding).filter_by(task_id=binding.task_id).count()
+        == 1
+    )
+    dispatch.assert_not_awaited()
+
+
 def test_materialize_direct_task_rejects_unowned_device(
     test_db, test_user, monkeypatch
 ):
@@ -6367,7 +6428,7 @@ async def test_create_runtime_task_unbinds_when_dispatch_is_rejected(
         "compile_runtime_task_create",
         lambda **kwargs: compiled,
     )
-    bind = Mock()
+    bind = Mock(return_value="binding-1")
     monkeypatch.setattr(
         runtime_work_service,
         "_bind_runtime_task_project_space",
@@ -6376,7 +6437,7 @@ async def test_create_runtime_task_unbinds_when_dispatch_is_rejected(
     unbind = Mock()
     monkeypatch.setattr(
         runtime_work_service.loop_item_service,
-        "unbind_runtime_task",
+        "unbind_cloud_context",
         unbind,
     )
     dispatch = AsyncMock(
@@ -6413,4 +6474,5 @@ async def test_create_runtime_task_unbinds_when_dispatch_is_rejected(
     bind.assert_called_once()
     dispatch.assert_awaited_once()
     unbind.assert_called_once()
+    assert unbind.call_args.kwargs["values"].binding_id == "binding-1"
     assert response.accepted is False

@@ -7,7 +7,7 @@
 from dataclasses import dataclass
 from typing import Any
 
-from sqlalchemy import update
+from sqlalchemy import or_, update
 from sqlalchemy.orm import Query, Session
 
 from app.models.kind import Kind
@@ -168,6 +168,55 @@ def owned_device_aliases(db: Session, *, user_id: int, device_id: str) -> set[st
         if resolved is not None and resolved.id == device.id:
             aliases.add(alias)
     return aliases
+
+
+def creation_device_aliases(db: Session, *, user_id: int, device_id: str) -> set[str]:
+    """Resolve only Device rows that can collide with a creation address."""
+    query = _owned_devices_query(db, user_id)
+    record_id = record_id_from_route(device_id)
+    device = (
+        resolve_owned_device_alias(db, user_id=user_id, device_id=device_id)
+        if record_id is not None
+        else resolve_device_alias(
+            _creation_alias_candidates(query, [device_id]), device_id
+        )
+    )
+    if device is None:
+        return {device_id}
+    legacy_aliases = [
+        alias
+        for alias in device_identity_ids(device)
+        if alias != device_id and record_id_from_route(alias) is None
+    ]
+    candidates = _creation_alias_candidates(query, legacy_aliases)
+    if device_kind_type(device) == DeviceType.APP:
+        legacy_aliases_with_route = {device_id, record_route_id(device)}
+    else:
+        legacy_aliases_with_route = {device_id}
+    return legacy_aliases_with_route | {
+        alias
+        for alias in legacy_aliases
+        if (match := resolve_device_alias(candidates, alias)) and match.id == device.id
+    }
+
+
+def _creation_alias_candidates(query: Query[Kind], aliases: list[str]) -> list[Kind]:
+    # Filter candidates in SQL, then keep the same exact, trimmed identity and
+    # duplicate arbitration used for reads. The filter must also admit legacy
+    # names or identifiers padded with non-space whitespace.
+    spec = Kind.json["spec"]
+    if not aliases:
+        return []
+    columns = (Kind.name, spec["deviceId"].as_string(), spec["appDeviceId"].as_string())
+    return query.filter(
+        or_(
+            *(
+                column.contains(alias, autoescape=True)
+                for alias in aliases
+                for column in columns
+            )
+        )
+    ).all()
 
 
 def same_owned_device(

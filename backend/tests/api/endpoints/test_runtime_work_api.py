@@ -345,6 +345,57 @@ def test_materialize_runtime_task_returns_v2_executor_payload(
     assert request.new_session is new_session
 
 
+def test_materialize_project_binding_requires_personal_control_proof(
+    test_client, test_db, test_user, monkeypatch
+):
+    from app.api.endpoints import runtime_work
+    from app.services.api_key_service import create_api_key_for_remote_device
+    from app.services.auth.task_token import create_task_token
+
+    _, key = create_api_key_for_remote_device(
+        test_db, test_user.id, test_user.user_name
+    )
+    payload = {
+        "deviceId": "device-1",
+        "taskId": "task-1",
+        "runtime": "codex",
+        "message": "Create",
+        "bindProjectSpace": True,
+        "projectSpace": {"space_id": "42", "store": "backend"},
+    }
+    service = MagicMock(
+        return_value=MagicMock(
+            team_id=None,
+            project_binding_id="binding-1",
+            payload={
+                "runtime": "codex",
+                "message": "Create",
+                "title": "Create",
+                "executionRequest": {},
+            },
+        )
+    )
+    monkeypatch.setattr(
+        runtime_work.runtime_work_service, "materialize_runtime_task_create", service
+    )
+
+    endpoint = "/api/runtime-work/materialize"
+    denied = test_client.post(endpoint, headers=_auth_headers(key), json=payload)
+    assert denied.status_code == 403
+    service.assert_not_called()
+    proof = create_task_token(
+        0, 0, test_user.id, test_user.user_name, personal_runtime_control=True
+    )
+    accepted = test_client.post(
+        endpoint,
+        headers={**_auth_headers(key), "X-Wework-Control-Task": proof},
+        json=payload,
+    )
+    assert accepted.status_code == 200
+    assert accepted.json()["projectBindingId"] == "binding-1"
+    service.assert_called_once()
+
+
 def test_upsert_device_workspace_endpoint_returns_mapping(
     test_client,
     test_token,

@@ -461,23 +461,28 @@ impl RuntimeWorkRpcHandler {
         body: Option<Value>,
     ) -> Result<Value, AppIpcError> {
         let connection = self.control_account_connection(context).await?;
+        let creation_admission = path == "/runtime-work/create"
+            || (path == "/runtime-work/materialize"
+                && body
+                    .as_ref()
+                    .is_some_and(|body| body["bindProjectSpace"] == true));
         let proof = connection
             .as_ref()
             .filter(|connection| {
                 connection.auth_token.starts_with("wg-")
                     && !context.use_runtime_backend
                     && method == reqwest::Method::POST
-                    && matches!(
-                        path,
-                        "/runtime-work/create"
-                            | "/runtime-work/send"
-                            | "/runtime-work/transcript"
-                            | "/runtime-work/rename"
-                            | "/runtime-work/archive"
-                            | "/runtime-work/archived-conversations/unarchive"
-                            | "/runtime-work/cancel"
-                            | "/runtime-work/guidance"
-                    )
+                    && (creation_admission
+                        || matches!(
+                            path,
+                            "/runtime-work/send"
+                                | "/runtime-work/transcript"
+                                | "/runtime-work/rename"
+                                | "/runtime-work/archive"
+                                | "/runtime-work/archived-conversations/unarchive"
+                                | "/runtime-work/cancel"
+                                | "/runtime-work/guidance"
+                        ))
             })
             .and(context.request.auth_token.as_deref());
         let (backend, token) = if let Some(connection) = connection {
@@ -545,7 +550,9 @@ impl RuntimeWorkRpcHandler {
             let status = response.status();
             let body = response.text().await.unwrap_or_default();
             let detail = backend_error_detail(&body);
-            let code = if status.is_client_error() && path == "/runtime-work/create" {
+            let code = if creation_admission && status == reqwest::StatusCode::CONFLICT {
+                "backend_creation_conflict"
+            } else if status.is_client_error() && creation_admission {
                 "backend_request_rejected"
             } else if reads_cloud_context
                 && status == reqwest::StatusCode::NOT_FOUND

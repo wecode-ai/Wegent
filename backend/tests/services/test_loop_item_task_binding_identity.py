@@ -19,6 +19,7 @@ from app.models.kind import Kind
 from app.models.user import User
 from app.schemas.delivery import LoopItemTaskBind
 from app.services.loop_items.service import loop_item_service
+from app.services.loop_items.task_bindings import creation_task_binding
 from tests.utils.collaboration import authorize_project
 
 
@@ -131,6 +132,16 @@ def test_binding_reuses_one_owned_device_across_aliases(
     issue, device = issue_device
     aliases = {"record": f"app-record-{device.id}"}
     first = _bind(test_db, issue, test_user, aliases.get(first_alias, first_alias))
+
+    assert (
+        creation_task_binding(
+            test_db,
+            user_id=test_user.id,
+            device_id=aliases.get(second_alias, second_alias),
+            task_id="runtime-task",
+        )
+        == first
+    )
 
     second = _bind(test_db, issue, test_user, aliases.get(second_alias, second_alias))
 
@@ -326,6 +337,16 @@ def test_binding_does_not_merge_an_ambiguous_installation_alias(
     test_db.add(other_installation)
     test_db.commit()
     legacy_binding = _bind(test_db, issue, test_user, "logical-device")
+
+    assert (
+        creation_task_binding(
+            test_db,
+            user_id=test_user.id,
+            device_id=f"app-record-{device.id}",
+            task_id="runtime-task",
+        )
+        is None
+    )
 
     binding = _bind(test_db, issue, test_user, f"app-record-{device.id}")
 

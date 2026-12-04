@@ -182,6 +182,7 @@ class CompiledRuntimeTaskCreate:
     target: RuntimeTaskTarget
     payload: dict[str, Any]
     team_id: Optional[int] = None
+    project_binding_id: Optional[str] = None
 
 
 @dataclass(frozen=True)
@@ -1511,15 +1512,7 @@ async def create_runtime_task(
         request=request,
         allow_personal_runtime_control=True,
     )
-    binding = None
-    if request.project_space is not None:
-        binding = _runtime_task_binding_request(request, compiled)
-        _bind_runtime_task_project_space(
-            db,
-            user_id,
-            request.project_space,
-            binding,
-        )
+    binding = _prepare_runtime_creation_binding(db, user_id, request, compiled)
     try:
         response = await _dispatch_compiled_runtime_task(
             user_id=user_id,
@@ -1528,23 +1521,13 @@ async def create_runtime_task(
         )
     except RuntimeRpcError as exc:
         if binding is not None and exc.code in RUNTIME_BINDING_REJECTED_CODES:
-            loop_item_service.unbind_runtime_task(
-                db,
-                item_id=request.project_space.item_id,
-                values=binding,
-                user_id=user_id,
-            )
+            loop_item_service.unbind_cloud_context(db, values=binding, user_id=user_id)
         raise HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY,
             detail=str(exc),
         ) from exc
     if binding is not None and not response.accepted:
-        loop_item_service.unbind_runtime_task(
-            db,
-            item_id=request.project_space.item_id,
-            values=binding,
-            user_id=user_id,
-        )
+        loop_item_service.unbind_cloud_context(db, values=binding, user_id=user_id)
     return response
 
 
@@ -1582,12 +1565,39 @@ def _runtime_task_binding_request(
     )
 
 
+def _materialization_fingerprint(request: RuntimeTaskCreateRequest) -> str | None:
+    if not isinstance(request, RuntimeTaskMaterializeRequest):
+        return None
+    body = request.model_dump(mode="json")
+    return sha256(json.dumps(body, sort_keys=True).encode()).hexdigest()
+
+
+def _prepare_runtime_creation_binding(
+    db: Session,
+    user_id: int,
+    request: RuntimeTaskCreateRequest,
+    compiled: CompiledRuntimeTaskCreate,
+) -> LoopItemTaskBind | None:
+    if request.project_space is None:
+        return None
+    binding = _runtime_task_binding_request(request, compiled)
+    binding.binding_id = _bind_runtime_task_project_space(
+        db,
+        user_id,
+        request.project_space,
+        binding,
+        _materialization_fingerprint(request),
+    )
+    return binding
+
+
 def _bind_runtime_task_project_space(
     db: Session,
     user_id: int,
     space: RuntimeProjectSpaceBinding,
     values: LoopItemTaskBind,
-) -> None:
+    creation_fingerprint: str | None = None,
+) -> str:
     """Bind the runtime task before dispatch in the creation transaction."""
 
     if space.store != "backend":
@@ -1596,6 +1606,10 @@ def _bind_runtime_task_project_space(
             detail="Backend runtime creation requires a backend project space",
         )
     try:
+        # Both admission transports claim the same owner/device/task identity.
+        # Serialize that owner's claims before checking for an existing binding,
+        # including first writes for which there is no binding row to lock.
+        db.query(User.id).filter(User.id == user_id).with_for_update().one()
         if space.item_id:
             item = loop_item_service.get(db, space.item_id, user_id)
             if str(item.cloud_project_id) != str(space.space_id):
@@ -1603,12 +1617,14 @@ def _bind_runtime_task_project_space(
                     status_code=status.HTTP_403_FORBIDDEN,
                     detail="Issue does not belong to the selected project space",
                 )
-            loop_item_service.bind_execution_task(
+            binding = loop_item_service.bind_execution_task(
                 db,
                 item_id=space.item_id,
                 values=values,
                 user_id=user_id,
                 commit=False,
+                create_only=True,
+                creation_fingerprint=creation_fingerprint,
             )
         else:
             try:
@@ -1618,14 +1634,18 @@ def _bind_runtime_task_project_space(
                     status_code=status.HTTP_400_BAD_REQUEST,
                     detail="Invalid project space",
                 ) from exc
-            loop_item_service.bind_project_task(
+            binding = loop_item_service.bind_project_task(
                 db,
                 project_id,
                 values,
                 user_id,
                 commit=False,
+                create_only=True,
+                creation_fingerprint=creation_fingerprint,
             )
+        binding_id = binding.id
         db.commit()
+        return binding_id
     except Exception:
         db.rollback()
         raise
@@ -1695,14 +1715,23 @@ def materialize_runtime_task_create(
     """Compile the canonical Executor payload without choosing its transport."""
 
     target = _resolve_runtime_task_target(db, user_id, request)
-    if request.wegent_team_id is None:
+    prepare_binding = (
+        isinstance(request, RuntimeTaskMaterializeRequest)
+        and request.bind_project_space
+    )
+    if request.wegent_team_id is None or prepare_binding:
         _ensure_owned_device(db, user_id, target.device_id)
-    return _compile_runtime_task_create(
+    compiled = _compile_runtime_task_create(
         db=db,
         user_id=user_id,
         request=request,
         target=target,
     )
+    if prepare_binding:
+        binding = _prepare_runtime_creation_binding(db, user_id, request, compiled)
+        if binding is not None:
+            compiled = replace(compiled, project_binding_id=binding.binding_id)
+    return compiled
 
 
 def _compile_runtime_task_create(
