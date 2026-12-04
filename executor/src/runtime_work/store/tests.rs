@@ -185,6 +185,33 @@ fn worktree_cleanup_retries_an_unreadable_index_with_the_same_signature() {
 }
 
 #[test]
+fn task_writes_preserve_an_unreadable_or_unsupported_index() {
+    for original in [b"not JSON".as_slice(), b"{\"version\":999}".as_slice()] {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("index.json");
+        fs::write(&path, original).unwrap();
+        let store = RuntimeWorkStore::new(path.clone());
+        let task =
+            RuntimeTaskLink::new_pending("task".into(), "/tmp/worktree".into(), "Task".into());
+
+        store.upsert_task(task.clone());
+        assert!(store.try_upsert_task(task).is_err());
+        assert!(store.try_update_task("task", |_| {}).is_err());
+        assert_eq!(fs::read(&path).unwrap(), original);
+        assert!(!store.task_index_is_readable());
+        assert!(store
+            .with_reclaimable_worktree("unknown", "/tmp/worktree", false, |_| Ok(()))
+            .is_err());
+
+        fs::write(&path, b"{\"version\":1}").unwrap();
+        let task =
+            RuntimeTaskLink::new_pending("task".into(), "/tmp/worktree".into(), "Task".into());
+        store.try_upsert_task(task).unwrap();
+        assert!(store.task_index_is_readable());
+    }
+}
+
+#[test]
 fn failed_store_write_does_not_update_index_signature() {
     let directory = tempfile::tempdir().expect("temporary directory should be created");
     let index_path = directory.path().join("index.json");

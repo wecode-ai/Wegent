@@ -612,7 +612,7 @@ fn persisted_index_requires_migration(index: &PersistedRuntimeWorkIndex) -> bool
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 struct IndexFileSignature {
     len: u64,
-    modified_ms: u128,
+    modified_ns: u128,
 }
 
 struct IndexFileState {
@@ -633,6 +633,7 @@ impl RuntimeWorkStore {
     }
 
     pub fn new(index_path: PathBuf) -> Self {
+        let index_signature = index_file_signature(&index_path);
         let persisted_index = read_persisted_index_from_path(&index_path);
         let readable = persisted_index
             .as_ref()
@@ -640,7 +641,6 @@ impl RuntimeWorkStore {
         let persisted_index = persisted_index.unwrap_or_default();
         let migration_required = persisted_index_requires_migration(&persisted_index);
         let mut index = persisted_index_into_runtime(persisted_index);
-        let index_signature = index_file_signature(&index_path);
         let last_written_payload = (!migration_required)
             .then(|| serialize_index(&mut index).ok())
             .flatten();
@@ -1037,9 +1037,9 @@ impl RuntimeWorkStore {
         local_task_id: &str,
         updater: impl FnOnce(&mut RuntimeTaskLink),
     ) -> io::Result<Option<RuntimeTaskLink>> {
-        self.refresh_index_from_disk_if_changed();
         let poisoned = || io::Error::other("Runtime index lock is poisoned");
         let _write_guard = self.write_lock.lock().map_err(|_| poisoned())?;
+        self.refresh_index_with_write_lock(true);
         let mut index = self.index.lock().map_err(|_| poisoned())?;
         let Some(mut updated) = index.tasks.get(local_task_id).cloned() else {
             return Ok(None);
@@ -1072,7 +1072,7 @@ impl RuntimeWorkStore {
         let written = serialize_index(&mut index)
             .map_err(io::Error::from)
             .and_then(|payload| {
-                atomic_write_file(&self.index_path, &payload)?;
+                self.write_index_payload(&payload)?;
                 Ok(payload)
             });
         let payload = match written {
@@ -1260,7 +1260,7 @@ impl RuntimeWorkStore {
 
         #[cfg(test)]
         self.write_attempts.fetch_add(1, Ordering::Relaxed);
-        if let Err(error) = atomic_write_file(&self.index_path, &payload) {
+        if let Err(error) = self.write_index_payload(&payload) {
             eprintln!(
                 "[runtime-work-store] failed to persist index {}: {error}",
                 self.index_path.display()
@@ -1291,6 +1291,40 @@ impl RuntimeWorkStore {
         let Ok(_write_guard) = self.write_lock.lock() else {
             return;
         };
+        self.refresh_index_with_write_lock(retry_unreadable);
+    }
+
+    // The caller holds write_lock. Recheck the signature at replacement so a
+    // write cannot bless an index we failed to load or overwrite a newer file.
+    fn write_index_payload(&self, payload: &[u8]) -> io::Result<()> {
+        let signature = index_file_signature(&self.index_path);
+        let file = self
+            .index_file
+            .lock()
+            .map_err(|_| io::Error::other("Runtime index lock is poisoned"))?;
+        if file.signature != signature {
+            return Err(io::Error::new(
+                io::ErrorKind::WouldBlock,
+                "Runtime task index changed before persistence",
+            ));
+        }
+        if !file.readable {
+            match fs::symlink_metadata(&self.index_path) {
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(error) => return Err(error),
+                Ok(_) => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "Runtime task index is unreadable or unsupported",
+                    ));
+                }
+            }
+        }
+        drop(file);
+        atomic_write_file(&self.index_path, payload)
+    }
+
+    fn refresh_index_with_write_lock(&self, retry_unreadable: bool) {
         let current_signature = index_file_signature(&self.index_path);
         let needs_refresh = self.index_file.lock().ok().is_some_and(|file| {
             file.signature != current_signature || (retry_unreadable && !file.readable)
@@ -1393,15 +1427,15 @@ fn serialize_index(index: &mut RuntimeWorkIndex) -> Result<Vec<u8>, serde_json::
 
 fn index_file_signature(index_path: &Path) -> Option<IndexFileSignature> {
     let metadata = fs::metadata(index_path).ok()?;
-    let modified_ms = metadata
+    let modified_ns = metadata
         .modified()
         .ok()
         .and_then(|modified| modified.duration_since(UNIX_EPOCH).ok())
-        .map(|duration| duration.as_millis())
+        .map(|duration| duration.as_nanos())
         .unwrap_or_default();
     Some(IndexFileSignature {
         len: metadata.len(),
-        modified_ms,
+        modified_ns,
     })
 }
 
