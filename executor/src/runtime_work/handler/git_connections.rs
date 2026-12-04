@@ -8,6 +8,13 @@ fn valid_receiver_id(id: &str) -> bool {
     id.len() == 64 && id.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
+pub(super) fn is_git_receiver_configuration(path: &str) -> bool {
+    path.strip_prefix(GIT_SUBSCRIPTIONS)
+        .and_then(|path| path.strip_prefix('/'))
+        .and_then(|path| path.strip_suffix("/configuration"))
+        .is_some_and(valid_receiver_id)
+}
+
 pub(super) enum GitBindingChange {
     Existing(Value),
     Takeover(Value),

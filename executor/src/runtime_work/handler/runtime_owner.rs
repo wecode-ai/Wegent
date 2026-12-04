@@ -123,6 +123,24 @@ impl RuntimeWorkRpcHandler {
                     "This assistant share is no longer available",
                 ));
             }
+            if method == reqwest::Method::POST
+                && super::git_connections::is_git_receiver_configuration(path)
+                && matches!(
+                    (status, detail),
+                    (
+                        reqwest::StatusCode::NOT_FOUND,
+                        Some("Git subscription not found")
+                    ) | (
+                        reqwest::StatusCode::CONFLICT,
+                        Some("Subscription binding changed")
+                    ) | (reqwest::StatusCode::GONE, Some("Subscription disconnected"))
+                )
+            {
+                return Err(AppIpcError::new(
+                    "git_binding_changed",
+                    "The Git webhook receiver changed or is no longer connected",
+                ));
+            }
             let version_conflict = method == reqwest::Method::PATCH
                 && status == reqwest::StatusCode::CONFLICT
                 && reason

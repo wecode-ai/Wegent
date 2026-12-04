@@ -138,57 +138,106 @@ it('shows stopped roles assigned to a native alias of the selected Executor', as
   expect(screen.queryByTestId('stand-in-inactive-edit-role-other')).not.toBeInTheDocument()
 })
 
-it('refreshes source readiness until pending intake becomes active', async () => {
-  const cloudAccount = makeAccount('cloud-1')
-  const profile: PersonalStandInSettings = {
-    userId: 1,
-    executionDeviceId: 'cloud-1',
-    version: 1,
-    roles: [],
-    initializingSources: ['Inbox'],
-  }
-  const personalGet = vi.fn<StandInExecutorApi['personalGet']>().mockResolvedValue(profile)
-  const services = {
-    standInApi: { personalGet, binding: makeBindingStore() },
-    personalAssistantAccountApi: { get: async () => cloudAccount },
-    getLocalRuntimeSidebarIdentity: async () => ({ deviceId: 'local' }),
-  } as unknown as WorkbenchServices
-  const source = createStandInInstanceSource({
-    services,
-    api: services.standInApi,
-    ...account,
-    accountMode: true,
-    accountNavigationOnly: true,
-  })
-  vi.useFakeTimers()
-  const unsubscribe = source.subscribe(
-    { account: cloudAccount, active: true, connected: true, devices: [cloudDevice('cloud-1')] },
-    () => {}
-  )
-  try {
-    await vi.advanceTimersByTimeAsync(0)
-    expect(source.getSnapshot().binding?.status).toBe('active')
-    expect(source.getSnapshot().initializingSources).toEqual(['Inbox'])
-    const binding = source.getSnapshot().binding
+it.each(['ready', 'stopped', 'moved', 'moved while offline'] as const)(
+  'refreshes source readiness when the target is %s',
+  async outcome => {
+    const cloudAccount = makeAccount('cloud-1')
+    const profile: PersonalStandInSettings = {
+      userId: 1,
+      executionDeviceId: 'cloud-1',
+      version: 1,
+      roles: [],
+      initializingSources: ['Inbox'],
+    }
+    const personalGet = vi.fn<StandInExecutorApi['personalGet']>().mockResolvedValue(profile)
+    const getAccount = vi.fn().mockResolvedValue(cloudAccount)
+    const bindingApi = makeBindingStore()
+    const services = {
+      standInApi: { personalGet, binding: bindingApi },
+      personalAssistantAccountApi: { get: getAccount },
+      getLocalRuntimeSidebarIdentity: async () => ({ deviceId: 'local' }),
+    } as unknown as WorkbenchServices
+    const source = createStandInInstanceSource({
+      services,
+      api: services.standInApi,
+      ...account,
+      accountMode: true,
+      accountNavigationOnly: true,
+    })
+    vi.useFakeTimers()
+    const unsubscribe = source.subscribe(
+      {
+        account: cloudAccount,
+        active: true,
+        connected: true,
+        devices: [cloudDevice('cloud-1'), cloudDevice('cloud-2')],
+      },
+      () => {}
+    )
+    try {
+      await vi.advanceTimersByTimeAsync(0)
+      expect(source.getSnapshot().binding?.status).toBe('active')
+      expect(source.getSnapshot().initializingSources).toEqual(['Inbox'])
+      const binding = source.getSnapshot().binding
+      const accountReads = getAccount.mock.calls.length
+      const bindingReads = bindingApi.mock.calls.length
 
-    const ready = Promise.withResolvers<PersonalStandInSettings>()
-    personalGet.mockReturnValueOnce(ready.promise)
-    const reads = personalGet.mock.calls.length
-    await vi.advanceTimersByTimeAsync(5_000)
-    expect(personalGet).toHaveBeenCalledTimes(reads + 1)
-    await vi.advanceTimersByTimeAsync(10_000)
-    expect(personalGet).toHaveBeenCalledTimes(reads + 1)
-    ready.resolve({ ...profile, initializingSources: undefined })
-    await vi.advanceTimersByTimeAsync(0)
-    expect(source.getSnapshot().initializingSources).toBeUndefined()
-    expect(source.getSnapshot().binding).toBe(binding)
-    await vi.advanceTimersByTimeAsync(10_000)
-    expect(personalGet).toHaveBeenCalledTimes(reads + 1)
-  } finally {
-    unsubscribe()
-    vi.useRealTimers()
+      const offline = new Error('Executor temporarily unreachable')
+      personalGet.mockRejectedValueOnce(offline)
+      await vi.advanceTimersByTimeAsync(5_000)
+      expect(source.getSnapshot().error?.cause).toBe(offline)
+      expect(getAccount).toHaveBeenCalledTimes(accountReads)
+      expect(bindingApi).toHaveBeenCalledTimes(bindingReads)
+
+      if (outcome === 'moved while offline') {
+        getAccount.mockResolvedValue(makeAccount('cloud-2', 'rev-2'))
+        personalGet.mockImplementation(async (_user, deviceId) => {
+          if (deviceId === 'cloud-1') throw offline
+          return { ...profile, executionDeviceId: 'cloud-2', initializingSources: undefined }
+        })
+        await vi.advanceTimersByTimeAsync(25_000)
+        expect(source.getSnapshot().binding?.target?.deviceId).toBe('cloud-2')
+        expect(source.getSnapshot().error).toBeNull()
+        expect(getAccount).toHaveBeenCalledTimes(accountReads + 1)
+        expect(bindingApi).toHaveBeenCalledTimes(bindingReads + 1)
+        return
+      }
+
+      const ready = Promise.withResolvers<PersonalStandInSettings>()
+      personalGet.mockReturnValueOnce(ready.promise)
+      const reads = personalGet.mock.calls.length
+      await vi.advanceTimersByTimeAsync(5_000)
+      expect(personalGet).toHaveBeenCalledTimes(reads + 1)
+      await vi.advanceTimersByTimeAsync(10_000)
+      expect(personalGet).toHaveBeenCalledTimes(reads + 1)
+      expect(getAccount).toHaveBeenCalledTimes(accountReads)
+      expect(bindingApi).toHaveBeenCalledTimes(bindingReads)
+      const next: PersonalStandInSettings = { ...profile, initializingSources: undefined }
+      if (outcome === 'stopped') next.lifecycle = { status: 'stopped' }
+      if (outcome === 'moved') getAccount.mockResolvedValue(makeAccount('cloud-2', 'rev-2'))
+      personalGet.mockImplementation(async (_user, deviceId) => ({
+        ...next,
+        executionDeviceId: deviceId ?? profile.executionDeviceId,
+      }))
+      ready.resolve(next)
+      await vi.advanceTimersByTimeAsync(0)
+      expect(source.getSnapshot().initializingSources).toBeUndefined()
+      expect(source.getSnapshot().error).toBeNull()
+      const discoveryReads = outcome === 'ready' ? 0 : 1
+      if (outcome === 'stopped') expect(source.getSnapshot().binding?.status).toBe('stopped')
+      else if (outcome === 'moved')
+        expect(source.getSnapshot().binding?.target?.deviceId).toBe('cloud-2')
+      else expect(source.getSnapshot().binding).toBe(binding)
+      await vi.advanceTimersByTimeAsync(10_000)
+      expect(personalGet).toHaveBeenCalledTimes(reads + 1 + discoveryReads)
+      expect(getAccount).toHaveBeenCalledTimes(accountReads + 1)
+      expect(bindingApi).toHaveBeenCalledTimes(bindingReads + discoveryReads)
+    } finally {
+      unsubscribe()
+      vi.useRealTimers()
+    }
   }
-})
+)
 
 it('restores the saved project draft after undoing scope edits on legacy roles', () => {
   const legacy: ProjectSource = {

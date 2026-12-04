@@ -1,10 +1,59 @@
 use super::*;
 use axum::{
+    extract::Path,
     http::HeaderMap,
     http::StatusCode,
     routing::{get, post},
     Json, Router,
 };
+
+#[tokio::test]
+async fn webhook_boundary_preserves_definitive_binding_errors() {
+    let router = Router::new().route(
+        "/api/v1/git-connections/subscriptions/{id}/configuration",
+        post(
+            |Path(_id): Path<String>, Json(body): Json<Value>| async move {
+                let (status, detail) = match body["generation"].as_str() {
+                    Some("missing") => (StatusCode::NOT_FOUND, "Git subscription not found"),
+                    Some("changed") => (StatusCode::CONFLICT, "Subscription binding changed"),
+                    Some("inactive") => (StatusCode::GONE, "Subscription disconnected"),
+                    Some("route") => (StatusCode::NOT_FOUND, "Not Found"),
+                    _ => (StatusCode::SERVICE_UNAVAILABLE, "Subscription disconnected"),
+                };
+                (status, Json(json!({"detail":detail})))
+            },
+        ),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let backend_url = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async { axum::serve(listener, router).await.unwrap() });
+    let handler = RuntimeWorkRpcHandler {
+        backend_connection: Arc::new(Mutex::new(Some(ConnectionConfig {
+            backend_url,
+            auth_token: "test".into(),
+            authenticated_user_id: Some(7),
+            ..Default::default()
+        }))),
+        ..RuntimeWorkRpcHandler::new("mac", "unused")
+    };
+    for (generation, code) in [
+        ("missing", "git_binding_changed"),
+        ("changed", "git_binding_changed"),
+        ("inactive", "git_binding_changed"),
+        ("route", "cloud_request_failed"),
+        ("outage", "cloud_request_failed"),
+    ] {
+        let error = handler
+            .git_connection_webhook(
+                json!({"operation":"boundary","subscriptionId":"a".repeat(64),
+                "generation":generation,"resumePending":true}),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, code, "response for {generation}");
+    }
+    server.abort();
+}
 
 #[tokio::test]
 async fn runtime_owner_uses_the_credential_route_and_rejects_a_different_owner() {
