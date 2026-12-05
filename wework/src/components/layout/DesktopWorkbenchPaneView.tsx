@@ -3,7 +3,8 @@ import { DesktopWorkbenchConversationView } from './DesktopWorkbenchConversation
 import { AttachmentPreviewContext } from '@/components/chat/AttachmentPreviewContext'
 import { ImageEditProvider } from '@/components/chat/image-preview/ImageEditContext'
 import { useImageEditSubmission } from './useImageEditSubmission'
-import { memo, useCallback } from 'react'
+import { memo, useCallback, type CSSProperties } from 'react'
+import { RIGHT_PANEL_VAR_TRANSITION_CLASS } from './desktopWorkbenchMainHelpers'
 import {
   SubagentConversationPanel,
   SubagentOverviewPanel,
@@ -14,9 +15,9 @@ import { getWorkbenchDeviceNamesById } from '@/lib/workbench-device'
 import { cn } from '@/lib/utils'
 import { BottomWorkspacePanel } from './workspace-panels/BottomWorkspacePanel'
 import { RightWorkspacePanel } from './workspace-panels/RightWorkspacePanel'
+import { RightWorkspacePanelMotion } from './workspace-panels/RightWorkspacePanelMotion'
 import { WorkItemContextPanel } from '@/features/todo/WorkItemContextPanel'
 import { TaskBoardAssociationDialog } from '@/features/todo/TaskBoardAssociationDialog'
-import { RIGHT_SPLIT_PANEL_MIN_WIDTH } from './workspace-panels/useResizableWorkspacePanel'
 import { LocalRuntimeNotice } from '@/features/local-runtime/LocalRuntimeNotice'
 import {
   WorkbenchMainHeaderPortal,
@@ -29,7 +30,6 @@ import { type BottomPanelRenderContext } from './desktopWorkbenchPaneTypes'
 import { TaskSupervisorControl } from './TaskSupervisorControl'
 import { HarnessSessionPickerDialog } from './HarnessSessionPickerDialog'
 import type { WorkspaceAddMenuItem } from './workspace-panels/WorkspaceAddMenu'
-import { RIGHT_PANEL_SHELL_TRANSITION_CLASS } from './desktopWorkbenchMainHelpers'
 import type { useDesktopWorkbenchPaneModel } from './useDesktopWorkbenchPaneModel'
 const MemoizedBottomWorkspacePanel = memo(function MemoizedBottomWorkspacePanel({
   panelKey,
@@ -190,9 +190,27 @@ export function DesktopWorkbenchPaneView({
     setWorkbenchMainRef,
     handleRightSplitResizeStart,
     rightPanelTransitionDisabled,
+    rightPanelPresent,
+    rightPanelSlideOpen,
+    rightPanelSettled,
+    rightPanelMotionActive,
+    rightPanelTargetPx,
+    rightPanelLayoutExpanded,
+    rightPanelClosedFlowWidth,
+    rightPanelEnvFlowRatio,
+    rightPanelEnvSlideRatio,
+    finishRightPanelReveal,
+    finishRightPanelClosePrep,
+    finishRightPanelEnter,
+    finishRightPanelExit,
+    setEnvironmentInfoPanelRef,
+    environmentInfoDocked,
+    environmentInfoPanelExpanded,
+    environmentInfoPanelVisible,
     chatColumnWidth,
     chatColumnMaxWidth,
     rightPanelShellWidth,
+    rightPanelInnerWidth,
     temporaryChatAvailable,
     canBrowseFiles,
     effectiveRightPanelTabs,
@@ -294,187 +312,248 @@ export function DesktopWorkbenchPaneView({
       {paneActive && paneVisible && workbenchVisible && <LocalRuntimeNotice />}
       <div className="relative flex min-h-0 flex-1 overflow-visible">
         <div
-          ref={setTurnNavigationPortalTarget}
-          data-testid="message-turn-navigation-overlay"
+          data-testid="desktop-workbench-conversation-layout"
           className={cn(
-            'pointer-events-none absolute bottom-0 left-0 z-popover',
-            showPageTopBar ? 'top-11' : 'top-0'
+            'relative flex min-h-0 min-w-0',
+            rightPanelTargetPx ? 'flex-1' : 'flex-none'
           )}
-          style={{ maxWidth: chatColumnMaxWidth, width: chatColumnWidth }}
-        />
-        <DesktopWorkbenchConversationView model={model} />
-        {rightPanelOpen && !rightPanelExpanded && (
-          <div
-            data-testid="right-workspace-resize-handle"
-            role="separator"
-            aria-orientation="vertical"
-            aria-label={t('workbench.resize_right_workspace_panel')}
-            aria-controls="right-workspace-panel-shell"
-            className={cn(
-              'relative z-critical -mx-[3px] w-1.5 shrink-0 self-stretch cursor-col-resize bg-transparent after:absolute after:bottom-0 after:left-1/2 after:top-0 after:w-px after:-translate-x-1/2 after:bg-transparent after:transition-colors after:duration-150 after:ease-out hover:after:bg-primary/40',
-              'transition-none'
-            )}
-            onPointerDown={handleRightSplitResizeStart}
-          />
-        )}
-        <div
-          id="right-workspace-panel-shell"
-          data-testid="right-workspace-panel-shell"
-          className={cn(
-            'z-popover flex h-full min-h-0 min-w-0 shrink-0 overflow-hidden',
-            rightPanelExpanded ? 'absolute inset-y-0 right-0' : 'relative',
-            rightPanelExpanded
-              ? 'bg-background'
-              : hasMainBackground
-                ? 'bg-background/20'
-                : 'bg-background',
-            rightPanelTransitionDisabled ? 'transition-none' : RIGHT_PANEL_SHELL_TRANSITION_CLASS,
-            rightPanelOpen
-              ? cn(
-                  'pointer-events-auto opacity-100',
-                  !rightPanelExpanded && 'border-l border-border/60'
-                )
-              : 'pointer-events-none opacity-0'
-          )}
-          style={{
-            minWidth:
-              rightPanelOpen && !rightPanelExpanded ? RIGHT_SPLIT_PANEL_MIN_WIDTH : undefined,
-            width: rightPanelShellWidth,
-          }}
-          aria-hidden={!rightPanelOpen}
+          style={
+            rightPanelTargetPx
+              ? undefined
+              : { maxWidth: chatColumnMaxWidth, width: chatColumnWidth }
+          }
         >
-          {shouldRenderRightPanel ? (
-            <RightWorkspacePanel
-              ref={rightWorkspacePanelRef}
-              showWorkbenchBackground={hasMainBackground && !rightPanelExpanded}
-              visible={paneVisible && workbenchVisible && rightPanelOpen}
-              renderTabsInAppTitlebar={!splitMode}
-              expanded={rightPanelExpanded}
-              activeView={effectiveRightPanelView}
-              openTabs={effectiveRightPanelTabs}
-              allowTemporaryChat={temporaryChatAvailable}
-              currentProject={workspaceProject}
-              canBrowseFiles={canBrowseFiles}
-              currentRuntimeTask={currentRuntimeConversationSource}
-              devices={devices}
-              workspaceTarget={workspacePanelTarget}
-              fileWorkspaceTarget={fileWorkspaceTarget}
-              fileWorkspaceTargets={fileWorkspaceTargets}
-              preferLocalTerminal={workspacePanelPrefersLocalTerminal}
-              terminalContextTitle={workbenchTitle}
-              workspaceActions={rightHarnessWorkspaceActions}
-              harnessSessions={localHarnessSessions}
-              workspaceSessionApi={workspaceSessionApi}
-              workspaceFileApi={workspaceFileApi}
-              openFileRequest={openFileRequest}
-              initialFileSelection={initialFileWorkspaceSelection}
-              fileTabs={fileTabs}
-              onOpenFileTab={openFileTab}
-              workspaceTargetError={
-                openFileRequest?.target || openFileRequest?.attachment ? null : workspaceTargetError
-              }
-              review={reviewState}
-              planContent={rightPanelPlanContent}
-              backgroundTerminals={backgroundTerminals}
-              subagentPanel={
-                selectedSubagentBlock ? (
-                  <SubagentConversationPanel
-                    block={selectedSubagentBlock}
-                    onBack={() => setSelectedSubagentConversationId(null)}
-                    onOpenSubagent={openSubagentConversation}
-                    onOpenWorkspaceFile={openWorkspaceFileFromMessage}
-                    transcriptMessages={selectedSubagentTranscript?.messages}
-                    transcriptLoading={selectedSubagentTranscript?.loading}
-                    transcriptError={selectedSubagentTranscript?.error}
-                  />
-                ) : (
-                  <SubagentOverviewPanel
-                    blocks={subagentConversations}
-                    onSelect={openSubagentConversation}
-                  />
-                )
-              }
-              extensionTabs={rightPanelExtensionTabs}
-              extensionScope={rightWorkspaceExtensionScope}
-              workItemPanel={
-                workItemContextAvailable &&
-                currentProjectSpaceRuntimeTask &&
-                boundCloudProject &&
-                boundCloudItem &&
-                boundProjectSpaceApi ? (
-                  <WorkItemContextPanel
-                    key={`${boundCloudProject.id}:${boundCloudItem.id}:${boundCloudItem.version}:${currentProjectSpaceRuntimeTask.deviceId}:${currentProjectSpaceRuntimeTask.taskId}`}
-                    api={boundProjectSpaceApi}
-                    services={services}
-                    project={boundCloudProject}
-                    item={boundCloudItem}
-                    currentTask={currentProjectSpaceRuntimeTask}
-                    currentUserId={state.user?.id}
-                    localProjects={state.projects}
-                    deviceNamesById={getWorkbenchDeviceNamesById(state.devices)}
-                    onOpenBoard={openBoundProjectSpaceTask}
-                    onOpenTask={openRuntimeTask}
-                  />
-                ) : null
-              }
-              browserStates={browserStates}
-              browserTransferSourceLabels={browserTransferSourceLabels}
-              onBrowserStateChange={updateBrowserState}
-              onReloadSmartAppDevelopmentPreview={reloadSmartAppDevelopmentPreview}
-              onAddSmartAppDevelopmentPlugin={addSmartAppDevelopmentPlugin}
-              onVerifySmartAppDevelopmentPreview={verifySmartAppDevelopmentPreview}
-              codeCommentCount={paneSession.codeCommentContexts.length}
-              codeCommentContexts={paneSession.codeCommentContexts}
-              browserAnnotationCommand={paneSession.browserAnnotationCommand}
-              reviewViewOptions={reviewViewOptions}
-              canOpenReview={Boolean(loadEnvironmentDiff && workspaceTarget)}
-              onAddCodeComment={paneSession.addCodeComment}
-              onReplaceBrowserCodeComments={paneSession.replaceBrowserCodeComments}
-              onRemoveBrowserCodeComments={paneSession.removeBrowserCodeComments}
-              onFileDirtyChange={setFileWorkspaceDirty}
-              onFileSelectionChange={handleFileWorkspaceSelectionChange}
-              onSelectFileWorkspaceTarget={selectFileWorkspaceTarget}
-              onSelectReview={selectReviewView}
-              onSelectTerminal={selectTerminalView}
-              onSelectBrowser={selectBrowserView}
-              onSelectFiles={selectFilesView}
-              onSelectChat={selectChatView}
-              onSelectPlan={selectPlanView}
-              onSelectTab={selectRightPanelTab}
-              onCloseTab={closeRightPanelTab}
-              onHarnessSessionExit={onLocalHarnessSessionExit}
-              onRefreshReview={reviewState.reloadDiff ? refreshReview : undefined}
-              onOpenWorkspaceFile={openWorkspaceFileFromMessage}
-              onOpenReviewSourceFile={(path, lineStart, lineEnd) =>
-                void openWorkspaceFileFromMessage(path, { lineStart, lineEnd })
-              }
-              onApplyReviewPatch={
-                reviewState.reviewMode === 'unstaged' || reviewState.reviewMode === 'staged'
-                  ? applyReviewPatch
+          <div
+            ref={setTurnNavigationPortalTarget}
+            data-testid="message-turn-navigation-overlay"
+            className={cn(
+              'pointer-events-none absolute inset-x-0 bottom-0 z-popover',
+              showPageTopBar ? 'top-11' : 'top-0'
+            )}
+          />
+          <DesktopWorkbenchConversationView model={model} />
+        </div>
+        <div
+          data-testid="right-workspace-panel-motion-host"
+          data-right-panel-motion-host={rightPanelTargetPx ? 'true' : undefined}
+          className={cn(
+            rightPanelTargetPx
+              ? 'relative flex h-full min-h-0 shrink-0 overflow-visible'
+              : 'contents',
+            rightPanelTargetPx &&
+              (rightPanelMotionActive ? RIGHT_PANEL_VAR_TRANSITION_CLASS : 'transition-none')
+          )}
+          style={
+            rightPanelTargetPx
+              ? ({
+                  '--right-panel-w': rightPanelSlideOpen ? `${rightPanelTargetPx}px` : '0px',
+                  '--right-panel-p': rightPanelSlideOpen ? '1' : '0',
+                } as CSSProperties)
+              : undefined
+          }
+        >
+          <aside
+            data-testid="environment-info-panel-container"
+            data-docked={environmentInfoDocked}
+            inert={environmentInfoPanelVisible && !environmentInfoPanelExpanded}
+            className={cn(
+              'absolute inset-y-0 flex w-0 flex-col overflow-hidden transition-none',
+              environmentInfoPanelExpanded && rightPanelTargetPx ? 'right-full' : 'right-0',
+              environmentInfoPanelExpanded
+                ? 'z-popover w-[320px] overflow-visible'
+                : environmentInfoPanelVisible
+                  ? 'pointer-events-none z-chrome w-[320px] overflow-visible'
+                  : 'z-popover',
+              showPageTopBar && 'pt-11'
+            )}
+            style={
+              environmentInfoPanelExpanded &&
+              !rightPanelTargetPx &&
+              rightPanelPresent &&
+              !rightPanelLayoutExpanded
+                ? { right: rightPanelShellWidth }
+                : environmentInfoPanelVisible && !environmentInfoPanelExpanded && rightPanelTargetPx
+                  ? {
+                      transform:
+                        rightPanelEnvSlideRatio > 0
+                          ? `translateX(calc(var(--right-panel-w) * -${rightPanelEnvSlideRatio}))`
+                          : undefined,
+                      opacity: 'calc(1 - var(--right-panel-p))',
+                    }
                   : undefined
-              }
-              onRestoreConversation={() => setRightPanelExpanded(false)}
-              getChatInitialInput={tab => temporaryChatInitialInputsRef.current.get(tab)}
-              getChatInitialAddress={tab => temporaryChatAddresses[tab]}
-              onChatAddressChange={(tab, address) => {
-                setTemporaryChatAddresses(current => {
-                  if (!address) {
-                    if (!current[tab]) return current
-                    const next = { ...current }
-                    delete next[tab]
-                    return next
-                  }
-                  if (
-                    current[tab]?.taskId === address.taskId &&
-                    current[tab]?.deviceId === address.deviceId
-                  ) {
-                    return current
-                  }
-                  return { ...current, [tab]: address }
-                })
-              }}
+            }
+          >
+            <div ref={setEnvironmentInfoPanelRef} className="flex min-h-0 max-h-full flex-col" />
+          </aside>
+          {rightPanelOpen && rightPanelSettled && !rightPanelExpanded && (
+            <div
+              data-testid="right-workspace-resize-handle"
+              role="separator"
+              aria-orientation="vertical"
+              aria-label={t('workbench.resize_right_workspace_panel')}
+              aria-controls="right-workspace-panel-shell"
+              className={cn(
+                'relative z-critical -mx-[3px] w-1.5 shrink-0 self-stretch cursor-col-resize bg-transparent after:absolute after:bottom-0 after:left-1/2 after:top-0 after:w-px after:-translate-x-1/2 after:bg-transparent after:transition-colors after:duration-150 after:ease-out hover:after:bg-primary/40',
+                'transition-none'
+              )}
+              onPointerDown={handleRightSplitResizeStart}
             />
-          ) : null}
+          )}
+          <RightWorkspacePanelMotion
+            open={rightPanelOpen}
+            slideOpen={rightPanelSlideOpen}
+            present={rightPanelPresent}
+            settled={rightPanelSettled}
+            useMotionVar={Boolean(rightPanelTargetPx)}
+            expanded={rightPanelLayoutExpanded}
+            width={rightPanelShellWidth}
+            innerWidth={rightPanelInnerWidth}
+            closedFlowWidth={rightPanelClosedFlowWidth}
+            envFlowRatio={rightPanelEnvFlowRatio}
+            transitionDisabled={rightPanelTransitionDisabled}
+            showWorkbenchBackground={hasMainBackground}
+            onRevealReady={finishRightPanelReveal}
+            onCloseReady={finishRightPanelClosePrep}
+            onEnterComplete={finishRightPanelEnter}
+            onExitComplete={finishRightPanelExit}
+          >
+            {shouldRenderRightPanel ? (
+              <RightWorkspacePanel
+                ref={rightWorkspacePanelRef}
+                showWorkbenchBackground={hasMainBackground && !rightPanelExpanded}
+                visible={paneVisible && workbenchVisible && rightPanelPresent}
+                renderTabsInAppTitlebar={!splitMode}
+                expanded={rightPanelExpanded}
+                activeView={effectiveRightPanelView}
+                openTabs={effectiveRightPanelTabs}
+                allowTemporaryChat={temporaryChatAvailable}
+                currentProject={workspaceProject}
+                canBrowseFiles={canBrowseFiles}
+                currentRuntimeTask={currentRuntimeConversationSource}
+                devices={devices}
+                workspaceTarget={workspacePanelTarget}
+                fileWorkspaceTarget={fileWorkspaceTarget}
+                fileWorkspaceTargets={fileWorkspaceTargets}
+                preferLocalTerminal={workspacePanelPrefersLocalTerminal}
+                terminalContextTitle={workbenchTitle}
+                workspaceActions={rightHarnessWorkspaceActions}
+                harnessSessions={localHarnessSessions}
+                workspaceSessionApi={workspaceSessionApi}
+                workspaceFileApi={workspaceFileApi}
+                openFileRequest={openFileRequest}
+                initialFileSelection={initialFileWorkspaceSelection}
+                fileTabs={fileTabs}
+                onOpenFileTab={openFileTab}
+                workspaceTargetError={
+                  openFileRequest?.target || openFileRequest?.attachment
+                    ? null
+                    : workspaceTargetError
+                }
+                review={reviewState}
+                planContent={rightPanelPlanContent}
+                backgroundTerminals={backgroundTerminals}
+                subagentPanel={
+                  selectedSubagentBlock ? (
+                    <SubagentConversationPanel
+                      block={selectedSubagentBlock}
+                      onBack={() => setSelectedSubagentConversationId(null)}
+                      onOpenSubagent={openSubagentConversation}
+                      onOpenWorkspaceFile={openWorkspaceFileFromMessage}
+                      transcriptMessages={selectedSubagentTranscript?.messages}
+                      transcriptLoading={selectedSubagentTranscript?.loading}
+                      transcriptError={selectedSubagentTranscript?.error}
+                    />
+                  ) : (
+                    <SubagentOverviewPanel
+                      blocks={subagentConversations}
+                      onSelect={openSubagentConversation}
+                    />
+                  )
+                }
+                extensionTabs={rightPanelExtensionTabs}
+                extensionScope={rightWorkspaceExtensionScope}
+                workItemPanel={
+                  workItemContextAvailable &&
+                  currentProjectSpaceRuntimeTask &&
+                  boundCloudProject &&
+                  boundCloudItem &&
+                  boundProjectSpaceApi ? (
+                    <WorkItemContextPanel
+                      key={`${boundCloudProject.id}:${boundCloudItem.id}:${boundCloudItem.version}:${currentProjectSpaceRuntimeTask.deviceId}:${currentProjectSpaceRuntimeTask.taskId}`}
+                      api={boundProjectSpaceApi}
+                      services={services}
+                      project={boundCloudProject}
+                      item={boundCloudItem}
+                      currentTask={currentProjectSpaceRuntimeTask}
+                      currentUserId={state.user?.id}
+                      localProjects={state.projects}
+                      deviceNamesById={getWorkbenchDeviceNamesById(state.devices)}
+                      onOpenBoard={openBoundProjectSpaceTask}
+                      onOpenTask={openRuntimeTask}
+                    />
+                  ) : null
+                }
+                browserStates={browserStates}
+                browserTransferSourceLabels={browserTransferSourceLabels}
+                onBrowserStateChange={updateBrowserState}
+                onReloadSmartAppDevelopmentPreview={reloadSmartAppDevelopmentPreview}
+                onAddSmartAppDevelopmentPlugin={addSmartAppDevelopmentPlugin}
+                onVerifySmartAppDevelopmentPreview={verifySmartAppDevelopmentPreview}
+                codeCommentCount={paneSession.codeCommentContexts.length}
+                codeCommentContexts={paneSession.codeCommentContexts}
+                browserAnnotationCommand={paneSession.browserAnnotationCommand}
+                reviewViewOptions={reviewViewOptions}
+                canOpenReview={Boolean(loadEnvironmentDiff && workspaceTarget)}
+                onAddCodeComment={paneSession.addCodeComment}
+                onReplaceBrowserCodeComments={paneSession.replaceBrowserCodeComments}
+                onRemoveBrowserCodeComments={paneSession.removeBrowserCodeComments}
+                onFileDirtyChange={setFileWorkspaceDirty}
+                onFileSelectionChange={handleFileWorkspaceSelectionChange}
+                onSelectFileWorkspaceTarget={selectFileWorkspaceTarget}
+                onSelectReview={selectReviewView}
+                onSelectTerminal={selectTerminalView}
+                onSelectBrowser={selectBrowserView}
+                onSelectFiles={selectFilesView}
+                onSelectChat={selectChatView}
+                onSelectPlan={selectPlanView}
+                onSelectTab={selectRightPanelTab}
+                onCloseTab={closeRightPanelTab}
+                onHarnessSessionExit={onLocalHarnessSessionExit}
+                onRefreshReview={reviewState.reloadDiff ? refreshReview : undefined}
+                onOpenWorkspaceFile={openWorkspaceFileFromMessage}
+                onOpenReviewSourceFile={(path, lineStart, lineEnd) =>
+                  void openWorkspaceFileFromMessage(path, { lineStart, lineEnd })
+                }
+                onApplyReviewPatch={
+                  reviewState.reviewMode === 'unstaged' || reviewState.reviewMode === 'staged'
+                    ? applyReviewPatch
+                    : undefined
+                }
+                onRestoreConversation={() => setRightPanelExpanded(false)}
+                getChatInitialInput={tab => temporaryChatInitialInputsRef.current.get(tab)}
+                getChatInitialAddress={tab => temporaryChatAddresses[tab]}
+                onChatAddressChange={(tab, address) => {
+                  setTemporaryChatAddresses(current => {
+                    if (!address) {
+                      if (!current[tab]) return current
+                      const next = { ...current }
+                      delete next[tab]
+                      return next
+                    }
+                    if (
+                      current[tab]?.taskId === address.taskId &&
+                      current[tab]?.deviceId === address.deviceId
+                    ) {
+                      return current
+                    }
+                    return { ...current, [tab]: address }
+                  })
+                }}
+              />
+            ) : rightPanelPresent ? (
+              <div className="h-full w-full" aria-hidden="true" />
+            ) : null}
+          </RightWorkspacePanelMotion>
         </div>
       </div>
       {bottomPanelContextsToRender.map(context => {

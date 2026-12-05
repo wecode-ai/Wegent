@@ -22,6 +22,7 @@ import { createBrowserViewportObserver } from './workspaceBrowserViewportObserve
 import { createBrowserAnnotations } from './workspaceBrowserAnnotations'
 import { createBrowserActions } from './workspaceBrowserActions'
 import { observeBrowserNativeEvents } from './workspaceBrowserNativeEvents'
+import { readRightWorkspacePanelLayoutRect } from './rightWorkspacePanelGeometry'
 import {
   browserOcclusionReducer,
   createBrowserSessionInitial,
@@ -215,7 +216,10 @@ export function createWorkspaceBrowserSession(
       const host = dom.host
       model.dispatchOcclusion({
         type: 'document',
-        occluded: Boolean(host && hasEmbeddedBrowserOverlayConflict(host)),
+        occluded: Boolean(
+          host &&
+          hasEmbeddedBrowserOverlayConflict(host, document, readRightWorkspacePanelLayoutRect(host))
+        ),
       })
     })
   }

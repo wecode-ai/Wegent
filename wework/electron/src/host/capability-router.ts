@@ -70,6 +70,7 @@ export const HOST_CAPABILITIES = [
   'browser.setAgentControlPaused',
   'browser.setBounds',
   'browser.setDeviceMetrics',
+  'browser.setRightPanelShortcut',
   'browser.completeViewportResize',
   'browser.setViewportObserver',
   'browser.setZoom',

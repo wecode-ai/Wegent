@@ -73,6 +73,10 @@ export type ModelSelectorHostProps = {
   onOpenCloudConnections?: () => void
   onFlyoutOpenChange?: (open: boolean) => void
   getViewportRightBoundary?: (anchor: HTMLElement | null) => number
+  subscribeViewportRightBoundary?: (
+    anchor: HTMLElement | null,
+    onUpdate: () => void
+  ) => (() => void) | undefined
 } & (
   | { onOpenModelSettings: () => void; emptyState?: ReactNode }
   | { onOpenModelSettings?: undefined; emptyState: ReactNode }
@@ -87,6 +91,7 @@ export function ModelSelector({
   onOpenCloudConnections,
   onFlyoutOpenChange,
   getViewportRightBoundary,
+  subscribeViewportRightBoundary,
 
   models,
   getModelOptionId,
@@ -141,15 +146,19 @@ export function ModelSelector({
   const desktopMenuMaxHeight = MODEL_SELECTOR_MAX_HEIGHT
   useLayoutEffect(() => {
     if (!open || isMobile) return
-    const available =
-      getViewportRightBoundary?.(buttonRef.current) ?? window.innerWidth
-    setDesktopMenuWidth(
-      Math.min(
-        MAIN_MENU_WIDTH,
-        Math.max(0, available - 2 * MODEL_SELECTOR_VIEWPORT_MARGIN),
-      ),
-    )
-  }, [getViewportRightBoundary, isMobile, open])
+    const updateWidth = () => {
+      const available =
+        getViewportRightBoundary?.(buttonRef.current) ?? window.innerWidth
+      setDesktopMenuWidth(
+        Math.min(
+          MAIN_MENU_WIDTH,
+          Math.max(0, available - 2 * MODEL_SELECTOR_VIEWPORT_MARGIN),
+        ),
+      )
+    }
+    updateWidth()
+    return subscribeViewportRightBoundary?.(buttonRef.current, updateWidth)
+  }, [getViewportRightBoundary, isMobile, open, subscribeViewportRightBoundary])
 
   const [, setPowerSliderInteracting] = useState(false)
   const familyGroups = useMemo(() => groupModelsByFamily(models), [models])

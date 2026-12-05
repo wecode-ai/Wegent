@@ -42,7 +42,6 @@ import {
   type RightWorkspaceBrowserTab,
 } from './workspace-panels/RightWorkspacePanel'
 import { useRightWorkspaceShortcuts } from './workspace-panels/useRightWorkspaceShortcuts'
-import { getPlatform } from '@/lib/platform'
 import { defaultLocalHarnessPreferences, type LocalHarnessId } from '@/lib/local-harness'
 import { WORKBENCH_NEW_CHAT_FOCUS_EVENT } from '@/lib/workbenchComposerFocus'
 import { requestUserInputPayloadKey } from '@/components/chat/requestUserInputMessages'
@@ -50,11 +49,7 @@ import { pendingRequestUserInputPayload } from './requestUserInputOverlay'
 import { useDeadlineExpired } from '@wegent/collaboration/clock'
 import { type BottomPanelRenderContext } from './desktopWorkbenchPaneTypes'
 import { type TaskSupervisorConfig } from './TaskSupervisorControl'
-import {
-  isEditableShortcutTarget,
-  shouldIgnoreWorkbenchShortcut,
-  WEWORK_OPEN_TERMINAL_EVENT,
-} from '@/lib/keybindings'
+import { isEditableShortcutTarget, WEWORK_TOGGLE_WORKSPACE_PANEL_EVENT } from '@/lib/keybindings'
 import {
   WORKSPACE_TABS_CLOSED_EVENT,
   type WorkspaceTabsClosedEventDetail,
@@ -71,6 +66,7 @@ import {
   findSelectedSubagentConversation,
   collectSubagentConversations,
   createInitialBrowserWorkspaceState,
+  isRightWorkspaceBrowserTab,
 } from './desktopWorkbenchMainHelpers'
 export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
   const paneContext = useDesktopPaneContext(props)
@@ -209,6 +205,7 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
       return {
         paneKey: paneContext.paneKey,
         active: paneContext.paneActive && paneContext.paneVisible && props.workbenchVisible,
+        visible: paneContext.paneVisible && props.workbenchVisible,
         workspaceTabId: paneContext.workspaceTabId,
         sourceBrowserLabel: paneContext.defaultEmbeddedBrowserLabel,
         initialBlankWorkspaceState: paneContext.initialBlankWorkspaceState,
@@ -219,6 +216,10 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
         services: paneContext.services,
         routeBrowserOpenRequest: browserActions.routeEmbeddedBrowserOpenRequest,
         openBrowserTab: browserActions.openBrowserTab,
+        toggleRightPanel: () => {
+          if (!paneContext.paneActive) props.onFocusPane?.(paneContext.paneId, props.pane)
+          panelActions.toggleRightPanel()
+        },
         loadSmartPreview: browserActions.loadSmartAppDevelopmentPreview,
         onBrowserOpenRequestHandled: props.onBrowserOpenRequestHandled,
       }
@@ -249,7 +250,7 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
       return workspaceTargets.activeBottomPanelContext
     },
     get environmentInfoLayoutRightPanelOpen() {
-      return panelSnapshot.rightPanelOpen
+      return paneLayout.rightPanelPresent
     },
     get environmentInfoDocked() {
       return paneLayout.environmentInfoDocked
@@ -300,7 +301,6 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
     paneActive: paneContext.paneActive,
     paneVisible: paneContext.paneVisible,
     paneId: paneContext.paneId,
-    splitMode: paneContext.splitMode,
     environmentInfoPinned: paneContext.environmentInfoPinned,
     environmentInfoOverlayOpen: paneContext.environmentInfoOverlayOpen,
     currentRuntimeTask: paneContext.currentRuntimeTask,
@@ -819,27 +819,6 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
     openRightPanelTab: panelActions.openRightPanelTab,
   })
 
-  useDOMEvent(
-    'window',
-    'keydown',
-    (event: KeyboardEvent) => {
-      if (event.defaultPrevented || shouldIgnoreWorkbenchShortcut(event)) return
-      const primaryPressed =
-        getPlatform() === 'win'
-          ? event.ctrlKey && event.shiftKey && !event.metaKey
-          : event.metaKey && event.shiftKey && !event.ctrlKey
-      if (!primaryPressed || event.altKey || event.key.toLowerCase() !== 'b') return
-
-      event.preventDefault()
-      event.stopPropagation()
-      panelActions.selectBrowserView()
-    },
-    {
-      enabled: paneContext.paneActive && paneContext.paneVisible && !panelSnapshot.rightPanelOpen,
-      capture: true,
-    }
-  )
-
   useRightWorkspaceShortcuts({
     active: paneContext.paneActive && paneContext.paneVisible && props.workbenchVisible,
     canOpenReview: Boolean(paneContext.loadEnvironmentDiff && paneContext.workspaceTarget),
@@ -848,6 +827,12 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
     onNavigate: panelActions.navigateRightWorkspace,
     onSelectReview: fileActions.selectReviewView,
     onSelectBrowser: panelActions.selectBrowserView,
+    onToggleBrowserPanel: () => {
+      const { rightPanelOpen, rightPanelView } = panelState.getSnapshot()
+      if (rightPanelOpen) panelActions.toggleRightPanel()
+      else if (isRightWorkspaceBrowserTab(rightPanelView)) panelState.setRightPanelOpen(true)
+      else panelActions.selectBrowserView()
+    },
     onSelectChat: panelActions.selectChatView,
     onSelectFiles: fileActions.selectFilesView,
   })
@@ -890,13 +875,14 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
     [clearCurrentGoalAction]
   )
 
-  useDOMEvent(
+  useDOMEvent<CustomEvent<'right' | 'bottom'>>(
     'window',
-    WEWORK_OPEN_TERMINAL_EVENT,
-    () => {
-      panelActions.openTerminalPanel()
+    WEWORK_TOGGLE_WORKSPACE_PANEL_EVENT,
+    event => {
+      if (event.detail === 'right') panelActions.toggleRightPanel()
+      else if (event.detail === 'bottom') panelActions.toggleBottomPanel()
     },
-    { enabled: paneContext.paneActive && paneContext.paneVisible, capture: false }
+    { enabled: paneContext.paneActive && paneContext.paneVisible && props.workbenchVisible }
   )
 
   return {

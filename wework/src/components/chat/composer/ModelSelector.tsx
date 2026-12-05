@@ -7,16 +7,50 @@ import { setEmbeddedBrowserOcclusion } from '@/lib/embedded-browser'
 import { useIsMobile } from '@/hooks/useIsMobile'
 import { navigateTo } from '@/lib/navigation'
 import { TOGGLE_MODEL_SELECTOR_COMMAND } from '@/lib/keybindings'
+import { findPanelSlideTransition } from '@/components/layout/workspace-panels/rightWorkspacePanelGeometry'
+
+function findDesktopRightPanelShell(anchor: HTMLElement | null | undefined): HTMLElement | null {
+  const pane = anchor?.closest('[data-active-workbench-pane]')
+  return (
+    pane?.querySelector<HTMLElement>('#right-workspace-panel-shell') ??
+    document.getElementById('right-workspace-panel-shell')
+  )
+}
 
 function getDesktopViewportRightBoundary(anchor: HTMLElement | null | undefined): number {
-  const shell = document.getElementById('right-workspace-panel-shell')
-  if (shell && shell.getAttribute('aria-hidden') !== 'true') {
+  const shell = findDesktopRightPanelShell(anchor)
+  if (
+    shell?.dataset.panelPresent === 'true' &&
+    shell.getAttribute('aria-hidden') !== 'true' &&
+    !anchor?.closest('#right-workspace-panel-shell')
+  ) {
     const rect = shell.getBoundingClientRect()
-    if (rect.width > 0 && !anchor?.closest('#right-workspace-panel-shell')) {
-      return Math.round(rect.left)
+    const motion = shell.querySelector<HTMLElement>('[data-testid="right-workspace-panel-motion"]')
+    const motionRect = motion?.getBoundingClientRect()
+    const settledLeft =
+      motionRect && motionRect.width > 0 ? rect.right - motionRect.width : rect.left
+    if (rect.width > 0 || (motionRect?.width ?? 0) > 0) {
+      return Math.round(Math.min(rect.right, motionRect?.left ?? rect.left, settledLeft))
     }
   }
   return window.innerWidth
+}
+
+function subscribeDesktopViewportRightBoundary(
+  anchor: HTMLElement | null | undefined,
+  onUpdate: () => void
+) {
+  const shell = findDesktopRightPanelShell(anchor)
+  const transition = shell ? findPanelSlideTransition(shell) : undefined
+  if (!transition) return undefined
+  let active = true
+  const notify = () => {
+    if (active) onUpdate()
+  }
+  void transition.finished.then(notify, notify)
+  return () => {
+    active = false
+  }
 }
 
 export function ModelSelector(props: ModelSelectorProps) {
@@ -36,6 +70,7 @@ export function ModelSelector(props: ModelSelectorProps) {
       onOpenCloudConnections={() => navigateTo('/settings/connections')}
       onFlyoutOpenChange={reportFlyout}
       getViewportRightBoundary={getDesktopViewportRightBoundary}
+      subscribeViewportRightBoundary={subscribeDesktopViewportRightBoundary}
     />
   )
 }

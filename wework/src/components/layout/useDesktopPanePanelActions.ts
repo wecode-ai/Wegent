@@ -556,9 +556,6 @@ export function useDesktopPanePanelActions({
       return { ...current, [bottomPanelWorkspaceKey]: !open }
     })
   }
-  const openTerminalPanel = () => {
-    toggleBottomPanel()
-  }
   const closeBottomPanelContext = useCallback(
     (key: string) => {
       setBottomPanelOpenByKey(current => ({ ...current, [key]: false }))
@@ -594,7 +591,6 @@ export function useDesktopPanePanelActions({
     toggleRightPanel,
     toggleRightPanelExpanded,
     toggleBottomPanel,
-    openTerminalPanel,
     closeBottomPanelContext,
     handleTerminalTabsEmpty,
   }
