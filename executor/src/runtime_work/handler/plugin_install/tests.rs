@@ -196,6 +196,12 @@ async fn bundled_sync_waits_for_native_marketplace_configuration_transaction() {
         let pid =
             open_configuration_fixture(&target.cache_root, &root.path().join("configuration.pid"))
                 .await;
+        handler
+            .turn_scheduler
+            .lock()
+            .unwrap()
+            .active_task_ids
+            .insert("busy".into(), RuntimeTaskKind::Personal.into());
         drop(transaction);
         assert_eq!(
             syncing.await.unwrap(),
@@ -377,6 +383,7 @@ async fn bundled_plugin_batch_keeps_busy_protection_and_installs_every_valid_def
         2
     );
     assert!(!home.join("config.toml").exists());
+    assert!(!home.join("plugins/cache/.wework-bundled-staging").exists());
     handler
         .turn_scheduler
         .lock()

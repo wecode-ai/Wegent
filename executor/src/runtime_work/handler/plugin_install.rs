@@ -152,9 +152,28 @@ impl RuntimeWorkRpcHandler {
     ) -> Vec<Result<Value, AppIpcError>> {
         // Native marketplace edits and full config rewrites share one transaction boundary.
         let _configuration = self.bundled_plugin_marketplace_reconciliation.lock().await;
+        // Avoid preparing files for retries while an existing turn owns admission.
+        let active_tasks = {
+            let _admission = self.turn_queue_operation.lock().await;
+            self.active_bundled_plugin_tasks()
+        };
         let mut results = Vec::with_capacity(targets.len());
         let mut staged = Vec::new();
         for (index, target) in targets.into_iter().enumerate() {
+            if active_tasks > 0 {
+                // Another publication may have completed while this batch waited.
+                let result = match bundled_plugin_cache_is_current_async(&target).await {
+                    Ok(true) => Ok(json!({"status":"ready","updated":false})),
+                    Ok(false) => deferred_bundled_plugin_sync(
+                        target.plugin_key,
+                        "scheduler_or_background",
+                        &[("active_tasks", active_tasks)],
+                    ),
+                    Err(error) => Err(bundled_plugin_update_error(error)),
+                };
+                results.push(Some(result));
+                continue;
+            }
             match stage_bundled_plugin_sync(target).await {
                 Ok(Some(plugin)) => {
                     staged.push((index, plugin));
@@ -185,38 +204,26 @@ impl RuntimeWorkRpcHandler {
             .iter()
             .map(|plugin| plugin.target.plugin_key.clone())
             .collect();
-        let deferred = |reason: &str, first: (&str, usize), second: (&str, usize)| {
+        let deferred = |reason: &str, counts: &[(&str, usize)]| {
             names
                 .iter()
-                .map(|name| {
-                    log_executor_event(
-                        "bundled plugin cache synchronization deferred",
-                        &[
-                            ("plugin", name.clone()),
-                            ("reason", reason.to_owned()),
-                            (first.0, first.1.to_string()),
-                            (second.0, second.1.to_string()),
-                        ],
-                    );
-                    Ok(json!({"status":"deferred","updated":false}))
-                })
+                .cloned()
+                .map(|name| deferred_bundled_plugin_sync(name, reason, counts))
                 .collect()
         };
-        // Completed turns can still own live processes in the app-server.
+        // Recheck under admission before publishing, since staging leaves turns unblocked.
         let turn_admission = self.turn_queue_operation.lock().await;
-        let active_tasks = self
-            .turn_scheduler
-            .lock()
-            .expect("runtime turn scheduler lock should not be poisoned")
-            .active_task_ids
-            .len();
+        let active_tasks = self.active_bundled_plugin_tasks();
+        // Completed turns can still own live processes in the app-server.
         let background_terminals = self.background_terminal_count();
         if active_tasks > 0 || background_terminals > 0 {
             drop(turn_admission);
             return deferred(
                 "scheduler_or_background",
-                ("active_tasks", active_tasks),
-                ("background_terminals", background_terminals),
+                &[
+                    ("active_tasks", active_tasks),
+                    ("background_terminals", background_terminals),
+                ],
             );
         }
         let result = self
@@ -257,14 +264,24 @@ impl RuntimeWorkRpcHandler {
                 pending_request_count,
             }) => deferred(
                 "codex_busy",
-                ("active_turns", active_turn_count),
-                ("pending_requests", pending_request_count),
+                &[
+                    ("active_turns", active_turn_count),
+                    ("pending_requests", pending_request_count),
+                ],
             ),
             Err(CodexIdleMutationError::Update(error)) => names
                 .iter()
                 .map(|_| Err(bundled_plugin_update_error(error.clone())))
                 .collect(),
         }
+    }
+
+    fn active_bundled_plugin_tasks(&self) -> usize {
+        self.turn_scheduler
+            .lock()
+            .expect("runtime turn scheduler lock should not be poisoned")
+            .active_task_ids
+            .len()
     }
 
     pub(super) async fn install_local_plugin(&self, payload: Value) -> Result<Value, AppIpcError> {
@@ -363,6 +380,17 @@ impl RuntimeWorkRpcHandler {
             "localCommitted": true,
         }))
     }
+}
+
+fn deferred_bundled_plugin_sync(
+    name: String,
+    reason: &str,
+    counts: &[(&str, usize)],
+) -> Result<Value, AppIpcError> {
+    let mut fields = vec![("plugin", name), ("reason", reason.to_owned())];
+    fields.extend(counts.iter().map(|(key, count)| (*key, count.to_string())));
+    log_executor_event("bundled plugin cache synchronization deferred", &fields);
+    Ok(json!({"status":"deferred","updated":false}))
 }
 
 fn bundled_plugin_update_error(error: String) -> AppIpcError {
