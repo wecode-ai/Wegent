@@ -179,7 +179,11 @@ export async function verifyConversationShortcuts(control, composerSelector, sea
     '[data-model-selector-layer="true"]:focus, [data-model-selector-layer="true"] :focus'
   await control.command('waitFor', `${modelButton}[aria-expanded="false"]`, { timeoutMs: 5_000 })
   await control.command('nativePress', composerSelector, { key: 'Control+Shift+M' })
-  await control.command('waitFor', pickerFocus, { visible: true, timeoutMs: 5_000 })
+  await control.command('waitFor', '[data-testid="model-selector-menu"]', {
+    visible: true,
+    timeoutMs: 5_000,
+  })
+  await control.command('waitFor', pickerFocus, { timeoutMs: 5_000 })
   await control.command('nativePress', pickerFocus, { key: 'Control+Shift+M' })
   await control.command('waitFor', `${modelButton}[aria-expanded="false"]`, { timeoutMs: 5_000 })
 
@@ -196,6 +200,11 @@ export async function verifyConversationShortcuts(control, composerSelector, sea
 
   await control.command('nativePress', composerSelector, { key: `${NATIVE_PRIMARY}+Alt+S` })
   await control.command('waitFor', '[data-testid="right-workspace-chat-panel"]')
+  await control.command(
+    'waitFor',
+    '[data-testid="right-workspace-panel-shell"][data-panel-settled="true"]',
+    { timeoutMs: 5_000 }
+  )
   assert.equal(
     await control.command('getAttribute', '[data-testid="right-workspace-panel-shell"]', {
       value: 'aria-hidden',
@@ -209,7 +218,11 @@ export async function verifyConversationShortcuts(control, composerSelector, sea
   await control.command('waitFor', sideChatComposer, { visible: true, timeoutMs: 5_000 })
   await control.command('nativePress', sideChatComposer, { key: 'Control+Shift+M' })
   await control.command('waitFor', `${sideModelButton}[aria-expanded="true"]`, { timeoutMs: 5_000 })
-  await control.command('waitFor', pickerFocus, { visible: true, timeoutMs: 5_000 })
+  await control.command('waitFor', '[data-testid="model-selector-menu"]', {
+    visible: true,
+    timeoutMs: 5_000,
+  })
+  await control.command('waitFor', pickerFocus, { timeoutMs: 5_000 })
   assert.equal(
     await control.command('getAttribute', modelButton, { value: 'aria-expanded' }),
     'false',

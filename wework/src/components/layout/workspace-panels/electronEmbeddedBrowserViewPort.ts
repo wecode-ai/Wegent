@@ -47,7 +47,7 @@ function followNativePanelMotion(
       widthTransition.transitionProperty === 'width')
   ) {
     const startViewport = shell.getBoundingClientRect()
-    const targetWidth = Math.max(0, track.getBoundingClientRect().width)
+    const targetWidth = Math.max(0, track.getBoundingClientRect().width + shell.clientLeft)
     const rightEdge = startViewport.right
     const opening = !track.closest('[aria-hidden="true"]')
     const endWidth = opening ? targetWidth : 0

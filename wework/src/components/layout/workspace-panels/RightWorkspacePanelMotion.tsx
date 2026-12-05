@@ -61,7 +61,13 @@ export function RightWorkspacePanelMotion({
         : visualOpen
           ? width
           : '0px'
-  const contentWidth = expanded ? '100%' : settled && open ? '100%' : (innerWidth ?? width)
+  const contentWidth = expanded
+    ? '100%'
+    : settled && open
+      ? '100%'
+      : innerWidth && innerWidth !== '100%'
+        ? `calc(${innerWidth} - 1px)`
+        : (innerWidth ?? width)
   const envHandoffWidth =
     !present || expanded || closedFlowWidth === '0px'
       ? '0px'
@@ -87,11 +93,20 @@ export function RightWorkspacePanelMotion({
       }
       if (awaitingReveal || awaitingClose) {
         element.style.willChange = 'width'
+        let fired = false
         let frameA: number | null = null
         let frameB: number | null = null
+        let fallbackTimer: number | null = null
         const triggerMotion = () => {
+          if (fired) return
+          fired = true
+          if (frameA !== null && typeof window !== 'undefined') window.cancelAnimationFrame(frameA)
+          if (frameB !== null && typeof window !== 'undefined') window.cancelAnimationFrame(frameB)
+          if (fallbackTimer !== null && typeof window !== 'undefined')
+            window.clearTimeout(fallbackTimer)
           frameA = null
           frameB = null
+          fallbackTimer = null
           if (awaitingReveal) onRevealReady?.()
           else onCloseReady?.()
         }
@@ -104,12 +119,16 @@ export function RightWorkspacePanelMotion({
               frameB = window.requestAnimationFrame(triggerMotion)
             })
           }
+          // Occluded secondary Electron windows can pause rAF; ensure panel reveal/close never stalls.
+          fallbackTimer = window.setTimeout(triggerMotion, 32)
         } else {
           triggerMotion()
         }
         return () => {
+          fired = true
           if (frameA !== null) window.cancelAnimationFrame(frameA)
           if (frameB !== null) window.cancelAnimationFrame(frameB)
+          if (fallbackTimer !== null) window.clearTimeout(fallbackTimer)
         }
       }
       let current = true

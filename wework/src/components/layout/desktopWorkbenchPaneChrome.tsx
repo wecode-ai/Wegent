@@ -84,10 +84,10 @@ export function createDesktopWorkbenchPaneChrome(
     rightPanelInnerWidth,
     rightTitlebarActionsWidth,
     rightPanelTabBarWidth,
-    rightPanelTransitionDisabled,
     rightPanelPresent,
     rightPanelSlideOpen,
     rightPanelSettled,
+    rightPanelMotionActive,
     rightPanelTargetPx,
     rightPanelLayoutExpanded,
     bottomPanelOpen,
@@ -387,9 +387,7 @@ export function createDesktopWorkbenchPaneChrome(
         className={cn(
           rightPanelTargetPx ? 'relative flex h-full shrink-0 items-center' : 'contents',
           rightPanelTargetPx &&
-            (rightPanelTransitionDisabled || rightPanelLayoutExpanded
-              ? 'transition-none'
-              : RIGHT_PANEL_VAR_TRANSITION_CLASS)
+            (rightPanelMotionActive ? RIGHT_PANEL_VAR_TRANSITION_CLASS : 'transition-none')
         )}
         style={
           rightPanelTargetPx

@@ -193,6 +193,7 @@ export function DesktopWorkbenchPaneView({
     rightPanelPresent,
     rightPanelSlideOpen,
     rightPanelSettled,
+    rightPanelMotionActive,
     rightPanelTargetPx,
     rightPanelLayoutExpanded,
     rightPanelClosedFlowWidth,
@@ -340,9 +341,7 @@ export function DesktopWorkbenchPaneView({
               ? 'relative flex h-full min-h-0 shrink-0 overflow-visible'
               : 'contents',
             rightPanelTargetPx &&
-              (rightPanelTransitionDisabled || rightPanelLayoutExpanded
-                ? 'transition-none'
-                : RIGHT_PANEL_VAR_TRANSITION_CLASS)
+              (rightPanelMotionActive ? RIGHT_PANEL_VAR_TRANSITION_CLASS : 'transition-none')
           )}
           style={
             rightPanelTargetPx
