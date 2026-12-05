@@ -290,7 +290,9 @@ export function createDesktopScenario({
         const answer = toolOutputText(body, 'session-async-question')
         if (answer === null) {
           assert.equal(asyncQuestionAccepted, false, 'The assistant question must not be repeated')
-          const tool = selectTool(body, 'request_user_input_async', {
+          // The current full catalog supersedes declarations retained in Lite history.
+          const catalog = body.tools ? { tools: body.tools } : body
+          const tool = selectTool(catalog, 'request_user_input_async', {
             questions: [{ title: ASYNC_QUESTION }],
           })
           assert.ok(
