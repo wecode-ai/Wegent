@@ -59,22 +59,9 @@ from app.services.project_automation_domain import (
     TERMINAL_RUN_STATUSES,
     status_automation_target,
 )
-from app.services.project_coordination_source import record_project_change
 from app.services.workspaces.storage import workspace_id_for_project
 
 logger = logging.getLogger(__name__)
-
-
-def _record_execution_projection(db: Session, row: LoopItemExecution) -> None:
-    db.flush()
-    record_project_change(
-        db,
-        row.cloud_project_id,
-        "issue",
-        row.loop_item_id,
-        issue_id=row.loop_item_id,
-        preserve_removal=True,
-    )
 
 
 def _safe_model_endpoint(value: Any) -> str:
@@ -1184,7 +1171,6 @@ class LoopItemExecutionService:
             activity.metadata_json = {**metadata, "run_status": "running"}
         # The queued notice already told the assignee the run started; the
         # pipeline accepting it is the same moment, not a second one.
-        _record_execution_projection(db, running)
         db.commit()
         db.expire_all()
         row = db.get(LoopItemExecution, execution_id)
@@ -1313,7 +1299,6 @@ class LoopItemExecutionService:
             if current is None:
                 raise HTTPException(status.HTTP_404_NOT_FOUND, "Execution not found")
             return current
-        _record_execution_projection(db, row)
         if commit:
             db.commit()
         db.expire_all()
@@ -1491,7 +1476,6 @@ class LoopItemExecutionService:
             from app.services.runner_routing import bind_claimed_runner
 
             bind_claimed_runner(db, candidate, runner)
-        _record_execution_projection(db, candidate)
         db.commit()
         db.refresh(candidate)
         return candidate
@@ -1613,7 +1597,6 @@ class LoopItemExecutionService:
             from app.services.runner_routing import bind_claimed_runner
 
             bind_claimed_runner(db, candidate, runner)
-        _record_execution_projection(db, candidate)
         db.commit()
         db.refresh(candidate)
         return candidate
@@ -2678,7 +2661,6 @@ class LoopItemExecutionService:
                 status=terminal_status,
                 content=content or error or "",
             )
-            _record_execution_projection(db, execution)
             if commit:
                 db.commit()
         except Exception:
@@ -3510,8 +3492,6 @@ class LoopItemExecutionService:
         )
         from app.services.project_chat.service import project_chat_service
 
-        if status_changed or task_projection_is_stale:
-            _record_execution_projection(db, row)
         project_chat_service._commit(db)
         db.refresh(row)
         return row

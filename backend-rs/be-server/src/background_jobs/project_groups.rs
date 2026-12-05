@@ -10,7 +10,6 @@ use super::{
     routing,
     store::Node,
 };
-use wegent_backend_persistence::project_coordination_source::record_issue_change;
 
 use crate::state::AppState;
 use anyhow::{Result, bail};
@@ -249,7 +248,6 @@ pub(super) async fn assign(
             let pending=if existing.is_none(){Some(notifications::create_on(tx,leader,actor,"assignment",&format!("请协调：{}",issue.title),"你是该协作小组的负责人。请打开事项分配本轮任务并验收结果。",payload).await?)}else{None};
             tx.execute("UPDATE loop_items SET status='succeeded',completed_at=UTC_TIMESTAMP(6),version=version+1 WHERE id=?",(run.id.as_str(),)).await?;(pending, None)
         };
-        record_issue_change(tx, Some(&project.id), Some(&issue.id)).await?;
         Ok(result)
     }).await?;
     let (pending, queued) = pending;

@@ -13,11 +13,6 @@ const CONFLICT: &str = "project coordination conflict";
 #[path = "project_coordination_dispatch.rs"]
 mod dispatch;
 
-#[path = "project_coordination_feed.rs"]
-mod feed;
-#[cfg(test)]
-pub(crate) use feed::verify_scoped_native_page;
-
 pub(crate) fn binding_matches(binding: &Value, context: &Value, actor: i64) -> bool {
     binding["enabled"] == true
         && binding["userId"] == actor
@@ -286,7 +281,7 @@ async fn apply_binding(
         )));
     }
     let previous = project.metadata.0[FIELD][group_id].clone();
-    let mut binding = match transition(&previous, i64::from(actor), device, priority <= 1, input) {
+    let binding = match transition(&previous, i64::from(actor), device, priority <= 1, input) {
         Ok(binding) => binding,
         Err(message) => {
             return Ok(Err(if message.starts_with("Only ") {
@@ -297,9 +292,6 @@ async fn apply_binding(
         }
     };
     if binding != previous {
-        if binding["enabled"] == true && feed::native(&project) {
-            feed::set_source_start(tx, project_id, &previous, &mut binding).await?;
-        }
         if !project.metadata.0[FIELD].is_object() {
             project.metadata.0[FIELD] = json!({});
         }
@@ -385,11 +377,6 @@ mod tests {
                 "/api/v1/me/project-coordinator-bindings",
                 http::Method::GET,
                 2,
-            ),
-            (
-                "/api/v1/cloud-projects/:project_id/coordinator-bindings/:group_id/source",
-                http::Method::POST,
-                32,
             ),
             (
                 "/api/v1/cloud-projects/:project_id/coordinator-bindings/:group_id/commands/:command_id",

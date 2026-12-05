@@ -140,11 +140,9 @@ def _initialize_fresh_database(connection) -> None:
     Base.metadata.create_all(bind=connection, checkfirst=True)
     logger.info("All tables created successfully")
 
-    # Fresh databases skip revision history. Apply native seeds and MySQL-only schema.
+    # Fresh databases skip revision history. Apply the ACP public shell seed.
     script = ScriptDirectory.from_config(config)
     script.get_revision("7ef1392c6bd0").module.seed(connection)
-    script.get_revision("bc18e753f209").module.ensure_schema(connection)
-    script.get_revision("4c0fb7b48c93").module.ensure_schema(connection)
 
     # Step 2: Create alembic_version table and stamp to head
     logger.info(f"Stamping database to head revision: {head_revision}")

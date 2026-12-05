@@ -1,7 +1,5 @@
 //! Project-chat terminal state preserves newer runs and existing Issue content.
 
-use wegent_backend_persistence::project_coordination_source::record_issue_change;
-
 use crate::socketio::project_chat_messages::{database_timestamp, utc_timestamp};
 use brz_mysql::{FromMysqlRow, Json, Mysql, MysqlResult, MysqlTransaction};
 use chrono::{NaiveDateTime, Utc};
@@ -259,7 +257,6 @@ pub(crate) async fn project_runtime_completion(
                 (Json(metadata), task.id.as_str()),
             ).await?;
         }
-        record_issue_change(tx, Some(&task.cloud_project_id), Some(&task.id)).await?;
         Ok(true)
     }).await
 }

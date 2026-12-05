@@ -130,10 +130,6 @@ from app.services.project_automation_domain import (
     status_automation_target,
 )
 from app.services.project_chat.service import ProjectChatService, bot_config
-from app.services.project_coordination_source import (
-    record_project_change,
-    record_project_issue_batch,
-)
 from app.services.project_milestones import require_milestone
 from app.services.runtime_cancellation import emit_runtime_cancellations
 from app.stores.tasks import task_store
@@ -1117,9 +1113,6 @@ class LoopItemService:
                 db, user_id=user_id, actor_user_id=user_id, target=target, created=True
             )
         db.flush()
-        record_project_change(
-            db, item.cloud_project_id, "issue", item.id, issue_id=item.id
-        )
         if commit:
             db.commit()
             db.refresh(item)
@@ -1421,13 +1414,6 @@ class LoopItemService:
         if badges_changed:
             item.version += 1
         db.flush()
-        if badges_changed:
-            record_project_change(
-                db, item.cloud_project_id, "issue", item.id, issue_id=item.id
-            )
-        record_project_change(
-            db, item.cloud_project_id, "comment", comment.id, issue_id=item.id
-        )
         if commit:
             db.commit()
         db.refresh(comment)
@@ -2351,9 +2337,6 @@ class LoopItemService:
                 automation_run_id=(automation_context or {}).get("run_id"),
             )
         db.flush()
-        record_project_change(
-            db, item.cloud_project_id, "issue", item.id, issue_id=item.id
-        )
         if commit:
             db.commit()
         db.refresh(item)
@@ -3261,7 +3244,6 @@ class LoopItemService:
         binding_targets = uncovered_binding_cancellation_targets(
             db, targets=binding_targets, executions=cancelled_runs
         )
-        record_project_issue_batch(db, item.cloud_project_id, item_ids, removed=True)
         db.commit()
         db.refresh(item)
         if cancelled_runs:
@@ -3354,9 +3336,6 @@ class LoopItemService:
             restored_item.deleted_at = None
             restored_item.version += 1
         db.flush()
-        record_project_issue_batch(
-            db, item.cloud_project_id, [row.id for row in restored_items], removed=False
-        )
         db.commit()
         for restored_item in restored_items:
             db.refresh(restored_item)
@@ -4611,9 +4590,6 @@ class LoopItemService:
                 automation_run_id=automation_run_id,
             )
         db.flush()
-        record_project_change(
-            db, item.cloud_project_id, "issue", item.id, issue_id=item.id
-        )
         if commit:
             db.commit()
         db.refresh(item)

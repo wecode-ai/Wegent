@@ -1075,9 +1075,6 @@ path = "/api/v1/cloud-projects/:project_id/coordinator-bindings/:group_id"
 methods = ["GET", "PUT"]
 path = "/api/v1/cloud-projects/:project_id/coordinator-bindings/:group_id/commands/:command_id"
 [[routes]]
-methods = ["POST"]
-path = "/api/v1/cloud-projects/:project_id/coordinator-bindings/:group_id/source"
-[[routes]]
 methods = ["GET"]
 path = "/api/v1/me/project-coordinator-bindings"
 # `GET /api/v1/cloud-projects/{project_id}/collaboration-groups` — the

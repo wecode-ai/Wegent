@@ -14,8 +14,6 @@ use brz_mysql::{MysqlResult, MysqlService, MysqlTransaction};
 use chrono::{NaiveDateTime, Utc};
 use serde_json::Value;
 
-use wegent_backend_persistence::project_coordination_source::record_issue_change;
-
 use crate::ProjectionActivities;
 use crate::device_online_state::read_online_state;
 use crate::execution_aggregate::{
@@ -173,31 +171,33 @@ fn reconcile_execution_refs(executions: &[ExecutionRow]) -> Vec<ReconcileExecuti
         .collect()
 }
 
-/// Fetch only native execution references. Registration merges two bounded
-/// covering index ranges; heartbeat reads only attempts needing confirmation.
+/// Read active native executions using the existing device and execution columns.
 async fn read_reconciliation_rows(
     mysql: &MysqlService,
     user_id: i64,
     device_id: &str,
     needs_confirmation_only: bool,
 ) -> MysqlResult<Vec<ExecutionRow>> {
-    let device_range = "FROM loop_item_executions FORCE INDEX (idx_exec_reconciliation) WHERE executor_owner_user_id=? AND runtime_device_id=?";
-    if needs_confirmation_only {
-        return mysql.fetch_all(
-            format!("SELECT {EXECUTION_COLUMNS} {device_range} AND reconciliation_state=2 ORDER BY id LIMIT {RECONCILE_LIMIT}"),
-            (user_id, device_id),
-        ).await;
-    }
+    let confirmation = if needs_confirmation_only {
+        "AND (sync_state='stale' OR (status='claimed' AND observed_state='accepted'))"
+    } else {
+        ""
+    };
     mysql.fetch_all(
         format!(
-            "SELECT {EXECUTION_COLUMNS} FROM (\
-             (SELECT id {device_range} AND reconciliation_state=1 ORDER BY id LIMIT {RECONCILE_LIMIT}) UNION ALL \
-             (SELECT id {device_range} AND reconciliation_state=2 ORDER BY id LIMIT {RECONCILE_LIMIT}) \
-             ORDER BY id LIMIT {RECONCILE_LIMIT}) AS candidate \
-             STRAIGHT_JOIN loop_item_executions FORCE INDEX (PRIMARY) \
-             ON loop_item_executions.id=candidate.id ORDER BY candidate.id"
+            "SELECT {EXECUTION_COLUMNS} FROM loop_item_executions
+             WHERE executor_owner_user_id=? AND runtime_device_id=?
+             AND status IN ('running','claimed','cancel_requested') AND runtime_task_id<>''
+             AND CAST(COALESCE(JSON_UNQUOTE(
+                 CASE WHEN JSON_TYPE(JSON_EXTRACT(IF(JSON_VALID(execution_payload),
+                     execution_payload,'{}'),'$.runtime_selection'))='OBJECT'
+                 THEN JSON_EXTRACT(IF(JSON_VALID(execution_payload),execution_payload,'{}'),
+                     '$.runtime_selection.executor_kind')
+                 ELSE JSON_EXTRACT(IF(JSON_VALID(execution_payload),execution_payload,'{}'),
+                     '$.executor_kind') END),'') AS BINARY) <> CAST('collaboration_group_dispatch' AS BINARY)
+             {confirmation} ORDER BY id LIMIT {RECONCILE_LIMIT}"
         ),
-        (user_id, device_id, user_id, device_id),
+        (user_id, device_id),
     ).await
 }
 
@@ -308,27 +308,11 @@ async fn apply_runtime_observation<T: MysqlTransaction>(
     }
     if normalized == "missing" && is_unconfirmed_start(row) {
         requeue_unconfirmed_start(transaction, row, now).await?;
-        record_issue_change(
-            transaction,
-            row.cloud_project_id.as_deref(),
-            row.loop_item_id.as_deref(),
-        )
-        .await?;
         return Ok(None);
     }
     if running || matches!(normalized.as_str(), "running" | "in_progress") {
         observe_running(transaction, row, now).await?;
         let effects = restore_active_activity(transaction, activities, row.id).await?;
-        if row.status_or_empty() == "claimed"
-            || effects.as_ref().is_some_and(|effects| effects.changed)
-        {
-            record_issue_change(
-                transaction,
-                row.cloud_project_id.as_deref(),
-                row.loop_item_id.as_deref(),
-            )
-            .await?;
-        }
         return Ok(effects);
     }
     match terminal_status(&normalized, &normalized_turn) {
@@ -386,16 +370,6 @@ async fn apply_runtime_observation<T: MysqlTransaction>(
     ) {
         observe_accepted(transaction, row, now).await?;
         let effects = restore_active_activity(transaction, activities, row.id).await?;
-        if row.observed_state.as_deref() != Some("accepted")
-            || effects.as_ref().is_some_and(|effects| effects.changed)
-        {
-            record_issue_change(
-                transaction,
-                row.cloud_project_id.as_deref(),
-                row.loop_item_id.as_deref(),
-            )
-            .await?;
-        }
         return Ok(effects);
     }
     observe_diverged(transaction, row, runtime_status, now).await?;
@@ -700,12 +674,6 @@ async fn fail_reconciled<T: MysqlTransaction>(
             )
             .await?;
     }
-    record_issue_change(
-        transaction,
-        row.cloud_project_id.as_deref(),
-        row.loop_item_id.as_deref(),
-    )
-    .await?;
     Ok(Some(effects))
 }
 
@@ -811,12 +779,6 @@ async fn terminal<T: MysqlTransaction>(
         status,
         content.unwrap_or(error),
         now,
-    )
-    .await?;
-    record_issue_change(
-        transaction,
-        row.cloud_project_id.as_deref(),
-        row.loop_item_id.as_deref(),
     )
     .await?;
     Ok(Some(effects))

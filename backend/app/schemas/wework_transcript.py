@@ -82,7 +82,7 @@ class TranscriptLeaseResponse(BaseModel):
     portable_turn_format: str = Field(
         default=PORTABLE_TURN_FORMAT, alias="portableTurnFormat"
     )
-    portable_preview: bool = Field(default=True, alias="portablePreview")
+    portable_preview: bool = Field(default=False, alias="portablePreview")
 
 
 class TranscriptTurnResponse(BaseModel):

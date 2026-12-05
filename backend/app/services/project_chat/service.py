@@ -93,7 +93,6 @@ from app.services.project_chat.workspace_binding import (
     read_agent_workspace_binding,
     write_workspace_binding,
 )
-from app.services.project_coordination_source import record_project_change
 
 logger = logging.getLogger(__name__)
 
@@ -1208,13 +1207,6 @@ class ProjectChatService:
                 item.version += 1
                 self._queue_loop_item_change(db, item)
                 db.flush()
-                record_project_change(
-                    db,
-                    request.project_id,
-                    "chat_comment",
-                    row.message_id,
-                    issue_id=item.id,
-                )
         if commit:
             self._commit(db)
         else:

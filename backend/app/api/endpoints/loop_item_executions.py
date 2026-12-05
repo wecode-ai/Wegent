@@ -84,7 +84,6 @@ from app.services.loop_items.access import visible_item_filter
 from app.services.loop_items.service import loop_item_service
 from app.services.project_chat.push import push_project_chat_message
 from app.services.project_chat.service import project_chat_service
-from app.services.project_coordination_source import record_project_change
 from app.services.runtime_profiles import runtime_profile_service
 from app.services.workspaces.storage import workspace_id_for_project
 
@@ -837,7 +836,6 @@ def admit_collaboration_batch(
             **({"last_manager_turn": turn_scope[1]} if turn_scope else {}),
         }
     db.flush()
-    record_project_change(db, item.cloud_project_id, "issue", item.id, issue_id=item.id)
     db.commit()
     db.refresh(assignment_message)
     push_project_chat_message(

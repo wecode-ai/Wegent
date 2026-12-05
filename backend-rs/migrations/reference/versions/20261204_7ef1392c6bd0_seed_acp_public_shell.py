@@ -7,7 +7,7 @@ from sqlalchemy import text
 from sqlalchemy.engine import Connection
 
 revision = "7ef1392c6bd0"
-down_revision = "713d5afc0a27"
+down_revision = "c83a91d6e427"
 branch_labels = None
 depends_on = None
 

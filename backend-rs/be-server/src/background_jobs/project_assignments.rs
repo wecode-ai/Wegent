@@ -11,7 +11,6 @@ use super::{
     routing,
     store::{self, Node, iso},
 };
-use wegent_backend_persistence::project_coordination_source::record_issue_change;
 
 use crate::loop_tasks::{
     assignment_index::refresh_active_index,
@@ -304,7 +303,6 @@ pub(super) async fn assign(
             };
             tx.execute("UPDATE loop_items SET status='queued',assignee_agent_id=?,device_id=?,version=version+1,updated_at=CURRENT_TIMESTAMP(6) WHERE id=?",(agent,device_id.as_str(),run.id.as_str())).await?;
         }
-        record_issue_change(tx, Some(&project.id), Some(&issue.id)).await?;
         Ok((notifications, queued))
     }).await?;
     let (notifications, queued) = result;

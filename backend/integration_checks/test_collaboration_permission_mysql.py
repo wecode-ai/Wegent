@@ -6,8 +6,6 @@ from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from datetime import datetime, timedelta
-from functools import cache
-from pathlib import Path
 from threading import Barrier
 from typing import Any
 
@@ -16,8 +14,6 @@ import sqlalchemy as sa
 from fastapi import HTTPException
 from sqlalchemy.orm import Session
 
-from alembic.config import Config
-from alembic.script import ScriptDirectory
 from app.db.base import Base
 from app.models.delivery import (
     CloudProject,
@@ -140,12 +136,6 @@ async def test_transcript_continuation_observes_committed_permission_changes(
         engine.dispose()
 
 
-@cache
-def _migration_scripts() -> ScriptDirectory:
-    config = Config(str(Path(__file__).resolve().parents[1] / "alembic.ini"))
-    return ScriptDirectory.from_config(config)
-
-
 @pytest.fixture
 def mysql_url() -> Iterator[str]:
     url = sa.engine.make_url(os.environ["COLLABORATION_PERMISSION_MYSQL_TEST_URL"])
@@ -156,10 +146,6 @@ def mysql_url() -> Iterator[str]:
         with admin.connect() as db:
             db.exec_driver_sql(f"CREATE DATABASE `{database}`")
             try:
-                db.exec_driver_sql(f"USE `{database}`")
-                # The legacy model metadata does not include these native tables.
-                revision = _migration_scripts().get_revision("4c0fb7b48c93")
-                revision.module.ensure_schema(db)
                 yield url.set(database=database).render_as_string(hide_password=False)
             finally:
                 db.exec_driver_sql(f"DROP DATABASE `{database}`")

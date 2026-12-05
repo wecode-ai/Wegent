@@ -1,6 +1,5 @@
 //! Coordinator decisions admit real group executions; their execution rows are receipts.
 use super::*;
-use wegent_backend_persistence::project_coordination_source::record_issue_change;
 
 use crate::background_jobs::project::{authority, issues, queue};
 
@@ -384,7 +383,6 @@ async fn admit_command_on(
         (payload.to_string(), execution.id),
     )
     .await?;
-    record_issue_change(tx, Some(&project.id), Some(&assignment.issue.id)).await?;
     Ok(Ok(CommandResult {
         response: json!({"commandId":command,"accepted":true,"execution":{"id":execution.id,"issueId":assignment.issue.id,"status":execution.status}}),
         newly_admitted: true,

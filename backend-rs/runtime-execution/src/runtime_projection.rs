@@ -13,8 +13,6 @@ use brz_mysql::{MysqlResult, MysqlRow, MysqlService, MysqlTransaction};
 use chrono::Utc;
 use serde_json::{Map, Value, json};
 
-use wegent_backend_persistence::project_coordination_source::record_issue_change;
-
 use crate::ProjectionActivities;
 use crate::device_identity::{
     DeviceKindRow, KINDS_DEVICE_QUERY, device_identity_ids, is_app_device, record_id_from_route,
@@ -1028,22 +1026,14 @@ async fn project_in_transaction<T: MysqlTransaction>(
     if let Some(projected) = projected.as_ref().filter(|projected| !projected.delta) {
         messages.retain(|message| projected.message["messageId"] != message.message_id);
     }
-    let effects = lifecycle_effects(
-        transaction,
-        matched,
-        execution.as_ref(),
-        previous_version,
-        identity,
-        messages,
-    )
-    .await?;
+    let effects =
+        lifecycle_effects(transaction, matched, previous_version, identity, messages).await?;
     Ok((projected, effects))
 }
 
 async fn lifecycle_effects(
     tx: &mut impl MysqlTransaction,
     matched: Option<ExecutionRow>,
-    previous: Option<&ExecutionRow>,
     previous_version: Option<i64>,
     identity: &RuntimeIdentity<'_>,
     messages: Vec<Message>,
@@ -1053,16 +1043,6 @@ async fn lifecycle_effects(
             .await?
             .zip(previous_version)
             .is_some_and(|(current, previous)| current != previous);
-    if let Some(row) = matched.as_ref()
-        && (changed || previous.is_some_and(|previous| previous.status != row.status))
-    {
-        record_issue_change(
-            tx,
-            row.cloud_project_id.as_deref(),
-            row.loop_item_id.as_deref(),
-        )
-        .await?;
-    }
     let detail = final_text(identity.payload)
         .or_else(|| {
             identity

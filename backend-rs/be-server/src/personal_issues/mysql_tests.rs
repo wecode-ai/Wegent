@@ -25,15 +25,6 @@ fn input(title: &str, version: Option<i64>, participants: Vec<i32>) -> Input {
 }
 
 async fn seed(mysql: &MysqlService) {
-    let graph = wegent_database_migrations::graph::Graph::load().unwrap();
-    let project_source = graph.get("4c0fb7b48c93").unwrap();
-    mysql
-        .with_transaction(async |tx| {
-            wegent_database_migrations::test_support::execute_revision(tx, project_source, false)
-                .await
-        })
-        .await
-        .unwrap();
     mysql
         .execute(crate::app_test_support::PROJECT_CHAT_MESSAGES_DDL, ())
         .await
@@ -384,14 +375,6 @@ async fn verify(mysql: MysqlService) {
     assert_eq!(discussion.as_array().unwrap().len(), 1);
     assert_eq!(discussion[0]["sender"]["id"], "8");
     assert_eq!(discussion[0]["messageId"], posted["id"]);
-    let unscoped_clocks: (i64,) = mysql
-        .fetch_one(
-            "SELECT COUNT(*) FROM project_coordination_clock WHERE project_id=''",
-            (),
-        )
-        .await
-        .unwrap();
-    assert_eq!(unscoped_clocks.0, 0);
     let feed_input = |after: Value| json!({"sources":[{"kind":"issue","id":private.id,"after":after}],"limit":10});
     let first =
         crate::stand_in_comment_events::test_query(&state, user(7), feed_input(json!(0))).await;
@@ -658,15 +641,6 @@ async fn verify(mysql: MysqlService) {
         collaborators(&mysql, &private.id).await,
         vec![(direct[0].0.clone(), 8, Some("1001".into()))],
     );
-    let associated_changes: (i64,) = mysql
-        .fetch_one(
-            "SELECT COUNT(*) FROM project_coordination_changes WHERE project_id='1001' \
-             AND source_kind='issue' AND entity_id=? AND issue_id=? AND removed=false",
-            (private.id.as_str(), private.id.as_str()),
-        )
-        .await
-        .unwrap();
-    assert_eq!(associated_changes.0, 1);
     assert!(discussion_ids(&mysql, "", &private.id).await.is_empty());
     let migrated = discussion_ids(&mysql, "1001", &private.id).await;
     assert_eq!(migrated.len(), 2);

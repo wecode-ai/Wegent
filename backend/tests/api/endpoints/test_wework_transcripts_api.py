@@ -117,9 +117,8 @@ def _encrypted_preview(value: bytes) -> str:
     ).decode("ascii")
 
 
-@pytest.mark.parametrize("preview", [None, _encrypted_preview(b"Private preview")])
 def test_writer_negotiates_and_commits_encrypted_portable_turns(
-    test_client, test_token, test_admin_token, test_db, monkeypatch, preview
+    test_client, test_token, test_admin_token, test_db, monkeypatch
 ):
     lease = _lease(test_db)
     response = test_client.put(
@@ -129,7 +128,7 @@ def test_writer_negotiates_and_commits_encrypted_portable_turns(
     )
     assert response.status_code == 200
     assert response.json()["portableTurnFormat"] == PORTABLE_TURN_FORMAT
-    assert response.json()["portablePreview"] is True
+    assert response.json()["portablePreview"] is False
     storage = {}
     monkeypatch.setattr(
         wework_transcript_service.wework_transcript_storage,
@@ -144,8 +143,6 @@ def test_writer_negotiates_and_commits_encrypted_portable_turns(
             sequence=sequence,
             turnId=f"turn-{sequence}",
         )
-        if sequence == 1 and preview:
-            segment["encryptedPreview"] = preview
         committed = _upload(test_client, test_token, segment, content)
         assert committed.json() == {"currentSequence": sequence, "appended": 1}
         repeated = _upload(test_client, test_token, segment, content)
@@ -160,8 +157,8 @@ def test_writer_negotiates_and_commits_encrypted_portable_turns(
                 },
                 content,
             )
-            assert modified.status_code == 409
-            assert modified.json()["detail"]["code"] == "segment_conflict"
+            assert modified.status_code == 422
+            assert modified.json()["detail"]["code"] == "portable_preview_unavailable"
 
     archives = (
         test_db.query(WeworkTranscriptArchive)
@@ -182,8 +179,6 @@ def test_writer_negotiates_and_commits_encrypted_portable_turns(
     ]
     persisted = test_db.query(WeworkTranscript).one()
     assert persisted.archived_through_sequence == 0
-    assert persisted.portable_history == 1
-    assert persisted.encrypted_preview == (preview or "")
     archive_query = "/api/wework-transcripts/transcript-1?portableArchiveSequence="
     exact_archive = test_client.get(f"{archive_query}2", headers=_headers(test_token))
     assert exact_archive.status_code == 200
@@ -221,7 +216,7 @@ def test_writer_negotiates_and_commits_encrypted_portable_turns(
         (PORTABLE_TURN_FORMAT, 1, "a" * 769),
     ],
 )
-def test_preview_rejects_wrong_format_or_sequence_and_invalid_envelope(
+def test_unavailable_preview_is_rejected_without_disclosing_its_content(
     test_client, test_token, test_db, format, sequence, preview
 ):
     lease = _lease(test_db)
@@ -240,7 +235,6 @@ def test_preview_rejects_wrong_format_or_sequence_and_invalid_envelope(
     assert response.status_code == 422
     assert preview not in response.text
     stored = test_db.query(WeworkTranscript).one()
-    assert stored.encrypted_preview == ""
     assert stored.current_sequence == 0
 
 
@@ -302,7 +296,6 @@ def test_portable_and_native_segments_cannot_share_a_transcript(
     assert mixed.json()["detail"]["code"] == "segment_format_conflict"
     persisted = test_db.query(WeworkTranscript).one()
     assert persisted.current_sequence == 1
-    assert persisted.portable_history == int(portable_first)
 
 
 def test_portable_turn_requires_a_standalone_transcript(

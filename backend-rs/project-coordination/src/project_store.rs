@@ -11,9 +11,6 @@ use brz_mysql::{
 use chrono::{NaiveDateTime, Utc};
 use serde_json::{Value, json};
 use wegent_backend_persistence::mysql_query::MysqlQuery;
-use wegent_backend_persistence::project_coordination_source::{
-    ChangedKey, SourceKind, record_change,
-};
 
 pub const UNSET: &str = "1970-01-01 00:00:01";
 pub const LIVE: &str =
@@ -248,49 +245,7 @@ async fn insert_with_conflict_clause(
         args,
     )
     .await?;
-    if conflict_clause.is_empty() {
-        record_inserted_issue_source(tx, kind, &id, &row).await?;
-    }
     Ok(id)
-}
-
-async fn record_inserted_issue_source(
-    tx: &mut impl MysqlTransaction,
-    kind: &str,
-    id: &str,
-    row: &BTreeMap<String, Value>,
-) -> MysqlResult<()> {
-    let (kind, issue_id) = match kind {
-        "task" => (SourceKind::Issue, id),
-        "comment" => (
-            SourceKind::Comment,
-            row.get("loop_item_id")
-                .and_then(Value::as_str)
-                .unwrap_or_default(),
-        ),
-        _ => return Ok(()),
-    };
-    let Some(project_id) = row
-        .get("cloud_project_id")
-        .and_then(Value::as_str)
-        .filter(|id| !id.is_empty() && *id != "0")
-    else {
-        return Ok(());
-    };
-    if issue_id.is_empty() {
-        return Ok(());
-    }
-    record_change(
-        tx,
-        project_id,
-        ChangedKey {
-            kind,
-            entity_id: id,
-            issue_id,
-            removed: false,
-        },
-    )
-    .await
 }
 
 pub fn new_run(

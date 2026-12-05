@@ -11,8 +11,9 @@ use brz_mysql::{FromMysqlRow, Mysql};
 use serde_json::{Value, json};
 
 const NATIVE_PAGE: &str = "SELECT id, transcript_id, current_sequence, archived_through_sequence
-    FROM wework_transcripts FORCE INDEX (idx_wework_transcript_portable_page)
-    WHERE user_id = ? AND portable_history = 0 AND state = 'active' AND id < ?
+    FROM wework_transcripts
+    WHERE user_id = ? AND state = 'active' AND id < ?
+      AND NOT EXISTS (SELECT 1 FROM wework_transcript_archives AS a WHERE a.transcript_db_id = wework_transcripts.id AND a.from_sequence = 1 AND a.to_sequence = 1 AND a.format = 'history-turn.v1.json.aes256gcm')
     ORDER BY id DESC LIMIT ?";
 const ARCHIVE_COLUMNS: &str = "id AS wework_transcript_archives_id,
     from_sequence AS wework_transcript_archives_from_sequence,

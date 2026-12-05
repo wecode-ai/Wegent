@@ -3,14 +3,6 @@ use super::*;
 use brz_mysql::MysqlService;
 
 pub(crate) async fn seed(mysql: &MysqlService) {
-    let revision: Value =
-        serde_json::from_str(include_str!("../../migrations/revisions/4c0fb7b48c93.json")).unwrap();
-    for statement in revision["upgrade"][0]["sql"].as_array().unwrap() {
-        mysql
-            .execute(statement.as_str().unwrap(), ())
-            .await
-            .unwrap();
-    }
     let integers = [
         "sequence_number",
         "next_item_number",
@@ -119,8 +111,6 @@ async fn verify(mysql: &MysqlService) {
     assert_eq!(saved.description, "Preserve shared content");
     assert_eq!(saved.metadata.0["membership_mode"], "inherit");
     assert_eq!(saved.metadata.0[FIELD]["101"], first["binding"]);
-    assert_eq!(first["binding"]["sourceProtocol"], "cloud-native-seq");
-    assert_eq!(first["binding"]["sourceStartSeq"], 0);
     // A normal admission read succeeds, then a direct Viewer grant overrides inheritance.
     let (_, role) = crate::cloud_projects::authorized_project(mysql, 1001, 7)
         .await

@@ -4,8 +4,6 @@
 
 """Synchronization metadata for native Wework transcript segments."""
 
-import base64
-import binascii
 import hashlib
 import logging
 import tempfile
@@ -216,9 +214,12 @@ def upload_segment(
             "Portable transcript content must stay inside the encrypted segment",
             status_code=422,
         )
-    first_portable_turn = portable and request.sequence == 1
     if request.encrypted_preview is not None:
-        _validate_encrypted_preview(request.encrypted_preview, first_portable_turn)
+        raise WeworkTranscriptError(
+            "portable_preview_unavailable",
+            "Encrypted transcript previews are unavailable",
+            status_code=422,
+        )
     existing_archive_query = db.query(WeworkTranscriptArchive).filter(
         WeworkTranscriptArchive.transcript_db_id == transcript.id,
         WeworkTranscriptArchive.to_sequence == request.sequence,
@@ -248,13 +249,6 @@ def upload_segment(
                 "turn_conflict",
                 "A different transcript summary already exists for this turn or sequence",
             )
-        if first_portable_turn and (transcript.encrypted_preview or "") != (
-            request.encrypted_preview or ""
-        ):
-            raise WeworkTranscriptError(
-                "segment_conflict",
-                "A different encrypted preview already exists for this turn",
-            )
         _store_segment(source, object_key, request)
         return transcript, False
     _validate_segment_write(transcript, request)
@@ -282,10 +276,6 @@ def upload_segment(
         )
     )
     transcript.current_sequence = request.sequence
-    if portable:
-        transcript.portable_history = 1
-    if first_portable_turn:
-        transcript.encrypted_preview = request.encrypted_preview or ""
     if from_sequence == 0:
         transcript.archived_through_sequence = request.sequence
     transcript.state = "active"
@@ -313,29 +303,6 @@ def upload_segment(
     if not portable:
         _prune_obsolete_segments(db, transcript.id)
     return transcript, True
-
-
-def _validate_encrypted_preview(value: str, first_portable_turn: bool) -> None:
-    if not first_portable_turn:
-        raise WeworkTranscriptError(
-            "invalid_portable_preview",
-            "An encrypted preview can only accompany the first portable turn",
-            status_code=422,
-        )
-    try:
-        envelope = base64.b64decode(value, validate=True)
-    except (ValueError, binascii.Error):
-        envelope = b""
-    if (
-        len(envelope) <= 33
-        or not envelope.startswith(b"WTRN\x01")
-        or base64.b64encode(envelope).decode("ascii") != value
-    ):
-        raise WeworkTranscriptError(
-            "invalid_portable_preview",
-            "The encrypted preview must use the version 1 encrypted envelope",
-            status_code=422,
-        )
 
 
 def _find_segment_turn(

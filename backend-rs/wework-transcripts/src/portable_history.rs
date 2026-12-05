@@ -11,9 +11,9 @@ use crate::auth::SessionUser;
 use crate::http_compat::FastApiError;
 use crate::wework_transcripts::internal_error;
 
-const PAGE_QUERY: &str = "SELECT id, transcript_id, current_sequence, updated_at, encrypted_preview \
-    FROM wework_transcripts FORCE INDEX (idx_wework_transcript_portable_page) \
-    WHERE user_id = ? AND portable_history = 1 AND state = 'active' AND id <= ? \
+const PAGE_QUERY: &str = "SELECT id, transcript_id, current_sequence, updated_at, NULL AS encrypted_preview \
+    FROM wework_transcripts \
+    WHERE user_id = ? AND state = 'active' AND id <= ? AND EXISTS (SELECT 1 FROM wework_transcript_archives AS a WHERE a.transcript_db_id = wework_transcripts.id AND a.from_sequence = 1 AND a.to_sequence = 1 AND a.format = 'history-turn.v1.json.aes256gcm') \
     ORDER BY id DESC LIMIT ?";
 
 #[derive(Debug, Deserialize)]
