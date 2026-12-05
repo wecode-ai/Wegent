@@ -131,6 +131,9 @@ async function startMysqlServer(logPath) {
     `--port=${port}`,
     '--mysqlx=0',
     '--performance-schema=ON',
+    // Keep clause data for wide ORM queries in the resource-budget archive.
+    '--max-digest-length=4096',
+    '--performance-schema-max-digest-length=4096',
     '--skip-log-bin',
     '--max-connections=64',
     '--innodb-buffer-pool-size=64M',
