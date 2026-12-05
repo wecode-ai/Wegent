@@ -172,7 +172,7 @@ impl RuntimeWorkRpcHandler {
                 );
             }
         }
-        self.validate_role_attempt_start(link.as_ref(), intent, user, attempt, retrying)?;
+        self.validate_role_attempt_state(link.as_ref(), intent, user, attempt, retrying)?;
         let primary_task = intent["roleId"] == "@primary";
         if primary_task && link.is_none() {
             store

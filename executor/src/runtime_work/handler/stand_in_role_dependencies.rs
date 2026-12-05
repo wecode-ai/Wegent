@@ -118,6 +118,23 @@ impl RuntimeWorkRpcHandler {
         attempt: u64,
         retrying: bool,
     ) -> Result<(), AppIpcError> {
+        if link.is_some_and(|link| {
+            !owned_role_task(link, user, &self.device_id) || !role_intent_matches_link(link, intent)
+        }) {
+            return Err(denied());
+        }
+        self.validate_role_attempt_state(link, intent, user, attempt, retrying)
+    }
+
+    // Remote admission checks ownership and source binding before returning a replay.
+    pub(super) fn validate_role_attempt_state(
+        &self,
+        link: Option<&RuntimeTaskLink>,
+        intent: &Value,
+        user: i64,
+        attempt: u64,
+        retrying: bool,
+    ) -> Result<(), AppIpcError> {
         let followup = intent["followupRequestId"].is_string();
         let Some(link) = link else {
             // A failed first dispatch may be retried before any local task exists.
@@ -130,10 +147,6 @@ impl RuntimeWorkRpcHandler {
                 Ok(())
             };
         };
-        if !owned_role_task(link, user, &self.device_id) || !role_intent_matches_link(link, intent)
-        {
-            return Err(denied());
-        }
         if followup && link.thread_id.is_none() {
             return Err(AppIpcError::new(
                 "conflict",
