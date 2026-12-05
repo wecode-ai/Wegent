@@ -201,7 +201,7 @@ async fn read_catalog_snapshot<Request, RequestFuture, StoreFuture>(
     force_refresh: bool,
     mut request: Request,
     store: StoreFuture,
-    remote_timeout: Duration,
+    installed_timeout: Duration,
 ) -> Result<Value, AppIpcError>
 where
     Request: FnMut(&'static str, Value) -> RequestFuture,
@@ -242,8 +242,8 @@ where
     required_array(&store, "plugins")?;
 
     let (marketplaces, unavailable_sources) = match tokio::time::timeout(
-        remote_timeout,
-        read_remote_marketplaces(&mut request, &cwds),
+        installed_timeout,
+        read_installed_local_marketplaces(&mut request, &cwds),
     )
     .await
     {
@@ -257,7 +257,7 @@ where
                 "composer installed catalog timed out",
                 &[
                     ("task_id", scope.task_id.clone().unwrap_or_default()),
-                    ("timeout_ms", remote_timeout.as_millis().to_string()),
+                    ("timeout_ms", installed_timeout.as_millis().to_string()),
                 ],
             );
             (Vec::new(), vec!["codex-marketplaces"])
@@ -316,7 +316,7 @@ fn catalog_snapshot(scope: &ComposerCatalogScope, store: Value, fields: Value) -
     snapshot
 }
 
-async fn read_remote_marketplaces<Request, RequestFuture>(
+async fn read_installed_local_marketplaces<Request, RequestFuture>(
     request: &mut Request,
     cwds: &[&str],
 ) -> Result<Vec<Value>, AppIpcError>
@@ -324,16 +324,36 @@ where
     Request: FnMut(&'static str, Value) -> RequestFuture,
     RequestFuture: Future<Output = Result<Value, AppIpcError>>,
 {
-    let installed = request(
-        "plugin/installed",
-        json!({"cwds": cwds, "installSuggestionPluginNames": null}),
+    // plugin/installed also synchronously reads the account's remote plugins.
+    let listed = request(
+        "plugin/list",
+        json!({"cwds": cwds, "marketplaceKinds": ["local"], "forceRefetch": false}),
     )
     .await?;
-    let marketplaces = required_array(&installed, "marketplaces")?.clone();
-    for marketplace in &marketplaces {
-        required_array(marketplace, "plugins")?;
-    }
-    Ok(marketplaces)
+    let mut marketplaces = required_array(&listed, "marketplaces")?.clone();
+    tokio::task::spawn_blocking(move || {
+        for marketplace in &mut marketplaces {
+            let personal = matches!(
+                marketplace["name"].as_str(),
+                Some("wework-personal" | "personal")
+            );
+            marketplace
+                .get_mut("plugins")
+                .and_then(Value::as_array_mut)
+                .ok_or_else(|| invalid_catalog("Catalog field plugins must be an array"))?
+                .retain(|plugin| {
+                    plugin["installed"] == true
+                        && (!personal
+                            || (plugin["source"]["type"] == "local"
+                                && plugin["source"]["path"]
+                                    .as_str()
+                                    .is_some_and(|path| Path::new(path).is_dir())))
+                });
+        }
+        Ok(marketplaces)
+    })
+    .await
+    .map_err(|error| invalid_catalog(&error.to_string()))?
 }
 
 fn record_unavailable_source(source: &'static str, error: &AppIpcError) {

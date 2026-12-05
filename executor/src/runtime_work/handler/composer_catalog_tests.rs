@@ -133,10 +133,23 @@ fn claude_plugin_catalog_requires_an_enabled_native_registration() {
 
 #[tokio::test]
 async fn composer_catalog_reads_installed_membership_without_discovering_global_apps() {
+    let personal = tempfile::tempdir().unwrap();
+    let healthy = json!({"name": "personal-tool", "installed": true, "enabled": true,
+        "source": {"type": "local", "path": personal.path()}});
     let mut calls = Vec::new();
     let mut replies = VecDeque::from([
         json!({"data": [{"cwd": "/side-workspace", "skills": []}]}),
-        json!({"marketplaces": [{"name": "local", "plugins": [{"name": "tool", "enabled": false}]}]}),
+        json!({"marketplaces": [
+            {"name": "local", "plugins": [
+                {"name": "tool", "installed": true, "enabled": false},
+                {"name": "available-only", "installed": false, "enabled": true}
+            ]},
+            {"name": "wework-personal", "plugins": [
+                healthy.clone(),
+                {"name": "removed", "installed": true, "enabled": true,
+                 "source": {"type": "local", "path": personal.path().join("removed")}}
+            ]}
+        ]}),
     ]);
     let snapshot = read_catalog_snapshot(
         &task(),
@@ -145,10 +158,6 @@ async fn composer_catalog_reads_installed_membership_without_discovering_global_
             assert_ne!(
                 method, "app/list",
                 "Chat must not paginate the global directory"
-            );
-            assert_ne!(
-                method, "plugin/list",
-                "Chat must not reconcile marketplaces"
             );
             calls.push((method, params));
             ready(Ok(replies.pop_front().expect("unexpected catalog request")))
@@ -162,18 +171,25 @@ async fn composer_catalog_reads_installed_membership_without_discovering_global_
     assert_eq!(snapshot["workspacePath"], "/side-workspace");
     assert_eq!(snapshot["projectPluginIds"], json!(["project-tool@local"]));
     assert_eq!(snapshot["apps"], json!([]));
-    assert_eq!(snapshot["marketplaces"][0]["plugins"][0]["name"], "tool");
+    assert_eq!(
+        snapshot["marketplaces"][0]["plugins"],
+        json!([{"name": "tool", "installed": true, "enabled": false}])
+    );
+    assert_eq!(snapshot["marketplaces"][1]["plugins"], json!([healthy]));
     assert_eq!(calls.len(), 2);
     assert_eq!(calls[0].0, "skills/list");
     assert_eq!(calls[0].1["forceReload"], true);
-    assert_eq!(calls[1].0, "plugin/installed");
-    assert_eq!(calls[1].1["cwds"], json!(["/side-workspace"]));
+    assert_eq!(calls[1].0, "plugin/list");
+    assert_eq!(
+        calls[1].1,
+        json!({"cwds": ["/side-workspace"], "marketplaceKinds": ["local"], "forceRefetch": false})
+    );
     assert_eq!(snapshot["partial"], false);
     assert!(replies.is_empty());
 }
 
 #[tokio::test]
-async fn composer_catalog_keeps_local_results_when_remote_sources_fail() {
+async fn composer_catalog_keeps_skills_and_store_when_the_local_marketplace_read_fails() {
     let mut calls = 0;
     let snapshot = read_catalog_snapshot(
         &task(),
@@ -203,7 +219,7 @@ async fn composer_catalog_keeps_local_results_when_remote_sources_fail() {
 }
 
 #[tokio::test]
-async fn composer_catalog_stops_waiting_for_a_hung_remote_catalog() {
+async fn composer_catalog_stops_waiting_for_a_hung_local_marketplace_read() {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     tokio::time::pause();
@@ -297,7 +313,7 @@ async fn composer_catalog_preserves_authoritative_empty_catalogs() {
 }
 
 #[tokio::test]
-async fn composer_catalog_degrades_malformed_remote_lists() {
+async fn composer_catalog_degrades_malformed_marketplace_lists() {
     let snapshot = read_catalog_snapshot(
         &task(),
         false,

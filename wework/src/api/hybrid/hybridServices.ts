@@ -445,16 +445,7 @@ export function createHybridWorkbenchServices(
   const localServices = createLocalAppServices({
     connectionDependencyPlugins,
     listCloudInstalledPlugins: deviceId =>
-      createPluginApi(
-        createHttpClient({
-          baseUrl: options.apiBaseUrl,
-          getToken: () => options.token,
-          redirectOnUnauthorized: false,
-        }),
-        options.apiBaseUrl
-      )
-        .listInstalledPlugins(deviceId)
-        .then(response => response.items),
+      connectionDependencyPlugins.listInstalledPlugins(deviceId).then(response => response.items),
     cloudModelGateway,
     listCloudModels: () => cloudServices.agentResourceApi!.listModels(),
     resolveCloudModel: (name, type) =>
