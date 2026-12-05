@@ -6,6 +6,7 @@ import { join } from 'node:path'
 import { createRequire } from 'node:module'
 import { CLOUD_PUBLIC_MODEL_NAME } from './shared.mjs'
 import { waitForValue } from './workspace-agent-setup.mjs'
+import { readProjectChatMessages } from './project-chat-snapshot.mjs'
 import {
   assistantMessage,
   createSse,
@@ -267,36 +268,6 @@ async function verifyExecutionDetail(control, scope, run, expectedText, timeoutM
   return badge
 }
 
-async function readPersistedMessage({ backendUrl, authToken, projectId }, issueId, messageId) {
-  const { io } = createRequire(
-    new URL('../../../../packages/chat-core/package.json', import.meta.url)
-  )(process.env.WEWORK_E2E_SOCKET_IO_CLIENT || 'socket.io-client')
-  const socket = io(`${backendUrl}/wework-runtime`, {
-    path: '/socket.io',
-    transports: ['websocket'],
-    auth: { token: authToken },
-    autoConnect: false,
-    forceNew: true,
-    reconnection: false,
-  })
-  try {
-    await new Promise((resolve, reject) => {
-      socket.once('connect', resolve)
-      socket.once('connect_error', reject)
-      socket.connect()
-    })
-    const ack = await socket.timeout(10_000).emitWithAck('wework:project_chat:subscribe', {
-      projectId,
-      taskId: issueId,
-      afterSequence: 0,
-    })
-    assert.equal(ack.ok, true, 'A client must be able to read the copied Issue reply')
-    return ack.result.messages.find(message => message.messageId === messageId)
-  } finally {
-    socket.disconnect()
-  }
-}
-
 export function createBoardReplyModelRegression({
   executorHome,
   uiTimeoutMs,
@@ -476,8 +447,9 @@ export function createBoardReplyModelRegression({
           timeoutMs: uiTimeoutMs,
         })
         await control.command('waitFor', copyMarkdown, { visible: true, timeoutMs: uiTimeoutMs })
-        const expectedMarkdown = (await readPersistedMessage(cloud, issue.id, initialRun.messageId))
-          ?.content
+        const expectedMarkdown = (await readProjectChatMessages(cloud, issue.id, uiTimeoutMs)).find(
+          message => message.messageId === initialRun.messageId
+        )?.content
         assert.ok(expectedMarkdown, 'The persisted agent reply has no Markdown content')
         await control.command('clickWhenEnabled', copyMarkdown, { timeoutMs: uiTimeoutMs })
         await control.command('waitFor', copyMarkdown, { text: '已复制', timeoutMs: uiTimeoutMs })

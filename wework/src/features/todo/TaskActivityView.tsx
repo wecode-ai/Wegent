@@ -8,7 +8,7 @@ import { IssueHumanRequests } from './IssueHumanRequests'
 import { IssueManagerEvent } from './IssueManagerEvent'
 import { IssueReplyContext } from './IssueReplyContext'
 import { issueReplyCopy } from './issueReplyCopy'
-import { issueMessageMarkdownForCopy } from './issueMessageCopy'
+import { issueMessageActionLayout, issueMessageMarkdownForCopy } from './issueMessageCopy'
 import { IssueTimelineActions } from './IssueTimelineActions'
 import { boundCardSessionAddress } from './taskActivityHelpers'
 
@@ -161,6 +161,15 @@ function TaskActivityContent(props: TaskActivityViewProps) {
         )
       : undefined
     const copyMarkdown = issueMessageMarkdownForCopy(message, eventOnly)
+    const actionLayout = issueMessageActionLayout({
+      eventOnly,
+      isRoot,
+      issueTimeline,
+      markdown: copyMarkdown,
+    })
+    const childAction = actionLayout.showInlineChildAction
+      ? renderCommentChildAction(message)
+      : null
     return (
       <div key={message.messageId}>
         <ChatMessage
@@ -210,18 +219,22 @@ function TaskActivityContent(props: TaskActivityViewProps) {
           onStopExecution={address ? () => void stopRuntimeTask(message) : undefined}
           stopping={cancellingMessageId === message.messageId}
         />
-        {copyMarkdown && !isRoot ? (
+        {actionLayout.showInlineActions && (actionLayout.showInlineCopy || childAction) ? (
           <IssueTimelineActions
             rootId={message.messageId}
-            copy={{
-              label: t('workbench.task_activity_copy_markdown'),
-              copiedLabel: t('workbench.task_activity_copied'),
-              failedLabel: t('workbench.task_activity_copy_failed'),
-              getContent: () => copyMarkdown,
-              copyText: copyTextToClipboard,
-            }}
+            copy={
+              actionLayout.showInlineCopy && copyMarkdown
+                ? {
+                    label: t('workbench.task_activity_copy_markdown'),
+                    copiedLabel: t('workbench.task_activity_copied'),
+                    failedLabel: t('workbench.task_activity_copy_failed'),
+                    getContent: () => copyMarkdown,
+                    copyText: copyTextToClipboard,
+                  }
+                : undefined
+            }
           >
-            {renderCommentChildAction(message)}
+            {childAction}
           </IssueTimelineActions>
         ) : null}
       </div>

@@ -385,8 +385,10 @@ export function createDesktopScenario({ captureScreenshot, uiTimeoutMs, workbenc
       await verifyCommentAssignment(control, {
         request,
         project,
+        projectChat: { backendUrl, authToken: ownerToken, projectId: project.id },
         owner,
         member,
+        uiTimeoutMs,
         memberRequest: (path, expectedStatus) => request(path, {}, memberToken, expectedStatus),
       })
       await verifyIssueCommentWorkflow(control, { request, project, member, uiTimeoutMs })

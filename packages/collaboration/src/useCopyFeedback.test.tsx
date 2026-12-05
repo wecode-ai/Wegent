@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
-import { act, fireEvent, render, screen } from '@testing-library/react'
-import { afterEach, expect, it, vi } from 'vitest'
+import { act } from 'react'
+import { createRoot, type Root } from 'react-dom/client'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { useCopyFeedback } from './useCopyFeedback'
 
 function CopyControl({
@@ -12,14 +13,34 @@ function CopyControl({
   return (
     <button
       type="button"
-      onClick={() => void feedback.copy('## Review\n\n- Keep')}
+      onClick={() => {
+        void feedback.copy('## Review\n\n- Keep').catch(() => {})
+      }}
     >
       {feedback.status}
     </button>
   )
 }
 
-afterEach(() => vi.useRealTimers())
+let container: HTMLDivElement
+let root: Root
+
+beforeEach(() => {
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
+  container = document.createElement('div')
+  document.body.append(container)
+  root = createRoot(container)
+})
+
+afterEach(() => {
+  act(() => root.unmount())
+  container.remove()
+  vi.useRealTimers()
+})
+
+function button() {
+  return container.querySelector('button')!
+}
 
 it('expires copied feedback but retains and retries failures', async () => {
   vi.useFakeTimers()
@@ -27,16 +48,16 @@ it('expires copied feedback but retains and retries failures', async () => {
     .fn()
     .mockRejectedValueOnce(new Error('denied'))
     .mockResolvedValue(undefined)
-  render(<CopyControl copyText={copyText} />)
+  await act(async () => root.render(<CopyControl copyText={copyText} />))
 
-  await act(async () => fireEvent.click(screen.getByRole('button')))
-  expect(screen.getByRole('button')).toHaveTextContent('failed')
-  await act(async () => fireEvent.click(screen.getByRole('button')))
-  expect(screen.getByRole('button')).toHaveTextContent('copied')
+  await act(async () => button().click())
+  expect(button().textContent).toBe('failed')
+  await act(async () => button().click())
+  expect(button().textContent).toBe('copied')
   expect(copyText).toHaveBeenCalledTimes(2)
   expect(copyText).toHaveBeenLastCalledWith('## Review\n\n- Keep')
   act(() => vi.advanceTimersByTime(1500))
-  expect(screen.getByRole('button')).toHaveTextContent('idle')
+  expect(button().textContent).toBe('idle')
 })
 
 it('ignores a late completion from an earlier copy request', async () => {
@@ -50,11 +71,11 @@ it('ignores a late completion from an earlier copy request', async () => {
         }),
     )
     .mockResolvedValueOnce(undefined)
-  render(<CopyControl copyText={copyText} />)
+  await act(async () => root.render(<CopyControl copyText={copyText} />))
 
-  await act(async () => fireEvent.click(screen.getByRole('button')))
-  await act(async () => fireEvent.click(screen.getByRole('button')))
-  expect(screen.getByRole('button')).toHaveTextContent('copied')
+  await act(async () => button().click())
+  await act(async () => button().click())
+  expect(button().textContent).toBe('copied')
   await act(async () => finishFirst())
-  expect(screen.getByRole('button')).toHaveTextContent('copied')
+  expect(button().textContent).toBe('copied')
 })
