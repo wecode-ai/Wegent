@@ -674,7 +674,7 @@ class TestEmbeddingDimensionContract:
         mock_milvus_vs.return_value = mock_store
         mock_store.get_nodes.return_value = [MagicMock(), MagicMock()]
 
-        client.query.return_value = [{"doc_ref": "doc_1"}, {"doc_ref": "doc_1"}]
+        client.delete.return_value = {"delete_count": 2}
 
         result = self._backend().delete_document(
             knowledge_id="kb_1",
