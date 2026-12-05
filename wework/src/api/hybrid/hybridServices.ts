@@ -666,6 +666,19 @@ export function createHybridWorkbenchServices(
       // target keeps its own model catalog and installation-local settings.
       const api = {
         ...cloudServices.runtimeWorkApi!,
+        async createRuntimeTask(
+          data: RuntimeTaskCreateRequest,
+          beforeDispatch?: () => Promise<void>
+        ) {
+          try {
+            return await cloudServices.runtimeWorkApi!.createRuntimeTask(data, beforeDispatch)
+          } catch (error) {
+            if (data.wegentTeamId && rejectsRuntimeTaskCreateV3(error)) {
+              throw new Error(REMOTE_TEAM_BACKEND_UNSUPPORTED, { cause: error })
+            }
+            throw error
+          }
+        },
         listRuntimeWork: (requestOptions?: RuntimeWorkListRequestOptions) =>
           cloudServices.runtimeWorkApi!.listRuntimeWork({
             ...requestOptions,
@@ -682,15 +695,21 @@ export function createHybridWorkbenchServices(
       return api
     }
     const api = createRuntimeWorkApiFromIpc(
-      (method, params) =>
-        method === 'runtime.tasks.transcript'
+      (method, params) => {
+        const handle = params?.runtimeHandle as { wegentTeam?: { id?: number } } | undefined
+        if (method === 'runtime.tasks.create' && handle?.wegentTeam?.id) {
+          // The Backend caps execution at 600 seconds and allows five more for its ACK.
+          return cloudRuntimeIpc.request(method, params, logicalDeviceId, 605_000)
+        }
+        return method === 'runtime.tasks.transcript'
           ? cloudRuntimeIpc.request(
               method,
               params,
               logicalDeviceId,
               RUNTIME_TRANSCRIPT_ACK_TIMEOUT_MS
             )
-          : cloudRuntimeIpc.request(method, params, logicalDeviceId),
+          : cloudRuntimeIpc.request(method, params, logicalDeviceId)
+      },
       async () => logicalDeviceId,
       {
         resolveDeviceId: async data => cloudDeviceIdFromData(data) ?? logicalDeviceId,
@@ -1549,34 +1568,22 @@ export function createHybridWorkbenchServices(
           deviceId: data.deviceId ?? null,
           elapsedMs: Date.now() - startedAt,
         })
+        const intent = data.wegentTeamId ? { ...data, schemaVersion: 3 as const } : data
         const request =
           route === 'local'
             ? {
-                ...data,
+                ...intent,
                 executionDeviceId:
-                  data.cloudProjectId || data.origin?.cloudProjectId
+                  data.cloudProjectId ||
+                  data.origin?.cloudProjectId ||
+                  (data.wegentTeamId && data.projectId != null)
                     ? await registeredCloudDeviceId(data.deviceId ?? LOCAL_DEVICE_ID, deviceId =>
                         localServices.standInApi!.deviceIdentity(deviceId)
                       )
                     : data.deviceId,
               }
-            : data.wegentTeamId
-              ? { ...data, schemaVersion: 3 as const }
-              : data
-        let response
-        try {
-          response =
-            data.wegentTeamId && route === 'cloud'
-              ? await cloudServices.runtimeWorkApi!.createRuntimeTask(request, ...dispatchHooks)
-              : await api.createRuntimeTask(request, ...dispatchHooks)
-        } catch (error) {
-          if (data.wegentTeamId && route === 'cloud' && rejectsRuntimeTaskCreateV3(error)) {
-            throw new Error(REMOTE_TEAM_BACKEND_UNSUPPORTED, {
-              cause: error,
-            })
-          }
-          throw error
-        }
+            : intent
+        const response = await api.createRuntimeTask(request, ...dispatchHooks)
         logRuntimeTaskCreateStage('hybrid-create-resolved', {
           taskId: response.taskId || data.taskId || null,
           deviceId: response.deviceId || data.deviceId || null,
@@ -2345,6 +2352,8 @@ function rejectsRuntimeTaskCreateV3(error: unknown): boolean {
 function isUnsupportedRuntimeMaterialization(error: unknown): boolean {
   return (
     error instanceof ApiError &&
-    (error.status === 404 || error.status === 405 || rejectsRuntimeTaskCreateV3(error))
+    ((error.status === 404 && error.detail === 'Not Found') ||
+      error.status === 405 ||
+      rejectsRuntimeTaskCreateV3(error))
   )
 }

@@ -58,6 +58,7 @@ import { listLocalInstalledPluginsFromDisk } from '@/api/local/codexPlugins'
 import { getAppPreferences } from '@/desktop/appPreferences'
 import type { RuntimeWorkListRequestOptions } from '@/api/runtimeWork'
 import { buildProjectPluginCatalog } from '@/features/plugins/projectPluginCatalog'
+import { normalizeRuntimeWorkspacePath } from '@/lib/runtime-project'
 import { parseRuntimeRemoteProjectStateId } from '@/lib/runtime-project-identity'
 import i18n from '@/i18n'
 import type {
@@ -1348,6 +1349,12 @@ function normalizeRuntimeProjectKeyForDevice(
     : { ...data, runtimeProjectKey: executorProjectKey }
 }
 
+function usesBackendTeamWorkspace(data: RuntimeTaskCreateRequest): boolean {
+  return Boolean(
+    data.wegentTeamId && data.origin?.projectStore !== 'local' && data.projectId != null
+  )
+}
+
 async function resolveLocalRuntimeTaskWorkspace(
   data: RuntimeTaskCreateRequest,
   localDeviceId: string,
@@ -1356,7 +1363,8 @@ async function resolveLocalRuntimeTaskWorkspace(
   createStandaloneWorkspace = true
 ): Promise<RuntimeTaskCreateRequest> {
   const resolvedData = normalizeRuntimeProjectKeyForDevice(data, localDeviceId)
-  if (runtimeWorkspacePath(resolvedData)) return resolvedData
+  if (usesBackendTeamWorkspace(resolvedData) || runtimeWorkspacePath(resolvedData))
+    return resolvedData
 
   const needsRuntimeWork =
     resolvedData.projectId != null ||
@@ -1478,7 +1486,9 @@ async function createLocalRuntimeTaskPayload(
   requireLocalCodexCatalog: boolean,
   materializeRuntimeTask?: RuntimeWorkIpcOptions['materializeRuntimeTask']
 ): Promise<Record<string, unknown>> {
-  const runtimeWorkspace = await prepareLocalRuntimeWorkspace(data, requestWithLocalDevice)
+  const runtimeWorkspace = usesBackendTeamWorkspace(data)
+    ? null
+    : await prepareLocalRuntimeWorkspace(data, requestWithLocalDevice)
   const execution = runtimeWorkspace ? executionWithWorkspace(data, runtimeWorkspace) : null
   const normalizedData: RuntimeTaskCreateRequest = {
     ...data,
@@ -1489,7 +1499,12 @@ async function createLocalRuntimeTaskPayload(
   if (execution) normalizedData.execution = execution
   const materialized =
     normalizedData.origin?.projectStore !== 'local' && normalizedData.wegentTeamId
-      ? await materializeTeamRuntimeTask(normalizedData, materializeRuntimeTask)
+      ? await materializeTeamRuntimeTask(
+          usesBackendTeamWorkspace(normalizedData) && normalizedData.executionDeviceId
+            ? { ...normalizedData, deviceId: normalizedData.executionDeviceId }
+            : normalizedData,
+          materializeRuntimeTask
+        )
       : null
   const collaborationMode =
     runtimeCollaborationMode(normalizedData.modelOptions) ||
@@ -1536,7 +1551,7 @@ async function createLocalRuntimeTaskPayload(
         cloudModelGateway,
         resolveProxy,
         localDeviceId,
-        workspacePath: runtimeWorkspace?.workspacePath,
+        workspacePath: runtimeWorkspace?.workspacePath ?? stringValue(payload.workspacePath),
         standaloneChatWorkspace: normalizedData.standaloneChatWorkspace,
         workspaceSource: runtimeWorkspace?.workspaceSource ?? 'local_path',
         branch: runtimeWorkspace?.branch,
@@ -2884,6 +2899,7 @@ export function createRuntimeWorkApiFromIpc(
       )
       if (
         !runtimeWorkspacePath(resolvedData) &&
+        !usesBackendTeamWorkspace(resolvedData) &&
         !resolvedData.standaloneChatWorkspace &&
         !resolvedData.runtimeProjectKey &&
         !resolvedData.workspaceSourceTask
@@ -2986,11 +3002,30 @@ export function createRuntimeWorkApiFromIpc(
         accepted: response.accepted ?? true,
       })
       const responseRecord = recordValue(response)
+      const rejected = response.accepted === false || responseRecord.success === false
+      const reportedWorkspacePath =
+        stringValue(responseRecord.workspacePath) ?? stringValue(responseRecord.workspace_path)
+      const sourceWorkspacePath = stringValue(payload.workspacePath)
+      const materializedTeam = Boolean(
+        recordValue(recordValue(payload.runtimeHandle).wegentTeam).id
+      )
+      const workspacePending = materializedTeam && responseRecord.workspacePending === true
+      const worktreePrepareFailed =
+        materializedTeam &&
+        !rejected &&
+        !workspacePending &&
+        (executionRequest.workspace_source === 'git_worktree' ||
+          runtimeWorkspaceSource(resolvedData) === 'git_worktree') &&
+        (!reportedWorkspacePath ||
+          (sourceWorkspacePath !== null &&
+            normalizeRuntimeWorkspacePath(reportedWorkspacePath) ===
+              normalizeRuntimeWorkspacePath(sourceWorkspacePath)))
       const workspacePath =
-        stringValue(responseRecord.workspacePath) ??
-        stringValue(responseRecord.workspace_path) ??
-        stringValue(payload.workspacePath) ??
-        requiredRuntimeWorkspacePath(resolvedData)
+        workspacePending || worktreePrepareFailed
+          ? ''
+          : (reportedWorkspacePath ??
+            sourceWorkspacePath ??
+            (rejected ? '' : requiredRuntimeWorkspacePath(resolvedData)))
       const taskId =
         stringValue(responseRecord.taskId) ??
         stringValue(responseRecord.task_id) ??
@@ -3002,11 +3037,23 @@ export function createRuntimeWorkApiFromIpc(
       }
       return {
         ...response,
-        accepted: response.accepted ?? true,
+        accepted: !rejected && !worktreePrepareFailed,
         deviceId: localDeviceId,
         taskId,
         workspacePath,
         runtime: response.runtime ?? resolvedData.runtime,
+        ...(worktreePrepareFailed
+          ? {
+              error:
+                response.error ||
+                'Git worktree preparation did not return an independent workspacePath',
+              errorCode:
+                stringValue(responseRecord.errorCode) ??
+                stringValue(responseRecord.error_code) ??
+                stringValue(responseRecord.code) ??
+                'worktree_prepare_failed',
+            }
+          : {}),
         ...(Object.keys(runtimeHandle).length > 0 ? { runtimeHandle } : {}),
       }
     },
