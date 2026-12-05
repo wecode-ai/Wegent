@@ -111,11 +111,11 @@ impl RuntimeWorkStore {
         &self,
         change: impl FnOnce(&mut RuntimeWorkIndex) -> io::Result<bool>,
     ) -> io::Result<()> {
-        self.refresh_index_from_disk_if_changed();
         let _guard = self
             .write_lock
             .lock()
             .map_err(|_| io::Error::other("Runtime index lock is poisoned"))?;
+        self.refresh_index_with_write_lock(true);
         let mut current = self
             .index
             .lock()
@@ -125,7 +125,7 @@ impl RuntimeWorkStore {
             return Ok(());
         }
         let payload = serialize_index(&mut next)?;
-        atomic_write_file(&self.index_path, &payload)?;
+        self.write_index_payload(&payload)?;
         *current = next;
         drop(current);
         *self

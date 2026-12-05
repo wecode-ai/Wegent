@@ -17,6 +17,7 @@ import { bindStoppedStandIn, verifyStandInDeviceTurn } from './stand-in-instance
 import { findRuntimeWorkTask } from './runtime-task-evidence.mjs'
 import { until } from './plugin-regression-fixture.mjs'
 import { reloadMainWindow } from './workspace-flows.mjs'
+import { observeStandInReloadNetwork } from './stand-in-reload-network.mjs'
 import { CLOUD_DEVICE_ID, MODEL_API_KEY, weworkDir } from './shared.mjs'
 
 export const PEER_CLOUD_PROMPT = 'PEER_CLIENT_CLOUD_PRIMARY_EXECUTION'
@@ -141,8 +142,10 @@ export function createStandInCloudPeerClient({
           userId: userId,
           operation: 'start',
         })
-        await reloadMainWindow(control)
-        await control.command('waitFor', testId('stand-in-overview'))
+        await observeStandInReloadNetwork(resultDir, uiTimeoutMs, async () => {
+          await reloadMainWindow(control)
+          await control.command('waitFor', testId('stand-in-overview'))
+        })
         assert.equal(await readPrimaryDevice(), localDevice)
         // Both current sha256 and legacy UUID desktop electron-* IDs from another client must fall back
         // cleanly on this client without overwriting the saved cloud setting.

@@ -1093,10 +1093,11 @@ impl CodexAppServerClient {
             .await
     }
 
-    pub(crate) fn answer_detached_command_approval(
+    pub(crate) fn answer_routed_command_approval(
         &self,
         request: &ExecutionRequest,
         message: &CodexNotification,
+        cancelled: impl FnOnce() -> bool + Send + 'static,
     ) -> bool {
         let Some(id) = automatic_command_approval_id(message, codex_auto_approve_commands(request))
         else {
@@ -1106,7 +1107,7 @@ impl CodexAppServerClient {
         let generation = message.process_generation();
         tokio::spawn(async move {
             if let Err(error) = client
-                .answer_automatic_command_approval(&id, generation, false)
+                .answer_automatic_command_approval(&id, generation, cancelled)
                 .await
             {
                 log_executor_event(
@@ -1122,13 +1123,15 @@ impl CodexAppServerClient {
         &self,
         id: &Value,
         generation: u64,
-        cancelled: bool,
+        cancelled: impl FnOnce() -> bool,
     ) -> Result<(), String> {
         let transport = self.existing_process().await?;
         if transport.notifications.process_generation == generation {
-            let decision = if cancelled { "decline" } else { "accept" };
             transport
-                .answer_server_interaction(id, json!({"decision": decision}))
+                .answer_server_interaction_with(id, || {
+                    let decision = if cancelled() { "decline" } else { "accept" };
+                    json!({"decision": decision})
+                })
                 .await?;
         }
         Ok(())
@@ -2049,12 +2052,20 @@ struct CodexAppServerHandle {
 
 impl CodexAppServerHandle {
     async fn write_message(&self, message: Value) -> Result<(), String> {
+        let line = Self::encode_message(message)?;
+        Self::write_line(&mut *self.stdin.lock().await, &line).await
+    }
+
+    fn encode_message(message: Value) -> Result<Vec<u8>, String> {
         let mut line = serde_json::to_vec(&message)
             .map_err(|error| format!("failed to encode codex JSON-RPC message: {error}"))?;
         line.push(b'\n');
-        let mut stdin = self.stdin.lock().await;
+        Ok(line)
+    }
+
+    async fn write_line(stdin: &mut ChildStdin, line: &[u8]) -> Result<(), String> {
         stdin
-            .write_all(&line)
+            .write_all(line)
             .await
             .map_err(|error| format!("failed to write codex JSON-RPC message: {error}"))?;
         stdin
@@ -2153,11 +2164,21 @@ impl CodexAppServerHandle {
         request_id: &Value,
         result: Value,
     ) -> Result<bool, String> {
+        self.answer_server_interaction_with(request_id, || result)
+            .await
+    }
+
+    async fn answer_server_interaction_with(
+        &self,
+        request_id: &Value,
+        result: impl FnOnce() -> Value,
+    ) -> Result<bool, String> {
+        let mut stdin = self.stdin.lock().await;
         if !self.take_server_interaction(request_id) {
             return Ok(false);
         }
-        self.write_message(json!({"id": request_id, "result": result}))
-            .await?;
+        let line = Self::encode_message(json!({"id": request_id, "result": result()}))?;
+        Self::write_line(&mut stdin, &line).await?;
         Ok(true)
     }
 }
@@ -2702,6 +2723,7 @@ fn finish_codex_turn(
 
 pub(crate) enum CodexTurnConnection<'a> {
     Shared(&'a CodexAppServerClient),
+    Routed(&'a CodexAppServerClient),
     Private(&'a str),
 }
 
@@ -2714,8 +2736,9 @@ impl CodexTurnConnection<'_> {
         if external_work::routine_issue_worker(&request) {
             request.extra.insert("enable_tools".into(), json!(false));
         }
-        let client = match self {
-            Self::Shared(client) => client,
+        let (client, route_command_approvals) = match self {
+            Self::Shared(client) => (client, false),
+            Self::Routed(client) => (client, true),
             Self::Private(binary) => {
                 let client = CodexAppServerClient::new(binary);
                 return run_private_codex_turn(&client, request, options, Default::default()).await;
@@ -2735,7 +2758,7 @@ impl CodexTurnConnection<'_> {
             let subscribers = Arc::clone(&client.state.lock().await.runtime_notifications);
             return run_private_codex_turn(client, request, options, subscribers).await;
         }
-        drive_codex_turn(client, request, options, None).await
+        drive_codex_turn(client, request, options, None, route_command_approvals).await
     }
 }
 
@@ -2744,6 +2767,7 @@ async fn drive_codex_turn(
     request: ExecutionRequest,
     options: CodexAppServerTurnOptions,
     private_owner: Option<&CodexAppServerClient>,
+    route_command_approvals: bool,
 ) -> Result<CodexAppServerTurn, String> {
     let mut capability_lease =
         Some(crate::services::capability_activation::begin_execution().await);
@@ -3179,6 +3203,7 @@ async fn drive_codex_turn(
                 wait_for_goal_continuation,
                 mcp_tool_approval,
                 auto_approve_commands: codex_auto_approve_commands(request),
+                route_command_approvals,
                 stand_in_single_approval: crate::runtime_work::stand_in_requires_confirmation(request),
             },
         )
@@ -3307,7 +3332,7 @@ async fn run_private_codex_turn(
         })),
     };
     drop(state);
-    drive_codex_turn(&private, request, options, Some(&owner)).await
+    drive_codex_turn(&private, request, options, Some(&owner), false).await
 }
 
 fn codex_outcome_name(outcome: &ExecutionOutcome) -> &'static str {
@@ -3336,6 +3361,7 @@ struct SharedTurnNotificationOptions {
     wait_for_goal_continuation: bool,
     mcp_tool_approval: McpToolApproval,
     auto_approve_commands: bool,
+    route_command_approvals: bool,
     stand_in_single_approval: bool,
 }
 
@@ -3739,13 +3765,13 @@ async fn read_shared_turn_notifications(
             }
         }
         if let Some(id) = automatic_command_approval_id(&message, options.auto_approve_commands) {
-            client
-                .answer_automatic_command_approval(
-                    &id,
-                    message.process_generation(),
-                    cancellation_requested,
-                )
-                .await?;
+            if !options.route_command_approvals {
+                client
+                    .answer_automatic_command_approval(&id, message.process_generation(), || {
+                        cancellation_requested
+                    })
+                    .await?;
+            }
             continue;
         }
         let auto_approve_mcp_tool_calls = options.mcp_tool_approval.auto_approve(&message);
@@ -7183,9 +7209,8 @@ pub(crate) fn validate_routine_issue_model_route(request: &ExecutionRequest) -> 
         .ok_or_else(|| "Routine Issue delegation requires a text-only model proxy route".to_owned())
 }
 
-fn codex_auto_approve_commands(request: &ExecutionRequest) -> bool {
-    !external_work::assistant_issue(request)
-        && !external_work::routine_issue_worker(request)
+pub(crate) fn codex_auto_approve_commands(request: &ExecutionRequest) -> bool {
+    !external_work::routine_issue_worker(request)
         && !external_work::git_work(request)
         && codex_full_access_command_approval(request) == Some("automatic")
         && (request.stand_in_task_permissions.is_some()
@@ -7224,8 +7249,7 @@ pub(crate) fn prepare_codex_runtime_notification(
     let auto_approve_mcp_tool_calls = mcp_approval.auto_approve(message);
     let single_approval = crate::runtime_work::stand_in_requires_confirmation(request)
         && mcp_approval.requires_single_approval(message);
-    automatic_command_approval_id(message, codex_auto_approve_commands(request)).is_none()
-        && prepare_runtime_notification(message, auto_approve_mcp_tool_calls, single_approval)
+    prepare_runtime_notification(message, auto_approve_mcp_tool_calls, single_approval)
 }
 
 fn prepare_runtime_notification(
