@@ -33,6 +33,7 @@ import {
   CONVERSATION_SCROLL_WRITE_SOURCE,
   recordConversationScrollWrite,
 } from './conversationScrollWrite'
+import { getSelfLayoutResizingHost, onLayoutResizingSettled } from '../layoutResizing'
 import {
   requestSafeAnimationFrame,
   cancelSafeAnimationFrame,
@@ -285,10 +286,14 @@ export function createConversationScrollState(
   const followEnd = (viewport: HTMLDivElement, animate: boolean) => {
     const nativeHeight = viewport.scrollHeight
     const engine = readVirtualizer()
+    const layoutResizing = viewport.dataset.layoutResizing === 'true'
     // A visible tail owns instant restoration, even when the task is still running.
     // Markdown can grow in this commit before the virtualizer publishes row sizes.
+    // While a sidebar width transition defers virtualizer measurements, follow the
+    // live native bottom instead of clamping to a stale pre-resize totalSize.
     const useNativeBottom =
-      !animate && engine && engine.range?.endIndex === engine.options.count - 1
+      layoutResizing ||
+      (!animate && engine && engine.range?.endIndex === engine.options.count - 1)
     const height =
       engine && !useNativeBottom
         ? Math.min(nativeHeight, Math.round(engine.getTotalSize() + engine.options.scrollMargin))
@@ -306,9 +311,11 @@ export function createConversationScrollState(
       return
     const viewport = scrollRef.current
     if (!viewport) return
+    const layoutResizing = viewport.dataset.layoutResizing === 'true'
+    const effectiveBehavior = layoutResizing ? 'instant' : behavior
     const animate =
-      behavior !== 'instant' &&
-      (nativeFollow !== null || behavior === 'smooth' || followBehavior === 'smooth')
+      effectiveBehavior !== 'instant' &&
+      (nativeFollow !== null || effectiveBehavior === 'smooth' || followBehavior === 'smooth')
     const end = followEnd(viewport, animate)
     const distanceFromBottom = Math.max(0, end - viewport.scrollTop)
     if (distanceFromBottom < 1) {
@@ -322,7 +329,7 @@ export function createConversationScrollState(
       typeof viewport.scrollTo !== 'function'
     ) {
       cancelMotion()
-      writeOffset(end, behavior === 'instant' ? 'instant' : 'auto')
+      writeOffset(end, effectiveBehavior === 'instant' ? 'instant' : 'auto')
       save(Math.max(0, end - (readerState.lastScrollPosition ?? viewport.scrollTop)))
       return
     }
@@ -397,6 +404,7 @@ export function createConversationScrollState(
     queueContentLayoutChange()
   }
   let layoutObserver: ResizeObserver | null = null
+  let cancelLayoutResizeSettle: (() => void) | null = null
   let observedViewport: HTMLDivElement | null = null
   let observedContent: HTMLDivElement | null = null
   // For native flow, a streamed append changes the bottom only when it resizes
@@ -405,10 +413,19 @@ export function createConversationScrollState(
     streaming && state.mode === 'follow' && layoutObserver !== null && readVirtualizer() === null
 
   function stopObservingLayout() {
+    cancelLayoutResizeSettle?.()
+    cancelLayoutResizeSettle = null
     layoutObserver?.disconnect()
     layoutObserver = null
     observedViewport = null
     observedContent = null
+  }
+  function scheduleLayoutResizeSettle(host: HTMLElement) {
+    if (cancelLayoutResizeSettle) return
+    cancelLayoutResizeSettle = onLayoutResizingSettled(host, () => {
+      cancelLayoutResizeSettle = null
+      handleVirtualLayoutChange('resize')
+    })
   }
   function observeLayout() {
     const viewport = scrollRef.current
@@ -422,6 +439,12 @@ export function createConversationScrollState(
     let contentWidth = content.clientWidth
     const observer = new ResizeObserver(() => {
       if (layoutObserver !== observer) return
+      const resizingHost = getSelfLayoutResizingHost(viewport)
+      if (resizingHost) {
+        scheduleLayoutResizeSettle(resizingHost)
+        if (state.mode === 'follow') queueContentLayoutChange()
+        return
+      }
       const nextViewportWidth = viewport.clientWidth
       const nextContentWidth = content.clientWidth
       const resized = nextViewportWidth !== viewportWidth || nextContentWidth !== contentWidth
@@ -715,17 +738,29 @@ export function createConversationScrollState(
       restoreReaderPositionFromLayout()
       save()
       pointerStepObserved = true
-    } else if (state.mode === 'read') handleContentLayoutChange()
-    else if (nativeFollow === null) {
-      // A queued stream layout already owns the next bottom measurement.
-      if (!streaming || layoutFrame === null) follow()
-    } else readerState.lastScrollPosition = viewport.scrollTop
+    } else {
+      const resizingHost = getSelfLayoutResizingHost(viewport)
+      if (resizingHost) {
+        scheduleLayoutResizeSettle(resizingHost)
+        if (state.mode === 'follow' && nativeFollow === null) queueContentLayoutChange()
+        return
+      }
+      if (state.mode === 'read') handleContentLayoutChange()
+      else if (nativeFollow === null) {
+        // A queued stream layout already owns the next bottom measurement.
+        if (!streaming || layoutFrame === null) follow()
+      } else readerState.lastScrollPosition = viewport.scrollTop
+    }
   }
   const endInput = () => {
     if (!owned()) return
     const viewport = scrollRef.current
     if (!viewport) return
     if (state.mode === 'drag') return
+    if (!inputActive && getSelfLayoutResizingHost(viewport)) {
+      scheduleLayoutResizeSettle(viewport)
+      return
+    }
     if (!inputActive && state.mode === 'follow' && nativeFollow?.viewport === viewport) {
       if (Math.abs(nativeFollow.end - viewport.scrollTop) > 1) return
       nativeFollow = null

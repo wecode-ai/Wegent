@@ -1,5 +1,6 @@
 import {
   closeEmbeddedBrowser,
+  listenEmbeddedBrowserPanelToggleRequests,
   listenEmbeddedBrowserPopupRequests,
   migrateEmbeddedBrowserLabelSequence,
   type EmbeddedBrowserOpenRequest,
@@ -11,7 +12,10 @@ import {
 import { consumeSmartAppDevelopmentPreview } from '@/features/harness-apps/smartAppDevelopmentPreview'
 import { stopHarnessAppDevelopmentRuntime } from '@/features/harness-apps/harnessAppDevelopmentRuntime'
 import type { WorkbenchPaneWorkspaceState } from './desktopWorkbenchMainHelpers'
-import { browserLabelForRightWorkspaceTab } from './desktopWorkbenchMainHelpers'
+import {
+  browserLabelForRightWorkspaceTab,
+  isRightWorkspaceBrowserTab,
+} from './desktopWorkbenchMainHelpers'
 import type { DesktopPaneWorkspaceState } from './desktopPaneWorkspaceState'
 import type { DesktopPaneWorkspaceSession } from './desktopPaneWorkspaceSession'
 import type {
@@ -23,6 +27,7 @@ import type { WorkbenchServices } from '@/features/workbench/workbenchServices'
 export interface DesktopPaneBrowserInput {
   paneKey: string
   active: boolean
+  visible: boolean
   workspaceTabId?: string
   sourceBrowserLabel: string
   initialBlankWorkspaceState: WorkbenchPaneWorkspaceState | null
@@ -41,6 +46,7 @@ export interface DesktopPaneBrowserInput {
     reload: boolean,
     displayName?: string
   ): Promise<void>
+  toggleRightPanel(): void
   onBrowserOpenRequestHandled(paneKey: string, requestId: string): void
 }
 /** Native popup routing, transferred browser labels and development previews share pane ownership. */
@@ -51,6 +57,8 @@ export function createDesktopPaneBrowserService(
   let input: DesktopPaneBrowserInput | null = null
   let popup: ReturnType<typeof listenEmbeddedBrowserPopupRequests> = null
   let popupGeneration = 0
+  let panelToggleLabel: string | null = null
+  let releasePanelToggleListener: ReturnType<typeof listenEmbeddedBrowserPanelToggleRequests> = null
   let migration: AbortController | null = null
   let migrationKey: string | null = null
   let previousActive = false
@@ -63,10 +71,41 @@ export function createDesktopPaneBrowserService(
       ?.then(unlisten => unlisten())
       .catch(error => console.error('[Wework] Failed to release browser popup routing', error))
   }
+
+  function releasePanelToggle() {
+    releasePanelToggleListener?.()
+    releasePanelToggleListener = null
+    panelToggleLabel = null
+  }
+
+  function reconcilePanelToggle(visible: boolean) {
+    const { rightPanelView, browserStates } = state.getSnapshot()
+    const label =
+      visible && isRightWorkspaceBrowserTab(rightPanelView)
+        ? (browserStates[rightPanelView]?.label ?? null)
+        : null
+    if (label === panelToggleLabel) return
+    releasePanelToggle()
+    if (!label) return
+    panelToggleLabel = label
+    releasePanelToggleListener = listenEmbeddedBrowserPanelToggleRequests(label, request => {
+      if (!running || !input?.visible) return
+      const snapshot = state.getSnapshot()
+      if (!isRightWorkspaceBrowserTab(snapshot.rightPanelView)) return
+      const browser = snapshot.browserStates[snapshot.rightPanelView]
+      if (
+        browser?.label === request.label &&
+        (!browser.nativeLabel || browser.nativeLabel === request.nativeLabel)
+      ) {
+        input.toggleRightPanel()
+      }
+    })
+  }
   return {
     reconcile(next: DesktopPaneBrowserInput) {
       input = next
       running = true
+      reconcilePanelToggle(next.visible)
       if (!popup) {
         const generation = ++popupGeneration
         popup = listenEmbeddedBrowserPopupRequests(request => {
@@ -227,6 +266,7 @@ export function createDesktopPaneBrowserService(
       running = false
       previousActive = false
       releasePopup()
+      releasePanelToggle()
       migration?.abort()
       migration = null
       migrationKey = null

@@ -2711,12 +2711,9 @@ pub(crate) enum CodexTurnConnection<'a> {
 impl CodexTurnConnection<'_> {
     pub(crate) async fn run(
         self,
-        mut request: ExecutionRequest,
+        request: ExecutionRequest,
         options: CodexAppServerTurnOptions,
     ) -> Result<CodexAppServerTurn, String> {
-        if external_work::routine_issue_worker(&request) {
-            request.extra.insert("enable_tools".into(), json!(false));
-        }
         let (client, route_command_approvals) = match self {
             Self::Shared(client) => (client, false),
             Self::Routed(client) => (client, true),
@@ -4845,6 +4842,7 @@ struct CodexLaunchConfig {
     user_developer_instructions: String,
     mcp_unavailable: bool,
     runtime_policy_root: Option<PathBuf>,
+    runtime_skill_revisions: Option<String>,
     effort: Option<String>,
     summary: Option<String>,
     local_proxy_registration: Option<Arc<LocalProxyRegistration>>,
@@ -4945,6 +4943,9 @@ fn build_codex_launch_config_with_route_scope(
         thread_config,
         user_developer_instructions: read_wework_codex_user_instructions(&codex_home)?,
         runtime_policy_root: Some(codex_home.join("runtime-policies")),
+        runtime_skill_revisions: (request.extra.get("enable_tools") != Some(&Value::Bool(false)))
+            .then(|| host_skills::runtime_skill_revisions(&codex_home))
+            .flatten(),
         effort: reasoning.effort.clone(),
         summary: reasoning.summary.clone(),
         env: runtime_proxy_env(&request.model_config),
@@ -5013,16 +5014,6 @@ fn build_codex_launch_config_with_route_scope(
 
     if request.extra.get("enable_tools").and_then(Value::as_bool) == Some(false) {
         configure_text_generation(&mut launch_config);
-        if external_work::routine_issue_worker(request) {
-            let registration = launch_config
-                .local_proxy_registration
-                .as_deref()
-                .ok_or_else(|| {
-                    "Routine Issue delegation requires a text-only model proxy route".to_owned()
-                })?;
-            local_model_proxy::require_text_only(&registration.0)?;
-            external_work::configure_permission_profile(request, &mut launch_config);
-        }
     } else {
         external_work::configure(request, &mut launch_config, &codex_home)?;
     }
@@ -7194,15 +7185,8 @@ fn codex_full_access_command_approval(request: &ExecutionRequest) -> Option<&str
     }
 }
 
-pub(crate) fn validate_routine_issue_model_route(request: &ExecutionRequest) -> Result<(), String> {
-    provider_routing::request_upstream(request)?
-        .map(|_| ())
-        .ok_or_else(|| "Routine Issue delegation requires a text-only model proxy route".to_owned())
-}
-
 pub(crate) fn codex_auto_approve_commands(request: &ExecutionRequest) -> bool {
-    !external_work::routine_issue_worker(request)
-        && !external_work::git_work(request)
+    !external_work::git_work(request)
         && codex_full_access_command_approval(request) == Some("automatic")
         && (request.stand_in_task_permissions.is_some()
             || stand_in_approval::native_reviewer(request).is_none())

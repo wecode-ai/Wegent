@@ -1,13 +1,13 @@
 import { randomBytes } from 'node:crypto'
 import { createServer, type Server } from 'node:http'
-import { chmod, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, rename, rm, writeFile } from 'node:fs/promises'
 import { dirname, isAbsolute, join } from 'node:path'
-import { fileURLToPath } from 'node:url'
 import type { WebContents } from 'electron'
 import { PythonRuntimeDownloadTimeoutError } from '../runtime/python-runtime-downloads.js'
 import { dispatchDiagnosticsMcp } from './diagnostics-mcp.js'
 import { captureWebContentsDataUrl } from './web-contents-capture.js'
 import type { VerificationDevtools } from './verification-devtools.js'
+import { loadBrowserRuntimeScript } from './browser-runtime-scripts.js'
 
 const MAX_BODY_BYTES = 1024 * 1024
 const DEFAULT_TIMEOUT_MS = 10_000
@@ -75,7 +75,6 @@ export class WeworkDesktopControlBridge {
   private diagnosticsPath: string | null = null
   private pythonEnvironment: NodeJS.ProcessEnv = {}
   private lifecycleGeneration = 0
-  private readonly scripts = new Map<string, string>()
 
   constructor(private readonly options: WeworkDesktopControlBridgeOptions) {}
 
@@ -372,9 +371,9 @@ export class WeworkDesktopControlBridge {
     }
     if (request.action === 'inspect') {
       return this.evaluate(
-        (await this.loadScript('embedded_browser_inspect.js')).replace(
+        (await loadBrowserRuntimeScript('embedded_browser_inspect.js')).replace(
           '__WEWORK_INSPECT_OPTIONS__',
-          JSON.stringify(request.options ?? {})
+          () => JSON.stringify(request.options ?? {})
         )
       )
     }
@@ -392,9 +391,9 @@ export class WeworkDesktopControlBridge {
         previewOnly: false,
       }
       return this.evaluate(
-        (await this.loadScript('embedded_browser_action.js')).replace(
+        (await loadBrowserRuntimeScript('embedded_browser_action.js')).replace(
           '__WEWORK_ACTION_INPUT__',
-          JSON.stringify(input)
+          () => JSON.stringify(input)
         ),
         true
       )
@@ -416,9 +415,9 @@ export class WeworkDesktopControlBridge {
         options: request.options ?? null,
       }
       lastResult = await this.evaluate(
-        (await this.loadScript('embedded_browser_wait.js')).replace(
+        (await loadBrowserRuntimeScript('embedded_browser_wait.js')).replace(
           '__WEWORK_WAIT_INPUT__',
-          JSON.stringify(input)
+          () => JSON.stringify(input)
         )
       )
       if (
@@ -448,15 +447,6 @@ export class WeworkDesktopControlBridge {
 
   private evaluate(code: string, userGesture = false): Promise<unknown> {
     return this.requiredContents().executeJavaScript(code, userGesture)
-  }
-
-  private async loadScript(filename: string): Promise<string> {
-    const cached = this.scripts.get(filename)
-    if (cached) return cached
-    const path = join(dirname(fileURLToPath(import.meta.url)), 'browser-runtime', filename)
-    const script = await readFile(path, 'utf8')
-    this.scripts.set(filename, script)
-    return script
   }
 }
 

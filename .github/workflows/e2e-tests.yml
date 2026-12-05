@@ -1372,12 +1372,13 @@ jobs:
           MINERU_API_BASE_URL: http://localhost:9999/mineru
           MINERU_POLL_INTERVAL_SECONDS: "1"
           KNOWLEDGE_CONVERSION_QUEUE: knowledge_conversion
+          KNOWLEDGE_CONVERSION_LOCK_RETRY_DELAY_SECONDS: ${{ matrix.shardIndex == 4 && '1' || '30' }}
           LOG_FILE_ENABLED: "false"
         run: |
           nohup uv run --project knowledge_doc_converter --no-sync celery \
             -A knowledge_doc_converter.celery_app worker \
             --queues=knowledge_conversion \
-            --concurrency=1 \
+            --concurrency=${{ matrix.shardIndex == 4 && '2' || '1' }} \
             --loglevel=INFO > knowledge_doc_converter/ci.log 2>&1 &
           echo $! > knowledge_doc_converter/ci.pid
 
@@ -1564,6 +1565,7 @@ jobs:
           E2E_QDRANT_URL: http://qdrant:6333
           E2E_MILVUS_URL: http://milvus:19530
           E2E_KNOWLEDGE_RUNTIME_LOG: ../knowledge_runtime/ci.log
+          E2E_CONVERSION_RESULT_BACKEND: redis://redis:6379/1
           MOCK_MODEL_SERVER_URL: http://localhost:9999
           E2E_BOOTSTRAP_ADMIN_USER: admin
           E2E_DOCKER_NETWORK: ${{ job.container.network }}

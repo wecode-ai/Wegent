@@ -21,6 +21,32 @@ impl IssueTaskPermissions {
     }
 }
 
+fn issue_conversation_identity(origin: &Value) -> String {
+    super::stand_in::stand_in_issue_identity(
+        &json!({
+            "userId": origin["userId"],
+            "id": origin["standInId"],
+            "projectStore": origin["projectStore"],
+            "projectId": origin["cloudProjectId"],
+        }),
+        &json!({"id": origin["loopItemId"]}),
+    )
+}
+
+fn issue_task_permissions(
+    grant: Option<StandInTaskPermissions>,
+    ask_before_act: bool,
+) -> IssueTaskPermissions {
+    IssueTaskPermissions {
+        grant,
+        baseline: if ask_before_act {
+            StandInPermissionMode::ReadOnly
+        } else {
+            StandInPermissionMode::WorkspaceWrite
+        },
+    }
+}
+
 impl RuntimeWorkRpcHandler {
     pub(super) fn owned_issue_origin<'a>(&self, link: &'a RuntimeTaskLink) -> Option<&'a Value> {
         let origin = &link.runtime_handle["origin"];
@@ -48,6 +74,83 @@ impl RuntimeWorkRpcHandler {
         .map(|permissions| permissions.displayed())
     }
 
+    /// Populate displayed permissions on owned bound Issue task projections in memory.
+    pub(super) fn apply_owner_issue_permissions_to_links(&self, links: &mut [RuntimeTaskLink]) {
+        let candidates: Vec<(usize, String, i64, Option<String>, bool)> = links
+            .iter()
+            .enumerate()
+            .filter_map(|(index, link)| {
+                if task_permissions(link).is_some() {
+                    return None;
+                }
+                let origin = self.owned_issue_origin(link)?;
+                let user = origin["userId"].as_i64()?;
+                let identity = issue_conversation_identity(origin);
+                let role_id = origin["standInId"].as_str().map(str::to_owned);
+                Some((
+                    index,
+                    identity,
+                    user,
+                    role_id,
+                    origin["askBeforeAct"] == true,
+                ))
+            })
+            .collect();
+        if candidates.is_empty() {
+            return;
+        }
+        let Some(bound) = self.store.read_issue_conversations(|bindings| {
+            candidates
+                .into_iter()
+                .filter(|(index, identity, _, _, _)| {
+                    bindings.get(identity).map(String::as_str)
+                        == Some(links[*index].local_task_id.as_str())
+                })
+                .collect::<Vec<_>>()
+        }) else {
+            return;
+        };
+        let mut role_permissions: HashMap<(i64, String), Option<StandInTaskPermissions>> =
+            HashMap::new();
+        for (index, _, user, role_id, ask_before_act) in bound {
+            let grant = role_id.and_then(|role_id| {
+                *role_permissions
+                    .entry((user, role_id.clone()))
+                    .or_insert_with(|| self.stored_assistant_issue_permissions(user, &role_id))
+            });
+            let permissions = issue_task_permissions(grant, ask_before_act).displayed();
+            if let Some(handle) = links[index].runtime_handle.as_object_mut() {
+                handle.insert(TASK_PERMISSIONS.to_owned(), json!(permissions));
+            }
+        }
+    }
+
+    pub(super) fn local_task_json_with_permissions(&self, mut link: RuntimeTaskLink) -> Value {
+        if task_permissions(&link).is_none() {
+            if let Some(permissions) = self.owner_issue_permissions(&link) {
+                if let Some(handle) = link.runtime_handle.as_object_mut() {
+                    handle.insert(TASK_PERMISSIONS.to_owned(), json!(permissions));
+                }
+            }
+        }
+        crate::runtime_work::response::local_task_json(link)
+    }
+
+    fn stored_assistant_issue_permissions(
+        &self,
+        user: i64,
+        role_id: &str,
+    ) -> Option<StandInTaskPermissions> {
+        let store = self.issue_store_pool.open(&self.task_store_path).ok()?;
+        let (permissions, device) = store
+            .stored_assistant_task_permissions(user, role_id)
+            .ok()??;
+        device
+            .as_deref()
+            .is_none_or(|device| self.stand_in_device_runs_here(device))
+            .then_some(permissions)
+    }
+
     pub(super) fn resolve_issue_permissions(
         &self,
         task: &str,
@@ -55,32 +158,18 @@ impl RuntimeWorkRpcHandler {
         saved: Option<StandInTaskPermissions>,
     ) -> Option<IssueTaskPermissions> {
         let user = origin["userId"].as_i64()?;
-        let identity = super::stand_in::stand_in_issue_identity(
-            &json!({"userId":user,"id":origin["standInId"],"projectStore":origin["projectStore"],"projectId":origin["cloudProjectId"]}),
-            &json!({"id":origin["loopItemId"]}),
-        );
+        let identity = issue_conversation_identity(origin);
         if self.store.issue_conversation(&identity).as_deref() != Some(task) {
             return None;
         }
 
         let grant = saved.or_else(|| {
-            let store = self.issue_store_pool.open(&self.task_store_path).ok()?;
-            let (permissions, device) = store
-                .stored_assistant_task_permissions(user, origin["standInId"].as_str()?)
-                .ok()??;
-            device
-                .as_deref()
-                .is_none_or(|device| self.stand_in_device_runs_here(device))
-                .then_some(permissions)
+            self.stored_assistant_issue_permissions(user, origin["standInId"].as_str()?)
         });
-        Some(IssueTaskPermissions {
+        Some(issue_task_permissions(
             grant,
-            baseline: if origin["askBeforeAct"] == true {
-                StandInPermissionMode::ReadOnly
-            } else {
-                StandInPermissionMode::WorkspaceWrite
-            },
-        })
+            origin["askBeforeAct"] == true,
+        ))
     }
 
     pub(super) async fn set_stand_in_task_permissions(
@@ -184,6 +273,35 @@ mod tests {
             })
         };
 
+        let listed_permissions = |listed: &Value| {
+            listed["workspaces"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .flat_map(|workspace| workspace["tasks"].as_array().into_iter().flatten())
+                .find(|entry| entry["taskId"] == "issue-chat")
+                .map(|entry| entry["runtimeHandle"][TASK_PERMISSIONS].clone())
+                .unwrap_or(Value::Null)
+        };
+        let empty_index = CodexGlobalProjectIndex::default();
+        assert_eq!(
+            listed_permissions(
+                &handler
+                    .list_tasks_with_project_index(
+                        &json!({"preferCached": true}),
+                        &empty_index,
+                        Instant::now(),
+                    )
+                    .await
+                    .unwrap()
+            ),
+            Value::Null
+        );
+        assert_eq!(
+            handler.local_task_json_with_permissions(task.clone())["runtimeHandle"]
+                [TASK_PERMISSIONS],
+            Value::Null
+        );
         assert_eq!(
             handler
                 .set_stand_in_task_permissions(update(7))
@@ -201,6 +319,24 @@ mod tests {
             json!({"permissionMode":"workspace-write"})
         );
         assert_eq!(
+            listed_permissions(
+                &handler
+                    .list_tasks_with_project_index(
+                        &json!({"preferCached": true}),
+                        &empty_index,
+                        Instant::now(),
+                    )
+                    .await
+                    .unwrap()
+            ),
+            json!({"permissionMode":"workspace-write"})
+        );
+        assert_eq!(
+            handler.local_task_json_with_permissions(task.clone())["runtimeHandle"]
+                [TASK_PERMISSIONS],
+            json!({"permissionMode":"workspace-write"})
+        );
+        assert_eq!(
             handler
                 .set_stand_in_task_permissions(update(8))
                 .await
@@ -214,6 +350,19 @@ mod tests {
             .unwrap();
         assert_eq!(
             updated[TASK_PERMISSIONS],
+            json!({"permissionMode":"read-only"})
+        );
+        assert_eq!(
+            listed_permissions(
+                &handler
+                    .list_tasks_with_project_index(
+                        &json!({"preferCached": true}),
+                        &empty_index,
+                        Instant::now(),
+                    )
+                    .await
+                    .unwrap()
+            ),
             json!({"permissionMode":"read-only"})
         );
     }

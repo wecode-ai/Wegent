@@ -452,12 +452,14 @@ impl RuntimeWorkRpcHandler {
                             || role_receives_participating_issues(role)
                     })
                     .map(|role| {
-                        project_role(
+                        let mut config = project_role(
                             &role,
                             role["userId"].as_i64().unwrap_or_default(),
                             &project.id,
                             "local",
-                        )
+                        );
+                        config["projectName"] = json!(project.name);
+                        config
                     })
                     .collect::<Vec<_>>()
             })
@@ -795,7 +797,6 @@ impl RuntimeWorkRpcHandler {
                     .and_then(Value::as_object_mut)
                     .ok_or_else(invalid)?;
                 role.remove("taskPermissions");
-                role.remove("routineIssueDelegationRoles");
                 if let Some(definition) = payload.get("portableTeam") {
                     self.verify_local_stand_in_owner(user)?;
                     role.remove("teamRef");

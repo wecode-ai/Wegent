@@ -17,6 +17,7 @@ export interface ManagedExecutorRuntimeOptions {
   deviceId: string
   deviceName: string
   onEvent?: (event: string, payload: Record<string, unknown>) => void
+  onRestarted?: () => void
 }
 
 export class ManagedExecutorRuntime {
@@ -69,7 +70,9 @@ export class ManagedExecutorRuntime {
         recordReleaseDiagnostic('executor-probe', { phase: 'owner-finish' }, true)
       },
     })
-    this.process.on('exit', (code, signal) => {
+    let unexpectedExit = false
+    this.process.on('exit', (code, signal, expected) => {
+      if (!expected) unexpectedExit = true
       if (process.platform === 'win32' && (code !== 0 || signal !== null)) {
         this.unconfirmedOwnedExit ??= new Error(
           `Managed executor shutdown was not confirmed (exit: ${code ?? signal})`
@@ -77,6 +80,11 @@ export class ManagedExecutorRuntime {
       }
       this.ownerSocket?.destroy()
       this.ownerSocket = null
+    })
+    this.process.on('state', state => {
+      if (state !== 'ready' || !unexpectedExit) return
+      unexpectedExit = false
+      this.options.onRestarted?.()
     })
   }
 

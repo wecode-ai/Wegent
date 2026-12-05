@@ -377,6 +377,7 @@ describe('desktop resource migration', () => {
     'resources/bundled-plugins/wework-plugin-example/.codex-plugin/plugin.json',
     'electron/src/host/browser-runtime/embedded_browser_action.js',
     'electron/src/host/browser-runtime/embedded_browser_inspect.js',
+    'electron/src/host/browser-runtime/embedded_browser_visibility.js',
     'electron/src/host/browser-runtime/embedded_browser_wait.js',
   ])('%s exists in its neutral resource location', async relativePath => {
     await expect(access(join(weworkRoot, relativePath))).resolves.toBeUndefined()

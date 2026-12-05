@@ -406,13 +406,12 @@ export function createDesktopPaneWorkspaceSession(
       if (!input.currentRuntimeTask || input.environmentInfoDocked)
         input.onEnvironmentOverlayDismiss()
     }
+    const workspaceTabActive =
+      !input.tabs ||
+      !input.workspaceTabId ||
+      input.tabs.getSessionSnapshot().state.activeTabId === input.workspaceTabId
     const active =
-      input.paneActive &&
-      input.paneVisible &&
-      input.workbenchVisible &&
-      (!input.tabs ||
-        !input.workspaceTabId ||
-        input.tabs.getSessionSnapshot().state.activeTabId === input.workspaceTabId)
+      input.paneActive && input.paneVisible && input.workbenchVisible && workspaceTabActive
     if (observers) sidebarService.reconcile({ ...input.sidebar, active })
     else sidebarService.suspend()
     const viewId = active && observers > 0 ? input.viewedInteractionId : null
@@ -468,11 +467,8 @@ export function createDesktopPaneWorkspaceSession(
     if (observers) subagents.reconcile(input)
     browserService.reconcile({
       ...input.browser,
-      active:
-        input.browser.active &&
-        (!input.tabs ||
-          !input.workspaceTabId ||
-          input.tabs.getSessionSnapshot().state.activeTabId === input.workspaceTabId),
+      active: input.browser.active && workspaceTabActive,
+      visible: input.browser.visible && workspaceTabActive,
     })
   }
   return {

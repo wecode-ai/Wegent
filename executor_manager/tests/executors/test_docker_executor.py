@@ -1335,3 +1335,55 @@ class TestDockerExecutor:
             progress=50,
             status=TaskStatus.RUNNING.value,
         )
+
+
+class TestPackageQualifiedImports:
+    """Ensure executor_manager modules do not depend on bare sibling imports."""
+
+    def test_no_unqualified_internal_imports(self):
+        import ast
+        from pathlib import Path
+
+        em_root = Path(__file__).resolve().parents[2]
+        bare_roots = {
+            "clients",
+            "common",
+            "config",
+            "executors",
+            "models",
+            "routers",
+            "services",
+            "tasks",
+            "utils",
+        }
+        offenders = []
+        for py_file in sorted(em_root.rglob("*.py")):
+            if "tests" in py_file.relative_to(em_root).parts:
+                continue
+            tree = ast.parse(py_file.read_text(encoding="utf-8"), filename=str(py_file))
+            for node in ast.walk(tree):
+                if isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
+                    top = node.module.split(".", 1)[0]
+                    if top in bare_roots:
+                        offenders.append(
+                            f"{py_file.relative_to(em_root)}:{node.lineno}:{node.module}"
+                        )
+                elif isinstance(node, ast.Import):
+                    for alias in node.names:
+                        top = alias.name.split(".", 1)[0]
+                        if top in bare_roots:
+                            offenders.append(
+                                f"{py_file.relative_to(em_root)}:{node.lineno}:{alias.name}"
+                            )
+        assert offenders == []
+
+    def test_ensure_executor_binary_uses_package_import(self, mocker):
+        from executor_manager.executors.docker.executor import DockerExecutor
+
+        mock_extract = mocker.patch(
+            "executor_manager.executors.docker.binary_extractor.extract_executor_binary",
+            return_value=True,
+        )
+        docker_executor = DockerExecutor.__new__(DockerExecutor)
+        docker_executor._ensure_executor_binary_updated("example/executor:latest")
+        mock_extract.assert_called_once_with()

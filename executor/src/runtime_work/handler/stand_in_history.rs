@@ -183,10 +183,10 @@ impl RuntimeWorkRpcHandler {
         }
         let actor = self.local_task_link(&identity.task_id).ok_or_else(denied)?;
         let origin = &actor.runtime_handle["origin"];
-        let routine_issue =
-            crate::task_runtime::personal_stand_in::supports_routine_issue_delegation(origin);
+        let issue_delegation =
+            crate::task_runtime::personal_stand_in::supports_issue_role_delegation(origin);
         if identity.project.as_ref().is_some_and(|project| {
-            !routine_issue
+            !issue_delegation
                 || project["kind"] != "issue_work"
                 || project["id"] != origin["cloudProjectId"]
                 || project["store"] != origin["projectStore"]
@@ -221,7 +221,7 @@ impl RuntimeWorkRpcHandler {
                 .ok_or_else(denied)?,
             None => &settings["primary"],
         };
-        if routine_issue {
+        if issue_delegation {
             if actor.status == "cancelled"
                 || role["enabled"] != true
                 || origin["runtimeTaskId"] != identity.task_id
@@ -237,7 +237,6 @@ impl RuntimeWorkRpcHandler {
                     let intent = &metadata["intent"];
                     intent["sourceTaskId"] == identity.task_id
                         && intent["sourceDevice"] == self.device_id
-                        && intent["roleDelegation"]["routineIssueOperation"].is_string()
                         && self.local_task_link(task_id).is_some_and(|link| {
                             super::stand_in_role_delegation::owned_role_task(
                                 &link,
@@ -902,7 +901,7 @@ mod tests {
     }
 
     #[test]
-    fn routine_issue_history_accepts_only_its_owned_specialist_branch() {
+    fn issue_delegation_history_accepts_only_its_owned_specialist_branch() {
         let (_root, handler, mut identity) = fixture();
         let store = LocalTaskStore::open(handler.task_store_path.as_ref()).unwrap();
         let mut settings = store.personal_stand_in(7, "mac").unwrap();
@@ -914,10 +913,11 @@ mod tests {
         handler.upsert_local_task(link("identity", 7, origin));
         identity.project =
             Some(json!({"kind":"issue_work","id":"project","store":"local","itemId":"issue"}));
-        let delegation = json!({"root":"routine-root","ancestors":["identity"],"roles":["default","specialist"],"routineIssueOperation":"summarize"});
+        let delegation =
+            json!({"root":"issue-root","ancestors":["identity"],"roles":["default","specialist"]});
         let intent = json!({"sourceDevice":"mac","sourceTaskId":"identity","targetDevice":"mac","roleId":"specialist","roleDelegation":delegation});
         store
-            .reserve_stand_in_role_request("branch", 7, "routine-root", &intent, 16)
+            .reserve_stand_in_role_request("branch", 7, "issue-root", &intent, 16)
             .unwrap();
         let child_origin = json!({"type":"stand_in_task","userId":7,"deviceId":"mac","standInId":"specialist","sourceTaskId":"identity","roleDelegation":delegation});
         let child = link("branch", 7, child_origin.clone());
@@ -1301,7 +1301,7 @@ mod tests {
             .iter()
             .find(|item| item["taskId"] == work_id)
             .unwrap();
-        assert_eq!(item["title"], "current mailbox content");
+        assert_eq!(item["title"], "Mailbox");
         assert!(!page.to_string().contains("old private title"));
         assert!(!page.to_string().contains("hidden old-account"));
     }
@@ -1370,7 +1370,7 @@ mod tests {
         assert!(handler.conversation_visible(&actor, &primary, &scope, &store));
         assert_eq!(
             handler.conversation_title(&actor, &primary, &scope, &store),
-            "current mailbox content"
+            "Mailbox"
         );
         assert!(handler
             .context_search_candidates(&primary)
@@ -1396,7 +1396,7 @@ mod tests {
         assert!(handler.conversation_visible(&actor, &primary, &scope, &store));
         assert_eq!(
             handler.conversation_title(&actor, &primary, &scope, &store),
-            "current mailbox content"
+            "Mailbox"
         );
         assert!(handler
             .context_search_candidates(&primary)

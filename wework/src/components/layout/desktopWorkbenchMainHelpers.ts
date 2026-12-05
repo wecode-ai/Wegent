@@ -39,7 +39,10 @@ export const DESKTOP_STICKY_COMPOSER_BACKDROP_CLASS =
   'pointer-events-none absolute inset-x-0 bottom-0 h-full bg-gradient-to-t to-transparent'
 export const DESKTOP_SCROLL_TO_BOTTOM_BUTTON_CLASS = 'bottom-4 z-popover bg-background/95 shadow-md'
 export const RIGHT_PANEL_SHELL_TRANSITION_CLASS =
-  'transition-opacity duration-[240ms] ease-[cubic-bezier(0.2,0,0,1)] motion-reduce:transition-none will-change-[opacity]'
+  'transition-[width] duration-[400ms] ease-[cubic-bezier(0.18,0.95,0.4,1)] motion-reduce:transition-none'
+export const RIGHT_PANEL_FLOW_TRANSITION_CLASS =
+  'transition-[width] duration-[400ms] ease-[cubic-bezier(0.18,0.95,0.4,1)] motion-reduce:transition-none'
+export const RIGHT_PANEL_VAR_TRANSITION_CLASS = 'right-panel-var-transition'
 export const DOCKED_ENVIRONMENT_INFO_WIDTH = 320
 export const MIN_CHAT_COLUMN_WIDTH_FOR_DOCKED_ENVIRONMENT_INFO = 680
 export function runtimeTaskForkModelOptions(
@@ -372,6 +375,7 @@ export interface DesktopWorkbenchPaneProps {
   workspaceSessionApi?: WorkspaceSessionApi
   environmentInfoVisibilityByPane: Record<string, EnvironmentInfoVisibilityState>
   onSidebarCollapsedChange: (collapsed: boolean) => void
+  onFocusPane?: (paneId: string, pane: WorkbenchPaneIdentity) => void
   onEnvironmentInfoVisibilityChange: (
     paneId: string,
     patch: Partial<EnvironmentInfoVisibilityState>

@@ -8,15 +8,6 @@ pub(super) const SOURCE_PROJECT_PROFILE: &str = "wework-source-project";
 pub(super) const GIT_PROJECT_PROFILE: &str = "wework-git-project";
 const NETWORK_RESTRICTED_READ_PROFILE: &str = "wework-source-read-offline";
 
-pub(super) fn routine_issue_worker(request: &ExecutionRequest) -> bool {
-    request.extra.get("origin").is_some_and(|origin| {
-        origin["type"] == "stand_in_task"
-            && origin["roleDelegation"]
-                .get("routineIssueOperation")
-                .is_some()
-    })
-}
-
 pub(super) fn git_work(request: &ExecutionRequest) -> bool {
     request
         .extra
@@ -37,7 +28,7 @@ pub(super) fn applies(request: &ExecutionRequest) -> bool {
 }
 
 pub(super) fn reviewer(request: &ExecutionRequest) -> &'static str {
-    if routine_issue_worker(request) || git_work(request) {
+    if git_work(request) {
         return "user";
     }
     if request.stand_in_task_permissions.is_some() {
@@ -117,8 +108,6 @@ pub(super) fn permission_config(request: &ExecutionRequest) -> Map<String, Value
             format!("permissions.{GIT_PROJECT_PROFILE}.network.enabled"),
             json!(false),
         );
-    }
-    if routine_issue_worker(request) || git_work(request) {
         config.insert(
             format!("permissions.{NETWORK_RESTRICTED_READ_PROFILE}.extends"),
             json!(CODEX_READ_ONLY_PERMISSION_PROFILE),
@@ -133,9 +122,6 @@ pub(super) fn permission_config(request: &ExecutionRequest) -> Map<String, Value
 
 pub(super) fn profile(request: &ExecutionRequest) -> Option<&'static str> {
     applies(request).then(|| {
-        if routine_issue_worker(request) {
-            return NETWORK_RESTRICTED_READ_PROFILE;
-        }
         if git_work(request) {
             return if request
                 .stand_in_task_permissions
@@ -358,22 +344,83 @@ mod tests {
     }
 
     #[test]
-    fn assistant_issue_uses_source_network_and_review_policy() {
-        for (ask, expected, baseline, expected_reviewer) in [
+    fn assistant_issue_permissions_follow_assistant_task_permissions() {
+        for (mode, approval, expected_profile, expected_reviewer, expected_auto_commands) in [
             (
+                StandInPermissionMode::ReadOnly,
+                None,
+                SOURCE_READ_PROFILE,
+                "user",
                 false,
-                SOURCE_PROJECT_PROFILE,
-                CODEX_WORKSPACE_PERMISSION_PROFILE,
-                "auto_review",
             ),
+            (
+                StandInPermissionMode::WorkspaceWrite,
+                None,
+                CODEX_WORKSPACE_PERMISSION_PROFILE,
+                "user",
+                false,
+            ),
+            (
+                StandInPermissionMode::FullAccess,
+                None,
+                CODEX_DANGER_FULL_ACCESS_PERMISSION_PROFILE,
+                "user",
+                false,
+            ),
+            (
+                StandInPermissionMode::FullAccess,
+                Some(StandInCommandApproval::Ai),
+                CODEX_DANGER_FULL_ACCESS_PERMISSION_PROFILE,
+                "auto_review",
+                false,
+            ),
+            (
+                StandInPermissionMode::FullAccess,
+                Some(StandInCommandApproval::Automatic),
+                CODEX_DANGER_FULL_ACCESS_PERMISSION_PROFILE,
+                "user",
+                true,
+            ),
+        ] {
+            for ask in [false, true] {
+                let mut request: ExecutionRequest = serde_json::from_value(json!({
+                    "origin": {
+                        "type": "issue_dispatch", "initiatedBy": "stand_in",
+                        "publicConversation": true, "askBeforeAct": ask
+                    }
+                }))
+                .unwrap();
+                request.stand_in_task_permissions = Some(StandInTaskPermissions {
+                    permission_mode: mode,
+                    command_approval: approval,
+                });
+                let config = permission_config(&request);
+                assert_eq!(config["default_permissions"], expected_profile);
+                let mut params = Map::new();
+                insert_codex_runtime_permissions(&mut params, &request);
+                assert_eq!(params["permissions"], expected_profile);
+                assert_eq!(params["approvalsReviewer"], expected_reviewer);
+                assert_eq!(
+                    codex_auto_approve_commands(&request),
+                    expected_auto_commands
+                );
+            }
+        }
+        for (ask, expected_profile, baseline, expected_reviewer) in [
             (
                 true,
                 SOURCE_READ_PROFILE,
                 CODEX_READ_ONLY_PERMISSION_PROFILE,
                 "user",
             ),
+            (
+                false,
+                SOURCE_PROJECT_PROFILE,
+                CODEX_WORKSPACE_PERMISSION_PROFILE,
+                "auto_review",
+            ),
         ] {
-            let mut request: ExecutionRequest = serde_json::from_value(json!({
+            let request: ExecutionRequest = serde_json::from_value(json!({
                 "origin": {
                     "type": "issue_dispatch", "initiatedBy": "stand_in",
                     "publicConversation": true, "askBeforeAct": ask
@@ -381,30 +428,20 @@ mod tests {
             }))
             .unwrap();
             let config = permission_config(&request);
-            assert_eq!(config["default_permissions"], expected);
-            assert_eq!(config[&format!("permissions.{expected}.extends")], baseline);
+            assert_eq!(config["default_permissions"], expected_profile);
             assert_eq!(
-                config[&format!("permissions.{expected}.network.enabled")],
+                config[&format!("permissions.{expected_profile}.extends")],
+                baseline
+            );
+            assert_eq!(
+                config[&format!("permissions.{expected_profile}.network.enabled")],
                 true
             );
             let mut params = Map::new();
             insert_codex_runtime_permissions(&mut params, &request);
-            assert_eq!(params["permissions"], expected);
+            assert_eq!(params["permissions"], expected_profile);
             assert_eq!(params["approvalsReviewer"], expected_reviewer);
             assert!(!codex_auto_approve_commands(&request));
-
-            // Admission attaches a verified task grant for a direct owner turn.
-            request.stand_in_task_permissions = Some(StandInTaskPermissions {
-                permission_mode: StandInPermissionMode::FullAccess,
-                command_approval: Some(StandInCommandApproval::Ai),
-            });
-            let mut owner_params = Map::new();
-            insert_codex_runtime_permissions(&mut owner_params, &request);
-            assert_eq!(
-                owner_params["permissions"],
-                CODEX_DANGER_FULL_ACCESS_PERMISSION_PROFILE
-            );
-            assert_eq!(owner_params["approvalsReviewer"], "auto_review");
         }
     }
 

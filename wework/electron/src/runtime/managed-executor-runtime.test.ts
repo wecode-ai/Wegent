@@ -326,9 +326,11 @@ describe('managed executor runtime', () => {
     let pauseOwnerPath: string
     let runtime: ManagedExecutorRuntime
     let expectsUnconfirmedExit: boolean
+    let restartedCount = 0
 
     beforeEach(async () => {
       expectsUnconfirmedExit = false
+      restartedCount = 0
       directory = await temporaryDirectory('managed-executor-restart-')
       ownerConnectionsPath = join(directory.path, 'owner-connections')
       identityPath = join(directory.path, 'executor-identity.json')
@@ -390,6 +392,9 @@ describe('managed executor runtime', () => {
         logDirectory: join(directory.path, 'logs'),
         deviceId: 'test-device',
         deviceName: 'Test Device',
+        onRestarted: () => {
+          restartedCount += 1
+        },
       })
 
       await runtime.start()
@@ -418,6 +423,7 @@ describe('managed executor runtime', () => {
 
       const firstPid = runtime.pid()
       expect(firstPid).not.toBeNull()
+      expect(restartedCount).toBe(0)
       expectsUnconfirmedExit = process.platform === 'win32'
       process.kill(firstPid!, 'SIGKILL')
 
@@ -428,6 +434,7 @@ describe('managed executor runtime', () => {
           { timeout: 5_000 }
         )
         .toBe(2)
+      await expect.poll(() => restartedCount, { timeout: 5_000 }).toBe(1)
     })
 
     test('stops a restarted executor while owner authentication is still pending', async () => {

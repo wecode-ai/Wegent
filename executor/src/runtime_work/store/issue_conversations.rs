@@ -35,13 +35,16 @@ pub(super) fn snapshot_deleted_issue_wakeups(index: &mut RuntimeWorkIndex, task_
 
 impl RuntimeWorkStore {
     pub(in crate::runtime_work) fn issue_conversation(&self, identity: &str) -> Option<String> {
+        self.read_issue_conversations(|bindings| bindings.get(identity).cloned())
+            .flatten()
+    }
+
+    pub(in crate::runtime_work) fn read_issue_conversations<T>(
+        &self,
+        read: impl FnOnce(&HashMap<String, String>) -> T,
+    ) -> Option<T> {
         self.refresh_index_from_disk_if_changed();
-        self.index
-            .lock()
-            .ok()?
-            .issue_conversations
-            .get(identity)
-            .cloned()
+        Some(read(&self.index.lock().ok()?.issue_conversations))
     }
 
     /// Return None when an old deletion has no recoverable wakeup history.
