@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { execFile, spawn } from 'node:child_process'
+import { spawn } from 'node:child_process'
 import { access, mkdir, readFile, writeFile } from 'node:fs/promises'
 import { availableParallelism, freemem, loadavg } from 'node:os'
 import { join } from 'node:path'
@@ -40,6 +40,7 @@ import {
   readRendererCpuDiagnostics,
   sanitizeRendererCpuProfile,
   rendererCpuFrame,
+  sampleNativeProcess,
 } from './renderer-profile-diagnostics.mjs'
 
 import { measureBoundRefresh, seedIssueHistory } from './profile-renderer-bound-refresh.mjs'
@@ -1154,6 +1155,7 @@ export function createDesktopScenario({
       let probingTurnUpdates = false
       let performanceMetricsEnabled = false
       let verificationFailed = false
+      let rendererNativeSample
       try {
         // Bundled plugin synchronization can restart the shared app-server during warmup.
         const readCatalogActivity = () => evaluate(`(${readRendererCatalogActivity.toString()})()`)
@@ -1243,6 +1245,16 @@ export function createDesktopScenario({
         const executorPid = await currentExecutorPid(control)
         assert.ok(executorPid, 'The isolated executor did not report its PID')
         sampleCpu = () => cpuSnapshot(pids, executorPid)
+        if (capture && threadTiming) {
+          rendererNativeSample = sampleNativeProcess(
+            rendererTarget.pid,
+            25,
+            resultDir,
+            'renderer-single'
+          )
+          if (!(await rendererNativeSample.ready))
+            console.warn('[renderer-profile] Renderer native sample was not ready')
+        }
         await gcTraces?.start('idle')
         let idleStart
         let idleStartMetrics
@@ -1356,31 +1368,7 @@ export function createDesktopScenario({
         if (measureProcesses) await sampleProcesses('settled')
         // Stack sampling runs only in the separate post-failure capture.
         const capturePendingExecutor = threadTiming
-          ? () =>
-              new Promise(resolve => {
-                execFile(
-                  '/usr/bin/sample',
-                  [
-                    String(executorPid),
-                    '18',
-                    '2',
-                    '-file',
-                    join(resultDir, 'executor-pending.sample.txt'),
-                  ],
-                  // macOS still has to symbolize the stacks after the sampling interval.
-                  { timeout: 60000 },
-                  error => {
-                    if (error)
-                      console.warn('[renderer-profile] Executor sample failed:', {
-                        message: error.message,
-                        killed: error.killed,
-                        signal: error.signal,
-                        code: error.code,
-                      })
-                    resolve()
-                  }
-                )
-              })
+          ? () => sampleNativeProcess(executorPid, 18, resultDir, 'executor-pending').completed
           : undefined
         const {
           boundRefresh,
@@ -1533,7 +1521,12 @@ export function createDesktopScenario({
                     "globalThis[Symbol.for('wework:component-render-diagnostics')]?.stop()"
                   )
               } finally {
-                await client({ action: 'detach', target })
+                try {
+                  rendererNativeSample?.cancel()
+                  await rendererNativeSample?.completed
+                } finally {
+                  await client({ action: 'detach', target })
+                }
               }
             }
           }

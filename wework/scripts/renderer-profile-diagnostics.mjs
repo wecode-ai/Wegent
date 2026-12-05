@@ -3,8 +3,50 @@ import { createHash } from 'node:crypto'
 import { constants } from 'node:fs'
 import { lstat, mkdir, open, readFile, realpath, writeFile } from 'node:fs/promises'
 import { availableParallelism, loadavg } from 'node:os'
+import { execFile } from 'node:child_process'
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { withTimeout } from '../e2e/desktop/modules/shared.mjs'
+
+export function sampleNativeProcess(pid, seconds, directory, name) {
+  assert.ok(Number.isSafeInteger(pid) && pid > 0, 'Native sampling requires an owned PID')
+  assert.ok(Number.isSafeInteger(seconds) && seconds > 0 && seconds <= 30)
+  assert.ok(['renderer-single', 'executor-pending'].includes(name))
+  let markReady
+  const ready = new Promise(resolve => (markReady = resolve))
+  let child
+  let settled = false
+  const completed = new Promise(resolve => {
+    child = execFile(
+      '/usr/bin/sample',
+      [String(pid), String(seconds), '2', '-file', join(directory, `${name}.sample.txt`)],
+      { timeout: 60_000 },
+      error => {
+        settled = true
+        markReady(false)
+        if (error)
+          console.warn('[renderer-profile] Native sample failed:', {
+            sample: name,
+            code: error.code,
+            killed: error.killed,
+            signal: error.signal,
+          })
+        resolve()
+      }
+    )
+    let output = ''
+    child.stderr?.on('data', data => {
+      output = (output + data.toString()).slice(-1024)
+      if (output.includes('Sampling process ')) markReady(true)
+    })
+  })
+  return {
+    ready,
+    completed,
+    cancel: () => {
+      if (!settled) child.kill('SIGTERM')
+    },
+  }
+}
 
 const nativeCpuFrameCategories = new Map([
   ['(root)', 'root'],

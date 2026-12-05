@@ -53,7 +53,14 @@ export function createRendererPhaseGcTraces({ client, command, target, pids, for
         cleanupAfter = after
         cleanupNeeded = true
         await command('Tracing.start', {
-          categories: 'v8,disabled-by-default-v8.gc,blink.user_timing',
+          categories: [
+            'v8',
+            'disabled-by-default-v8.gc',
+            'blink.user_timing',
+            ...(phase === 'single-task'
+              ? ['devtools.timeline', 'disabled-by-default-devtools.timeline']
+              : []),
+          ].join(','),
           transferMode: 'ReturnAsStream',
         })
         active = { phase, after, setupMs: performance.now() - startedAt }
