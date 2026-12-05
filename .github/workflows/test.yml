@@ -34,6 +34,7 @@ jobs:
       executor_manager: ${{ steps.classify.outputs.executor_manager }}
       shared: ${{ steps.classify.outputs.shared }}
       knowledge_engine: ${{ steps.classify.outputs.knowledge_engine }}
+      knowledge_doc_converter: ${{ steps.classify.outputs.knowledge_doc_converter }}
       frontend: ${{ steps.classify.outputs.frontend }}
       wework: ${{ steps.classify.outputs.wework }}
       wegent_cli: ${{ steps.classify.outputs.wegent_cli }}
@@ -864,6 +865,21 @@ jobs:
         working-directory: ./knowledge_runtime
         run: uv run --no-sync pytest tests/ -v
 
+  test-knowledge-doc-converter:
+    name: Test Knowledge Doc Converter
+    needs: changes
+    if: needs.changes.outputs.knowledge_doc_converter == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set up Python 3.12 and uv
+        uses: ./.github/actions/setup-python-uv-cache
+        with:
+          python-version: "3.12"
+      - name: Run converter tests
+        working-directory: ./knowledge_doc_converter
+        run: uv run --frozen pytest tests/ -v
+
   test-frontend:
     name: Test Frontend
     needs: changes
@@ -1186,6 +1202,7 @@ jobs:
         test-executor-manager,
         test-shared,
         test-knowledge-engine,
+        test-knowledge-doc-converter,
         test-frontend,
         test-wework,
         test-wegent-cli,
@@ -1224,6 +1241,7 @@ jobs:
           assert_result "${{ needs.changes.outputs.executor_manager }}" "${{ needs.test-executor-manager.result }}" "Executor Manager tests"
           assert_result "${{ needs.changes.outputs.shared }}" "${{ needs.test-shared.result }}" "Shared tests"
           assert_result "${{ needs.changes.outputs.knowledge_engine }}" "${{ needs.test-knowledge-engine.result }}" "Knowledge Engine tests"
+          assert_result "${{ needs.changes.outputs.knowledge_doc_converter }}" "${{ needs.test-knowledge-doc-converter.result }}" "Knowledge Doc Converter tests"
           assert_result "${{ needs.changes.outputs.frontend }}" "${{ needs.test-frontend.result }}" "Frontend tests"
           assert_result "${{ needs.changes.outputs.wework }}" "${{ needs.test-wework.result }}" "Wework tests"
           assert_result "${{ needs.changes.outputs.wegent_cli }}" "${{ needs.test-wegent-cli.result }}" "wegent CLI tests"
