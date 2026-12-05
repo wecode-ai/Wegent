@@ -184,6 +184,10 @@ export async function assertComposerPluginPickerEntry(control, slug, present, ti
 
 export async function assertInventory(control, slug, present, timeoutMs = 10_000) {
   await assertSharedPluginInventory(control, slug, member => Boolean(member) === present, timeoutMs)
+  await assertComposerPluginPicker(control, slug, present, timeoutMs)
+}
+
+export async function assertComposerPluginPicker(control, slug, present, timeoutMs = 10_000) {
   const isVisible = async id =>
     Number(await control.command('getElementCount', testId(id), { visible: true })) > 0
   const open = await isVisible('composer-plugin-picker')
