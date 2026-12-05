@@ -136,7 +136,7 @@ pub(super) async fn forward_role_result_ready(
     {
         let services = crate::runtime_work::request_services(state);
         // A missing hint does not affect the persisted result or its polling recovery.
-        let _ = wegent_runtime_work::relay_role_result_ready(
+        wegent_runtime_work::relay_role_result_ready(
             &services,
             session.user_id,
             [device, logical_device],

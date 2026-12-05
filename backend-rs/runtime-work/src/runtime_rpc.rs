@@ -430,20 +430,18 @@ pub async fn relay_role_result_ready(
     source_route: &str,
     task: &str,
     attempt: u64,
-) -> Result<(), CallFailure> {
-    let route = resolve_route(app, user, source_route).await?;
+) {
+    let Ok(route) = resolve_route(app, user, source_route).await else {
+        return;
+    };
     let payload = json!({"taskId": task, "userId": user, "attempt": attempt, "sender": sender});
     let method = runtime_rpc_policy::STAND_IN_ROLE_RESULT_READY_METHOD;
-    let mut request = runtime_request_envelope(method, payload, user, &route.runtime_device_id)
-        .map_err(|message| CallFailure::Rpc(rpc_error("bad_request", message)))?;
+    let Ok(mut request) = runtime_request_envelope(method, payload, user, &route.runtime_device_id)
+    else {
+        return;
+    };
     request["appTaskAccessScope"] = json!("stand-in-role-result-ready");
-    let timeout = 3;
-    call_runtime_method_envelope(app.transport, user, &route.socket_id, request, timeout)
-        .await
-        .map_err(|error| {
-            CallFailure::Rpc(classify_call_error(error, method, &route, timeout as i64))
-        })?;
-    Ok(())
+    let _ = call_runtime_method_envelope(app.transport, user, &route.socket_id, request, 3).await;
 }
 
 fn stand_in_owner_payload(method: &str, user_id: i64, payload: &Value) -> bool {
