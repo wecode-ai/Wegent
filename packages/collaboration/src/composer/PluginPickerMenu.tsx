@@ -118,6 +118,7 @@ export function PluginPickerMenu({
       testId="composer-plugin-picker-button"
       menuTestId="composer-plugin-picker"
       searchTestId="composer-plugin-picker-search"
+      emptyTestId="composer-plugin-picker-empty"
       accessibleLabel={t('workbench.composer_plugins', '插件')}
       searchPlaceholder={t('workbench.composer_plugin_search', '搜索插件')}
       emptyLabel={
@@ -156,8 +157,11 @@ export function PluginPickerMenu({
               {t('workbench.retry')}
             </ControlButton>
           </div>
-        ) : appsLoading && !enabledApps.length ? (
-          <p role="status" className="p-3 text-sm text-text-secondary">
+        ) : appsLoading ? (
+          <p
+            role="status"
+            className={enabledApps.length ? 'sr-only' : 'p-3 text-sm text-text-secondary'}
+          >
             {t('workbench.plugins_loading_plugins', '正在加载插件')}
           </p>
         ) : undefined

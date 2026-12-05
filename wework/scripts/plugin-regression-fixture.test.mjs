@@ -180,8 +180,9 @@ function controlFixture({ present, managerIds }) {
         assert.equal(selector, picker)
         const plugins = visiblePlugins()
         return JSON.stringify({
-          text: plugins.length ? plugins.join(' ') : '当前账号没有已安装且启用的匹配插件。',
-          testIds: plugins.map(slug => `composer-plugin-picker-item-plugin:${slug}`),
+          testIds: plugins.length
+            ? plugins.map(slug => `composer-plugin-picker-item-plugin:${slug}`)
+            : ['composer-plugin-picker-empty'],
         })
       }
       if (['click', 'clickWhenEnabled', 'clickIfPresent', 'waitFor', 'fill'].includes(action))

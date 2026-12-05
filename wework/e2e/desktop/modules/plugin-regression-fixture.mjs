@@ -173,9 +173,7 @@ export async function assertComposerPluginPickerEntry(control, slug, present, ti
       async () => JSON.parse(await control.command('snapshot', menu, { timeoutMs })),
       picker => {
         assert.ok(!picker.testIds.includes('composer-plugin-picker-error'), 'Picker catalog failed')
-        return /This account has no matching installed and enabled plugins|当前账号没有已安装且启用的匹配插件/.test(
-          picker.text
-        )
+        return picker.testIds.includes('composer-plugin-picker-empty')
       },
       `Picker did not settle with no matching installed and enabled plugin for ${slug}`,
       timeoutMs
