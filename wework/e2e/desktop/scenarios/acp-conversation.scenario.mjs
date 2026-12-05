@@ -14,6 +14,7 @@ import { testId, until } from '../modules/plugin-regression-fixture.mjs'
 import { readRequestBody } from '../modules/response-protocol.mjs'
 import { findRuntimeWorkTask } from '../modules/runtime-task-evidence.mjs'
 import { ACTIVE_COMPOSER_SELECTOR } from '../modules/shared.mjs'
+import { openStandInSettings } from '../modules/stand-in-profile-navigation.mjs'
 import {
   openStoryPrimary,
   STORY_CHAT,
@@ -169,8 +170,6 @@ async function selectOpenCodeModel(control, providerId, timeoutMs, capture, scop
 }
 
 async function verifyLocalAssistant(control, providerId, timeoutMs, capture) {
-  await openStoryPrimary(control, timeoutMs)
-  await selectOpenCodeModel(control, providerId, timeoutMs, null, STORY_CHAT)
   const editor = `${STORY_CHAT} ${testId('chat-message-input')}[contenteditable="true"]`
   await control.command('fill', editor, { value: ASSISTANT_PROMPT })
   await control.command('clickWhenEnabled', `${STORY_CHAT} ${testId('send-message-button')}`)
@@ -342,6 +341,18 @@ export async function verifyOpenCodeAssistant(control, timeoutMs, capture) {
   )
   assert.equal(provider.available, true, 'The assistant fixture needs a running OpenCode instance')
   await control.command('dispatchLocalModelSettingsChangedThenMacrotask', 'body')
+  await openStoryPrimary(control, timeoutMs)
+  await openStandInSettings(control)
+  await control.command('clickWhenEnabled', testId('stand-in-primary-execution-toggle'))
+  await selectOpenCodeModel(
+    control,
+    provider.id,
+    timeoutMs,
+    null,
+    testId('stand-in-primary-execution')
+  )
+  await control.command('clickWhenEnabled', testId('stand-in-primary-save'))
+  await control.command('waitFor', testId('stand-in-primary-profile'), { visible: false })
   await verifyLocalAssistant(control, provider.id, timeoutMs, capture)
   return { providerId: provider.id, model: MODEL }
 }
