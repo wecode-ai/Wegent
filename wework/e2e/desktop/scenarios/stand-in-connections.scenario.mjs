@@ -169,6 +169,7 @@ export function createDesktopScenario(options) {
         await control.command('waitFor', '[data-testid="stand-in-overview"]')
         await verifyPrimaryDingTalkConnections(control, USER, fixture, {
           ...options,
+          cloud,
           project,
           secondProject,
         })

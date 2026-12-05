@@ -17,8 +17,13 @@ export function createDesktopScenario(options) {
     }
   )
   const sharedSettings = createSharedSettings(options)
+  let cloud
   return {
     ...scheduledContext,
+    setCloudEnvironment(environment) {
+      cloud = environment
+      scheduledContext.setCloudEnvironment?.(environment)
+    },
     async handleHttp(req, res, url) {
       return (
         (await handleAssistantReviewRequest(req, res, url)) ||
@@ -30,7 +35,7 @@ export function createDesktopScenario(options) {
       await options.measureCheckpoint('stand-in-shared-settings', () =>
         sharedSettings.verify(control)
       )
-      await verifyAssistantTeam(control, options)
+      await verifyAssistantTeam(control, { ...options, cloud })
     },
   }
 }

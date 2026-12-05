@@ -33,15 +33,31 @@ export async function handleAssistantReviewRequest(req, res, url) {
 
 export async function verifyAssistantTeam(
   control,
-  { uiTimeoutMs, modelResponseTimeoutMs, captureScreenshot }
+  { uiTimeoutMs, modelResponseTimeoutMs, captureScreenshot, cloud }
 ) {
   const userId = 9001
   const rpc = (method, params) => requestExecutor(control, method, params, uiTimeoutMs)
   const settings = await rpc('runtime.stand_in.personal.get', { userId })
-  const role = await verifyAssistantTeamCreation(control, rpc, settings, captureScreenshot)
+  const readPermissions = async roleId => {
+    const query = new URLSearchParams({ roleId })
+    const response = await fetch(`${cloud.backendUrl}/api/v1/personal-assistant?${query}`, {
+      headers: { Authorization: `Bearer ${cloud.authToken}` },
+      signal: AbortSignal.timeout(uiTimeoutMs),
+    })
+    assert.ok(response.ok, `Could not read assistant permissions: HTTP ${response.status}`)
+    const projection = await response.json()
+    assert.equal(projection.roleId, roleId)
+    return projection.taskPermissions
+  }
+  const role = await verifyAssistantTeamCreation(control, rpc, settings, {
+    captureScreenshot,
+    readPermissions,
+  })
   assert.ok(role?.teamRef, 'The saved assistant must already have its own Team')
   const permission =
-    role.taskPermissions?.permissionMode === 'workspace-write' ? 'read-only' : 'workspace-write'
+    (await readPermissions(role.id))?.permissionMode === 'workspace-write'
+      ? 'read-only'
+      : 'workspace-write'
   const click = id =>
     control.command('clickWhenEnabled', `[data-testid="${id}"]`, { timeoutMs: 5000 })
   const read = async () =>
@@ -77,7 +93,7 @@ export async function verifyAssistantTeam(
   })
   const saved = await read()
   assert.equal(saved.teamRef, role.teamRef)
-  assert.equal(saved.taskPermissions.permissionMode, permission)
+  assert.equal((await readPermissions(saved.id)).permissionMode, permission)
   assert.equal(saved.prompt, instruction)
   await open()
   assert.equal(await control.command('getValue', promptEditor), instruction)
