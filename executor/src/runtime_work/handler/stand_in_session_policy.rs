@@ -140,7 +140,6 @@ impl RuntimeWorkRpcHandler {
         user: i64,
         role: &Value,
         events: &[Value],
-        title: Option<&str>,
     ) -> Result<Value, AppIpcError> {
         let mut groups: Vec<(String, std::collections::BTreeSet<String>)> = Vec::new();
         for event in events {
@@ -177,7 +176,7 @@ impl RuntimeWorkRpcHandler {
                     required(role, "id")?,
                     &id,
                     &event["source"],
-                    title.unwrap_or("Work"),
+                    &crate::task_runtime::personal_stand_in::source_work_title(&event["source"]),
                 )
                 .map_err(settings_error)?;
             let work = store
