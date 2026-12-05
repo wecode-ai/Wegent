@@ -71,32 +71,23 @@ const GOAL_DOTS = [
     }),
   },
 ]
-const frameMasks = new Map<typeof RUNNING_DOTS, string>()
-
-function getFrameMask(dots: typeof RUNNING_DOTS): string | undefined {
-  if (typeof CanvasRenderingContext2D === 'undefined') return undefined
-  const cached = frameMasks.get(dots)
-  if (cached) return cached
-
-  // Share one alpha mask per variant. The compositor advances the strip as a single layer.
-  const canvas = document.createElement('canvas')
-  canvas.width = ICON_SIZE * RASTER_SCALE * FRAME_COUNT
-  canvas.height = ICON_SIZE * RASTER_SCALE
-  const context = canvas.getContext('2d')
-  if (!context) return undefined
-  context.scale(RASTER_SCALE, RASTER_SCALE)
-  for (let frame = 0; frame < FRAME_COUNT; frame++) {
-    for (const { x, y, radius, samples } of dots) {
-      context.globalAlpha = Number(samples[frame])
-      context.beginPath()
-      context.arc(frame * ICON_SIZE + x, y, radius, 0, 2 * Math.PI)
-      context.fill()
-    }
-  }
-  const mask = `url(${canvas.toDataURL()})`
-  frameMasks.set(dots, mask)
-  return mask
+function createSpinnerVariant(dots: typeof RUNNING_DOTS) {
+  const width = ICON_SIZE * FRAME_COUNT
+  const circles = Array.from({ length: FRAME_COUNT }, (_, frame) =>
+    dots
+      .map(
+        ({ x, y, radius, samples }) =>
+          `<circle cx="${frame * ICON_SIZE + x}" cy="${y}" r="${radius}" opacity="${samples[frame]}"/>`
+      )
+      .join('')
+  ).join('')
+  const image = `<svg xmlns="http://www.w3.org/2000/svg" width="${width * RASTER_SCALE}" height="${ICON_SIZE * RASTER_SCALE}" viewBox="0 0 ${width} ${ICON_SIZE}">${circles}</svg>`
+  return { dots, maskImage: `url("data:image/svg+xml,${encodeURIComponent(image)}")` }
 }
+
+const RUNNING = createSpinnerVariant(RUNNING_DOTS)
+const WAITING = createSpinnerVariant(WAITING_DOTS)
+const GOAL = createSpinnerVariant(GOAL_DOTS)
 
 const mountedSpinners = new Map<HTMLElement, HTMLElement>()
 const visibleSpinners = new Map<HTMLElement, HTMLElement>()
@@ -257,8 +248,7 @@ export function SteppedDotSpinner({
   'aria-hidden': ariaHidden = true,
   ...props
 }: SteppedDotSpinnerProps) {
-  const dots = waiting ? WAITING_DOTS : goalCenterTestId ? GOAL_DOTS : RUNNING_DOTS
-  const maskImage = getFrameMask(dots)
+  const { dots, maskImage } = waiting ? WAITING : goalCenterTestId ? GOAL : RUNNING
   return (
     <span
       ref={attachSteppedDotSpinner}
@@ -269,12 +259,7 @@ export function SteppedDotSpinner({
       aria-hidden={ariaHidden}
       {...props}
     >
-      <span
-        className="wework-stepped-dot-spinner"
-        data-stepped-dot-spinner
-        data-frame-mask-ready={maskImage ? '' : undefined}
-        aria-hidden="true"
-      >
+      <span className="wework-stepped-dot-spinner" data-stepped-dot-spinner aria-hidden="true">
         <span
           className="wework-stepped-dot-spinner-frames"
           data-stepped-dot-frames

@@ -28,12 +28,14 @@
   animation-play-state: paused;
 }
 
-.wework-stepped-dot-spinner[data-frame-mask-ready] > .wework-stepped-dot-spinner-frames {
-  visibility: visible;
-}
+@supports (mask-image: none) {
+  .wework-stepped-dot-spinner-frames {
+    visibility: visible;
+  }
 
-.wework-stepped-dot-spinner[data-frame-mask-ready] > .wework-stepped-dot-spinner-dot {
-  visibility: hidden;
+  .wework-stepped-dot-spinner-dot {
+    visibility: hidden;
+  }
 }
 
 @keyframes wework-stepped-dot-frames {
