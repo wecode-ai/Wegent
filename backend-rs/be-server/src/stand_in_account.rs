@@ -1,11 +1,14 @@
 //! Account-owned personal assistant definitions and atomic first-time initialization.
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
-use brz_http_server::StatusCode;
+use brz_http_server::{Query, StatusCode};
 use brz_mysql::{FromMysqlRow, Json, MysqlError, MysqlResult, MysqlTransaction};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use wegent_protocol::StandInTaskPermissions;
+
+mod definition_settings;
+use definition_settings::DefinitionSettings;
 
 use crate::{
     attachments::upload::Param,
@@ -34,6 +37,7 @@ struct Definition {
     name: String,
     prompt: String,
     task_permissions: Option<StandInTaskPermissions>,
+    settings: Option<DefinitionSettings>,
 }
 
 #[derive(Deserialize)]
@@ -144,7 +148,13 @@ impl Initialize {
             && self
                 .definitions
                 .iter()
-                .map(|definition| definition.prompt.len())
+                .map(|definition| {
+                    definition.prompt.len()
+                        + definition
+                            .settings
+                            .as_ref()
+                            .map_or(0, |settings| settings.preferences().len())
+                })
                 .sum::<usize>()
                 <= 2 * 1024 * 1024
             && self.definitions.iter().all(|definition| {
@@ -157,6 +167,10 @@ impl Initialize {
                         .is_none_or(|id| !id.is_empty() && id.len() <= 255)
                     && definition.name.chars().count() <= 255
                     && definition.prompt.len() <= 256 * 1024
+                    && definition
+                        .settings
+                        .as_ref()
+                        .is_none_or(DefinitionSettings::valid)
             })
             && ids.contains("@primary")
     }
@@ -191,6 +205,12 @@ fn definition_generation(spec: &Value) -> MysqlResult<Option<u64>> {
         .transpose()
 }
 
+fn stored_task_permissions(value: &Value) -> MysqlResult<StandInTaskPermissions> {
+    StandInTaskPermissions::deserialize(value).map_err(|_| MysqlError::InvalidQuery {
+        reason: "Invalid personal assistant task permissions".into(),
+    })
+}
+
 fn view(rows: &[Row]) -> MysqlResult<Value> {
     let resources: HashMap<_, _> = rows
         .iter()
@@ -223,12 +243,16 @@ fn view(rows: &[Row]) -> MysqlResult<Value> {
             let ghost = &primary["ghost"];
             let mut definition = json!({"roleId":identity["roleId"],"bot":bot,"ghost":ghost,"team":team,"members":members});
             if let Some(value) = identity.get("taskPermissions") {
-                let permissions = StandInTaskPermissions::deserialize(value).map_err(|_| {
-                    MysqlError::InvalidQuery {
-                        reason: "Invalid personal assistant task permissions".into(),
-                    }
-                })?;
-                definition["taskPermissions"] = json!(permissions);
+                definition["taskPermissions"] = json!(stored_task_permissions(value)?);
+            }
+            if let Some(value) = identity.get("settings") {
+                let settings = DefinitionSettings::deserialize(value)
+                    .ok()
+                    .filter(DefinitionSettings::valid)
+                    .ok_or_else(|| MysqlError::InvalidQuery {
+                        reason: "Invalid portable personal assistant settings".into(),
+                    })?;
+                definition["settings"] = json!(settings);
             }
             Ok(definition)
         })
@@ -287,10 +311,18 @@ fn solo_team(bot: &Value, reference: &Value) -> Value {
     )
 }
 
-fn definition_identity(role_id: String, team_ref: Value, permissions: Option<Value>) -> Value {
+fn definition_identity(
+    role_id: String,
+    team_ref: Value,
+    permissions: Option<Value>,
+    settings: Option<Value>,
+) -> Value {
     let mut identity = json!({"roleId":role_id,"teamRef":team_ref});
     if let Some(permissions) = permissions {
         identity["taskPermissions"] = permissions;
+    }
+    if let Some(settings) = settings {
+        identity["settings"] = settings;
     }
     identity
 }
@@ -329,6 +361,7 @@ fn definition_documents(definition: Definition) -> (Value, [Value; 3]) {
             definition
                 .task_permissions
                 .map(|permissions| json!(permissions)),
+            definition.settings.map(|settings| json!(settings)),
         ),
         [ghost, bot, team],
     )
@@ -416,14 +449,58 @@ pub(crate) async fn role_is_retired(
     Ok(found.is_some())
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct AccountQuery {
+    role_id: Option<String>,
+}
+
 #[brz_http_server::get("/api/v1/personal-assistant")]
 async fn get(
     #[inject(state)] state: &AppState,
     #[auth] user: RuntimeAccount,
+    query: Query<AccountQuery>,
 ) -> Result<Value, FastApiError> {
-    read_account(&state.mysql, i64::from(user.id))
-        .await
-        .map_err(internal)
+    let user = i64::from(user.id);
+    if let Some(role) = query.0.role_id {
+        if role != "@primary" && !valid_role_id(&role) {
+            return Err(FastApiError::detail(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "Invalid personal assistant role ID",
+            ));
+        }
+        let permissions = read_role_task_permissions(&state.mysql, user, &role)
+            .await
+            .map_err(internal)?;
+        return Ok(json!({"roleId": role, "taskPermissions": permissions}));
+    }
+    read_account(&state.mysql, user).await.map_err(internal)
+}
+
+async fn read_role_task_permissions(
+    mysql: &brz_mysql::MysqlService,
+    user: i64,
+    role: &str,
+) -> MysqlResult<Option<StandInTaskPermissions>> {
+    // Read the committed owner grant from the writer, including revocations.
+    let row: Option<(Option<Json<Value>>,)> = mysql
+        .with_transaction(async |tx| {
+            tx.fetch_optional(
+                "SELECT JSON_EXTRACT(account.json, CONCAT('$.spec.identities[', identity_ref.role_position - 1, '].taskPermissions')) AS task_permissions
+                 FROM kinds account
+                 JOIN JSON_TABLE(account.json, '$.spec.identities[*]' COLUMNS(
+                     role_position FOR ORDINALITY, role_id VARCHAR(64) PATH '$.roleId'
+                 )) identity_ref ON BINARY identity_ref.role_id = ?
+                 WHERE account.user_id = ? AND account.namespace = ? AND account.kind = ?
+                   AND account.name = ? AND account.is_active = TRUE",
+                (role, user, NAMESPACE, ACCOUNT_KIND, DEFAULT_NAME),
+            )
+            .await
+        })
+        .await?;
+    row.and_then(|(permissions,)| permissions)
+        .map(|permissions| stored_task_permissions(&permissions.0))
+        .transpose()
 }
 
 async fn read_account(mysql: &brz_mysql::MysqlService, user: i64) -> MysqlResult<Value> {
@@ -758,10 +835,13 @@ async fn replace_definitions(
                 }
                 let permissions = desired.task_permissions.map(|permissions| json!(permissions))
                     .or_else(|| entry.get("taskPermissions").cloned());
+                let settings = desired.settings.map(|settings| json!(settings))
+                    .or_else(|| entry.get("settings").cloned());
                 identities.push(definition_identity(
                     desired.role_id,
                     json!({"name":team["metadata"]["name"],"namespace":NAMESPACE}),
                     permissions,
+                    settings,
                 ));
             } else {
                 let (identity, documents) = definition_documents(desired);

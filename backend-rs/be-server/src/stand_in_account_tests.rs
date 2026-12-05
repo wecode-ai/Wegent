@@ -12,6 +12,20 @@ pub(crate) async fn verify_concurrent_initialization(
         permission_mode: wegent_protocol::StandInPermissionMode::FullAccess,
         command_approval: Some(wegent_protocol::StandInCommandApproval::Ai),
     };
+    let settings = json!({
+        "enabled": false,
+        "preferences": "Keep reports short",
+        "goalMode": true,
+        "selfLearningEnabled": true,
+        "collaborationPolicy": {"automatic":true,"askBeforeAct":true,"sessionStrategy":"reuse"},
+        "calendarPolicy": {"automatic":true,"askBeforeAct":false},
+        "model": {
+            "runtime":"claude_code","provider":"cloud","model_id":"sonnet","source":"cloud",
+            "cloud_model":{"name":"sonnet","type":"user","namespace":"default","resource_user_id":user}
+        },
+        "modelOptions":{"reasoning":"high","speed":"fast"},
+        "reviewModel":{"model":{"runtime":"codex","provider":"openai","model_id":"gpt-5"}}
+    });
     let request = |prompt: &str| Initialize {
         definitions: vec![
             Definition {
@@ -20,6 +34,7 @@ pub(crate) async fn verify_concurrent_initialization(
                 name: "Assistant".into(),
                 prompt: prompt.into(),
                 task_permissions: Some(full_access),
+                settings: Some(serde_json::from_value(settings.clone()).unwrap()),
             },
             Definition {
                 execution_device_id: None,
@@ -27,6 +42,7 @@ pub(crate) async fn verify_concurrent_initialization(
                 name: "Support".into(),
                 prompt: "Help".into(),
                 task_permissions: Some(full_access),
+                settings: None,
             },
         ],
     };
@@ -49,6 +65,7 @@ pub(crate) async fn verify_concurrent_initialization(
             );
         }
     }
+    assert_eq!(first["assistant"]["definitions"][0]["settings"], settings);
     let rows: Vec<Row> = mysql.fetch_all(SELECT, (user, NAMESPACE)).await?;
     assert_eq!(rows.len(), 7);
     let assistant = &first["assistant"];
@@ -74,6 +91,21 @@ pub(crate) async fn verify_concurrent_initialization(
         )
         .await?;
     mysql.execute("UPDATE kinds SET json=JSON_REMOVE(JSON_SET(json,'$.spec.identities[0].botRef',JSON_EXTRACT(json,'$.spec.identities[0].teamRef'),'$.spec.identities[1].botRef',JSON_EXTRACT(json,'$.spec.identities[1].teamRef')),'$.spec.identities[0].teamRef','$.spec.identities[1].teamRef','$.spec.defaultTeamRef') WHERE user_id=? AND namespace=? AND kind='PersonalAssistantSettings'", (user,NAMESPACE)).await?;
+    assert_eq!(
+        read_role_task_permissions(mysql, user, "@primary").await?,
+        Some(full_access)
+    );
+    assert_eq!(
+        read_role_task_permissions(mysql, user, "support").await?,
+        Some(full_access)
+    );
+    assert_eq!(
+        read_role_task_permissions(mysql, user, "Support").await?,
+        None
+    );
+    assert!(needs_migration(
+        &mysql.fetch_all(SELECT, (user, NAMESPACE)).await?
+    ));
     let (migrated, concurrent) = tokio::try_join!(
         initialize_for(mysql, user, request("unused")),
         initialize_for(mysql, user, request("unused"))
@@ -186,6 +218,7 @@ pub(crate) async fn verify_concurrent_initialization(
         let mut desired = request("updated on the second device");
         desired.definitions[0].execution_device_id = Some("device-2".into());
         desired.definitions[0].task_permissions = None;
+        desired.definitions[0].settings = None;
         desired.definitions[1].role_id = "operations".into();
         desired.definitions[1].task_permissions = None;
         DefinitionChange {
@@ -210,6 +243,24 @@ pub(crate) async fn verify_concurrent_initialization(
     assert!(
         updated["assistant"]["definitions"][1]
             .get("taskPermissions")
+            .is_none()
+    );
+    assert_eq!(updated["assistant"]["definitions"][0]["settings"], settings);
+    assert_eq!(
+        read_role_task_permissions(mysql, user, "support").await?,
+        None
+    );
+    assert_eq!(
+        read_role_task_permissions(mysql, user, "operations").await?,
+        None
+    );
+    assert_eq!(
+        read_role_task_permissions(mysql, foreign, "@primary").await?,
+        None
+    );
+    assert!(
+        updated["assistant"]["definitions"][1]
+            .get("settings")
             .is_none()
     );
     let roster: Vec<(String, String, i64)> = mysql.fetch_all(
@@ -370,6 +421,23 @@ pub(crate) async fn verify_concurrent_initialization(
         "Replaying a grant after permissions return to the original value must conflict"
     );
     assert_eq!(read_account(mysql, user).await?, revoked_again);
+    assert_eq!(
+        read_role_task_permissions(mysql, user, "@primary").await?,
+        Some(read_only)
+    );
+    let mut clear_portable_settings = change_permissions(&revoked_again, read_only);
+    clear_portable_settings.desired.definitions[0].settings = Some(DefinitionSettings::default());
+    let cleared = replace_definitions(mysql, user, clear_portable_settings)
+        .await?
+        .unwrap();
+    assert_eq!(
+        cleared["assistant"]["definitions"][0]["settings"],
+        json!({})
+    );
+    assert_eq!(
+        cleared["assistant"]["definitions"][0]["taskPermissions"],
+        json!({"permissionMode":"read-only"})
+    );
     verify_legacy_stop_intent_migrates_account(mysql, user + 2).await?;
     Ok(())
 }
@@ -393,6 +461,7 @@ async fn verify_legacy_stop_intent_migrates_account(
             name: "Legacy assistant".into(),
             prompt: "Keep my original prompt".into(),
             task_permissions: None,
+            settings: None,
         }],
     };
     let (_, [ghost, bot, _]) = definition_documents(request().definitions.remove(0));
@@ -466,6 +535,24 @@ fn stop_intent_view(outcome: StopIntentOutcome) -> Value {
         StopIntentOutcome::Updated(view) => view,
         other => panic!("Stop intent update failed: {other:?}"),
     }
+}
+
+#[test]
+fn portable_settings_reject_device_state_and_provider_credentials() {
+    for value in [
+        json!({"workspace":{"projectKey":"local"}}),
+        json!({"lifecycle":{"status":"stopped"}}),
+        json!({"connections":[{"profile":"local"}]}),
+        json!({"model":{"runtime":"codex","provider":"custom","model_id":"test","apiKey":"invalid"}}),
+        json!({"calendarPolicy":{"automatic":true,"askBeforeAct":true,"boundary":"cursor"}}),
+    ] {
+        assert!(serde_json::from_value::<DefinitionSettings>(value).is_err());
+    }
+    let mismatched_model: DefinitionSettings = serde_json::from_value(json!({
+        "model":{"runtime":"codex","provider":"cloud","model_id":"test","source":"cloud"}
+    }))
+    .unwrap();
+    assert!(!mismatched_model.valid());
 }
 
 #[test]
@@ -595,6 +682,12 @@ async fn personal_assistant_get_accepts_device_key_while_mutations_require_sessi
             ];
             return (user.clone(), vec![user]);
         }
+        if sql.contains("AS task_permissions") {
+            return (
+                vec![("task_permissions", SqlValue::Text("{}".into()))],
+                vec![],
+            );
+        }
         if sql.contains("FROM kinds") {
             let schema = vec![
                 ("kind", SqlValue::Text(String::new())),
@@ -646,6 +739,28 @@ async fn personal_assistant_get_accepts_device_key_while_mutations_require_sessi
         response.json::<Value>().await.unwrap(),
         json!({"assistant": null})
     );
+
+    let projection = client
+        .get(&format!("{url}?roleId=%40primary"))
+        .unwrap()
+        .bearer_auth(device_key)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(projection.status().as_u16(), 200);
+    assert_eq!(
+        projection.json::<Value>().await.unwrap(),
+        json!({"roleId":"@primary","taskPermissions":null})
+    );
+
+    let invalid_role = client
+        .get(&format!("{url}?roleId=bad%20role"))
+        .unwrap()
+        .bearer_auth(device_key)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(invalid_role.status().as_u16(), 422);
 
     // Mutations stay strictly on SessionUser and reject device keys with 401.
     let init_body = json!({
