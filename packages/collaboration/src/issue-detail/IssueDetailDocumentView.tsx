@@ -12,6 +12,7 @@ import {
   Bot,
   ChevronDown,
   ChevronRight,
+  Clock,
   FileText,
   History,
   Eye,
@@ -258,7 +259,7 @@ export function IssueDetailDocumentView({ model }: { model: IssueDetailViewModel
             >
               <dl className="task-detail-property-grid" data-testid="issue-property-grid">
                 <div className="task-detail-property">
-                  <dt>{t('todo.issue_status', '状态')}</dt>
+                  <dt>{t('todo.status', '状态')}</dt>
                   <dd>
                     <Tooltip
                       label={t(
@@ -307,6 +308,20 @@ export function IssueDetailDocumentView({ model }: { model: IssueDetailViewModel
                   <dt>{t('todo.schedule_range', '时间范围')}</dt>
                   <dd>{scheduleRangeControl('task-detail-state-due relative', false)}</dd>
                 </div>
+                {item.execution_state === 'waiting_approval' ? (
+                  <div className="task-detail-property">
+                    <dt>{t('todo.execution_status')}</dt>
+                    <dd className="flex flex-wrap items-center gap-2">
+                      <span className="inline-flex items-center gap-1.5">
+                        <Clock className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                        {t('activity.queue_state_pending_approval')}
+                      </span>
+                      {extensions?.executionApprovalTargetRef ? (
+                        <div ref={extensions.executionApprovalTargetRef} className="empty:hidden" />
+                      ) : null}
+                    </dd>
+                  </div>
+                ) : null}
               </dl>
               <div className="task-detail-primary-metadata" data-testid="issue-primary-metadata">
                 {item.cloud_project_id ? (

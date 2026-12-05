@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { createHash, randomUUID } from 'node:crypto'
 import { SqliteSyncOutbox } from './outbox.js'
+import { deliverPortableTurn } from './portable-upload.js'
 
 export const name = 'wework-transcript-sync'
 export const inject = [
@@ -37,9 +38,6 @@ const PREFERENCES_FIELDS = [
 
 export async function apply(ctx) {
   const home = process.env.DSH_HOME ?? '.'
-  const state = new SyncState(join(home, 'wework-transcript-sync.json'))
-  await state.load()
-  const outbox = new SqliteSyncOutbox(join(home, 'wework-transcript-sync-outbox.sqlite3'))
   const secure = ctx.weworkSecureStorage.scope('wework-transcript-sync')
   let clientId = process.env.WEGENT_APP_IPC_DEVICE_ID?.trim()
   if (!clientId) clientId = await secure.get('client-id')
@@ -47,49 +45,110 @@ export async function apply(ctx) {
     clientId = randomUUID()
     await secure.set('client-id', clientId)
   }
-  const sync = new WeworkSync({
-    apiBaseUrl: resolveApiBaseUrl(process.env),
+  const accounts = new SyncAccounts({
+    home,
     clientId,
     desktop: ctx.weworkDesktop,
-    outbox,
     source: ctx.weworkTranscriptSource,
-    state,
     target: ctx.weworkTranscriptTarget,
   })
-  const service = sync.service()
+  const service = {
+    getSettings: async () => ({ enabled: (await accounts.current())?.enabled ?? false }),
+    getStatus: async () =>
+      (await accounts.current())?.service().status() ?? { enabled: false, configured: false },
+    list: async () => (await accounts.current())?.service().list() ?? [],
+    flush: async () => {
+      const sync = await accounts.current()
+      await sync?.flush()
+      return sync?.service().status() ?? { enabled: false, configured: false }
+    },
+    setEnabled: async ({ enabled }) => {
+      const sync = await accounts.current()
+      if (!sync) throw new Error('Connect a cloud account to enable synchronization')
+      return sync.setEnabled(enabled)
+    },
+  }
   ctx.weworkPluginRuntime.register(ctx, {
     id: name,
-    methods: {
-      getSettings: () => ({ enabled: sync.enabled }),
-      getStatus: () => service.status(),
-      flush: async () => {
-        await service.flush()
-        return service.status()
-      },
-      setEnabled: ({ enabled }) => sync.setEnabled(enabled),
-    },
-  })
-  const unsubscribe = ctx.weworkTranscriptSource.subscribe(turn => {
-    void sync.enqueue(turn).catch(error => {
-      console.error('[wework-transcript-sync] failed to persist transcript turn', error)
-    })
+    methods: service,
   })
   ctx.effect(() => {
     const unprovide = ctx.reflect.provide('weworkTranscriptSync', service)
     return () => {
-      unsubscribe()
       unprovide()
-      sync.stop()
+      accounts.dispose()
     }
   }, 'wework-transcript-sync: synchronization')
-  void sync.start().catch(error => {
+  void accounts.current().catch(error => {
     console.error('[wework-transcript-sync] initial synchronization failed', error)
   })
+}
+
+export class SyncAccounts {
+  constructor({ home, ...syncOptions }) {
+    this.home = home
+    this.syncOptions = syncOptions
+    this.active = null
+    this.refreshing = null
+    this.disposed = false
+  }
+
+  current() {
+    if (this.disposed) return Promise.resolve(null)
+    this.refreshing ??= this.refresh().finally(() => {
+      this.refreshing = null
+    })
+    return this.refreshing
+  }
+
+  async refresh() {
+    const account = await readSyncAccount(this.syncOptions.desktop)
+    if (this.disposed) return null
+    if (account && this.active?.accountScope === account.accountScope) return this.active
+    this.active?.dispose()
+    this.active = null
+    if (!account) return null
+
+    const directory = join(this.home, 'wework-transcript-accounts', account.accountScope)
+    const state = new SyncState(join(directory, 'state.json'))
+    await state.load()
+    const confirmed = await readSyncAccount(this.syncOptions.desktop)
+    if (this.disposed || confirmed?.accountScope !== account.accountScope) return null
+    const outbox = new SqliteSyncOutbox(join(directory, 'outbox.sqlite3'))
+    this.active = new WeworkSync({ ...this.syncOptions, ...account, state, outbox })
+    void this.active.start().catch(error => {
+      console.error('[wework-transcript-sync] account synchronization failed', error)
+    })
+    return this.active
+  }
+
+  dispose() {
+    this.disposed = true
+    this.active?.dispose()
+    this.active = null
+  }
+}
+
+export async function readSyncAccount(desktop) {
+  try {
+    const { accountScope, apiBaseUrl } = await desktop.weworkSync.accountScope({})
+    if (typeof accountScope !== 'string' || !/^[0-9a-f]{64}$/.test(accountScope)) {
+      throw new Error('Invalid cloud synchronization account scope')
+    }
+    if (typeof apiBaseUrl !== 'string' || !apiBaseUrl) {
+      throw new Error('Invalid cloud synchronization backend')
+    }
+    return { apiBaseUrl, accountScope }
+  } catch (error) {
+    if (error?.code === 'sync_account_unavailable') return null
+    throw error
+  }
 }
 
 export class WeworkSync {
   constructor({
     apiBaseUrl,
+    accountScope,
     clientId,
     desktop,
     outbox,
@@ -99,16 +158,19 @@ export class WeworkSync {
     pollIntervalMs = 5000,
   }) {
     this.apiBaseUrl = apiBaseUrl
-    this.environmentApiBaseUrl = apiBaseUrl
+    this.accountScope = accountScope
     this.clientId = clientId
     this.desktop = desktop
     this.outbox = outbox
+    this.unsupportedUploadSessions = new Set()
+    this.deliveryCursor = null
     this.source = source
     this.state = state
     this.target = target
     this.pollIntervalMs = pollIntervalMs
     this.enabled = state.value.enabled === true
     this.active = false
+    this.disposed = false
     this.processing = null
     this.timer = null
     this.lastError = null
@@ -129,6 +191,16 @@ export class WeworkSync {
     this.timer = null
   }
 
+  dispose() {
+    this.disposed = true
+    this.stop()
+    if (this.processing) {
+      void this.processing.catch(() => {}).then(() => this.outbox.close())
+    } else {
+      this.outbox.close()
+    }
+  }
+
   service() {
     return Object.freeze({
       status: () => ({
@@ -136,7 +208,7 @@ export class WeworkSync {
         configured: Boolean(this.apiBaseUrl),
         enabled: this.enabled,
         pendingTurns: this.outbox.count(),
-        transcripts: Object.keys(this.state.value.transcripts).length,
+        unsupportedUploadSessions: this.unsupportedUploadSessions.size,
         syncing: Boolean(this.processing),
         lastError: this.lastError,
         lastAttemptAt: this.lastAttemptAt,
@@ -152,6 +224,7 @@ export class WeworkSync {
     if (typeof enabled !== 'boolean')
       throw new Error('Transcript synchronization requires a boolean')
     if (this.enabled === enabled) return { enabled }
+    if (enabled) await this.assertCurrentAccount()
     this.enabled = enabled
     this.state.value.enabled = enabled
     await this.state.save()
@@ -166,6 +239,7 @@ export class WeworkSync {
   }
 
   async enqueue(turn) {
+    if (this.disposed || turn.accountScope !== this.accountScope) return
     const target = this.outbox.target(turn)
     const knownSequence = this.state.value.transcripts[target]?.currentSequence ?? 0
     const enqueued = this.outbox.enqueue(turn, knownSequence)
@@ -173,19 +247,19 @@ export class WeworkSync {
   }
 
   flush() {
-    if (!this.enabled) return Promise.resolve()
+    if (!this.enabled || this.disposed) return Promise.resolve()
     if (this.processing) return this.processing
     const operation = async () => {
       this.lastAttemptAt = new Date().toISOString()
       if (!this.enabled) return false
-      if (!(await this.ensureApiBaseUrl())) return false
+      await this.assertCurrentAccount()
       const failures = []
       for (const [phase, synchronize] of [
         ['Conversation upload', () => this.flushPending()],
         ['Conversation download', () => this.pullTranscripts()],
         ['Preference synchronization', () => this.syncPreferences()],
       ]) {
-        if (!this.enabled) break
+        if (!this.enabled || this.disposed) break
         try {
           await synchronize()
         } catch (error) {
@@ -216,14 +290,83 @@ export class WeworkSync {
   }
 
   async flushPending() {
-    for (const sessionId of this.outbox.sessionIds()) {
-      await this.flushPendingSession(sessionId)
+    const failures = []
+    if (this.source.portablePage) {
+      try {
+        await this.ingestPortableTurns()
+      } catch (error) {
+        failures.push(error)
+      }
+    }
+    const batch = this.outbox.deliveryBatch?.(this.deliveryCursor)
+    this.deliveryCursor = batch?.at(-1) ?? null
+    const sessions = batch
+      ? [...new Set(batch.map(item => item.sessionId))]
+      : this.outbox.sessionIds()
+    for (const sessionId of sessions) {
+      try {
+        await this.flushPendingSession(sessionId)
+      } catch (error) {
+        failures.push(error)
+      }
+    }
+    if (failures.length) throw new AggregateError(failures, 'Some conversation uploads failed')
+  }
+
+  async ingestPortableTurns() {
+    const page = await this.source.portablePage(this.accountScope, this.outbox.portableCursor())
+    if (page.resetRequired) {
+      await this.assertCurrentAccount()
+      this.outbox.ingestPortablePage([], null)
+      return
+    }
+    const revoked = new Set()
+    for (const { receiptId, taskId, turnSequence } of page.items) {
+      if (this.outbox.hasPortableReceipt(receiptId)) continue
+      const occupiedBy = this.outbox.portableReceiptAt(taskId, turnSequence)
+      if (
+        occupiedBy &&
+        occupiedBy !== receiptId &&
+        !(await this.hasPortableReceiptFromSource(occupiedBy))
+      ) {
+        revoked.add(occupiedBy)
+      }
+    }
+    await this.assertCurrentAccount()
+    if (this.outbox.ingestPortablePage(page.items, page.nextCursor, revoked)) {
+      throw new Error('Portable history source reported conflicting receipts for one sequence')
     }
   }
 
+  async hasPortableReceiptFromSource(receiptId) {
+    const exists = await this.source.hasPortable(this.accountScope, receiptId)
+    if (typeof exists !== 'boolean') throw new Error('Portable history receipt status is invalid')
+    return exists
+  }
+
   async flushPendingSession(sessionId) {
-    let pending
-    while (this.enabled && (pending = this.outbox.firstForSession(sessionId))) {
+    if (!this.enabled || this.unsupportedUploadSessions.has(sessionId)) return
+    let pending = this.outbox.firstForSession(sessionId)
+    if (!pending) return
+    if (this.outbox.hasPortableReceipt?.(pending.turnId)) {
+      await deliverPortableTurn({
+        turn: pending,
+        outbox: this.outbox,
+        clientId: this.clientId,
+        request: (...args) => this.request(...args),
+        assertCurrentAccount: () => this.assertCurrentAccount(),
+        hasTurn: turn => this.hasPortableReceiptFromSource(turn.turnId),
+        readTurn: turn => this.source.readPortable(this.accountScope, turn.turnId),
+        encryptionKey: async id => (await this.transcriptEncryption(id)).key,
+      })
+      return
+    }
+    const status = await this.target.status(pending)
+    if (['unsupported_runtime', 'unsupported_scoped_snapshot'].includes(status?.reason)) {
+      this.unsupportedUploadSessions.add(sessionId)
+      return
+    }
+    for (let delivered = 0; delivered < 16 && this.enabled && pending; delivered++) {
       try {
         await this.flushPendingTurn(pending)
       } catch (error) {
@@ -240,6 +383,7 @@ export class WeworkSync {
           executorTurnId: pending.executorTurnId,
         })
       }
+      pending = this.outbox.firstForSession(sessionId)
     }
   }
 
@@ -329,6 +473,7 @@ export class WeworkSync {
   }
 
   async acknowledgeNativeTurn(turn) {
+    await this.assertCurrentAccount()
     await this.target.acknowledge(turn)
     this.recordTranscriptCursor(turn.transcriptId, turn.cloudSequence, {
       parentTranscriptId: turn.parentTranscriptId ?? null,
@@ -420,7 +565,8 @@ export class WeworkSync {
   }
 
   async pullTranscripts() {
-    if (!this.enabled) return
+    // Portable history is opened by exact location. The legacy snapshot catalog cannot restore it.
+    if (!this.enabled || this.source.portablePage) return
     const response = await this.request('/wework-transcripts?includeArchived=false')
     const transcripts = response.items ?? []
     const forkedParents = new Set(
@@ -445,7 +591,7 @@ export class WeworkSync {
       ) {
         continue
       }
-      const targetStatus = await this.target.status(transcript)
+      const targetStatus = await this.target.status(transcript, { accountScope: this.accountScope })
       if (!targetStatus?.available || targetStatus.reason !== 'restore_required') continue
       let after = targetStatus.importedThrough ?? 0
       if (after < transcript.currentSequence) {
@@ -496,8 +642,10 @@ export class WeworkSync {
               })
               continue
             }
+            await this.assertCurrentAccount()
             const imported = await this.target.restore(transcript, segments, {
               encryptionKey: encryption.key,
+              accountScope: this.accountScope,
             })
             if (imported?.available) after = imported.importedThrough
           } finally {
@@ -539,6 +687,7 @@ export class WeworkSync {
     const localChanged = baseline !== null && localHash !== baseline
     const cloudChanged = cloud?.hash && cloud.hash !== baseline
     if (cloud?.value && (!localChanged || cloudChanged)) {
+      await this.assertCurrentAccount()
       await this.desktop.preferences.update(cloud.value)
       this.state.value.preferencesHash = cloud.hash
       await this.state.save()
@@ -564,10 +713,10 @@ export class WeworkSync {
   }
 
   async request(path, method = 'GET', body, transfer = {}) {
-    if (!this.enabled) throw new Error('Transcript synchronization is disabled')
-    if (!this.apiBaseUrl) throw new Error('Cloud backend is not configured')
+    if (!this.enabled || this.disposed) throw new Error('Transcript synchronization is disabled')
     const response = await this.desktop.weworkSync.request({
       apiBaseUrl: this.apiBaseUrl,
+      accountScope: this.accountScope,
       path,
       method,
       ...(body === undefined ? {} : { body }),
@@ -585,15 +734,12 @@ export class WeworkSync {
     return response.body
   }
 
-  async ensureApiBaseUrl() {
-    const preferences = await this.desktop.preferences?.get?.()
-    this.apiBaseUrl =
-      resolveCloudConnectionApiBaseUrl(preferences?.cloudConnection) ?? this.environmentApiBaseUrl
-    if (!this.apiBaseUrl) {
-      this.lastError = null
-      return false
+  async assertCurrentAccount() {
+    if (this.disposed) throw new Error('Transcript synchronization is disabled')
+    const active = await this.desktop.weworkSync.accountScope({ apiBaseUrl: this.apiBaseUrl })
+    if (this.disposed || active.accountScope !== this.accountScope) {
+      throw new Error('Cloud synchronization account changed')
     }
-    return true
   }
 
   retryDelay() {
@@ -680,33 +826,6 @@ export class SyncState {
     await writeFile(temporary, `${JSON.stringify(this.value, null, 2)}\n`, { mode: 0o600 })
     await rename(temporary, this.path)
   }
-}
-
-export function resolveApiBaseUrl(environment) {
-  const value = [
-    environment.WEWORK_BACKEND_URL,
-    environment.WEGENT_BACKEND_URL,
-    environment.VITE_WEGENT_BACKEND_URL,
-  ].find(candidate => typeof candidate === 'string' && candidate.trim())
-  if (!value) return null
-  const url = new URL(value.trim())
-  const segments = url.pathname.split('/').filter(Boolean)
-  const apiIndex = segments.indexOf('api')
-  const prefix =
-    apiIndex >= 0
-      ? segments.slice(0, apiIndex).join('/')
-      : url.pathname.split('/').filter(Boolean).join('/')
-  url.pathname = `/${[prefix, 'api'].filter(Boolean).join('/')}`
-  url.search = ''
-  url.hash = ''
-  return url.toString().replace(/\/+$/, '')
-}
-
-function resolveCloudConnectionApiBaseUrl(connection) {
-  if (!connection || typeof connection !== 'object') return null
-  return resolveApiBaseUrl({
-    WEWORK_BACKEND_URL: connection.apiBaseUrl ?? connection.backendUrl,
-  })
 }
 
 export function portablePreferences(preferences) {

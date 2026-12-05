@@ -1,5 +1,5 @@
 import type { DeviceCommandResponse } from '@/types/api'
-import { ensureLocalExecutorStarted, requestLocalExecutor } from '@/desktop/localExecutor'
+import { ensureLocalExecutorAvailable, requestLocalExecutor } from '@/desktop/localExecutor'
 
 export type GitHostingCliProvider = 'github' | 'gitlab'
 
@@ -39,7 +39,7 @@ function normalizeStatus(provider: GitHostingCliProvider, value: unknown): GitHo
 export async function getGitHostingCliStatus(
   provider: GitHostingCliProvider
 ): Promise<GitHostingCliStatus> {
-  await ensureLocalExecutorStarted()
+  await ensureLocalExecutorAvailable()
   const response = await requestLocalExecutor<DeviceCommandResponse>('device.execute_command', {
     command_key: provider === 'github' ? 'git_github_cli_status' : 'git_gitlab_cli_status',
     timeout_seconds: 15,

@@ -372,6 +372,7 @@ class RealCloudEnvironment {
     backendEnv = {},
     claudeBinary,
     codexBinary,
+    validateExecutorLaunch,
     initialExecutorLatestVersion,
     managedCloudIdentity = false,
     modelServerUrl,
@@ -383,6 +384,7 @@ class RealCloudEnvironment {
     this.scenarioBackendEnv = backendEnv
     this.claudeBinary = claudeBinary
     this.codexBinary = codexBinary
+    this.validateExecutorLaunch = validateExecutorLaunch
     this.initialExecutorLatestVersion = initialExecutorLatestVersion
     this.managedCloudIdentity = managedCloudIdentity
     this.cloudLifecycle = SELECTED_DESKTOP_SEGMENT === 'cloud-device-lifecycle'
@@ -949,6 +951,7 @@ class RealCloudEnvironment {
     const environment = {
       ...process.env,
       ...(this.claudeBinary ? { CLAUDE_BINARY_PATH: this.claudeBinary } : {}),
+      ...(this.validateExecutorLaunch ? { WEGENT_INHERIT_PROCESS_ENVIRONMENT: '1' } : {}),
       CODEX_BIN: this.codexBinary,
       CODEX_HOME: codexHome,
       HOME: home,
@@ -1286,6 +1289,7 @@ class RealCloudEnvironment {
   }
 
   async spawnExecutor(env, logPath) {
+    if (this.validateExecutorLaunch) await this.validateExecutorLaunch(this.executorBinary, env)
     const executor = spawn(this.executorBinary, [], {
       cwd: weworkDir,
       env,
@@ -1407,6 +1411,7 @@ class RealCloudEnvironment {
     })
     env.WEGENT_APP_IPC_DEVICE_ID = appDeviceId
     if (runtimeInstanceId) env.WEGENT_RUNTIME_INSTANCE_ID = runtimeInstanceId
+    if (this.validateExecutorLaunch) await this.validateExecutorLaunch(this.executorBinary, env)
     const executor = spawn(this.executorBinary, [], {
       cwd: weworkDir,
       env,
@@ -1692,6 +1697,7 @@ class RealCloudEnvironment {
       env.DEVICE_TERMINAL_ENABLED = String(interactiveSessions.terminal)
     }
     delete env.WEGENT_APP_IPC_DEVICE_ID
+    if (this.validateExecutorLaunch) await this.validateExecutorLaunch(this.executorBinary, env)
     const executor = spawn(this.executorBinary, [], {
       cwd: weworkDir,
       env,

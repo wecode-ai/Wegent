@@ -161,11 +161,13 @@ export function ComposerAutocompleteInput<Project = unknown, Conversation = unkn
   const {
     activeMenu,
     selectedIndex,
-    modelMenuOpen,
+    modelMenuOpen: modelMenuRequested,
     modelQuery,
     modelSelectedIndex,
     cloudProjectsOpen,
   } = menuState
+  const modelMenuOpen =
+    modelMenuRequested && isModelSelectionReady && Boolean(onSelectModel) && models.length > 0
   const {
     setActiveMenu,
     setSelectedIndex,
@@ -627,9 +629,10 @@ export function ComposerAutocompleteInput<Project = unknown, Conversation = unkn
       if (!trigger || !editor) return false
 
       const snapshot = editor.getSnapshot()
+      const inserted = command.insertText ?? ''
       const nextValue =
-        snapshot.value.slice(0, trigger.start) + snapshot.value.slice(snapshot.selectionEnd)
-      const nextCursor = trigger.start
+        snapshot.value.slice(0, trigger.start) + inserted + snapshot.value.slice(snapshot.selectionEnd)
+      const nextCursor = trigger.start + inserted.length
 
       commitEditorValue(nextValue, nextCursor)
       closeAutocompleteMenu()

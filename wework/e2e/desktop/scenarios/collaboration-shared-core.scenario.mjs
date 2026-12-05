@@ -145,8 +145,20 @@ async function verifySharedDesktopLayout(control) {
     )
   const resize = async (sidebar, handle, width) => {
     const bounds = await metrics(handle)
-    const startX = Math.floor(bounds.left + bounds.width / 2)
-    await control.command('dragBy', handle, { value: JSON.stringify({ x: width - startX, y: 0 }) })
+    const x = Math.floor(bounds.left + bounds.width / 2)
+    const y = Math.floor(bounds.top + bounds.height / 2)
+    // A synthetic pointerdown does not hold the real mouse button. Chromium can
+    // deliver an idle mouse move between synthetic events and end the drag.
+    await withProjectRenderer(async (client, target) => {
+      const send = params =>
+        client({ action: 'command', target, method: 'Input.dispatchMouseEvent', params })
+      await send({ type: 'mousePressed', x, y, button: 'left', buttons: 1, clickCount: 1 })
+      try {
+        await send({ type: 'mouseMoved', x: width, y, button: 'none', buttons: 1 })
+      } finally {
+        await send({ type: 'mouseReleased', x: width, y, button: 'left', clickCount: 1 })
+      }
+    })
     await waitForWidth(sidebar, width)
   }
   const boardHandle = `${boardSidebar} [data-testid="collaboration-sidebar-resize-handle"]`

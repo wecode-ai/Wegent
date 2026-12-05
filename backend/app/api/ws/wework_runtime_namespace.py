@@ -608,7 +608,9 @@ def _project_transcript_request(
         RuntimeTranscriptRequest,
         RuntimeTranscriptSearchRequest,
     )
-    from app.services.project_chat.session_access import resolve_project_transcript
+    from app.services.project_chat.session_access import (
+        resolve_owned_project_transcript,
+    )
     from app.services.runtime_work_service import (
         _runtime_transcript_payload,
         _runtime_transcript_search_payload,
@@ -620,7 +622,7 @@ def _project_transcript_request(
     )
     request = request_type.model_validate({**params, "deviceId": device_id})
     with get_db_session() as db:
-        owner, address = resolve_project_transcript(db, user_id, request)
+        owner, address = resolve_owned_project_transcript(db, user_id, request)
         payload = (
             _runtime_transcript_search_payload(request, address)
             if search

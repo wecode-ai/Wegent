@@ -1,3 +1,10 @@
+import {
+  conversationExecutionTool,
+  conversationExecutionToolLabel,
+  conversationExecutionTools,
+  type ConversationExecutionTool,
+} from '@/features/workbench/runtimeModelSelection'
+import { createAsyncResource, subscribeIdleResource } from '@wegent/chat-core/async-resource'
 import { useDesktopPaneConnectionEvents } from './useDesktopPaneConnectionEvents'
 import { useDesktopPaneProjectGuide } from './useDesktopPaneProjectGuide'
 import { useDesktopPanePanelActions } from './useDesktopPanePanelActions'
@@ -34,6 +41,7 @@ import {
   isClaudeCodeDevice,
   isCloudDevice,
   isDeviceBelowWeWorkVersion,
+  isRemoteTaskDevice,
   isWeWorkCompatibleDevice,
 } from '@/lib/device-capabilities'
 import type { WorkspaceFileOpenRequest } from '@/types/workspace-files'
@@ -72,6 +80,29 @@ import {
   collectSubagentConversations,
   createInitialBrowserWorkspaceState,
 } from './desktopWorkbenchMainHelpers'
+function useConversationToolCatalog(
+  deviceId: string | null | undefined,
+  readCatalog: import('@/api/standIn').StandInExecutorApi['catalog'] | undefined,
+  enabled: boolean
+) {
+  const resource = useMemo(
+    () =>
+      createAsyncResource(
+        'workbench/conversation-tool-catalog',
+        async () =>
+          deviceId && readCatalog
+            ? ((await readCatalog(deviceId, { inventoryOnly: true })).provider_instances ?? [])
+            : [],
+        { refreshOnSubscribe: true }
+      ),
+    [deviceId, readCatalog]
+  )
+  return useSyncExternalStore(
+    enabled ? resource.subscribe : subscribeIdleResource,
+    resource.getSnapshot
+  ).data
+}
+
 export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
   const paneContext = useDesktopPaneContext(props)
 
@@ -82,18 +113,26 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
   const [turnNavigationPortalTarget, setTurnNavigationPortalTarget] =
     useState<HTMLDivElement | null>(null)
 
-  const [newChatRuntime, setNewChatRuntime] = useState<'codex' | LocalHarnessId>('codex')
+  const [newChatLauncher, setNewChatLauncher] = useState<'conversation' | 'claude_code'>(
+    'conversation'
+  )
+  const modelTool = conversationExecutionTool(paneContext.paneModelChat.selectedModel)
+  const [toolChoice, setToolChoice] = useState<{ scope: string; id: string } | null>(null)
+  const [toolMenuOpen, setToolMenuOpen] = useState(false)
+  const draftToolId =
+    toolChoice?.scope === paneContext.paneSession.scopeKey ? toolChoice.id : modelTool?.id
   const [localHarnessModelKeys, setLocalHarnessModelKeys] = useState<
     Partial<Record<LocalHarnessId, string | null>>
   >({})
   const localHarnessPreferences =
     paneContext.appPreferences?.preferences.localHarnesses ?? defaultLocalHarnessPreferences
-  const {
-    enabledLocalHarnesses,
-    localHarnesses,
-    localHarnessesLoading,
-    localHarnessDetectionFailed,
-  } = useLocalHarnessCatalog(paneContext.experimentalFeaturesEnabled, localHarnessPreferences)
+  const { enabledLocalHarnesses, localHarnesses } = useLocalHarnessCatalog(
+    paneContext.experimentalFeaturesEnabled,
+    localHarnessPreferences
+  )
+  const claudeConfigured =
+    paneContext.experimentalFeaturesEnabled &&
+    enabledLocalHarnesses.some(preference => preference.id === 'claude_code')
 
   const [fileOpenError, setFileOpenError] = useState<string | null>(null)
   const [additionalHarnessError, setAdditionalHarnessError] = useState<string | null>(null)
@@ -110,7 +149,7 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
     paneContext.services?.runtimeWorkApi &&
     (paneContext.currentRuntimeTask
       ? paneContext.currentRuntimeTaskSupportsSupervisor
-      : newChatRuntime === 'codex')
+      : newChatLauncher === 'conversation' && draftToolId)
   )
 
   const conversationActions = useDesktopPaneConversationActions({
@@ -124,7 +163,7 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
     paneSession: paneContext.paneSession,
     sendPaneInput: paneContext.sendPaneInput,
     getDraftEditVersion: paneContext.getDraftEditVersion,
-    pendingSupervisorConfig,
+    pendingSupervisorConfig: supervisorFeatureAvailable ? pendingSupervisorConfig : null,
     setPendingSupervisorConfig,
     prepareSubmission: paneContext.prepareSubmission,
     runtimeWorkApi: paneContext.runtimeWorkApi,
@@ -340,6 +379,74 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
     openFileRequest,
   })
 
+  const deviceIdForTools =
+    paneContext.currentRuntimeTask?.deviceId ?? workspaceTargets.activeDeviceId
+  const nativeLocalDevice =
+    !paneContext.currentProject && !paneContext.currentRuntimeTask
+      ? findNativeLocalWorkbenchDevice(paneContext.devices, workspaceTargets.activeDeviceId)
+      : null
+  const activeDevice =
+    nativeLocalDevice ?? findWorkbenchDevice(paneContext.devices, workspaceTargets.activeDeviceId)
+  const usesLocalDevice = !deviceIdForTools || (activeDevice && !isRemoteTaskDevice(activeDevice))
+  const canUseLocalClaude = Boolean(
+    usesLocalDevice &&
+    claudeConfigured &&
+    localHarnesses.some(harness => harness.id === 'claude_code' && harness.installed)
+  )
+  const providerInstances = useConversationToolCatalog(
+    deviceIdForTools,
+    paneContext.services.standInApi?.catalog,
+    toolMenuOpen ||
+      (!paneContext.currentRuntimeTask && paneContext.paneActive && paneContext.paneVisible)
+  )
+  const toolIndex = useMemo(() => {
+    const tools = conversationExecutionTools(
+      paneContext.paneModelChat.models,
+      providerInstances ?? []
+    )
+    if (canUseLocalClaude && !tools.has('claude_code')) {
+      tools.set('claude_code', {
+        id: 'claude_code',
+        label: 'Claude Code',
+        runtime: 'claude_code',
+        models: [],
+        preferredModel: null,
+      })
+    }
+    return tools
+  }, [paneContext.paneModelChat.models, providerInstances, canUseLocalClaude])
+  const canUseNativeClaude =
+    canUseLocalClaude ||
+    Boolean(!usesLocalDevice && claudeConfigured && toolIndex.get('claude_code')?.available)
+  const currentRuntime =
+    paneContext.runtimeTaskSummary?.runtime ?? paneContext.currentRuntimeTask?.runtime
+  const boundInstance =
+    paneContext.runtimeTaskSummary?.runtimeHandle?.providerInstanceId ??
+    paneContext.currentRuntimeTask?.runtimeHandle?.providerInstanceId
+  const boundToolId =
+    currentRuntime === 'acp' && typeof boundInstance === 'string'
+      ? `acp:${boundInstance}`
+      : currentRuntime === 'codex' || currentRuntime === 'claude_code'
+        ? currentRuntime
+        : undefined
+  const selectedToolId = boundToolId ?? draftToolId
+  const conversationTool = selectedToolId ? toolIndex.get(selectedToolId) : undefined
+  const unavailableDraftTool =
+    !paneContext.currentRuntimeTask &&
+    conversationTool?.available === false &&
+    !(conversationTool.id === 'claude_code' && canUseNativeClaude)
+  const chooseConversationTool = (tool: ConversationExecutionTool) => {
+    setNewChatLauncher(
+      tool.id === 'claude_code' && !tool.preferredModel && canUseNativeClaude
+        ? 'claude_code'
+        : 'conversation'
+    )
+    panelState.setCentralHarnessError(null)
+    setToolChoice({ scope: paneContext.paneSession.scopeKey, id: tool.id })
+    if (tool.id !== modelTool?.id && tool.preferredModel) {
+      paneContext.paneModelChat.setSelectedModel(tool.preferredModel)
+    }
+  }
   const harnessActions = useDesktopPaneHarnessActions({
     captureScope: panelSession.captureScope,
     onLocalHarnessSessionStarted: props.onLocalHarnessSessionStarted,
@@ -352,9 +459,8 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
     currentRuntimeTask: paneContext.currentRuntimeTask,
     currentProject: paneContext.currentProject,
     paneModelChat: paneContext.paneModelChat,
-    getPaneInput: paneContext.getPaneInput,
     setPaneInput: paneContext.setPaneInput,
-    newChatRuntime,
+    newChatLauncher,
     localHarnessModelKeys,
     enabledLocalHarnesses,
     localHarnesses,
@@ -385,7 +491,7 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
       panelSession.cancelHarnessLaunch()
       panelState.setCentralHarnessStarting(false)
       panelState.setCentralHarnessError(null)
-      setNewChatRuntime('codex')
+      setNewChatLauncher('conversation')
     },
     { enabled: true, capture: false }
   )
@@ -472,12 +578,6 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
   const hasMainBackground = Boolean(
     paneContext.background.imagePath && paneContext.background.inMain
   )
-  const nativeLocalDevice =
-    !paneContext.currentProject && !paneContext.currentRuntimeTask
-      ? findNativeLocalWorkbenchDevice(paneContext.devices, workspaceTargets.activeDeviceId)
-      : null
-  const activeDevice =
-    nativeLocalDevice ?? findWorkbenchDevice(paneContext.devices, workspaceTargets.activeDeviceId)
   const activeDeviceSupportsGoal = Boolean(activeDevice && isClaudeCodeDevice(activeDevice))
   const currentRuntimeUsesCodex =
     (
@@ -496,10 +596,16 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
     activeDeviceSupportsGoal &&
     !paneContext.paneSession.status.isBusy
   )
+  const { activeNewChatLauncher } = harnessActions
+  const activeNewChatRuntime =
+    activeNewChatLauncher === 'conversation' ? conversationTool?.runtime : activeNewChatLauncher
+  const requiresConversationToolSelection =
+    !paneContext.currentRuntimeTask &&
+    activeNewChatLauncher === 'conversation' &&
+    (!selectedToolId || unavailableDraftTool)
   const composerSupportsGoal = paneContext.currentRuntimeTask
     ? currentRuntimeTaskSupportsGoal
-    : (harnessActions.activeNewChatRuntime === 'codex' ||
-        harnessActions.activeNewChatRuntime === 'claude_code') &&
+    : (activeNewChatRuntime === 'codex' || activeNewChatRuntime === 'claude_code') &&
       activeDeviceSupportsGoal
   const activeDeviceUnavailable =
     Boolean(workspaceTargets.activeDeviceId) && !isWorkbenchDeviceOnline(activeDevice)
@@ -553,6 +659,18 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
   const projectChatWithModelSelectorSignal = useMemo<ProjectChatControls>(
     () => ({
       ...paneContext.paneModelChat,
+      ...(selectedToolId
+        ? {
+            models: unavailableDraftTool ? [] : (conversationTool?.models ?? []),
+            selectedModel: unavailableDraftTool
+              ? null
+              : modelTool?.id === selectedToolId
+                ? paneContext.paneModelChat.selectedModel
+                : currentRuntime === 'claude_code'
+                  ? (paneContext.paneModelChat.activeModel ?? null)
+                  : null,
+          }
+        : {}),
       scopeKey: paneContext.paneSession.scopeKey,
       attachments: paneContext.paneSession.attachments,
       uploadingFiles: paneContext.paneSession.uploadingFiles,
@@ -579,6 +697,11 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
     }),
     [
       paneContext.paneModelChat,
+      modelTool?.id,
+      selectedToolId,
+      currentRuntime,
+      conversationTool?.models,
+      unavailableDraftTool,
       paneContext.paneSession.scopeKey,
       paneContext.paneSession.attachments,
       paneContext.paneSession.uploadingFiles,
@@ -912,6 +1035,22 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
     ...panelSnapshot,
     ...workspaceTargets,
     ...harnessActions,
+    activeNewChatRuntime,
+    conversationToolLabel: unavailableDraftTool
+      ? undefined
+      : conversationExecutionToolLabel(selectedToolId, conversationTool, modelTool),
+    conversationTools: [...toolIndex.values()],
+    selectedToolId,
+    chooseConversationTool,
+    canUseNativeClaude,
+    setToolMenuOpen,
+    requiresConversationToolSelection,
+    selectedConversationToolUnavailable: Boolean(
+      requiresConversationToolSelection ||
+      (activeNewChatLauncher === 'conversation' &&
+        selectedToolId &&
+        (!conversationTool?.preferredModel || modelTool?.id !== selectedToolId))
+    ),
     ...browserActions,
     ...fileActions,
     workbenchVisible: props.workbenchVisible,
@@ -927,13 +1066,10 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
     setHarnessSessionPickerTarget,
     turnNavigationPortalTarget,
     setTurnNavigationPortalTarget,
-    setNewChatRuntime,
     setLocalHarnessModelKeys,
     localHarnessPreferences,
     enabledLocalHarnesses,
     localHarnesses,
-    localHarnessesLoading,
-    localHarnessDetectionFailed,
     centralHarnessStarting: panelSnapshot.centralHarnessStarting,
     centralHarnessError: panelSnapshot.centralHarnessError,
     setCentralHarnessError: panelState.setCentralHarnessError,

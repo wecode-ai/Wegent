@@ -123,6 +123,38 @@ impl RuntimeWorkRpcHandler {
         Some(StandInCloudCatalog { connection, models })
     }
 
+    /// Resolve the protected OpenCode model against the current Backend catalog.
+    pub(super) async fn protected_opencode_model_upstream(
+        &self,
+        cloud_reference: &Value,
+        owner: i64,
+    ) -> Result<local_model_proxy::LocalModelProxyUpstream, AppIpcError> {
+        let connection = self
+            .backend_connection_snapshot()?
+            .filter(|value| !value.backend_url.is_empty() && !value.auth_token.is_empty())
+            .ok_or_else(|| cloud_error("Connect to the cloud before using a cloud model"))?;
+        if Self::connected_runtime_user(&connection).await.ok() != Some(owner) {
+            return Err(cloud_error(
+                "The cloud model account no longer matches the task owner",
+            ));
+        }
+        let models = fetch_cloud_models(&connection).await?;
+        if self.backend_connection_snapshot()?.as_ref() != Some(&connection) {
+            return Err(cloud_error("The cloud model connection changed"));
+        }
+        let model = authorized_cloud_model(cloud_reference, &models)?;
+        let config = cloud_model_gateway_config(
+            cloud_reference,
+            model,
+            &connection.backend_url,
+            &connection.auth_token,
+            "opencode",
+        )?;
+        local_model_proxy::upstream_from_model_config(&config)
+            .map_err(|_| cloud_error("Invalid authorized cloud model configuration"))?
+            .ok_or_else(|| cloud_error("The authorized cloud model has no gateway"))
+    }
+
     pub(super) async fn materialize_runner_cloud_models(
         &self,
         payload: &mut Value,
@@ -350,6 +382,82 @@ fn cloud_catalog_model_id(model: &Value) -> String {
     .unwrap_or_else(|| "wework-gpt-6.1-sol".to_owned())
 }
 
+fn authorized_cloud_model<'a>(
+    reference: &Value,
+    models: &'a [Value],
+) -> Result<&'a Value, AppIpcError> {
+    // Missing JSON fields must never match a partially populated catalog entry.
+    let reference_string = |key| {
+        reference[key]
+            .as_str()
+            .filter(|value| !value.trim().is_empty())
+    };
+    let name = reference_string("name");
+    let model_type =
+        reference_string("type").filter(|value| matches!(*value, "public" | "user" | "group"));
+    let namespace = reference_string("namespace");
+    let owner = reference["resource_user_id"].as_u64();
+    let (Some(name), Some(model_type), Some(namespace), Some(owner)) =
+        (name, model_type, namespace, owner)
+    else {
+        return Err(cloud_error("Invalid cloud model reference"));
+    };
+    models
+        .iter()
+        .find(|model| {
+            model["name"] == name
+                && model["type"] == model_type
+                && model["namespace"] == namespace
+                && model["resourceUserId"].as_u64() == Some(owner)
+                && model["isActive"] != false
+                && model["compatibilityDisabled"] != true
+        })
+        .ok_or_else(|| {
+            cloud_error("The selected cloud model is unavailable or no longer authorized")
+        })
+}
+
+fn cloud_model_gateway_config(
+    reference: &Value,
+    model: &Value,
+    backend_url: &str,
+    token: &str,
+    executor: &str,
+) -> Result<Value, AppIpcError> {
+    let protocol = cloud_protocol(model)
+        .ok_or_else(|| cloud_error("The cloud model protocol is unavailable"))?;
+    let base_url = crate::agents::runtime_capabilities::api_url(
+        backend_url,
+        "/api/runtime-work/llm-responses-proxy",
+    )
+    .map_err(|_| cloud_error("Invalid backend gateway URL"))?;
+    let headers = json!({
+        "X-Wegent-Model-Type": reference["type"],
+        "X-Wegent-Model-Namespace": reference["namespace"],
+        "X-Wegent-Model-User-Id": reference["resource_user_id"].to_string(),
+        "X-Wegent-Upstream-Header-wecode-executor": executor,
+        "X-Wegent-Upstream-Header-wecode-source": "wegent-local",
+    });
+    let mut config = json!({"model":"openai", "model_id":reference["name"], "wework_model_kind":"cloud",
+        "api_format":"responses", "protocol":"openai-responses", "upstream_api_format":protocol,
+        "base_url":base_url, "api_key":token, "default_headers":headers});
+    if let Some(window) = model
+        .get("contextWindow")
+        .and_then(Value::as_u64)
+        .filter(|value| *value > 0)
+    {
+        config["model_context_window"] = json!(window);
+    }
+    if let Some(tokens) = model
+        .get("maxOutputTokens")
+        .and_then(Value::as_u64)
+        .filter(|value| *value > 0)
+    {
+        config["max_output_tokens"] = json!(tokens);
+    }
+    Ok(config)
+}
+
 fn materialize_cloud_payload(
     payload: &mut Value,
     models: &[Value],
@@ -363,37 +471,15 @@ fn materialize_cloud_payload(
     {
         let identity = &payload["runnerRouting"]["model"];
         let reference = &identity["cloud_model"];
-        let model = models
-            .iter()
-            .find(|model| {
-                model["name"] == reference["name"]
-                    && model["type"] == reference["type"]
-                    && model["namespace"] == reference["namespace"]
-                    && model["resourceUserId"] == reference["resource_user_id"]
-                    && model["isActive"] != false
-                    && model["compatibilityDisabled"] != true
-            })
-            .ok_or_else(|| {
-                cloud_error("The selected cloud model is unavailable or no longer authorized")
-            })?;
-        let protocol = cloud_protocol(model)
-            .ok_or_else(|| cloud_error("The cloud model protocol is unavailable"))?;
+        let model = authorized_cloud_model(reference, models)?;
         let claude = identity["runtime"] == "claude_code";
-        let base_url = crate::agents::runtime_capabilities::api_url(backend_url, GATEWAY_PATH)
-            .map_err(|_| cloud_error("Invalid backend gateway URL"))?;
-        let headers = cloud_gateway_headers(
-            reference["type"]
-                .as_str()
-                .ok_or_else(|| cloud_error("Missing cloud model type"))?,
-            reference["namespace"]
-                .as_str()
-                .ok_or_else(|| cloud_error("Missing cloud model namespace"))?,
-            reference["resource_user_id"].to_string(),
-            claude,
-        );
-        let mut config = json!({"model":"openai", "model_id":reference["name"], "wework_model_kind":"cloud",
-            "api_format":"responses", "protocol":"openai-responses", "upstream_api_format":protocol,
-            "base_url":base_url, "api_key":token, "default_headers":headers});
+        let mut config = cloud_model_gateway_config(
+            reference,
+            model,
+            backend_url,
+            token,
+            if claude { "claude" } else { "codex" },
+        )?;
         if !claude {
             config.as_object_mut().expect("config is an object").extend(
                 json!({
@@ -404,20 +490,6 @@ fn materialize_cloud_payload(
                     "runtime_config":{"codex":{"use_user_config":false,"configured":true}}
                 }).as_object().expect("Codex config is an object").clone()
             );
-        }
-        if let Some(window) = model
-            .get("contextWindow")
-            .and_then(Value::as_u64)
-            .filter(|value| *value > 0)
-        {
-            config["model_context_window"] = json!(window);
-        }
-        if let Some(tokens) = model
-            .get("maxOutputTokens")
-            .and_then(Value::as_u64)
-            .filter(|value| *value > 0)
-        {
-            config["max_output_tokens"] = json!(tokens);
         }
         payload["modelConfig"] = config.clone();
         for key in ["executionRequest", "execution_request"] {
@@ -525,7 +597,7 @@ mod tests {
 
     #[tokio::test]
     async fn cloud_catalog_and_execution_use_the_connected_users_token() {
-        use axum::{http::HeaderMap, routing::get, Json, Router};
+        use axum::{Json, Router, http::HeaderMap, routing::get};
 
         let router = Router::new().route(
             "/api/models/unified",
@@ -542,6 +614,7 @@ mod tests {
                 backend_url: url.clone(),
                 auth_token: "synthetic-session-token".into(),
                 runtime_auth_token: "synthetic-device-token".into(),
+                authenticated_user_id: Some(7),
                 ..Default::default()
             }))),
         );
@@ -550,6 +623,39 @@ mod tests {
             .materialize_runner_cloud_models(&mut payload)
             .await
             .unwrap();
+
+        let mut protected_ref = payload["runnerRouting"]["model"]["cloud_model"].clone();
+        protected_ref["base_url"] = json!("http://untrusted");
+        protected_ref["api_key"] = json!("untrusted");
+        let upstream = handler
+            .protected_opencode_model_upstream(&protected_ref, 7)
+            .await
+            .unwrap();
+        assert_eq!(
+            upstream.base_url,
+            format!("{url}/api/runtime-work/llm-responses-proxy")
+        );
+        assert_eq!(upstream.api_key, "synthetic-session-token");
+        assert_eq!(upstream.model_id.as_deref(), Some("shared-model"));
+        assert!(upstream.default_headers.contains(&(
+            "X-Wegent-Upstream-Header-wecode-executor".into(),
+            "opencode".into()
+        )));
+        assert!(upstream.request_url.is_none() && upstream.proxy_url.is_none());
+
+        assert!(
+            handler
+                .protected_opencode_model_upstream(&protected_ref, 8)
+                .await
+                .is_err()
+        );
+        protected_ref["resource_user_id"] = json!(30);
+        assert!(
+            handler
+                .protected_opencode_model_upstream(&protected_ref, 7)
+                .await
+                .is_err()
+        );
         server.abort();
         let config = &payload["executionRequest"]["model_config"];
         assert_eq!(config["api_key"], "synthetic-session-token");
@@ -605,13 +711,10 @@ mod tests {
         );
         let mut other_owner = model("openai-responses");
         other_owner["resourceUserId"] = json!(7);
-        assert!(materialize_cloud_payload(
-            &mut payload,
-            &[other_owner],
-            "http://test-backend",
-            "token"
-        )
-        .is_err());
+        assert!(
+            materialize_cloud_payload(&mut payload, &[other_owner], "http://test-backend", "token")
+                .is_err()
+        );
         assert_eq!(
             payload["executionRequest"]["model_config"]["model_id"],
             "old-native-model"
@@ -662,7 +765,7 @@ mod tests {
 
     #[tokio::test]
     async fn default_cloud_codex_model_queries_unified_catalog_with_device_key() {
-        use axum::{http::HeaderMap, routing::get, Json, Router};
+        use axum::{Json, Router, http::HeaderMap, routing::get};
 
         let router = Router::new().route(
             "/api/models/unified",

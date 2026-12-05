@@ -74,6 +74,28 @@ describe('local Codex startup admission', () => {
     expect(getKnownLocalExecutorDeviceId()).toBe('electron-device')
   })
 
+  test('skips Codex configuration and startup when the executor describes no binary', async () => {
+    const mock = vi.mocked(describeDshExecutor)
+    const describe = mock.getMockImplementation()!
+    mock.mockImplementation(async () => ({
+      ...(await describe()),
+      runtime_features: { schemaVersion: 4, codexAvailable: false },
+    }))
+
+    await expect(ensureLocalExecutorStarted()).rejects.toMatchObject({
+      code: 'codex_not_installed',
+    })
+    expect(requestMock).not.toHaveBeenCalled()
+
+    requestMock.mockResolvedValue({ messages: [], turns: [], fullContent: false })
+    await requestLocalExecutor('runtime.tasks.transcript', { taskId: 'native-task' })
+    expect(requestMock).toHaveBeenCalledExactlyOnceWith('runtime.tasks.transcript', {
+      taskId: 'native-task',
+      transcriptProtocolVersion: 2,
+    })
+    expect(mock).toHaveBeenCalledOnce()
+  })
+
   test('forwards read cancellation through bounded transcript transport', async () => {
     const controller = new AbortController()
     requestMock.mockResolvedValue({ messages: [], turns: [], fullContent: false })
@@ -188,8 +210,8 @@ describe('local Codex startup admission', () => {
     ).toHaveLength(1)
   })
 
-  test.each(['codex', 'claude_code'] as const)(
-    'the local service %s history entry configures the proxy without starting model execution',
+  test.each(['codex', 'claude_code', 'acp'] as const)(
+    'the local service %s history entry prepares only the required provider',
     async runtime => {
       saveLocalProxyUrl('http://127.0.0.1:7890')
       const services = createLocalAppServices({ subscribe: () => () => undefined })
@@ -204,7 +226,9 @@ describe('local Codex startup admission', () => {
         'runtime.tasks.transcript',
       ]
       expect(requestMock.mock.calls.filter(([method]) => startupMethods.includes(method))).toEqual([
-        ['runtime.codex.runtime_config.update', { proxyUrl: 'http://127.0.0.1:7890' }],
+        ...(runtime === 'codex'
+          ? [['runtime.codex.runtime_config.update', { proxyUrl: 'http://127.0.0.1:7890' }]]
+          : []),
         [
           'runtime.tasks.transcript',
           { deviceId: 'electron-device', taskId: 'task-1', runtime, transcriptProtocolVersion: 2 },

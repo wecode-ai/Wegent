@@ -87,6 +87,15 @@ interface StandInSettingsPageProps {
   ref?: Ref<StandInSettingsHandle>
 }
 
+function usesProtectedOpenCode(role: Pick<StandInRole, 'model' | 'taskPermissions'>): boolean {
+  return (
+    role.model?.runtime === 'acp' &&
+    role.model.provider === 'acp-opencode' &&
+    (role.taskPermissions?.permissionMode ?? 'read-only') === 'read-only' &&
+    (role.taskPermissions?.commandApproval ?? 'manual') === 'manual'
+  )
+}
+
 /** Role configuration selects its own execution device. */
 export function StandInSettingsPage({ ref, ...props }: StandInSettingsPageProps) {
   return <StandInSettingsEditor {...props} ref={ref} />
@@ -775,11 +784,10 @@ function StandInSettingsEditor({
                   key={role.id}
                   draft={role}
                   onChange={update =>
-                    updateRole(role.id, current =>
-                      typeof update === 'function'
-                        ? (update(current) as StandInRole)
-                        : (update as StandInRole)
-                    )
+                    updateRole(role.id, current => ({
+                      ...current,
+                      ...(typeof update === 'function' ? update(current) : update),
+                    }))
                   }
                   onSave={async () => {
                     await save()
@@ -787,6 +795,18 @@ function StandInSettingsEditor({
                   disabled={saving}
                   submitDisabled={saving}
                   showPrompt={false}
+                  protectedOpenCode={
+                    !changingDevice && usesProtectedOpenCode(role)
+                      ? {
+                          value: role.protectedOpenCodeModel,
+                          onChange: protectedOpenCodeModel =>
+                            updateRole(role.id, current => ({
+                              ...current,
+                              protectedOpenCodeModel,
+                            })),
+                        }
+                      : undefined
+                  }
                   deviceControl={deviceControl}
                   runtimeWork={runtimeWork}
                   devices={devices}

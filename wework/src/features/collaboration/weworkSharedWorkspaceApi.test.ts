@@ -683,11 +683,12 @@ describe('createWeworkDeliverySharedWorkspaceApi', () => {
     await api.deliveries.finalize('delivery-1', { fulfillments: [] })
     await api.deliveries.discardDraft('delivery-1')
 
-    await api.executions.list('project-1', { includeTerminal: true })
+    await api.executions.list('project-1', { includeTerminal: true, issueId: 'issue-1' })
     expect(deliveryApi.listLoopItemExecutions).toHaveBeenCalledWith('project-1', {
       agent_id: undefined,
       status: undefined,
       include_terminal: true,
+      loop_item_id: 'issue-1',
     })
     await api.executions.stop('project-1', 5)
   })

@@ -21,6 +21,7 @@ export interface PluginPickerMenuProps {
   translate: CollaborationTranslate
   disabled?: boolean
   iconOnly?: boolean
+  emptyLabel?: string
   onListLocalApps?: () => Promise<LocalDeviceApp[]>
   appsStore: ComposerCatalogStore<LocalDeviceApp>
   catalogEvents?: ComposerCatalogEvents
@@ -62,6 +63,7 @@ export function PluginPickerMenu({
   translate: t,
   disabled = false,
   iconOnly = false,
+  emptyLabel,
   onListLocalApps,
   appsStore,
   catalogEvents = EMPTY_EVENTS,
@@ -118,10 +120,10 @@ export function PluginPickerMenu({
       searchTestId="composer-plugin-picker-search"
       accessibleLabel={t('workbench.composer_plugins', '插件')}
       searchPlaceholder={t('workbench.composer_plugin_search', '搜索插件')}
-      emptyLabel={t(
-        'workbench.composer_no_available_plugins',
-        '当前账号没有已安装且启用的匹配插件。'
-      )}
+      emptyLabel={
+        emptyLabel ??
+        t('workbench.composer_no_available_plugins', '当前账号没有已安装且启用的匹配插件。')
+      }
       className={iconOnly ? composerIconActionDensity + ' justify-center' : undefined}
       triggerContent={
         iconOnly ? (

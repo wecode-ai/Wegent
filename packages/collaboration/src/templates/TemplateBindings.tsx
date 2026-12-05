@@ -5,16 +5,16 @@ import { Button as ControlButton } from '../markdown/Button'
 // SPDX-FileCopyrightText: 2026 Weibo, Inc.
 // SPDX-License-Identifier: Apache-2.0
 
-import { useCallback, useId, useState, useSyncExternalStore, type ReactNode } from 'react'
+import { useCallback, useId, useMemo, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { X } from 'lucide-react'
 import type { CollaborationGroupMember } from '../types'
 import type { CollaborationLocale } from '../i18n'
 import type { ProjectCreateCollaborationGroupDraft } from '../project-create/types'
 import type { CollaborationTemplate } from './types'
 import { createTemplateBindingsDraft } from './templateBindingsDraft'
-import { templateAgentId, templateAgentReferences, templateRoutingResolver } from './agents'
+import { templateAgentId, templateModelTargets, templateRoutingResolver } from './agents'
 import { TemplateModelSelection, type TemplateModelConfiguration } from './TemplateModelSelection'
-import { sameTemplateModelScope } from './templateModelScope'
+import { createTemplateModelSources } from './templateModelCatalog'
 import type { RunnerModelIdentity } from '../agent-form/runnerRouting'
 import type { TemplateRoutingResolver } from './types'
 import { templateFailureMessage, templateMessages } from './messages'
@@ -263,24 +263,53 @@ export function TemplateBindingsDialog({
   const [error, setError] = useState<string | null>(null)
   const [failed, setFailed] = useState(false)
   const [configurationMounted, setConfigurationMounted] = useState(false)
-  const [modelState, setModelState] = useState<{
-    configuration: TemplateModelConfiguration
-    models: Partial<Record<RunnerModelIdentity['runtime'], RunnerModelIdentity>>
-  } | null>(null)
-  const models =
-    modelState && sameTemplateModelScope(modelState.configuration, modelConfiguration)
-      ? modelState.models
-      : {}
-  const references = selection ? templateAgentReferences(selection.drafts) : new Set<string>()
-  const runtimes = modelConfiguration?.host.listTemplateAgentModels
-    ? [
-        ...new Set(
-          (document.spec.resources.collaboration.agents ?? [])
-            .filter(agent => references.has(templateAgentId(agent.key)))
-            .map(agent => agent.runtime)
-        ),
-      ]
+  const { host, location, projectId, environmentId } = modelConfiguration ?? {}
+  const modelScope = useMemo(() => {
+    if (!host || !location) return null
+    const configuration = { host, location, projectId, environmentId }
+    const sources = new Map(
+      (['codex', 'claude_code', 'acp'] as const).map(
+        runtime => [runtime, createTemplateModelSources(runtime, configuration)] as const
+      )
+    )
+    return {
+      configuration,
+      sources,
+      models: new Map<string, RunnerModelIdentity>(),
+    }
+  }, [host, location, projectId, environmentId])
+  const targets = selection
+    ? Array.from(templateModelTargets(selection.document, selection.drafts))
     : []
+  const lastAcpTarget = targets.findLast(([, agent]) => agent.runtime === 'acp')?.[0]
+  const requiresDeviceModels = Boolean(lastAcpTarget)
+  const configurationPanel = (requiresDeviceModels || configurationMounted) && (
+    <>
+      {renderConfiguration?.(busy || failed)}
+      {host?.listTemplateAgentModels &&
+        modelScope &&
+        targets.map(([key, agent]) => (
+          <TemplateModelSelection
+            key={JSON.stringify([key, location, projectId, environmentId])}
+            runtime={agent.runtime}
+            selectionKey={key}
+            agentName={agent.runtime === 'acp' ? agent.name : undefined}
+            showRuntime={targets.length > 1}
+            showRefresh={agent.runtime !== 'acp' || key === lastAcpTarget}
+            configuration={modelScope.configuration}
+            sources={modelScope.sources.get(agent.runtime)}
+            locale={locale}
+            disabled={busy || failed}
+            onChange={model => {
+              if (model) {
+                modelScope.models.set(key, model)
+                setError(current => (current === m.acpModelSelectionRequired ? null : current))
+              } else modelScope.models.delete(key)
+            }}
+          />
+        ))}
+    </>
+  )
   return (
     <TemplateDialog
       title={m.bindingsTitle}
@@ -321,10 +350,10 @@ export function TemplateBindingsDialog({
               setError(null)
               try {
                 const args = [selection.drafts, selection.document] as const
-                if (modelConfiguration) {
+                if (modelScope) {
                   await onApply(
                     ...args,
-                    templateRoutingResolver(modelConfiguration.environmentId, models)
+                    templateRoutingResolver(environmentId, Object.fromEntries(modelScope.models))
                   )
                 } else {
                   await onApply(...args)
@@ -336,6 +365,7 @@ export function TemplateBindingsDialog({
                   [
                     'template_model_default_unavailable',
                     'template_model_unavailable',
+                    'template_model_selection_required',
                     'template_environment_unavailable',
                   ].includes(error instanceof Error ? error.message : '')
                     ? templateFailureMessage(error, locale)
@@ -358,14 +388,22 @@ export function TemplateBindingsDialog({
         document={document}
         locale={locale}
         environmentHint={
-          modelConfiguration?.host.listTemplateAgentModels ? m.selectedModelHint : undefined
+          host?.listTemplateAgentModels && !requiresDeviceModels ? m.selectedModelHint : undefined
         }
         disabled={busy || failed}
         candidates={candidates}
         currentUserId={currentUserId}
         onChange={(drafts, document) => setSelection(drafts ? { drafts, document } : null)}
       />
-      {(renderConfiguration || runtimes.length > 0) && (
+      {requiresDeviceModels ? (
+        <section
+          data-testid="template-runtime-configuration"
+          className="collaboration-runtime-disclosure"
+        >
+          <p className="collaboration-runtime-hint">{m.requiredDeviceModels}</p>
+          {configurationPanel}
+        </section>
+      ) : renderConfiguration || (host?.listTemplateAgentModels && targets.length > 0) ? (
         <CollapsibleRoot
           className="collaboration-runtime-disclosure"
           data-testid="template-runtime-configuration"
@@ -378,41 +416,10 @@ export function TemplateBindingsDialog({
           </CollapsibleTrigger>
           <CollapsiblePanel>
             <p className="collaboration-runtime-hint">{m.deferredRuntimeHint}</p>
-            {configurationMounted && (
-              <>
-                {renderConfiguration?.(busy || failed)}
-                {runtimes.map(runtime => (
-                  <TemplateModelSelection
-                    key={JSON.stringify([
-                      runtime,
-                      modelConfiguration?.location,
-                      modelConfiguration?.projectId,
-                      modelConfiguration?.environmentId,
-                    ])}
-                    runtime={runtime}
-                    showRuntime={runtimes.length > 1}
-                    configuration={modelConfiguration!}
-                    locale={locale}
-                    disabled={busy || failed}
-                    onChange={model =>
-                      setModelState(current => ({
-                        configuration: modelConfiguration!,
-                        models: {
-                          ...(current &&
-                          sameTemplateModelScope(current.configuration, modelConfiguration)
-                            ? current.models
-                            : {}),
-                          [runtime]: model,
-                        },
-                      }))
-                    }
-                  />
-                ))}
-              </>
-            )}
+            {configurationPanel}
           </CollapsiblePanel>
         </CollapsibleRoot>
-      )}
+      ) : null}
       {error && (
         <p role="alert" className="collaboration-template-error">
           {error}

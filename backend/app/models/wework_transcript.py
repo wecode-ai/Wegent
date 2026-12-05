@@ -127,6 +127,16 @@ class WeworkTranscript(Base):
         server_default="0",
         comment="Latest sequence moved to immutable archive storage",
     )
+    portable_history = Column(
+        Integer,
+        nullable=False,
+        default=0,
+        server_default="0",
+        comment="Transcript contains a committed portable history segment",
+    )
+    encrypted_preview = Column(
+        String(768), nullable=True, comment="Encrypted portable history preview"
+    )
     writer_client_id = Column(
         String(100),
         nullable=False,
@@ -178,6 +188,13 @@ class WeworkTranscript(Base):
             name="uniq_wework_transcript_user_identity",
         ),
         Index("idx_wework_transcript_user_updated", "user_id", "updated_at"),
+        Index(
+            "idx_wework_transcript_portable_page",
+            "user_id",
+            "portable_history",
+            "state",
+            "id",
+        ),
         Index(
             "idx_wework_transcript_parent",
             "user_id",

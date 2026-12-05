@@ -175,7 +175,6 @@ async function seedLocalProject(command: DesktopControlCommand): Promise<string>
     projectKey: fixture.projectKey ?? crypto.randomUUID(),
     name: fixture.name?.trim() || 'AI Verify',
     roots: [fixture.path.trim()],
-    runtime: 'codex',
   })
   return JSON.stringify(response)
 }

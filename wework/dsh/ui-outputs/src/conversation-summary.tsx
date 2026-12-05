@@ -58,7 +58,10 @@ export default function OutputsConversationSummary({ services }: ConversationSum
         </div>
       ) : (
         <p className="text-sm text-text-muted" data-testid="conversation-output-empty">
-          {t('workbench.output_summary_empty', '暂无输出内容')}
+          {t(
+            'workbench.output_summary_empty',
+            '暂无可在摘要打开的输出。工作区文件可在文件面板查看。'
+          )}
         </p>
       )}
 

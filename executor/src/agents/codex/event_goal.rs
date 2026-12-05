@@ -2,7 +2,6 @@
 use futures_util::future::BoxFuture;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use tokio::sync::OwnedMutexGuard;
 
 use super::{event_receipt, CodexAppServerClient, CodexLaunchConfig, CodexTurnRequestContext};
 
@@ -14,7 +13,7 @@ pub struct EventGoalAdmission {
     operation: String,
     input: Value,
     phase: Option<String>,
-    guard: Option<OwnedMutexGuard<()>>,
+    guard: Option<Box<dyn Send + Sync>>,
     persist: PersistEventPhase,
 }
 
@@ -44,7 +43,7 @@ impl EventGoalAdmission {
         operation: String,
         input: Value,
         phase: Option<String>,
-        guard: OwnedMutexGuard<()>,
+        guard: impl Send + Sync + 'static,
         persist: PersistEventPhase,
     ) -> Self {
         Self {
@@ -53,7 +52,7 @@ impl EventGoalAdmission {
             operation,
             input,
             phase,
-            guard: Some(guard),
+            guard: Some(Box::new(guard)),
             persist,
         }
     }

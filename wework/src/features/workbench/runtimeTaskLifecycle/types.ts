@@ -105,7 +105,15 @@ export type RuntimeTaskLifecycleEvent =
 
 export interface RuntimeTaskLifecycleStoreSnapshot {
   version: number
-  tasks: ReadonlyMap<string, RuntimeTaskLifecycleSnapshot>
+  tasks: Iterable<[string, RuntimeTaskLifecycleSnapshot]> & {
+    readonly size: number
+    get(key: string): RuntimeTaskLifecycleSnapshot | undefined
+    has(key: string): boolean
+    keys(): IterableIterator<string>
+    entries(): IterableIterator<[string, RuntimeTaskLifecycleSnapshot]>
+    values(): IterableIterator<RuntimeTaskLifecycleSnapshot>
+    forEach(callback: (task: RuntimeTaskLifecycleSnapshot, key: string) => void): void
+  }
   runningTaskKeys: ReadonlySet<string>
   queuedTaskKeys: ReadonlySet<string>
   unreadTaskKeys: ReadonlySet<string>

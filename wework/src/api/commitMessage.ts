@@ -3,6 +3,7 @@ import i18n from '@/i18n'
 import {
   resolveAutomaticModel,
   selectedModelExecutionFields,
+  supportsLocalTextGeneration,
 } from '@/features/workbench/runtimeModelSelection'
 import { titleModelForGeneration } from '@/features/workbench/useWorkbenchRuntimeMessaging'
 import type { WorkbenchServices } from '@/features/workbench/workbenchServices'
@@ -19,10 +20,11 @@ export function createCommitMessageGenerator(
       getAppPreferences(),
       services.modelApi.listModels(),
     ])
+    const generationModels = models.filter(supportsLocalTextGeneration)
     const model = titleModelForGeneration(
       preferences,
-      models,
-      selectedModelExecutionFields(resolveAutomaticModel(models), {})
+      generationModels,
+      selectedModelExecutionFields(resolveAutomaticModel(generationModels), {})
     )
     if (!model) {
       throw new Error(i18n.t('workbench.environment_commit_generation_unavailable'))

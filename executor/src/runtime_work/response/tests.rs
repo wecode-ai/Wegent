@@ -149,6 +149,40 @@ fn lifecycle_snapshot_carries_the_selected_model_without_client_enrichment() {
 }
 
 #[test]
+fn shell_execution_snapshot_keeps_the_native_binding_and_execution_context() {
+    let context = json!({
+        "providerInstanceId": "acp-device",
+        "providerRevision": "installed-revision",
+        "executorSession": {"sessionId": "acp-session", "modelId": "native-model"},
+        "origin": {"type": "stand_in_identity", "userId": 7},
+        "executionRequest": {"runtime_permission_profile": "read-only"},
+    });
+    let mut task = RuntimeTaskLink::new_pending_with_runtime(
+        "task-acp".into(),
+        "/tmp/project".into(),
+        "Task".into(),
+        "acp",
+    );
+    task.runtime_handle = context.clone();
+    for field in [
+        "messages",
+        "completedTranscriptMessages",
+        "transcriptSnapshotMessages",
+        "userMessagePresentations",
+    ] {
+        task.runtime_handle[field] = json!([{"content": "previous turn"}]);
+    }
+
+    let snapshot = task.shell_execution_snapshot();
+    assert_eq!(snapshot.runtime_handle, context);
+    assert_eq!(snapshot.runtime, "acp");
+    assert_eq!(
+        task.runtime_handle["messages"][0]["content"],
+        "previous turn"
+    );
+}
+
+#[test]
 fn runtime_task_link_does_not_persist_running_state() {
     let link = RuntimeTaskLink::new_pending(
         "task-1".to_owned(),

@@ -1,5 +1,7 @@
 //! Project-chat terminal state preserves newer runs and existing Issue content.
 
+use wegent_backend_persistence::project_coordination_source::record_issue_change;
+
 use crate::socketio::project_chat_messages::{database_timestamp, utc_timestamp};
 use brz_mysql::{FromMysqlRow, Json, Mysql, MysqlResult, MysqlTransaction};
 use chrono::{NaiveDateTime, Utc};
@@ -239,26 +241,25 @@ pub(crate) async fn project_runtime_completion(
         );
         let review = allow_review && !superseded && can_review(&task, &metadata, message)
             && append_review_history(tx, &task, &mut metadata, utc_timestamp(message.updated_at)).await?;
-        if !review {
-            if metadata == task.metadata.0 {
-                return Ok(false);
+        if review {
+            if !metadata["ai_state"].is_object() {
+                metadata["ai_state"] = json!({});
             }
+            metadata["ai_state"]["project_chat_message_id"] = json!(message.message_id);
+            let now = Utc::now().naive_utc();
+            tx.execute(
+                "UPDATE loop_items SET metadata=?, status='in_review', completed_at='1970-01-01 00:00:01', sort_order=0, version=version+1, updated_at=? WHERE id=? AND resource_type='task'",
+                (Json(metadata), database_timestamp(now), task.id.as_str()),
+            ).await?;
+        } else if metadata == task.metadata.0 {
+            return Ok(false);
+        } else {
             tx.execute(
                 "UPDATE loop_items SET metadata=?, version=version+1, updated_at=CURRENT_TIMESTAMP(6) WHERE id=? AND resource_type='task'",
                 (Json(metadata), task.id.as_str()),
             ).await?;
-            return Ok(true);
         }
-        if !metadata["ai_state"].is_object() {
-            metadata["ai_state"] = json!({});
-        }
-        metadata["ai_state"]["project_chat_message_id"] = json!(message.message_id);
-        let now = Utc::now().naive_utc();
-        tx.execute(
-            "UPDATE loop_items SET metadata=?, status='in_review', completed_at='1970-01-01 00:00:01', sort_order=0, version=version+1, updated_at=? WHERE id=? AND resource_type='task'",
-            (Json(metadata), database_timestamp(now), task.id.as_str()),
-        )
-        .await?;
+        record_issue_change(tx, Some(&task.cloud_project_id), Some(&task.id)).await?;
         Ok(true)
     }).await
 }

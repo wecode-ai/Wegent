@@ -125,6 +125,12 @@ impl LocalTaskStore {
         value["id"] = json!(id);
         value["name"] = value.get("name").cloned().unwrap_or_else(|| json!(""));
         value["collaboration"] = source;
+        // The cloud authorization is owned by the personal role settings.
+        if let Some(binding) = before.and_then(|role| role.get("protectedOpenCodeModel")) {
+            value["protectedOpenCodeModel"] = binding.clone();
+        } else if let Some(fields) = value.as_object_mut() {
+            fields.remove("protectedOpenCodeModel");
+        }
         super::personal_stand_in::normalize_stand_in_identity(&mut value, true)?;
         super::personal_stand_in::stamp_stand_in_connections(
             &mut value,
@@ -221,20 +227,40 @@ pub(super) fn validate_execution_settings(value: &Value) -> Result<(), TaskRunti
                     .as_object()
                     .is_some_and(|options| options.values().all(Value::is_string))
         })
-        || value.get("model").is_some_and(|model| {
-            !model.is_null()
-                && (!model.is_object()
-                    || !matches!(model["runtime"].as_str(), Some("codex" | "claude_code"))
-                    || !["provider", "model_id"].iter().all(|key| {
-                        model[*key]
-                            .as_str()
-                            .is_some_and(|text| !text.trim().is_empty())
-                    }))
-        })
+        || value
+            .get("model")
+            .is_some_and(|model| !model.is_null() && !valid_execution_model(model))
     {
         return Err(TaskRuntimeError::Invalid(
             "invalid Stand-in execution settings".into(),
         ));
     }
     Ok(())
+}
+
+fn valid_execution_model(model: &Value) -> bool {
+    let Some(provider) = model["provider"]
+        .as_str()
+        .filter(|value| !value.trim().is_empty())
+    else {
+        return false;
+    };
+    if !model["model_id"]
+        .as_str()
+        .is_some_and(|value| !value.trim().is_empty())
+    {
+        return false;
+    }
+    match model["runtime"].as_str() {
+        Some("codex" | "claude_code") => true,
+        Some("acp") => {
+            provider.len() <= 64
+                && provider
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+                && (model["source"].is_null() || model["source"] == "native")
+                && model["cloud_model"].is_null()
+        }
+        _ => false,
+    }
 }

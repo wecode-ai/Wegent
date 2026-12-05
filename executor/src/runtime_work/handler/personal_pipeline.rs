@@ -5,6 +5,113 @@ use sha2::{Digest, Sha256};
 use wegent_protocol::pipeline::handoff_text;
 
 const STATE: &str = "personalPipeline";
+const TURN: &str = "personalPipelineTurn";
+const ACP: &str = "acp";
+
+pub(super) fn is_pipeline_turn(request: &ExecutionRequest) -> bool {
+    request.extra.contains_key(TURN)
+}
+
+fn stage_marker(state: &Value) -> Value {
+    json!([state["root"], state["stage"]])
+}
+
+pub(super) fn acp_stage<'a>(
+    link: &'a RuntimeTaskLink,
+    request: &ExecutionRequest,
+) -> Result<Option<&'a Value>, AppIpcError> {
+    if !is_pipeline_turn(request) {
+        return Ok(None);
+    }
+    if !current_pipeline_stage(link, request) {
+        return Err(AppIpcError::new(
+            "stale_stage",
+            "Personal Team stage has changed",
+        ));
+    }
+    link.runtime_handle[STATE]
+        .get(ACP)
+        .filter(|binding| binding.is_object())
+        .map(Some)
+        .ok_or_else(|| {
+            AppIpcError::new(
+                "invalid_team_stage",
+                "The ACP stage has no execution tool binding",
+            )
+        })
+}
+
+pub(super) fn update_acp_stage_session(
+    link: &mut RuntimeTaskLink,
+    request: &ExecutionRequest,
+    session: Value,
+) -> bool {
+    match acp_stage(link, request) {
+        Ok(Some(_)) => link.runtime_handle[STATE][ACP]["session"] = session,
+        Ok(None) => link.runtime_handle["executorSession"] = session,
+        Err(_) => return false,
+    }
+    true
+}
+
+pub(super) fn update_claude_stage_session(
+    link: &mut RuntimeTaskLink,
+    request: &ExecutionRequest,
+    session: Value,
+) {
+    if is_pipeline_turn(request) {
+        link.runtime_handle[STATE]["claudeSession"] = session;
+    } else {
+        link.runtime_handle["executorSession"] = session;
+    }
+}
+
+pub(super) fn claude_session_for_reply(link: &RuntimeTaskLink) -> Option<&Value> {
+    if pipeline_reply_runtime(link) == Some("claude_code") {
+        link.runtime_handle[STATE].get("claudeSession")
+    } else {
+        link.runtime_handle.get("executorSession")
+    }
+}
+
+fn pipeline_stage_bot(state: &Value) -> Option<&Value> {
+    state["members"].get(state["stage"].as_u64()? as usize)
+}
+
+fn stage_shell(bot: &Value) -> Option<&'static str> {
+    match bot["shell_type"].as_str()? {
+        "Codex" => Some("codex"),
+        "ClaudeCode" => Some("claude_code"),
+        "ACP" => Some("acp"),
+        _ => None,
+    }
+}
+
+pub(super) fn pipeline_reply_runtime(link: &RuntimeTaskLink) -> Option<&'static str> {
+    let state = &link.runtime_handle[STATE];
+    (!matches!(link.status.as_str(), "failed" | "cancelled" | "archived")
+        && (state["phase"] == "waiting_input"
+            || (state["phase"] == "active" && link.interaction_status.is_some())))
+    .then(|| stage_shell(pipeline_stage_bot(state)?))
+    .flatten()
+}
+
+pub(super) fn current_pipeline_stage(link: &RuntimeTaskLink, request: &ExecutionRequest) -> bool {
+    request.extra.get(TURN).is_none_or(|marker| {
+        let state = &link.runtime_handle[STATE];
+        !matches!(link.status.as_str(), "failed" | "cancelled" | "archived")
+            && marker == &stage_marker(state)
+            && matches!(
+                state["phase"].as_str(),
+                Some("dispatching" | "active" | "waiting_input")
+            )
+    })
+}
+
+pub(super) fn finished_pipeline_stage(link: &RuntimeTaskLink, request: &ExecutionRequest) -> bool {
+    let state = &link.runtime_handle[STATE];
+    state["phase"] == "finished" && request.extra.get(TURN) == Some(&stage_marker(state))
+}
 
 pub(super) fn project_pipeline_has_next_stage(link: &RuntimeTaskLink) -> bool {
     let state = &link.runtime_handle[STATE];
@@ -29,6 +136,7 @@ pub(super) fn strip_personal_bot_mcp(bots: &mut Value) {
         if bot["native_capability_scope"] == "bot" {
             if let Some(fields) = bot.as_object_mut() {
                 fields.remove("mcp_servers");
+                fields.remove("mcpServers");
             }
         }
     }
@@ -36,8 +144,8 @@ pub(super) fn strip_personal_bot_mcp(bots: &mut Value) {
 
 fn stage_request(request: &mut ExecutionRequest, state: &Value) -> Result<String, AppIpcError> {
     let invalid = || AppIpcError::new("invalid_team_stage", "Personal Team stage is unavailable");
-    let stage = state["stage"].as_u64().ok_or_else(invalid)? as usize;
-    let bot = state["members"].get(stage).ok_or_else(invalid)?;
+    let bot = pipeline_stage_bot(state).ok_or_else(invalid)?;
+    let runtime = stage_shell(bot).ok_or_else(invalid)?;
     let shell_changed = request
         .bot
         .get(0)
@@ -45,7 +153,7 @@ fn stage_request(request: &mut ExecutionRequest, state: &Value) -> Result<String
     let provider_changed = bot
         .get("model_provider")
         .is_some_and(|provider| request.model_config.get("model_provider") != Some(provider));
-    if shell_changed || provider_changed {
+    if runtime == "acp" || shell_changed || provider_changed {
         // Resolve the new native provider through its own account on this device.
         request.model_config = json!({});
         for key in [
@@ -53,6 +161,7 @@ fn stage_request(request: &mut ExecutionRequest, state: &Value) -> Result<String
             "modelSelection",
             "model_selection",
             "runnerModelProvider",
+            "providerInstanceId",
         ] {
             request.extra.remove(key);
         }
@@ -68,17 +177,59 @@ fn stage_request(request: &mut ExecutionRequest, state: &Value) -> Result<String
     if let Some(model) = bot["model_id"].as_str() {
         request.model_config["model_id"] = json!(model);
     }
-    request
-        .extra
-        .insert("personalPipelineTurn".into(), json!([state["root"], stage]));
-    match bot["shell_type"].as_str() {
-        Some("Codex") => Ok("codex".into()),
-        Some("ClaudeCode") => Ok("claude_code".into()),
-        _ => Err(invalid()),
+    if runtime == "acp" {
+        let binding = &state[ACP];
+        if !binding.is_object() {
+            return Err(invalid());
+        }
+        request.model_config["model_provider"] = binding["instance"].clone();
+        request.model_config["model_id"] = binding["model"].clone();
+        request.inherited_sessions.clear();
     }
+    request.extra.insert(TURN.into(), stage_marker(state));
+    Ok(runtime.into())
 }
 
 impl RuntimeWorkRpcHandler {
+    fn bind_pipeline_acp_stage(
+        &self,
+        request: &ExecutionRequest,
+        state: &mut Value,
+    ) -> Result<(), AppIpcError> {
+        let Some(bot) = pipeline_stage_bot(state).filter(|bot| stage_shell(bot) == Some("acp"))
+        else {
+            if let Some(state) = state.as_object_mut() {
+                state.remove(ACP);
+            }
+            return Ok(());
+        };
+        let configured = (bot["model_provider"].as_str(), bot["model_id"].as_str());
+        let first = (configured == (None, None)
+            && state["stage"] == 0
+            && state["root"] == request.subtask_id)
+            .then(|| {
+                request.model_config["model_provider"]
+                    .as_str()
+                    .zip(request.model_config["model_id"].as_str())
+            })
+            .flatten();
+        let (instance, model) = configured.0.zip(configured.1).or(first).ok_or_else(|| {
+            AppIpcError::new(
+                "invalid_team_stage",
+                "Select an ACP execution tool and model for this Team stage",
+            )
+        })?;
+        let provider = self.resolve_acp_provider(instance)?;
+        if super::acp_providers::model_index::pinned_model(instance, model)?.is_none() {
+            return Err(AppIpcError::new(
+                "RUNNER_MODEL_UNAVAILABLE",
+                "The ACP model for this Team stage is unavailable on this device",
+            ));
+        }
+        state[ACP] = json!({"instance":instance,"revision":provider.revision(),"model":model});
+        Ok(())
+    }
+
     fn claimed_pipeline_members(
         &self,
         claim_id: i64,
@@ -110,7 +261,7 @@ impl RuntimeWorkRpcHandler {
         &self,
         task: &str,
         request: &mut ExecutionRequest,
-    ) -> Result<(), AppIpcError> {
+    ) -> Result<bool, AppIpcError> {
         if let Some(marker) = request.extra.get("personalPipelineTurn") {
             let binding = self.store.read_task(task, |link| {
                 let state = &link.runtime_handle[STATE];
@@ -140,7 +291,7 @@ impl RuntimeWorkRpcHandler {
                     return Err(stale());
                 }
                 request.bot = json!([bot]);
-                return Ok(());
+                return Ok(true);
             }
         }
         if request.bot[0]["native_capability_scope"] != "bot"
@@ -150,7 +301,7 @@ impl RuntimeWorkRpcHandler {
                 .and_then(Value::as_str)
                 .is_some_and(|id| id.starts_with("stand-in-team-"))
         {
-            return Ok(());
+            return Ok(false);
         }
         let denied =
             || AppIpcError::new("permission_denied", "Personal Team binding is unavailable");
@@ -189,14 +340,21 @@ impl RuntimeWorkRpcHandler {
                 .get(stage.unwrap_or(index))
                 .filter(|bot| bot["id"] == target["id"])
                 .ok_or_else(denied)?;
-            for key in ["skills", "skill_refs", "mcp_servers"] {
+            for key in [
+                "skills",
+                "skill_refs",
+                "preload_skills",
+                "preload_skill_refs",
+                "mcp_servers",
+                "mcpServers",
+            ] {
                 target.as_object_mut().expect("validated Bot").remove(key);
                 if let Some(value) = bot.get(key) {
                     target[key] = value.clone();
                 }
             }
         }
-        Ok(())
+        Ok(true)
     }
 
     pub(super) fn begin_personal_pipeline(
@@ -301,6 +459,7 @@ impl RuntimeWorkRpcHandler {
             StandInPermissionSource::from_queued_request(request)
                 != StandInPermissionSource::SourcePolicy
         );
+        self.bind_pipeline_acp_stage(request, &mut state)?;
         turn.runtime = stage_request(request, &state)?;
         self.store
             .try_update_task(&turn.local_task_id, |link| {
@@ -410,21 +569,13 @@ impl RuntimeWorkRpcHandler {
     }
 
     pub(super) async fn resume_personal_handoffs(&self) {
-        for link in self.store.list_filtered_task_summaries(false, |link| {
-            matches!(
-                link.runtime_handle[STATE]["phase"].as_str(),
-                Some("ready" | "dispatching")
-            ) && !matches!(link.status.as_str(), "archived" | "cancelled" | "failed")
-        }) {
-            if self.is_busy_local_task(&link.local_task_id) {
+        for task in self.store.pending_personal_pipeline_task_ids() {
+            if self.is_busy_local_task(&task) {
                 continue;
             }
-            if let Err(error) = self
-                .advance_personal_pipeline(&link.local_task_id, None)
-                .await
-            {
+            if let Err(error) = self.advance_personal_pipeline(&task, None).await {
                 if error.code != "stale_stage" {
-                    self.retain_failed_runtime_task(&link.local_task_id, &error);
+                    self.retain_failed_runtime_task(&task, &error);
                 }
             }
         }
@@ -484,7 +635,15 @@ impl RuntimeWorkRpcHandler {
         let stage = state["stage"].as_u64().unwrap_or_default() + u64::from(!replay);
         state["stage"] = json!(stage);
         state["phase"] = json!("dispatching");
+        if !replay {
+            state
+                .as_object_mut()
+                .expect("validated pipeline state")
+                .remove("claudeSession");
+            self.bind_pipeline_acp_stage(&request, &mut state)?;
+        }
         let runtime = stage_request(&mut request, &state)?;
+        request.inherited_sessions.clear();
         request.new_session = true;
         request.history.clear();
         request.prompt = state["handoff"].clone();
@@ -499,7 +658,13 @@ impl RuntimeWorkRpcHandler {
         request
             .extra
             .insert("runtime_command_input".into(), command_input);
+        let turn = SpawnTurnRequest::new(task.into(), runtime, request);
+        if replay && self.reconcile_shell_command(&turn).await? {
+            return Ok(json!({"accepted":true,"taskId":task,"stage":stage}));
+        }
         let previous = link.runtime_handle[STATE].clone();
+        let previous_interaction = link.interaction_status.clone();
+        let submitted_stage = stage_marker(&state);
         let saved_permissions = state["useSavedPermissions"] == true;
         let mut claimed = false;
         self.store
@@ -520,19 +685,33 @@ impl RuntimeWorkRpcHandler {
                 "Personal Team stage has changed",
             ));
         }
-        if let Err(error) = self
-            .submit_continuation(
-                SpawnTurnRequest::new(task.into(), runtime, request),
-                if saved_permissions {
-                    StandInPermissionSource::SavedTask
-                } else {
-                    StandInPermissionSource::SourcePolicy
-                },
-            )
-            .await
-        {
-            self.store
-                .update_task(task, |link| link.runtime_handle[STATE] = previous);
+        if !replay {
+            if let Some((instance, revision)) = previous[ACP]["instance"]
+                .as_str()
+                .zip(previous[ACP]["revision"].as_str())
+            {
+                self.live_acp_sessions
+                    .discard_task(instance, revision, task);
+            }
+        }
+        let permission_source = if saved_permissions {
+            StandInPermissionSource::SavedTask
+        } else {
+            StandInPermissionSource::SourcePolicy
+        };
+        if let Err(error) = self.submit_continuation(turn, permission_source).await {
+            if !replay && error.code != "command_recovery_required" {
+                self.store.update_task(task, |link| {
+                    let current = &link.runtime_handle[STATE];
+                    if current["phase"] == "dispatching"
+                        && stage_marker(current) == submitted_stage
+                        && !matches!(link.status.as_str(), "archived" | "cancelled" | "failed")
+                    {
+                        link.runtime_handle[STATE] = previous;
+                        link.interaction_status = previous_interaction;
+                    }
+                });
+            }
             return Err(error);
         }
         Ok(json!({"accepted":true,"taskId":task,"stage":stage,"status":"running"}))
@@ -542,6 +721,60 @@ impl RuntimeWorkRpcHandler {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn acp_session_belongs_to_one_stage_even_when_native_ids_match() {
+        let mut link = RuntimeTaskLink::new_pending_with_runtime(
+            "work".into(),
+            ".".into(),
+            "Review".into(),
+            "claude_code",
+        );
+        link.runtime_handle["executorSession"] = json!({"sessionId":"unrelated"});
+        link.runtime_handle[STATE] = json!({
+            "root":"command-1", "stage":0, "phase":"waiting_input",
+            "members":[{"shell_type":"ACP"},{"shell_type":"ACP"}],
+            "acp":{"instance":"first","revision":"revision-1","model":"same-model"}
+        });
+        let mut request = ExecutionRequest::default();
+        stage_request(&mut request, &link.runtime_handle[STATE]).unwrap();
+        assert_eq!(pipeline_reply_runtime(&link), Some("acp"));
+        assert!(update_acp_stage_session(
+            &mut link,
+            &request,
+            json!({"sessionId":"shared-id"})
+        ));
+
+        link.runtime_handle[STATE]["stage"] = json!(1);
+        link.runtime_handle[STATE][ACP] =
+            json!({"instance":"second","revision":"revision-2","model":"same-model"});
+        assert!(!update_acp_stage_session(
+            &mut link,
+            &request,
+            json!({"sessionId":"shared-id"})
+        ));
+        assert!(!current_pipeline_stage(&link, &request));
+        stage_request(&mut request, &link.runtime_handle[STATE]).unwrap();
+        let binding = acp_stage(&link, &request).unwrap().unwrap();
+        assert_eq!(binding["instance"], "second");
+        assert!(binding["session"].is_null());
+        assert_eq!(request.model_config["model_provider"], "second");
+        assert_eq!(
+            link.runtime_handle["executorSession"]["sessionId"],
+            "unrelated"
+        );
+    }
+
+    #[test]
+    fn pipeline_snapshot_drops_both_scoped_mcp_spellings() {
+        let mut members = json!([{
+            "native_capability_scope": "bot",
+            "mcp_servers": {"one":{"env":{"CUSTOM_CREDENTIAL":"sensitive"}}},
+            "mcpServers": {"two":{"env":{"CUSTOM_CREDENTIAL":"sensitive"}}}
+        }]);
+        strip_personal_bot_mcp(&mut members);
+        assert_eq!(members, json!([{"native_capability_scope":"bot"}]));
+    }
 
     #[test]
     fn project_pipeline_stage_reads_only_its_bound_active_claim() {
@@ -586,9 +819,11 @@ mod tests {
             "personalPipelineTurn".into(),
             json!(["native-turn-uuid", 1]),
         );
-        assert!(handler
-            .restore_personal_bot_grants(task, &mut turn.request)
-            .is_err());
+        assert!(
+            handler
+                .restore_personal_bot_grants(task, &mut turn.request)
+                .is_err()
+        );
         // Previously persisted Pipelines already hold the claim ID in their state.
         turn.request.extra.remove("localExecutionClaimId");
         turn.request.bot = json!([{"id":"second"}]);
@@ -602,19 +837,23 @@ mod tests {
             ("device-1", task, "other", "agent"),
             ("device-1", task, "project", "other"),
         ] {
-            assert!(store
-                .claimed_pipeline_members(21, device, runtime_task, project, agent, Some(1))
-                .unwrap()
-                .is_none());
+            assert!(
+                store
+                    .claimed_pipeline_members(21, device, runtime_task, project, agent, Some(1))
+                    .unwrap()
+                    .is_none()
+            );
         }
         db.execute(
             "UPDATE loop_item_executions SET status='cancel_requested' WHERE id=21",
             [],
         )
         .unwrap();
-        assert!(handler
-            .restore_personal_bot_grants(task, &mut turn.request)
-            .is_err());
+        assert!(
+            handler
+                .restore_personal_bot_grants(task, &mut turn.request)
+                .is_err()
+        );
         drop(db);
         drop(store);
         fs::remove_dir_all(root).unwrap();
@@ -687,12 +926,14 @@ mod tests {
             first.request.bot[0]["mcp_servers"]["probe"]["headers"]["X-Test-Token"],
             "first"
         );
-        assert!(!handler
-            .local_task_link("personal")
-            .unwrap()
-            .runtime_handle
-            .to_string()
-            .contains("X-Test-Token"));
+        assert!(
+            !handler
+                .local_task_link("personal")
+                .unwrap()
+                .runtime_handle
+                .to_string()
+                .contains("X-Test-Token")
+        );
         assert!(handler.settle_personal_pipeline(
             "personal",
             &first.request,
@@ -705,16 +946,20 @@ mod tests {
         assert!(intermediate.completed_at.is_none());
         if confirm {
             assert_eq!(intermediate.runtime_handle[STATE]["phase"], "confirmation");
-            assert!(handler
-                .turn_scheduler
-                .lock()
-                .unwrap()
-                .queued_turns
-                .is_empty());
-            assert!(handler
-                .advance_personal_pipeline("personal", Some(&json!(["old", 0])))
-                .await
-                .is_err());
+            assert!(
+                handler
+                    .turn_scheduler
+                    .lock()
+                    .unwrap()
+                    .queued_turns
+                    .is_empty()
+            );
+            assert!(
+                handler
+                    .advance_personal_pipeline("personal", Some(&json!(["old", 0])))
+                    .await
+                    .is_err()
+            );
             handler.send_message_from_owner(json!({"taskId":"personal","action":"pipeline:confirm","expectedStage":["root",0]}),true).await.unwrap();
         }
         let mut next = tokio::time::timeout(std::time::Duration::from_secs(3), async {

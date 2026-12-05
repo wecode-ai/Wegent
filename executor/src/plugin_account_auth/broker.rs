@@ -2,8 +2,8 @@
 //! Authenticated loopback business API shared by desktop and standalone runners.
 
 use super::{
-    automation::PendingLogins, execute, local_http::LocalAuthContext, AuthError, ExecutionRequest,
-    NativeAuthGateway,
+    automation::PendingLogins, execution::execute_with_checksum, local_http::LocalAuthContext,
+    AuthError, ExecutionRequest, NativeAuthGateway,
 };
 mod reconciliation;
 use axum::{
@@ -37,16 +37,27 @@ pub(super) enum ReconciliationRequest {
 }
 
 type LocalExecutor = Arc<
-    dyn Fn(ExecutionRequest) -> Pin<Box<dyn Future<Output = Result<String, AuthError>> + Send>>
+    dyn Fn(
+            ExecutionRequest,
+            Option<Value>,
+            Option<String>,
+        ) -> Pin<Box<dyn Future<Output = Result<String, AuthError>> + Send>>
         + Send
         + Sync,
 >;
 
 type LocalAccountsLister = Arc<
-    dyn Fn(u64, String) -> Pin<Box<dyn Future<Output = Result<Vec<String>, AuthError>> + Send>>
+    dyn Fn(
+            u64,
+            String,
+            Option<Value>,
+        ) -> Pin<Box<dyn Future<Output = Result<Vec<String>, AuthError>> + Send>>
         + Send
         + Sync,
 >;
+
+type ScopeFuture = Pin<Box<dyn Future<Output = Option<Value>> + Send>>;
+type ScopeLoader = Arc<dyn Fn() -> ScopeFuture + Send + Sync>;
 
 #[derive(Clone)]
 struct Endpoint {
@@ -58,6 +69,7 @@ struct Endpoint {
     reconcile: tokio::sync::mpsc::Sender<ReconciliationRequest>,
     pending_logins: Arc<PendingLogins>,
     account_scope: Arc<dyn Fn() -> Option<Value> + Send + Sync>,
+    load_account_scope: Option<ScopeLoader>,
     execute: LocalExecutor,
     list_accounts: LocalAccountsLister,
 }
@@ -100,9 +112,74 @@ pub(super) fn lifecycle_sender(
         .ok_or(AuthError("plugin_auth_broker_unavailable"))
 }
 
-pub(super) fn account_scope() -> Option<Value> {
+pub(crate) fn account_scope() -> Option<Value> {
     let scope = endpoint().lock().ok()?.as_ref()?.account_scope.clone();
     scope()
+}
+
+pub(crate) struct ConnectionAccount {
+    endpoint: Endpoint,
+    scope: Value,
+}
+
+pub(crate) async fn connection_account() -> Option<ConnectionAccount> {
+    let endpoint = endpoint().lock().ok()?.as_ref()?.clone();
+    let scope = match &endpoint.load_account_scope {
+        Some(load) => load().await,
+        None => (endpoint.account_scope)(),
+    }?;
+    let account = ConnectionAccount { endpoint, scope };
+    account.is_current().then_some(account)
+}
+
+impl ConnectionAccount {
+    pub(crate) fn scope(&self) -> &Value {
+        &self.scope
+    }
+
+    fn is_current(&self) -> bool {
+        endpoint().lock().ok().is_some_and(|current| {
+            current
+                .as_ref()
+                .is_some_and(|current| current.token == self.endpoint.token)
+        })
+    }
+
+    pub(crate) async fn authorize(&self) -> Result<(), AuthError> {
+        let scope = match &self.endpoint.load_account_scope {
+            Some(load) => load().await,
+            None => (self.endpoint.account_scope)(),
+        };
+        if scope.as_ref() == Some(&self.scope) && self.is_current() {
+            return Ok(());
+        }
+        Err(AuthError("plugin_auth_broker_unavailable"))
+    }
+
+    pub(crate) async fn execute(
+        &self,
+        request: ExecutionRequest,
+        checksum: String,
+    ) -> Result<String, AuthError> {
+        self.authorize().await?;
+        (self.endpoint.execute)(request, self.native_scope(), Some(checksum)).await
+    }
+
+    pub(crate) async fn list_accounts(
+        &self,
+        id: u64,
+        slug: String,
+    ) -> Result<Vec<String>, AuthError> {
+        self.authorize().await?;
+        (self.endpoint.list_accounts)(id, slug, self.native_scope()).await
+    }
+
+    fn native_scope(&self) -> Option<Value> {
+        self.endpoint
+            .load_account_scope
+            .is_none()
+            .then(|| self.scope.clone())
+    }
 }
 
 pub(crate) fn is_available() -> bool {
@@ -116,7 +193,7 @@ pub(crate) async fn execute_local(request: ExecutionRequest) -> Result<String, A
         .as_ref()
         .map(|endpoint| endpoint.execute.clone())
         .ok_or(AuthError("plugin_auth_broker_unavailable"))?;
-    executor(request).await
+    executor(request, None, None).await
 }
 
 pub(crate) async fn list_local_accounts(
@@ -129,7 +206,7 @@ pub(crate) async fn list_local_accounts(
         .as_ref()
         .map(|endpoint| endpoint.list_accounts.clone())
         .ok_or(AuthError("plugin_auth_broker_unavailable"))?;
-    lister(installed_plugin_id, connector_slug.to_owned()).await
+    lister(installed_plugin_id, connector_slug.to_owned(), None).await
 }
 
 /// Backend registration requests a full audit.
@@ -191,7 +268,34 @@ pub async fn start<T: super::PluginAuthTransport>(
     connected: Arc<AtomicBool>,
     cloud: bool,
 ) -> Result<RunningBroker, AuthError> {
-    start_with_logins(transport, home, connected, cloud, Arc::default()).await
+    start_with_logins(transport, home, connected, cloud, Arc::default(), None).await
+}
+
+pub(crate) async fn start_with_scope<T: super::PluginAuthTransport>(
+    transport: T,
+    home: PathBuf,
+    connected: Arc<AtomicBool>,
+    cloud: bool,
+    scope: impl Fn() -> ScopeFuture + Send + Sync + 'static,
+) -> Result<RunningBroker, AuthError> {
+    let scope_connection = connected.clone();
+    let load = Arc::new(move || -> ScopeFuture {
+        let scope = scope_connection.load(Ordering::Acquire).then(&scope);
+        let connected = scope_connection.clone();
+        Box::pin(async move {
+            let verified = scope?.await?;
+            connected.load(Ordering::Acquire).then_some(verified)
+        })
+    });
+    start_with_logins(
+        transport,
+        home,
+        connected,
+        cloud,
+        Arc::default(),
+        Some(load),
+    )
+    .await
 }
 
 pub(crate) async fn start_native(
@@ -202,7 +306,7 @@ pub(crate) async fn start_native(
 ) -> Result<RunningBroker, AuthError> {
     let logins = Arc::new(PendingLogins::default());
     let transport = transport.with_pending_logins(logins.clone());
-    start_with_logins(transport, home, connected, cloud, logins).await
+    start_with_logins(transport, home, connected, cloud, logins, None).await
 }
 
 async fn start_with_logins<T: super::PluginAuthTransport>(
@@ -211,6 +315,7 @@ async fn start_with_logins<T: super::PluginAuthTransport>(
     connected: Arc<AtomicBool>,
     cloud: bool,
     pending_logins: Arc<PendingLogins>,
+    load_account_scope: Option<ScopeLoader>,
 ) -> Result<RunningBroker, AuthError> {
     let listener = TcpListener::bind("127.0.0.1:0")
         .await
@@ -236,30 +341,48 @@ async fn start_with_logins<T: super::PluginAuthTransport>(
     let local_connected = connected.clone();
     let local_cancel = cancel.clone();
     let local_capacity = capacity.clone();
-    let local_execute: LocalExecutor = Arc::new(move |request| {
+    let local_execute: LocalExecutor = Arc::new(move |request, scope, checksum| {
+        let transport = local_transport.for_plugin(request.installed_plugin_id, true);
+        let request = match require_account_scope(&transport, scope) {
+            Ok(()) => Ok(request),
+            Err(error) => Err(error),
+        };
         Box::pin(run_authorized_request(
-            local_transport.clone(),
+            transport,
             local_home.clone(),
             local_connected.clone(),
             local_cancel.clone(),
             local_capacity.clone(),
-            Ok(request),
+            request,
+            checksum,
         ))
     });
     let accounts_transport = transport.clone();
     let accounts_connected = connected.clone();
     let accounts_cancel = cancel.clone();
     let accounts_capacity = capacity.clone();
-    let local_list_accounts: LocalAccountsLister = Arc::new(move |installed_plugin_id, slug| {
-        Box::pin(run_authorized_accounts(
-            accounts_transport.clone(),
-            accounts_connected.clone(),
-            accounts_cancel.clone(),
-            accounts_capacity.clone(),
-            installed_plugin_id,
-            slug,
-        ))
-    });
+    let local_list_accounts: LocalAccountsLister =
+        Arc::new(move |installed_plugin_id, slug, scope| {
+            let transport = accounts_transport.for_plugin(installed_plugin_id, true);
+            let scope = require_account_scope(&transport, scope);
+            let (connected, cancel, capacity) = (
+                accounts_connected.clone(),
+                accounts_cancel.clone(),
+                accounts_capacity.clone(),
+            );
+            Box::pin(async move {
+                scope?;
+                run_authorized_accounts(
+                    transport,
+                    connected,
+                    cancel,
+                    capacity,
+                    installed_plugin_id,
+                    slug,
+                )
+                .await
+            })
+        });
     let endpoint_value = Endpoint {
         url: format!("http://{address}/v1/run"),
         token,
@@ -269,6 +392,7 @@ async fn start_with_logins<T: super::PluginAuthTransport>(
         reconcile,
         pending_logins: pending_logins.clone(),
         account_scope: Arc::new(move || scope_transport.account_scope()),
+        load_account_scope,
         execute: local_execute,
         list_accounts: local_list_accounts,
     };
@@ -329,6 +453,16 @@ async fn start_with_logins<T: super::PluginAuthTransport>(
     })
 }
 
+fn require_account_scope(
+    transport: &impl super::PluginAuthTransport,
+    scope: Option<Value>,
+) -> Result<(), AuthError> {
+    if scope.is_some() && transport.account_scope() != scope {
+        return Err(AuthError("plugin_auth_broker_unavailable"));
+    }
+    Ok(())
+}
+
 async fn run<T: super::PluginAuthTransport>(
     State(state): State<BrokerState<T>>,
     headers: HeaderMap,
@@ -375,6 +509,7 @@ async fn run_authorized<T: super::PluginAuthTransport>(
         state.cancel,
         state.capacity,
         request,
+        None,
     )
     .await
 }
@@ -386,6 +521,7 @@ async fn run_authorized_request<T: super::PluginAuthTransport>(
     cancel: watch::Sender<bool>,
     capacity: Arc<Semaphore>,
     request: Result<ExecutionRequest, AuthError>,
+    checksum: Option<String>,
 ) -> Result<String, AuthError> {
     if !transport.available(connected.load(Ordering::Acquire)) {
         return Err(AuthError("plugin_auth_backend_unavailable"));
@@ -399,7 +535,7 @@ async fn run_authorized_request<T: super::PluginAuthTransport>(
         return Err(AuthError("plugin_auth_execution_cancelled"));
     }
     tokio::select! {
-        result = execute(transport, &home, request) => result,
+        result = execute_with_checksum(transport, &home, request, checksum.as_deref()) => result,
         _ = cancelled.changed() => Err(AuthError("plugin_auth_execution_cancelled")),
     }
 }
@@ -465,6 +601,73 @@ mod tests {
                 }
             })
         }
+    }
+
+    #[tokio::test]
+    async fn scoped_execution_rejects_a_route_switch_before_plugin_preparation() {
+        use std::sync::atomic::AtomicUsize;
+
+        #[derive(Clone)]
+        struct SwitchingTransport {
+            user: Arc<AtomicUsize>,
+            executions: Arc<AtomicUsize>,
+        }
+        impl PluginAuthTransport for SwitchingTransport {
+            fn account_scope(&self) -> Option<Value> {
+                Some(
+                    json!({"backendUrl":"https://backend.example","userId":self.user.load(Ordering::Acquire)}),
+                )
+            }
+
+            fn for_plugin(&self, _: u64, _: bool) -> Self {
+                self.user.store(2, Ordering::Release);
+                self.clone()
+            }
+
+            fn exchange<'a>(
+                &'a self,
+                operation: &'a str,
+                _: Value,
+                _: Duration,
+            ) -> Pin<Box<dyn Future<Output = Result<Value, String>> + Send + 'a>> {
+                if operation == "plugin.auth.execute" {
+                    self.executions.fetch_add(1, Ordering::Relaxed);
+                }
+                Box::pin(async {
+                    Ok(json!({"success": false, "error": "plugin_auth_device_not_granted"}))
+                })
+            }
+        }
+
+        let _guard = test_lock().lock().await;
+        let home = tempfile::tempdir().unwrap();
+        let transport = SwitchingTransport {
+            user: Arc::new(AtomicUsize::new(1)),
+            executions: Arc::new(AtomicUsize::new(0)),
+        };
+        let _running = start(
+            transport.clone(),
+            home.path().to_owned(),
+            Arc::new(AtomicBool::new(true)),
+            false,
+        )
+        .await
+        .unwrap();
+        let account = connection_account().await.unwrap();
+        let result = account
+            .execute(
+                ExecutionRequest {
+                    installed_plugin_id: 42,
+                    connector_slug: "dingtalk".into(),
+                    account_id: None,
+                    args: vec!["account-status".into()],
+                    working_directory: None,
+                },
+                format!("sha256:{}", "a".repeat(64)),
+            )
+            .await;
+        assert_eq!(result, Err(AuthError("plugin_auth_broker_unavailable")));
+        assert_eq!(transport.executions.load(Ordering::Acquire), 0);
     }
 
     #[tokio::test]

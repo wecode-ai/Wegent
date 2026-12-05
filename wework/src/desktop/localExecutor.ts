@@ -592,6 +592,7 @@ function ensureLocalExecutorConfigured(traceId?: string): Promise<LocalExecutorS
         'executor.available',
         ensureLocalExecutorAvailable
       )
+      if (available.runtimeFeatures?.codexAvailable === false) return available
       const proxyUrl = await traceModelLoading(
         configurationTraceId,
         'executor.proxy',
@@ -602,11 +603,22 @@ function ensureLocalExecutorConfigured(traceId?: string): Promise<LocalExecutorS
       )
       ensureLocalExecutorIdentityUnchanged(epoch)
       return available
-    })().catch((cause: unknown) => {
-      if (ensureLocalExecutorConfiguredPromise === configuration)
-        ensureLocalExecutorConfiguredPromise = null
-      throw cause
-    })
+    })().then(
+      available => {
+        if (
+          available.runtimeFeatures?.codexAvailable === false &&
+          ensureLocalExecutorConfiguredPromise === configuration
+        ) {
+          ensureLocalExecutorConfiguredPromise = null
+        }
+        return available
+      },
+      (cause: unknown) => {
+        if (ensureLocalExecutorConfiguredPromise === configuration)
+          ensureLocalExecutorConfiguredPromise = null
+        throw cause
+      }
+    )
     ensureLocalExecutorConfiguredPromise = configuration
   }
   return ensureLocalExecutorConfiguredPromise
@@ -621,6 +633,12 @@ export function ensureLocalExecutorStarted(): Promise<LocalExecutorStatus> {
     const traceId = createModelLoadingTrace()
     const startup = (async () => {
       const available = await ensureLocalExecutorConfigured(traceId)
+      if (available.runtimeFeatures?.codexAvailable === false) {
+        throw new DshExecutorTransportError(
+          'codex_not_installed',
+          'Codex is not installed on this device'
+        )
+      }
       const codexStartup = await traceModelLoading(traceId, 'executor.codex_start', () =>
         requestDshExecutor<CodexStartupStatus>('runtime.codex.ensure_started')
       )
@@ -755,10 +773,15 @@ export function requestLocalExecutor<T = unknown>(
   requestOptions?: DshExecutorRequestOptions
 ): Promise<T> {
   const dispatch = async (): Promise<T> => {
+    const address = params.address as { runtime?: unknown } | null | undefined
+    const runtime = params.runtime ?? address?.runtime
+    const needsCodexConfiguration =
+      runtime !== 'claude_code' && runtime !== 'claude' && runtime !== 'acp'
     if (
-      method === 'runtime.tasks.transcript' ||
-      method === 'runtime.tasks.transcript.search' ||
-      method.startsWith('runtime.tasks.goal.')
+      needsCodexConfiguration &&
+      (method === 'runtime.tasks.transcript' ||
+        method === 'runtime.tasks.transcript.search' ||
+        method.startsWith('runtime.tasks.goal.'))
     ) {
       await ensureLocalExecutorConfigured()
     }

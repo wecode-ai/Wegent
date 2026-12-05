@@ -227,7 +227,12 @@ pub async fn resolve_agent(mut mysql: &MysqlService, project_id: &str, id: &str)
 }
 
 async fn resolve_agent_on(query: &mut impl MysqlQuery, project_id: &str, id: &str) -> Result<Node> {
-    query.fetch_optional(format!("SELECT {COLUMNS} FROM loop_items WHERE resource_type='chat_agent' AND cloud_project_id=? AND status='active' AND {LIVE} AND (id=? OR CAST(JSON_UNQUOTE(JSON_EXTRACT(metadata,'$.wegent_team_id')) AS CHAR)=?) ORDER BY (id=?) DESC LIMIT 1"),(project_id,id,id,id)).await?.context("Collaboration group member Agent is unavailable")
+    let exact: Option<Node> = query.fetch_optional(format!("SELECT {COLUMNS} FROM loop_items WHERE id=? AND resource_type='chat_agent' AND cloud_project_id=? AND status='active' AND {LIVE}"),(id,project_id)).await?;
+    if let Some(agent) = exact {
+        return Ok(agent);
+    }
+    // Older group definitions may store a Team ID instead of a Project Agent ID.
+    query.fetch_optional(format!("SELECT {COLUMNS} FROM loop_items WHERE resource_type='chat_agent' AND cloud_project_id=? AND status='active' AND {LIVE} AND CAST(JSON_UNQUOTE(JSON_EXTRACT(metadata,'$.wegent_team_id')) AS CHAR)=? LIMIT 1"),(project_id,id)).await?.context("Collaboration group member Agent is unavailable")
 }
 
 pub async fn apply_assignment_on(
@@ -268,7 +273,7 @@ pub async fn apply_assignment_on(
             last["trigger"] = json!("collaboration_group_assignment");
         }
     }
-    tx.execute("UPDATE loop_items SET assignee_user_id=0,assignee_agent_id='',assignee_team_id=0,status='in_progress',completed_at=?,sort_order=0,metadata=?,version=version+1,updated_by_user_id=?,updated_at=CURRENT_TIMESTAMP(6) WHERE id=?",(store::UNSET,Json(metadata),actor,issue.id.as_str())).await?;
+    tx.execute("UPDATE loop_items SET assignee_user_id=0,assignee_agent_id='',assignee_team_id=NULL,status='in_progress',completed_at=?,sort_order=0,metadata=?,version=version+1,updated_by_user_id=?,updated_at=CURRENT_TIMESTAMP(6) WHERE id=?",(store::UNSET,Json(metadata),actor,issue.id.as_str())).await?;
     Ok(())
 }
 

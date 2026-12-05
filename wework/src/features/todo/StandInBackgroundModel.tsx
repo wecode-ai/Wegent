@@ -22,7 +22,7 @@ export function StandInBackgroundModel({
 }) {
   const { t } = useTranslation('common')
   const draft = { ...role, model: value?.model, modelOptions: value?.modelOptions }
-  const models = useStandInModels(services, draft, 'codex')
+  const models = useStandInModels(services, draft)
   const prefix = `stand-in-${kind}-model`
   return (
     <fieldset

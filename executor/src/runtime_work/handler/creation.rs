@@ -3,7 +3,7 @@ use super::*;
 
 mod cloud_options;
 mod models;
-pub(super) use models::codex_runtime_model_config;
+pub(super) use models::{codex_runtime_model_config, CreationModelProfiles};
 #[cfg(test)]
 mod tests;
 
@@ -30,9 +30,6 @@ impl RuntimeWorkRpcHandler {
                     "Create a new branch in local_path mode; Worktree selects an existing base ref",
                 ));
             }
-        }
-        if runtime == "claude_code" && payload.get("initialSupervisor").is_some() {
-            return Err(creation_error("Conversation supervision requires Codex"));
         }
         let mut request = execution_request(&payload)
             .ok_or_else(|| creation_error("Trusted execution identity is required"))?;
@@ -67,7 +64,15 @@ impl RuntimeWorkRpcHandler {
         }
         self.apply_creation_project(&mut payload, &mut request)?;
         let proxy_policy = payload.get("creationProxyPolicy").cloned();
-        let selection = normalized_selection(&payload)?;
+        let mut selection = normalized_selection(&payload)?;
+        if runtime == "acp" {
+            if let (Some(selection), Some(instance_id)) = (
+                selection.as_mut(),
+                string_field(&payload, "providerInstanceId"),
+            ) {
+                selection["options"]["providerInstanceId"] = json!(instance_id);
+            }
+        }
         if let Some(selection) = &selection {
             if payload["inheritModelConfiguration"] != true {
                 let config = self
@@ -86,13 +91,10 @@ impl RuntimeWorkRpcHandler {
         if let Some(supervisor) = payload.get_mut("initialSupervisor") {
             supervisor["modelSelection"] =
                 normalized_selection(&json!({"modelSelection":supervisor["modelSelection"]}))?
-                    .unwrap();
-            let previous = supervisor
-                .get("modelConfig")
-                .cloned()
-                .unwrap_or(Value::Null);
+                    .ok_or_else(|| creation_error("Supervisor model is required"))?;
+            super::supervisor::configured_supervisor(supervisor, None)?;
             let config = self
-                .creation_model_config("codex", &supervisor["modelSelection"], &previous)
+                .creation_supervisor_model_config(&supervisor["modelSelection"])
                 .await?;
             let mut supervisor_request = ExecutionRequest {
                 model_config: config,

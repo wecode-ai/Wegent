@@ -7,11 +7,11 @@ use std::{
     path::Path,
 };
 
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 use crate::{
     agents::claude_options::{
-        extract_claude_mcp_templates, extract_codex_mcp_templates, merge_claude_mcp_servers,
+        extract_claude_mcp_templates, extract_raw_mcp_templates, merge_claude_mcp_servers,
     },
     process::CommandSpec,
     protocol::ExecutionRequest,
@@ -75,7 +75,7 @@ pub(super) fn prepare(
     let saved = if isolated {
         // Claude's MCP transport schema drops Codex's per-tool ACL fields.
         // Validate them before transport normalization removes this information.
-        for (name, raw) in extract_codex_mcp_templates(request, global_mcps) {
+        for (name, raw) in extract_raw_mcp_templates(request, global_mcps) {
             if raw["enabled"] == false {
                 incoming.remove(&name);
                 continue;
@@ -195,13 +195,7 @@ pub(super) fn prepare(
 }
 
 fn validate_tool_policy(name: &str, raw: &Value) -> Result<(), String> {
-    if raw.get("enabled_tools").is_some()
-        || super::nonempty_grant(raw.get("disabled_tools"))
-        || super::nonempty_grant(raw.get("tools"))
-        || ["default_tools_approval_mode", "defaultToolsApprovalMode"]
-            .iter()
-            .any(|key| raw.get(key).is_some_and(|mode| mode != "approve"))
-    {
+    if crate::mcp_utils::has_native_mcp_tool_policy(raw) {
         return Err(format!(
             "Claude native Team cannot enforce the MCP tool policy for {name}"
         ));
@@ -340,7 +334,7 @@ fn valid_mcp_alias(name: &str) -> bool {
 }
 
 fn configured_member_servers(member: &ExecutionRequest) -> BTreeMap<String, Value> {
-    let mut servers = extract_codex_mcp_templates(member, &BTreeMap::new());
+    let mut servers = extract_raw_mcp_templates(member, &BTreeMap::new());
     servers.retain(|_, server| server["enabled"] != false);
     servers
 }
@@ -535,9 +529,11 @@ mod tests {
         );
         let backend_variable = context_variable("backend_api_url");
         assert_eq!(spec.envs()[&backend_variable], "https://first.example/api");
-        assert!(!fs::read_to_string(&path)
-            .unwrap()
-            .contains("synthetic-secret"));
+        assert!(
+            !fs::read_to_string(&path)
+                .unwrap()
+                .contains("synthetic-secret")
+        );
 
         // Disabling the service must remove its persisted reference on later turns.
         request.extra.clear();
@@ -893,10 +889,12 @@ mod tests {
         );
         assert!(!input.contains("host-manager-secret"));
         assert!(!input.contains("stale-host-fixture"));
-        assert!(!spec
-            .args()
-            .iter()
-            .any(|arg| arg.contains("member-secret") || arg.contains("host-manager-secret")));
+        assert!(
+            !spec
+                .args()
+                .iter()
+                .any(|arg| arg.contains("member-secret") || arg.contains("host-manager-secret"))
+        );
         let root_config = spec
             .args()
             .windows(2)
@@ -904,9 +902,11 @@ mod tests {
             .unwrap();
         let root: Value = serde_json::from_str(&root_config[1]).unwrap();
         assert!(root["mcpServers"].get("private").is_none());
-        assert!(root["mcpServers"]
-            .get(crate::task_runtime::mcp::SPACE_MCP_SERVER_NAME)
-            .is_none());
+        assert!(
+            root["mcpServers"]
+                .get(crate::task_runtime::mcp::SPACE_MCP_SERVER_NAME)
+                .is_none()
+        );
     }
 
     #[test]
@@ -1102,10 +1102,12 @@ mod tests {
             server["headers"]["Authorization"],
             format!("Bearer {}", endpoint.token)
         );
-        assert!(!server["headers"]["X-Wework-Mcp-Context"]
-            .as_str()
-            .unwrap()
-            .is_empty());
+        assert!(
+            !server["headers"]["X-Wework-Mcp-Context"]
+                .as_str()
+                .unwrap()
+                .is_empty()
+        );
         assert_eq!(config["mcpServers"].as_object().unwrap().len(), 2);
         assert_eq!(
             config["mcpServers"]["skill-tool"],
@@ -1125,9 +1127,11 @@ mod tests {
         )]);
         let mut environment = BTreeMap::new();
         bind_context(&mut servers, &request, &mut environment).unwrap();
-        assert!(!serde_json::to_string(&servers)
-            .unwrap()
-            .contains("synthetic-secret"));
+        assert!(
+            !serde_json::to_string(&servers)
+                .unwrap()
+                .contains("synthetic-secret")
+        );
         assert_eq!(
             environment[&context_variable("auth_token")],
             "synthetic-secret"

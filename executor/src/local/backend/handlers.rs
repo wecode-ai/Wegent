@@ -257,6 +257,23 @@ where
                     .and_then(Value::as_str)
                     .unwrap_or("<missing>")
                     .to_owned();
+                if method.starts_with("runtime.runner.acp_provider.") {
+                    return Some(runtime_error_response(AppIpcError::new(
+                        "forbidden",
+                        "ACP provider configuration is available only on the local device",
+                    )));
+                }
+                if matches!(
+                    method.as_str(),
+                    "runtime.tasks.transcript.portable_turn"
+                        | "runtime.tasks.transcript.enrollment"
+                        | "runtime.tasks.create_personal_scoped"
+                ) {
+                    return Some(runtime_error_response(AppIpcError::new(
+                        "forbidden",
+                        "Portable transcript turns are available only on the local device",
+                    )));
+                }
                 if config.device_type == "app" {
                     // Scoped grants are issued by the Backend after validating the caller.
                     let access_scope = payload.get("appTaskAccessScope").and_then(Value::as_str);
@@ -373,12 +390,14 @@ where
         let capability_sync_handler = self.capability_sync_handler.clone();
         let config = self.client.config.clone();
         let connector_sync_trigger = Arc::clone(&self.connector_sync_trigger);
-        let verified_scope = Arc::new(tokio::sync::OnceCell::new());
+        let verified_scope = Arc::clone(&self.verified_capability_scope);
+        let bound_scope = Arc::new(OnceCell::new());
         Arc::new(move |payload| {
             let capability_sync_handler = capability_sync_handler.clone();
             let config = config.clone();
             let connector_sync_trigger = Arc::clone(&connector_sync_trigger);
             let verified_scope = verified_scope.clone();
+            let bound_scope = bound_scope.clone();
             Box::pin(async move {
                 let started_at = Instant::now();
                 write_executor_log_line(&format_executor_log(
@@ -394,11 +413,12 @@ where
                 ));
                 let response = match capability_sync_handler {
                     Some(handler) => {
-                        let binding = verified_scope
+                        let binding = bound_scope
                             .get_or_try_init(|| async {
-                                let account = capability::capability_sync_account(&config).await?;
-                                handler.bind_account_scope(&config.backend_url, account)?;
-                                Ok::<_, String>(account)
+                                let scope =
+                                    capability::verified_capability_scope(&verified_scope, &config)
+                                        .await?;
+                                handler.bind_account_scope(&scope.backend_url, scope.user_id)
                             })
                             .await;
                         match binding {

@@ -22,6 +22,76 @@ test('restores and persists the active blank chat scope', () => {
   expect(onStandaloneChatKeyChange).toHaveBeenCalledWith(5)
 })
 
+test('isolates point snapshot and supervisor updates from unrelated task lifecycle state', () => {
+  const store = new RuntimeTaskLifecycleStore('workbench-point-update')
+  const session = createWorkbenchSessionState(LOCAL_USER, store, true)
+  const address = { deviceId: 'local-installation', taskId: 'selected-task' }
+  const pointTask = {
+    taskId: address.taskId,
+    title: 'Selected task',
+    runtime: 'acp',
+    workspacePath: '/workspace',
+  } as const
+  const task = { ...pointTask, pinned: true }
+
+  session.dispatch({
+    type: 'runtime_work_refreshed',
+    runtimeWork: {
+      projects: [],
+      chats: [
+        {
+          deviceId: address.deviceId,
+          remoteHostId: 'registered-device',
+          workspacePath: '/workspace',
+          available: true,
+          tasks: [task, { ...task, taskId: 'other-task' }],
+        },
+      ],
+      totalTasks: 2,
+    },
+  })
+  const other = store.getTask({ ...address, taskId: 'other-task' })
+
+  const remoteAddress = { ...address, deviceId: 'registered-device' }
+  const expectedLifecycle = store.getTask(remoteAddress)
+  const updated = {
+    ...pointTask,
+    threadId: 'native-session',
+    snapshotRevision: '2',
+    running: true,
+    interactionStatus: 'waitingForUserInput',
+  } as const
+
+  expect(session.applyRuntimeTaskSnapshot(remoteAddress, updated, expectedLifecycle)).toBe(true)
+  const inventory = session.getSnapshot().state.runtimeWork
+  const settled = { ...pointTask, snapshotRevision: updated.snapshotRevision, running: false }
+  expect(session.applyRuntimeTaskSnapshot(remoteAddress, settled, expectedLifecycle)).toBe(false)
+  const stale = { ...updated, title: 'Stale title', snapshotRevision: '1' }
+  expect(session.applyRuntimeTaskSnapshot(remoteAddress, stale, store.getTask(remoteAddress))).toBe(
+    false
+  )
+  expect(session.getSnapshot().state.runtimeWork).toBe(inventory)
+
+  expect(store.getTask(address)?.task).toMatchObject({
+    threadId: 'native-session',
+    pinned: true,
+    interactionStatus: 'waitingForUserInput',
+  })
+  expect(store.getTask({ ...address, taskId: 'other-task' })).toBe(other)
+
+  const otherAddress = { ...address, taskId: 'other-task' }
+  store.syncRuntimeTask(otherAddress, { ...task, taskId: 'other-task', title: 'Live title' })
+  session.dispatch({
+    type: 'runtime_task_supervisor_updated',
+    address: remoteAddress,
+    supervisor: null,
+  })
+
+  expect(session.getSnapshot().state.runtimeWork?.chats[0].tasks[0].supervisor).toBeNull()
+  expect(store.getTask(otherAddress)?.task?.title).toBe('Live title')
+  session.dispose()
+})
+
 test('settles an E2E refresh observation when its scheduled owner is disposed', () => {
   const activityKey = Symbol.for('wework:e2e:plugin-activity')
   Reflect.deleteProperty(globalThis, activityKey)

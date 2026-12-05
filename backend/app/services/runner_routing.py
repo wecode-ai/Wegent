@@ -351,7 +351,9 @@ def _resolve_routing(
             model,
             allow_hidden=allow_hidden_models or model_policy.mode == "fixed",
         )
-    elif model.source == "native" and policy.mode != "fixed":
+    elif (
+        model.source == "native" or model.runtime == "acp"
+    ) and policy.mode != "fixed":
         raise routing_error(
             "RUNNER_MODEL_UNAVAILABLE", "Local models require a fixed environment"
         )
@@ -513,6 +515,16 @@ def execution_device_authorized(db: Session, execution: Any, device: Kind) -> bo
     )
 
 
+def _default_runtime_model(device: Kind, runtime: str) -> RunnerModel | None:
+    defaults = (
+        item
+        for item in catalog(device).models
+        if item.runtime == runtime and item.is_default
+    )
+    selected = next(defaults, None)
+    return selected if next(defaults, None) is None else None
+
+
 def _resolve_model(
     policy: ModelPolicy,
     selection: RunnerSelection,
@@ -525,17 +537,7 @@ def _resolve_model(
     if policy.mode == "fixed" and selection.model and selection.model != policy.model:
         raise routing_error("RUNNER_MODEL_FIXED", "The agent's model is fixed")
     if model is None and not automatic and candidates and allow_native_default:
-        defaults = [
-            next(
-                (
-                    item
-                    for item in catalog(device).models
-                    if item.runtime == runtime and item.is_default
-                ),
-                None,
-            )
-            for device in candidates
-        ]
+        defaults = [_default_runtime_model(device, runtime) for device in candidates]
         identities = {
             (item.runtime, item.provider, item.model_id)
             for item in defaults
@@ -725,7 +727,7 @@ def validate_agent_policies(
             "RUNNER_CONFIGURATION_REQUIRED",
             "Configure both environment and model policies",
         )
-    if runtime is not None and runtime not in {"codex", "claude_code"}:
+    if runtime is not None and runtime not in {"codex", "claude_code", "acp"}:
         raise routing_error(
             "RUNNER_RUNTIME_MISMATCH", "Runner policies require a native executor"
         )
@@ -765,7 +767,9 @@ def validate_agent_policies(
             require_cloud_model(db, user_id, model_policy.model, allow_hidden=True)
             if policy.mode != "fixed":
                 return
-        if model_policy.model.source == "native" and policy.mode != "fixed":
+        if (
+            model_policy.model.source == "native" or model_policy.model.runtime == "acp"
+        ) and policy.mode != "fixed":
             raise routing_error(
                 "RUNNER_MODEL_UNAVAILABLE", "Local models require a fixed environment"
             )

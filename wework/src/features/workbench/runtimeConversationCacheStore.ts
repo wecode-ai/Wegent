@@ -1,4 +1,8 @@
 import {
+  mergeTranscriptRanges,
+  type LoadedTranscriptRange,
+} from '@wegent/chat-core/runtime-transcript-page'
+import {
   migrateConversationViewport,
   clearConversationViewportCache,
   evictConversationViewport,
@@ -42,6 +46,7 @@ export interface RuntimeConversationMetadata {
 }
 
 export const turnsByConversation = new Map<string, RuntimeConversationTurn[]>()
+export const loadedTranscriptRangesByConversation = new Map<string, LoadedTranscriptRange[]>()
 interface TranscriptAuthority {
   scope: string | undefined
   threadId: string | null
@@ -194,6 +199,7 @@ function canonicalRuntimeConversationDeviceId(deviceId: string): string {
 function conversationMaps(): Map<string, unknown>[] {
   return [
     turnsByConversation,
+    loadedTranscriptRangesByConversation,
     transcriptAuthorityByConversation,
     pendingTerminalTranscripts,
     threadIdsByConversation,
@@ -223,12 +229,14 @@ function migrateRuntimeConversation(previousKey: string, nextKey: string): void 
   )
   if (replacedThread) {
     turnsByConversation.delete(previousKey)
+    loadedTranscriptRangesByConversation.delete(previousKey)
     transcriptAuthorityByConversation.delete(previousKey)
     pendingTerminalTranscripts.delete(previousKey)
     hydrationByConversation.delete(previousKey)
     supersededTurnIdsByConversation.delete(previousKey)
     evictConversationViewport(previousKey)
   }
+  moveEntry(loadedTranscriptRangesByConversation, previousKey, nextKey, mergeTranscriptRanges)
   moveEntry(threadIdsByConversation, previousKey, nextKey, (_, current) => current)
   moveEntry(pendingTerminalTranscripts, previousKey, nextKey, (_, current) => current)
   moveEntry(transcriptAuthorityByConversation, previousKey, nextKey, (previous, current) => ({
@@ -417,6 +425,7 @@ export function cacheRuntimeConversationTurns(key: string, turns: RuntimeConvers
   projectedMessagesByConversation.delete(key)
   cacheBoundedEntry(turnsByConversation, key, turns, evictedKey => {
     projectedMessagesByConversation.delete(evictedKey)
+    loadedTranscriptRangesByConversation.delete(evictedKey)
     transcriptAuthorityByConversation.delete(evictedKey)
     cancelPendingStreamingNotification(evictedKey)
     cancelTerminalConversationEviction(evictedKey)
@@ -484,6 +493,7 @@ export function evictRuntimeConversationKey(key: string): void {
   cancelPendingStreamingNotification(key)
   cancelTerminalConversationEviction(key)
   turnsByConversation.delete(key)
+  loadedTranscriptRangesByConversation.delete(key)
   transcriptAuthorityByConversation.delete(key)
   pendingTerminalTranscripts.delete(key)
   projectedMessagesByConversation.delete(key)

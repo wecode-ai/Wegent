@@ -57,7 +57,8 @@ export function AssistantErrorCard({
           : t(parsedError.descriptionKey)
 
   const prioritizeRetry = recommendsNewConversation && Boolean(onRetry)
-  const switchModelAction = onSwitchModel && !parsedError.gitFailure && (
+  const needsTeamConfiguration = parsedError.type === 'team_tool_permissions_conflict'
+  const switchModelAction = onSwitchModel && !parsedError.gitFailure && !needsTeamConfiguration && (
     <ControlButton
       key="switch-model"
       variant={prioritizeRetry ? 'outline' : 'primary'}
@@ -70,7 +71,7 @@ export function AssistantErrorCard({
       {t('assistant_error.actions.switch_model_retry')}
     </ControlButton>
   )
-  const retryAction = onRetry && (
+  const retryAction = onRetry && !needsTeamConfiguration && (
     <ControlButton
       key="retry"
       variant={prioritizeRetry ? 'primary' : 'outline'}

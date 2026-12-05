@@ -178,54 +178,84 @@ test.each([false, true])(
   }
 )
 
-test('reopening a task resolves its remote Issue even when the system Issue was remembered', async () => {
-  const board = project('reopened-board')
-  const item = { ...loopItem(board.id), id: 'REMOTE-42' }
-  let linked = false
-  const services = {
-    projectSpaceApis: {
-      local: {
-        findCloudContextForTask: async () => ({
-          project: systemProject,
-          loop_item: loopItem(systemProject.id),
-        }),
-      } as DeliveryApi,
-    },
-    workspaceRuntimePort: cloudRuntimePort({
-      async findCloudContextForTask() {
-        if (!linked) throw new ApiError('Not bound to a cloud project', 404)
-        return { project: board, loop_item: item }
+test.each([false, true])(
+  'reopening a task resolves its remote Issue when opened from system Issue: %s',
+  async explicit => {
+    const board = project('reopened-board')
+    const item = { ...loopItem(board.id), id: 'REMOTE-42' }
+    const systemItem = loopItem(systemProject.id)
+    let linked = false
+    const services = {
+      projectSpaceApis: {
+        local: {
+          findCloudContextForTask: async () => ({
+            project: systemProject,
+            loop_item: systemItem,
+          }),
+        } as DeliveryApi,
       },
-    }),
-  }
-  const options = {
-    active: true,
-    currentRuntimeTask: { deviceId: 'reopened-device', taskId: 'reopened-task' },
-    defaultProjectSpace: null,
-    paneKey: 'runtime:reopened-device:reopened-task',
-    runtimeTaskTitle: 'Reopened task',
-    services,
-    userId: 1,
-  }
-  const original = renderHook(() => useWorkbenchCloudProjectContext(options))
-  await waitFor(() => expect(original.result.current.boundCloudProject?.id).toBe(systemProject.id))
-  original.unmount()
-
-  linked = true
-  const navigate = vi.spyOn(navigation, 'navigateTo').mockImplementation(() => {})
-  try {
-    const reopened = renderHook(() => useWorkbenchCloudProjectContext(options))
-    await waitFor(() => expect(reopened.result.current.boundCloudItem?.id).toBe(item.id))
-    expect(reopened.result.current.boundCloudProject?.id).toBe(board.id)
-    act(() => reopened.result.current.openBoundProjectSpaceTask())
-    expect(navigate).toHaveBeenCalledWith(
-      `/todo?projectStore=backend&projectId=${board.id}&itemId=${item.id}`
+      workspaceRuntimePort: cloudRuntimePort({
+        async findCloudContextForTask() {
+          if (!linked) throw new ApiError('Not bound to a cloud project', 404)
+          return { project: board, loop_item: item }
+        },
+      }),
+    }
+    const options = {
+      active: true,
+      currentRuntimeTask: {
+        deviceId: 'reopened-device',
+        taskId: `reopened-task-${explicit}`,
+        ...(explicit
+          ? { issueExecution: { projectId: systemProject.id, issueId: systemItem.id } }
+          : {}),
+      },
+      defaultProjectSpace: null,
+      paneKey: `runtime:reopened-device:reopened-task-${explicit}`,
+      runtimeTaskTitle: 'Reopened task',
+      services,
+      userId: 1,
+    }
+    const original = renderHook(() => useWorkbenchCloudProjectContext(options))
+    await waitFor(() =>
+      expect(original.result.current.boundCloudProject?.id).toBe(systemProject.id)
     )
-    reopened.unmount()
-  } finally {
-    navigate.mockRestore()
+    const originalContext = original.result.current.prepareSubmission('Follow up').additionalContext
+    if (explicit) {
+      expect(originalContext?.cloudCollaboration?.value).toContain(
+        JSON.stringify({
+          project_store: 'local',
+          space_id: systemProject.id,
+          item_id: systemItem.id,
+        })
+      )
+    } else {
+      expect(originalContext).toBeUndefined()
+    }
+    original.unmount()
+
+    linked = true
+    const navigate = vi.spyOn(navigation, 'navigateTo').mockImplementation(() => {})
+    try {
+      const reopened = renderHook(() => useWorkbenchCloudProjectContext(options))
+      await waitFor(() => expect(reopened.result.current.boundCloudItem?.id).toBe(item.id))
+      expect(reopened.result.current.boundCloudProject?.id).toBe(board.id)
+      expect(
+        reopened.result.current.prepareSubmission('Follow up').additionalContext?.cloudCollaboration
+          ?.value
+      ).toContain(
+        JSON.stringify({ project_store: 'backend', space_id: board.id, item_id: item.id })
+      )
+      act(() => reopened.result.current.openBoundProjectSpaceTask())
+      expect(navigate).toHaveBeenCalledWith(
+        `/todo?projectStore=backend&projectId=${board.id}&itemId=${item.id}`
+      )
+      reopened.unmount()
+    } finally {
+      navigate.mockRestore()
+    }
   }
-})
+)
 
 test.each(['changed', 'missing', 'failed'] as const)(
   'retries an incomplete cloud association after the Issue read is %s',

@@ -2,9 +2,8 @@
 use super::stand_in::settings_error;
 use super::*;
 use crate::task_runtime::personal_stand_in::{
-    collaboration_scope_tags, project_role, role_project_matches,
-    role_receives_participating_issues, stand_in_identities, IssueIntakeTrigger,
-    VerifiedPersonalSettings,
+    IssueIntakeTrigger, VerifiedPersonalSettings, collaboration_scope_tags, project_role,
+    role_project_matches, role_receives_participating_issues, stand_in_identities,
 };
 
 pub(super) fn issue_role_config(
@@ -491,56 +490,6 @@ impl RuntimeWorkRpcHandler {
         configs
     }
 
-    pub(super) async fn prepare_coordination_text_request(
-        &self,
-        selected_model: Option<&Value>,
-        prompt: String,
-        schema: Value,
-        task: String,
-    ) -> Result<ExecutionRequest, AppIpcError> {
-        let catalog = self.runner_catalog().await?;
-        let model = selected_model
-            .filter(|model| model["runtime"] == "codex")
-            .cloned()
-            .or_else(|| {
-                catalog["models"]
-                    .as_array()
-                    .and_then(|models| {
-                        models.iter().find(|model| {
-                            model["runtime"] == "codex" && model["is_default"] == true
-                        })
-                    })
-                    .cloned()
-            })
-            .ok_or_else(|| {
-                AppIpcError::new(
-                    "stand_in_grouping_failed",
-                    "Choose an available Codex model for message grouping",
-                )
-            })?;
-        let mut payload = json!({"taskId":task,"message":prompt,"runnerPolicy":{"runtime":"codex","execution_policy":{"mode":"fixed","environment_id":self.device_id},"model_policy":{"mode":"user_select"}},"runnerSelection":{"model":model}});
-        crate::task_runtime::runner_routing::resolve_pending(
-            &mut payload,
-            Some(&catalog),
-            &self.device_id,
-        )
-        .map_err(settings_error)?;
-        self.materialize_runner_cloud_models(&mut payload).await?;
-        let mut request = execution_request(&payload).ok_or_else(|| {
-            AppIpcError::new(
-                "stand_in_grouping_failed",
-                "Cannot prepare message grouping",
-            )
-        })?;
-        request.ephemeral = true;
-        request.extra.insert("enable_tools".into(), json!(false));
-        request
-            .extra
-            .insert("runtime_permission_profile".into(), json!(":read-only"));
-        request.extra.insert("output_schema".into(), schema);
-        self.apply_backend_connection(&mut request);
-        Ok(request)
-    }
     pub(super) async fn stand_in_share_definition(
         &self,
         payload: Value,
@@ -795,6 +744,7 @@ impl RuntimeWorkRpcHandler {
                     .and_then(Value::as_object_mut)
                     .ok_or_else(invalid)?;
                 role.remove("taskPermissions");
+                role.remove("protectedOpenCodeModel");
                 if let Some(definition) = payload.get("portableTeam") {
                     self.verify_local_stand_in_owner(user)?;
                     role.remove("teamRef");
@@ -841,6 +791,8 @@ impl RuntimeWorkRpcHandler {
             self.prepare_connection_boundaries(&mut settings, &previous)
                 .await?;
             let connection = self.backend_connection_snapshot()?;
+            let workspace_owner =
+                connection.as_ref().and_then(|c| c.authenticated_user_id) == Some(user);
             let saved = store
                 .save_verified_personal_settings(
                     user,
@@ -906,9 +858,11 @@ impl RuntimeWorkRpcHandler {
             }
             if payload["includeTeams"] == true {
                 self.verify_local_stand_in_owner(user)?;
-                settings["bindableTeams"] = json!(store
-                    .bindable_personal_teams(user, workspace_owner)
-                    .map_err(settings_error)?);
+                settings["bindableTeams"] = json!(
+                    store
+                        .bindable_personal_teams(user, workspace_owner)
+                        .map_err(settings_error)?
+                );
             }
             Ok(settings)
         }
@@ -921,7 +875,7 @@ impl RuntimeWorkRpcHandler {
     ) -> Result<(), AppIpcError> {
         use crate::runtime_work::connection_host::{assistant_scope, call_scoped};
         use crate::task_runtime::personal_stand_in::temporary_assistant_packages;
-        use tokio::time::{timeout_at, Instant};
+        use tokio::time::{Instant, timeout_at};
 
         let backend = self.temporary_cleanup_backend(user)?;
         let pending = store
@@ -1282,25 +1236,29 @@ mod automatic_role_selection_tests {
             automatic_assignment_roles(&roles, &issue)[0]["id"],
             "review"
         );
-        assert!(automatic_assignment_roles(
-            &roles,
-            &json!({
-                "metadata": {
-                    "assistant_endpoint_ref": "local_wework:7:review",
-                    "assistant_autonomy_policy": {"automatic": false, "ask_before_act": false}
-                }
-            })
-        )
-        .is_empty());
-        assert!(automatic_assignment_roles(
-            &roles,
-            &json!({
-                "metadata": {
-                    "assistant_endpoint_ref": "local_wework:7:review",
-                    "assistant_autonomy_policy": {"automatic": true, "ask_before_act": true}
-                }
-            })
-        )
-        .is_empty());
+        assert!(
+            automatic_assignment_roles(
+                &roles,
+                &json!({
+                    "metadata": {
+                        "assistant_endpoint_ref": "local_wework:7:review",
+                        "assistant_autonomy_policy": {"automatic": false, "ask_before_act": false}
+                    }
+                })
+            )
+            .is_empty()
+        );
+        assert!(
+            automatic_assignment_roles(
+                &roles,
+                &json!({
+                    "metadata": {
+                        "assistant_endpoint_ref": "local_wework:7:review",
+                        "assistant_autonomy_policy": {"automatic": true, "ask_before_act": true}
+                    }
+                })
+            )
+            .is_empty()
+        );
     }
 }

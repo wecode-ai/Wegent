@@ -7,6 +7,8 @@ pub(super) async fn read(
     method: &str,
     mut payload: Value,
     grant: Value,
+    live_grant: bool,
+    account: impl Fn() -> Option<Value> + Send + Sync,
 ) -> Result<Value, AppIpcError> {
     if grant["providerId"] != payload["providerId"]
         || grant["alias"] != payload["dependencyAlias"]
@@ -20,11 +22,16 @@ pub(super) async fn read(
     }
     match method {
         "runtime.connections.mcp" => {
+            if let Some(result) =
+                super::connection_managed_mcp::read(&payload, &grant, live_grant, &account).await?
+            {
+                return Ok(result);
+            }
             payload["readTools"] = grant["readTools"].clone();
             super::connection_mcp::request(client.clone(), payload).await
         }
         "runtime.connections.cli" => {
-            super::connection_cli::request(payload, grant["cliReadTools"].clone()).await
+            super::connection_cli::request(payload, grant["cliReadTools"].clone(), account()).await
         }
         _ => Err(AppIpcError::new(
             "permission_denied",

@@ -12,28 +12,28 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
-use base64::{engine::general_purpose::STANDARD, Engine};
+use base64::{Engine, engine::general_purpose::STANDARD};
 use futures_util::future::BoxFuture;
 use serde_json::Map;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use tokio::{
     io::AsyncWriteExt,
     process::{ChildStdin, Command},
-    sync::{broadcast, mpsc, oneshot, Mutex},
-    time::{timeout, timeout_at, Instant},
+    sync::{Mutex, broadcast, mpsc, oneshot},
+    time::{Instant, timeout, timeout_at},
 };
 
 use crate::{
     agents::{
         runtime_capabilities,
-        task_identity::{is_backend_task, task_identity_env, TASK_SCOPED_ENV_KEYS},
+        task_identity::{TASK_SCOPED_ENV_KEYS, is_backend_task, task_identity_env},
     },
-    attachments::{process_prompt, AttachmentPromptProcessor, AttachmentRecord},
+    attachments::{AttachmentPromptProcessor, AttachmentRecord, process_prompt},
     image_preprocessor::prepare_image_bytes_for_model_with_short_edge_limit,
     logging::{log_executor_event, task_fields},
     process_environment,
     prompt_mentions::{is_skill_reference, skill_name},
-    protocol::{ExecutionRequest, CODEX_FILES_MENTIONED_HEADER, CODEX_REQUEST_MARKER},
+    protocol::{CODEX_FILES_MENTIONED_HEADER, CODEX_REQUEST_MARKER, ExecutionRequest},
     runner::ExecutionOutcome,
     server::{
         codex_model_catalog, executor_loopback_base_url,
@@ -174,16 +174,16 @@ mod thread_resume;
 use debug_stdout::CodexStdout;
 pub(crate) use diagnostics::redact_diagnostic_text;
 use diagnostics::{json_scalar_field, json_string_field};
-#[cfg(test)]
-use home::prepare_wework_codex_home;
 use home::WEGENT_CODEX_HOME_ENV;
 #[cfg(test)]
 use home::WEWORK_CODEX_SUBSCRIPTION_ENABLED_ENV;
+#[cfg(test)]
+use home::prepare_wework_codex_home;
+use home::{CODEX_HOME_ENV, read_wework_codex_user_instructions};
 pub(crate) use home::{
     executor_home, prepare_provider_migration, provider_state_is_current, replace_config,
     select_wework_codex_user_instructions, wework_codex_home,
 };
-use home::{read_wework_codex_user_instructions, CODEX_HOME_ENV};
 use plugin_skills::PluginSkillResolver;
 mod collaboration;
 mod effective_instructions;
@@ -214,10 +214,13 @@ pub type CodexThreadStartedCallback =
 pub type CodexActiveTurnCallback = Box<dyn Fn(String, String) + Send + 'static>;
 pub type CodexActiveTurnFinishedCallback = Box<dyn Fn() + Send + 'static>;
 pub type CodexInputAdmission = Box<dyn Fn() -> Result<(), String> + Send + Sync + 'static>;
+pub type CodexInputDelivery =
+    Box<dyn Fn(&str, Option<&str>) -> Result<(), String> + Send + Sync + 'static>;
 
 #[derive(Default)]
 pub struct CodexAppServerTurnOptions {
     pub input_admission: Option<CodexInputAdmission>,
+    pub input_delivery: Option<CodexInputDelivery>,
     #[doc(hidden)]
     pub gateway_credentials: Option<local_model_proxy::GatewayCredentials>,
     #[doc(hidden)]
@@ -369,7 +372,7 @@ use mcp_reload::config_reload_resume_thread_id;
 mod provider_routing;
 
 pub use interaction::CodexRequestUserInputReceiver;
-use interaction::{interaction_value_key, InteractionAnswerRouter};
+use interaction::{InteractionAnswerRouter, interaction_value_key};
 
 #[path = "codex/standard_engine.rs"]
 mod standard_engine;
@@ -472,6 +475,48 @@ impl CodexAppServerClient {
             binary: self.binary.clone(),
             home: Some(home),
         })
+    }
+
+    pub(crate) async fn initialize_unregistered_home(&self, home: PathBuf) -> Result<(), String> {
+        if !home.is_absolute() {
+            return Err("Named Agent Home identity is incomplete".to_owned());
+        }
+        let config = CodexLaunchConfig {
+            env: BTreeMap::from([(
+                CODEX_HOME_ENV.to_owned(),
+                home.to_string_lossy().into_owned(),
+            )]),
+            ..Default::default()
+        };
+        let lease = home::acquire_named_home(&home)?;
+        let mut child =
+            spawn_codex_app_server_with_home(&self.binary, &config, &home, Some(lease)).await?;
+        let result = async {
+            let stdin = child.stdin.take().ok_or("Missing Codex bootstrap input")?;
+            let stdout = child
+                .stdout
+                .take()
+                .ok_or("Missing Codex bootstrap output")?;
+            let mut rpc = JsonRpcConnection::new(stdin, CodexStdout::new(stdout, None), 1);
+            let timeout = codex_rpc_timeout_seconds();
+            with_rpc_timeout(
+                "initialize",
+                timeout,
+                rpc.request_ignoring_notifications("initialize", initialize_params()),
+            )
+            .await?;
+            with_rpc_timeout("initialized", timeout, rpc.notify("initialized", json!({}))).await?;
+            with_rpc_timeout(
+                "thread/list",
+                timeout,
+                rpc.request_ignoring_notifications("thread/list", json!({"limit": 1})),
+            )
+            .await?;
+            Ok(())
+        }
+        .await;
+        terminate_codex_app_server_child(&mut child).await;
+        result
     }
 
     pub(crate) async fn executor_shutdown_requested(&self) -> bool {
@@ -762,6 +807,35 @@ impl CodexAppServerClient {
                 .map_err(|_| "codex app-server response channel closed".to_owned())?
         })
         .await
+    }
+
+    pub(crate) async fn write_live_connector_config(
+        &self,
+        value: Value,
+        write_without_process: impl FnOnce(Value) -> Result<(), String> + Send,
+    ) -> Result<(), String> {
+        let mut state = self.state.lock().await;
+        if state
+            .process
+            .as_mut()
+            .is_some_and(|process| process.has_exited())
+        {
+            stop_codex_app_server_process(&mut state, None).await;
+        }
+        if state.process.is_none() {
+            // Publish before releasing the lock that a new app-server must acquire to start.
+            return write_without_process(value);
+        }
+        drop(state);
+        self.request_existing(
+            "config/batchWrite",
+            json!({
+                "edits": [{"keyPath":"mcp_servers.wegent_apps","value":value,"mergeStrategy":"replace"}],
+                "reloadUserConfig": true,
+            }),
+        )
+        .await?;
+        Ok(())
     }
 
     async fn start_existing_request(
@@ -2788,6 +2862,7 @@ async fn drive_codex_turn(
     let CodexAppServerTurnOptions {
         mut event_goal,
         input_admission,
+        input_delivery,
         gateway_credentials,
         recover_usage_limits,
         quota_resume,
@@ -3029,6 +3104,7 @@ async fn drive_codex_turn(
         if let Some(admission) = event_goal.as_mut() {
             ensure_codex_turn_not_cancelled(&mut cancellation)?;
             if let Some(admit) = input_admission.as_ref() { admit()?; }
+            if let Some(deliver) = input_delivery.as_ref() { deliver(&thread_id, None)?; }
             let response = admission.activate_shared(client, &launch_config, &mut turn_request_context, &thread_id).await?;
             sync_goal_status_from_response(&mut state, &response);
         } else if awaits_initial_goal_turn {
@@ -3049,6 +3125,8 @@ async fn drive_codex_turn(
                 .expect("initial goal must exist when awaiting its turn");
             let goal_params = thread_goal_set_params(&thread_id, goal)?;
             // Setting an active Goal can start inference immediately.
+            ensure_codex_turn_not_cancelled(&mut cancellation)?;
+            if let Some(deliver) = input_delivery.as_ref() { deliver(&thread_id, None)?; }
             if let Some(params) = initial_goal_image_params(&thread_id, &request.prompt).await? {
                 client
                     .request_for_launch_config_once("thread/inject_items", params, &launch_config)
@@ -3087,6 +3165,7 @@ async fn drive_codex_turn(
         let mut restored_quota_goal = false;
         if let Some(goal) = quota_resume.as_ref().and_then(|recovery| recovery.goal.as_ref()) {
             ensure_codex_turn_not_cancelled(&mut cancellation)?;
+            if let Some(deliver) = input_delivery.as_ref() { deliver(&thread_id, None)?; }
             let (response, restored) = startup::wait_for_shared_startup(
                 client,
                 &thread_id,
@@ -3128,12 +3207,24 @@ async fn drive_codex_turn(
         let continuation = quota_resume.is_some() || interrupted_turn.is_some();
         let mut turn_fields = codex_turn_fields(request, &thread_id);
         let active_turn_id = if awaits_initial_goal_turn || awaits_event_goal_turn || resume_goal_only || restored_quota_goal {
+            if resume_goal_only {
+                if let Some(deliver) = input_delivery.as_ref() { deliver(&thread_id, None)?; }
+            }
             log_executor_event("codex shared goal turn awaiting", &turn_fields);
             None
         } else {
             ensure_codex_turn_not_cancelled(&mut cancellation)?;
             if let Some(admit) = input_admission.as_ref() { admit()?; }
             let turn_input = turn_input(&request.prompt);
+            if let Some(deliver) = input_delivery.as_ref() {
+                let text = match turn_input.as_slice() {
+                    [item] if item["type"] == "text" && !continuation && !wait_for_goal_continuation => {
+                        item["text"].as_str()
+                    }
+                    _ => None,
+                };
+                deliver(&thread_id, text)?;
+            }
             turn_fields.push(("input_items", turn_input.len().to_string()));
             log_executor_event("codex shared turn request started", &turn_fields);
             let turn_start_response = startup::wait_for_shared_startup(
@@ -4818,7 +4909,7 @@ use json_rpc::JsonRpcConnection;
 #[path = "codex/run_state.rs"]
 mod run_state;
 
-use run_state::{stream_thread_id, CodexRunState};
+use run_state::{CodexRunState, stream_thread_id};
 
 fn initialize_params() -> Value {
     json!({
@@ -6906,11 +6997,7 @@ fn extract_user_request_text(text_parts: &[String]) -> String {
             let text = strip_failed_attachment_warning(&strip_attachment_blocks(text))
                 .trim()
                 .to_owned();
-            if text.is_empty() {
-                None
-            } else {
-                Some(text)
-            }
+            if text.is_empty() { None } else { Some(text) }
         })
         .collect::<Vec<_>>()
         .join("\n\n")
@@ -7274,13 +7361,8 @@ fn insert_codex_runtime_permissions(
     request: &ExecutionRequest,
 ) {
     let reviewer = stand_in_approval::native_reviewer(request).or_else(|| {
-        codex_full_access_command_approval(request).map(|mode| {
-            if mode == "ai" {
-                "auto_review"
-            } else {
-                "user"
-            }
-        })
+        codex_full_access_command_approval(request)
+            .map(|mode| if mode == "ai" { "auto_review" } else { "user" })
     });
     if let Some(reviewer) = reviewer {
         params.insert("approvalsReviewer".into(), json!(reviewer));
@@ -8413,11 +8495,7 @@ fn extract_text(item: &Value) -> Option<String> {
         })
         .collect::<Vec<_>>()
         .join("");
-    if text.is_empty() {
-        None
-    } else {
-        Some(text)
-    }
+    if text.is_empty() { None } else { Some(text) }
 }
 
 #[cfg(test)]

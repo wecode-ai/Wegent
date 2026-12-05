@@ -1,5 +1,7 @@
-use super::tasks::resolve_codex_turn_id;
+use super::tasks::indexed_codex_turn_id;
 use super::*;
+
+const MAX_STATELESS_RESPONSE_BYTES: usize = 8 * 1024 * 1024;
 
 struct TextGenerationGuard {
     requests: Arc<Mutex<HashMap<String, Option<oneshot::Sender<()>>>>>,
@@ -44,26 +46,40 @@ impl RuntimeWorkRpcHandler {
             .filter(|id| !id.trim().is_empty())
             .ok_or_else(|| AppIpcError::new("bad_request", "requestId is required"))?;
         let (_guard, cancellation) = self.register_text_generation(request_id)?;
-        let source = self.task_link_from_payload(&payload, false).await?;
-        // Legacy in-memory threads have no rollout for prediction's resume/fork flow.
-        if runtime_task_uses_ephemeral_codex_thread(&source) {
+        let task_id = runtime_task_id(&payload)
+            .ok_or_else(|| AppIpcError::new("bad_request", "taskId is required"))?;
+        self.require_device_task_address(
+            &task_id,
+            runtime_session_id_from_payload(&payload).as_deref(),
+        )?;
+        let local_task_id = self.canonical_local_task_id(&task_id);
+        if self.is_active_local_task(&local_task_id) {
             return Ok(json!({"suggestion": null}));
         }
-        if source.running || self.is_active_local_task(&source.local_task_id) {
-            return Ok(json!({"suggestion": null}));
-        }
-        let Some(thread_id) = codex_thread_id_from_link(&source) else {
+        let prediction = self.store.read_loaded_task(&local_task_id, |source| {
+            // Prediction needs a persisted, idle Codex rollout. Missing links are
+            // not discovered here because prediction does not create conversations.
+            if source.status == "archived"
+                || source.running
+                || runtime_task_uses_ephemeral_codex_thread(source)
+            {
+                return None;
+            }
+            let thread_id = codex_thread_id_from_link(source)?;
+            let expected_turn_id = match string_field(&payload, "latestTurnId") {
+                Some(id) => Some(indexed_codex_turn_id(source, &id)?),
+                None => None,
+            };
+            Some(
+                runtime_model_request(source, &payload)
+                    .map(|request| (thread_id, expected_turn_id, request)),
+            )
+        });
+        let Some(prediction) = prediction.flatten() else {
             return Ok(json!({"suggestion": null}));
         };
-        let expected_turn_id = string_field(&payload, "latestTurnId");
-        let expected_turn_id = match expected_turn_id {
-            Some(id) => match resolve_codex_turn_id(&source, &id) {
-                Some(id) => Some(id),
-                None => return Ok(json!({"suggestion": null})),
-            },
-            None => None,
-        };
-        let mut request = runtime_model_request(&source, &payload)?;
+        let (thread_id, expected_turn_id, mut request) = prediction?;
+        self.require_device_task_address(&local_task_id, Some(&thread_id))?;
         self.apply_backend_connection(&mut request);
         let client = self
             .codex_app_server
@@ -96,17 +112,82 @@ impl RuntimeWorkRpcHandler {
     }
 
     pub(super) async fn generate_text(&self, payload: Value) -> Result<Value, AppIpcError> {
-        let mut request = execution_request(&payload)
+        let request = execution_request(&payload)
             .ok_or_else(|| AppIpcError::new("bad_request", "executionRequest is required"))?;
-        request.use_ephemeral_codex_thread();
+        self.generate_text_for_request(request, true)
+            .await
+            .map(|content| json!({"content": content}))
+    }
+
+    pub(super) async fn generate_text_for_request(
+        &self,
+        mut request: ExecutionRequest,
+        emit_deltas: bool,
+    ) -> Result<String, AppIpcError> {
         let local_task_id = request.task_id.clone();
+        let (_guard, mut cancel_rx) = self.register_text_generation(local_task_id.clone())?;
+        let reference = cloud_text_model_reference(&request.model_config);
+        let schema = request.extra.get("output_schema");
+        if let Some(upstream) =
+            self.text_generation_upstream(&request.model_config, reference.as_ref())?
+        {
+            let mut offset = 0;
+            let on_delta = |delta: &str| {
+                if !emit_deltas {
+                    return;
+                }
+                super::super::events::emit_shell_response_event(
+                    &self.event_tx,
+                    &self.device_id,
+                    "text",
+                    "response.output_text.delta",
+                    &local_task_id,
+                    &request,
+                    json!({"type": "response.output_text.delta", "delta": delta, "offset": offset}),
+                );
+                offset += delta.len();
+            };
+            return tokio::select! {
+                _ = &mut cancel_rx => Err(AppIpcError::new("model_request_incomplete", "Text generation cancelled")),
+                result = local_model_proxy::generate_text(
+                    &upstream,
+                    &request.prompt,
+                    &request.system_prompt,
+                    schema,
+                    Duration::from_secs(60),
+                    on_delta,
+                ) => result
+                    .map_err(|error| AppIpcError::new(error.code(), error.to_string())),
+            };
+        }
+        if let Some(reference) = reference.filter(|_| schema.is_none()) {
+            return tokio::select! {
+                _ = &mut cancel_rx => Err(AppIpcError::new("model_request_incomplete", "Text generation cancelled")),
+                result = self.complete_cloud_text(
+                    reference,
+                    &request.system_prompt,
+                    &request.prompt,
+                    "wework-text-generation",
+                    Duration::from_secs(60),
+                ) => result,
+            };
+        }
+        if matches!(
+            request.model_config["wework_model_kind"].as_str(),
+            Some("cloud" | "model-interface")
+        ) {
+            return Err(AppIpcError::new(
+                "unsupported_model_protocol",
+                "The selected model cannot generate text through its configured API",
+            ));
+        }
+        request.use_ephemeral_codex_thread();
         let stream_request = request.clone();
-        let (_guard, cancel_rx) = self.register_text_generation(local_task_id.clone())?;
         let (notification_tx, mut notification_rx) = mpsc::unbounded_channel::<CodexNotification>();
         let mut turn_future = Box::pin(self.codex_app_server.run_turn_with_cancel(
             request,
             CodexAppServerTurnOptions {
-                notifications: Some(notification_tx),
+                notifications: emit_deltas.then_some(notification_tx),
                 cancellation: Some(cancel_rx),
                 ..CodexAppServerTurnOptions::default()
             },
@@ -134,7 +215,7 @@ impl RuntimeWorkRpcHandler {
             .map_err(|error| AppIpcError::new("model_transport_failed", error))?
             .outcome
         {
-            ExecutionOutcome::Completed { content } => Ok(json!({"content": content})),
+            ExecutionOutcome::Completed { content } => Ok(content),
             ExecutionOutcome::Failed { message } => {
                 Err(AppIpcError::new("model_request_failed", message))
             }
@@ -144,4 +225,137 @@ impl RuntimeWorkRpcHandler {
             )),
         }
     }
+
+    pub(super) fn text_generation_upstream(
+        &self,
+        config: &Value,
+        cloud_reference: Option<&Value>,
+    ) -> Result<Option<local_model_proxy::LocalModelProxyUpstream>, AppIpcError> {
+        let Some(format @ ("openai-responses" | "openai-chat-completions" | "anthropic-messages")) =
+            config["upstream_api_format"].as_str()
+        else {
+            return Ok(None);
+        };
+        let cloud_config;
+        let model_config = if let Some(reference) = cloud_reference {
+            let connection = self.require_runtime_connection()?;
+            let endpoint = crate::agents::runtime_capabilities::api_url(
+                &connection.backend_url,
+                "/api/runtime-work/llm-responses-proxy/responses",
+            )
+            .map_err(|error| AppIpcError::new("invalid_configuration", error))?;
+            cloud_config = json!({
+                "base_url": endpoint,
+                "request_url": endpoint,
+                "api_key": connection.auth_token,
+                "upstream_api_format": format,
+                "model_id": reference["name"],
+                "max_output_tokens": config["max_output_tokens"],
+                "default_headers": {
+                    "X-Wegent-Model-Type": reference["type"],
+                    "X-Wegent-Model-Namespace": reference["namespace"],
+                    "X-Wegent-Model-User-Id": reference["resource_user_id"].to_string(),
+                },
+            });
+            &cloud_config
+        } else if config["wework_model_kind"] == "model-interface" {
+            config
+        } else {
+            return Ok(None);
+        };
+        local_model_proxy::upstream_from_model_config(model_config)
+            .map_err(|error| AppIpcError::new("invalid_configuration", error))
+    }
+
+    /// A stateless Backend model request has no native Harness process or tool access.
+    pub(super) async fn complete_cloud_text(
+        &self,
+        model_ref: Value,
+        instructions: &str,
+        input: &Value,
+        source: &'static str,
+        timeout: Duration,
+    ) -> Result<String, AppIpcError> {
+        let connection = self.require_runtime_connection()?;
+        let url = crate::agents::runtime_capabilities::api_url(
+            &connection.backend_url,
+            "/api/model-runtime/responses",
+        )
+        .map_err(|error| AppIpcError::new("invalid_configuration", error))?;
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .map_err(|_| {
+                AppIpcError::new(
+                    "invalid_configuration",
+                    "Cannot configure the model connection",
+                )
+            })?;
+        let mut response = client
+            .post(url)
+            .bearer_auth(&connection.auth_token)
+            .timeout(timeout)
+            .json(&json!({
+                "model": model_ref["name"],
+                "model_ref": model_ref,
+                "instructions": instructions,
+                "input": input,
+                "stream": false,
+                "tools": [],
+                "metadata": {"source": source},
+            }))
+            .send()
+            .await
+            .map_err(text_transport_error)?;
+        if !response.status().is_success() {
+            return Err(AppIpcError::new(
+                "model_request_failed",
+                format!(
+                    "Text generation failed (HTTP {})",
+                    response.status().as_u16()
+                ),
+            ));
+        }
+        let mut body = Vec::new();
+        while let Some(chunk) = response.chunk().await.map_err(text_transport_error)? {
+            if chunk.len() > MAX_STATELESS_RESPONSE_BYTES - body.len() {
+                return Err(AppIpcError::new(
+                    "invalid_model_output",
+                    "Model response is too large",
+                ));
+            }
+            body.extend_from_slice(&chunk);
+        }
+        #[derive(serde::Deserialize)]
+        struct TextResponse {
+            output_text: String,
+        }
+        serde_json::from_slice::<TextResponse>(&body)
+            .map(|value| value.output_text)
+            .map_err(|_| AppIpcError::new("model_request_incomplete", "Model response has no text"))
+    }
+}
+
+fn text_transport_error(error: reqwest::Error) -> AppIpcError {
+    if error.is_timeout() {
+        AppIpcError::new("model_request_timeout", "Text generation timed out")
+    } else {
+        AppIpcError::new("model_request_failed", "Could not reach the selected model")
+    }
+}
+
+pub(super) fn cloud_text_model_reference(model_config: &Value) -> Option<Value> {
+    let headers = &model_config["default_headers"];
+    let model_type = headers["X-Wegent-Model-Type"].as_str()?;
+    if !matches!(model_type, "public" | "user" | "group") {
+        return None;
+    }
+    let name = string_field(model_config, "model_id")?;
+    let namespace = string_field(headers, "X-Wegent-Model-Namespace")?;
+    let owner_id = headers["X-Wegent-Model-User-Id"]
+        .as_str()?
+        .parse::<u64>()
+        .ok()?;
+    Some(json!({"name":name,"type":model_type,"namespace":namespace,"resource_user_id":owner_id}))
 }

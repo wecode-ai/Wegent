@@ -10,6 +10,7 @@ from typing import Any
 from pydantic import BaseModel, ConfigDict, Field
 
 MAX_ENCRYPTED_TRANSCRIPT_SEGMENT_BYTES = 256 * 1024 * 1024 + 33
+PORTABLE_TURN_FORMAT = "history-turn.v1.json.aes256gcm"
 
 
 class TranscriptSegmentRequest(BaseModel):
@@ -27,7 +28,7 @@ class TranscriptSegmentRequest(BaseModel):
         le=MAX_ENCRYPTED_TRANSCRIPT_SEGMENT_BYTES,
     )
     format: str = Field(
-        pattern=r"^codex-(delta|snapshot)\.v1\.tgz\.aes256gcm$",
+        pattern=r"^(codex-(delta|snapshot)\.v1\.tgz\.aes256gcm|history-turn\.v1\.json\.aes256gcm)$",
         max_length=32,
     )
 
@@ -35,6 +36,9 @@ class TranscriptSegmentRequest(BaseModel):
 class TranscriptSegmentCommitRequest(TranscriptSegmentRequest):
     turn_id: str = Field(alias="turnId", min_length=1, max_length=100)
     summary: dict[str, Any]
+    encrypted_preview: str | None = Field(
+        default=None, alias="encryptedPreview", min_length=1, max_length=768
+    )
 
 
 class TranscriptLeaseRequest(BaseModel):
@@ -75,6 +79,10 @@ class TranscriptLeaseResponse(BaseModel):
     fencing_token: int = Field(alias="fencingToken")
     expires_at: datetime = Field(alias="expiresAt")
     current_sequence: int = Field(alias="currentSequence")
+    portable_turn_format: str = Field(
+        default=PORTABLE_TURN_FORMAT, alias="portableTurnFormat"
+    )
+    portable_preview: bool = Field(default=True, alias="portablePreview")
 
 
 class TranscriptTurnResponse(BaseModel):

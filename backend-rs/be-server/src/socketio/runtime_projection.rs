@@ -18,8 +18,8 @@ use projection::lifecycle::Effects;
 #[cfg(test)]
 pub(super) use projection::verify_restored_activity_timestamp;
 pub(super) use projection::{
-    Projected, RuntimeIdentity, execution_for_runtime, lifecycle, open_accepted_activity,
-    owned_identity_ids, reload_execution,
+    Projected, RuntimeIdentity, execution_for_runtime, is_collaboration_member, lifecycle,
+    open_accepted_activity, owned_identity_ids, reload_execution,
 };
 
 pub(super) struct ProjectActivities;
@@ -62,8 +62,70 @@ pub(super) async fn project(
     )
     .await?;
     super::runtime_projection_metrics::record(effects.matched.as_ref(), identity);
+    if is_public_process_message(identity)
+        && let Some(execution) = effects.matched.as_ref()
+        && execution.executor_owner_user_id == Some(user_id)
+        && execution.runtime_device_id.as_deref() == Some(device_id)
+        && execution.runtime_task_id.as_deref() == Some(identity.runtime_task_id.as_str())
+        && let Some(project_id) = execution.cloud_project_id.as_deref()
+        && let Some(issue_id) = execution.loop_item_id.as_deref()
+    {
+        project_chat_snapshot::publish_transcript_change(
+            state, runtime, project_id, issue_id, user_id,
+        )
+        .await;
+    }
     deliver(effects, state, runtime).await;
     Ok(projected)
+}
+
+fn is_public_process_message(identity: &RuntimeIdentity<'_>) -> bool {
+    let block = &identity.payload["data"]["block"];
+    identity.event_name == "response.block.created"
+        && identity.payload["conversationContext"].is_null()
+        && block["type"] == "text"
+        && block["process_kind"] == "assistant_message"
+        && block["content"]
+            .as_str()
+            .is_some_and(|text| !text.trim().is_empty())
+}
+
+#[cfg(test)]
+mod transcript_change_tests {
+    use super::{RuntimeIdentity, is_public_process_message};
+    use serde_json::json;
+
+    #[test]
+    fn only_public_assistant_process_messages_trigger_a_transcript_read() {
+        let progress = json!({
+            "event": "response.block.created",
+            "payload": {
+                "taskId": "task-1",
+                "conversationContext": null,
+                "data": {"block": {
+                    "type": "text",
+                    "process_kind": "assistant_message",
+                    "content": "Checking the implementation"
+                }}
+            }
+        });
+        assert!(is_public_process_message(
+            &RuntimeIdentity::parse(&progress).unwrap()
+        ));
+        for (pointer, replacement) in [
+            ("/event", json!("response.block.updated")),
+            ("/payload/conversationContext", json!("private_discussion")),
+            ("/payload/data/block/type", json!("tool")),
+            ("/payload/data/block/process_kind", json!("reasoning")),
+            ("/payload/data/block/content", json!(" ")),
+        ] {
+            let mut event = progress.clone();
+            *event.pointer_mut(pointer).unwrap() = replacement;
+            assert!(!is_public_process_message(
+                &RuntimeIdentity::parse(&event).unwrap()
+            ));
+        }
+    }
 }
 
 pub(super) async fn write_back_execution_event(

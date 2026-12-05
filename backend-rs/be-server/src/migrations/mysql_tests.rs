@@ -17,9 +17,29 @@ mod historical;
 mod task_continuation;
 
 #[tokio::test]
+#[ignore = "requires disposable loopback MySQL; uses an isolated schema"]
+async fn issue_reply_projection_reauthorizes_the_exact_late_completion() -> Result<()> {
+    isolated(async |mysql| {
+        seed_collaboration(mysql).await?;
+        wegent_runtime_execution::runtime_projection::verify_public_reply(mysql).await
+    })
+    .await
+}
+
+#[tokio::test]
 #[ignore = "requires WEGENT_TEST_MYSQL_ADDRESS; creates and drops an isolated migration_test_* schema"]
 async fn fresh_schema_and_historical_upgrade_round_trip() -> Result<()> {
     isolated(verify).await
+}
+
+#[tokio::test]
+#[ignore = "requires WEGENT_TEST_MYSQL_ADDRESS; uses an isolated schema"]
+async fn personal_assistant_native_models_respect_account_device_bindings() -> Result<()> {
+    isolated(async |mysql| {
+        upgrade(mysql).await?;
+        crate::stand_in_account::verify_concurrent_initialization(mysql).await
+    })
+    .await
 }
 
 #[tokio::test]
@@ -118,7 +138,7 @@ async fn verify(mysql: &MysqlService) -> Result<()> {
     upgrade(mysql).await?;
     check(mysql).await?;
     let tables: Vec<Name> = mysql.fetch_all("SELECT CAST(TABLE_NAME AS CHAR) AS name FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE()", ()).await?;
-    assert_eq!(tables.len(), 50);
+    assert_eq!(tables.len(), 52);
     assert!(
         !tables
             .iter()
@@ -136,6 +156,8 @@ async fn verify(mysql: &MysqlService) -> Result<()> {
     check(mysql).await?;
     verify_initialization(mysql).await?;
     verify_permission_data(mysql).await?;
+    verify_project_coordination_source(mysql).await?;
+    crate::project_coordination::verify_scoped_native_page(mysql).await?;
     crate::socketio::issue_timestamp_tests::verify(mysql).await?;
     crate::socketio::project_chat_messages::verify_source_resolution(mysql).await?;
     crate::background_jobs::robot::verify_issue_activity_projection(mysql).await?;
@@ -143,6 +165,71 @@ async fn verify(mysql: &MysqlService) -> Result<()> {
     crate::socketio::verify_late_human_reply_projection(mysql).await?;
     crate::stand_in_issue_events::verify_mentions(mysql).await?;
     crate::stand_in_account::verify_concurrent_initialization(mysql).await?;
+    Ok(())
+}
+
+async fn verify_project_coordination_source(mysql: &MysqlService) -> Result<()> {
+    use crate::background_jobs::project::store;
+    use serde_json::json;
+    use wegent_backend_persistence::project_coordination_source::{
+        lock_watermark, read_page, record_batch, record_issue_change,
+    };
+
+    let (project, issue, start, comment) = mysql
+        .with_transaction(async |tx| {
+            let project = store::insert(tx, "project", json!({"name":"Source proof"})).await?;
+            let issue = store::insert(
+                tx,
+                "task",
+                json!({"cloud_project_id":project,"title":"Source Issue"}),
+            )
+            .await?;
+            let start = lock_watermark(tx, &project).await?;
+            let comment = store::insert(
+                tx,
+                "comment",
+                json!({"cloud_project_id":project,"loop_item_id":issue,"description":"Source comment"}),
+            )
+            .await?;
+            Ok((project, issue, start, comment))
+        })
+        .await?;
+    assert_eq!(start, 1);
+    let mut query = mysql;
+    let page = read_page(&mut query, &project, start).await?;
+    assert_eq!(page.len(), 1);
+    assert_eq!(page[0].source_kind, "comment");
+    assert_eq!(page[0].seq, 2);
+    assert_eq!(page[0].entity_id, comment);
+    assert_eq!(page[0].issue_id, issue);
+    assert!(!page[0].removed);
+    mysql
+        .with_transaction(async |tx| {
+            let keys = json!([
+                ["issue", issue, issue, 1],
+                ["chat_comment", "imported-comment", issue, 0]
+            ]);
+            record_batch(tx, &project, &keys.to_string(), 2).await
+        })
+        .await?;
+    let page = read_page(&mut query, &project, 2).await?;
+    assert_eq!(page.len(), 2);
+    assert_eq!(page[0].source_kind, "issue");
+    assert_eq!(page[0].entity_id, issue);
+    assert_eq!(page[0].seq, 3);
+    assert!(page[0].removed);
+    assert_eq!(page[1].source_kind, "chat_comment");
+    assert_eq!(page[1].entity_id, "imported-comment");
+    assert_eq!(page[1].issue_id, issue);
+    assert_eq!(page[1].seq, 4);
+    assert!(!page[1].removed);
+    mysql
+        .with_transaction(async |tx| record_issue_change(tx, Some(&project), Some(&issue)).await)
+        .await?;
+    let page = read_page(&mut query, &project, 4).await?;
+    assert_eq!(page.len(), 1);
+    assert_eq!(page[0].entity_id, issue);
+    assert!(page[0].removed, "late execution must preserve the archive");
     Ok(())
 }
 

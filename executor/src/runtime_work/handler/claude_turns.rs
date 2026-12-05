@@ -18,8 +18,12 @@ use crate::{
 };
 
 use super::*;
+pub(super) use protected_launch::{supports_protected_delegation, supports_protected_turn};
 
 mod approvals;
+mod hosted_commands;
+mod protected_launch;
+mod protected_state;
 pub(super) use approvals::PendingApproval;
 
 const CLOUD_MODEL_TYPES: [&str; 3] = ["public", "user", "group"];
@@ -54,12 +58,15 @@ impl TryFrom<&ConnectionConfig> for BackendSessionCredentials {
 }
 
 #[derive(Clone)]
-struct ClaudeRuntimeEventSink {
+pub(super) struct ShellRuntimeEventSink {
+    runtime: &'static str,
     handler: RuntimeWorkRpcHandler,
     local_task_id: String,
     execution_id: u64,
     request: ExecutionRequest,
     transcript: Arc<Mutex<TurnTranscript>>,
+    requires_task_link: bool,
+    permission_revision: Option<uuid::Uuid>,
 }
 
 #[derive(Default)]
@@ -107,7 +114,46 @@ impl TurnTranscript {
     }
 }
 
-impl EventSink for ClaudeRuntimeEventSink {
+impl ShellRuntimeEventSink {
+    pub(super) fn new(
+        handler: RuntimeWorkRpcHandler,
+        runtime: &'static str,
+        local_task_id: String,
+        execution_id: u64,
+        request: ExecutionRequest,
+    ) -> Self {
+        Self {
+            handler,
+            runtime,
+            local_task_id,
+            execution_id,
+            request,
+            transcript: Default::default(),
+            requires_task_link: false,
+            permission_revision: Some(uuid::Uuid::nil()),
+        }
+    }
+
+    pub(super) fn with_task_permission_revision(mut self, revision: uuid::Uuid) -> Self {
+        self.requires_task_link = true;
+        self.permission_revision = Some(revision);
+        self
+    }
+
+    fn emit(&self, event_type: &str, data: Value) {
+        super::super::events::emit_shell_response_event(
+            &self.handler.event_tx,
+            &self.handler.device_id,
+            self.runtime,
+            event_type,
+            &self.local_task_id,
+            &self.request,
+            data,
+        );
+    }
+}
+
+impl EventSink for ShellRuntimeEventSink {
     type SendFuture = Ready<Result<(), String>>;
 
     fn send(&self, event: EventEnvelope) -> Self::SendFuture {
@@ -127,12 +173,7 @@ impl EventSink for ClaudeRuntimeEventSink {
         if let Ok(mut transcript) = self.transcript.lock() {
             transcript.record(&event);
         }
-        self.handler.emit_claude_runtime_event(
-            &self.local_task_id,
-            &self.request,
-            event.event_type.as_str(),
-            event.data,
-        );
+        self.emit(event.event_type.as_str(), event.data);
         ready(Ok(()))
     }
 }
@@ -207,30 +248,30 @@ impl RuntimeWorkRpcHandler {
         cleared
     }
 
-    pub(super) fn prepare_claude_send(
+    pub(super) fn record_shell_user_message(
         &self,
         local_task_id: &str,
         workspace_path: &str,
         request: &ExecutionRequest,
         payload: &Value,
     ) {
-        let user_message = cached_user_message(local_task_id, request, payload);
+        let mut user_message = cached_user_message(local_task_id, request, payload);
+        if let Some(message) = user_message.as_mut() {
+            message["turnId"] = json!(request.subtask_id);
+        }
         let presentation = user_message_presentation(payload);
-        self.store.update_task(local_task_id, |link| {
-            if let Some(message) = user_message.clone() {
-                append_runtime_handle_message(&mut link.runtime_handle, message);
-            }
-            if let Some(presentation) = presentation.clone() {
-                append_runtime_handle_user_message_presentation(
-                    &mut link.runtime_handle,
-                    presentation,
-                );
-            }
-            link.workspace_path = workspace_path.to_owned();
-            link.ephemeral = link.ephemeral || request.ephemeral;
-            link.updated_at = now_ms();
-            set_runtime_handle_model_selection(&mut link.runtime_handle, payload);
-        });
+        self.store.record_shell_message(
+            local_task_id,
+            &request.subtask_id,
+            user_message,
+            presentation,
+            |link| {
+                link.workspace_path = workspace_path.to_owned();
+                link.ephemeral = link.ephemeral || request.ephemeral;
+                link.updated_at = now_ms();
+                set_runtime_handle_model_selection(&mut link.runtime_handle, payload);
+            },
+        );
     }
 
     pub(super) fn prepare_claude_shell(
@@ -238,12 +279,16 @@ impl RuntimeWorkRpcHandler {
         local_task_id: String,
         mut request: ExecutionRequest,
         restore_startup: Option<Arc<RestoreStartupGate>>,
+        requires_task_link: bool,
+        permission_revision: Option<uuid::Uuid>,
         delivered_policy: Option<Value>,
     ) -> Option<PreparedShell<'_>> {
         let owner = ReservationOwner::from_request(&request);
+        let protected = request.stand_in_task_permissions.is_some();
         let delivered_policy = apply_claude_stand_in_policy_update(&mut request)
             .then_some(delivered_policy)
             .flatten();
+        // Claude does not deliver Codex additionalContext fragments as turn input.
         if let Some(snapshot) = request.extra.get_mut("standInDeliveryContext") {
             snapshot["ghostVersion"] = Value::Null;
         }
@@ -270,9 +315,12 @@ impl RuntimeWorkRpcHandler {
                 return None;
             }
         };
-        if let Err(message) =
+        let model_route = if protected {
+            prepare_protected_claude_model_route(&mut request, backend_credentials.as_ref())
+        } else {
             prepare_claude_cloud_model_route(&mut request, backend_credentials.as_ref())
-        {
+        };
+        if let Err(message) = model_route {
             self.fail_local_task_execution_start(
                 &local_task_id,
                 &AppIpcError::new("invalid_model_configuration", message),
@@ -280,7 +328,7 @@ impl RuntimeWorkRpcHandler {
             );
             return None;
         }
-        let (mut request, model_proxy_token) = match prepare_claude_model_proxy(request) {
+        let (mut request, model_proxy) = match prepare_claude_model_proxy(request) {
             Ok(prepared) => prepared,
             Err(message) => {
                 self.fail_local_task_execution_start(
@@ -303,7 +351,7 @@ impl RuntimeWorkRpcHandler {
             command,
             ReservationOwner::from_request(&request),
             None,
-            move |execution_id, cancel_rx, guard| {
+            move |execution_id, mut cancel_rx, guard| {
                 if let Some(restore_startup) = restore_startup.as_ref() {
                     self.schedule_restore_startup_timeout(
                         local_task_id.clone(),
@@ -314,28 +362,28 @@ impl RuntimeWorkRpcHandler {
                 let handler = self.clone();
                 async move {
                     let completion = guard;
-                    handler.recall_stand_in_context(&mut request).await;
-                    let approval_required =
-                        crate::runtime_work::stand_in_requires_confirmation(&request);
-                    request
-                        .extra
-                        .insert("claude_tool_approval".into(), json!(approval_required));
+                    if !protected {
+                        handler.recall_stand_in_context(&mut request).await;
+                        let approval_required =
+                            crate::runtime_work::stand_in_requires_confirmation(&request);
+                        request
+                            .extra
+                            .insert("claude_tool_approval".into(), json!(approval_required));
+                    }
                     let model = string_field(&request.model_config, "model_id").unwrap_or_default();
                     let builder =
                         ResponsesEventBuilder::new(&request.task_id, &request.subtask_id, model);
-                    let transcript = Arc::new(Mutex::new(TurnTranscript::default()));
-                    let sink = ClaudeRuntimeEventSink {
-                        handler: handler.clone(),
-                        local_task_id: local_task_id.clone(),
+                    let mut sink = ShellRuntimeEventSink::new(
+                        handler.clone(),
+                        "claude_code",
+                        local_task_id.clone(),
                         execution_id,
-                        request: request.clone(),
-                        transcript: Arc::clone(&transcript),
-                    };
+                        request.clone(),
+                    );
+                    sink.requires_task_link = requires_task_link;
+                    sink.permission_revision = permission_revision;
                     if let Some(restore_startup) = restore_startup.as_ref() {
                         if !restore_startup.try_activate() {
-                            if let Some(token) = model_proxy_token.as_deref() {
-                                local_model_proxy::unregister_harness(token);
-                            }
                             return;
                         }
                         log_executor_event(
@@ -344,12 +392,11 @@ impl RuntimeWorkRpcHandler {
                         );
                     }
                     if !handler.is_current_local_task_execution(&local_task_id, execution_id) {
-                        if let Some(token) = model_proxy_token.as_deref() {
-                            local_model_proxy::unregister_harness(token);
-                        }
                         return;
                     }
-                    let mut authorization = if request
+                    let mut authorization = if protected {
+                        Ok(())
+                    } else if request
                         .extra
                         .get("origin")
                         .is_some_and(|origin| origin["type"] == "project_assessment")
@@ -379,9 +426,6 @@ impl RuntimeWorkRpcHandler {
                     };
                     if matches!(authorization.as_ref(),Err(error) if error==crate::agents::AUTOMATIC_INPUT_WAITING_FOR_HUMAN)
                     {
-                        if let Some(token) = model_proxy_token.as_deref() {
-                            local_model_proxy::unregister_harness(token);
-                        }
                         match handler
                             .defer_automatic_input(&local_task_id, &request, execution_id)
                             .await
@@ -397,7 +441,7 @@ impl RuntimeWorkRpcHandler {
                     let _ = sink
                         .send(builder.response_created(Some("ClaudeCode")))
                         .await;
-                    let mut lifecycle = if authorization.is_ok() {
+                    let mut lifecycle = if authorization.is_ok() && !protected {
                         handler.begin_lifecycle_hooks(&request, &local_task_id, "ClaudeCode")
                     } else {
                         None
@@ -405,6 +449,30 @@ impl RuntimeWorkRpcHandler {
                     if let Some(hooks) = lifecycle.as_mut() {
                         hooks.started(&local_task_id, &request.subtask_id);
                     }
+                    if authorization.is_ok()
+                        && !matches!(
+                            cancel_rx.try_recv(),
+                            Err(oneshot::error::TryRecvError::Empty)
+                        )
+                    {
+                        authorization = Err(CODEX_APP_SERVER_TURN_CANCELLED.to_owned());
+                    }
+                    let native_session = (!protected)
+                        .then(|| crate::agent_session::resumed_session_id(&request))
+                        .flatten();
+                    if !protected
+                        && authorization.is_ok()
+                        && handler
+                            .deliver_portable_shell_input(
+                                &local_task_id,
+                                &request.subtask_id,
+                                native_session.as_deref(),
+                            )
+                            .is_err()
+                    {
+                        authorization = Err("Could not record Claude input provenance".to_owned());
+                    }
+                    let mut protected_session = None;
                     let outcome = match authorization {
                         Err(message) if message == CODEX_APP_SERVER_TURN_CANCELLED => {
                             ExecutionOutcome::Cancelled {
@@ -412,6 +480,22 @@ impl RuntimeWorkRpcHandler {
                             }
                         }
                         Err(message) => ExecutionOutcome::Failed { message },
+                        Ok(()) if protected => match model_proxy.as_ref() {
+                            Some(proxy) => match sink
+                                .run_protected_claude(proxy, builder.clone(), cancel_rx)
+                                .await
+                            {
+                                Ok(result) => {
+                                    protected_session = result.native_session;
+                                    result.outcome
+                                }
+                                Err(message) => ExecutionOutcome::Failed { message },
+                            },
+                            None => ExecutionOutcome::Failed {
+                                message: "Protected Claude Code requires an authorized model proxy"
+                                    .into(),
+                            },
+                        },
                         Ok(()) => {
                             let shell = crate::runner::EngineTurn {
                                 engine: handler.claude_process_engine.clone(),
@@ -428,6 +512,7 @@ impl RuntimeWorkRpcHandler {
                             .await
                         }
                     };
+                    drop(model_proxy);
                     if matches!(
                         outcome,
                         ExecutionOutcome::Completed { .. }
@@ -441,7 +526,13 @@ impl RuntimeWorkRpcHandler {
                         handler.event_goal_admission_failed(&local_task_id, &request);
                     }
 
-                    let session = crate::agent_session::saved_executor_session(&request);
+                    let session = if protected {
+                        protected_session
+                            .as_ref()
+                            .map(|id| json!({"agent":"ClaudeCode","sessionId":id}))
+                    } else {
+                        crate::agent_session::saved_executor_session(&request)
+                    };
                     if let Some(hooks) = lifecycle.as_mut() {
                         if let Some(session_id) = session
                             .as_ref()
@@ -451,19 +542,56 @@ impl RuntimeWorkRpcHandler {
                         }
                         hooks.finish(super::hooks::lifecycle_status(&outcome));
                     }
-                    completion.settle(command_journal::CommandState::from_execution(&outcome));
+                    let actual_session = session
+                        .as_ref()
+                        .and_then(|session| session["sessionId"].as_str());
+                    if let Some(actual) = actual_session.filter(|_| !protected) {
+                        let _ = handler.store.bind_initial_portable_session(
+                            &local_task_id,
+                            &request.subtask_id,
+                            actual,
+                        );
+                    }
+                    if !protected
+                        && matches!(outcome, ExecutionOutcome::Completed { .. })
+                        && native_session.as_deref() != actual_session
+                    {
+                        let _ = handler.store.deliver_portable_continuation(
+                            &local_task_id,
+                            &request.subtask_id,
+                            None,
+                            None,
+                        );
+                    }
                     if let Some(session) = session {
-                        handler.store.update_task(&local_task_id, |link| {
-                            link.runtime_handle["executorSession"] = session;
-                        });
+                        handler.with_current_local_task_execution(
+                            &local_task_id,
+                            execution_id,
+                            || {
+                                handler.store.update_task_metadata(&local_task_id, |link| {
+                                    if !super::personal_pipeline::current_pipeline_stage(
+                                        link, &request,
+                                    ) {
+                                        return;
+                                    }
+                                    if let Some(id) = protected_session.as_ref() {
+                                        link.runtime_handle
+                                            [protected_launch::PROTECTED_CLAUDE_SESSION] =
+                                            json!(id);
+                                    }
+                                    super::personal_pipeline::update_claude_stage_session(
+                                        link,
+                                        &request,
+                                        session.clone(),
+                                    );
+                                });
+                            },
+                        );
                     }
                     let blocks = sink.finish_transcript();
                     handler
-                        .finish_claude_outcome(&sink, &builder, outcome, blocks)
+                        .finish_shell_outcome(&sink, &builder, outcome, blocks, &completion)
                         .await;
-                    if let Some(token) = model_proxy_token {
-                        local_model_proxy::unregister_harness(&token);
-                    }
                     if let Some(restore_startup) = restore_startup.as_ref() {
                         restore_startup.finish();
                     }
@@ -472,29 +600,55 @@ impl RuntimeWorkRpcHandler {
         ))
     }
 
-    async fn finish_claude_outcome(
+    pub(super) async fn finish_shell_outcome(
         &self,
-        sink: &ClaudeRuntimeEventSink,
+        sink: &ShellRuntimeEventSink,
         builder: &ResponsesEventBuilder,
         outcome: ExecutionOutcome,
         blocks: Vec<Value>,
+        completion: &ScheduledTurnGuard,
     ) {
         let id = &sink.local_task_id;
-        if !self.is_current_local_task_execution(id, sink.execution_id) {
-            return;
-        }
         let request = &sink.request;
         let Some(settlement) = TurnSettlement::from_outcome(Ok(&outcome)) else {
             return;
         };
-        let published = self.store.update_task_without_snapshot(id, |link| {
-            settlement.project_assistant_message(link, request, blocks);
+        let timestamp = now_ms();
+        let mut message = settlement.assistant_message(id, request, blocks, timestamp);
+        if sink.runtime == "acp" {
+            // ACP emits this entire reply under one item ID, including stream deltas.
+            message["assistantItemId"] = json!(builder.output_item_id());
+        }
+        use super::super::store::PortableTurnStatus;
+        let terminal_status = match &outcome {
+            ExecutionOutcome::Completed { .. } => Some(PortableTurnStatus::Completed),
+            ExecutionOutcome::Failed { .. } => Some(PortableTurnStatus::Failed),
+            ExecutionOutcome::Cancelled { .. } => Some(PortableTurnStatus::Cancelled),
+            _ => None,
+        };
+        let recorded = self.with_current_local_task_execution(id, sink.execution_id, || {
+            self.store.record_shell_outcome_if(
+                id,
+                &request.subtask_id,
+                message,
+                timestamp,
+                terminal_status,
+                |link| super::personal_pipeline::current_pipeline_stage(link, request),
+            )
         });
-        if published.is_some()
+        let Some(recorded) = recorded else {
+            return;
+        };
+        if recorded.is_none() && (sink.requires_task_link || sink.runtime == "acp") {
+            self.finish_local_task_execution(id, sink.execution_id);
+            return;
+        }
+        if recorded.is_some()
             && matches!(&outcome, ExecutionOutcome::Completed {content} if !content.trim().is_empty())
         {
             self.record_conversation_output(request, id, json!(request.subtask_id));
         }
+        completion.settle(command_journal::CommandState::from_execution(&outcome));
         if self.settle_personal_pipeline(id, request, &outcome) {
             if let ExecutionOutcome::WaitingForUserInput { stop_reason } = &outcome {
                 let _ = sink
@@ -504,7 +658,8 @@ impl RuntimeWorkRpcHandler {
             self.finish_local_task_execution(id, sink.execution_id);
             return;
         }
-        if matches!(outcome, ExecutionOutcome::Completed { .. })
+        if sink.runtime == "claude_code"
+            && matches!(outcome, ExecutionOutcome::Completed { .. })
             && is_claude_goal_invocation(request)
         {
             if let Some(goal) = self.complete_claude_goal(id) {
@@ -523,7 +678,7 @@ impl RuntimeWorkRpcHandler {
         let settled = if cancelled {
             self.settle_cancelled_local_task_execution(id, sink.execution_id)
         } else {
-            self.finish_local_task(id, sink.execution_id, None, settlement.status)
+            self.finish_local_shell_task(id, sink.execution_id, settlement.status)
         };
         if settled {
             settlement.deliver(self, id, request);
@@ -683,35 +838,32 @@ fn apply_claude_stand_in_policy_update(request: &mut ExecutionRequest) -> bool {
 
 fn prepare_claude_model_proxy(
     mut request: ExecutionRequest,
-) -> Result<(ExecutionRequest, Option<String>), String> {
+) -> Result<
+    (
+        ExecutionRequest,
+        Option<local_model_proxy::HarnessTurnListener>,
+    ),
+    String,
+> {
     let Some(upstream) = local_model_proxy::upstream_from_model_config(&request.model_config)?
     else {
         return Ok((request, None));
     };
-    let Some(loopback) = executor_loopback_base_url() else {
-        return Ok((request, None));
-    };
-    let token = local_model_proxy::register_harness(
-        &format!("claude-runtime:{}:{}", request.task_id, request.subtask_id),
-        upstream,
-    );
     let Some(model_config) = request.model_config.as_object_mut() else {
-        local_model_proxy::unregister_harness(&token);
         return Ok((request, None));
     };
+    let proxy = local_model_proxy::HarnessTurnListener::bind(upstream)
+        .map_err(|error| format!("Could not open Claude model proxy: {error}"))?;
     model_config.insert(
         "base_url".to_owned(),
-        Value::String(format!("{loopback}/v1/harness-router/{token}")),
+        Value::String(proxy.base_url().to_owned()),
     );
     model_config.insert(
         "api_key".to_owned(),
         Value::String(local_model_proxy::API_KEY.to_owned()),
     );
-    apply_claude_proxy_environment(
-        model_config,
-        &format!("{loopback}/v1/harness-router/{token}"),
-    );
-    Ok((request, Some(token)))
+    apply_claude_proxy_environment(model_config, proxy.base_url());
+    Ok((request, Some(proxy)))
 }
 
 fn apply_claude_proxy_environment(model_config: &mut serde_json::Map<String, Value>, url: &str) {
@@ -852,6 +1004,22 @@ fn prepare_claude_cloud_model_route(
             "X-Wegent-Upstream-Header-wecode-session-id".to_owned(),
             Value::String(task_id.to_owned()),
         );
+    }
+    Ok(())
+}
+
+fn prepare_protected_claude_model_route(
+    request: &mut ExecutionRequest,
+    backend_credentials: Option<&BackendSessionCredentials>,
+) -> Result<(), String> {
+    let credentials =
+        backend_credentials.ok_or("Protected Claude Code requires an authorized cloud model")?;
+    // Only the Backend-selected model may receive the Backend session token.
+    // Raw request routing fields never participate in this protected route.
+    request.model_config = json!({});
+    prepare_claude_cloud_model_route(request, Some(credentials))?;
+    if request.model_config["model_id"].as_str().is_none() {
+        return Err("Protected Claude Code requires an authorized cloud model".into());
     }
     Ok(())
 }

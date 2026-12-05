@@ -173,10 +173,51 @@ fn immutable_prewarmed_package_is_reused_without_network() {
             "cached",
             Some(&reference),
             "http://127.0.0.1:1",
+            false,
         ))
         .unwrap();
     assert!(result.success);
     assert!(result.installed.is_some());
+    let unauthenticated = SkillDeploymentPlan {
+        auth_token: String::new(),
+        ..plan.clone()
+    };
+    let client = reqwest::Client::new();
+    let cached = runtime
+        .block_on(download_skill(
+            &client,
+            &unauthenticated,
+            "cached",
+            Some(&reference),
+            "http://127.0.0.1:1",
+            true,
+        ))
+        .unwrap();
+    assert!(cached.installed.is_some());
+    assert!(
+        runtime
+            .block_on(download_skill(
+                &client,
+                &unauthenticated,
+                "cached",
+                None,
+                "http://127.0.0.1:1",
+                true,
+            ))
+            .is_err()
+    );
+    assert!(
+        runtime
+            .block_on(download_skill(
+                &client,
+                &unauthenticated,
+                "cached",
+                Some(&reference),
+                "http://127.0.0.1:1",
+                false,
+            ))
+            .is_err()
+    );
     assert!(!root.path().join("agents").exists());
 }
 

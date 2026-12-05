@@ -176,7 +176,7 @@ impl RuntimeWorkRpcHandler {
                         || !wait(turn)
                             .is_some_and(|wait| wait.recovery.turn_id == target.recovery.turn_id)
                 });
-                (previous, scheduler.queued_turns.clone())
+                (previous, scheduler.queued_turns.snapshot())
             };
             if let Err(error) = handler
                 .persist_turn_queue(queued, Some(&previous), &[])
@@ -367,7 +367,7 @@ impl RuntimeWorkRpcHandler {
             .lock()
             .expect("turn scheduler poisoned")
             .queued_turns
-            .clone();
+            .snapshot();
         if let Err(error) = self.persist_turn_queue(queued, Some(&previous), &[]).await {
             *self.turn_scheduler.lock().expect("turn scheduler poisoned") = previous;
             if let Some(goal) = previous_goal {
@@ -787,7 +787,7 @@ impl RuntimeWorkRpcHandler {
                 .map(|position| {
                     let previous = scheduler.clone();
                     scheduler.queued_turns.remove(position);
-                    (previous, scheduler.queued_turns.clone())
+                    (previous, scheduler.queued_turns.snapshot())
                 })
         };
         if let Some((previous, queued)) = parked_again {

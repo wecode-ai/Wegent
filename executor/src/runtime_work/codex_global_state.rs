@@ -4,33 +4,23 @@
 
 use std::{
     collections::{HashMap, HashSet},
-    env, fs,
-    io::Write,
-    path::{Path, PathBuf},
-    sync::{
-        atomic::{AtomicBool, Ordering},
-        Mutex, OnceLock, RwLock,
-    },
-    thread,
-    time::{Duration, SystemTime},
+    path::PathBuf,
+    sync::{Arc, OnceLock, RwLock},
 };
-
-#[cfg(target_os = "macos")]
-use std::process::{Command, Stdio};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 
 use super::{
     remote_projects::{remote_project_items, upsert_remote_project_payload},
-    store::runtime_work_dir,
-    util::{normalize_workspace_path, now_ms, path_is_within, workspace_label},
+    util::{normalize_workspace_path, now_ms, workspace_label},
 };
 
 pub(crate) use super::remote_projects::CodexGlobalRemoteProject;
 
 use wegent_runtime_logging::project_index_diagnostics as diagnostics;
 mod migration;
+mod project_state_store;
 pub use migration::run_project_state_query;
 
 const CODEX_GLOBAL_STATE_FILENAME: &str = ".codex-global-state.json";
@@ -64,10 +54,6 @@ const OPLOG_KIND_ACTIVATE_PROJECT: &str = "activate_project";
 const OPLOG_KIND_PROJECT_APPEARANCE: &str = "project_appearance";
 const OPLOG_KIND_REORDER_THREAD: &str = "reorder_thread";
 const OPLOG_KIND_PIN_THREAD: &str = "pin_thread";
-const OPLOG_FLUSH_POLL_INTERVAL: Duration = Duration::from_secs(3);
-
-static CODEX_GLOBAL_STATE_OPLOG_FLUSH_WATCHER_RUNNING: AtomicBool = AtomicBool::new(false);
-
 fn is_false(value: &bool) -> bool {
     !*value
 }
@@ -90,32 +76,51 @@ pub(crate) struct CodexGlobalProject {
     pub ai_settings: Option<Value>,
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Default)]
 pub(crate) struct CodexGlobalProjectIndex {
     projects: Vec<CodexGlobalProject>,
     projects_by_key: HashMap<String, usize>,
+    projects_by_root: HashMap<String, usize>,
     projectless_thread_ids: HashSet<String>,
     thread_workspace_root_hints: HashMap<String, String>,
     thread_project_assignments: HashMap<String, String>,
-    pinned_thread_ids: Vec<String>,
-    project_thread_orders: HashMap<String, Vec<String>>,
+    pinned_thread_ids: IndexedOrder,
+    project_thread_orders: HashMap<String, IndexedOrder>,
     project_state_loaded: bool,
+}
+
+#[derive(Debug, Default)]
+struct IndexedOrder {
+    positions: HashMap<String, usize>,
+    len: usize,
+}
+
+impl IndexedOrder {
+    fn from_payload(value: Option<&Value>) -> Self {
+        let ids = text_list(value);
+        let len = ids.len();
+        let mut positions = HashMap::with_capacity(len);
+        for (index, id) in ids.into_iter().enumerate() {
+            positions.entry(id).or_insert(index);
+        }
+        Self { positions, len }
+    }
+
+    fn position(&self, id: &str) -> Option<usize> {
+        self.positions.get(id).copied()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct CodexGlobalProjectSourceSignature {
     state_path: PathBuf,
-    state_modified: Option<SystemTime>,
-    state_len: Option<u64>,
-    oplog_path: PathBuf,
-    oplog_modified: Option<SystemTime>,
-    oplog_len: Option<u64>,
+    version: Option<project_state_store::StateVersion>,
 }
 
 #[derive(Clone, Default)]
 struct CodexGlobalProjectCache {
     signature: Option<CodexGlobalProjectSourceSignature>,
-    index: CodexGlobalProjectIndex,
+    index: Arc<CodexGlobalProjectIndex>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -195,15 +200,8 @@ impl CodexGlobalProjectIndex {
         index_from_payload(payload)
     }
 
-    pub fn load() -> Self {
+    pub fn load() -> Arc<Self> {
         let _stage = diagnostics::Stage::start("load");
-        // Reads overlay durable pending records without waiting for the GUI probe.
-        // Explicit force-flush mode retains its synchronous write contract.
-        if env::var_os("WEGENT_FORCE_CODEX_GLOBAL_STATE_OPLOG_FLUSH").is_some() {
-            flush_or_watch_codex_global_state_oplog();
-        } else {
-            start_codex_global_state_oplog_flush_watcher();
-        }
         cached_codex_global_project_index()
     }
 
@@ -231,19 +229,26 @@ impl CodexGlobalProjectIndex {
 
     pub fn project_for_path(&self, workspace_path: &str) -> Option<&CodexGlobalProject> {
         let normalized = normalize_workspace_path(workspace_path);
-        self.projects
-            .iter()
-            .filter_map(|project| {
-                project
-                    .roots
-                    .iter()
-                    .filter(|root| path_is_within(root, &normalized))
-                    .map(String::len)
-                    .max()
-                    .map(|root_len| (project, root_len))
-            })
-            .max_by_key(|(project, root_len)| (project.remote_host_id.is_none(), *root_len))
-            .map(|(project, _)| project)
+        let path = normalized.trim_end_matches(['/', '\\']);
+        let roots = std::iter::once(path).chain(
+            path.rmatch_indices(['/', '\\'])
+                .map(|(index, _)| path[..index].trim_end_matches(['/', '\\'])),
+        );
+        let mut remote = None;
+        for root in roots {
+            let Some(project) = self
+                .projects_by_root
+                .get(root)
+                .map(|index| &self.projects[*index])
+            else {
+                continue;
+            };
+            if project.remote_host_id.is_none() {
+                return Some(project);
+            }
+            remote.get_or_insert(project);
+        }
+        remote
     }
 
     pub fn project_for_thread(
@@ -270,9 +275,7 @@ impl CodexGlobalProjectIndex {
     }
 
     pub fn pinned_thread_order(&self, thread_id: &str) -> Option<usize> {
-        self.pinned_thread_ids
-            .iter()
-            .position(|value| value == thread_id)
+        self.pinned_thread_ids.position(thread_id)
     }
 
     pub fn has_manual_thread_order(&self, project_key: &str) -> bool {
@@ -282,17 +285,14 @@ impl CodexGlobalProjectIndex {
     pub fn is_thread_in_manual_order(&self, project_key: &str, thread_id: &str) -> bool {
         self.project_thread_orders
             .get(project_key)
-            .is_some_and(|order| order.iter().any(|value| value == thread_id))
+            .is_some_and(|order| order.position(thread_id).is_some())
     }
 
     pub fn thread_sort_order(&self, project_key: &str, thread_id: &str, fallback: usize) -> usize {
         let Some(order) = self.project_thread_orders.get(project_key) else {
             return fallback;
         };
-        order
-            .iter()
-            .position(|value| value == thread_id)
-            .unwrap_or(order.len() + fallback)
+        order.position(thread_id).unwrap_or(order.len + fallback)
     }
 
     pub fn sidebar_project_key_for_thread(&self, thread_id: &str) -> Option<&str> {
@@ -406,14 +406,12 @@ pub(crate) fn sync_codex_global_remote_projects(
     if remote_projects.is_empty() {
         return Ok(());
     }
-    append_codex_global_state_op_record(&CodexGlobalStateOplogRecord {
+    apply_project_state_record(&CodexGlobalStateOplogRecord {
         kind: OPLOG_KIND_UPSERT_REMOTE_PROJECTS.to_owned(),
         remote_projects,
         updated_at: now_ms(),
         ..Default::default()
     })?;
-    flush_or_watch_codex_global_state_oplog();
-    refresh_codex_global_project_cache();
     Ok(())
 }
 
@@ -486,9 +484,7 @@ fn record_sidebar_op(record: CodexGlobalStateOplogRecord) -> Result<(), String> 
     if record.project_key.is_none() && record.thread_id.is_none() {
         return Err("projectKey or threadId is required".to_owned());
     }
-    append_codex_global_state_op_record(&record)?;
-    flush_or_watch_codex_global_state_oplog();
-    refresh_codex_global_project_cache();
+    apply_project_state_record(&record)?;
     Ok(())
 }
 
@@ -522,7 +518,7 @@ pub(crate) fn upsert_codex_global_local_project(
     }
     let clear_default_project_space = default_project_space.as_ref().is_some_and(Value::is_null);
     let clear_ai_settings = ai_settings.as_ref().is_some_and(Value::is_null);
-    append_codex_global_state_op_record(&CodexGlobalStateOplogRecord {
+    apply_project_state_record(&CodexGlobalStateOplogRecord {
         kind: OPLOG_KIND_UPSERT_LOCAL_PROJECT.to_owned(),
         workspace_path: roots[0].clone(),
         project_key: Some(project_key.clone()),
@@ -535,8 +531,6 @@ pub(crate) fn upsert_codex_global_local_project(
         updated_at: now_ms(),
         ..Default::default()
     })?;
-    flush_or_watch_codex_global_state_oplog();
-    refresh_codex_global_project_cache();
     CodexGlobalProjectIndex::load()
         .project_for_key(&project_key)
         .cloned()
@@ -558,72 +552,83 @@ pub(crate) fn register_codex_global_thread_workspace_root(
         return Ok(None);
     }
 
-    // Keep the existing write-side flush ordering before updating official state.
-    flush_or_watch_codex_global_state_oplog();
     let project_index = CodexGlobalProjectIndex::load();
     // Only a newly created thread can replace a stale projectless marker.
     if !is_new_thread && project_index.is_projectless_thread(thread_id) {
         return Ok(None);
     }
-    let state_path = codex_global_state_path();
-    let mut payload = read_state_payload(&state_path).unwrap_or_default();
-    // Resuming a session must preserve later sidebar moves, including pending operations.
-    let project_key = project_index
-        .sidebar_project_key_for_thread(thread_id)
-        .and_then(clean_text)
-        .or_else(|| project_key.and_then(clean_text));
-    let workspace_root = project_key
-        .as_deref()
-        .and_then(|key| project_index.project_for_key(key))
-        .or_else(|| project_index.project_for_path(&normalized_workspace))
-        .map(|project| project.workspace_path.clone())
-        .unwrap_or(normalized_workspace);
-
-    let mut hints = payload
-        .get(THREAD_WORKSPACE_ROOT_HINTS_KEY)
-        .and_then(Value::as_object)
-        .cloned()
-        .unwrap_or_default();
-    let existing_hint_matches = hints
-        .get(thread_id)
-        .and_then(Value::as_str)
-        .map(normalize_workspace_path)
-        .is_some_and(|hint| hint == workspace_root);
-    let projectless_ids = text_list(payload.get(PROJECTLESS_THREAD_IDS_KEY));
-    let was_projectless = projectless_ids.iter().any(|value| value == thread_id);
-    let existing_assignment_matches = project_key.as_deref().is_none_or(|project_key| {
-        payload
-            .get(THREAD_PROJECT_ASSIGNMENTS_KEY)
-            .and_then(Value::as_object)
-            .and_then(|assignments| assignments.get(thread_id))
-            .and_then(|assignment| assignment.get("projectId"))
-            .and_then(clean_string)
-            .as_deref()
-            == Some(project_key)
-    });
-    if existing_hint_matches && existing_assignment_matches && !was_projectless {
+    let resolve_root = |project_key: Option<&str>| {
+        project_key
+            .and_then(|key| project_index.project_for_key(key))
+            .or_else(|| project_index.project_for_path(&normalized_workspace))
+            .map(|project| project.workspace_path.as_str())
+            .unwrap_or(&normalized_workspace)
+    };
+    let current_project_key = project_index.sidebar_project_key_for_thread(thread_id);
+    if project_index.thread_workspace_hint(thread_id)
+        == Some(resolve_root(current_project_key.or(project_key)))
+        && (project_key.is_none() || current_project_key.is_some())
+        && !project_index.is_projectless_thread(thread_id)
+    {
         return Ok(None);
     }
 
-    if let Some(project_key) = project_key {
-        let assignments = payload
-            .entry(THREAD_PROJECT_ASSIGNMENTS_KEY.to_owned())
+    project_state_store::update(|payload| {
+        let was_projectless = payload
+            .get(PROJECTLESS_THREAD_IDS_KEY)
+            .and_then(Value::as_array)
+            .is_some_and(|ids| {
+                ids.iter()
+                    .any(|id| id.as_str().is_some_and(|id| id.trim() == thread_id))
+            });
+        if was_projectless && !is_new_thread {
+            return Ok((None, false));
+        }
+        // A concurrent sidebar move takes precedence over the turn's initial project.
+        let existing_key = payload
+            .get(THREAD_PROJECT_ASSIGNMENTS_KEY)
+            .and_then(|assignments| assignments.get(thread_id))
+            .and_then(|assignment| assignment.get("projectId"))
+            .and_then(clean_string);
+        let project_key = existing_key
+            .as_deref()
+            .or_else(|| project_key.map(str::trim).filter(|key| !key.is_empty()));
+        let workspace_root = resolve_root(project_key);
+        let hints = payload
+            .entry(THREAD_WORKSPACE_ROOT_HINTS_KEY.to_owned())
             .or_insert_with(|| Value::Object(Map::new()));
-        let Some(assignments) = assignments.as_object_mut() else {
-            return Err("thread-project-assignments must be an object".to_owned());
+        let Some(hints) = hints.as_object_mut() else {
+            return Err("Thread workspace hints must be an object".to_owned());
         };
-        assignments.insert(thread_id.to_owned(), json!({"projectId": project_key}));
-    }
-    hints.insert(thread_id.to_owned(), Value::String(workspace_root.clone()));
-    payload.insert(
-        THREAD_WORKSPACE_ROOT_HINTS_KEY.to_owned(),
-        Value::Object(hints),
-    );
-    if payload.contains_key(PROJECTLESS_THREAD_IDS_KEY) {
-        remove_text_list_item(&mut payload, PROJECTLESS_THREAD_IDS_KEY, thread_id);
-    }
-    write_state_payload(&state_path, &payload)?;
-    Ok(Some(workspace_root))
+        if hints
+            .get(thread_id)
+            .and_then(Value::as_str)
+            .map(normalize_workspace_path)
+            .as_deref()
+            == Some(workspace_root)
+            && existing_key.as_deref() == project_key
+            && !was_projectless
+        {
+            return Ok((None, false));
+        }
+        hints.insert(
+            thread_id.to_owned(),
+            Value::String(workspace_root.to_owned()),
+        );
+        if let Some(project_key) = project_key {
+            let assignments = payload
+                .entry(THREAD_PROJECT_ASSIGNMENTS_KEY.to_owned())
+                .or_insert_with(|| Value::Object(Map::new()));
+            let Some(assignments) = assignments.as_object_mut() else {
+                return Err("Thread project assignments must be an object".to_owned());
+            };
+            assignments.insert(thread_id.to_owned(), json!({"projectId": project_key}));
+        }
+        if was_projectless {
+            remove_text_list_item(payload, PROJECTLESS_THREAD_IDS_KEY, thread_id);
+        }
+        Ok((Some(workspace_root.to_owned()), true))
+    })
 }
 
 pub(crate) fn rename_codex_global_project(
@@ -637,7 +642,7 @@ pub(crate) fn rename_codex_global_project(
     }
     let normalized_workspace = normalize_workspace_path(workspace_path);
     let project_key = project_key.and_then(clean_text);
-    append_codex_global_state_op_record(&CodexGlobalStateOplogRecord {
+    apply_project_state_record(&CodexGlobalStateOplogRecord {
         kind: OPLOG_KIND_RENAME.to_owned(),
         workspace_path: normalized_workspace.clone(),
         project_key: project_key.clone(),
@@ -645,8 +650,7 @@ pub(crate) fn rename_codex_global_project(
         updated_at: now_ms(),
         ..Default::default()
     })?;
-    flush_or_watch_codex_global_state_oplog();
-    let index = refresh_codex_global_project_cache();
+    let index = CodexGlobalProjectIndex::load();
     Ok(project_key
         .as_deref()
         .and_then(|key| index.project_for_key(key))
@@ -659,15 +663,13 @@ pub(crate) fn remove_codex_global_project(
     workspace_path: &str,
 ) -> Result<String, String> {
     let normalized_workspace = normalize_workspace_path(workspace_path);
-    append_codex_global_state_op_record(&CodexGlobalStateOplogRecord {
+    apply_project_state_record(&CodexGlobalStateOplogRecord {
         kind: OPLOG_KIND_REMOVE.to_owned(),
         workspace_path: normalized_workspace.clone(),
         project_key: project_key.and_then(clean_text),
         updated_at: now_ms(),
         ..Default::default()
     })?;
-    flush_or_watch_codex_global_state_oplog();
-    refresh_codex_global_project_cache();
     Ok(normalized_workspace)
 }
 
@@ -676,17 +678,6 @@ fn record_codex_global_state_op(
     workspace_path: &str,
     label: Option<&str>,
 ) -> Result<(), String> {
-    let _record = append_codex_global_state_op(kind, workspace_path, label)?;
-    flush_or_watch_codex_global_state_oplog();
-    refresh_codex_global_project_cache();
-    Ok(())
-}
-
-fn append_codex_global_state_op(
-    kind: &str,
-    workspace_path: &str,
-    label: Option<&str>,
-) -> Result<CodexGlobalStateOplogRecord, String> {
     let normalized_workspace = normalize_workspace_path(workspace_path);
     if normalized_workspace.is_empty() {
         return Err("workspacePath is required".to_owned());
@@ -702,131 +693,14 @@ fn append_codex_global_state_op(
         updated_at: now_ms(),
         ..Default::default()
     };
-    append_codex_global_state_op_record(&record)?;
-    Ok(record)
+    apply_project_state_record(&record)
 }
 
-fn append_codex_global_state_op_record(record: &CodexGlobalStateOplogRecord) -> Result<(), String> {
-    let path = codex_global_state_oplog_path();
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)
-            .map_err(|error| format!("failed to create Codex state oplog directory: {error}"))?;
-    }
-    let line = serde_json::to_string(&record)
-        .map_err(|error| format!("failed to serialize Codex state oplog record: {error}"))?;
-    let _guard = diagnostics::trace("oplog_lock", || codex_global_state_oplog_io_lock().lock())
-        .map_err(|_| "failed to lock Codex state oplog".to_owned())?;
-    let mut file = fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(&path)
-        .map_err(|error| format!("failed to open Codex state oplog: {error}"))?;
-    file.write_all(line.as_bytes())
-        .and_then(|_| file.write_all(b"\n"))
-        .map_err(|error| format!("failed to append Codex state oplog: {error}"))
-}
-
-fn flush_codex_global_state_oplog_if_idle() -> Result<bool, String> {
-    let _stage = diagnostics::Stage::start("flush_if_idle");
-    let oplog_path = codex_global_state_oplog_path();
-    if !oplog_path.exists() {
-        return Ok(false);
-    }
-    if !codex_global_state_oplog_should_flush() {
-        return Ok(false);
-    }
-    let _guard = diagnostics::trace("oplog_lock", || codex_global_state_oplog_io_lock().lock())
-        .map_err(|_| "failed to lock Codex state oplog".to_owned())?;
-    let ops = read_codex_global_state_oplog_unlocked(&oplog_path);
-    if ops.is_empty() {
-        let _ = fs::remove_file(oplog_path);
-        return Ok(false);
-    }
-
-    let state_path = codex_global_state_path();
-    let mut payload = read_state_payload(&state_path).unwrap_or_default();
-    apply_codex_global_state_ops(&mut payload, &ops);
-    write_state_payload(&state_path, &payload)?;
-    fs::remove_file(oplog_path)
-        .map_err(|error| format!("failed to clear Codex state oplog: {error}"))?;
-    Ok(true)
-}
-
-fn flush_or_watch_codex_global_state_oplog() {
-    let _stage = diagnostics::Stage::start("flush_or_watch");
-    if !codex_global_state_oplog_has_content() {
-        return;
-    }
-    match flush_codex_global_state_oplog_if_idle() {
-        Ok(true) => {
-            refresh_codex_global_project_cache();
-        }
-        Ok(false) | Err(_) => {
-            start_codex_global_state_oplog_flush_watcher();
-        }
-    }
-}
-
-fn start_codex_global_state_oplog_flush_watcher() {
-    if codex_global_state_oplog_flush_disabled() || !codex_global_state_oplog_has_content() {
-        return;
-    }
-    if CODEX_GLOBAL_STATE_OPLOG_FLUSH_WATCHER_RUNNING.swap(true, Ordering::AcqRel) {
-        return;
-    }
-    thread::spawn(|| {
-        loop {
-            thread::sleep(OPLOG_FLUSH_POLL_INTERVAL);
-            if !codex_global_state_oplog_has_content() {
-                break;
-            }
-            if let Ok(true) = flush_codex_global_state_oplog_if_idle() {
-                refresh_codex_global_project_cache();
-                if !codex_global_state_oplog_has_content() {
-                    break;
-                }
-            }
-        }
-        CODEX_GLOBAL_STATE_OPLOG_FLUSH_WATCHER_RUNNING.store(false, Ordering::Release);
-        if !codex_global_state_oplog_flush_disabled() && codex_global_state_oplog_has_content() {
-            start_codex_global_state_oplog_flush_watcher();
-        }
-    });
-}
-
-fn codex_global_state_oplog_has_content() -> bool {
-    fs::metadata(codex_global_state_oplog_path()).is_ok_and(|metadata| metadata.len() > 0)
-}
-
-fn codex_global_state_oplog_io_lock() -> &'static Mutex<()> {
-    static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
-    LOCK.get_or_init(|| Mutex::new(()))
-}
-
-fn codex_global_state_oplog_should_flush() -> bool {
-    let _stage = diagnostics::Stage::start("should_flush");
-    if codex_global_state_oplog_flush_disabled() {
-        return false;
-    }
-    if env::var_os("WEGENT_FORCE_CODEX_GLOBAL_STATE_OPLOG_FLUSH").is_some() {
-        return true;
-    }
-    !codex_app_is_running()
-}
-
-fn codex_global_state_oplog_flush_disabled() -> bool {
-    env::var_os("WEGENT_DISABLE_CODEX_GLOBAL_STATE_OPLOG_FLUSH").is_some()
-}
-
-fn read_codex_global_state_oplog_unlocked(path: &Path) -> Vec<CodexGlobalStateOplogRecord> {
-    let _stage = diagnostics::Stage::start("oplog_read_parse");
-    let Ok(content) = fs::read_to_string(path) else {
-        return Vec::new();
-    };
-    content
-        .lines()
-        .filter_map(|line| migration::parse_record(line).ok())
-        .collect()
+fn apply_project_state_record(record: &CodexGlobalStateOplogRecord) -> Result<(), String> {
+    project_state_store::update(|payload| {
+        apply_codex_global_state_ops(payload, std::slice::from_ref(record));
+        Ok(((), true))
+    })
 }
 
 fn apply_codex_global_state_ops(
@@ -995,54 +869,48 @@ fn apply_codex_global_state_ops(
     }
 }
 
-fn cached_codex_global_project_index() -> CodexGlobalProjectIndex {
+fn cached_codex_global_project_index() -> Arc<CodexGlobalProjectIndex> {
     let _stage = diagnostics::Stage::start("cached_index");
     let signature = codex_global_project_source_signature();
     if let Ok(cache) = diagnostics::trace("cache_read_lock", || codex_global_project_cache().read())
     {
         if cache.signature.as_ref() == Some(&signature) {
-            return cache.index.clone();
+            return Arc::clone(&cache.index);
         }
     }
     refresh_codex_global_project_cache_with_signature(signature)
 }
 
-fn refresh_codex_global_project_cache() -> CodexGlobalProjectIndex {
-    refresh_codex_global_project_cache_with_signature(codex_global_project_source_signature())
-}
-
 fn refresh_codex_global_project_cache_with_signature(
     signature: CodexGlobalProjectSourceSignature,
-) -> CodexGlobalProjectIndex {
-    let index = build_codex_global_project_index_from_files();
-    if let Ok(mut cache) =
-        diagnostics::trace("cache_write_lock", || codex_global_project_cache().write())
-    {
+) -> Arc<CodexGlobalProjectIndex> {
+    let mut cache = diagnostics::trace("cache_write_lock", || codex_global_project_cache().write())
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    // Another reader may have populated the cache while this caller waited.
+    let signature = CodexGlobalProjectSourceSignature {
+        version: project_state_store::version(&signature.state_path),
+        ..signature
+    };
+    if cache.signature.as_ref() == Some(&signature) {
+        return Arc::clone(&cache.index);
+    }
+    let (payload, version) = match project_state_store::read(&signature.state_path) {
+        Ok(payload) => payload,
+        Err(error) => {
+            crate::logging::log_executor_event("Project state unavailable", &[("error", error)]);
+            return Arc::new(CodexGlobalProjectIndex::default());
+        }
+    };
+    let index = Arc::new(index_from_payload(&payload));
+    let signature = CodexGlobalProjectSourceSignature {
+        version: Some(version),
+        ..signature
+    };
+    if codex_global_project_source_signature() == signature {
         cache.signature = Some(signature);
-        cache.index = index.clone();
+        cache.index = Arc::clone(&index);
     }
     index
-}
-
-fn build_codex_global_project_index_from_files() -> CodexGlobalProjectIndex {
-    let _stage = diagnostics::Stage::start("build_index");
-    let (payload, pending_ops) = read_codex_global_project_snapshot(
-        &codex_global_state_path(),
-        &codex_global_state_oplog_path(),
-    );
-    match (payload, pending_ops.is_empty()) {
-        (Some(mut payload), false) => {
-            apply_codex_global_state_ops(&mut payload, &pending_ops);
-            index_from_payload(&payload)
-        }
-        (Some(payload), true) => index_from_payload(&payload),
-        (None, false) => {
-            let mut payload = Map::new();
-            apply_codex_global_state_ops(&mut payload, &pending_ops);
-            index_from_payload(&payload)
-        }
-        (None, true) => CodexGlobalProjectIndex::default(),
-    }
 }
 
 fn codex_global_project_cache() -> &'static RwLock<CodexGlobalProjectCache> {
@@ -1052,94 +920,17 @@ fn codex_global_project_cache() -> &'static RwLock<CodexGlobalProjectCache> {
 
 fn codex_global_project_source_signature() -> CodexGlobalProjectSourceSignature {
     let _stage = diagnostics::Stage::start("source_signature");
-    let state_path = codex_global_state_path();
-    let (state_modified, state_len) = file_source_signature(&state_path);
-    let oplog_path = codex_global_state_oplog_path();
-    let (oplog_modified, oplog_len) = file_source_signature(&oplog_path);
+    let state_path = project_state_store::path();
     CodexGlobalProjectSourceSignature {
+        version: project_state_store::version(&state_path),
         state_path,
-        state_modified,
-        state_len,
-        oplog_path,
-        oplog_modified,
-        oplog_len,
     }
-}
-
-fn file_source_signature(path: &Path) -> (Option<SystemTime>, Option<u64>) {
-    fs::metadata(path)
-        .ok()
-        .map(|metadata| (metadata.modified().ok(), Some(metadata.len())))
-        .unwrap_or((None, None))
-}
-
-fn read_codex_global_project_snapshot(
-    state_path: &Path,
-    oplog_path: &Path,
-) -> (Option<Map<String, Value>>, Vec<CodexGlobalStateOplogRecord>) {
-    // The watcher replaces state and removes the log under this same lock.
-    // Read both before releasing it, then apply records and build outside it.
-    let guard = diagnostics::trace("snapshot_oplog_lock", || {
-        codex_global_state_oplog_io_lock().lock()
-    });
-    let payload = read_state_payload(state_path);
-    let pending = if guard.is_ok() {
-        read_codex_global_state_oplog_unlocked(oplog_path)
-    } else {
-        Vec::new()
-    };
-    (payload, pending)
-}
-
-fn codex_global_state_path() -> PathBuf {
-    codex_home().join(CODEX_GLOBAL_STATE_FILENAME)
-}
-
-fn codex_global_state_oplog_path() -> PathBuf {
-    runtime_work_dir().join(CODEX_GLOBAL_STATE_OPLOG_FILENAME)
-}
-
-fn codex_home() -> PathBuf {
-    env::var_os("CODEX_HOME")
-        .map(PathBuf::from)
-        .or_else(|| dirs::home_dir().map(|home| home.join(".codex")))
-        .unwrap_or_else(|| PathBuf::from(".codex"))
-}
-
-fn read_state_payload(path: &Path) -> Option<Map<String, Value>> {
-    let content = diagnostics::trace("state_read", || fs::read_to_string(path)).ok()?;
-    diagnostics::trace("state_parse", || serde_json::from_str::<Value>(&content))
-        .ok()
-        .and_then(|value| value.as_object().cloned())
-}
-
-fn write_state_payload(path: &Path, payload: &Map<String, Value>) -> Result<(), String> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)
-            .map_err(|error| format!("failed to create Codex state directory: {error}"))?;
-    }
-    let content = serde_json::to_vec_pretty(&Value::Object(payload.clone()))
-        .map_err(|error| format!("failed to serialize Codex global state: {error}"))?;
-    let temporary_path = path.with_extension(format!("tmp-{}", now_ms()));
-    let mut file = fs::OpenOptions::new()
-        .create_new(true)
-        .write(true)
-        .open(&temporary_path)
-        .map_err(|error| format!("failed to create Codex global state temp file: {error}"))?;
-    diagnostics::trace("state_write_sync", || {
-        file.write_all(&content).and_then(|_| file.sync_all())
-    })
-    .map_err(|error| format!("failed to flush Codex global state temp file: {error}"))?;
-    diagnostics::trace("state_rename", || fs::rename(&temporary_path, path)).map_err(|error| {
-        let _ = fs::remove_file(&temporary_path);
-        format!("failed to replace Codex global state: {error}")
-    })
 }
 
 fn index_from_payload(payload: &Map<String, Value>) -> CodexGlobalProjectIndex {
     let _stage = diagnostics::Stage::start("index_payload");
     let mut candidates = HashMap::<String, CodexGlobalProject>::new();
-    let pinned_project_ids = text_list(payload.get(PINNED_PROJECT_IDS_KEY));
+    let pinned_project_ids = IndexedOrder::from_payload(payload.get(PINNED_PROJECT_IDS_KEY));
     let active_workspace_roots = normalized_text_list(payload.get(ACTIVE_WORKSPACE_ROOTS_KEY));
     let active_remote_project_id = payload
         .get(ACTIVE_REMOTE_PROJECT_ID_KEY)
@@ -1196,6 +987,19 @@ fn index_from_payload(payload: &Map<String, Value>) -> CodexGlobalProjectIndex {
         .map(|(index, project)| (project.key.clone(), index))
         .collect();
 
+    let mut projects_by_root = HashMap::new();
+    for (position, project) in projects.iter().enumerate() {
+        for root in &project.roots {
+            let existing = projects_by_root
+                .entry(root.trim_end_matches(['/', '\\']).to_owned())
+                .or_insert(position);
+            // Local roots win over mirrors. Ties keep the last project in sidebar order.
+            if project.remote_host_id.is_none() || projects[*existing].remote_host_id.is_some() {
+                *existing = position;
+            }
+        }
+    }
+
     let thread_project_assignments = payload
         .get(THREAD_PROJECT_ASSIGNMENTS_KEY)
         .and_then(Value::as_object)
@@ -1214,12 +1018,18 @@ fn index_from_payload(payload: &Map<String, Value>) -> CodexGlobalProjectIndex {
         .filter(|(_, order)| {
             order.get("sortKey").and_then(clean_string).as_deref() == Some("manual")
         })
-        .map(|(project_key, order)| (project_key.to_owned(), text_list(order.get("threadIds"))))
+        .map(|(project_key, order)| {
+            (
+                project_key.to_owned(),
+                IndexedOrder::from_payload(order.get("threadIds")),
+            )
+        })
         .collect();
 
     CodexGlobalProjectIndex {
         projects,
         projects_by_key,
+        projects_by_root,
         projectless_thread_ids: text_list(payload.get(PROJECTLESS_THREAD_IDS_KEY))
             .into_iter()
             .collect(),
@@ -1228,7 +1038,7 @@ fn index_from_payload(payload: &Map<String, Value>) -> CodexGlobalProjectIndex {
             .map(|(thread_id, root)| (thread_id, normalize_path_or_raw(&root)))
             .collect(),
         thread_project_assignments,
-        pinned_thread_ids: text_list(payload.get(PINNED_THREAD_IDS_KEY)),
+        pinned_thread_ids: IndexedOrder::from_payload(payload.get(PINNED_THREAD_IDS_KEY)),
         project_thread_orders,
         project_state_loaded: project_state_loaded_from_payload(payload),
     }
@@ -1236,14 +1046,12 @@ fn index_from_payload(payload: &Map<String, Value>) -> CodexGlobalProjectIndex {
 
 fn apply_project_ui_state(
     project: &mut CodexGlobalProject,
-    pinned_project_ids: &[String],
+    pinned_project_ids: &IndexedOrder,
     active_workspace_roots: &[String],
     active_remote_project_id: Option<&str>,
     appearances: Option<&Map<String, Value>>,
 ) {
-    project.pinned_order = pinned_project_ids
-        .iter()
-        .position(|project_key| project_key == &project.key);
+    project.pinned_order = pinned_project_ids.position(&project.key);
     project.pinned = project.pinned_order.is_some();
     project.active = if project.kind == "remote" {
         active_remote_project_id == Some(project.key.as_str())
@@ -1884,41 +1692,6 @@ fn clean_text(value: &str) -> Option<String> {
 
 fn normalize_path_or_raw(value: &str) -> String {
     normalize_workspace_path(value)
-}
-
-#[cfg(target_os = "macos")]
-fn codex_app_is_running() -> bool {
-    let _stage = diagnostics::Stage::start("codex_gui_probe");
-    Command::new("ps")
-        .args(codex_app_running_probe_args())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .output()
-        .ok()
-        .is_some_and(|output| {
-            String::from_utf8_lossy(&output.stdout)
-                .lines()
-                .any(is_codex_gui_process_command)
-        })
-}
-
-#[cfg(not(target_os = "macos"))]
-fn codex_app_is_running() -> bool {
-    false
-}
-
-#[cfg(target_os = "macos")]
-fn codex_app_running_probe_args() -> [&'static str; 2] {
-    ["-axo", "command="]
-}
-
-#[cfg(target_os = "macos")]
-fn is_codex_gui_process_command(command: &str) -> bool {
-    let command = command.trim();
-    command.ends_with("/Applications/ChatGPT.app/Contents/MacOS/ChatGPT")
-        || command.ends_with("/Applications/Codex.app/Contents/MacOS/Codex")
-        || command.contains("/ChatGPT.app/Contents/MacOS/ChatGPT ")
-        || command.contains("/Codex.app/Contents/MacOS/Codex ")
 }
 
 #[cfg(test)]

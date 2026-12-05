@@ -6,7 +6,10 @@ import type {
   StandardCloudBoardMutationUpdate,
 } from '@wegent/collaboration/project-board'
 import type { DesktopSidebarAccountSettingsOptions } from '@/components/layout/DesktopSidebarAccount'
-import type { ArchiveRuntimeConversationsResult } from '@/features/workbench/workbenchContextTypes'
+import type {
+  ArchiveRuntimeConversationsResult,
+  ProjectRuntimeTaskDraft,
+} from '@/features/workbench/workbenchContextTypes'
 import type { IssueTaskDispatchInput } from '@/features/notifications/NotificationTaskSourceContext'
 import type { DeliveryApi, WorkbenchServices } from '@/features/workbench/workbenchServices'
 import type { RuntimeTaskLifecycleStoreSnapshot } from '@/features/workbench/runtimeTaskLifecycle'
@@ -14,7 +17,6 @@ import type {
   ProjectWithTasks,
   RuntimeProjectSpaceRef,
   RuntimeTaskAddress,
-  RuntimeTaskCreateRequest,
   RuntimeWorkListResponse,
   User as UserProfile,
 } from '@/types/api'
@@ -57,7 +59,7 @@ export type TaskComposerRequest = {
   workItemId: string
   initialInput: string
   backgroundAfterSend: boolean
-  taskRequest?: RuntimeTaskCreateRequest
+  taskRequest?: ProjectRuntimeTaskDraft
   inheritFromTask?: RuntimeTaskAddress | null
   dispatch?: IssueTaskDispatchInput
 }

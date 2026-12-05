@@ -94,31 +94,42 @@ export function createLocalWorkspaceApi(
     (await delivery.projects.list())
       .filter(project => !isDefaultWorkItemProject(project as CloudProject))
       .map(decorateProject)
-  const executionEnvironments = async () => {
+  const projectAgentApi = detailServices?.localProjectChatAgentApi
+  const localExecutionDevices = async () => {
     const devices = await detailServices?.deviceApi.listDevices()
+    return (devices ?? []).filter(
+      device => device.device_type === 'local' || device.device_type === 'app'
+    )
+  }
+  const executionEnvironments = async () => {
+    const [devices, inventory] = await Promise.all([
+      localExecutionDevices(),
+      projectAgentApi?.listEnvironments().catch(() => []),
+    ])
+    const runtimesByDevice = new Map(
+      inventory?.map(environment => [environment.device_key, environment.runtimes])
+    )
     const now = new Date().toISOString()
-    return (devices ?? [])
-      .filter(device => device.device_type === 'local' || device.device_type === 'app')
-      .map(device => ({
-        id: `device:${device.device_id}`,
-        device_id: device.id,
-        device_key: device.device_id,
-        ...(device.app_device_id ? { app_device_id: device.app_device_id } : {}),
-        ...(device.runtime_instance_id ? { runtime_instance_id: device.runtime_instance_id } : {}),
-        ...(device.local_identity_unresolved ? { local_identity_unresolved: true } : {}),
-        is_current_device: true,
-        name: device.name,
-        kind: 'local_device' as const,
-        coding_tools: ['codex'],
-        owner_type: 'user' as const,
-        owner_id: String(userId),
-        owner_name: userName,
-        status:
-          device.status === 'online' || device.status === 'busy'
-            ? ('online' as const)
-            : ('offline' as const),
-        updated_at: now,
-      }))
+    return devices.map(device => ({
+      id: `device:${device.device_id}`,
+      device_id: device.id,
+      device_key: device.device_id,
+      ...(device.app_device_id ? { app_device_id: device.app_device_id } : {}),
+      ...(device.runtime_instance_id ? { runtime_instance_id: device.runtime_instance_id } : {}),
+      ...(device.local_identity_unresolved ? { local_identity_unresolved: true } : {}),
+      is_current_device: true,
+      name: device.name,
+      kind: 'local_device' as const,
+      coding_tools: runtimesByDevice.get(device.device_id) ?? [],
+      owner_type: 'user' as const,
+      owner_id: String(userId),
+      owner_name: userName,
+      status:
+        device.status === 'online' || device.status === 'busy'
+          ? ('online' as const)
+          : ('offline' as const),
+      updated_at: now,
+    }))
   }
   const executionEnvironmentFingerprint = async (
     configuration: CollaborationExecutionEnvironmentConfig
@@ -168,14 +179,14 @@ export function createLocalWorkspaceApi(
     }
     const [project, environments] = await Promise.all([
       delivery.projects.get(projectId),
-      executionEnvironments(),
+      localExecutionDevices(),
     ])
-    const environment = environments.find(candidate => candidate.device_id === input.deviceId)
-    if (!environment?.device_key?.trim()) {
+    const environment = environments.find(candidate => candidate.id === input.deviceId)
+    const deviceKey = environment?.device_id?.trim()
+    if (!environment || !deviceKey) {
       throw new Error(locale === 'zh-CN' ? '未找到执行设备' : 'Execution device was not found')
     }
-    const deviceKey = environment.device_key.trim()
-    if (environment.status !== 'online') {
+    if (environment.status !== 'online' && environment.status !== 'busy') {
       throw new Error(locale === 'zh-CN' ? '执行设备当前不在线' : 'Execution device is offline')
     }
     const configuration: CollaborationExecutionEnvironmentConfig =
@@ -303,7 +314,6 @@ export function createLocalWorkspaceApi(
       role: 'Owner',
     },
   ]
-  const projectAgentApi = detailServices?.localProjectChatAgentApi
   const isProjectBinding = (agent: LocalProjectChatAgent) =>
     Boolean(agent.sourceProjectId && agent.sourceProjectId !== agent.projectId)
   const toProjectAgent = (agent: LocalProjectChatAgent) => ({
@@ -973,7 +983,7 @@ function toLocalAgentCreateInput(
   if (typeof input.name !== 'string' || !input.name.trim()) {
     throw new Error('Local Agent name is required')
   }
-  if (input.runtime !== 'codex' && input.runtime !== 'claude_code') {
+  if (input.runtime !== 'codex' && input.runtime !== 'claude_code' && input.runtime !== 'acp') {
     throw new Error('Local Agent runtime is invalid')
   }
   return {

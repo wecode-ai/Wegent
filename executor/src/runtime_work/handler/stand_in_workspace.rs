@@ -149,6 +149,10 @@ mod tests {
         )
         .unwrap();
 
+        let first = CodexGlobalProjectIndex::load();
+        let second = CodexGlobalProjectIndex::load();
+        assert!(Arc::ptr_eq(&first, &second));
+
         let handler = RuntimeWorkRpcHandler::new("mac", "unused");
         let stand_in_projects = handler.control_list_projects(&json!({}), true).unwrap();
         let keys: Vec<&str> = stand_in_projects["items"]

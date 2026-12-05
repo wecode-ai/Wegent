@@ -1,0 +1,47 @@
+{
+  "revision": "bc18e753f209",
+  "parents": [
+    "7ef1392c6bd0"
+  ],
+  "source": "20261204_bc18e753f209_index_execution_reconciliation.py",
+  "upgrade": [
+    {
+      "when": {
+        "query": "SELECT COUNT(*) AS n FROM information_schema.columns WHERE table_schema=DATABASE() AND table_name='loop_item_executions' AND column_name='reconciliation_state'",
+        "nonzero": false
+      },
+      "sql": [
+        "ALTER TABLE loop_item_executions ADD COLUMN reconciliation_state TINYINT GENERATED ALWAYS AS ( CASE WHEN status NOT IN ('running','claimed','cancel_requested') OR runtime_task_id='' OR CAST(COALESCE(JSON_UNQUOTE( CASE WHEN JSON_TYPE(JSON_EXTRACT(IF(JSON_VALID(execution_payload),execution_payload,'{}'),'$.runtime_selection'))='OBJECT' THEN JSON_EXTRACT(IF(JSON_VALID(execution_payload),execution_payload,'{}'),'$.runtime_selection.executor_kind') ELSE JSON_EXTRACT(IF(JSON_VALID(execution_payload),execution_payload,'{}'),'$.executor_kind') END),'') AS BINARY) = CAST('collaboration_group_dispatch' AS BINARY) THEN 0 WHEN sync_state='stale' OR (status='claimed' AND observed_state='accepted') THEN 2 ELSE 1 END ) VIRTUAL, ALGORITHM=INPLACE, LOCK=NONE"
+      ]
+    },
+    {
+      "when": {
+        "query": "SELECT COUNT(*) AS n FROM information_schema.statistics WHERE table_schema=DATABASE() AND table_name='loop_item_executions' AND index_name='idx_exec_reconciliation'",
+        "nonzero": false
+      },
+      "sql": [
+        "ALTER TABLE loop_item_executions ADD INDEX idx_exec_reconciliation (executor_owner_user_id,runtime_device_id,reconciliation_state,id), ALGORITHM=INPLACE, LOCK=NONE"
+      ]
+    }
+  ],
+  "downgrade": [
+    {
+      "when": {
+        "query": "SELECT COUNT(*) AS n FROM information_schema.statistics WHERE table_schema=DATABASE() AND table_name='loop_item_executions' AND index_name='idx_exec_reconciliation'",
+        "nonzero": true
+      },
+      "sql": [
+        "ALTER TABLE loop_item_executions DROP INDEX idx_exec_reconciliation, ALGORITHM=INPLACE, LOCK=NONE"
+      ]
+    },
+    {
+      "when": {
+        "query": "SELECT COUNT(*) AS n FROM information_schema.columns WHERE table_schema=DATABASE() AND table_name='loop_item_executions' AND column_name='reconciliation_state'",
+        "nonzero": true
+      },
+      "sql": [
+        "ALTER TABLE loop_item_executions DROP COLUMN reconciliation_state, ALGORITHM=INPLACE, LOCK=NONE"
+      ]
+    }
+  ]
+}

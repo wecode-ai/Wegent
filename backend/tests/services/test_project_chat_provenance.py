@@ -286,7 +286,7 @@ def test_private_agent_runtime_address_follows_the_agent_owner(test_db, test_use
     assert owner_view.trace_state == "available"
 
 
-def test_shared_agent_runtime_is_available_without_private_metadata(test_db, test_user):
+def test_shared_agent_scope_preserves_the_verified_reply(test_db, test_user):
     agent = ProjectChatAgent(
         id="shared-agent",
         cloud_project_id="project-one",
@@ -301,6 +301,7 @@ def test_shared_agent_runtime_is_available_without_private_metadata(test_db, tes
         metadata_json={
             "private_prompt": "not shared",
             "summary": "Public result",
+            "public_execution_reply": "Verified Issue reply",
             "execution_id": 42,
             "workflow_task_title": "Assigned task",
         },
@@ -318,11 +319,15 @@ def test_shared_agent_runtime_is_available_without_private_metadata(test_db, tes
         "deviceId": "owner-device",
         "taskId": "owner-task",
     }
-    assert member_view.trace_state == "available"
+    assert member_view.trace_state == "restricted"
     assert "private_prompt" not in member_view.metadata
     assert member_view.metadata["summary"] == "Public result"
+    assert member_view.metadata["public_execution_reply"] == "Verified Issue reply"
     assert member_view.metadata["execution_id"] == 42
     assert member_view.metadata["workflow_task_title"] == "Assigned task"
+    room = shared_project_chat_message(member_view.model_dump(by_alias=True))
+    assert room["content"] == ""
+    assert "public_execution_reply" not in room["metadata"]
 
 
 def test_shared_room_payload_never_contains_a_private_runtime_or_process_body(test_db):
@@ -346,6 +351,7 @@ def test_shared_room_payload_never_contains_a_private_runtime_or_process_body(te
             "metadata": {
                 "private_prompt": "not shared",
                 "run_status": "running",
+                "public_execution_reply": "Verified Issue reply",
                 "execution_id": 42,
                 "contentMode": "delta",
                 "dispatch_assignments": [],

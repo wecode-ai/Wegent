@@ -14,6 +14,7 @@ SHARED_METADATA_KEYS = frozenset(
         "stand_in_reply_to",
         "execution_dispatch",
         "collaboration_public_reply",
+        "public_execution_reply",
         "collaboration_turn_start",
         "collaboration_guidance",
         "collaboration_execution_activity_id",
@@ -78,7 +79,12 @@ def shared_project_chat_message(message: dict[str, Any]) -> dict[str, Any]:
         if shared.get("type") == "text":
             shared["type"] = "agent_chunk"
     if "metadata" in shared:
-        shared["metadata"] = shared_message_metadata(shared["metadata"])
+        metadata = shared_message_metadata(shared["metadata"])
+        # The client resolves public reply text through a fresh Issue authorization.
+        if "public_execution_reply" in metadata:
+            del metadata["public_execution_reply"]
+            shared["content"] = ""
+        shared["metadata"] = metadata
     if "runtimeAddress" in shared:
         shared["runtimeAddress"] = None
         shared["traceState"] = (

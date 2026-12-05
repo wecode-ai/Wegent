@@ -153,6 +153,7 @@ pub(crate) fn append_runtime_handle_message(runtime_handle: &mut Value, message:
     runtime_handle_messages_mut(runtime_handle).push(message);
 }
 
+#[cfg(test)]
 pub(crate) fn append_completed_transcript_messages(
     runtime_handle: &mut Value,
     thread_id: &str,
@@ -384,6 +385,19 @@ pub(crate) fn user_message_presentations(link: &RuntimeTaskLink) -> Vec<Value> {
         .filter(|presentation| presentation.is_object())
         .cloned()
         .collect()
+}
+
+pub(crate) fn record_runtime_presentation_at(
+    runtime_handle: &mut Value,
+    presentation: Value,
+    index: usize,
+) {
+    let presentations = runtime_handle_user_message_presentations_mut(runtime_handle);
+    if let Some(previous) = presentations.get_mut(index) {
+        *previous = presentation;
+    } else {
+        presentations.push(presentation);
+    }
 }
 
 pub(crate) fn append_runtime_handle_user_message_presentation(

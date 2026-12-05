@@ -463,14 +463,15 @@ pub fn claude_config_dir(
     request: &ExecutionRequest,
     _task_dir: Option<&PathBuf>,
 ) -> Option<PathBuf> {
-    wegent_native_home::instance_home::request_home(request).or_else(|| {
-        Some(
-            std::env::var_os("WEGENT_CLAUDE_HOME")
-                .filter(|value| !value.is_empty())
-                .map(PathBuf::from)
-                .unwrap_or_else(home_claude_dir),
-        )
-    })
+    wegent_native_home::instance_home::request_home(request)
+        .or_else(|| Some(default_claude_config_dir()))
+}
+
+pub fn default_claude_config_dir() -> PathBuf {
+    std::env::var_os("WEGENT_CLAUDE_HOME")
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(home_claude_dir)
 }
 
 fn claude_skills_dir(

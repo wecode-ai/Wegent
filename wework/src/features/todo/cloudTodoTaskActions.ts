@@ -1,10 +1,11 @@
+import type { ProjectRuntimeTaskDraft } from '@/features/workbench/workbenchContextTypes'
 import type { LocatedLoopItem } from './cloudTodoWorkspaceTypes'
 import { toCloudLoopItem, automationSelectionCandidates } from './cloudTodoWorkspaceSupport'
 import type { CloudLoopItem } from '@/api/deliveries'
 import { isDefaultWorkItemProject } from '@/api/deliveries'
 import { runtimeTaskProjectUiId } from '@/lib/runtime-task-workspace-binding'
 import { track } from '@/telemetry/client'
-import type { ProjectWithTasks, RuntimeTaskAddress, RuntimeTaskCreateRequest } from '@/types/api'
+import type { ProjectWithTasks, RuntimeTaskAddress } from '@/types/api'
 import {
   publishProjectSpaceTaskBindingChanged,
   projectSpaceKey,
@@ -87,7 +88,7 @@ export function createCloudTodoTaskActions(
     description: string
     files: File[]
     createTask: boolean
-    taskRequest?: RuntimeTaskCreateRequest
+    taskRequest?: ProjectRuntimeTaskDraft
     continueCreating?: boolean
     status?: CloudLoopItem['status']
     priority?: CloudLoopItem['priority']

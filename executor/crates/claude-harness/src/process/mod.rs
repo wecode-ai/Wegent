@@ -43,12 +43,14 @@ use crate::{
 
 use crate::ChildEnvironment;
 use std::sync::Arc;
-use wegent_subprocess::{decode_output, run_prepared_command, ProcessTreeGuard};
+use wegent_subprocess::{decode_output, run_prepared_command, GroupedChild};
 pub use wegent_subprocess::{hide_windows_console, spawn_program_parts};
 
 mod claude_resume;
 mod manager;
+mod protected_claude;
 pub use manager::ManagerOperations;
+pub use protected_claude::{ProtectedClaudeLaunch, ProtectedClaudeOutcome};
 use wegent_runtime_logging::native_stdout as debug_stdout;
 mod stream_diagnostics;
 mod stream_session;

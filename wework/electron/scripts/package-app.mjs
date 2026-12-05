@@ -24,6 +24,8 @@ const sharedResourcesRoot = join(electronRoot, '..', 'resources')
 const repositoryRoot = resolve(electronRoot, '..', '..')
 const sourcePackage = JSON.parse(await readFile(join(electronRoot, 'package.json'), 'utf8'))
 const output = join(electronRoot, 'release')
+const manifestPath = join(electronRoot, 'resources', 'components.json')
+const { components } = JSON.parse(await readFile(manifestPath, 'utf8'))
 const packageVersion = sourcePackage.version
 const identity = resolveBuildIdentity()
 const pnpmCommand = process.platform === 'win32' ? 'pnpm.cmd' : 'pnpm'
@@ -106,11 +108,11 @@ try {
       ...(process.platform === 'darwin' ? [macosAppIcon.assetCatalog] : []),
       join(electronRoot, 'resources', 'harness-runtime'),
       join(electronRoot, 'resources', 'bin'),
-      join(electronRoot, 'resources', 'codex'),
+      ...(components.codex ? [join(electronRoot, 'resources', components.codex.path)] : []),
       ...bundledComponentLayout.directories.map(name =>
         join(electronRoot, 'resources', `${name}.tar.gz`)
       ),
-      join(electronRoot, 'resources', 'components.json'),
+      manifestPath,
       join(sharedResourcesRoot, 'licenses'),
       join(sharedResourcesRoot, 'icons'),
       join(repositoryRoot, 'LICENSE'),

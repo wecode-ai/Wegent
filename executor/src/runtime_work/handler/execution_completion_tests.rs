@@ -129,3 +129,89 @@ fn completion_releases_execution_claims_before_telemetry_writes() {
         fs::remove_dir_all(root).unwrap();
     }
 }
+
+#[test]
+fn acp_completion_commits_terminal_state_and_outbox_once_without_rewriting_transcript() {
+    let (mut handler, root) = isolated_runtime_work_handler("completion-sqlite");
+    let index = root.join("runtime-work/index.json");
+    let database = root.join("tasks.sqlite");
+    handler.store = RuntimeWorkStore::open_device(index.clone(), &database, true);
+    let mut link =
+        RuntimeTaskLink::new_pending_with_runtime("task".into(), "".into(), "Task".into(), "acp");
+    link.runtime_handle = json!({
+        "messages":[{"role":"user","turnId":"turn","id":"opening-message"}],
+        "lastTurnId":"turn",
+        "origin":{"type":"stand_in_task","roleDelegation":{"root":"role-root"}},
+        "executionRequest":{
+            "runtime_command_id":"stand-in-role-result:upstream",
+            "standInRoleResultRoot":"role-root"
+        },
+    });
+    handler.store.try_upsert_task(link).unwrap();
+    let (cancel, _cancelled) = oneshot::channel();
+    let (_stopped, stopped_rx) = oneshot::channel();
+    let execution = handler.start_local_task_execution("task".into(), cancel, stopped_rx);
+    let peer = RuntimeWorkStore::open_device(index, &database, false);
+    let sql = rusqlite::Connection::open(&database).unwrap();
+    sql.execute_batch(
+        "CREATE TRIGGER fail_settlement BEFORE UPDATE ON runtime_work_tasks
+         BEGIN SELECT RAISE(ABORT, 'settlement interrupted'); END;
+         CREATE TRIGGER keep_transcript BEFORE DELETE ON runtime_work_messages
+         BEGIN SELECT RAISE(ABORT, 'transcript rewrite'); END;",
+    )
+    .unwrap();
+    assert!(!handler.finish_local_task("task", execution, None, "done"));
+    assert_eq!(handler.active_local_execution_id("task"), Some(execution));
+    let unchanged = peer.get_task("task").unwrap();
+    assert!(handler
+        .store
+        .read_task("task", |task| task.running)
+        .unwrap());
+    assert_eq!(unchanged.status, "interrupted");
+    assert!(unchanged.runtime_handle.get("standInResult").is_none());
+    assert!(!peer.has_stand_in_role_receipt(&unchanged, "stand-in-role-result:upstream"));
+
+    sql.execute_batch("DROP TRIGGER fail_settlement").unwrap();
+    assert!(handler.finish_local_task("task", execution, None, "done"));
+    assert_eq!(handler.active_local_execution_id("task"), None);
+    let completed = peer.get_task("task").unwrap();
+    assert_eq!(completed.status, "done");
+    assert_eq!(completed.runtime_handle["standInResult"]["status"], "done");
+    assert_eq!(
+        completed.runtime_handle["standInResult"]["completedAt"],
+        json!(completed.completed_at)
+    );
+    assert!(peer.has_stand_in_role_receipt(&completed, "stand-in-role-result:upstream"));
+    assert!(completed
+        .runtime_handle
+        .get("standInRoleConsumedResults")
+        .is_none());
+    assert_eq!(
+        completed.runtime_handle["messages"],
+        unchanged.runtime_handle["messages"]
+    );
+
+    handler.store = peer;
+    handler.record_stand_in_completion_outbox("task", "done");
+    let replayed = handler.store.get_task("task").unwrap();
+    assert_eq!(
+        replayed.runtime_handle["standInResult"],
+        completed.runtime_handle["standInResult"]
+    );
+    assert_eq!(replayed.snapshot_revision, completed.snapshot_revision);
+    assert!(handler
+        .store
+        .has_stand_in_role_receipt(&replayed, "stand-in-role-result:upstream"));
+    assert_eq!(
+        sql.query_row(
+            "SELECT count(*) FROM runtime_work_role_receipts WHERE task_id = 'task'",
+            [],
+            |row| row.get::<_, u64>(0)
+        )
+        .unwrap(),
+        1
+    );
+    drop(sql);
+    drop(handler);
+    fs::remove_dir_all(root).unwrap();
+}

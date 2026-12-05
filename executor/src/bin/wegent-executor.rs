@@ -92,6 +92,26 @@ fn macos_max_files_per_process() -> Option<libc::rlim_t> {
 fn raise_open_files_soft_limit() {}
 
 fn main() {
+    if env::args().nth(1).as_deref() == Some("--workbench-runtime-work-storage") {
+        let args: Vec<_> = env::args_os().skip(2).collect();
+        let result = match args.as_slice() {
+            [command, home, stopped, version]
+                if command == "migrate" && stopped == "--executor-stopped" && version == "--version" =>
+                wegent_executor::runtime_work::runtime_work_storage_command("migrate", std::path::Path::new(home), None),
+            [command, home, stopped, version]
+                if command == "replace-staged" && stopped == "--executor-stopped" && version == "--version" =>
+                wegent_executor::runtime_work::runtime_work_storage_command("replace-staged", std::path::Path::new(home), None),
+            [command, home, destination, version] if command == "export" && version == "--version" =>
+                wegent_executor::runtime_work::runtime_work_storage_command("export", std::path::Path::new(home), Some(std::path::Path::new(destination))),
+            _ => Err(std::io::Error::other("Expected migrate <executor home> --executor-stopped or export <executor home> <destination>")),
+        };
+        if let Err(error) = result {
+            eprintln!("{error}");
+            std::process::exit(1);
+        }
+        println!(r#"{{"runtime_work_storage":1,"complete":true}}"#);
+        return;
+    }
     if env::args().nth(1).as_deref() == Some("--workbench-codex-providers-migrate") {
         wegent_executor::logging::reserve_executor_stdout_for_protocol();
         let args: Vec<_> = env::args().skip(2).collect();
@@ -281,7 +301,11 @@ fn shutdown_runtime(runtime_instance: tokio::runtime::Runtime) {
 }
 
 fn should_hydrate_shell_environment(args: &CliArgs) -> bool {
-    !args.help && !args.version && !args.upgrade
+    !args.help
+        && !args.version
+        && !args.upgrade
+        && env::var_os("WEGENT_INHERIT_PROCESS_ENVIRONMENT").as_deref()
+            != Some(std::ffi::OsStr::new("1"))
 }
 
 fn runtime() -> tokio::runtime::Runtime {

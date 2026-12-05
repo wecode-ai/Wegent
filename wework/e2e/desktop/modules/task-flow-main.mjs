@@ -5,6 +5,10 @@ import {
 } from './cloud-environment.mjs'
 
 import { startResourceBudget } from '../resource-budget-report.mjs'
+import {
+  assertCodexFreeDesktopBuild,
+  assertCodexFreeDesktopLaunch,
+} from '../../../scripts/lib/codex-free-installation.mjs'
 
 import { tmpdir } from 'node:os'
 import { appendFile } from 'node:fs/promises'
@@ -1329,29 +1333,62 @@ async function main() {
       blockingNetworkProxy = new BlockingNetworkProxy()
       await blockingNetworkProxy.start()
     }
-    const codexBinary = await resolveDesktopCodexBinary()
-    const codexVersion = commandOutput(codexBinary, ['--version'])
-    assert.ok(codexVersion.length > 0, 'Real Codex did not return a version')
-    console.log(`Using real Codex: ${codexVersion}`)
+    const withoutCodex = process.env.WEWORK_E2E_WITHOUT_CODEX === '1'
+    if (withoutCodex && !desktopScenario?.supportsWithoutCodex) {
+      throw new Error('The selected desktop checkpoint does not declare Codex-free support')
+    }
+    const codexBinary = withoutCodex ? undefined : await resolveDesktopCodexBinary()
+    if (codexBinary) {
+      const codexVersion = commandOutput(codexBinary, ['--version'])
+      assert.ok(codexVersion.length > 0, 'Real Codex did not return a version')
+      console.log(`Using real Codex: ${codexVersion}`)
+    }
     let executorBinary
+    if (withoutCodex) {
+      assert.ok(process.env.WEWORK_E2E_APP_BIN, 'Codex-free desktop E2E requires a packaged app')
+      executorBinary = await assertCodexFreeDesktopBuild(
+        {
+          appBinary: process.env.WEWORK_E2E_APP_BIN,
+          executorBinary: process.env.WEWORK_E2E_EXECUTOR_BIN,
+        },
+        process.env
+      )
+    }
     const scenarioRequiresCloudEnvironment = desktopScenario?.requiresCloudEnvironment === true
     const assistantCheckpoint =
       DESKTOP_SEGMENT?.startsWith('stand-in-') ||
       ['stand-in', 'coordination-runtime', 'dots-closed-loops'].includes(DESKTOP_SEGMENT)
     const localAssistantStory = assistantCheckpoint && !scenarioRequiresCloudEnvironment
     let assistantFixtureToken
-    if (
+    const needsCloudEnvironment =
       CLOUD_ONLY ||
       CLOUD_FEATURES_ONLY ||
       CLOUD_VISION_ONLY ||
       DESKTOP_SEGMENT === 'remote-device-onboarding' ||
       assistantCheckpoint ||
       scenarioRequiresCloudEnvironment
-    ) {
+    const startsRemoteExecutor =
+      needsCloudEnvironment &&
+      !localAssistantStory &&
+      desktopScenario?.requiresRemoteExecutor !== false
+    if (needsCloudEnvironment) {
       cloudEnvironment = new RealCloudEnvironment({
         backendEnv: desktopScenario?.backendEnv,
         claudeBinary: desktopScenario?.claudeBinary,
         codexBinary,
+        validateExecutorLaunch: withoutCodex
+          ? (executorBinary, environment) => {
+              assert.equal(
+                environment.WEGENT_INHERIT_PROCESS_ENVIRONMENT,
+                '1',
+                'Codex-free peer Executor must retain the verified launch environment'
+              )
+              return assertCodexFreeDesktopBuild(
+                { appBinary: process.env.WEWORK_E2E_APP_BIN, executorBinary },
+                environment
+              )
+            }
+          : undefined,
         initialExecutorLatestVersion:
           SELECTED_DESKTOP_SEGMENT === 'cloud-device-lifecycle'
             ? CLOUD_DEVICE_LIFECYCLE_LATEST_VERSION
@@ -1372,7 +1409,10 @@ async function main() {
         ].join('\n'),
         workspacePath: desktopScenario?.remoteWorkspacePath ?? workspacePath,
       })
-      const [builtExecutor] = await Promise.all([buildExecutor(), cloudEnvironment.startBackend()])
+      const [builtExecutor] = await Promise.all([
+        executorBinary ?? buildExecutor(),
+        cloudEnvironment.startBackend(),
+      ])
       executorBinary = builtExecutor
       if (localAssistantStory)
         assistantFixtureToken = await createStandInFixtureSession(cloudEnvironment)
@@ -1392,29 +1432,28 @@ async function main() {
         setFrontendUrl: frontendUrl => cloudEnvironment.restartBackendWithFrontendUrl(frontendUrl),
       })
     } else {
-      executorBinary = await buildExecutor()
+      executorBinary ??= await buildExecutor()
     }
     desktopScenario?.setExecutorBinary?.(executorBinary)
     const desktopAppPromise = buildDesktopApp(appIdentifier, codexBinary, Boolean(realModel))
-    const desktopApp =
-      cloudEnvironment && !localAssistantStory && desktopScenario?.requiresRemoteExecutor !== false
-        ? (
-            await Promise.all([
-              desktopAppPromise,
-              cloudEnvironment.startRemoteExecutor(
-                desktopScenario?.prepareRemoteExecutor
-                  ? await desktopScenario.prepareRemoteExecutor(executorBinary)
-                  : executorBinary,
-                desktopScenario?.prepareRemoteEnvironment
-              ),
-            ])
-          )[0]
-        : await desktopAppPromise
+    const desktopApp = startsRemoteExecutor
+      ? (
+          await Promise.all([
+            desktopAppPromise,
+            cloudEnvironment.startRemoteExecutor(
+              desktopScenario?.prepareRemoteExecutor
+                ? await desktopScenario.prepareRemoteExecutor(executorBinary)
+                : executorBinary,
+              desktopScenario?.prepareRemoteEnvironment
+            ),
+          ])
+        )[0]
+      : await desktopAppPromise
     desktopScenario?.setCloudEnvironment?.(cloudEnvironment)
     const appBinary = desktopApp.binaryPath
     appBundlePath = desktopApp.appBundlePath
     const resolvedAppCodexBinary = desktopApp.codexBinaryPath ?? codexBinary
-    if (!RUNS_PLUGIN_E2E && !realModel) {
+    if (codexBinary && !RUNS_PLUGIN_E2E && !realModel) {
       const codexFixtureHome = desktopScenario?.codexFixtureHome ?? codexHome
       const usesModelRoutingSubscription = DESKTOP_SEGMENT === 'model-routing' || MODEL_SWITCH_ONLY
       const modelRoutingConfigToml = usesModelRoutingSubscription
@@ -1502,8 +1541,9 @@ async function main() {
       WEWORK_E2E_REAL_MODEL_PROFILE: realModel
         ? process.env.WEWORK_E2E_REAL_MODEL_PROFILE
         : undefined,
-      CODEX_BINARY_PATH: resolvedAppCodexBinary,
-      CODEX_BIN: resolvedAppCodexBinary,
+      ...(withoutCodex ? { WEGENT_INHERIT_PROCESS_ENVIRONMENT: '1' } : {}),
+      CODEX_BINARY_PATH: withoutCodex ? undefined : resolvedAppCodexBinary,
+      CODEX_BIN: withoutCodex ? undefined : resolvedAppCodexBinary,
       CODEX_SQLITE_HOME: codexSqliteHome,
       HOME: homePath,
       WORKSPACE_ROOT: join(homePath, '.wegent', 'workspace'),
@@ -1547,9 +1587,9 @@ async function main() {
       WEWORK_E2E_STARTUP_SPLASH_CAPTURE: join(resultDir, 'startup-splash.png'),
       WEWORK_E2E_WORKTREE_CREATION_DELAY_MS: '1500',
       WEWORK_EMBEDDED_BROWSER_BRIDGE_ADDR: '127.0.0.1:0',
-      WEWORK_EXECUTOR_SIDECAR: executorBinary,
+      WEWORK_EXECUTOR_SIDECAR: withoutCodex ? undefined : executorBinary,
       WEWORK_DESKTOP_RUNTIME: 'electron',
-      WEWORK_EXECUTOR_PATH: executorBinary,
+      WEWORK_EXECUTOR_PATH: withoutCodex ? undefined : executorBinary,
       WEWORK_USER_DATA_DIR: electronUserDataDirectory,
       ...(RUNS_PLUGIN_E2E && shouldRunPluginSegment('core-dsh-ui-plugin-composition')
         ? { WEWORK_E2E_EMPTY_CORE_DSH_UI_PROFILE: '1' }
@@ -1646,6 +1686,7 @@ async function main() {
     let activeAppEnvironment = appEnvironment
     let ownedApplicationStartupDeadline = null
     const startDesktopAppProcess = async (timeoutMs = DESKTOP_READY_TIMEOUT_MS) => {
+      if (withoutCodex) await assertCodexFreeDesktopLaunch(appBinary, activeAppEnvironment)
       const ownsApplication =
         process.platform === 'win32' && !desktopScenario?.usesReleasePackageRuntimeAssets
       ownedApplicationStartupDeadline = ownsApplication ? Date.now() + timeoutMs : null

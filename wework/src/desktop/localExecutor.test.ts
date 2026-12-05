@@ -537,7 +537,6 @@ describe('localExecutor', () => {
         deviceId: native.deviceWorkspaces[0].deviceId,
         projectKey: native.project.key,
         workspacePath: native.deviceWorkspaces[0].workspacePath,
-        runtime: 'codex',
       })
       expect(request).toHaveBeenCalledWith('runtime.sidebar.projects.activate', activation)
       expect(request).toHaveBeenCalledWith(

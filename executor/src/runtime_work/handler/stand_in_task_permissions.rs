@@ -5,7 +5,7 @@ use crate::protocol::{StandInPermissionMode, StandInTaskPermissions};
 use super::super::stand_in_task_permissions;
 use super::*;
 
-pub(super) use stand_in_task_permissions::{task_permissions, TASK_PERMISSIONS};
+pub(super) use stand_in_task_permissions::{TASK_PERMISSIONS, task_permissions};
 
 pub(super) struct IssueTaskPermissions {
     pub(super) grant: Option<StandInTaskPermissions>,
@@ -225,7 +225,11 @@ impl RuntimeWorkRpcHandler {
                     && link.runtime_handle["origin"] == origin
                     && super::stand_in_role_delegation::owned_role_task(link, user, &self.device_id)
                 {
-                    link.runtime_handle[TASK_PERMISSIONS] = json!(permissions);
+                    stand_in_task_permissions::save_task_permissions(
+                        link,
+                        permissions,
+                        uuid::Uuid::new_v4(),
+                    );
                     saved = true;
                 }
             })
@@ -241,6 +245,11 @@ impl RuntimeWorkRpcHandler {
             })?
             .filter(|_| saved)
             .ok_or_else(super::stand_in_role_delegation::denied)?;
+        if updated.runtime == "acp"
+            && updated.runtime_handle["providerInstanceId"] == super::acp_turns::PROTECTED_OPENCODE
+        {
+            self.request_active_turn_stop(&updated.local_task_id);
+        }
         emit_runtime_work_changed(&self.event_tx, &self.device_id, task);
         Ok(json!({"taskPermissions":permissions,"snapshotRevision":updated.snapshot_revision}))
     }
@@ -428,15 +437,34 @@ mod tests {
         );
         assert!(revision(&saved) > revision(&initial));
         assert_eq!(revision(&read_task()), revision(&saved));
+        let permission_revision = || {
+            handler
+                .store
+                .read_task(
+                    "specialist",
+                    stand_in_task_permissions::task_permission_revision,
+                )
+                .flatten()
+                .unwrap()
+        };
+        let workspace_write_revision = permission_revision();
+        assert_ne!(workspace_write_revision, uuid::Uuid::nil());
 
         let read_only = update("specialist", 7, "read-only");
         let restored = handler.handle_runtime_rpc(read_only.clone()).await.unwrap();
         assert!(revision(&restored) > revision(&saved));
+        let restored_permission_revision = permission_revision();
+        assert_ne!(restored_permission_revision, workspace_write_revision);
         assert_eq!(
             handler.handle_runtime_rpc(read_only).await.unwrap(),
             restored
         );
+        assert_eq!(permission_revision(), restored_permission_revision);
         let reloaded = RuntimeWorkStore::new(index).get_task("specialist").unwrap();
+        assert_eq!(
+            stand_in_task_permissions::task_permission_revision(&reloaded),
+            Some(restored_permission_revision)
+        );
         assert_eq!(
             json!(task_permissions(&reloaded).unwrap()),
             restored[TASK_PERMISSIONS]
@@ -445,5 +473,60 @@ mod tests {
             reloaded.snapshot_revision.as_deref(),
             restored["snapshotRevision"].as_str()
         );
+    }
+
+    #[tokio::test]
+    async fn non_codex_specialists_require_an_explicit_owned_grant() {
+        let root = tempfile::tempdir().unwrap();
+        let index = root.path().join("runtime.json");
+        let mut handler = RuntimeWorkRpcHandler::new("mac", "unused");
+        handler.store = RuntimeWorkStore::new(index.clone());
+        for runtime in ["claude_code", "acp"] {
+            let mut link = RuntimeTaskLink::new_pending_with_runtime(
+                runtime.into(),
+                "".into(),
+                runtime.into(),
+                runtime,
+            );
+            let branch = json!({"root":"branch"});
+            link.runtime_handle = json!({
+                "origin":{"type":"stand_in_task","initiatedBy":"stand_in","deviceId":"mac","userId":7,"sourceTaskId":"parent","roleDelegation":branch},
+                "executionRequest":{"user_id":7,"standInDelegation":{"userId":7,"sourceTaskId":"parent","roleDelegation":branch}},
+            });
+            assert_eq!(task_permissions(&link), None);
+            link.runtime_handle[TASK_PERMISSIONS] = json!({"permissionMode":"read-only"});
+            assert_eq!(
+                task_permissions(&link),
+                Some(StandInTaskPermissions::default())
+            );
+
+            let mut source = link.clone();
+            source.runtime_handle["executionRequest"]["standInDelegation"]["sourceMessageId"] =
+                json!("external-event");
+            assert_eq!(task_permissions(&source), None);
+            let mut wrong_branch = link.clone();
+            wrong_branch.runtime_handle["executionRequest"]["standInDelegation"]["roleDelegation"] =
+                json!({"root":"another-branch"});
+            assert_eq!(task_permissions(&wrong_branch), None);
+            let mut forked = link.clone();
+            forked.parent = Some(json!({"taskId":"other"}));
+            assert_eq!(task_permissions(&forked), None);
+            let mut ephemeral = link.clone();
+            ephemeral.ephemeral = true;
+            assert_eq!(task_permissions(&ephemeral), None);
+
+            handler.store.upsert_task(link);
+            let request = json!({"method":"runtime.tasks.permissions.set","payload":{
+                "taskId":runtime,"userId":7,"taskPermissions":{"permissionMode":"workspace-write"}
+            }});
+            let result = handler.handle_runtime_rpc(request).await.unwrap();
+            let reloaded = RuntimeWorkStore::new(index.clone())
+                .get_task(runtime)
+                .unwrap();
+            assert_eq!(
+                json!(task_permissions(&reloaded).unwrap()),
+                result[TASK_PERMISSIONS]
+            );
+        }
     }
 }

@@ -4,6 +4,16 @@ export type AutomationSource = 'local' | 'cloud'
 export type AutomationConversationMode = 'independent' | 'continue_thread'
 export type AutomationNotificationPolicy = 'all_runs' | 'attention_only' | 'never'
 
+type StandInScheduleRequest = Pick<
+  RuntimeTaskCreateRequest,
+  'schemaVersion' | 'deviceId' | 'message' | 'title' | 'standInCalendar'
+> & {
+  standInOwner: NonNullable<RuntimeTaskCreateRequest['standInOwner']>
+  runtime?: never
+}
+
+type AutomationTaskRequest = RuntimeTaskCreateRequest | StandInScheduleRequest
+
 export type AutomationSchedule =
   | { type: 'cron'; expression: string; workdayOnly?: boolean }
   | { type: 'interval'; value: number; unit: 'minutes' | 'hours' | 'days' }
@@ -30,7 +40,7 @@ export interface Automation {
   enabled: boolean
   conversationMode: AutomationConversationMode
   notificationPolicy: AutomationNotificationPolicy
-  taskRequest?: RuntimeTaskCreateRequest
+  taskRequest?: AutomationTaskRequest
   taskPayload?: Record<string, unknown>
   continuationPayload?: Record<string, unknown> | null
   nextRunAt?: string | null
@@ -67,7 +77,7 @@ export interface AutomationMutation {
   enabled: boolean
   conversationMode: AutomationConversationMode
   notificationPolicy: AutomationNotificationPolicy
-  taskRequest: RuntimeTaskCreateRequest
+  taskRequest: AutomationTaskRequest
   continuationPayload?: Record<string, unknown> | null
 }
 

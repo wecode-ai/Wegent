@@ -1,0 +1,669 @@
+// SPDX-FileCopyrightText: 2026 Weibo, Inc.
+//
+// SPDX-License-Identifier: Apache-2.0
+
+use super::*;
+
+const SCHEMA: &str = "
+    CREATE TABLE provider_models (
+        provider_id TEXT NOT NULL REFERENCES providers(id) ON DELETE CASCADE,
+        ordinal INTEGER NOT NULL,
+        model_id TEXT NOT NULL,
+        label TEXT NOT NULL,
+        is_default INTEGER NOT NULL,
+        payload TEXT NOT NULL,
+        PRIMARY KEY (provider_id, ordinal)
+    ) WITHOUT ROWID;
+    CREATE INDEX provider_models_id ON provider_models(model_id COLLATE NOCASE, provider_id);
+    CREATE INDEX provider_models_label ON provider_models(label COLLATE NOCASE, provider_id);
+    CREATE INDEX provider_models_default ON provider_models(provider_id, is_default DESC, ordinal);
+";
+
+const PINNED_INDEX_SCHEMA: &str = "
+    CREATE INDEX IF NOT EXISTS provider_models_pinned
+        ON provider_models(provider_id, model_id COLLATE BINARY, ordinal)
+";
+
+const SEARCH_SCHEMA: &str = "
+    CREATE TABLE provider_model_search_keys (
+        rowid INTEGER PRIMARY KEY,
+        provider_id TEXT NOT NULL,
+        ordinal INTEGER NOT NULL,
+        UNIQUE (provider_id, ordinal),
+        FOREIGN KEY (provider_id, ordinal) REFERENCES provider_models(provider_id, ordinal)
+            ON DELETE CASCADE
+    );
+    CREATE VIRTUAL TABLE provider_model_search USING fts5 (
+        scope, model_id, label, tokenize='trigram case_sensitive 1',
+        content='', contentless_delete=1
+    );
+    CREATE TRIGGER provider_model_search_remove AFTER DELETE ON provider_model_search_keys
+    BEGIN
+        DELETE FROM provider_model_search WHERE rowid = OLD.rowid;
+    END;
+";
+
+fn table_exists(db: &Connection, name: &str) -> rusqlite::Result<bool> {
+    db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name = ?1 AND type = 'table')",
+        [name],
+        |row| row.get(0),
+    )
+}
+
+fn initialize_pinned_index(db: &Connection) -> Result<(), AppIpcError> {
+    let exists: bool = db
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_schema
+             WHERE name = 'provider_models_pinned' AND type = 'index')",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(store_error)?;
+    if !exists {
+        db.execute(PINNED_INDEX_SCHEMA, []).map_err(store_error)?;
+    }
+    Ok(())
+}
+
+pub(super) fn initialize(db: &mut Connection) -> Result<(), AppIpcError> {
+    db.pragma_update(None, "foreign_keys", true)
+        .map_err(store_error)?;
+    if table_exists(db, "provider_model_search").map_err(store_error)? {
+        return initialize_pinned_index(db);
+    }
+    let tx = db
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .map_err(store_error)?;
+    if table_exists(&tx, "provider_model_search").map_err(store_error)? {
+        initialize_pinned_index(&tx)?;
+        return tx.commit().map_err(store_error);
+    }
+    let has_models = table_exists(&tx, "provider_models").map_err(store_error)?;
+    if !has_models {
+        tx.execute_batch(SCHEMA).map_err(store_error)?;
+    }
+    initialize_pinned_index(&tx)?;
+    tx.execute_batch(SEARCH_SCHEMA).map_err(store_error)?;
+    if has_models {
+        let mut statement = tx
+            .prepare("SELECT provider_id, ordinal, model_id, label FROM provider_models")
+            .map_err(store_error)?;
+        let mut rows = statement.query([]).map_err(store_error)?;
+        while let Some(row) = rows.next().map_err(store_error)? {
+            let provider: String = row.get(0).map_err(store_error)?;
+            let ordinal: usize = row.get(1).map_err(store_error)?;
+            let model_id: String = row.get(2).map_err(store_error)?;
+            let label: String = row.get(3).map_err(store_error)?;
+            insert_search_entry(
+                &tx,
+                &provider,
+                ordinal,
+                &search_scope(&provider),
+                &model_id,
+                &label,
+            )?;
+        }
+    } else {
+        let mut providers = tx
+            .prepare("SELECT config, snapshot FROM providers")
+            .map_err(store_error)?;
+        let rows = providers
+            .query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })
+            .map_err(store_error)?;
+        for row in rows {
+            let (config, snapshot) = row.map_err(store_error)?;
+            let provider: AcpProvider = serde_json::from_str(&config).map_err(store_error)?;
+            let discovery: Discovery = serde_json::from_str(&snapshot).map_err(store_error)?;
+            replace(&tx, &provider, &discovery)?;
+        }
+    }
+    tx.commit().map_err(store_error)
+}
+
+pub(super) fn replace(
+    db: &rusqlite::Transaction<'_>,
+    provider: &AcpProvider,
+    discovery: &Discovery,
+) -> Result<(), AppIpcError> {
+    db.execute(
+        "DELETE FROM provider_models WHERE provider_id = ?1",
+        [&provider.id],
+    )
+    .map_err(store_error)?;
+    let mut insert = db.prepare_cached(
+        "INSERT INTO provider_models (provider_id, ordinal, model_id, label, is_default, payload)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)"
+    ).map_err(store_error)?;
+    let scope = search_scope(&provider.id);
+    for (ordinal, model) in provider.public_models(discovery).enumerate() {
+        let model_id = model["model_id"].as_str().ok_or_else(invalid_model)?;
+        let label = model["label"].as_str().ok_or_else(invalid_model)?;
+        insert
+            .execute(params![
+                provider.id,
+                ordinal,
+                model_id,
+                label,
+                model["is_default"].as_bool(),
+                model.to_string()
+            ])
+            .map_err(store_error)?;
+        insert_search_entry(db, &provider.id, ordinal, &scope, model_id, label)?;
+    }
+    Ok(())
+}
+
+fn invalid_model() -> AppIpcError {
+    invalid_provider("ACP model has no ID or label")
+}
+
+fn insert_search_entry(
+    db: &Connection,
+    provider: &str,
+    ordinal: usize,
+    scope: &str,
+    model_id: &str,
+    label: &str,
+) -> Result<(), AppIpcError> {
+    let row_id: i64 = db
+        .prepare_cached(
+            "INSERT INTO provider_model_search_keys (provider_id, ordinal)
+             VALUES (?1, ?2) RETURNING rowid",
+        )
+        .map_err(store_error)?
+        .query_row(params![provider, ordinal], |row| row.get(0))
+        .map_err(store_error)?;
+    db.prepare_cached(
+        "INSERT INTO provider_model_search (rowid, scope, model_id, label) VALUES (?1, ?2, ?3, ?4)",
+    )
+    .map_err(store_error)?
+    .execute(params![
+        row_id,
+        scope,
+        search_text(&model_id.to_lowercase()),
+        search_text(&label.to_lowercase())
+    ])
+    .map_err(store_error)?;
+    Ok(())
+}
+
+// A marked byte encodes as one trigram, even for a one-byte query. The marker
+// also aligns matches to byte boundaries, and hexadecimal escapes NUL and punctuation.
+fn search_text(text: &str) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut encoded = String::with_capacity(text.len() * 3);
+    for byte in text.bytes() {
+        encoded.push('x');
+        encoded.push(HEX[(byte >> 4) as usize] as char);
+        encoded.push(HEX[(byte & 15) as usize] as char);
+    }
+    encoded
+}
+
+fn search_scope(provider: &str) -> String {
+    // A second marker matches the whole provider rather than a prefix or substring.
+    format!("z{}z", search_text(provider))
+}
+
+pub(in crate::runtime_work::handler) fn search(
+    name: &str,
+    provider: Option<&str>,
+) -> Result<Vec<Value>, AppIpcError> {
+    if !provider_db_path().try_exists().map_err(store_error)? {
+        return Ok(Vec::new());
+    }
+    let db = provider_db()?;
+    let matched = exact_matches(&db, name, provider)?;
+    if !matched.is_empty() {
+        return Ok(matched);
+    }
+    fuzzy_matches(&db, name, provider)
+}
+
+pub(in crate::runtime_work::handler) fn pinned_model(
+    provider: &str,
+    model_id: &str,
+) -> Result<Option<Value>, AppIpcError> {
+    Ok(read_pinned_model(provider, model_id)?.map(|model| {
+        json!({
+            "runtime": "acp", "provider": provider, "provider_instance_id": provider,
+            "model_id": model_id, "local_model_id": model_id, "label": model.label,
+            "account_label": model.provider_label, "is_default": model.is_default,
+            "supported_permission_modes": ["full-access"],
+        })
+    }))
+}
+
+const PINNED_MODEL_QUERY: &str = "
+    SELECT model.label, json_extract(provider.config, '$.label'), model.is_default
+    FROM provider_models AS model INDEXED BY provider_models_pinned
+    JOIN providers AS provider ON provider.id = model.provider_id
+    WHERE model.model_id = ?1 COLLATE BINARY AND model.provider_id = ?2
+    ORDER BY model.ordinal LIMIT 1
+";
+
+struct PinnedModel {
+    label: String,
+    provider_label: String,
+    is_default: bool,
+}
+
+pub(in crate::runtime_work::handler) fn pinned_labels(
+    provider: &str,
+    model_id: &str,
+) -> Result<Option<(String, String)>, AppIpcError> {
+    Ok(read_pinned_model(provider, model_id)?.map(|model| (model.label, model.provider_label)))
+}
+
+fn read_pinned_model(provider: &str, model_id: &str) -> Result<Option<PinnedModel>, AppIpcError> {
+    if !provider_db_path().try_exists().map_err(store_error)? {
+        return Ok(None);
+    }
+    pinned_model_from(&provider_db()?, provider, model_id)
+}
+
+fn pinned_model_from(
+    db: &Connection,
+    provider: &str,
+    model_id: &str,
+) -> Result<Option<PinnedModel>, AppIpcError> {
+    // Discovery can attach every provider alias to one payload. Routing only needs scalar fields.
+    db.query_row(PINNED_MODEL_QUERY, params![model_id, provider], |row| {
+        Ok(PinnedModel {
+            label: row.get(0)?,
+            provider_label: row.get(1)?,
+            is_default: row.get(2)?,
+        })
+    })
+    .optional()
+    .map_err(store_error)
+}
+
+fn exact_matches(
+    db: &Connection,
+    name: &str,
+    provider: Option<&str>,
+) -> Result<Vec<Value>, AppIpcError> {
+    let mut statement = db
+        .prepare_cached(exact_query(provider.is_some()))
+        .map_err(store_error)?;
+    let bindings = [Some(name), provider];
+    let rows = statement
+        .query_map(
+            rusqlite::params_from_iter(bindings.into_iter().flatten()),
+            |row| row.get::<_, String>(0),
+        )
+        .map_err(store_error)?;
+    rows.map(|row| serde_json::from_str(&row.map_err(store_error)?).map_err(store_error))
+        .collect()
+}
+
+fn exact_query(scoped: bool) -> &'static str {
+    // A scoped OR predicate can scan every model for the selected provider.
+    // Merge the two indexed ranges while returning each row only once.
+    if scoped {
+        "SELECT payload, provider_id, ordinal FROM provider_models INDEXED BY provider_models_id
+         WHERE model_id = ?1 COLLATE NOCASE AND provider_id = ?2
+         UNION ALL
+         SELECT payload, provider_id, ordinal FROM provider_models INDEXED BY provider_models_label
+         WHERE label = ?1 COLLATE NOCASE AND provider_id = ?2 AND model_id != ?1 COLLATE NOCASE
+         ORDER BY provider_id, ordinal"
+    } else {
+        "SELECT payload, provider_id, ordinal FROM provider_models INDEXED BY provider_models_id
+         WHERE model_id = ?1 COLLATE NOCASE
+         UNION ALL
+         SELECT payload, provider_id, ordinal FROM provider_models INDEXED BY provider_models_label
+         WHERE label = ?1 COLLATE NOCASE AND model_id != ?1 COLLATE NOCASE
+         ORDER BY provider_id, ordinal"
+    }
+}
+
+fn fuzzy_matches(
+    db: &Connection,
+    name: &str,
+    provider: Option<&str>,
+) -> Result<Vec<Value>, AppIpcError> {
+    let phrase = format!(
+        "{{model_id label}} : \"{}\"",
+        search_text(&name.to_lowercase())
+    );
+    let query = match provider {
+        Some(provider) => format!("scope : \"{}\" AND {phrase}", search_scope(provider)),
+        None => phrase,
+    };
+    let mut statement = db.prepare_cached(FUZZY_QUERY).map_err(store_error)?;
+    let rows = statement
+        .query_map([query], |row| row.get::<_, String>(0))
+        .map_err(store_error)?;
+    rows.map(|row| serde_json::from_str(&row.map_err(store_error)?).map_err(store_error))
+        .collect()
+}
+
+const FUZZY_QUERY: &str = "
+    SELECT model.payload FROM provider_model_search
+    CROSS JOIN provider_model_search_keys AS key ON key.rowid = provider_model_search.rowid
+    CROSS JOIN provider_models AS model USING (provider_id, ordinal)
+    WHERE provider_model_search MATCH ?1 ORDER BY key.provider_id, key.ordinal
+";
+
+pub(in crate::runtime_work::handler) fn default_model() -> Result<Option<Value>, AppIpcError> {
+    if !provider_db_path().try_exists().map_err(store_error)? {
+        return Ok(None);
+    }
+    let db = provider_db()?;
+    default_from(&db)
+}
+
+fn default_from(db: &Connection) -> Result<Option<Value>, AppIpcError> {
+    let first: Option<String> = db
+        .query_row(
+            "SELECT provider_id FROM provider_models ORDER BY provider_id LIMIT 1",
+            [],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(store_error)?;
+    let Some(provider) = first else {
+        return Ok(None);
+    };
+    let another: bool = db
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM provider_models WHERE provider_id > ?1)",
+            [&provider],
+            |row| row.get(0),
+        )
+        .map_err(store_error)?;
+    if another {
+        return Ok(None);
+    }
+    let mut query = db
+        .prepare_cached(
+            "SELECT payload, is_default FROM provider_models WHERE provider_id = ?1
+         ORDER BY is_default DESC, ordinal LIMIT 2",
+        )
+        .map_err(store_error)?;
+    let mut rows = query
+        .query_map([provider], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, bool>(1)?))
+        })
+        .map_err(store_error)?;
+    let Some((payload, _)) = rows.next().transpose().map_err(store_error)? else {
+        return Ok(None);
+    };
+    if rows
+        .next()
+        .transpose()
+        .map_err(store_error)?
+        .is_some_and(|(_, is_default)| is_default)
+    {
+        return Ok(None);
+    }
+    serde_json::from_str(&payload)
+        .map(Some)
+        .map_err(store_error)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn exact_selection_uses_both_indexes_and_updates_with_provider_metadata() {
+        let mut db = Connection::open_in_memory().unwrap();
+        db.execute_batch(
+            "CREATE TABLE providers (id TEXT PRIMARY KEY, config TEXT NOT NULL, snapshot TEXT NOT NULL);",
+        )
+        .unwrap();
+        let provider = AcpProvider::antigravity();
+        let discovery = Discovery {
+            models: vec![
+                ProviderModel {
+                    id: "Alpha".into(),
+                    label: "BETA".into(),
+                    is_default: false,
+                    family: None,
+                },
+                ProviderModel {
+                    id: "beta".into(),
+                    label: "Beta".into(),
+                    is_default: true,
+                    family: None,
+                },
+            ],
+            ..Discovery::default()
+        };
+        db.execute(
+            "INSERT INTO providers VALUES (?1, ?2, ?3)",
+            params![
+                provider.id,
+                serde_json::to_string(&provider).unwrap(),
+                serde_json::to_string(&discovery).unwrap(),
+            ],
+        )
+        .unwrap();
+
+        initialize(&mut db).unwrap();
+        let exact = exact_matches(&db, "BeTa", Some(&provider.id)).unwrap();
+        assert_eq!(exact.len(), 2);
+        assert_eq!(exact[0]["model_id"], "Alpha");
+        assert_eq!(exact[1]["model_id"], "beta");
+        assert_eq!(default_from(&db).unwrap().unwrap()["model_id"], "beta");
+
+        let mut query = db
+            .prepare(&format!("EXPLAIN QUERY PLAN {}", exact_query(true)))
+            .unwrap();
+        let plan = query
+            .query_map(params!["BeTa", provider.id], |row| row.get::<_, String>(3))
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap()
+            .join("\n");
+        assert!(
+            plan.contains("SEARCH provider_models USING INDEX provider_models_id"),
+            "{plan}"
+        );
+        assert!(
+            plan.contains("SEARCH provider_models USING INDEX provider_models_label"),
+            "{plan}"
+        );
+
+        drop(query);
+        let tx = db.transaction().unwrap();
+        replace(&tx, &provider, &Discovery::default()).unwrap();
+        tx.commit().unwrap();
+        assert!(exact_matches(&db, "beta", None).unwrap().is_empty());
+        assert!(default_from(&db).unwrap().is_none());
+    }
+
+    #[test]
+    fn pinned_model_uses_exact_instance_and_native_id_without_reading_other_rows() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("providers.sqlite");
+        {
+            let db = Connection::open(&path).unwrap();
+            db.execute_batch(
+                r#"CREATE TABLE providers (id TEXT PRIMARY KEY, config TEXT NOT NULL);
+                   INSERT INTO providers VALUES
+                   ('one', '{"label":"First instance"}'), ('two', '{"label":"Second instance"}');"#,
+            )
+            .unwrap();
+            db.execute_batch(SCHEMA).unwrap();
+            db.execute_batch(SEARCH_SCHEMA).unwrap();
+            db.execute_batch(
+                r#"INSERT INTO provider_models VALUES
+                   ('one', 0, 'SHARED', 'Uppercase model', TRUE, 'broken payload'),
+                   ('one', 1, 'Shared', 'First exact model', FALSE, 'broken payload'),
+                   ('one', 2, 'Shared', 'Later exact model', FALSE, 'broken payload'),
+                   ('one', 3, 'other', 'Shared', FALSE, 'broken payload'),
+                   ('two', 0, 'Shared', 'Second instance model', TRUE, 'broken payload');"#,
+            )
+            .unwrap();
+        }
+        initialize(&mut Connection::open(&path).unwrap()).unwrap();
+        let mut db = Connection::open(&path).unwrap();
+        initialize(&mut db).unwrap();
+
+        for (provider, id, label, provider_label, is_default) in [
+            (
+                "one",
+                "Shared",
+                "First exact model",
+                "First instance",
+                false,
+            ),
+            ("one", "SHARED", "Uppercase model", "First instance", true),
+            (
+                "two",
+                "Shared",
+                "Second instance model",
+                "Second instance",
+                true,
+            ),
+        ] {
+            let model = pinned_model_from(&db, provider, id).unwrap().unwrap();
+            assert_eq!(model.label, label);
+            assert_eq!(model.provider_label, provider_label);
+            assert_eq!(model.is_default, is_default);
+        }
+        assert!(pinned_model_from(&db, "one", "shared").unwrap().is_none());
+        assert!(pinned_model_from(&db, "missing", "Shared")
+            .unwrap()
+            .is_none());
+
+        let plan = db
+            .prepare(&format!("EXPLAIN QUERY PLAN {PINNED_MODEL_QUERY}"))
+            .unwrap()
+            .query_map(["Shared", "one"], |row| row.get::<_, String>(3))
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap()
+            .join("\n");
+        assert!(
+            plan.contains("USING INDEX provider_models_pinned (provider_id=? AND model_id=?)")
+                && !plan.contains("TEMP B-TREE"),
+            "{plan}"
+        );
+    }
+
+    #[test]
+    fn fuzzy_lookup_migrates_legacy_models_and_uses_fts_literal_queries() {
+        let mut db = Connection::open_in_memory().unwrap();
+        db.execute_batch(
+            "CREATE TABLE providers (id TEXT PRIMARY KEY, config TEXT NOT NULL, snapshot TEXT NOT NULL);",
+        )
+        .unwrap();
+        db.execute_batch(SCHEMA).unwrap();
+        let label = "Alpha İ界 🙂%_+\"\0 END";
+        for provider_id in ["provider", "provider-extra"] {
+            db.execute(
+                "INSERT INTO providers VALUES (?1, '{}', '{}')",
+                [provider_id],
+            )
+            .unwrap();
+            db.execute(
+                "INSERT INTO provider_models VALUES (?1, 0, 'first', ?2, TRUE, ?3)",
+                params![
+                    provider_id,
+                    label,
+                    json!({"provider": provider_id}).to_string()
+                ],
+            )
+            .unwrap();
+        }
+
+        initialize(&mut db).unwrap();
+        for query in ["I\u{307}", "界", "🙂%", "%_+\"\0", "\0", "PhA", "RS"] {
+            let matches = fuzzy_matches(&db, query, Some("provider")).unwrap();
+            assert_eq!(matches, [json!({"provider": "provider"})], "{query:?}");
+        }
+        assert!(fuzzy_matches(&db, "界X", None).unwrap().is_empty());
+        assert!(fuzzy_matches(&db, "界", Some("Provider"))
+            .unwrap()
+            .is_empty());
+        assert_eq!(
+            fuzzy_matches(&db, "界", None).unwrap(),
+            [
+                json!({"provider": "provider"}),
+                json!({"provider": "provider-extra"}),
+            ]
+        );
+
+        let plan = db
+            .prepare(&format!("EXPLAIN QUERY PLAN {FUZZY_QUERY}"))
+            .unwrap()
+            .query_map([format!("label : \"{}\"", search_text("界"))], |row| {
+                row.get::<_, String>(3)
+            })
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap()
+            .join("\n");
+        assert!(
+            plan.contains("provider_model_search VIRTUAL TABLE INDEX"),
+            "{plan}"
+        );
+        assert!(plan.contains("SEARCH model USING PRIMARY KEY"), "{plan}");
+        assert!(!plan.contains("SCAN model"), "{plan}");
+
+        db.execute("DELETE FROM providers WHERE id = 'provider'", [])
+            .unwrap();
+        let stale_keys: i64 = db
+            .query_row(
+                "SELECT count(*) FROM provider_model_search WHERE provider_model_search MATCH ?1",
+                [format!("scope : \"{}\"", search_scope("provider"))],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(stale_keys, 0);
+    }
+
+    #[test]
+    fn discovery_rollback_preserves_existing_fuzzy_matches() {
+        let mut db = Connection::open_in_memory().unwrap();
+        db.execute_batch(
+            "CREATE TABLE providers (id TEXT PRIMARY KEY, config TEXT NOT NULL, snapshot TEXT NOT NULL);",
+        )
+        .unwrap();
+        initialize(&mut db).unwrap();
+        let provider = AcpProvider::antigravity();
+        db.execute(
+            "INSERT INTO providers VALUES (?1, '{}', '{}')",
+            [&provider.id],
+        )
+        .unwrap();
+        let discovery = |ids: &[&str]| Discovery {
+            models: ids
+                .iter()
+                .map(|id| ProviderModel {
+                    id: (*id).into(),
+                    label: (*id).into(),
+                    is_default: false,
+                    family: None,
+                })
+                .collect(),
+            ..Discovery::default()
+        };
+        {
+            let tx = db.transaction().unwrap();
+            replace(&tx, &provider, &discovery(&["prior-model"])).unwrap();
+            tx.commit().unwrap();
+        }
+        db.execute_batch(
+            "CREATE TRIGGER reject_search_insert BEFORE INSERT ON provider_model_search_keys
+             WHEN NEW.ordinal = 1 BEGIN SELECT RAISE(ABORT, 'blocked index'); END;",
+        )
+        .unwrap();
+        {
+            let tx = db.transaction().unwrap();
+            assert!(replace(&tx, &provider, &discovery(&["next-model", "rejected"])).is_err());
+        }
+        assert!(fuzzy_matches(&db, "next", None).unwrap().is_empty());
+        assert_eq!(
+            fuzzy_matches(&db, "prior", None).unwrap()[0]["model_id"],
+            "prior-model"
+        );
+    }
+}

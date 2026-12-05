@@ -89,7 +89,7 @@ import {
   openConnectorAuthorizationWindow,
 } from './connector-authorization-window.js'
 import { readMacosMicrophoneChecks } from './macos-microphone-diagnostics.js'
-import type { WeworkSyncRequest } from './wework-sync-request.js'
+import type { ScopedWeworkSyncRequest } from './wework-sync-request.js'
 import type { ApplicationMenu, ApplicationMenuCapabilityState } from './application-menu.js'
 import { openApplicationLogDirectory } from './application-log-directory.js'
 import {
@@ -288,7 +288,20 @@ export interface ElectronDesktopServices {
     patch: Record<string, unknown>,
     expectedTelemetryConsentRevision?: number
   ) => Promise<Record<string, unknown>>
-  weworkSyncRequest?: (request: WeworkSyncRequest) => Promise<unknown>
+  weworkSyncAccountScope?: (apiBaseUrl?: string) => Promise<{
+    accountScope: string
+    apiBaseUrl: string
+  }>
+  weworkSyncCreatePersonalTask?: (createParams: Record<string, unknown>) => Promise<unknown>
+  weworkSyncRespondToPersonalApproval?: (
+    approvalParams: Record<string, unknown>
+  ) => Promise<unknown>
+  weworkSyncSendPersonalMessage?: (sendParams: Record<string, unknown>) => Promise<unknown>
+  weworkSyncReadPortableFeed?: (
+    accountScope: string,
+    query: Record<string, unknown>
+  ) => Promise<unknown>
+  weworkSyncRequest?: (request: ScopedWeworkSyncRequest) => Promise<unknown>
 }
 
 interface ElectronNotificationInput {
@@ -1430,6 +1443,57 @@ export function createElectronCapabilityRouter(
     }
     return updated
   })
+  router.register('weworkSync.accountScope', params => {
+    if (!desktopServices.weworkSyncAccountScope) {
+      throw new HostCapabilityError(
+        'capability_unavailable',
+        'Wework cloud synchronization is unavailable'
+      )
+    }
+    return desktopServices.weworkSyncAccountScope(optionalStringParam(params, 'apiBaseUrl'))
+  })
+  router.register('weworkSync.createPersonalTask', params => {
+    if (!desktopServices.weworkSyncCreatePersonalTask) {
+      throw new HostCapabilityError(
+        'capability_unavailable',
+        'Wework cloud synchronization is unavailable'
+      )
+    }
+    return desktopServices.weworkSyncCreatePersonalTask(recordParam(params, 'createParams'))
+  })
+  router.register('weworkSync.respondToPersonalApproval', params => {
+    if (!desktopServices.weworkSyncRespondToPersonalApproval) {
+      throw new HostCapabilityError(
+        'capability_unavailable',
+        'Wework cloud synchronization is unavailable'
+      )
+    }
+    return desktopServices.weworkSyncRespondToPersonalApproval({
+      taskId: stringParam(params, 'taskId'),
+      requestUserInputResponse: recordParam(params, 'requestUserInputResponse'),
+    })
+  })
+  router.register('weworkSync.sendPersonalMessage', params => {
+    if (!desktopServices.weworkSyncSendPersonalMessage) {
+      throw new HostCapabilityError(
+        'capability_unavailable',
+        'Wework cloud synchronization is unavailable'
+      )
+    }
+    return desktopServices.weworkSyncSendPersonalMessage(recordParam(params, 'sendParams'))
+  })
+  router.register('weworkSync.readPortableFeed', params => {
+    if (!desktopServices.weworkSyncReadPortableFeed) {
+      throw new HostCapabilityError(
+        'capability_unavailable',
+        'Wework cloud synchronization is unavailable'
+      )
+    }
+    return desktopServices.weworkSyncReadPortableFeed(
+      stringParam(params, 'accountScope'),
+      recordParam(params, 'query')
+    )
+  })
   router.register('weworkSync.request', params => {
     if (!desktopServices.weworkSyncRequest) {
       throw new HostCapabilityError(
@@ -1442,6 +1506,7 @@ export function createElectronCapabilityRouter(
     const file = Object.hasOwn(params, 'file') ? recordParam(params, 'file') : null
     return desktopServices.weworkSyncRequest({
       apiBaseUrl: stringParam(params, 'apiBaseUrl'),
+      accountScope: stringParam(params, 'accountScope'),
       path: stringParam(params, 'path'),
       method: method as 'GET' | 'POST' | 'PUT',
       ...(Object.hasOwn(params, 'body') ? { body: params.body } : {}),

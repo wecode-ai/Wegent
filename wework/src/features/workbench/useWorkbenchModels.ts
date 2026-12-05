@@ -45,19 +45,26 @@ export function useWorkbenchModels({
   const traceId = useId()
   const source = useMemo(() => createWorkbenchModelSource(api, traceId), [api, traceId])
   const derive = useCallback(
-    (snapshot = source.getSnapshot()) =>
-      deriveWorkbenchModelSelection(snapshot, source.getModels(filterModel), {
-        api,
-        locked,
-        enabled,
-        filterModel,
-        scopeKey,
-        persistSelection,
-        selectionConfig,
-        defaultSelectionConfig,
-        fallbackWhenConfiguredModelUnavailable,
-        selectionReady,
-      }),
+    (snapshot = source.getSnapshot()) => {
+      const catalog = source.getCatalog(filterModel)
+      return deriveWorkbenchModelSelection(
+        snapshot,
+        catalog,
+        source.getScopedSelection(scopeKey, catalog),
+        {
+          api,
+          locked,
+          enabled,
+          filterModel,
+          scopeKey,
+          persistSelection,
+          selectionConfig,
+          defaultSelectionConfig,
+          fallbackWhenConfiguredModelUnavailable,
+          selectionReady,
+        }
+      )
+    },
     [
       source,
       api,
@@ -78,7 +85,7 @@ export function useWorkbenchModels({
       enabled,
       selectionReady,
       scopeKey,
-      models: source.getModels(filterModel),
+      models: source.getCatalog(filterModel).models,
       config: view.effectiveSelectionConfig,
       selectionKey: view.selectionKey,
       fallback: fallbackWhenConfiguredModelUnavailable,
@@ -112,13 +119,13 @@ export function useWorkbenchModels({
     isSelectionReady,
     modelSelectionDiagnostics,
   } = modelView
-  const models = source.getModels(filterModel)
+  const models = source.getCatalog(filterModel).models
   const refreshModels = source.refreshModels
   useDOMEvent<Event>(
     'window',
     LOCAL_MODEL_SETTINGS_CHANGED_EVENT,
     () => {
-      api.refresh?.({ invalidateLocal: true })
+      api.refresh?.({ scope: 'local' })
       void source.loadModels()
     },
     { enabled }
@@ -333,8 +340,6 @@ export function useWorkbenchModels({
     hasSelectionForScope,
     getSelectedModelForScope,
     getSelectedModelOptionsForScope,
-    selectedModelByScope: snapshot.selectedModelByScope,
-    selectedModelOptionsByScope: snapshot.selectedModelOptionsByScope,
     selectionRevision: snapshot.selectionRevision,
     isLoading: enabled && snapshot.isLoading,
     error: enabled ? snapshot.error : null,

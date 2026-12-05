@@ -13,7 +13,8 @@ async fn resumed_tasks_preserve_sidebar_moves_and_explicit_removal() {
         let codex_home = temp_path("runtime-move-resume-codex", "dir");
         let _codex_home = EnvGuard::set("CODEX_HOME", &codex_home.display().to_string());
         fs::create_dir_all(&codex_home).unwrap();
-        let state_path = codex_home.join(".codex-global-state.json");
+        let legacy_path = codex_home.join(".codex-global-state.json");
+        let state_path = executor_home.join("runtime-work/project-state.json");
         let projectless_ids = if projectless {
             json!(["thread-1"])
         } else {
@@ -25,7 +26,7 @@ async fn resumed_tasks_preserve_sidebar_moves_and_explicit_removal() {
             json!({})
         };
         fs::write(
-            &state_path,
+            &legacy_path,
             serde_json::to_vec(&json!({
                 "electron-saved-workspace-roots": ["/tmp/source", "/tmp/target"],
                 "thread-project-assignments": assignments,
@@ -35,6 +36,7 @@ async fn resumed_tasks_preserve_sidebar_moves_and_explicit_removal() {
             .unwrap(),
         )
         .unwrap();
+        let legacy_state = fs::read(&legacy_path).unwrap();
         seed_persisted_runtime_task_at_workspace(
             &executor_home,
             "local-task-1",
@@ -76,6 +78,7 @@ async fn resumed_tasks_preserve_sidebar_moves_and_explicit_removal() {
             "/tmp/target"
         );
         assert_eq!(state["projectless-thread-ids"], projectless_ids);
+        assert_eq!(fs::read(&legacy_path).unwrap(), legacy_state);
         let calls = read_json_lines(&log_path);
         let resume = calls
             .iter()

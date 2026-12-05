@@ -5,13 +5,63 @@
 use super::*;
 
 impl RuntimeWorkRpcHandler {
+    /// Read the exact task authorized by the Backend project-session route.
+    pub(super) fn project_task_snapshot(&self, payload: &Value) -> Result<Value, AppIpcError> {
+        let task_id = payload
+            .as_object()
+            .filter(|fields| fields.len() == 1)
+            .and_then(|fields| fields.get("taskId"))
+            .and_then(Value::as_str)
+            .filter(|task_id| !task_id.is_empty() && task_id.trim() == *task_id)
+            .ok_or_else(|| AppIpcError::new("bad_request", "A canonical taskId is required"))?;
+        if let Err(error) = self.require_device_task_address(task_id, None) {
+            if error.code == "not_found" {
+                return Ok(json!({"success": true, "task": null}));
+            }
+            return Err(error);
+        }
+        let active = self.is_active_local_task(task_id);
+        let queue_position = self.queued_local_task_position(task_id);
+        let task = self
+            .store
+            .read_reconcile_task(task_id, |link| {
+                if link.status == "archived" {
+                    return None;
+                }
+                let mut snapshot = project_snapshot_lifecycle(link);
+                apply_local_execution_state(&mut snapshot, active, queue_position);
+                let pending = link.supervisor_completion_pending_for(&snapshot);
+                Some((snapshot, pending))
+            })
+            .map_err(|_| AppIpcError::new("runtime_unavailable", "Could not read the task state"))?
+            .flatten();
+        let Some((link, pending)) = task.filter(|(link, _)| {
+            !self.store.has_loaded_tombstone(&link.local_task_id)
+                && !link
+                    .thread_id
+                    .as_deref()
+                    .is_some_and(|thread| self.store.has_loaded_tombstone(thread))
+        }) else {
+            return Ok(json!({"success": true, "task": null}));
+        };
+        Ok(json!({"success": true, "task": project_snapshot_fields(&link, pending)}))
+    }
+
     /// Read task identity and model configuration without starting a provider or returning profiles.
     pub(super) fn get_task(&self, payload: &Value) -> Result<Value, AppIpcError> {
         let task_id = runtime_task_id(payload)
             .ok_or_else(|| AppIpcError::new("bad_request", "taskId is required"))?;
+        self.require_device_task_address(
+            &task_id,
+            runtime_session_id_from_payload(payload).as_deref(),
+        )?;
         let resolve_identity = payload["resolveIdentityConversation"] == true;
         let task_id = if resolve_identity {
-            self.store.identity_conversation_target(&task_id)
+            let resolved = self.store.identity_conversation_target(&task_id);
+            if resolved != task_id {
+                self.require_device_task_address(&resolved, None)?;
+            }
+            resolved
         } else {
             task_id
         };
@@ -259,6 +309,9 @@ impl RuntimeWorkRpcHandler {
     fn reconcile_codex_threads_after_cached_list(&self) {
         let handler = self.clone();
         tokio::spawn(async move {
+            if !handler.codex_app_server.binary_available().await {
+                return;
+            }
             let started_at = Instant::now();
             // The bootstrap event triggers the authoritative list read; only warm the provider here.
             handler
@@ -418,6 +471,8 @@ impl RuntimeWorkRpcHandler {
         use crate::runtime_work::transcript_transport;
         let task_id = runtime_task_id(&payload)
             .ok_or_else(|| AppIpcError::new("bad_request", "taskId is required"))?;
+        let requested_session_id = runtime_session_id_from_payload(&payload);
+        self.require_device_task_address(&task_id, requested_session_id.as_deref())?;
         let versioned = transcript_transport::requested(&payload)?;
         if payload["identityOnly"] == true {
             return self.transcript_identity(&task_id);
@@ -433,7 +488,6 @@ impl RuntimeWorkRpcHandler {
                 )
             })?
             .to_owned();
-        let requested_session_id = runtime_session_id_from_payload(&payload);
         let snapshot_directory = || {
             let session_id = requested_session_id.clone().or_else(|| {
                 self.store
@@ -589,13 +643,12 @@ impl RuntimeWorkRpcHandler {
         if let Some(link) = local_link.as_ref() {
             log_runtime_archive_link("runtime task transcript resolved link", link, false);
         }
-        let codex_client = match local_link.as_ref() {
+        let codex_client = || match local_link.as_ref() {
             Some(link) => self
                 .codex_app_server
                 .for_request(&runtime_event_request_from_link(link)),
             None => Ok(self.codex_app_server.clone()),
-        }
-        .map_err(|error| AppIpcError::new("codex_error", error))?;
+        };
         let linked_session_id = local_link.as_ref().and_then(runtime_session_id_from_link);
         let requested_session_id = runtime_session_id_from_payload(&payload);
         let direct_thread_override = historical_session
@@ -625,10 +678,11 @@ impl RuntimeWorkRpcHandler {
                 .as_ref()
                 .is_some_and(RuntimeTaskLink::has_platform_history);
         if navigation_only {
-            if let Some(link) = local_link
-                .as_ref()
-                .filter(|link| link.ephemeral || platform_history)
-            {
+            if let Some(link) = local_link.as_ref().filter(|link| {
+                link.ephemeral
+                    || platform_history
+                    || !runtime_has_provider_transcript_reader(&link.runtime)
+            }) {
                 let mut messages = cached_temporary_transcript_messages(link);
                 append_unique_transcript_messages(
                     &mut messages,
@@ -685,6 +739,8 @@ impl RuntimeWorkRpcHandler {
                     ));
                 }
             }
+            let codex_client =
+                codex_client().map_err(|error| AppIpcError::new("codex_error", error))?;
             let metadata_response = read_codex_thread_metadata(&codex_client, &thread_id)
                 .await
                 .map_err(|error| AppIpcError::new("codex_error", error))?;
@@ -721,67 +777,6 @@ impl RuntimeWorkRpcHandler {
                 transcript_navigation_from_codex_turns(navigation),
             ));
         }
-        if local_execution_running
-            && !platform_history
-            && !refresh
-            && !direct_thread_override
-            && before_cursor.is_none()
-            && after_cursor.is_none()
-        {
-            if let Some(link) = local_link.as_ref().filter(|link| {
-                runtime_has_provider_transcript_reader(&link.runtime) && link.runtime != "codex"
-            }) {
-                let mut messages = transcript_snapshot_messages(link);
-                append_unique_transcript_messages(
-                    &mut messages,
-                    cached_runtime_transcript_messages(link),
-                );
-                append_unique_transcript_messages(
-                    &mut messages,
-                    completed_transcript_messages(link),
-                );
-                append_unique_transcript_messages(
-                    &mut messages,
-                    self.active_codex_transcript_messages(&local_task_id),
-                );
-                if !messages.is_empty() {
-                    let presentation_page_messages = messages.clone();
-                    attach_user_message_presentations_for_page(
-                        &mut messages,
-                        user_message_presentations(link),
-                        &presentation_page_messages,
-                        &[],
-                        false,
-                        false,
-                    );
-                    if conversation_context_only {
-                        project_conversation_context_messages(&mut messages);
-                    }
-                    log_runtime_transcript_finished(RuntimeTranscriptLog {
-                        started_at,
-                        local_task_id: &local_task_id,
-                        thread_id: session_id.as_deref().unwrap_or(""),
-                        source: "active_runtime_cache",
-                        refresh,
-                        running_hint,
-                        limit,
-                        before_cursor: before_cursor.as_deref(),
-                        after_cursor: after_cursor.as_deref(),
-                        message_count: messages.len(),
-                        running: true,
-                    });
-                    return Ok(cached_transcript_response(
-                        link,
-                        messages,
-                        None,
-                        true,
-                        limit,
-                        before_cursor.as_deref(),
-                        after_cursor.as_deref(),
-                    ));
-                }
-            }
-        }
         if let Some(link) = local_link.as_ref().filter(|link| {
             link.ephemeral
                 || platform_history
@@ -801,7 +796,7 @@ impl RuntimeWorkRpcHandler {
             } else {
                 cached_runtime_transcript_messages(link)
             };
-            if !direct_thread_override && is_claude_runtime(&link.runtime) {
+            if !direct_thread_override && matches!(link.runtime.as_str(), "claude_code" | "acp") {
                 messages.extend(self.pending_claude_approval_message(&local_task_id));
             }
             let page_messages = messages.clone();
@@ -882,6 +877,8 @@ impl RuntimeWorkRpcHandler {
             }
             return Ok(response);
         };
+        let codex_client =
+            codex_client().map_err(|error| AppIpcError::new("codex_error", error))?;
 
         // Archived sessions are readable without resuming them. Named Homes
         // also stay read-only here: a resume would retain their writer lock.
@@ -1117,6 +1114,92 @@ impl RuntimeWorkRpcHandler {
             .filter(|entry| entry.cached_at.elapsed() < CODEX_TRANSCRIPT_NAVIGATION_CACHE_TTL)
             .map(|entry| entry.navigation.clone())
     }
+}
+
+fn project_snapshot_lifecycle(link: &RuntimeTaskLink) -> RuntimeTaskLink {
+    let pipeline = &link.runtime_handle["personalPipeline"];
+    let count = pipeline["members"]
+        .as_array()
+        .map(|members| members.len() as u64)
+        .or_else(|| pipeline["count"].as_u64());
+    RuntimeTaskLink {
+        snapshot_revision: link.snapshot_revision.clone(),
+        local_task_id: link.local_task_id.clone(),
+        thread_id: link.thread_id.clone(),
+        runtime: link.runtime.clone(),
+        status: link.status.clone(),
+        running: link.running,
+        thread_status: link.thread_status.clone(),
+        turn_status: link.turn_status.clone(),
+        goal_status: link.goal_status.clone(),
+        goal_execution_status: link.goal_execution_status.clone(),
+        interaction_status: link.interaction_status.clone(),
+        continuable: link.continuable,
+        updated_at: link.updated_at,
+        completed_at: link.completed_at,
+        execution_state: link.execution_state.clone(),
+        runtime_handle: json!({
+            "queuePosition": link.runtime_handle["queuePosition"],
+            "lastTurnId": link.runtime_handle["lastTurnId"].as_str(),
+            "personalPipeline": {
+                "stage": pipeline["stage"].as_u64(),
+                "phase": pipeline["phase"].as_str(),
+                "count": count,
+            },
+        }),
+        ..RuntimeTaskLink::default()
+    }
+}
+
+fn project_snapshot_fields(link: &RuntimeTaskLink, supervisor_pending: bool) -> Value {
+    let mut task = json!({
+        "taskId": link.local_task_id,
+        "status": link.status,
+        "running": link.running,
+        "threadStatus": link.thread_status,
+        "continuable": link.continuable,
+        "updatedAt": link.updated_at,
+        "interactionStatus": link.interaction_status,
+        "supervisorCompletionPending": supervisor_pending,
+    });
+    if let Some(revision) = &link.snapshot_revision {
+        task["snapshotRevision"] = json!(revision);
+    }
+    if link.running || link.completed_at.is_some() {
+        task["completedAt"] = json!(link.completed_at.filter(|_| !link.running));
+    }
+    if let Some(status) = &link.turn_status {
+        task["turnStatus"] = json!(status);
+    }
+    if let Some(status) = &link.goal_execution_status {
+        task["goalExecutionStatus"] = json!(status);
+    }
+    if let Some(position) = link.runtime_handle["queuePosition"].as_u64() {
+        task["queuePosition"] = json!(position);
+    }
+    if let Some(turn) = link.runtime_handle["lastTurnId"].as_str() {
+        task["lastTurnId"] = json!(turn);
+    }
+    let execution = crate::runtime_work::lifecycle::native_execution_state(link);
+    if link.goal_status.is_some() || execution.is_some() {
+        task["goalStatus"] = json!(link.goal_status);
+    }
+    if let Some(state) = execution {
+        task["executionState"] = json!({
+            "epoch": state.epoch,
+            "revision": state.revision,
+            "phase": state.phase,
+            "turnId": state.turn_id,
+            "latestTurnId": state.latest_turn_id,
+            "outcome": state.outcome,
+            "executionOutcome": state.execution_outcome,
+            "continuation": state.continuation,
+            "startedAt": state.started_at,
+            "completedAt": state.completed_at,
+            "durationMs": state.duration_ms,
+        });
+    }
+    task
 }
 
 fn uses_rollout_history(link: &RuntimeTaskLink) -> bool {

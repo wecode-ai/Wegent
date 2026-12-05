@@ -4,6 +4,7 @@ use anyhow::Result;
 use brz_mysql::{FromMysqlRow, MysqlTransaction};
 use chrono::Utc;
 use serde_json::json;
+use wegent_backend_persistence::project_coordination_source::record_issue_change;
 
 use super::projection::Effects;
 use super::{
@@ -28,6 +29,9 @@ pub(crate) async fn cancel(
             Ok((true,projection::terminal_on(tx,state,row,"cancelled",note,note,now,true).await?))
         } else {
             let result=tx.execute("UPDATE loop_item_executions SET status='cancel_requested',cancel_requested_at=?,sync_state='pending',execution_note=?,version=version+1,updated_at=UTC_TIMESTAMP(6) WHERE id=? AND status IN ('claimed','running') AND version=?",(now,note,row.id,row.version)).await?;
+            if result.rows_affected > 0 {
+                record_issue_change(tx, Some(&row.cloud_project_id), Some(&row.loop_item_id)).await?;
+            }
             Ok((result.rows_affected>0,Effects::default()))
         }
     }).await?;

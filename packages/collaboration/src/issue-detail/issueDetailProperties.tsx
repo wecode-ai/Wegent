@@ -338,7 +338,7 @@ export function createIssueDetailProperties(model: IssueDetailModel) {
         (destinationStatus ? propertyTestIds?.destinationStatus : propertyTestIds?.status) ??
         (isCreate ? 'cloud-todo-create-status' : 'cloud-todo-detail-status')
       }
-      accessibleLabel={t('todo.issue_status', '状态')}
+      accessibleLabel={t('todo.issue_status', '事项状态')}
       value={selectedStatus}
       onChange={destinationStatus?.onChange ?? setStatus}
       disabled={!editable}
@@ -598,7 +598,7 @@ export function createIssueDetailProperties(model: IssueDetailModel) {
   const statusChip = (
     <span className={propChipClass}>
       <Circle className="h-3.5 w-3.5 text-text-muted" />
-      <span className="text-text-secondary">{t('todo.issue_status', '状态')}</span>
+      <span className="text-text-secondary">{t('todo.issue_status', '事项状态')}</span>
       {statusValue}
       <ChevronDown className="h-3 w-3 text-text-muted" />
       {statusSelect}

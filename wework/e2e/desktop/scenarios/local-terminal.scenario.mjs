@@ -18,6 +18,8 @@ import {
 const ACTIVE_WORKBENCH_SELECTOR =
   '[data-testid="desktop-workbench-main"][data-active-workbench-pane="true"]'
 const CENTRAL_HARNESS_SELECTOR = '[data-testid="central-harness-terminal"]'
+const OPEN_CODE_PROMPT = 'Inspect the current project'
+const KIMI_PROMPT = 'Inspect the project with Kimi'
 const REPOSITORY_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../../../..')
 const HARNESS_BIN_DIR = join(REPOSITORY_ROOT, '.github', 'claude-code-cli', 'node_modules', '.bin')
 const CLAUDE_PARALLEL_TOOL_PROMPT = 'Run the parallel Claude tool regression'
@@ -47,9 +49,9 @@ const CLAUDE_PARALLEL_INPUT_PATTERN = new RegExp(
   'u'
 )
 const HARNESS_PROMPT_MATCHERS = [
-  { label: 'Inspect the current project', needle: 'Inspect the current project' },
+  { label: OPEN_CODE_PROMPT, needle: OPEN_CODE_PROMPT },
   { label: CLAUDE_PARALLEL_TOOL_PROMPT, needle: CLAUDE_PARALLEL_TOOL_PROMPT },
-  { label: 'Inspect the project with Kimi', needle: 'Inspect the project with Kimi' },
+  { label: KIMI_PROMPT, needle: KIMI_PROMPT },
 ]
 
 async function resolveHarnessExecutables() {
@@ -307,6 +309,9 @@ async function configureHarnesses(control, executables, timeoutMs, capturePage) 
     false,
     'Executable configuration must not expose a command-name text input'
   )
+  await control.command('fill', '[data-testid="harness-args-opencode"]', {
+    value: `--prompt\n${OPEN_CODE_PROMPT}`,
+  })
   await control.command('click', '[data-testid="harness-settings-toggle-claude_code"]')
   await control.command('waitFor', '[data-testid="harness-settings-panel-claude_code"]', {
     timeoutMs,
@@ -335,6 +340,9 @@ async function configureHarnesses(control, executables, timeoutMs, capturePage) 
     kimiSettingsSnapshot.testIds.includes('harness-executable-select-kimi_code'),
     'Expanded coding tools should expose the executable file picker'
   )
+  await control.command('fill', '[data-testid="harness-args-kimi_code"]', {
+    value: `--prompt\n${KIMI_PROMPT}`,
+  })
   await control.command('waitFor', '[data-testid="harness-settings-status"]', {
     text: '编码工具设置已自动保存',
     timeoutMs,
@@ -392,19 +400,72 @@ async function configureHarnesses(control, executables, timeoutMs, capturePage) 
   await control.command('waitFor', '[data-testid="desktop-empty-composer-frame"]', { timeoutMs })
 }
 
-async function startHarness({
+async function startTerminalHarness({
   control,
   harnessId,
   model,
-  prompt,
   timeoutMs,
   startupTimeoutMs,
   capturePage,
   runtimeMenuScreenshot,
   modelMenuScreenshot,
   readyScreenshot,
-  presentation = 'terminal',
-  expectedAssistantText = 'Local harness CLI reply',
+}) {
+  const toggle = '[data-testid="toggle-bottom-workspace-panel-button"]'
+  const openPanel = '[data-testid="bottom-workspace-panel"][aria-hidden="false"]'
+  const picker = '[data-testid="harness-session-picker"]'
+  const modelPicker = '[data-testid="harness-session-picker-model-selector"]'
+  if (Number(await control.command('getElementCount', openPanel)) === 0) {
+    await control.command('clickWhenEnabled', toggle, { timeoutMs })
+  }
+  await control.command('clickWhenEnabled', '[data-testid="workspace-terminal-new-tab-button"]', {
+    timeoutMs,
+  })
+  await control.command('clickWhenEnabled', '[data-testid="workspace-add-harness-option"]', {
+    timeoutMs,
+  })
+  await control.command('waitFor', picker, { visible: true, timeoutMs })
+  await capturePage(control, runtimeMenuScreenshot)
+  await control.command(
+    'clickWhenEnabled',
+    `[data-testid="harness-session-picker-option-${harnessId}"]`,
+    {
+      timeoutMs,
+    }
+  )
+  await control.command('clickWhenEnabled', modelPicker, { timeoutMs })
+  const modelOption = `[data-testid^="harness-session-picker-model-option-${harnessId}-"]`
+  await control.command('waitFor', modelOption, { visible: true, text: model, timeoutMs })
+  await capturePage(control, modelMenuScreenshot)
+  await control.command('clickDescendantInElementWithText', modelOption, {
+    text: model,
+    target: 'span',
+    visible: true,
+    timeoutMs,
+  })
+  await control.command('waitFor', modelPicker, { visible: true, text: model, timeoutMs })
+  await capturePage(control, readyScreenshot)
+  await control.command(
+    'clickWhenEnabled',
+    '[data-testid="harness-session-picker-create-button"]',
+    {
+      timeoutMs,
+    }
+  )
+  await control.command('waitFor', CENTRAL_HARNESS_SELECTOR, { timeoutMs: startupTimeoutMs })
+}
+
+async function startClaudeConversation({
+  control,
+  harnessId,
+  model,
+  prompt,
+  timeoutMs,
+  capturePage,
+  runtimeMenuScreenshot,
+  modelMenuScreenshot,
+  readyScreenshot,
+  expectedAssistantText,
   responseTimeoutMs = timeoutMs,
 }) {
   await control.command(
@@ -462,18 +523,14 @@ async function startHarness({
     `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="send-message-button"]`,
     { timeoutMs }
   )
-  if (presentation === 'terminal') {
-    await control.command('waitFor', CENTRAL_HARNESS_SELECTOR, { timeoutMs: startupTimeoutMs })
-  } else {
-    await control.command(
-      'waitFor',
-      `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="message-assistant"]`,
-      {
-        text: expectedAssistantText,
-        timeoutMs: responseTimeoutMs,
-      }
-    )
-  }
+  await control.command(
+    'waitFor',
+    `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="message-assistant"]`,
+    {
+      text: expectedAssistantText,
+      timeoutMs: responseTimeoutMs,
+    }
+  )
 }
 
 async function verifyMacKeybindings(control, timeoutMs) {
@@ -721,12 +778,11 @@ export async function createDesktopScenario({
       )
       await createLocalProject(control, workspacePath, uiTimeoutMs)
       await configureHarnesses(control, executables, uiTimeoutMs, capturePage)
-      await startHarness({
+      await startTerminalHarness({
         startupTimeoutMs: workbenchReadyTimeoutMs,
         control,
         harnessId: 'opencode',
         model: 'Desktop E2E Vision',
-        prompt: 'Inspect the current project',
         timeoutMs: uiTimeoutMs,
         capturePage,
         runtimeMenuScreenshot: 'local-harness-04-opencode-runtime-menu.png',
@@ -751,7 +807,7 @@ export async function createDesktopScenario({
       )
       await verifyHarnessWorkbenchChrome({
         control,
-        title: 'Inspect the current project',
+        title: 'OpenCode',
         timeoutMs: uiTimeoutMs,
         captureWorkbench: capturePage,
         screenshot: 'local-harness-08-opencode-workbench-panels.png',
@@ -759,7 +815,7 @@ export async function createDesktopScenario({
       })
       await waitForRequests(
         harnessModelRequests,
-        requests => assertPromptRequest(requests, 'Inspect the current project', 'kimi-k3', 'chat'),
+        requests => assertPromptRequest(requests, OPEN_CODE_PROMPT, 'kimi-k3', 'chat'),
         // The terminal mounts before OpenCode finishes its real CLI cold startup.
         workbenchReadyTimeoutMs
       )
@@ -774,21 +830,20 @@ export async function createDesktopScenario({
         timeoutMs: uiTimeoutMs,
       })
       await captureWorkbench(control, 'local-harness-09-opencode-restored.png')
-      const restoredPrimarySnapshot = JSON.parse(await control.command('snapshot', 'body'))
+      const restoredTerminalSnapshot = JSON.parse(await control.command('snapshot', 'body'))
       assert.ok(
-        !restoredPrimarySnapshot.testIds.includes('central-harness-close-button'),
-        'The primary OpenCode session exposed a close action'
+        restoredTerminalSnapshot.testIds.includes('central-harness-close-button'),
+        'The restored workspace terminal must expose a close action'
       )
       await control.command('click', '[data-testid="new-chat-button"]')
       await control.command('waitFor', '[data-testid="desktop-empty-composer-frame"]', {
         timeoutMs: uiTimeoutMs,
       })
-      await startHarness({
+      await startTerminalHarness({
         startupTimeoutMs: workbenchReadyTimeoutMs,
         control,
         harnessId: 'kimi_code',
         model: 'Desktop E2E Vision',
-        prompt: 'Inspect the project with Kimi',
         timeoutMs: uiTimeoutMs,
         capturePage,
         runtimeMenuScreenshot: 'local-harness-10-kimi-code-runtime-menu.png',
@@ -806,15 +861,14 @@ export async function createDesktopScenario({
       await captureWorkbench(control, 'local-harness-13-kimi-code-running.png')
       await verifyHarnessWorkbenchChrome({
         control,
-        title: 'Inspect the project with Kimi',
+        title: 'Kimi Code',
         timeoutMs: uiTimeoutMs,
         captureWorkbench: capturePage,
         screenshot: 'local-harness-14-kimi-code-workbench-panels.png',
       })
       await waitForRequests(
         harnessModelRequests,
-        requests =>
-          assertPromptRequest(requests, 'Inspect the project with Kimi', 'kimi-k3', 'chat'),
+        requests => assertPromptRequest(requests, KIMI_PROMPT, 'kimi-k3', 'chat'),
         uiTimeoutMs
       )
 
@@ -835,8 +889,7 @@ export async function createDesktopScenario({
       await control.command('waitFor', '[data-testid="desktop-empty-composer-frame"]', {
         timeoutMs: uiTimeoutMs,
       })
-      await startHarness({
-        startupTimeoutMs: workbenchReadyTimeoutMs,
+      await startClaudeConversation({
         control,
         harnessId: 'claude_code',
         model: 'Desktop E2E DeepSeek Pro Vision Main',
@@ -846,7 +899,6 @@ export async function createDesktopScenario({
         runtimeMenuScreenshot: 'local-harness-15-claude-code-runtime-menu.png',
         modelMenuScreenshot: 'local-harness-16-claude-code-model-menu.png',
         readyScreenshot: 'local-harness-17-claude-code-ready.png',
-        presentation: 'conversation',
         expectedAssistantText: CLAUDE_PARALLEL_TOOL_COMPLETION,
         responseTimeoutMs: Math.max(uiTimeoutMs, 30_000),
       })

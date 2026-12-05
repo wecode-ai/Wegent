@@ -589,8 +589,15 @@ export function createWorkbenchCloudProjectContextSource(
     const itemId =
       session?.issueId ??
       (sameProjectSpace(reference, selectedReference) ? (item?.id ?? null) : null)
+    const issueExecution = address?.issueExecution
+    const implicitMyTasksProjection =
+      reference?.projectStore === 'local' &&
+      reference.projectId === DEFAULT_WORK_ITEM_PROJECT_ID &&
+      !(issueExecution?.projectId === reference.projectId && issueExecution.issueId === itemId)
     return {
-      additionalContext: cloudProjectAdditionalContext(reference, itemId),
+      additionalContext: implicitMyTasksProjection
+        ? undefined
+        : cloudProjectAdditionalContext(reference, itemId),
       cloudProjectId: reference?.projectStore === 'backend' ? reference.projectId : undefined,
       origin:
         reference && itemId && !(project && isDefaultWorkItemProject(project))

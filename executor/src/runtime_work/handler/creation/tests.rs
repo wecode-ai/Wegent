@@ -24,6 +24,13 @@ fn profile(runtime: &str, name: &str) -> Value {
     }})
 }
 
+fn supervisor_profile(name: &str) -> Value {
+    let mut model = profile("text", name);
+    model["modelConfig"]["wework_model_kind"] = json!("model-interface");
+    model["modelConfig"]["upstream_api_format"] = json!("openai-responses");
+    model
+}
+
 fn intent() -> Value {
     json!({"schemaVersion":2,"deviceId":"creation-device","taskId":"new-task",
         "runtime":"codex","message":"Implement the requested change","workspacePath":"/tmp/project",
@@ -45,7 +52,7 @@ fn creation_compiles_all_composer_fields_without_using_source_model_credentials(
             let handler = RuntimeWorkRpcHandler::new("creation-device", "/bin/false");
             handler
                 .sync_creation_model_profiles(
-                    json!({"profiles":[profile("codex","model-a"),profile("codex","model-b")]}),
+                    json!({"profiles":[profile("codex","model-a"),supervisor_profile("model-b")]}),
                 )
                 .unwrap();
             let mut input = intent();
@@ -98,7 +105,7 @@ fn creation_compiles_all_composer_fields_without_using_source_model_credentials(
             assert_eq!(output["initialGoal"]["tokenBudget"], 12345);
             assert_eq!(
                 output["initialSupervisor"]["modelConfig"]["api_key"],
-                "secret-codex-model-b"
+                "secret-text-model-b"
             );
             assert!(request.new_session);
             assert!(request.fork_runtime.is_none());
@@ -107,6 +114,55 @@ fn creation_compiles_all_composer_fields_without_using_source_model_credentials(
             assert!(!json!(handler.creation_profile_catalog())
                 .to_string()
                 .contains("secret-"));
+        });
+}
+
+#[test]
+fn creation_compiles_independent_supervisor_on_claude_code() {
+    let _guard = crate::test_env::lock();
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(async {
+            let root = tempfile::tempdir().unwrap();
+            let _env = EnvGuard::home(root.path());
+            let handler = RuntimeWorkRpcHandler::new("creation-device", "/missing/codex");
+            let model = "local-model:review";
+            handler
+                .sync_creation_model_profiles(json!({
+                    "profiles":[profile("claude_code","model-a"),supervisor_profile(model)]
+                }))
+                .unwrap();
+            let mut input = intent();
+            input["runtime"] = json!("claude_code");
+            input["runtimePermissionMode"] = json!("plan");
+            input["initialSupervisor"] = json!({
+                "mode":"suggest",
+                "intervalSeconds":30,
+                "modelSelection":{"modelName":model,"modelType":"runtime"},
+                "modelConfig":{"api_key":"untrusted","base_url":"https://untrusted.invalid"}
+            });
+            let output = handler.compile_creation_intent(input).await.unwrap();
+            let request = execution_request(&output).unwrap();
+            assert_eq!(output["runtime"], "claude_code");
+            assert_eq!(request.extra["claude_permission_mode"], "plan");
+            assert_eq!(
+                request.model_config["api_key"],
+                "secret-claude_code-model-a"
+            );
+            assert_eq!(
+                output["initialSupervisor"]["modelSelection"]["modelName"],
+                model
+            );
+            assert_eq!(
+                output["initialSupervisor"]["modelConfig"]["api_key"],
+                "secret-text-local-model:review"
+            );
+            assert!(handler
+                .creation_profile_catalog()
+                .iter()
+                .all(|profile| profile["runtime"] != "text"));
         });
 }
 
@@ -173,6 +229,7 @@ fn creation_preserves_backend_proxy_policy_for_primary_and_supervisor() {
             let _env = EnvGuard::home(root.path());
             let handler = RuntimeWorkRpcHandler::new("creation-device", "/bin/false");
             let mut model = profile("codex", "model-a");
+            model["modelConfig"]["wework_model_kind"] = json!("codex-official");
             model["modelConfig"]["proxy"] = json!({"url":"http://source-device.invalid"});
             model["modelConfig"]["vision_sidecar"] =
                 json!({"enabled":true,"proxy":{"url":"http://source-sidecar.invalid"}});

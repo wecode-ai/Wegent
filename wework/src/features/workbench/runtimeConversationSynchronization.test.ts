@@ -6,6 +6,7 @@ import {
   applyRuntimeConversationAction,
   clearRuntimeConversationCacheForTests,
   evictRuntimeConversation,
+  getRuntimeConversationLoadedRanges,
   getRuntimeConversationTurns,
   syncRuntimeConversationDeviceAliases,
 } from './runtimeConversationCache'
@@ -381,4 +382,31 @@ test('isolated context paging neither queues behind nor supersedes a concurrent 
   expect(getRuntimeConversationTurns(address)[0].items[0]).toMatchObject({
     content: 'Current live snapshot',
   })
+})
+
+test('publishes authoritative coverage for live refreshes and preserves unloaded ranges', async () => {
+  const readPage =
+    (start: number, end: number, threadId = 'original') =>
+    async () => ({
+      ...response('History'),
+      threadId,
+      rangeStart: start,
+      rangeEnd: end,
+    })
+
+  await synchronizeRuntimeConversation(readPage(0, 2), address)
+  await synchronizeRuntimeConversation(readPage(4, 6), address, { refresh: true })
+  await synchronizeRuntimeConversation(readPage(2, 4), address, { isolated: true })
+  expect(getRuntimeConversationLoadedRanges(address)).toEqual([
+    { start: 0, end: 2 },
+    { start: 4, end: 6 },
+  ])
+
+  await synchronizeRuntimeConversation(readPage(2, 4), address, { beforeCursor: 'offset:4' })
+  expect(getRuntimeConversationLoadedRanges(address)).toEqual([{ start: 0, end: 6 }])
+
+  await synchronizeRuntimeConversation(readPage(0, 2, 'replacement'), address)
+  expect(getRuntimeConversationLoadedRanges(address)).toEqual([{ start: 0, end: 2 }])
+  evictRuntimeConversation(address)
+  expect(getRuntimeConversationLoadedRanges(address)).toEqual([])
 })

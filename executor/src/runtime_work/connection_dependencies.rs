@@ -242,3 +242,132 @@ mod tests {
         assert!(installed_plugin_by_key(&installed, "plugin").is_err());
     }
 }
+
+/// Scope discovery to one registered alias and transport. Alternative source rows share
+/// the same declaration and can be resolved without publishing any unrelated packages.
+pub(super) async fn scoped_inventory(
+    client: &crate::agents::CodexAppServerClient,
+    references: &Value,
+    account: Option<Value>,
+    legacy: impl std::future::Future<Output = Result<Value, AppIpcError>>,
+) -> Result<Value, AppIpcError> {
+    use super::connection_managed_plugins::{inventory_row, ManagedPlugins};
+    use serde_json::json;
+    use std::collections::{BTreeMap, BTreeSet};
+
+    let invalid = || {
+        failure(
+            "bad_request",
+            "Invalid connection dependency inventory request",
+        )
+    };
+    let references = references
+        .as_array()
+        .filter(|items| !items.is_empty() && items.len() <= 64)
+        .ok_or_else(invalid)?;
+    let provider = references[0]["providerId"].as_str().ok_or_else(invalid)?;
+    let alias = references[0]["alias"].as_str().ok_or_else(invalid)?;
+    let transport = references[0]["transport"].as_str().ok_or_else(invalid)?;
+    if !matches!(transport, "cli" | "mcp") {
+        return Err(invalid());
+    }
+    let mut keys = BTreeSet::new();
+    for source in references {
+        let marketplace = source["marketplaceId"].as_str().ok_or_else(invalid)?;
+        let package = source["pluginId"].as_str().ok_or_else(invalid)?;
+        if source["providerId"] != provider
+            || source["alias"] != alias
+            || source["transport"] != transport
+            || !keys.insert((marketplace, package))
+        {
+            return Err(invalid());
+        }
+        let declaration =
+            super::connection_host::declared_dependency(provider, source, Some(alias))?;
+        if transport == "cli" && !declaration["cliReadTools"].is_object() {
+            return Err(failure(
+                "connection_dependency_denied",
+                "CLI access is not declared",
+            ));
+        }
+        if transport == "mcp"
+            && declaration["cliReadTools"].is_object()
+            && declaration["mcpRead"] != true
+        {
+            return Err(failure(
+                "connection_dependency_denied",
+                "MCP access is not declared",
+            ));
+        }
+    }
+
+    {
+        let managed = ManagedPlugins::load(account).await?;
+        let managed_mcp_ready =
+            transport == "mcp" && super::connection_service::managed_mcp_available();
+        let mut marketplaces: BTreeMap<&str, Vec<Value>> = BTreeMap::new();
+        for source in references {
+            let Some(plugin) = managed.lookup(source) else {
+                continue;
+            };
+            let row = match plugin {
+                Ok(plugin) => {
+                    let ready = match managed.resolve(&plugin) {
+                        Ok(root) if transport == "mcp" => {
+                            managed_mcp_ready
+                                && super::connection_mcp_servers::has_runnable_server(&root).await
+                        }
+                        Ok(_) => true,
+                        Err(_) => false,
+                    };
+                    plugin.inventory_row(source, ready)
+                }
+                Err(_) => inventory_row(source, "", false, None),
+            };
+            marketplaces
+                .entry(source["marketplaceId"].as_str().unwrap())
+                .or_default()
+                .push(row);
+        }
+        if !marketplaces.is_empty() {
+            return Ok(json!({ "marketplaces": marketplaces.into_iter()
+                .map(|(name, plugins)| json!({"name":name, "plugins":plugins}))
+                .collect::<Vec<_>>() }));
+        }
+    }
+    if !client.binary_available().await {
+        return Ok(json!({"marketplaces":[]}));
+    }
+    let mut installed = legacy.await?;
+    if let Some(markets) = installed["marketplaces"].as_array_mut() {
+        markets.retain_mut(|market| {
+            let Some(name) = market["name"].as_str().map(str::to_owned) else {
+                return true;
+            };
+            let Some(plugins) = market["plugins"].as_array_mut() else {
+                return true;
+            };
+            plugins.retain(|plugin| {
+                plugin["id"]
+                    .as_str()
+                    .is_some_and(|id| keys.contains(&(name.as_str(), id)))
+            });
+            !plugins.is_empty()
+        });
+    }
+    Ok(installed)
+}
+
+pub(super) async fn legacy_inventory(
+    client: &crate::agents::CodexAppServerClient,
+) -> Result<Value, AppIpcError> {
+    client
+        .request("plugin/installed", serde_json::json!({"cwds":[]}))
+        .await
+        .map_err(|_| {
+            failure(
+                "dependency_unavailable",
+                "Cannot read the legacy connection dependency inventory",
+            )
+        })
+}

@@ -1,0 +1,13 @@
+{
+  "resourceBudget": {
+    "mode": "observe",
+    "mysqlStatements": { "expected": 521, "max": 782 },
+    "mysqlRowsExamined": { "expected": 104, "max": 156 },
+    "redisCommands": { "expected": 5919, "max": 8879 },
+    "reason": "Measured in the local packaged desktop run through the assistant and Issue replies."
+  },
+  "order": 35150,
+  "scenario": "./scenarios/stand-in-acp-provider.scenario.mjs",
+  "scenarioOnly": true,
+  "ciHost": "stand-in-profile-settings"
+}

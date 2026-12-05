@@ -14,6 +14,7 @@ import {
   parseAgentCapabilityMode,
   type AgentExecutionPolicy,
   type AgentModelPolicy,
+  type RunnerModelIdentity,
 } from '@wegent/collaboration'
 
 export type {
@@ -152,9 +153,20 @@ function leaderBot(team: TeamDetailResponse): TeamDetailBot {
   return leader.bot
 }
 
+export const agentRuntimeByShell = {
+  Codex: 'codex',
+  ClaudeCode: 'claude_code',
+  ACP: 'acp',
+} as const satisfies Record<UnifiedAgentRuntime, RunnerModelIdentity['runtime']>
+
+export const agentShellByRuntime = {
+  codex: 'Codex',
+  claude_code: 'ClaudeCode',
+  acp: 'ACP',
+} as const satisfies Record<RunnerModelIdentity['runtime'], UnifiedAgentRuntime>
+
 function detailRuntime(shellName: string): UnifiedAgentRuntime | null {
-  if (shellName === 'ClaudeCode') return 'ClaudeCode'
-  return shellName === 'Codex' ? 'Codex' : null
+  return Object.hasOwn(agentRuntimeByShell, shellName) ? (shellName as UnifiedAgentRuntime) : null
 }
 
 const MODEL_TYPES: ModelType[] = ['public', 'user', 'group', 'runtime']

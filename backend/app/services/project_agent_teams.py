@@ -10,6 +10,9 @@ from sqlalchemy.engine import Connection
 from app.models.delivery import ProjectChatAgent
 from app.models.kind import Kind
 
+RUNTIME_TO_SHELL = {"codex": "Codex", "claude_code": "ClaudeCode", "acp": "ACP"}
+SHELL_TO_RUNTIME = {shell: runtime for runtime, shell in RUNTIME_TO_SHELL.items()}
+
 
 def write_project_agent_team(connection: Connection, agent: ProjectChatAgent) -> dict:
     metadata = dict(agent.metadata_json or {})
@@ -19,10 +22,7 @@ def write_project_agent_team(connection: Connection, agent: ProjectChatAgent) ->
         return metadata
     namespace = f"projects/{agent.cloud_project_id}"
     name = f"agent-{agent.id}"
-    if (
-        runtime not in {"codex", "claude_code"}
-        or metadata.get("wegent_team_id") is not None
-    ):
+    if runtime not in RUNTIME_TO_SHELL or metadata.get("wegent_team_id") is not None:
         if metadata.pop("teamRef", None) is not None:
             kinds = Kind.__table__
             connection.execute(
@@ -51,9 +51,7 @@ def write_project_agent_team(connection: Connection, agent: ProjectChatAgent) ->
                 and skill["name"]
             ],
         },
-        "Shell": {
-            "shellType": {"codex": "Codex", "claude_code": "ClaudeCode"}[runtime]
-        },
+        "Shell": {"shellType": RUNTIME_TO_SHELL[runtime]},
         "Bot": {
             "ghostRef": ref,
             "shellRef": ref,
@@ -172,9 +170,7 @@ def project_team_config(db, agent: ProjectChatAgent, config: dict) -> dict:
     return {
         **config,
         "teamRef": definitions["Team"].id,
-        "runtime": {"Codex": "codex", "ClaudeCode": "claude_code"}[
-            definitions["Shell"].json["spec"]["shellType"]
-        ],
+        "runtime": SHELL_TO_RUNTIME[definitions["Shell"].json["spec"]["shellType"]],
         "system_prompt": ghost["systemPrompt"],
         "mcp_servers": ghost["mcpServers"],
         "plugins": ghost["plugins"],

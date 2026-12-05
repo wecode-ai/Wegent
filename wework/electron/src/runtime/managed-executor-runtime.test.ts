@@ -353,21 +353,68 @@ describe('managed executor runtime', () => {
           }
           net.createServer(socket => {
             socket.setEncoding('utf8')
-            socket.once('data', line => {
-              const message = JSON.parse(line)
-              const accepted =
-                message.token === process.env.WEGENT_APP_IPC_TOKEN ||
-                message.token === process.env.WEGENT_APP_IPC_OWNER_TOKEN
-              if (message.token === process.env.WEGENT_APP_IPC_OWNER_TOKEN) {
-                fs.appendFileSync(ownerConnectionsPath, 'connected\\n')
-                if (fs.existsSync(pauseOwnerPath)) return
-                socket.once('close', () => process.exit(0))
+            let buffer = ''
+            let owner = null
+            const held = []
+            const reply = request => socket.write(JSON.stringify({
+              type: 'response',
+              id: request.id,
+              ok: owner,
+              result: { method: request.method, params: request.params },
+            }) + '\\n')
+            socket.on('data', chunk => {
+              buffer += chunk
+              for (;;) {
+                const newline = buffer.indexOf('\\n')
+                if (newline === -1) return
+                const line = buffer.slice(0, newline)
+                buffer = buffer.slice(newline + 1)
+                const message = JSON.parse(line)
+                if (owner !== null) {
+                  if (message.method === 'runtime.tasks.sync_account_scope' && owner) {
+                    socket.write(JSON.stringify({
+                      type: 'response',
+                      id: message.id,
+                      ok: false,
+                      error: { code: 'unavailable', message: 'Scope could not be cleared' },
+                    }) + '\\n')
+                    continue
+                  }
+                  if (message.method !== 'runtime.tasks.create_personal_scoped') {
+                    reply(message)
+                    continue
+                  }
+                  if (message.params.createParams.ineligible) {
+                    socket.write(JSON.stringify({
+                      type: 'response',
+                      id: message.id,
+                      ok: false,
+                      error: { code: 'invalid_sync_admission', message: 'Not a personal task' },
+                    }) + '\\n')
+                    continue
+                  }
+                  if (message.params.createParams.disconnect) {
+                    socket.destroy()
+                    return
+                  }
+                  held.push(message)
+                  if (held.length === 2) {
+                    for (const request of held.splice(0).reverse()) reply(request)
+                  }
+                  continue
+                }
+                owner = message.token === process.env.WEGENT_APP_IPC_OWNER_TOKEN
+                if (owner) {
+                  fs.appendFileSync(ownerConnectionsPath, 'connected\\n')
+                  if (fs.existsSync(pauseOwnerPath)) return
+                  socket.once('close', () => process.exit(0))
+                }
+                socket.write(JSON.stringify({
+                  type: 'authenticated',
+                  ok: owner || message.token === process.env.WEGENT_APP_IPC_TOKEN,
+                  protocol_version: 1,
+                }) + '\\n')
               }
-              socket.write(JSON.stringify({
-                type: 'authenticated',
-                ok: accepted,
-                protocol_version: 1,
-              }) + '\\n')
             })
           }).listen(endpoint)
         `,
@@ -436,6 +483,75 @@ describe('managed executor runtime', () => {
 
       await expect(runtime.stop()).resolves.toBeUndefined()
       expect(runtime.pid()).toBeNull()
+    })
+
+    test('starts a fresh Executor if the Owner cannot clear account scope', async () => {
+      const firstPid = runtime.pid()
+      expect(firstPid).not.toBeNull()
+      await runtime.invalidatePortableAccount()
+      const accountScope = 'a'.repeat(64)
+      const sendParams = { taskId: 'first', message: 'Continue' }
+      await expect(
+        runtime.sendScopedPersonalMessage(accountScope, sendParams)
+      ).rejects.toMatchObject({
+        code: 'sync_account_unavailable',
+      })
+
+      await expect
+        .poll(async () => readFile(ownerConnectionsPath, 'utf8'), { timeout: 5_000 })
+        .toBe('connected\nconnected\n')
+      expect(runtime.pid()).not.toBe(firstPid)
+      await expect(runtime.sendScopedPersonalMessage(accountScope, sendParams)).resolves.toEqual({
+        method: 'runtime.tasks.send_personal_scoped',
+        params: { accountScope, sendParams },
+      })
+    })
+
+    test('correlates reversed replies on one Owner connection and rejects disconnected requests', async () => {
+      const accountScope = 'a'.repeat(64)
+      const first = { taskId: 'first' }
+      const second = { taskId: 'second' }
+      await expect(
+        Promise.all([
+          runtime.createScopedPersonalTask(accountScope, first),
+          runtime.createScopedPersonalTask(accountScope, second),
+        ])
+      ).resolves.toEqual(
+        [first, second].map(createParams => ({
+          method: 'runtime.tasks.create_personal_scoped',
+          params: { accountScope, createParams },
+        }))
+      )
+      expect(await readFile(ownerConnectionsPath, 'utf8')).toBe('connected\n')
+      const approval = { taskId: 'first', requestUserInputResponse: { requestId: 'permission' } }
+      await expect(
+        runtime.respondToScopedPersonalApproval(accountScope, approval)
+      ).resolves.toEqual({
+        method: 'runtime.tasks.respond_personal_scoped',
+        params: { ...approval, accountScope },
+      })
+      const sendParams = { taskId: 'first', message: 'Continue' }
+      await expect(runtime.sendScopedPersonalMessage(accountScope, sendParams)).resolves.toEqual({
+        method: 'runtime.tasks.send_personal_scoped',
+        params: { accountScope, sendParams },
+      })
+      await expect(runtime.readScopedPortableFeed(accountScope, { cursor: null })).resolves.toEqual(
+        {
+          method: 'runtime.tasks.transcript.portable_feed',
+          params: { accountScope, cursor: null },
+        }
+      )
+      await expect(
+        runtime.createScopedPersonalTask(accountScope, { ineligible: true })
+      ).rejects.toMatchObject({ code: 'invalid_sync_admission' })
+
+      const held = runtime.createScopedPersonalTask(accountScope, { taskId: 'held' })
+      const disconnect = runtime.createScopedPersonalTask(accountScope, { disconnect: true })
+      await expect(Promise.allSettled([held, disconnect])).resolves.toEqual([
+        expect.objectContaining({ status: 'rejected' }),
+        expect.objectContaining({ status: 'rejected' }),
+      ])
+      expect(await readFile(ownerConnectionsPath, 'utf8')).toBe('connected\n')
     })
   })
 

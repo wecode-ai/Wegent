@@ -266,14 +266,31 @@ fn owned_recurring_arrangements_catch_up_once_and_keep_active_runs_when_pruning(
         skipped.id = format!("skipped-{index}");
         skipped.status = AutomationRunStatus::Skipped;
         skipped.created_at = now + chrono::Duration::seconds(index);
-        state.runs.push(skipped);
+        state.push_run(skipped);
     }
-    super::prune_runs(&mut state);
-    assert!(state
-        .runs
-        .iter()
-        .any(|item| item.id == run.id && item.status == AutomationRunStatus::Pending));
-    assert_eq!(state.runs.len(), super::MAX_RUNS_PER_AUTOMATION + 1);
+    let path = store.path.clone();
+    store.write_state(&state).unwrap();
+    drop(store);
+    let store = AutomationStore::new(path.clone());
+    assert!(store.get_run("skipped-0").is_some());
+    assert!(store.due(now).unwrap().is_empty());
+    assert!(store.get_run("skipped-0").is_none());
+    assert_eq!(
+        store.get_run(&run.id).unwrap().status,
+        AutomationRunStatus::Pending
+    );
+    assert_eq!(
+        store.list_runs(None).len(),
+        super::MAX_RUNS_PER_AUTOMATION + 1
+    );
+    store
+        .mark_running(&run.id, "scheduled-task".into())
+        .unwrap();
+    drop(store);
+    let store = AutomationStore::new(path);
+    let persisted = store.get_run(&run.id).unwrap();
+    assert_eq!(persisted.status, AutomationRunStatus::Running);
+    assert_eq!(persisted.task_id.as_deref(), Some("scheduled-task"));
 }
 
 #[test]
@@ -490,6 +507,7 @@ fn scheduler_retries_interrupted_run_recovery_when_storage_recovers() {
         read_state(&path)
             .runs
             .into_iter()
+            .map(|stored| stored.run)
             .find(|run| run.id == interrupted.id)
             .map(|run| run.status),
         Some(AutomationRunStatus::NeedsAttention)

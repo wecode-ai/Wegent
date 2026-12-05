@@ -276,8 +276,13 @@ async def test_project_transcript_relays_lossless_chunks_under_the_bound_identit
     }
     s.rpc.return_value = chunk
 
+    with pytest.raises(HTTPException) as denied:
+        await get_runtime_transcript(db=s.db, user_id=s.member.id, address=request)
+    assert denied.value.status_code == 404
+    s.rpc.assert_not_awaited()
+
     response = await get_runtime_transcript(
-        db=s.db, user_id=s.member.id, address=request
+        db=s.db, user_id=s.owner.id, address=request
     )
 
     assert response.model_dump(by_alias=True) == chunk
@@ -292,14 +297,14 @@ async def test_project_transcript_relays_lossless_chunks_under_the_bound_identit
         **({"transcriptTransfer": transfer} if transfer else {}),
     }
 
-    s.db.delete(s.grant)
+    s.db.delete(s.execution)
     s.db.commit()
     request.transcript_transfer = RuntimeTranscriptTransferRequest(
         snapshotId=snapshot_id, offset=360 * 1024
     )
-    with pytest.raises(HTTPException) as denied:
-        await get_runtime_transcript(db=s.db, user_id=s.member.id, address=request)
-    assert denied.value.status_code == 404
+    with pytest.raises(HTTPException) as revoked:
+        await get_runtime_transcript(db=s.db, user_id=s.owner.id, address=request)
+    assert revoked.value.status_code == 404
     assert s.rpc.await_count == 1
 
 
@@ -610,8 +615,8 @@ async def test_new_root_preserves_real_queue_owner_and_comment_intent(scenario):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("role", [BaseRole.Developer, BaseRole.Viewer])
-async def test_member_reads_bound_transcript_using_original_owner(scenario, role):
-    """Read a granted project session through its original owner's device identity."""
+async def test_project_membership_does_not_grant_native_history(scenario, role):
+    """A project role cannot delegate a private transcript read to the device owner."""
     from app.schemas.runtime_work import RuntimeTranscriptRequest
     from app.services.runtime_work_service import get_runtime_transcript
 
@@ -635,7 +640,12 @@ async def test_member_reads_bound_transcript_using_original_owner(scenario, role
         beforeCursor="page-2",
         projectSession={"projectId": str(s.project.id), "issueId": s.issue.id},
     )
-    await get_runtime_transcript(db=s.db, user_id=s.member.id, address=request)
+    with pytest.raises(HTTPException) as denied:
+        await get_runtime_transcript(db=s.db, user_id=s.member.id, address=request)
+    assert denied.value.status_code == 404
+    s.rpc.assert_not_awaited()
+
+    await get_runtime_transcript(db=s.db, user_id=s.owner.id, address=request)
     s.rpc.assert_awaited_once_with(
         user_id=s.owner.id,
         device_id="admin-cloud",
@@ -683,7 +693,7 @@ async def test_group_transcript_reads_manager_session_without_changing_dispatch_
     }
     response = await get_runtime_transcript(
         db=s.db,
-        user_id=s.member.id,
+        user_id=s.owner.id,
         address=RuntimeTranscriptRequest(
             deviceId="admin-cloud",
             taskId=requested_task,
@@ -719,7 +729,7 @@ async def test_invalid_runtime_transcript_returns_explicit_gateway_error(scenari
     with pytest.raises(HTTPException) as error:
         await get_runtime_transcript(
             db=s.db,
-            user_id=s.member.id,
+            user_id=s.owner.id,
             address=RuntimeTranscriptRequest(
                 deviceId="admin-cloud",
                 taskId="original-session",
@@ -824,6 +834,7 @@ async def test_project_transcript_websocket_uses_same_authorization(
     from contextlib import contextmanager
 
     from app.api.ws import wework_runtime_namespace as ws
+    from app.services.device.runtime_rpc_service import RuntimeRpcError
 
     s = scenario
 
@@ -838,8 +849,7 @@ async def test_project_transcript_websocket_uses_same_authorization(
         return func(*args)
 
     monkeypatch.setattr(ws, "run_sync_in_executor", inline)
-    await ws.relay_ipc_request(
-        user_id=s.member.id,
+    request = dict(
         device_id="admin-cloud",
         method=(
             "runtime.tasks.transcript.search" if search else "runtime.tasks.transcript"
@@ -868,6 +878,12 @@ async def test_project_transcript_websocket_uses_same_authorization(
         },
         timeout_seconds=30,
     )
+    with pytest.raises(RuntimeRpcError) as denied:
+        await ws.relay_ipc_request(user_id=s.member.id, **request)
+    assert denied.value.code == "project_session_access_denied"
+    s.rpc.assert_not_awaited()
+
+    await ws.relay_ipc_request(user_id=s.owner.id, **request)
     assert s.rpc.await_args.kwargs["user_id"] == s.owner.id
     assert s.rpc.await_args.kwargs["payload"] == {
         "deviceId": "admin-cloud",

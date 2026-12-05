@@ -1,5 +1,10 @@
 import type { ProjectChatMessage } from '@wegent/chat-core'
-import type { SharedIssueAssignmentHistoryEntry, SharedIssueStatusHistoryEntry } from '../types'
+import { isGeneratedAgentResourceName } from '../agent-form/resourceName'
+import type {
+  CollaborationAgent,
+  SharedIssueAssignmentHistoryEntry,
+  SharedIssueStatusHistoryEntry,
+} from '../types'
 import type { IssueActivityThreadModel } from './IssueActivityThread'
 import { compareIssueTimestamps, issueThreadActivityTimestamp } from './issueTimestamp'
 
@@ -9,12 +14,14 @@ export function issueActivityTimeline({
   createdAt,
   statusHistory,
   assignmentHistory,
+  assignmentAgents,
 }: {
   cards: IssueActivityThreadModel<ProjectChatMessage>[]
   enabled: boolean
   createdAt?: string
   statusHistory: SharedIssueStatusHistoryEntry[]
   assignmentHistory: SharedIssueAssignmentHistoryEntry[]
+  assignmentAgents?: ReadonlyMap<string, CollaborationAgent>
 }) {
   const comments = cards.map((card, index) => ({
     kind: 'comment' as const,
@@ -39,7 +46,7 @@ export function issueActivityTimeline({
       kind: 'assignment' as const,
       at: entry.at,
       index,
-      entry,
+      entry: assignmentAgents ? withAssignmentAgentName(entry, assignmentAgents) : entry,
     })),
     ...comments,
   ].sort((left, right) => {
@@ -47,6 +54,24 @@ export function issueActivityTimeline({
     const order = { created: 0, status: 1, assignment: 2, comment: 3 }
     return delta || order[left.kind] - order[right.kind] || left.index - right.index
   })
+}
+
+function withAssignmentAgentName(
+  entry: SharedIssueAssignmentHistoryEntry,
+  agents: ReadonlyMap<string, CollaborationAgent>
+): SharedIssueAssignmentHistoryEntry {
+  if (entry.to_type !== 'agent' || !entry.to_id) return entry
+  const agent = agents.get(entry.to_id)
+  const name = entry.to_name?.trim()
+  const displayName = agent?.name.trim()
+  // Older assignments could store the resource name in the display-name field.
+  const isDisplayName = (value: string | undefined) =>
+    value &&
+    value !== entry.to_id &&
+    value !== agent?.agent_id &&
+    ((agent?.agent_id && value === displayName) || !isGeneratedAgentResourceName(value))
+  if (isDisplayName(name)) return entry
+  return { ...entry, to_name: isDisplayName(displayName) ? displayName : null }
 }
 
 export type IssueActivity = ReturnType<typeof issueActivityTimeline>[number]

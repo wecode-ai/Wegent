@@ -40,11 +40,10 @@ impl RuntimeWorkRpcHandler {
         {
             return None;
         }
-        let run = self
-            .automation_store
-            .list_runs(Some(id))
-            .into_iter()
-            .find(|run| run.id == run_id)?;
+        let run = self.automation_store.get_run(run_id)?;
+        if run.automation_id != id {
+            return None;
+        }
         if !matches!(
             run.status,
             AutomationRunStatus::Pending | AutomationRunStatus::Running
@@ -71,9 +70,8 @@ impl RuntimeWorkRpcHandler {
                 if let Some(automation) = self.automation_store.get(id) {
                     if let Some(run) = self
                         .automation_store
-                        .list_runs(Some(id))
-                        .into_iter()
-                        .find(|run| run.id == run_id)
+                        .get_run(run_id)
+                        .filter(|run| run.automation_id == id)
                     {
                         if !self.automation_store.allow_dispatch(
                             &automation,
@@ -398,8 +396,10 @@ impl RuntimeWorkRpcHandler {
             }
             calendar["historyTaskIds"] = json!(self.capture_scheduled_history(identity, tasks)?);
         }
-        let request = json!({"schemaVersion":2,"runtime":"codex","deviceId":self.device_id,"message":required(args,"message")?,"title":required(args,"title")?,"standInOwner":{"userId":identity.user,"roleId":role_id},"standInCalendar":calendar});
-        self.create_automation(json!({"automation":{"id":id,"version":0,"name":required(args,"title")?,"prompt":required(args,"message")?,"schedule":schedule,"timezone":args["timezone"].as_str().unwrap_or("UTC"),"enabled":true,"conversationMode":"independent","notificationPolicy":"attention_only","taskRequest":request,"taskPayload":{"runtime":"codex"},"continuationPayload":null}})).await
+        let title = required(args, "title")?;
+        let message = required(args, "message")?;
+        let request = json!({"schemaVersion":2,"deviceId":self.device_id,"message":message,"title":title,"standInOwner":{"userId":identity.user,"roleId":role_id},"standInCalendar":calendar});
+        self.create_automation(json!({"automation":{"id":id,"version":0,"name":title,"prompt":message,"schedule":schedule,"timezone":args["timezone"].as_str().unwrap_or("UTC"),"enabled":true,"conversationMode":"independent","notificationPolicy":"attention_only","taskRequest":request,"taskPayload":{},"continuationPayload":null}})).await
     }
 
     /// Revalidate the scheduled identity and prepare work from its current device-owned settings.
@@ -479,12 +479,7 @@ impl RuntimeWorkRpcHandler {
         } else {
             self.prepare_stand_in_execution(payload, &config).await?
         };
-        if prepared["runtime"].as_str().is_some_and(is_claude_runtime) {
-            return Err(AppIpcError::new(
-                "confirmation_runtime_unsupported",
-                "Choose Codex for scheduled operation review controls",
-            ));
-        }
+        validate_independent_schedule_runtime(&prepared)?;
         if review || memory_review {
             let invalid = || AppIpcError::new("bad_request", "Invalid review execution context");
             let request = prepared["executionRequest"]
@@ -576,6 +571,22 @@ impl RuntimeWorkRpcHandler {
     }
 }
 
+fn validate_independent_schedule_runtime(prepared: &Value) -> Result<(), AppIpcError> {
+    match prepared["runtime"].as_str() {
+        // ACP turn admission rejects a Stand-in schedule. Fail before creating a task
+        // or recording acceptance for a run no ACP provider can currently execute.
+        Some("acp") => Err(AppIpcError::new(
+            "unsupported_execution_policy",
+            "This ACP agent cannot enforce the selected workspace restrictions",
+        )),
+        Some(runtime) if is_claude_runtime(runtime) => Err(AppIpcError::new(
+            "confirmation_runtime_unsupported",
+            "Choose Codex for scheduled operation review controls",
+        )),
+        _ => Ok(()),
+    }
+}
+
 fn schedule_from_args(args: &Value) -> Result<Value, AppIpcError> {
     for key in ["at", "cron"] {
         if args.get(key).is_some() {
@@ -610,6 +621,27 @@ fn schedule_from_args(args: &Value) -> Result<Value, AppIpcError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn independent_schedule_admission_preserves_existing_provider_protection() {
+        for provider in ["antigravity", "acp-opencode", "custom"] {
+            let prepared = json!({"runtime":"acp","providerInstanceId":provider});
+            assert_eq!(
+                validate_independent_schedule_runtime(&prepared)
+                    .unwrap_err()
+                    .code,
+                "unsupported_execution_policy"
+            );
+        }
+        let prepared = json!({"runtime":"claude_code"});
+        assert_eq!(
+            validate_independent_schedule_runtime(&prepared)
+                .unwrap_err()
+                .code,
+            "confirmation_runtime_unsupported"
+        );
+        assert!(validate_independent_schedule_runtime(&json!({"runtime":"codex"})).is_ok());
+    }
 
     fn owner() -> StandInMcpIdentity {
         StandInMcpIdentity {
@@ -875,7 +907,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn memory_review_rejects_a_non_codex_primary_model_before_creating_work() {
+    async fn memory_review_rejects_an_unavailable_primary_model_before_creating_work() {
         let root = tempfile::tempdir().unwrap();
         let handler = fixture(root.path());
         let store = LocalTaskStore::open(handler.task_store_path.as_ref()).unwrap();
@@ -891,7 +923,7 @@ mod tests {
             .await
             .unwrap_err();
 
-        assert_eq!(error.code, "model_unavailable");
+        assert_eq!(error.code, "model_unavailable", "{}", error.message);
         assert!(handler.local_task_links(true).is_empty());
         assert_eq!(store.personal_stand_in(7, "mac").unwrap(), settings);
     }
@@ -923,9 +955,13 @@ mod tests {
             json!({})
         );
         assert_eq!(saved["automation"]["conversationMode"], "independent");
+        assert!(saved["automation"]["taskRequest"].get("runtime").is_none());
+        assert_eq!(saved["automation"]["taskPayload"], json!({}));
         let entry: Automation = serde_json::from_value(saved["automation"].clone()).unwrap();
+        let mut payload = entry.task_payload.clone();
+        payload["message"] = json!(entry.prompt);
         let (prepared, _) = handler
-            .prepare_stand_in_schedule(&entry, json!({"message":entry.prompt}))
+            .prepare_stand_in_schedule(&entry, payload)
             .await
             .unwrap();
         assert_eq!(prepared["title"], "Review");

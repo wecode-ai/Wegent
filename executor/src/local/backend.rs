@@ -16,7 +16,7 @@ use std::{
 use futures_util::{stream, StreamExt, TryStreamExt};
 use serde_json::{json, Value};
 use tokio::{
-    sync::{broadcast, Mutex as AsyncMutex, Notify},
+    sync::{broadcast, Mutex as AsyncMutex, Notify, OnceCell},
     task::JoinHandle,
     time::{sleep, sleep_until, Instant},
 };
@@ -29,6 +29,7 @@ use crate::{
         command::{CommandHandler, CommandRequest, DeviceCommandHandler},
         environment_prepare::execute_environment_prepare,
         event_stream::{event_sequence, ExecutorEventHub},
+        plugin_import::PluginAccountScope,
         session::{LocalSessionHandler, SessionType, TerminalEvent},
         session_gateway::start_session_gateway,
         workspace_files::{execute_workspace_file_command, is_workspace_file_command},
@@ -178,6 +179,7 @@ pub struct LocalBackendRunner<
     runtime_work_handler: Option<Arc<dyn RuntimeWorkHandler>>,
     task_controller: Option<Arc<dyn LocalTaskController>>,
     capability_sync_handler: Option<Arc<dyn CapabilitySyncRpcHandler>>,
+    verified_capability_scope: Arc<OnceCell<PluginAccountScope>>,
     session_handler: Option<Arc<Mutex<LocalSessionHandler>>>,
     start_session_gateway: bool,
     upgrade_handler: Option<Arc<dyn DeviceUpgradeHandler>>,
@@ -238,8 +240,6 @@ where
         connection_snapshot: Option<crate::agents::model_gateway::ConnectionSnapshot>,
     ) -> Self {
         let (runtime_event_tx, _) = broadcast::channel(super::RUNTIME_EVENT_BUFFER_CAPACITY);
-        let event_hub = ExecutorEventHub::new(runtime_event_tx.clone());
-        event_hub.ensure_started();
         let device_route_id = Arc::new(Mutex::new(None));
         let connection_snapshot = connection_snapshot
             .unwrap_or_else(|| Arc::new(Mutex::new(connection_snapshot_from_config(&config))));
@@ -247,12 +247,15 @@ where
             RuntimeWorkRpcHandler::with_event_sender_and_backend_connection(
                 config.device_id.clone(),
                 resolve_codex_binary(),
-                runtime_event_tx,
+                runtime_event_tx.clone(),
                 Some(Arc::clone(&connection_snapshot)),
                 Some(device_route_id.clone()),
             )
             .with_connection_observation_device_type(&config.device_type),
         );
+        let event_hub = ExecutorEventHub::new(runtime_event_tx)
+            .with_runtime_work_handler(runtime_work_handler.clone());
+        event_hub.ensure_started();
         Self::new_with_runtime_work_handler(
             config,
             transport,
@@ -270,11 +273,13 @@ where
         runtime_work_handler: Arc<dyn RuntimeWorkHandler>,
         runtime_event_rx: broadcast::Receiver<Value>,
     ) -> Self {
+        let event_hub =
+            ExecutorEventHub::from_receiver(runtime_event_rx, runtime_work_handler.clone());
         Self::new_for_app_sidecar_with_event_hub(
             config,
             transport,
             runtime_work_handler,
-            ExecutorEventHub::from_receiver(runtime_event_rx),
+            event_hub,
             None,
         )
     }
@@ -374,6 +379,7 @@ where
             runtime_work_handler: None,
             task_controller: None,
             capability_sync_handler: None,
+            verified_capability_scope: Arc::new(OnceCell::new()),
             session_handler: None,
             start_session_gateway: false,
             upgrade_handler: None,
@@ -632,7 +638,7 @@ async fn drain_available_runtime_work<T>(
     }
     let catalog = match handler
         .handle_runtime_rpc(json!({
-            "method": "runtime.runner.catalog", "payload": {},
+            "method": "runtime.runner.catalog", "payload": {"backendReport": true},
         }))
         .await
     {
@@ -844,8 +850,6 @@ async fn local_app_ipc_server(config: DeviceConfig) -> Result<AppIpcServer, Stri
     let app_ipc_device_id = app_ipc_sidecar_device_id(&backend_config);
     let runtime_instance_id = backend_config.runtime_instance_id.clone();
     let (runtime_event_tx, _) = broadcast::channel(super::RUNTIME_EVENT_BUFFER_CAPACITY);
-    let event_hub = ExecutorEventHub::new(runtime_event_tx.clone());
-    event_hub.ensure_started();
     let backend_connection_snapshot: Arc<Mutex<Option<ConnectionConfig>>> =
         Arc::new(Mutex::new(None));
     let device_route_id: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
@@ -858,6 +862,9 @@ async fn local_app_ipc_server(config: DeviceConfig) -> Result<AppIpcServer, Stri
             Some(device_route_id.clone()),
         ),
     );
+    let event_hub = ExecutorEventHub::new(runtime_event_tx.clone())
+        .with_runtime_work_handler(runtime_work_handler.clone());
+    event_hub.ensure_started();
     log_executor_event(
         "app IPC local endpoint startup",
         &[

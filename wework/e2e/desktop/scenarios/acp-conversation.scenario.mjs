@@ -1,0 +1,649 @@
+import assert from 'node:assert/strict'
+import { constants } from 'node:fs'
+import { access, mkdir, readFile, realpath, writeFile } from 'node:fs/promises'
+import { delimiter, dirname, join } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
+import { fileURLToPath } from 'node:url'
+import { ACP_ISSUE_PROMPT, ACP_ISSUE_RESULT } from '../modules/acp-collaboration.mjs'
+import { requestExecutor } from '../modules/executor-rpc.mjs'
+import { localHarnessCliPath } from '../modules/local-harness-cli.mjs'
+import { ensureExperimentalFeaturesEnabled } from '../modules/preferences-automation-flows.mjs'
+import { waitForSingleProjectByTitle } from '../modules/project-identity-flows.mjs'
+import { createProjectStateMigration } from '../modules/project-state-migration.mjs'
+import { testId, until } from '../modules/plugin-regression-fixture.mjs'
+import { readRequestBody } from '../modules/response-protocol.mjs'
+import { findRuntimeWorkTask } from '../modules/runtime-task-evidence.mjs'
+import { ACTIVE_COMPOSER_SELECTOR } from '../modules/shared.mjs'
+import {
+  openStoryPrimary,
+  STORY_CHAT,
+  STORY_USER,
+} from '../modules/stand-in-source-story-evidence.mjs'
+import {
+  currentRuntimeTaskFromDebugSnapshot,
+  reloadMainWindow,
+} from '../modules/workspace-flows.mjs'
+
+const CLI_DIR = fileURLToPath(
+  new URL('../../../../.github/claude-code-cli/node_modules/.bin/', import.meta.url)
+)
+const LABEL = 'OpenCode ACP E2E'
+const OPENCODE_PRESET = 'acp-opencode'
+const PROJECT = 'ACP conversation'
+const MODEL = 'acp-test/e2e'
+const MODEL_LABEL = 'ACP E2E Model'
+const MODEL_PATH = '/acp-conversation/v1/chat/completions'
+const INITIAL = 'Check that this conversation runs through the OpenCode ACP instance.'
+const INITIAL_REPLY = 'OpenCode delivered the first ACP reply.'
+const RESUME = 'Verify that OpenCode resumed the same ACP session.'
+const RESUME_REPLY = 'The original OpenCode ACP session was restored.'
+const ALLOW = 'Write the allowed ACP artifact.'
+const DENY = 'Write the denied ACP artifact.'
+const STOP = 'Hold the ACP model stream until I stop the response.'
+const RECOVER = 'Send a new turn after stopping the ACP response.'
+const ASSISTANT_PROMPT = 'Verify the ordinary local Wework assistant through ACP.'
+const ASSISTANT_REPLY = 'OpenCode delivered the ACP assistant reply.'
+const ASSISTANT_FOLLOW_UP = 'Verify that the local ACP assistant keeps its native session.'
+const ASSISTANT_CONTINUATION = 'The ACP assistant continued its original conversation.'
+const RECOVERY_REPLY = 'The ACP conversation recovered after stop.'
+const ARTIFACT_CONTENT = 'Written by OpenCode through ACP.\n'
+const ACTIVE_APPROVAL =
+  '[data-testid="request-user-input-card"]:has([data-testid="request-user-input-option-__mcp_approval-0"]:enabled)'
+// A cold executable probe runs the real ACP startup handshake before saving.
+const ACP_PROBE_SETTLE_MS = 25_000
+const ADVANCED_MODELS = testId('model-advanced-toggle')
+const ASSISTANT = testId('message-assistant')
+
+function chunk(response, delta = {}, finishReason = null) {
+  const event = {
+    id: 'acp-e2e-model',
+    object: 'chat.completion.chunk',
+    created: 1,
+    model: 'e2e',
+    choices: [{ index: 0, delta, finish_reason: finishReason }],
+  }
+  response.write(`data: ${JSON.stringify(event)}\n\n`)
+}
+
+function beginModelStream(response) {
+  response.writeHead(200, { 'content-type': 'text/event-stream' })
+  chunk(response, { role: 'assistant' })
+}
+
+function finishModelStream(response, finishReason) {
+  chunk(response, {}, finishReason)
+  response.end('data: [DONE]\n\n')
+}
+
+async function configureOpenCode(control, executablePath, resultDir, timeoutMs, capture) {
+  await ensureExperimentalFeaturesEnabled(control)
+  await control.command('clickWhenEnabled', testId('settings-button'))
+  await control.command('clickWhenEnabled', testId('settings-menu-button'))
+  await control.command('clickWhenEnabled', testId('settings-nav-harnesses'))
+  await control.command('waitFor', testId('conversation-provider-setup-antigravity'))
+  await capture('acp-conversation-01-settings.png')
+  await control.command('clickWhenEnabled', testId('conversation-provider-connect-opencode'))
+  await control.command('waitFor', testId(`conversation-provider-refresh-${OPENCODE_PRESET}`), {
+    visible: true,
+    timeoutMs: ACP_PROBE_SETTLE_MS,
+  })
+  assert.equal(
+    Number(await control.command('getElementCount', testId('conversation-provider-form'))),
+    0,
+    'The OpenCode preset must connect without requesting a command or arguments'
+  )
+  await control.command('clickWhenEnabled', testId('conversation-provider-add-acp'))
+  await control.command('fill', testId('conversation-provider-name'), { value: LABEL })
+  const executable = testId('conversation-provider-executable')
+  const form = testId('conversation-provider-form')
+  const save = testId('conversation-provider-save')
+  await control.command('fill', executable, { value: executablePath })
+  await control.command('fill', testId('conversation-provider-arguments'), { value: 'acp' })
+  await control.command('clickWhenEnabled', save)
+  await control.command('waitFor', form, { visible: false, timeoutMs: ACP_PROBE_SETTLE_MS })
+  const list = () => requestExecutor(control, 'runtime.runner.acp_provider.list', {}, timeoutMs)
+  const { provider_instances: instances } = await list()
+  const antigravity = instances.findIndex(instance => instance.id === 'antigravity')
+  assert.deepEqual(
+    instances.slice(antigravity, antigravity + 2).map(instance => instance.id),
+    ['antigravity', OPENCODE_PRESET],
+    'Connecting OpenCode and adding an ACP instance must preserve the built-in settings order'
+  )
+  const configured = instances.find(instance => instance.label === LABEL)
+  assert.equal(
+    configured?.available,
+    true,
+    'Settings did not connect to the actual OpenCode process'
+  )
+  assert.notEqual(instances.find(instance => instance.id === 'codex')?.available, true)
+  const edit = testId('conversation-provider-edit-' + configured.id)
+  await control.command('clickWhenEnabled', edit)
+  const missingExecutable = join(resultDir, 'missing-opencode')
+  await control.command('fill', executable, { value: missingExecutable })
+  await control.command('clickWhenEnabled', save)
+  await control.command('waitFor', `${form} [role="alert"]`, { timeoutMs: ACP_PROBE_SETTLE_MS })
+  assert.equal(await control.command('getValue', executable), missingExecutable)
+  const { provider_instances: afterFailure } = await list()
+  const retained = afterFailure.find(instance => instance.id === configured.id)
+  assert.equal(retained?.available, true, 'A failed edit must keep the working provider available')
+  assert.equal(retained.executable, executablePath, 'A failed edit replaced the working executable')
+  await capture('acp-conversation-02-provider-edit-error.png')
+  await control.command('fill', executable, { value: executablePath })
+  await control.command('clickWhenEnabled', save)
+  await control.command('waitFor', form, { visible: false, timeoutMs: ACP_PROBE_SETTLE_MS })
+  await control.command('waitFor', edit)
+  await control.command('clickWhenEnabled', testId('settings-back-button'))
+  return configured.id
+}
+
+async function selectOpenCodeModel(control, providerId, timeoutMs, capture, scope = 'body') {
+  const catalog = await requestExecutor(control, 'runtime.runner.catalog', {}, timeoutMs)
+  assert.ok(
+    catalog.models.some(row => row.model_id === MODEL && row.provider_instance_id === providerId),
+    'The real OpenCode ACP catalog did not advertise the configured model'
+  )
+  const target = `[data-model-provider-id="${providerId}"][data-testid^="model-option-"]`
+  const trigger = `${scope} ${testId('model-selector-button')}`
+  await control.command('clickWhenEnabled', trigger)
+  const snapshot = JSON.parse(await control.command('snapshot', testId('model-selector-menu')))
+  if (snapshot.testIds.includes('model-advanced-toggle')) {
+    await control.command('clickWhenEnabled', ADVANCED_MODELS)
+  }
+  await control.command('waitFor', target, { text: MODEL_LABEL })
+  if (capture) {
+    const otherProvider = `${testId('model-selector-menu')} [data-testid^="model-option-"]:not([data-model-provider-id="${providerId}"])`
+    assert.equal(
+      Number(await control.command('getElementCount', otherProvider)),
+      0,
+      'Only models for the selected ACP provider instance should appear'
+    )
+    await capture('acp-conversation-03-model-group.png')
+  }
+  await control.command('clickWhenEnabled', target)
+  await control.command('waitFor', trigger, { text: MODEL_LABEL })
+  assert.equal(
+    await control.command('getAttribute', trigger, { value: 'data-model-provider-id' }),
+    providerId,
+    'The composer must keep the selected ACP provider instance'
+  )
+}
+
+async function verifyLocalAssistant(control, providerId, timeoutMs, capture) {
+  await openStoryPrimary(control, timeoutMs)
+  await selectOpenCodeModel(control, providerId, timeoutMs, null, STORY_CHAT)
+  const editor = `${STORY_CHAT} ${testId('chat-message-input')}[contenteditable="true"]`
+  await control.command('fill', editor, { value: ASSISTANT_PROMPT })
+  await control.command('clickWhenEnabled', `${STORY_CHAT} ${testId('send-message-button')}`)
+  await control.command('waitFor', `${STORY_CHAT} ${ASSISTANT}`, {
+    text: ASSISTANT_REPLY,
+    timeoutMs,
+  })
+  const address = await requestExecutor(
+    control,
+    'runtime.stand_in.conversation',
+    {
+      userId: STORY_USER,
+      resolveOnly: true,
+    },
+    timeoutMs
+  )
+  const { task } = await requestExecutor(
+    control,
+    'runtime.tasks.get',
+    {
+      taskId: address.conversationTaskId,
+    },
+    timeoutMs
+  )
+  assert.equal(task?.runtime, 'acp')
+  assert.equal(task.modelSelection?.options?.providerInstanceId, providerId)
+  const readSession = async () =>
+    findRuntimeWorkTask(
+      await requestExecutor(control, 'runtime.tasks.list', {}, timeoutMs),
+      address.conversationTaskId
+    )?.runtimeHandle?.executorSession?.sessionId
+  const sessionId = await readSession()
+  assert.ok(sessionId, 'An ordinary assistant must have a native ACP session')
+  await control.command('fill', editor, { value: ASSISTANT_FOLLOW_UP })
+  await control.command('clickWhenEnabled', `${STORY_CHAT} ${testId('send-message-button')}`)
+  await control.command('waitFor', `${STORY_CHAT} ${ASSISTANT}`, {
+    text: ASSISTANT_CONTINUATION,
+    timeoutMs,
+  })
+  assert.equal(await readSession(), sessionId)
+  await capture('acp-conversation-07-assistant-result.png')
+}
+
+async function allowLocalExecution(control) {
+  const menu = testId('permission-mode-menu-button')
+  await control.command('clickWhenEnabled', menu)
+  for (const mode of ['read-only', 'workspace-write']) {
+    await control.command(
+      'waitFor',
+      `${testId(`permission-mode-${mode}`)}:is([aria-disabled="true"],[data-disabled],:disabled)`
+    )
+  }
+  const fullAccess = testId('permission-mode-full-access')
+  const alreadySelected =
+    (await control.command('getAttribute', fullAccess, { value: 'aria-current' })) === 'true'
+  await control.command('clickWhenEnabled', fullAccess)
+  if (alreadySelected) return
+  await control.command('waitFor', testId('command-approval-confirm-option-manual'), {
+    visible: false,
+  })
+  await control.command('clickWhenEnabled', testId('full-access-confirm-submit'))
+}
+
+async function send(control, prompt) {
+  await control.command('fill', ACTIVE_COMPOSER_SELECTOR, { value: prompt })
+  await control.command('clickWhenEnabled', testId('send-message-button'))
+}
+
+function readStoredConversation(executorHome, taskId) {
+  const database = new DatabaseSync(join(executorHome, 'data', 'tasks.sqlite'), { readOnly: true })
+  try {
+    return database
+      .prepare(
+        'SELECT turn_id AS turnId, CAST(payload AS TEXT) AS payload FROM runtime_work_messages WHERE task_id = ? ORDER BY ordinal'
+      )
+      .all(taskId)
+      .map(({ turnId, payload }) => ({ ...JSON.parse(payload), turnId }))
+  } finally {
+    database.close()
+  }
+}
+
+function storedConversationContains(messages, prompt, reply) {
+  const user = messages.find(message => message.role === 'user' && message.content === prompt)
+  return Boolean(
+    user?.turnId &&
+    messages.some(
+      message =>
+        message.role === 'assistant' && message.turnId === user.turnId && message.content === reply
+    )
+  )
+}
+
+async function replyToApproval(control, allow) {
+  const option = `${ACTIVE_APPROVAL} ${testId(`request-user-input-option-__mcp_approval-${allow ? 0 : 1}`)}`
+  await control.command('waitFor', option)
+  assert.match(
+    await control.command('getText', option),
+    allow ? /Allow once|仅允许一次/ : /Deny|拒绝/,
+    'The active ACP form must expose the intended localized approval choice'
+  )
+  await control.command('clickWhenEnabled', option)
+  await control.command('waitFor', ACTIVE_APPROVAL, { visible: false })
+}
+
+function writeToolCall(response, filePath) {
+  chunk(response, {
+    tool_calls: [
+      {
+        index: 0,
+        id: filePath.endsWith('acp-allowed.txt') ? 'acp-write-allow' : 'acp-write-deny',
+        type: 'function',
+        function: {
+          name: 'write',
+          arguments: JSON.stringify({ filePath, content: ARTIFACT_CONTENT }),
+        },
+      },
+    ],
+  })
+  finishModelStream(response, 'tool_calls')
+}
+
+export async function prepareOpenCodeModel({ appEnvironment, control }, resultDir) {
+  appEnvironment.XDG_DATA_HOME = join(resultDir, 'xdg-data')
+  appEnvironment.XDG_CONFIG_HOME = join(resultDir, 'xdg-config')
+  appEnvironment.XDG_CACHE_HOME = join(resultDir, 'xdg-cache')
+  const configDirectory = join(appEnvironment.XDG_CONFIG_HOME, 'opencode')
+  const catalogCache = join(appEnvironment.XDG_CACHE_HOME, 'opencode')
+  await Promise.all([
+    mkdir(configDirectory, { recursive: true }),
+    mkdir(catalogCache, { recursive: true }),
+  ])
+  // The configured model is the entire test catalog. Avoid fetching default
+  // model metadata from a second upstream during the real CLI handshake.
+  await writeFile(join(catalogCache, 'models.json'), '{}\n')
+  await writeFile(
+    join(configDirectory, 'opencode.json'),
+    JSON.stringify({
+      autoupdate: false,
+      model: MODEL,
+      enabled_providers: ['acp-test'],
+      permission: { edit: 'ask' },
+      provider: {
+        'acp-test': {
+          npm: '@ai-sdk/openai-compatible',
+          name: LABEL,
+          options: {
+            baseURL: `${control.url}/acp-conversation/v1`,
+            apiKey: 'wework-e2e-fixture-key',
+          },
+          models: { e2e: { name: MODEL_LABEL } },
+        },
+      },
+    })
+  )
+}
+
+export async function verifyOpenCodeAssistant(control, timeoutMs, capture) {
+  const provider = await requestExecutor(
+    control,
+    'runtime.runner.acp_provider.save',
+    {
+      kind: 'acp',
+      label: LABEL,
+      executable: localHarnessCliPath(CLI_DIR, 'opencode'),
+      args: ['acp'],
+    },
+    ACP_PROBE_SETTLE_MS
+  )
+  assert.equal(provider.available, true, 'The assistant fixture needs a running OpenCode instance')
+  await control.command('dispatchLocalModelSettingsChangedThenMacrotask', 'body')
+  await verifyLocalAssistant(control, provider.id, timeoutMs, capture)
+  return { providerId: provider.id, model: MODEL }
+}
+
+export async function createDesktopScenario({
+  captureScreenshot,
+  executorHome,
+  restartDesktopApp,
+  modelResponseTimeoutMs,
+  resultDir,
+  uiTimeoutMs,
+  workspacePath: fixtureWorkspacePath,
+}) {
+  // OpenCode resolves the workspace before deciding if a tool targets an external directory.
+  const workspacePath = await realpath(fixtureWorkspacePath)
+  const executablePath = localHarnessCliPath(CLI_DIR, 'opencode')
+  await access(executablePath, constants.X_OK)
+  const allowedArtifact = join(workspacePath, 'acp-allowed.txt')
+  const deniedArtifact = join(workspacePath, 'acp-denied.txt')
+  let stoppedStream = null
+  const projectMigration =
+    process.env.WEWORK_E2E_WITHOUT_CODEX === '1'
+      ? createProjectStateMigration(executorHome, resultDir)
+      : null
+
+  return {
+    supportsWithoutCodex: true,
+    appEnvironment: {
+      WEWORK_E2E_CLOUD_BACKEND_URL: '',
+      VITE_WEWORK_E2E_CLOUD_BACKEND_URL: '',
+      WEWORK_E2E_CLOUD_TOKEN: '',
+      VITE_WEWORK_E2E_CLOUD_TOKEN: '',
+    },
+
+    async prepareApp({ appEnvironment, control }) {
+      if (process.env.WEWORK_E2E_WITHOUT_CODEX !== '1') {
+        const unavailableCodex = join(resultDir, 'codex-not-installed')
+        appEnvironment.CODEX_BINARY_PATH = unavailableCodex
+        appEnvironment.CODEX_BIN = unavailableCodex
+      }
+      appEnvironment.PATH = [dirname(executablePath), appEnvironment.PATH ?? process.env.PATH]
+        .filter(Boolean)
+        .join(delimiter)
+      await prepareOpenCodeModel({ appEnvironment, control }, resultDir)
+      await projectMigration?.prepare()
+    },
+
+    async handleHttp(request, response, url) {
+      if (request.method !== 'POST' || url.pathname !== MODEL_PATH) return false
+      const body = await readRequestBody(request)
+      assert.equal(body.model, 'e2e', 'OpenCode must call the selected ACP native model')
+      assert.equal(body.stream, true)
+      const lastUser = body.messages.findLast(message => message.role === 'user')
+      const prompt = JSON.stringify(lastUser?.content ?? '')
+      beginModelStream(response)
+      if (prompt.includes(STOP)) {
+        const state = { closed: false }
+        stoppedStream = state
+        response.on('close', () => {
+          state.closed = true
+        })
+        chunk(response, { content: 'The ACP model is streaming.' })
+        return true
+      }
+      if (prompt.includes(ALLOW) || prompt.includes(DENY)) {
+        const userAt = body.messages.lastIndexOf(lastUser)
+        const toolResult = body.messages.slice(userAt + 1).find(message => message.role === 'tool')
+        if (!toolResult) {
+          assert.ok(
+            body.tools?.some(tool => tool.function?.name === 'write'),
+            'OpenCode did not expose its write tool'
+          )
+          writeToolCall(response, prompt.includes(ALLOW) ? allowedArtifact : deniedArtifact)
+          return true
+        }
+      }
+      if (prompt.includes(RESUME)) {
+        assert.ok(
+          JSON.stringify(body.messages).includes(INITIAL),
+          'ACP continuation lost its native history after Executor restart'
+        )
+      }
+      if (prompt.includes(ASSISTANT_FOLLOW_UP)) {
+        assert.ok(
+          JSON.stringify(body.messages).includes(ASSISTANT_PROMPT),
+          'ACP assistant follow-up lost its native context'
+        )
+        chunk(response, { content: ASSISTANT_CONTINUATION })
+        finishModelStream(response, 'stop')
+        return true
+      }
+      const reply = prompt.includes(RESUME)
+        ? RESUME_REPLY
+        : prompt.includes(ALLOW)
+          ? 'The allowed ACP operation finished.'
+          : prompt.includes(DENY)
+            ? 'The denied ACP operation finished.'
+            : prompt.includes(RECOVER)
+              ? RECOVERY_REPLY
+              : prompt.includes(ACP_ISSUE_PROMPT)
+                ? ACP_ISSUE_RESULT
+                : prompt.includes(ASSISTANT_PROMPT)
+                  ? ASSISTANT_REPLY
+                  : INITIAL_REPLY
+      chunk(response, { content: reply })
+      finishModelStream(response, 'stop')
+      return true
+    },
+
+    async verify(control) {
+      const capture = filename => captureScreenshot(control, filename)
+      const migratedProjectId = await projectMigration?.rename(control, capture)
+      const unavailableCatalog = await requestExecutor(
+        control,
+        'runtime.composer.catalog.read',
+        { scope: 'workspace', runtime: 'codex' },
+        uiTimeoutMs
+      )
+      assert.equal(unavailableCatalog.partial, true)
+      assert.ok(unavailableCatalog.unavailableSources.includes('codex-skills'))
+      assert.ok(Array.isArray(unavailableCatalog.store.plugins))
+      await control.command('seedLocalProject', 'body', {
+        value: JSON.stringify({ name: PROJECT, path: workspacePath }),
+      })
+      await reloadMainWindow(control)
+      const { projectId } = await waitForSingleProjectByTitle(
+        control,
+        PROJECT,
+        'The OpenCode test project did not appear',
+        uiTimeoutMs
+      )
+      const projectRow = testId(`project-row-${projectId}`)
+      await control.command('hover', projectRow)
+      await control.command(
+        'clickWhenEnabled',
+        `${projectRow} ${testId('project-new-conversation-button')}`
+      )
+      await control.command('waitFor', testId('local-runtime-initializer'), { visible: false })
+      const customProviderId = await configureOpenCode(
+        control,
+        executablePath,
+        resultDir,
+        uiTimeoutMs,
+        capture
+      )
+      assert.notEqual(customProviderId, OPENCODE_PRESET, 'Custom ACP has its own instance ID')
+      const providerId = OPENCODE_PRESET
+      const toolPicker = testId('workbench-harness-selector')
+      const openCodeTool = testId(`workbench-conversation-tool-acp:${providerId}`)
+      if (process.env.WEWORK_E2E_WITHOUT_CODEX === '1') {
+        const modelButton = `${testId('model-selector-button')}:disabled`
+        await control.command('waitFor', modelButton, { visible: true, timeoutMs: uiTimeoutMs })
+        assert.match(
+          await control.command('getText', modelButton),
+          /Choose an execution tool first|请先选择执行工具/
+        )
+      }
+      await control.command('clickWhenEnabled', toolPicker)
+      await control.command('waitFor', openCodeTool, { visible: true, timeoutMs: uiTimeoutMs })
+      await control.command(
+        'waitFor',
+        testId(`workbench-conversation-tool-acp:${customProviderId}`),
+        {
+          visible: true,
+          timeoutMs: uiTimeoutMs,
+        }
+      )
+      assert.equal(
+        Number(
+          await control.command(
+            'getElementCount',
+            '[data-testid="workbench-harness-option-opencode"], [data-testid="workbench-harness-option-kimi_code"], [data-testid="workbench-harness-terminal-separator"]'
+          )
+        ),
+        0,
+        'The new conversation menu must omit terminal launchers'
+      )
+      if (process.env.WEWORK_E2E_WITHOUT_CODEX === '1') {
+        assert.equal(
+          Number(
+            await control.command('getElementCount', testId('workbench-harness-option-codex'))
+          ),
+          0,
+          'A cached model must not make Codex selectable when its executable is absent'
+        )
+      }
+      await capture('acp-conversation-03-execution-tools.png')
+      await control.command('clickWhenEnabled', openCodeTool)
+      await control.command('waitFor', toolPicker, { text: 'OpenCode' })
+      await selectOpenCodeModel(control, providerId, uiTimeoutMs, capture)
+      await allowLocalExecution(control)
+
+      await send(control, INITIAL)
+      await control.command('waitFor', ASSISTANT, {
+        text: INITIAL_REPLY,
+        timeoutMs: modelResponseTimeoutMs,
+      })
+      const task = currentRuntimeTaskFromDebugSnapshot(
+        JSON.parse(await control.command('getWorkbenchDebugSnapshot', 'body'))
+      )
+      assert.ok(task?.taskId, 'ACP conversation did not create a standard runtime task')
+      const row = testId(`runtime-local-task-row-${task.taskId}`)
+
+      await control.command('waitFor', testId('pause-response-button'), { visible: false })
+      const getTask = async () =>
+        findRuntimeWorkTask(
+          await requestExecutor(control, 'runtime.tasks.list', {}, uiTimeoutMs),
+          task.taskId
+        )
+      const initialTask = await getTask()
+      const sessionId = initialTask.runtimeHandle?.executorSession?.sessionId
+      assert.ok(sessionId, 'The executor must persist a native ACP session ID')
+      assert.equal(initialTask.runtimeHandle?.providerInstanceId, providerId)
+      const storedMessages = () => readStoredConversation(executorHome, task.taskId)
+      const firstTurn = await until(
+        storedMessages,
+        messages => storedConversationContains(messages, INITIAL, INITIAL_REPLY),
+        'SQLite must store both ACP messages for the first native turn under the task ID',
+        uiTimeoutMs
+      )
+      await restartDesktopApp()
+      await control.command('clickWhenEnabled', testId('new-chat-button'))
+      await projectMigration?.verifyRestart(control, migratedProjectId, capture)
+      await control.command('clickWhenEnabled', row)
+      await control.command('waitFor', ASSISTANT, { text: INITIAL_REPLY })
+      assert.deepEqual(
+        storedMessages(),
+        firstTurn,
+        'Restart must preserve the same SQLite messages'
+      )
+      await send(control, RESUME)
+      await control.command('waitFor', ASSISTANT, {
+        text: RESUME_REPLY,
+        timeoutMs: modelResponseTimeoutMs,
+      })
+      const resumedTask = await getTask()
+      assert.equal(resumedTask.runtimeHandle?.providerInstanceId, providerId)
+      assert.equal(resumedTask.runtimeHandle?.executorSession?.sessionId, sessionId)
+      await until(
+        storedMessages,
+        messages => storedConversationContains(messages, RESUME, RESUME_REPLY),
+        'SQLite must append the resumed ACP turn under the original task ID',
+        uiTimeoutMs
+      )
+      await capture('acp-conversation-04-resumed-history.png')
+
+      await send(control, ALLOW)
+      await control.command('waitFor', ACTIVE_APPROVAL, { timeoutMs: modelResponseTimeoutMs })
+      assert.equal(
+        Number(
+          await control.command(
+            'getElementCount',
+            `${ACTIVE_APPROVAL} [data-testid="request-user-input-submit-button"]:enabled`
+          )
+        ),
+        0,
+        'The approval card must require an explicit decision'
+      )
+      await assert.rejects(access(allowedArtifact), { code: 'ENOENT' })
+      await capture('acp-conversation-05-approval.png')
+      await replyToApproval(control, true)
+      await control.command('waitFor', ASSISTANT, {
+        text: 'The allowed ACP operation finished.',
+        timeoutMs: modelResponseTimeoutMs,
+      })
+      assert.equal(await readFile(allowedArtifact, 'utf8'), ARTIFACT_CONTENT)
+
+      await send(control, DENY)
+      await control.command('waitFor', ACTIVE_APPROVAL, { timeoutMs: modelResponseTimeoutMs })
+      await replyToApproval(control, false)
+      await control.command('waitFor', testId('pause-response-button'), { visible: false })
+      await assert.rejects(access(deniedArtifact), { code: 'ENOENT' })
+
+      await send(control, STOP)
+      await control.command('waitFor', ASSISTANT, {
+        text: 'The ACP model is streaming.',
+        timeoutMs: modelResponseTimeoutMs,
+      })
+      await control.command('clickWhenEnabled', testId('pause-response-button'))
+      await control.command('waitFor', testId('assistant-stopped-notice'))
+      await until(
+        () => stoppedStream?.closed === true,
+        Boolean,
+        'The real ACP model connection did not close',
+        uiTimeoutMs
+      )
+      await send(control, RECOVER)
+      await control.command('waitFor', ASSISTANT, {
+        text: RECOVERY_REPLY,
+        timeoutMs: modelResponseTimeoutMs,
+      })
+      await capture('acp-conversation-06-recovered.png')
+
+      await control.command('hover', row)
+      await control.command('clickWhenEnabled', testId(`runtime-local-task-archive-${task.taskId}`))
+      await control.command('waitFor', row, { visible: false })
+      await until(
+        () => requestExecutor(control, 'runtime.archived_conversations.list', {}, uiTimeoutMs),
+        archived => archived.items.some(item => item.taskId === task.taskId),
+        'The archived ACP conversation did not reach the durable archive',
+        uiTimeoutMs
+      )
+    },
+  }
+}

@@ -333,8 +333,17 @@ export function useTaskActivityController({
     ]
   )
   const threadMessages = useMemo(
-    () => messages.filter(message => message.taskId === task.id),
-    [messages, task]
+    () =>
+      messages
+        .filter(message => message.taskId === task.id)
+        .map(message =>
+          projectLocation === 'cloud' &&
+          message.traceState !== 'available' &&
+          message.runtimeAddress
+            ? { ...message, runtimeAddress: null }
+            : message
+        ),
+    [messages, projectLocation, task.id]
   )
   const commentCards = useMemo<IssueActivityThreadModel<ProjectChatMessage>[]>(
     () =>
@@ -516,6 +525,11 @@ export function useTaskActivityController({
     issueId: task.id,
     store: project.project_store,
   })
+  const assignmentAgents = useMemo(
+    () =>
+      projectLocation === 'local' ? new Map(agents.map(agent => [agent.id, agent])) : undefined,
+    [agents, projectLocation]
+  )
   const activityEntries = useMemo(
     () =>
       issueActivityTimeline({
@@ -523,8 +537,9 @@ export function useTaskActivityController({
         enabled: issueTimeline,
         createdAt: task.created_at,
         ...activityHistory,
+        assignmentAgents,
       }),
-    [activityHistory, commentCards, issueTimeline, task.created_at]
+    [activityHistory, assignmentAgents, commentCards, issueTimeline, task.created_at]
   )
   const latestAssignment = activityEntries.findLast(activity => activity.kind === 'assignment')
   const visibleActivity = useMemo(
@@ -580,6 +595,7 @@ export function useTaskActivityController({
   })
   function messageRuntimeAddress(message: ProjectChatMessage): RuntimeTaskAddress | null {
     const address = message.runtimeAddress
+    if (projectLocation === 'cloud' && message.traceState !== 'available') return null
     if (!address?.deviceId || !address.taskId) return null
     // The activity owns this address; the workbench list may not include a new run yet.
     return address
@@ -589,8 +605,10 @@ export function useTaskActivityController({
       message,
       taskBindings,
       task.title,
-      onOpenTask,
-      issueTimeline && project.project_store === 'backend' ? onOpenRuntimeTask : undefined
+      projectLocation === 'local' || message.traceState === 'available' ? onOpenTask : undefined,
+      message.traceState === 'available' && issueTimeline && project.project_store === 'backend'
+        ? onOpenRuntimeTask
+        : undefined
     )
   }
   function deviceNameForMessage(message: ProjectChatMessage): string | null {

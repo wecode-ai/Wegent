@@ -51,14 +51,17 @@ import { useOptionalCloudConnection } from '@/features/cloud-connection/useCloud
 import { useCloudIssueApis } from './useCloudIssueApis'
 import { SharedIssueSourceButton } from './SharedIssueSourceButton'
 
-import { getRuntimeWorkDeviceNamesById, getWorkbenchDeviceNamesById } from '@/lib/workbench-device'
+import { getIssueExecutionDeviceNames } from '@/lib/workbench-device'
 import { runtimeConversationKey } from '@/features/workbench/runtimeConversationCache'
 import { findRuntimeTask } from '@/features/workbench/workbenchRuntimeHelpers'
 import { WORKSPACE_TAB_LIST_ID } from '@/features/workspace-tabs/workspaceTabs'
 import { isRuntimeTaskExecutionRunning } from '@/features/workbench/runtimeTaskLifecycle/projection'
 import { AiChatModal } from './AiChatModal'
 import { CloudTodoBoardCard, type CloudTodoBoardTaskBinding } from './CloudTodoBoardCard'
-import { runtimeTaskConversationStatusesByAddress } from './runtimeTaskConversationStatus'
+import {
+  useIssueTaskExecutionStates,
+  useIssueTaskLifecycleLookup,
+} from './issueTaskExecutionStates'
 import { TodoEditor } from './TodoEditor'
 
 import { workItemComposerReference } from './workItemTaskInput'
@@ -68,7 +71,6 @@ import {
 } from './projectSpaceCodeWorkspacePreference'
 
 import {
-  issueTaskExecutionStates,
   toWeworkIssueTaskBinding,
   issueExecutionAddress,
   workspaceExecutionAddress,
@@ -366,16 +368,16 @@ export function WeworkSharedProject({
   )
   const taskOwnerUserId = project.project_store === 'local' ? 0 : userId
   const deviceNamesById = useMemo(
-    () => ({
-      ...getWorkbenchDeviceNamesById(devices ?? []),
-      ...getRuntimeWorkDeviceNamesById(runtimeWork),
-    }),
-    [devices, runtimeWork]
+    () =>
+      getIssueExecutionDeviceNames(
+        devices ?? [],
+        runtimeWork,
+        t('workbench.runtime_config_current_device_source')
+      ),
+    [devices, runtimeWork, t]
   )
-  const runtimeExecutionStatusByAddress = useMemo(
-    () => runtimeTaskConversationStatusesByAddress(runtimeWork, runtimeTaskLifecycle),
-    [runtimeTaskLifecycle, runtimeWork]
-  )
+  const issueTaskExecutionStates = useIssueTaskExecutionStates(runtimeTaskLifecycle)
+  const getIssueTaskLifecycle = useIssueTaskLifecycleLookup(runtimeTaskLifecycle)
   const runtimeRunningByAddress = useMemo(() => {
     const running = new Map<string, boolean>()
     const workspaces = [
@@ -391,20 +393,22 @@ export function WeworkSharedProject({
         running.set(key, isRuntimeTaskExecutionRunning(task))
       }
     }
-    for (const lifecycle of runtimeTaskLifecycle?.tasks.values() ?? []) {
-      const key = runtimeConversationKey(lifecycle.address)
-      running.set(key, lifecycle.execution.running || lifecycle.turn.active)
-    }
     return running
-  }, [runtimeTaskLifecycle, runtimeWork])
+  }, [runtimeWork])
+  const isBoundTaskRunning = useCallback(
+    ({ deviceId, taskId }: WorkspaceTaskBinding) => {
+      const address = { deviceId, taskId }
+      const lifecycle = getIssueTaskLifecycle(address)
+      return lifecycle
+        ? lifecycle.execution.running || lifecycle.turn.active
+        : (runtimeRunningByAddress.get(runtimeConversationKey(address)) ?? false)
+    },
+    [getIssueTaskLifecycle, runtimeRunningByAddress]
+  )
   const isIssueRunning = useCallback(
     (_issue: CollaborationIssue, bindings: WorkspaceTaskBinding[]) =>
-      bindings.some(binding =>
-        runtimeRunningByAddress.get(
-          runtimeConversationKey({ deviceId: binding.deviceId, taskId: binding.taskId })
-        )
-      ),
-    [runtimeRunningByAddress]
+      bindings.some(isBoundTaskRunning),
+    [isBoundTaskRunning]
   )
   // Local archives require the Runtime to stop first. Cloud archives own the
   // tombstone and cancellation transaction in the Backend before stopping work.
@@ -412,19 +416,14 @@ export function WeworkSharedProject({
     async (issue: CollaborationIssue) => {
       if (!onCancelRuntimeTask) return
       const bindings = await scopedApi.taskBindings.list(issue.id)
-      const running = bindings.filter(
-        binding =>
-          runtimeRunningByAddress.get(
-            runtimeConversationKey({ deviceId: binding.deviceId, taskId: binding.taskId })
-          ) ?? false
-      )
+      const running = bindings.filter(isBoundTaskRunning)
       await Promise.all(
         running.map(binding =>
           onCancelRuntimeTask({ deviceId: binding.deviceId, taskId: binding.taskId })
         )
       )
     },
-    [onCancelRuntimeTask, runtimeRunningByAddress, scopedApi]
+    [isBoundTaskRunning, onCancelRuntimeTask, scopedApi]
   )
   const sessionInput = useMemo(
     () => ({
@@ -649,7 +648,7 @@ export function WeworkSharedProject({
       }
       localProjects={localProjects}
       initialTaskBindings={taskBindings.map(toWeworkIssueTaskBinding)}
-      taskExecutionStates={issueTaskExecutionStates(taskBindings, runtimeExecutionStatusByAddress)}
+      taskExecutionStates={issueTaskExecutionStates(taskBindings)}
       deviceNamesById={deviceNamesById}
       selectedTaskId={
         taskComposer?.issue.id === issue.id ? (taskComposer.address?.taskId ?? null) : null
@@ -812,6 +811,8 @@ export function WeworkSharedProject({
                       device_id: binding.deviceId,
                       task_id: binding.taskId,
                       task_title: binding.taskTitle,
+                      canReadNativeHistory:
+                        binding.taskUserId > 0 && String(binding.taskUserId) === String(userId),
                       running:
                         runtimeRunningByAddress.get(
                           runtimeConversationKey({
@@ -846,6 +847,7 @@ export function WeworkSharedProject({
                         } as unknown as CloudLoopItem
                       }
                       taskBindings={boardTaskBindings}
+                      projectChatClient={detailServices?.projectChatClient}
                       getRuntimeTranscript={services.runtimeWorkApi?.getRuntimeTranscript}
                       unread={false}
                       onClick={onOpen}

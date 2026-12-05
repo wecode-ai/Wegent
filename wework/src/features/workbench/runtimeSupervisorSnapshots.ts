@@ -4,6 +4,7 @@ import type {
   RuntimeWorkListResponse,
 } from '@/types/api'
 import { updateRuntimeWorkTask } from './workbenchRuntimeHelpers'
+import { getRuntimeTaskLifecycleKey } from './runtimeTaskLifecycle/RuntimeTaskMachine'
 
 /** Preserve only events that arrived after a snapshot request began. */
 export class RuntimeSupervisorSnapshots {
@@ -22,14 +23,21 @@ export class RuntimeSupervisorSnapshots {
   }
 
   update(address: RuntimeTaskAddress, supervisor: RuntimeSupervisorState | null): void {
-    this.updates.set(`${address.deviceId}:${address.taskId}`, {
+    this.updates.set(getRuntimeTaskLifecycleKey(address), {
       revision: ++this.revision,
       address,
       supervisor,
     })
   }
 
+  getNewerUpdate(address: RuntimeTaskAddress, requestRevision: number) {
+    const update = this.updates.get(getRuntimeTaskLifecycleKey(address))
+    return update && update.revision > requestRevision ? update : undefined
+  }
+
   preserve(work: RuntimeWorkListResponse, requestRevision: number): RuntimeWorkListResponse {
+    if (requestRevision >= this.revision) return work
+
     let next = work
     for (const update of this.updates.values()) {
       if (update.revision > requestRevision) {

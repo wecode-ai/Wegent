@@ -6,6 +6,8 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 
+import { prepareNativeKeychainPreferences } from '../modules/native-keychain-preferences.mjs'
+import { readPersistedRuntimeWorkTask } from '../modules/runtime-task-evidence.mjs'
 import {
   ACTIVE_COMPOSER_SELECTOR,
   ACTIVE_WORKBENCH_SELECTOR,
@@ -29,6 +31,7 @@ const OTHER_PROJECT_COMPLETION = 'WEWORK_DESKTOP_E2E_NATIVE_TRANSCRIPT_OTHER_PRO
 const RESTORED_WORKSPACE_MARKER = 'restored-from-encrypted-cloud-segments'
 const SYNC_POLL_INTERVAL_MS = 5_000
 const TEST_ENCRYPTION_KEY = Buffer.alloc(32, 7).toString('base64')
+const CLOUD_ACCESS_TOKEN = 'wework-desktop-e2e-cloud-token'
 
 function json(response, status, body) {
   response.writeHead(status, { 'content-type': 'application/json; charset=utf-8' })
@@ -224,7 +227,7 @@ export function createDesktopScenario({
         const body = await requestBody(request)
         assert.equal(body.refresh_token, 'desktop-e2e-transcript-sync-refresh')
         json(response, 200, {
-          access_token: 'wework-desktop-e2e-cloud-token',
+          access_token: CLOUD_ACCESS_TOKEN,
           token_type: 'bearer',
           expires_in: 3600,
         })
@@ -305,7 +308,7 @@ export function createDesktopScenario({
         const transcriptId = decodeURIComponent(commitMatch[1])
         assert.equal(
           request.headers.authorization,
-          'bearer wework-desktop-e2e-cloud-token',
+          `bearer ${CLOUD_ACCESS_TOKEN}`,
           'Transcript upload must be authenticated through Backend'
         )
         const upload = await multipartUpload(request)
@@ -642,6 +645,7 @@ export function createDesktopScenario({
             mkdir(deviceBHome, { recursive: true }),
             mkdir(deviceBCodexSqliteHome, { recursive: true }),
           ])
+          await prepareNativeKeychainPreferences(deviceBHome)
           await writeFile(join(deviceBHome, '.zshrc'), '# Wework simulated device B shell\n')
           seedCloudCredential(deviceBUserDataDirectory, apiBaseUrl)
         },
@@ -666,17 +670,9 @@ export function createDesktopScenario({
       await control.command('waitFor', ACTIVE_COMPOSER_SELECTOR, { timeoutMs: uiTimeoutMs })
       await enableTranscriptSync({ verifyExperimentalGate: true })
       const restoredTask = await waitFor(
-        async () => {
-          try {
-            const index = JSON.parse(
-              await readFile(join(deviceBExecutorHome, 'runtime-work', 'index.json'), 'utf8')
-            )
-            const task = index.tasks?.[transcriptId]
-            return task?.runtime_handle?.cloudTranscript?.importedThrough === 2 ? task : null
-          } catch (error) {
-            if (error?.code === 'ENOENT') return null
-            throw error
-          }
+        () => {
+          const task = readPersistedRuntimeWorkTask(deviceBExecutorHome, transcriptId)
+          return task?.runtime_handle?.cloudTranscript?.importedThrough === 2 ? task : null
         },
         uiTimeoutMs + SYNC_POLL_INTERVAL_MS,
         'Fresh native state did not restore the encrypted snapshot and delta'
@@ -775,6 +771,7 @@ export function createDesktopScenario({
             mkdir(deviceCHome, { recursive: true }),
             mkdir(deviceCCodexSqliteHome, { recursive: true }),
           ])
+          await prepareNativeKeychainPreferences(deviceCHome)
           await writeFile(join(deviceCHome, '.zshrc'), '# Wework simulated device C shell\n')
           seedCloudCredential(deviceCUserDataDirectory, apiBaseUrl)
         },
@@ -799,19 +796,9 @@ export function createDesktopScenario({
       await control.command('waitFor', ACTIVE_COMPOSER_SELECTOR, { timeoutMs: uiTimeoutMs })
       await enableTranscriptSync({ verifyExperimentalGate: true })
       await waitFor(
-        async () => {
-          try {
-            const index = JSON.parse(
-              await readFile(join(deviceCExecutorHome, 'runtime-work', 'index.json'), 'utf8')
-            )
-            return (
-              index.tasks?.[transcriptId]?.runtime_handle?.cloudTranscript?.importedThrough === 3
-            )
-          } catch (error) {
-            if (error?.code === 'ENOENT') return false
-            throw error
-          }
-        },
+        () =>
+          readPersistedRuntimeWorkTask(deviceCExecutorHome, transcriptId)?.runtime_handle
+            ?.cloudTranscript?.importedThrough === 3,
         uiTimeoutMs + SYNC_POLL_INTERVAL_MS,
         'The second active device did not restore the shared transcript before diverging'
       )
@@ -887,12 +874,9 @@ export function createDesktopScenario({
       assert.equal(forkTranscript.turns[0].payload.assistantMessage, THIRD_COMPLETION)
       assert.equal(activeTranscript().turns[3].payload.assistantMessage, REMOTE_COMPLETION)
       await waitFor(
-        async () => {
-          const index = JSON.parse(
-            await readFile(join(deviceBExecutorHome, 'runtime-work', 'index.json'), 'utf8')
-          )
-          return index.tasks?.[forkTranscriptId] && index.tasks?.[transcriptId]
-        },
+        () =>
+          readPersistedRuntimeWorkTask(deviceBExecutorHome, forkTranscriptId) &&
+          readPersistedRuntimeWorkTask(deviceBExecutorHome, transcriptId),
         uiTimeoutMs + SYNC_POLL_INTERVAL_MS,
         'The fork and original transcript did not become two independent local conversations'
       )
@@ -975,10 +959,11 @@ export function createDesktopScenario({
         otherProjectTranscript.turns[0].payload.assistantMessage,
         OTHER_PROJECT_COMPLETION
       )
-      const finalIndex = JSON.parse(
-        await readFile(join(deviceBExecutorHome, 'runtime-work', 'index.json'), 'utf8')
+      const otherProjectTask = readPersistedRuntimeWorkTask(
+        deviceBExecutorHome,
+        otherProjectTranscriptId
       )
-      assert.equal(finalIndex.tasks[otherProjectTranscriptId].workspace_path, otherProjectPath)
+      assert.equal(otherProjectTask?.workspace_path, otherProjectPath)
       assert.equal(activeTranscript().currentSequence, 4)
       assert.equal(forkTranscript.currentSequence, 1)
       assert.equal(newChatTranscript.currentSequence, 1)

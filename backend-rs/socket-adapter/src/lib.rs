@@ -22,6 +22,7 @@ pub const RUNTIME_NAMESPACE: &str = "/wework-runtime";
 pub const RUNTIME_EVENT: &str = "runtime:event";
 pub const PROJECT_CHAT_CREATED_EVENT: &str = "wework:project_chat:message:created";
 pub const LOOP_ITEM_CHANGED_EVENT: &str = "wework:loop_item:changed";
+pub const PROJECT_TRANSCRIPT_CHANGED_EVENT: &str = "wework:project_chat:runtime_transcript_changed";
 pub const PROJECT_CHAT_AGENT_CHUNK_EVENT: &str = "wework:project_chat:agent:chunk";
 
 pub fn runtime_user_room(user_id: i64) -> String {

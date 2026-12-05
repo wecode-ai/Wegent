@@ -341,7 +341,7 @@ impl RuntimeWorkRpcHandler {
             scheduler.queued_turns.push_front(parked);
             scheduler.refresh_automatic_waits(&self.store, None);
             let ready = scheduler.take_available();
-            (previous, ready, scheduler.queued_turns.clone())
+            (previous, ready, scheduler.queued_turns.snapshot())
         };
         if let Err(error) = self
             .persist_turn_queue(queued, Some(&previous), &ready)

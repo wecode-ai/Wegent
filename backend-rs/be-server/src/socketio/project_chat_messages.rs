@@ -538,10 +538,13 @@ pub(crate) async fn verify_source_resolution(mysql: &impl brz_mysql::Mysql) -> a
     assert_eq!(messages.len(), 1);
     assert_eq!(messages[0]["messageId"], "first-source");
     assert_eq!(
-        messages[0]["traceState"], "available",
+        messages[0]["traceState"], "restricted",
+        "A non-owner cannot read the trace of a shared project execution"
+    );
+    assert_eq!(
+        messages[0]["runtimeAddress"]["taskId"], "native-task",
         "A canonical group execution uses the persisted empty agent ID"
     );
-    assert_eq!(messages[0]["runtimeAddress"]["taskId"], "native-task");
     assert_eq!(messages[0]["content"], "");
     assert!(messages[0]["metadata"].get("private_prompt").is_none());
     assert_eq!(messages[0]["metadata"]["runtime_event_sequence"], "7");

@@ -4,6 +4,15 @@ use super::*;
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 
+const UNCERTAIN_GIT_OPERATION: &str = "SELECT EXISTS(
+    SELECT 1 FROM loop_items
+    WHERE resource_type='stand_in_git_operation'
+      AND json_extract(metadata,'$.status')='sending'
+      AND json_extract(metadata,'$.userId')=?1
+      AND json_extract(metadata,'$.workId')=?2
+      AND json_extract(metadata,'$.actionKey')=?3
+)";
+
 fn stand_in_source_key(user: i64, source: &Value) -> String {
     stand_in_record_key(
         "stand-in-source",
@@ -159,7 +168,8 @@ mod git_operation_tests {
     #[test]
     fn uncertain_git_writes_cannot_be_replayed_under_a_new_request_id() {
         let root = tempfile::tempdir().unwrap();
-        let store = LocalTaskStore::open(root.path().join("tasks.sqlite")).unwrap();
+        let path = root.path().join("tasks.sqlite");
+        let store = LocalTaskStore::open(&path).unwrap();
         let source = json!({"providerId":"@wegent/dsh-connection-git/github","profile":"account","id":"repo","kind":"repository","name":"org/repo"});
         let work = store
             .ingest_stand_in_message(
@@ -180,6 +190,36 @@ mod git_operation_tests {
         assert!(store
             .begin_git_operation(7, work, "request", &action)
             .is_err());
+        // Simulate a database written before the partial index was introduced.
+        store
+            .connection()
+            .unwrap()
+            .execute_batch("DROP INDEX ix_loop_items_git_uncertain_operation")
+            .unwrap();
+        drop(store);
+        let store = LocalTaskStore::open(&path).unwrap();
+        {
+            let connection = store.connection().unwrap();
+            let row = read_record(&connection, &id, "stand_in_git_operation")
+                .unwrap()
+                .unwrap();
+            let mut statement = connection
+                .prepare(&format!("EXPLAIN QUERY PLAN {UNCERTAIN_GIT_OPERATION}"))
+                .unwrap();
+            let plan = statement
+                .query_map(params![7, work, row["actionKey"].as_str()], |row| {
+                    row.get::<_, String>(3)
+                })
+                .unwrap()
+                .collect::<Result<Vec<_>, _>>()
+                .unwrap();
+            assert!(
+                plan.iter().any(|step| step.contains(
+                    "SEARCH loop_items USING INDEX ix_loop_items_git_uncertain_operation"
+                )),
+                "{plan:?}"
+            );
+        }
         assert!(store
             .begin_git_operation(7, work, "new-request", &action)
             .is_err());
@@ -661,7 +701,11 @@ impl LocalTaskStore {
             events.sort_by_key(Value::to_string);
         }
         let action_key = stand_in_record_key("git-action", &contents);
-        let uncertain:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM loop_items WHERE resource_type='stand_in_git_operation' AND json_extract(metadata,'$.userId')=?1 AND json_extract(metadata,'$.workId')=?2 AND json_extract(metadata,'$.actionKey')=?3 AND json_extract(metadata,'$.status')='sending')",params![user,work,action_key],|row|row.get(0))?;
+        let uncertain: bool = tx.query_row(
+            UNCERTAIN_GIT_OPERATION,
+            params![user, work, action_key],
+            |row| row.get(0),
+        )?;
         if uncertain {
             return Err(TaskRuntimeError::Invalid("An identical Git write has an uncertain outcome; changing requestId cannot retry it".into()));
         }

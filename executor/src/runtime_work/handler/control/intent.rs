@@ -187,17 +187,24 @@ impl RuntimeWorkRpcHandler {
         device: &str,
         runtime: &str,
     ) -> Result<Value, AppIpcError> {
-        let catalog = self.control_device_models(context, device).await?;
-        let models = catalog["models"].as_array().cloned().unwrap_or_default();
-        let model = models
-            .iter()
-            .find(|model| model["runtime"] == runtime && model["is_default"] == true)
-            .or_else(|| models.iter().find(|model| model["runtime"] == runtime))
+        let model = if runtime == "acp" {
+            self.control_acp_model_lookup(context, device, json!({"default": true}))
+                .await?
+                .into_iter()
+                .next()
+        } else {
+            let catalog = if device == self.device_id {
+                json!({"models": self.built_in_runtime_models(runtime).await})
+            } else {
+                self.control_device_models(context, device).await?
+            };
+            default_runner_model(&catalog, runtime).cloned()
+        }
             .ok_or_else(|| {
                 AppIpcError::new(
                     "model_configuration_required",
                     format!(
-                        "Device {device} has no {runtime} model; use resolve_model to choose one"
+                        "Device {device} has no unique {runtime} default; use resolve_model to choose an execution tool and model"
                     ),
                 )
             })?;
@@ -211,10 +218,12 @@ impl RuntimeWorkRpcHandler {
                     format!("Device {device} returned an invalid default model"),
                 )
             })?;
-        let mut options = serde_json::Map::new();
-        if let Some(provider) = model["provider"].as_str() {
-            options.insert("runnerModelProvider".into(), json!(provider));
-        }
+        let options = native_model_selection_options(&model, model_id).ok_or_else(|| {
+            AppIpcError::new(
+                "model_configuration_required",
+                "Device returned an invalid execution tool instance",
+            )
+        })?;
         Ok(json!({
             "modelName":model_id,
             "modelType":"runtime",
@@ -234,7 +243,21 @@ impl RuntimeWorkRpcHandler {
         let mut candidates = Vec::new();
         let mut failures = Vec::new();
 
-        match self.control_device_models(context, device).await {
+        if runtime == Some("acp") {
+            let models = self
+                .control_acp_model_lookup(context, device, json!({"name":name,"provider":provider}))
+                .await?;
+            collect_runtime_candidates(&json!({"models":models}), runtime, &mut candidates);
+            return Ok(model_resolution(device, name, candidates));
+        }
+
+        let catalog = match runtime {
+            Some(runtime) if device == self.device_id => Ok(json!({
+                "models": self.built_in_runtime_models(runtime).await
+            })),
+            _ => self.control_device_models(context, device).await,
+        };
+        match catalog {
             Ok(catalog) => {
                 collect_runtime_candidates(&catalog, runtime, &mut candidates);
                 if device == self.device_id {
@@ -277,24 +300,147 @@ impl RuntimeWorkRpcHandler {
         if matched.is_empty() && !failures.is_empty() {
             return Err(failures.remove(0));
         }
-        let resolution = match matched.len() {
-            0 => "missing",
-            1 => "unique",
-            _ => "ambiguous",
-        };
-        let model = if matched.len() == 1 {
-            matched[0].clone()
-        } else {
-            Value::Null
-        };
-        Ok(json!({
-            "device_id":device,
-            "name":name,
-            "resolution":resolution,
-            "model":model,
-            "candidates":matched
-        }))
+        Ok(model_resolution(device, name, matched))
     }
+
+    async fn control_acp_model_lookup(
+        &self,
+        context: &ControlContext,
+        device: &str,
+        lookup: Value,
+    ) -> Result<Vec<Value>, AppIpcError> {
+        if device == self.device_id {
+            return self.acp_runner_model_lookup(lookup).await;
+        }
+        let reader = self
+            .control_runtime_reader(context, ReadBudget::catalog())
+            .await?;
+        let response = reader
+            .request(
+                device,
+                "runtime.runner.catalog",
+                json!({"acpLookup":lookup}),
+            )
+            .await;
+        reader.close().await;
+        let response = response?;
+        if response["acpLookup"] == true {
+            return serde_json::from_value(response["models"].clone())
+                .map_err(|_| invalid_response("Invalid ACP model lookup response"));
+        }
+        // Older devices return a complete catalog for this method.
+        if lookup["default"] == true {
+            return Ok(default_runner_model(&response, "acp")
+                .cloned()
+                .into_iter()
+                .collect());
+        }
+        let query = lookup["name"].as_str().unwrap_or_default();
+        let provider = lookup["provider"].as_str();
+        let models = response["models"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|model| {
+                model["runtime"] == "acp"
+                    && provider.is_none_or(|provider| model["provider"] == provider)
+            });
+        let model_matches = |model: &&Value, exact| {
+            ["model_id", "label"].iter().any(|key| {
+                model[*key].as_str().is_some_and(|name| {
+                    if exact {
+                        name.eq_ignore_ascii_case(query)
+                    } else {
+                        name.to_lowercase().contains(&query.to_lowercase())
+                    }
+                })
+            })
+        };
+        let matched = models
+            .clone()
+            .filter(|model| model_matches(model, true))
+            .cloned()
+            .collect::<Vec<_>>();
+        Ok(if matched.is_empty() {
+            models
+                .filter(|model| model_matches(model, false))
+                .cloned()
+                .collect()
+        } else {
+            matched
+        })
+    }
+}
+
+fn model_resolution(device: &str, name: &str, matched: Vec<Value>) -> Value {
+    let resolution = match matched.len() {
+        0 => "missing",
+        1 => "unique",
+        _ => "ambiguous",
+    };
+    let model = if matched.len() == 1 {
+        matched[0].clone()
+    } else {
+        Value::Null
+    };
+    json!({
+        "device_id":device,
+        "name":name,
+        "resolution":resolution,
+        "model":model,
+        "candidates":matched
+    })
+}
+
+fn default_runner_model<'a>(catalog: &'a Value, runtime: &str) -> Option<&'a Value> {
+    let models = catalog["models"].as_array()?;
+    let mut models = models.iter().filter(|model| model["runtime"] == runtime);
+    let first = models.next()?;
+    if runtime != "acp" {
+        return Some(if first["is_default"] == true {
+            first
+        } else {
+            models
+                .find(|model| model["is_default"] == true)
+                .unwrap_or(first)
+        });
+    }
+    let instance = first["provider_instance_id"].as_str()?;
+    let mut selected = first;
+    for model in models {
+        if model["provider_instance_id"] != instance {
+            return None;
+        }
+        if model["is_default"] == true {
+            if selected["is_default"] == true {
+                return None;
+            }
+            selected = model;
+        }
+    }
+    Some(selected)
+}
+
+fn native_model_selection_options(
+    model: &Value,
+    model_id: &str,
+) -> Option<serde_json::Map<String, Value>> {
+    let mut options = serde_json::Map::new();
+    let provider = model["provider"].as_str();
+    if let Some(provider) = provider {
+        options.insert("runnerModelProvider".into(), json!(provider));
+    }
+    if model["runtime"] == "acp" {
+        let instance = model["provider_instance_id"]
+            .as_str()
+            .filter(|id| !id.is_empty())?;
+        if provider != Some(instance) {
+            return None;
+        }
+        options.insert("providerInstanceId".into(), json!(instance));
+        options.insert("nativeModelId".into(), json!(model_id));
+    }
+    Some(options)
 }
 
 fn device_summary(device: &Value, current_device: &str) -> Option<Value> {
@@ -344,10 +490,9 @@ fn collect_runtime_candidates(catalog: &Value, runtime: Option<&str>, output: &m
             continue;
         };
         let provider = model["provider"].as_str();
-        let mut options = serde_json::Map::new();
-        if let Some(provider) = provider {
-            options.insert("runnerModelProvider".into(), json!(provider));
-        }
+        let Some(options) = native_model_selection_options(model, model_id) else {
+            continue;
+        };
         output.push(json!({
             "source":"runtime",
             "model_name":model_id,
@@ -389,6 +534,9 @@ fn collect_configured_candidates(
 }
 
 fn collect_cloud_candidates(response: &Value, runtime: Option<&str>, output: &mut Vec<Value>) {
+    if runtime == Some("acp") {
+        return;
+    }
     for model in response["data"].as_array().into_iter().flatten() {
         let Some(name) = model["name"].as_str().filter(|value| !value.is_empty()) else {
             continue;
@@ -537,6 +685,27 @@ fn project_page(catalog: Value, args: &Value) -> Result<Value, AppIpcError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn acp_choices_preserve_instance_identity_and_never_pick_an_ambiguous_default() {
+        let catalog = json!({"models":[
+            {"runtime":"acp","provider":"left","provider_instance_id":"left","model_id":"shared","is_default":true},
+            {"runtime":"acp","provider":"right","provider_instance_id":"right","model_id":"shared","is_default":true}
+        ]});
+        assert!(default_runner_model(&catalog, "acp").is_none());
+        let mut candidates = Vec::new();
+        collect_runtime_candidates(&catalog, Some("acp"), &mut candidates);
+        assert_eq!(
+            candidates[0]["selection"]["options"],
+            json!({
+                "runnerModelProvider":"left","providerInstanceId":"left","nativeModelId":"shared"
+            })
+        );
+        assert_eq!(
+            candidates[1]["selection"]["options"]["providerInstanceId"],
+            "right"
+        );
+    }
 
     #[test]
     fn model_resolution_prefers_exact_and_returns_ambiguous_candidates() {

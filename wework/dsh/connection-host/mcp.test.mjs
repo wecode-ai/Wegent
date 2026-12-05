@@ -32,7 +32,13 @@ function fixture() {
     },
   ]
   const calls = []
-  const deps = { inventory: async () => installed }
+  const references = []
+  const deps = {
+    inventory: async scope => {
+      references.push(scope)
+      return installed
+    },
+  }
   const response = {
     content: [{ type: 'text', text: 'mail' }],
     isError: true,
@@ -47,7 +53,7 @@ function fixture() {
     },
     satisfies
   )
-  return { controller, identity, installed, calls, mcp, response, deps }
+  return { controller, identity, installed, calls, mcp, response, deps, references }
 }
 
 test('direct MCP calls preserve tool results and derive identity only from declared dependencies', async () => {
@@ -231,6 +237,17 @@ test('CLI uses the same captured dependency guard and cannot send executable pat
         arguments: { query: 'hello' },
       },
     },
+  ])
+  assert.deepEqual(f.references, [
+    [
+      {
+        providerId: '@test/mail/inbox',
+        alias: 'mail',
+        marketplaceId: 'company',
+        pluginId: 'mail@company',
+        transport: 'cli',
+      },
+    ],
   ])
   f.installed[0].enabled = false
   await assert.rejects(cli.callTool('mail', { tool: 'read' }), { code: 'dependency_disabled' })

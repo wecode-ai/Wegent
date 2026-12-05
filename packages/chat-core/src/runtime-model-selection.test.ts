@@ -44,6 +44,105 @@ describe("runtime task model identity", () => {
     );
   });
 
+  it("retains ACP execution identity when the device catalog is unavailable", () => {
+    const selection = {
+      modelName: "acp-model",
+      modelType: "runtime" as const,
+      options: {
+        providerInstanceId: "acp-instance",
+        nativeModelId: "tool-model",
+      },
+    };
+    const restored = modelFromTaskSnapshot(selection);
+    expect(restored).toMatchObject({
+      name: "acp-model",
+      modelId: "tool-model",
+      runtime: { family: "acp", provider: "acp-instance" },
+      config: { providerInstanceId: "acp-instance" },
+    });
+    const other: UnifiedModel = {
+      ...restored!,
+      config: { providerInstanceId: "other-instance" },
+    };
+    expect(findModelForSelection([other, restored!], selection)).toBe(restored);
+    expect(findModelForSelection([other], selection)).toBeNull();
+  });
+
+  it("resolves cloud ACP task names on the bound catalog instance and restores its saved display labels", () => {
+    const selection = {
+      modelName: "acp-test/e2e",
+      modelType: "runtime" as const,
+      options: {
+        providerInstanceId: "acp-instance",
+        runnerModelProvider: "acp-instance",
+        acpModelLabel: "ACP E2E Model",
+        acpProviderLabel: "OpenCode ACP E2E",
+      },
+    };
+    const snapshot = modelFromTaskSnapshot(selection);
+    expect(snapshot).toMatchObject({
+      displayName: "ACP E2E Model",
+      modelId: "acp-test/e2e",
+      config: { harnessProviderLabel: "OpenCode ACP E2E" },
+      runtime: { family: "acp", provider: "acp-instance" },
+    });
+    const catalogModel = (instance: string): UnifiedModel => ({
+      ...snapshot!,
+      name: `acp:${JSON.stringify([instance, selection.modelName])}`,
+      config: {
+        providerInstanceId: instance,
+        nativeModelId: selection.modelName,
+      },
+      runtime: { family: "acp", provider: instance },
+    });
+    const bound = catalogModel("acp-instance");
+    const other = catalogModel("another-instance");
+    expect(findModelForSelection([other, bound], selection)).toBe(bound);
+    expect(findModelForSelection([other], selection)).toBeNull();
+  });
+
+  it("restores a declared ACP alias only on its saved provider instance", () => {
+    const nativeId = "gemini-4-hydrogen";
+    const currentId = "gemini-4-hydrogen-thinking-low";
+    const representative: UnifiedModel = {
+      name: 'acp:["antigravity","gemini-4-hydrogen-thinking-low"]',
+      displayName: "Gemini 4 · Low",
+      modelId: currentId,
+      type: "runtime",
+      runtime: { family: "acp", provider: "antigravity" },
+      config: {
+        providerInstanceId: "antigravity",
+        nativeModelId: currentId,
+        providerModelAliases: [nativeId],
+      },
+    };
+    const selection = {
+      modelName: 'acp:["antigravity","gemini-4-hydrogen"]',
+      modelType: "runtime" as const,
+      options: { providerInstanceId: "antigravity", nativeModelId: nativeId },
+    };
+    const other: UnifiedModel = {
+      ...representative,
+      runtime: { family: "acp", provider: "other" },
+      config: { ...representative.config, providerInstanceId: "other" },
+    };
+    expect(findModelForSelection([other], selection)).toBeNull();
+    expect(
+      findModelForSelection([other, representative], selection),
+    ).toMatchObject({
+      name: selection.modelName,
+      modelId: nativeId,
+      config: { providerInstanceId: "antigravity", nativeModelId: nativeId },
+    });
+    expect(representative.config?.nativeModelId).toBe(currentId);
+    expect(
+      findModelForSelection([representative], {
+        ...selection,
+        options: { ...selection.options, nativeModelId: currentId },
+      }),
+    ).toBeNull();
+  });
+
   it("retains cloud ownership in snapshots when catalog data is unavailable", () => {
     const model = modelFromTaskSnapshot({
       modelName: "private-gpt",

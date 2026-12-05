@@ -1,0 +1,52 @@
+import {
+  findLocalModelConfigByModelName,
+  LOCAL_MODEL_NAME_PREFIX,
+} from '@/features/model-settings/localModelSettings'
+import type { ModelSelectionConfig, UnifiedModel } from '@/types/api'
+
+export function supportsSupervisorModelApi(format: unknown): boolean {
+  return (
+    format === 'openai-responses' ||
+    format === 'openai-chat-completions' ||
+    format === 'anthropic-messages'
+  )
+}
+
+export function isNativeSupervisorSelection(selection: ModelSelectionConfig): boolean {
+  const options = selection.options
+  return (
+    selection.modelType === 'runtime' &&
+    (selection.modelName.startsWith('acp:') ||
+      Boolean(
+        options?.providerInstanceId || options?.nativeModelId || options?.runnerModelProvider
+      ))
+  )
+}
+
+export function supervisorModelNeedsCodex(selection?: ModelSelectionConfig | null): boolean {
+  return Boolean(
+    selection?.modelType === 'runtime' &&
+    !selection.modelName.startsWith(LOCAL_MODEL_NAME_PREFIX) &&
+    !isNativeSupervisorSelection(selection) &&
+    !findLocalModelConfigByModelName(selection.modelName)
+  )
+}
+
+export function isSelectableSupervisorModel(model: UnifiedModel): boolean {
+  if (model.isActive === false || model.compatibilityDisabled) return false
+  if (model.type !== 'runtime') {
+    return Boolean(
+      model.namespace?.trim() &&
+      model.resourceUserId !== undefined &&
+      Number.isSafeInteger(model.resourceUserId) &&
+      model.resourceUserId >= 0
+    )
+  }
+  if (model.runtime?.family === 'acp' || model.runtime?.family === 'claude_code') return false
+  const kind = model.config?.weworkModelKind
+  return (
+    kind === 'codex-official' ||
+    kind === 'codex-provider' ||
+    (kind === 'model-interface' && supportsSupervisorModelApi(model.config?.upstreamApiFormat))
+  )
+}

@@ -53,7 +53,7 @@ describe('ProjectCreationAction', () => {
     expect(trigger.getAttribute('aria-haspopup')).toBeNull()
     expect(trigger.querySelector('.lucide-chevron-down')).toBeNull()
     await act(async () => trigger.click())
-    expect(onSelect).toHaveBeenCalledExactlyOnceWith('blank')
+    expect(onSelect).toHaveBeenCalledExactlyOnceWith('blank', trigger)
     expect(document.body.querySelector('[role="menu"]')).toBeNull()
   })
 
@@ -98,7 +98,7 @@ describe('ProjectCreationAction', () => {
     expect(menu.querySelectorAll('[role="menuitem"]')).toHaveLength(3)
     const option = menu.querySelector<HTMLButtonElement>(`[data-testid="${optionId}"]`)!
     await act(async () => option.click())
-    expect(onSelect).toHaveBeenCalledExactlyOnceWith(mode)
+    expect(onSelect).toHaveBeenCalledExactlyOnceWith(mode, trigger)
     expect(document.body.querySelector('[role="menu"]')).toBeNull()
   })
 })

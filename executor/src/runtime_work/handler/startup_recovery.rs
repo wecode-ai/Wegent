@@ -36,11 +36,12 @@ impl RuntimeWorkRpcHandler {
                 false,
                 None,
                 None,
+                None,
             ))
             .await
             .map(Some);
         }
-        Box::pin(self.create_task_after_local_checks(payload, input, None, None))
+        Box::pin(self.create_task_after_local_checks(payload, input, None, None, None))
             .await
             .map(Some)
     }

@@ -1,9 +1,12 @@
+use super::snapshots::reported_snapshots;
 use super::*;
+use serde_json::json;
 
 pub async fn verify_reconnect_projection(
     mysql: &brz_mysql::MysqlService,
     activities: &impl ProjectionActivities<brz_mysql::MysqlTransactionService>,
 ) -> anyhow::Result<()> {
+    verify_indexed_reconciliation(mysql).await?;
     const PROJECT: &str = "reconnect-fixture-project";
     const ISSUE: &str = "reconnect-fixture-issue";
     const AGENT: &str = "reconnect-fixture-agent";
@@ -20,16 +23,15 @@ pub async fn verify_reconnect_projection(
         (ISSUE, PROJECT, AGENT),
     ).await?;
     let execution_id = inserted.last_insert_id as i64;
-    let pending: Vec<ExecutionRow> = mysql
-        .fetch_all(reconcile_statement(true), (7_i64, "fixture-device", 0_i64))
-        .await?;
+    let pending = read_reconciliation_rows(mysql, 7, "fixture-device", true).await?;
     assert!(pending.is_empty());
-    let reconnecting: Vec<ExecutionRow> = mysql
-        .fetch_all(reconcile_statement(false), (7_i64, "fixture-device", 0_i64))
-        .await?;
+    let reconnecting = read_reconciliation_rows(mysql, 7, "fixture-device", false).await?;
     assert_eq!(
-        reconcile_execution_refs(&reconnecting),
-        [(execution_id, "fixture-conversation".into())]
+        reconcile_execution_refs(&reconnecting)
+            .iter()
+            .map(|reference| (reference.id, reference.task_id.as_str()))
+            .collect::<Vec<_>>(),
+        [(execution_id, "fixture-conversation")]
     );
 
     mysql.execute(
@@ -69,12 +71,12 @@ pub async fn verify_reconnect_projection(
                     .await?
                     .is_none()
             );
-            let snapshots = reported_snapshots(&json!({"success": true, "workspaces": [{"tasks": [
-                {"taskId": "fixture-conversation", "status": "completed", "running": false}
-            ]}]}))
-            .unwrap();
-            let status = truthy_text(snapshots["fixture-conversation"].get("status"));
-            apply_snapshot(tx, activities, &execution, &status, false, None).await
+            let references = reconcile_execution_refs(std::slice::from_ref(&execution));
+            let snapshots = reported_snapshots(json!({"success": true, "tasks": [
+                {"executionId":execution_id,"taskId":"fixture-conversation","status":"completed","running":false}
+            ]}), &references).unwrap();
+            let snapshot = &snapshots[&execution_id];
+            apply_snapshot(tx, activities, &execution, &snapshot.status, snapshot.running, snapshot.turn_status.as_deref()).await
         })
         .await?
         .expect("the snapshot wins the terminal transition");
@@ -109,6 +111,99 @@ pub async fn verify_reconnect_projection(
     assert!(
         repeat.is_none(),
         "duplicate snapshots must not produce lifecycle effects"
+    );
+
+    let member = mysql.execute(
+        r#"INSERT INTO loop_item_executions(loop_item_id, cloud_project_id, agent_id, executor_owner_user_id, status, observed_state, runtime_device_id, runtime_task_id, execution_payload, error_message) VALUES (?, ?, ?, 7, 'running', 'running', 'fixture-device', 'fixture-member', '{"origin_context":{"dispatch_role":"member"}}', '')"#,
+        (ISSUE, PROJECT, AGENT),
+    ).await?;
+    let member_id = member.last_insert_id as i64;
+    mysql
+        .with_transaction(async |tx| {
+            let row = runtime_projection::reload_execution(tx, member_id)
+                .await?
+                .unwrap();
+            let evidence = apply_snapshot(tx, activities, &row, "completed", false, None).await?;
+            assert!(
+                evidence.is_none(),
+                "status cannot complete a member ahead of its report"
+            );
+            let row = runtime_projection::reload_execution(tx, member_id)
+                .await?
+                .unwrap();
+            assert_eq!(row.status_or_empty(), "running");
+            let completed = apply_runtime_observation(
+                tx,
+                activities,
+                &row,
+                "completed",
+                false,
+                None,
+                Some("Member delivered"),
+            )
+            .await?
+            .expect("the exact persisted report completes the member");
+            let completed = completed.matched.unwrap();
+            assert_eq!(completed.status_or_empty(), "completed");
+            let payload: Value =
+                serde_json::from_str(completed.execution_payload.as_deref().unwrap()).unwrap();
+            assert_eq!(payload["assignment_result"], "Member delivered");
+            Ok(())
+        })
+        .await?;
+    Ok(())
+}
+
+async fn verify_indexed_reconciliation(mysql: &MysqlService) -> anyhow::Result<()> {
+    mysql.execute(
+        r#"INSERT INTO loop_item_executions(executor_owner_user_id,runtime_device_id,runtime_task_id,status,observed_state,sync_state,execution_payload,error_message)
+        WITH RECURSIVE scope(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM scope WHERE n<120)
+        SELECT 7,'bounded-device',CONCAT('envelope-',n),'claimed','accepted','pending',
+          '{"runtime_selection":{"executor_kind":"collaboration_group_dispatch"}}','' FROM scope"#,
+        (),
+    ).await?;
+    mysql.execute(
+        r#"INSERT INTO loop_item_executions(executor_owner_user_id,runtime_device_id,runtime_task_id,status,observed_state,sync_state,execution_payload,error_message) VALUES
+          (7,'bounded-device','legacy-envelope','claimed','accepted','pending','{"executor_kind":"collaboration_group_dispatch","runtime_selection":false}',''),
+          (7,'bounded-device','native-with-invalid-legacy-payload','running','running','synced','invalid legacy payload',''),
+          (7,'bounded-device','native-with-inner-selection','running','running','stale','{"executor_kind":"collaboration_group_dispatch","runtime_selection":{}}',''),
+          (7,'other-device','foreign-device','running','running','stale','{}',''),
+          (8,'bounded-device','foreign-owner','running','running','stale','{}',''),
+          (7,'bounded-device','terminal','completed','running','stale','{}',''),
+          (7,'bounded-device','','running','running','stale','{}','')"#,
+        (),
+    ).await?;
+    mysql.execute(
+        "INSERT INTO loop_item_executions(executor_owner_user_id,runtime_device_id,runtime_task_id,status,observed_state,sync_state,execution_payload,error_message)
+         WITH RECURSIVE scope(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM scope WHERE n<120)
+         SELECT 7,'bounded-device',CONCAT('native-',n),'running','running',
+           IF(MOD(n,2)=0,'synced','stale'),'{}','' FROM scope ORDER BY n",
+        (),
+    ).await?;
+
+    let registration = read_reconciliation_rows(mysql, 7, "bounded-device", false).await?;
+    let heartbeat = read_reconciliation_rows(mysql, 7, "bounded-device", true).await?;
+    assert_eq!(registration.len(), RECONCILE_LIMIT);
+    assert_eq!(
+        registration[0].runtime_task_id.as_deref(),
+        Some("native-with-invalid-legacy-payload")
+    );
+    assert_eq!(
+        registration[1].runtime_task_id.as_deref(),
+        Some("native-with-inner-selection")
+    );
+    assert_eq!(
+        registration.last().unwrap().runtime_task_id.as_deref(),
+        Some("native-98")
+    );
+    assert_eq!(heartbeat.len(), 61);
+    assert_eq!(
+        heartbeat[0].runtime_task_id.as_deref(),
+        Some("native-with-inner-selection")
+    );
+    assert_eq!(
+        heartbeat.last().unwrap().runtime_task_id.as_deref(),
+        Some("native-119")
     );
     Ok(())
 }

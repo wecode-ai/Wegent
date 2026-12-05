@@ -19,12 +19,14 @@ import { TodoEditor } from './TodoEditor'
 import { columnDotClasses } from './todoShared'
 import { AiChatModal } from './AiChatModal'
 import { workItemComposerReference } from './workItemTaskInput'
+import { useIssueTaskExecutionStates } from './issueTaskExecutionStates'
 import type { CloudTodoWorkspaceViewModel } from './CloudTodoWorkspaceView'
 export function CloudTodoIssuePanel({ model }: { model: CloudTodoWorkspaceViewModel }) {
   const {
     user,
     localProjects,
     runtimeWork,
+    runtimeTaskLifecycle,
     services,
     onOpenRuntimeTask,
     workspaceSource,
@@ -39,7 +41,6 @@ export function CloudTodoIssuePanel({ model }: { model: CloudTodoWorkspaceViewMo
     selectedProject,
     openTaskBinding,
     activeItemTaskBindings,
-    taskExecutionStatesByBindingId,
     selectedProjectAgentApi,
     selectedProjectChatClient,
     selectedProjectSelfManagedExecution,
@@ -78,6 +79,7 @@ export function CloudTodoIssuePanel({ model }: { model: CloudTodoWorkspaceViewMo
     prepareSelectedItemTask,
     handleSelectedItemTaskCreated,
   } = model
+  const issueTaskExecutionStates = useIssueTaskExecutionStates(runtimeTaskLifecycle)
   return (
     <>
       {selectedItem && !taskStartingInBackground ? (
@@ -281,7 +283,13 @@ export function CloudTodoIssuePanel({ model }: { model: CloudTodoWorkspaceViewMo
                 setSelectedItem({ ...related, project_store: selectedItem.project_store })
               }}
               initialTaskBindings={activeItemTaskBindings[selectedItem.id]}
-              taskExecutionStates={taskExecutionStatesByBindingId}
+              taskExecutionStates={issueTaskExecutionStates(
+                (activeItemTaskBindings[selectedItem.id] ?? []).map(binding => ({
+                  id: binding.id,
+                  deviceId: binding.device_id,
+                  taskId: binding.task_id,
+                }))
+              )}
               deviceNamesById={deviceNamesById}
               taskRefreshKey={boardRefreshNonce}
               onOpenChildTask={child => {

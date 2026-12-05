@@ -6,7 +6,79 @@ use super::*;
 
 mod catalog;
 
+pub(super) type TaskSendGates = Arc<Mutex<std::collections::BTreeMap<String, Weak<TaskSendGate>>>>;
+
+pub(in crate::runtime_work::handler) struct TaskSendGate {
+    id: String,
+    registry: TaskSendGates,
+    mutex: Arc<AsyncMutex<()>>,
+}
+
+impl std::ops::Deref for TaskSendGate {
+    type Target = AsyncMutex<()>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.mutex
+    }
+}
+
+impl TaskSendGate {
+    pub(in crate::runtime_work::handler) async fn lock_owned(self: Arc<Self>) -> TaskSendGuard {
+        TaskSendGuard {
+            _guard: Arc::clone(&self.mutex).lock_owned().await,
+            _gate: self,
+        }
+    }
+
+    pub(in crate::runtime_work::handler) fn try_lock_owned(
+        self: Arc<Self>,
+    ) -> Result<TaskSendGuard, tokio::sync::TryLockError> {
+        Ok(TaskSendGuard {
+            _guard: Arc::clone(&self.mutex).try_lock_owned()?,
+            _gate: self,
+        })
+    }
+}
+
+pub(in crate::runtime_work::handler) struct TaskSendGuard {
+    _guard: tokio::sync::OwnedMutexGuard<()>,
+    _gate: Arc<TaskSendGate>,
+}
+
+impl Drop for TaskSendGate {
+    fn drop(&mut self) {
+        let mut registry = self
+            .registry
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        // A caller can replace an expired Weak while this destructor waits for the map.
+        if registry
+            .get(&self.id)
+            .is_some_and(|entry| std::ptr::eq(entry.as_ptr(), self))
+        {
+            registry.remove(&self.id);
+        }
+    }
+}
+
 impl RuntimeWorkRpcHandler {
+    pub(super) fn require_device_task_address(
+        &self,
+        task_id: &str,
+        thread_id: Option<&str>,
+    ) -> Result<(), AppIpcError> {
+        if !self
+            .store
+            .device_catalog_address_is_public(task_id, thread_id)
+            .map_err(|_| {
+                AppIpcError::new("task_read_failed", "Could not read runtime task ownership")
+            })?
+        {
+            return Err(AppIpcError::new("not_found", "runtime task was not found"));
+        }
+        Ok(())
+    }
+
     pub(super) async fn task_link_from_payload(
         &self,
         payload: &Value,
@@ -14,11 +86,15 @@ impl RuntimeWorkRpcHandler {
     ) -> Result<RuntimeTaskLink, AppIpcError> {
         let local_task_id = runtime_task_id(payload)
             .ok_or_else(|| AppIpcError::new("bad_request", "taskId is required"))?;
-        if let Some(link) = self
+        self.require_device_task_address(
+            &local_task_id,
+            runtime_session_id_from_payload(payload).as_deref(),
+        )?;
+        let stored_link = self
             .local_task_link(&local_task_id)
-            .or_else(|| self.local_task_by_thread_id(&local_task_id))
-        {
-            if (link.status == "archived") == archived {
+            .or_else(|| self.local_task_by_thread_id(&local_task_id));
+        match stored_link {
+            Some(link) if (link.status == "archived") == archived => {
                 log_runtime_archive_link(
                     "runtime task payload matched local link",
                     &link,
@@ -26,13 +102,17 @@ impl RuntimeWorkRpcHandler {
                 );
                 return Ok(link);
             }
-            log_runtime_archive_link(
+            Some(ref link) => log_runtime_archive_link(
                 "runtime task payload skipped local link status mismatch",
-                &link,
+                link,
                 archived,
-            );
+            ),
+            None => {}
         }
 
+        if !can_search_codex_catalog(payload, stored_link.as_ref()) {
+            return Err(AppIpcError::new("not_found", "runtime task was not found"));
+        }
         for link in self.collect_links(archived).await {
             if link.local_task_id == local_task_id
                 || link.thread_id.as_deref() == Some(local_task_id.as_str())
@@ -70,6 +150,9 @@ impl RuntimeWorkRpcHandler {
             .is_some()
         {
             return existing_link.cloned();
+        }
+        if !can_search_codex_catalog(payload, existing_link) {
+            return None;
         }
 
         let workspace_path = workspace_path(payload).unwrap_or_default();
@@ -194,7 +277,9 @@ impl RuntimeWorkRpcHandler {
     }
 
     pub(super) fn mark_archived_link_deleted(&self, link: &RuntimeTaskLink) -> std::io::Result<()> {
-        self.store.mark_deleted_archived_link(link)
+        self.store.mark_deleted_archived_link(link)?;
+        self.discard_live_acp_session(link);
+        Ok(())
     }
 
     pub(super) async fn archived_cleanup_links(
@@ -216,6 +301,7 @@ impl RuntimeWorkRpcHandler {
             let local_task_id = runtime_task_id(&item)
                 .ok_or_else(|| AppIpcError::new("bad_request", "taskId is required"))?;
             let payload_thread_id = runtime_session_id_from_payload(&item);
+            self.require_device_task_address(&local_task_id, payload_thread_id.as_deref())?;
             let link = archived_link_from_payload_item(&item, local_task_id, payload_thread_id);
             if seen.insert(link.local_task_id.clone()) {
                 links.push(link);
@@ -229,29 +315,29 @@ impl RuntimeWorkRpcHandler {
     }
 
     pub(super) fn canonical_local_task_id(&self, task_id: &str) -> String {
-        self.store
-            .read_task(task_id, |link| link.local_task_id.clone())
-            .or_else(|| {
-                self.local_task_by_thread_id(task_id)
-                    .map(|link| link.local_task_id)
-            })
-            .unwrap_or_else(|| task_id.to_owned())
+        self.store.canonical_local_task_id(task_id)
     }
 
-    pub(super) fn task_send_gate(&self, local_task_id: &str) -> Arc<AsyncMutex<()>> {
-        // Callers may address a task by its local task ID or provider thread ID.
-        // Both aliases must share one gate so send and history edits serialize.
-        let canonical_task_id = self.canonical_local_task_id(local_task_id);
-        let mut gates = self
+    pub(super) fn task_send_gate(&self, local_task_id: &str) -> Arc<TaskSendGate> {
+        // Both aliases must share a gate so send and history edits serialize.
+        let id = self.canonical_local_task_id(local_task_id);
+        self.task_send_gate_for_canonical_id(&id)
+    }
+
+    pub(super) fn task_send_gate_for_canonical_id(&self, id: &str) -> Arc<TaskSendGate> {
+        let mut registry = self
             .task_send_gates
             .lock()
             .expect("task send gate map lock should not be poisoned");
-        gates.retain(|_, gate| gate.strong_count() > 0);
-        if let Some(gate) = gates.get(&canonical_task_id).and_then(Weak::upgrade) {
+        if let Some(gate) = registry.get(id).and_then(Weak::upgrade) {
             return gate;
         }
-        let gate = Arc::new(AsyncMutex::new(()));
-        gates.insert(canonical_task_id, Arc::downgrade(&gate));
+        let gate = Arc::new(TaskSendGate {
+            id: id.to_owned(),
+            registry: Arc::clone(&self.task_send_gates),
+            mutex: Arc::new(AsyncMutex::new(())),
+        });
+        registry.insert(id.to_owned(), Arc::downgrade(&gate));
         gate
     }
 
@@ -347,5 +433,38 @@ impl RuntimeWorkRpcHandler {
         if !goal_is_active && settle_inactive {
             self.clear_active_goal_turn(local_task_id);
         }
+    }
+}
+
+fn can_search_codex_catalog(payload: &Value, stored_link: Option<&RuntimeTaskLink>) -> bool {
+    if let Some(link) = stored_link {
+        return is_codex_runtime(&link.runtime);
+    }
+    string_field(payload, "runtime")
+        .or_else(|| string_field(&payload["address"], "runtime"))
+        .or_else(|| string_field(&payload["source"], "runtime"))
+        .is_none_or(|runtime| is_codex_runtime(&runtime))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn send_gate_reuses_native_alias_until_owned_guard_releases_it() {
+        let (handler, root) = super::super::tests::isolated_runtime_work_handler("send-gate");
+        let mut task =
+            RuntimeTaskLink::new_pending("task".into(), "/tmp/workspace".into(), "Task".into());
+        task.thread_id = Some("thread".into());
+        handler.upsert_local_task(task);
+        let guard = handler.task_send_gate("thread").lock_owned().await;
+
+        assert!(handler.task_send_gate("task").try_lock_owned().is_err());
+        assert_eq!(handler.task_send_gates.lock().unwrap().len(), 1);
+
+        drop(guard);
+        assert!(handler.task_send_gates.lock().unwrap().is_empty());
+        assert!(handler.task_send_gate("task").try_lock_owned().is_ok());
+        let _ = fs::remove_dir_all(root);
     }
 }

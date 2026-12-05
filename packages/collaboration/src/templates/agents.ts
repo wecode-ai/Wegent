@@ -11,7 +11,7 @@ import type {
   CollaborationTemplate,
   TemplateRoleAssignments,
 } from './types'
-import { agentDefinitionRouting } from '../agent-form/runnerRouting'
+import { agentDefinitionRouting, type RunnerModelIdentity } from '../agent-form/runnerRouting'
 import { PartialTemplateApplyError } from './apply'
 
 const prefix = 'template-agent:'
@@ -27,6 +27,21 @@ function referencedTemplateAgents(
   )
 }
 
+function templateModelKey(runtime: TemplateAgent['runtime'], agentKey?: string): string {
+  return runtime === 'acp' && agentKey ? templateAgentId(agentKey) : runtime
+}
+
+export function templateModelTargets(
+  document: CollaborationTemplate,
+  drafts: ProjectCreateCollaborationGroupDraft[]
+) {
+  const targets = new Map<string, TemplateAgent>()
+  for (const agent of referencedTemplateAgents(document, drafts)) {
+    targets.set(templateModelKey(agent.runtime, agent.key), agent)
+  }
+  return targets
+}
+
 export async function validateTemplateAgentRouting(
   document: CollaborationTemplate,
   drafts: ProjectCreateCollaborationGroupDraft[],
@@ -34,21 +49,30 @@ export async function validateTemplateAgentRouting(
 ) {
   return new Map(
     await Promise.all(
-      [...new Set(referencedTemplateAgents(document, drafts).map(agent => agent.runtime))].map(
-        async runtime => [runtime, await resolveRouting(runtime)] as const
+      Array.from(
+        templateModelTargets(document, drafts),
+        async ([key, agent]) =>
+          [
+            key,
+            agent.runtime === 'acp'
+              ? await resolveRouting(agent.runtime, agent.key)
+              : await resolveRouting(agent.runtime),
+          ] as const
       )
     )
   )
 }
 
 export function templateAgentBindings(document: CollaborationTemplate): TemplateRoleAssignments {
-  const agents = document.spec.resources.collaboration.agents ?? []
+  const agents = new Map(
+    (document.spec.resources.collaboration.agents ?? []).map(agent => [agent.key, agent])
+  )
   return Object.fromEntries(
     document.spec.resources.collaboration.groups.map(group => [
       group.key,
       Object.fromEntries(
         group.roles.flatMap(role => {
-          const agent = agents.find(agent => agent.key === role.agentKey)
+          const agent = role.agentKey ? agents.get(role.agentKey) : undefined
           return agent
             ? [
                 [
@@ -91,11 +115,12 @@ export async function materializeTemplateAgents(
     for (const agent of definitions) {
       const id = templateAgentId(agent.key)
       const { key: _, ...configuration } = agent
+      const routing = routings.get(templateModelKey(agent.runtime, agent.key))!
       const created = createAgent
-        ? await createAgent(agent, routings.get(agent.runtime)!)
+        ? await createAgent(agent, routing)
         : await api.agents.create(projectId, {
             ...configuration,
-            ...routings.get(agent.runtime),
+            ...routing,
             capabilityMode: 'follow_device',
             executionEnvironment: 'local',
             executionMode: agent.executionMode ?? 'auto',
@@ -139,13 +164,15 @@ export async function readTemplateAgents(
       .filter(member => member.kind === 'agent')
       .map(member => member.id)
   )
-  if ([...used].some(id => !agents.some(agent => String(agent.team_id ?? agent.id) === id)))
+  const available = new Set(agents.map(agent => String(agent.team_id ?? agent.id)))
+  if ([...used].some(id => !available.has(id)))
     throw new Error('template_agent_definition_unavailable')
   return Promise.all(
     agents
       .filter(agent => used.has(String(agent.team_id ?? agent.id)))
       .map(async agent => {
-        if (agent.runtime === 'codex' || agent.runtime === 'claude_code') return { ...agent }
+        if (agent.runtime === 'codex' || agent.runtime === 'claude_code' || agent.runtime === 'acp')
+          return { ...agent }
         const teamId =
           agent.team_id ??
           (agent.runtime === 'wegent' ? Number(agent.wegentTeamId) : Number(agent.id))
@@ -173,9 +200,16 @@ export function templateAgentReferences(
 
 export function templateRoutingResolver(
   environmentId?: string,
-  models: Partial<
-    Record<TemplateAgent['runtime'], import('../agent-form/runnerRouting').RunnerModelIdentity>
-  > = {}
+  models: Partial<Record<string, RunnerModelIdentity>> = {}
 ): TemplateRoutingResolver {
-  return async runtime => agentDefinitionRouting(environmentId, models[runtime])
+  return async (runtime, agentKey) => {
+    const model = models[templateModelKey(runtime, agentKey)]
+    if (model && model.runtime !== runtime) throw new Error('template_model_unavailable')
+    if (runtime === 'acp') {
+      if (!environmentId) throw new Error('template_environment_unavailable')
+      if (!agentKey || !model) throw new Error('template_model_selection_required')
+      if (model.source === 'cloud') throw new Error('template_model_unavailable')
+    }
+    return agentDefinitionRouting(environmentId, model)
+  }
 }

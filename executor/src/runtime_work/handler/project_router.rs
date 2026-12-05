@@ -1,7 +1,9 @@
 //! Project source adapters feed the same DSH Router without exposing private conversations.
 use super::stand_in::settings_error;
 use super::*;
-use crate::task_runtime::project_router_store::context_id;
+use crate::task_runtime::{
+    project_router_store::context_id, LocalComment, LoopItem, TaskRuntimeError,
+};
 
 #[path = "project_router_assessment.rs"]
 mod assessment;
@@ -15,6 +17,14 @@ fn target(store: &str, project: &str, group: &str, binding: &Value, device: &str
 }
 
 impl RuntimeWorkRpcHandler {
+    fn project_router_device(&self, storage: &str) -> Result<String, AppIpcError> {
+        match storage {
+            "local" => Ok(self.device_id.clone()),
+            "cloud" => self.cloud_device_id(),
+            _ => Err(AppIpcError::new("bad_request", "Invalid project storage")),
+        }
+    }
+
     pub(super) async fn project_coordination_processing(
         &self,
         method: &str,
@@ -26,9 +36,11 @@ impl RuntimeWorkRpcHandler {
                 payload.clone(),
             )
             .await?;
+        let storage = payload["projectStore"].as_str().unwrap_or_default();
+        let device = self.project_router_device(storage)?;
         if binding["binding"]["enabled"] != true
             || binding["binding"]["userId"] != payload["userId"]
-            || binding["binding"]["deviceId"] != self.device_id
+            || binding["binding"]["deviceId"] != device
         {
             return Err(AppIpcError::new(
                 "stale_context",
@@ -36,24 +48,24 @@ impl RuntimeWorkRpcHandler {
             ));
         }
         let target = target(
-            payload["projectStore"].as_str().unwrap_or_default(),
+            storage,
             payload["projectId"].as_str().unwrap_or_default(),
             payload["groupId"].as_str().unwrap_or_default(),
             &binding["binding"],
-            &self.device_id,
+            &device,
         );
         let store = LocalTaskStore::open(self.task_store_path.as_ref()).map_err(settings_error)?;
-        self.current_project_router_source(&target).await?;
+        let id = context_id(&target);
+        let gate = self.task_send_gate(&id);
+        let _guard = gate.lock().await;
+        self.current_project_router_context(&target).await?;
         store
             .register_project_router_target(&target)
             .map_err(settings_error)?;
-        let request = json!({"contextId":context_id(&target)});
         if method == "runtime.project_coordinator.processing.check" {
-            self.project_router_rpc(&store, "runtime.coordination.wake", &request)
-                .await?;
+            store.project_router_wake(&target).map_err(settings_error)?;
         }
-        self.project_router_rpc(&store, "runtime.coordination.status", &request)
-            .await
+        self.project_router_status(&store, &target, &id).await
     }
 
     pub(super) async fn project_router_contexts(&self, store: &LocalTaskStore) -> Value {
@@ -70,17 +82,22 @@ impl RuntimeWorkRpcHandler {
             Err(error)=>errors.push(json!({"contextId":"project:local","code":"source_unavailable","message":error.to_string()})),
         }
         if matches!(self.backend_connection_snapshot(), Ok(Some(_))) {
-            match self
-                .runtime_http(
-                    reqwest::Method::GET,
-                    "/v1/me/project-coordinator-bindings",
-                    None,
-                )
-                .await
-            {
-                Ok(value) => {
+            let cloud_bindings = async {
+                let device = self.project_router_device("cloud")?;
+                let value = self
+                    .runtime_http(
+                        reqwest::Method::GET,
+                        "/v1/me/project-coordinator-bindings",
+                        None,
+                    )
+                    .await?;
+                Ok::<_, AppIpcError>((value, device))
+            }
+            .await;
+            match cloud_bindings {
+                Ok((value, device)) => {
                     for item in value["contexts"].as_array().into_iter().flatten() {
-                        if item["binding"]["deviceId"] == self.device_id {
+                        if item["binding"]["deviceId"] == device {
                             if let (Some(project), Some(group)) =
                                 (item["projectId"].as_str(), item["groupId"].as_str())
                             {
@@ -89,7 +106,7 @@ impl RuntimeWorkRpcHandler {
                                     project,
                                     group,
                                     &item["binding"],
-                                    &self.device_id,
+                                    &device,
                                 ));
                             }
                         }
@@ -124,7 +141,8 @@ impl RuntimeWorkRpcHandler {
         let user = target["userId"].as_i64().ok_or_else(|| {
             AppIpcError::new("permission_denied", "Missing project coordination member")
         })?;
-        if target["deviceId"] != self.device_id {
+        let storage = target["projectStore"].as_str().unwrap_or_default();
+        if target["deviceId"] != self.project_router_device(storage)? {
             return Err(AppIpcError::new(
                 "permission_denied",
                 "Project coordination belongs to another device",
@@ -132,7 +150,6 @@ impl RuntimeWorkRpcHandler {
         }
         let project = target["projectId"].as_str().unwrap_or_default();
         let group = target["groupId"].as_str().unwrap_or_default();
-        let storage = target["projectStore"].as_str().unwrap_or_default();
         let result = self
             .project_coordination_binding(
                 "runtime.project_coordinator.binding.get",
@@ -142,7 +159,8 @@ impl RuntimeWorkRpcHandler {
         if result["canEnable"] != true
             || result["binding"]["enabled"] != true
             || result["binding"]["userId"] != user
-            || result["binding"]["deviceId"] != self.device_id
+            || result["binding"]["deviceId"] != target["deviceId"]
+            || target["deviceId"] != self.project_router_device(storage)?
             || result["binding"]["generation"] != target["binding"]["generation"]
         {
             return Err(AppIpcError::new(
@@ -176,6 +194,25 @@ impl RuntimeWorkRpcHandler {
             .collect();
         let group_data = json!({"id":context["group"]["id"],"name":context["group"]["name"],"description":context["group"]["description"],"instructions":context["group"]["instructions"],"leader":shared_participant(&context["group"]["leader"]),"members":members,"version":context["group"]["version"]});
         Ok((project_data, group_data))
+    }
+
+    pub(super) async fn project_cloud_feed(
+        &self,
+        target: &Value,
+        after: Option<i64>,
+        events: &[Value],
+    ) -> Result<Value, AppIpcError> {
+        let project = target["projectId"].as_str().unwrap_or_default();
+        let group = target["groupId"].as_str().unwrap_or_default();
+        super::project_coordinator::validate_project_coordinator_target(project, group)?;
+        self.project_coordination_http(
+            reqwest::Method::POST,
+            &format!("/v1/cloud-projects/{project}/coordinator-bindings/{group}/source"),
+            Some(&json!({"deviceId":target["deviceId"],
+                "generation":target["binding"]["generation"],"after":after,
+                "refresh":LocalTaskStore::project_router_cloud_point_keys(events)})),
+        )
+        .await
     }
 
     async fn project_router_source_events(
@@ -283,6 +320,76 @@ impl RuntimeWorkRpcHandler {
         Ok(issues)
     }
 
+    async fn project_router_status(
+        &self,
+        store: &LocalTaskStore,
+        target: &Value,
+        id: &str,
+    ) -> Result<Value, AppIpcError> {
+        let mut state = store.project_router_state(target).map_err(settings_error)?;
+        if state["questions"]
+            .as_object()
+            .is_some_and(|questions| !questions.is_empty())
+        {
+            if target["projectStore"] == "local" {
+                let project = target["projectId"].as_str().unwrap();
+                let questions = state["questions"].as_object_mut().unwrap();
+                let mut missing = Vec::new();
+                for id in questions.keys() {
+                    if !store
+                        .project_router_local_issue_exists(project, id)
+                        .map_err(settings_error)?
+                    {
+                        missing.push(id.clone());
+                    }
+                }
+                for id in missing {
+                    questions.remove(&id);
+                }
+            } else if native_cloud_feed(target) {
+                let questions = state["questions"].as_object_mut().unwrap();
+                let keys: Vec<_> = questions
+                    .keys()
+                    .map(|id| json!({"sourceKind":"issue","sourceId":id,"issueId":id}))
+                    .collect();
+                for batch in keys.chunks(100) {
+                    let page = self.project_cloud_feed(target, None, batch).await?;
+                    let rows = page["refreshed"]
+                        .as_array()
+                        .filter(|rows| rows.len() == batch.len())
+                        .ok_or_else(|| {
+                            AppIpcError::new(
+                                "source_invalid",
+                                "Project source returned invalid question visibility",
+                            )
+                        })?;
+                    for (key, row) in batch.iter().zip(rows) {
+                        if row.is_null() {
+                            questions.remove(key["issueId"].as_str().unwrap());
+                        }
+                    }
+                }
+            } else {
+                let issues = self.project_router_issues(store, target).await?;
+                state["questions"].as_object_mut().unwrap().retain(|id, _| {
+                    issues
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .any(|issue| issue["id"] == *id && issue["can_view_detail"] != false)
+                });
+            }
+        }
+        let error = if state["error"].is_null() {
+            state["batch"]["error"].clone()
+        } else {
+            state["error"].clone()
+        };
+        Ok(
+            json!({"contextId":id,"lastCheckAt":state["lastCheckAt"],"nextCheckAt":state["nextWakeAt"],"running":matches!(state["batch"]["status"].as_str(), Some("pending" | "dispatching")),"questions":state["questions"],"error":error,"dispatchFailed":state["batch"]["dispatchFailed"]==true,"lastBatch":state["lastBatch"]["id"]}),
+        )
+    }
+
     pub(super) async fn project_router_rpc(
         &self,
         store: &LocalTaskStore,
@@ -297,31 +404,8 @@ impl RuntimeWorkRpcHandler {
         let _guard = gate.lock().await;
         match method {
             "runtime.coordination.status" => {
-                self.current_project_router_source(&target).await?;
-                let mut state = store
-                    .project_router_state(&target)
-                    .map_err(settings_error)?;
-                if state["questions"]
-                    .as_object()
-                    .is_some_and(|questions| !questions.is_empty())
-                {
-                    let issues = self.project_router_issues(store, &target).await?;
-                    state["questions"].as_object_mut().unwrap().retain(|id, _| {
-                        issues
-                            .as_array()
-                            .unwrap()
-                            .iter()
-                            .any(|issue| issue["id"] == *id && issue["can_view_detail"] != false)
-                    });
-                }
-                let error = if state["error"].is_null() {
-                    state["batch"]["error"].clone()
-                } else {
-                    state["error"].clone()
-                };
-                Ok(
-                    json!({"contextId":id,"lastCheckAt":state["lastCheckAt"],"nextCheckAt":state["nextWakeAt"],"running":matches!(state["batch"]["status"].as_str(), Some("pending" | "dispatching")),"questions":state["questions"],"error":error,"lastBatch":state["lastBatch"]["id"]}),
-                )
+                self.current_project_router_context(&target).await?;
+                self.project_router_status(store, &target, id).await
             }
             "runtime.coordination.wake" => {
                 self.current_project_router_source(&target).await?;
@@ -341,6 +425,39 @@ impl RuntimeWorkRpcHandler {
                     .map_err(settings_error)?;
                 if state["batch"].is_object() || !project_processing_due(&state) {
                     return Ok(json!({"skip":true}));
+                }
+                if target["projectStore"] == "local" {
+                    let (project, group) = self.current_project_router_source(&target).await?;
+                    return store
+                        .project_router_feed_snapshot(
+                            &target,
+                            &project,
+                            &group,
+                            local_issue_view,
+                            local_comment_view,
+                            local_source_event,
+                        )
+                        .map_err(settings_error);
+                }
+                if native_cloud_feed(&target) {
+                    let (project, group) = self.current_project_router_source(&target).await?;
+                    let (after, pending) = store
+                        .project_router_cloud_request(&target)
+                        .map_err(settings_error)?;
+                    let page = self
+                        .project_cloud_feed(&target, Some(after), &pending)
+                        .await?;
+                    return store
+                        .project_router_cloud_snapshot(
+                            &target,
+                            &project,
+                            &group,
+                            after,
+                            &pending,
+                            &page,
+                            cloud_event,
+                        )
+                        .map_err(settings_error);
                 }
                 let (source, events) = self.project_router_source_events(store, &target).await?;
                 store
@@ -363,12 +480,98 @@ impl RuntimeWorkRpcHandler {
     }
 }
 
+fn native_cloud_feed(target: &Value) -> bool {
+    target["projectStore"] == "cloud" && target["binding"]["sourceProtocol"] == "cloud-native-seq"
+}
+
+fn cloud_event(row: &Value) -> Result<Option<Value>, TaskRuntimeError> {
+    let raw = &row["issue"];
+    let id = raw["id"]
+        .as_str()
+        .ok_or_else(|| TaskRuntimeError::Invalid("Missing native cloud Issue identity".into()))?;
+    let mut item = shared_issue(raw);
+    let binding = work_binding(raw);
+    item["binding"] = binding.clone();
+    let kind = row["kind"].as_str().unwrap_or_default();
+    let (timestamp, comment) = match kind {
+        "issue" => (&item["updated_at"], Value::Null),
+        "comment" | "chat_comment" if !binding.is_null() => return Ok(None),
+        "comment" | "chat_comment" => (
+            &row["comment"]["updated_at"],
+            shared_comment(&row["comment"]),
+        ),
+        _ => {
+            return Err(TaskRuntimeError::Invalid(
+                "Invalid native cloud event kind".into(),
+            ))
+        }
+    };
+    let version = json!(["cloud-sequence", row["sequence"]]);
+    source_event(kind, id, &version, timestamp, &item, comment, binding)
+        .map(Some)
+        .map_err(|error| TaskRuntimeError::Invalid(error.message))
+}
+
+fn local_issue_view(item: &LoopItem) -> Value {
+    let value = serde_json::to_value(item).expect("Local Issue serializes");
+    let mut view = shared_issue(&value);
+    view["binding"] = work_binding(&value);
+    view
+}
+
+fn local_comment_view(comment: &LocalComment) -> Value {
+    shared_comment(&serde_json::to_value(comment).expect("Local comment serializes"))
+}
+
+fn local_source_event(
+    sequence: Option<i64>,
+    item: &Value,
+    comment: Option<&LocalComment>,
+) -> Result<Option<Value>, TaskRuntimeError> {
+    let id = item["id"]
+        .as_str()
+        .ok_or_else(|| TaskRuntimeError::Invalid("Missing Issue identity".into()))?;
+    let (kind, timestamp, comment) = match comment {
+        Some(_) if !item["binding"].is_null() => return Ok(None),
+        Some(comment) => (
+            "comment",
+            json!(comment.updated_at),
+            local_comment_view(comment),
+        ),
+        None => ("issue", item["updated_at"].clone(), Value::Null),
+    };
+    let version = sequence.map_or_else(
+        || {
+            if kind == "comment" {
+                comment["id"].clone()
+            } else {
+                item["version"].clone()
+            }
+        },
+        |sequence| json!(["sqlite-sequence", sequence]),
+    );
+    source_event(
+        kind,
+        id,
+        &version,
+        &timestamp,
+        item,
+        comment,
+        item["binding"].clone(),
+    )
+    .map(Some)
+    .map_err(|error| TaskRuntimeError::Invalid(error.message))
+}
+
 fn project_processing_due(state: &Value) -> bool {
     if state["force"] == true {
         return true;
     }
     if state["batch"].is_object() {
         return state["batch"]["status"] != "failed";
+    }
+    if state["sourceMore"] == true {
+        return true;
     }
     let now = chrono::Utc::now();
     state["lastCheckAt"]

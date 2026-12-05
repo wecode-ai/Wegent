@@ -66,7 +66,6 @@ export function createAutomationRunNavigation() {
       const address: RuntimeTaskAddress = {
         taskId: run.taskId,
         deviceId: run.deviceId,
-        runtime: 'codex',
         ...(run.workspacePath ? { workspacePath: run.workspacePath } : {}),
       }
       guard(owner, () => {

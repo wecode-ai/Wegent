@@ -35,6 +35,7 @@ interface ProjectDialogInput {
   locale: CollaborationLocale
   messages: PlatformMessages
   projectDialogOpen: boolean
+  projectDialogOpener: HTMLElement | null
   projectTemplate: CollaborationTemplate | null
   projectCreateLocation: CollaborationDomain
   projectWorkspaceId: string | null
@@ -58,6 +59,7 @@ export function renderPlatformProjectCreateDialog({
   locale,
   messages,
   projectDialogOpen,
+  projectDialogOpener,
   projectTemplate,
   projectCreateLocation,
   projectWorkspaceId,
@@ -78,6 +80,7 @@ export function renderPlatformProjectCreateDialog({
       {projectDialogOpen ? (
         <ProjectCreateDialog
           initialTemplate={projectTemplate}
+          returnFocus={projectDialogOpener}
           targets={[
             {
               location: projectCreateLocation,

@@ -340,6 +340,53 @@ async fn generated_cloud_issue_title_rechecks_the_title_after_a_version_conflict
 }
 
 #[tokio::test]
+async fn a_claude_task_generates_its_title_without_a_codex_process() {
+    let (mut handler, root) = isolated_runtime_work_handler("claude-generated-title");
+    let router = Router::new().route(
+        "/api/model-runtime/responses",
+        axum::routing::post(|Json(body): Json<Value>| async move {
+            assert_eq!(body["model"], "title-model");
+            assert_eq!(body["tools"], json!([]));
+            Json(json!({"output_text": "Generated title"}))
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    handler.backend_connection = Arc::new(Mutex::new(Some(ConnectionConfig {
+        backend_url: format!("http://{}", listener.local_addr().unwrap()),
+        auth_token: "test".into(),
+        ..Default::default()
+    })));
+    let server = tokio::spawn(async { axum::serve(listener, router).await.unwrap() });
+    handler.upsert_local_task(RuntimeTaskLink {
+        local_task_id: "claude-task".to_owned(),
+        runtime: "claude_code".to_owned(),
+        thread_id: Some("claude-native-session".to_owned()),
+        title: "Original".to_owned(),
+        status: "done".to_owned(),
+        workspace_path: root.to_string_lossy().into_owned(),
+        ..Default::default()
+    });
+    let response = handler.generate_friendly_title(json!({
+        "taskId": "claude-task",
+        "sourceTitle": "Original",
+        "executionRequest": {
+            "task_id": "title-request", "subtask_id": "title-request", "prompt": "Title this task",
+            "model_config": {"model_id": "title-model", "wework_model_kind": "cloud", "default_headers": {
+                "X-Wegent-Model-Type": "user", "X-Wegent-Model-Namespace": "default",
+                "X-Wegent-Model-User-Id": "7"
+            }}
+        }
+    })).await.unwrap();
+    assert_eq!(response["title"], "Generated title");
+    assert_eq!(
+        handler.local_task_link("claude-task").unwrap().title,
+        "Generated title"
+    );
+    server.abort();
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[tokio::test]
 async fn manual_rename_persists_and_publishes_the_same_title() {
     let (mut handler, root) = isolated_runtime_work_handler("manual-title-event");
     let (events_tx, mut events) = tokio::sync::broadcast::channel(8);

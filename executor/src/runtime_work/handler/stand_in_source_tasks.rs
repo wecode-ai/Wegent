@@ -45,7 +45,9 @@ impl RuntimeWorkRpcHandler {
             .into_iter()
             .find(|role| role["id"].as_str() == identity.role.as_deref())
             .ok_or_else(denied)?;
-        let actor = self.local_task_link(&identity.task_id).ok_or_else(denied)?;
+        let actor = self
+            .stand_in_orchestration_task(&identity.task_id)
+            .ok_or_else(denied)?;
         let manual = actor.runtime_handle["executionRequest"]["origin"]["manual"] == true;
         if manual
             && !actor.runtime_handle["executionRequest"]["standInSourceBindings"]
@@ -164,7 +166,7 @@ impl RuntimeWorkRpcHandler {
             return Err(denied());
         }
         let parent = self
-            .local_task_link(origin["sourceTaskId"].as_str().ok_or_else(denied)?)
+            .stand_in_orchestration_task(origin["sourceTaskId"].as_str().ok_or_else(denied)?)
             .ok_or_else(denied)?;
         let mut request = ExecutionRequest {
             task_id: parent.local_task_id.clone(),

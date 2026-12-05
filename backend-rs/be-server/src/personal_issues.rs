@@ -3,6 +3,9 @@ use brz_http_server::{Query, StatusCode};
 use brz_mysql::{FromMysqlRow, Json, Mysql, MysqlTransaction};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use wegent_backend_persistence::project_coordination_source::{
+    ChangedKey, SourceKind, record_change,
+};
 use wegent_project_coordination::loop_tasks::issue_invitation::{
     collaborator_exists, collaborator_people,
 };
@@ -1366,6 +1369,17 @@ async fn move_to_project(
     tx.execute(
         "UPDATE loop_items SET cloud_project_id=? WHERE loop_item_id=? AND resource_type IN ('comment','execution')",
         (body.project_id.as_str(), issue_id),
+    )
+    .await?;
+    record_change(
+        tx,
+        &body.project_id,
+        ChangedKey {
+            kind: SourceKind::Issue,
+            entity_id: issue_id,
+            issue_id,
+            removed: false,
+        },
     )
     .await?;
     Ok(Admission::Allowed)

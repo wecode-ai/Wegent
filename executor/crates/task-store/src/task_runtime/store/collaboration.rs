@@ -147,6 +147,13 @@ pub(super) fn collaboration_group(
     Ok(group.clone())
 }
 
+pub(super) fn record_agent_assignment(metadata: &mut Value, by_user_id: i64, agent: &LoopItem) {
+    let name = super::record_rows::chat_agent_display_name(&agent.metadata)
+        .or(agent.title.as_deref())
+        .or(agent.name.as_deref());
+    record_assignment_change(metadata, by_user_id, Some("agent"), Some(&agent.id), name);
+}
+
 pub(super) fn record_assignment_change(
     metadata: &mut Value,
     by_user_id: i64,

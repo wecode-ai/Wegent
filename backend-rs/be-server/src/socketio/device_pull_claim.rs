@@ -12,6 +12,7 @@
 //! these facts before it reserves capacity and links the task to the Issue.
 
 use std::collections::HashMap;
+use wegent_backend_persistence::project_coordination_source::record_issue_change;
 
 use brz_mysql::{FromMysqlRow, MysqlError, MysqlResult, MysqlTransaction};
 use chrono::NaiveDateTime;
@@ -304,6 +305,7 @@ pub(super) async fn reserve(
             ).await?;
         }
         bind_issue_task(tx, command, &issue, &row, prepared, canonical_device).await?;
+        record_issue_change(tx, Some(&issue.cloud_project_id), Some(&issue.id)).await?;
         Ok(true)
     }).await
 }

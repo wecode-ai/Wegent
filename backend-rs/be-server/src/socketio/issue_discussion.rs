@@ -3,6 +3,9 @@
 
 use brz_mysql::{Json, MysqlError, MysqlResult, MysqlTransaction};
 use serde_json::{Value, json};
+use wegent_backend_persistence::project_coordination_source::{
+    ChangedKey, SourceKind, record_change,
+};
 use wegent_project_coordination::project_store::{DATABASE_NOW_SQL, Node};
 
 use super::project_chat_mentions::preview;
@@ -85,6 +88,17 @@ pub(crate) async fn publish_comment_on(
         tx.execute(
             format!("UPDATE loop_items SET metadata=?,version=version+1,updated_at={DATABASE_NOW_SQL} WHERE id=?"),
             (Json(metadata), issue.id.as_str()),
+        )
+        .await?;
+        record_change(
+            tx,
+            message.project_id,
+            ChangedKey {
+                kind: SourceKind::ChatComment,
+                entity_id: message.message_id,
+                issue_id: &issue.id,
+                removed: false,
+            },
         )
         .await?;
     }

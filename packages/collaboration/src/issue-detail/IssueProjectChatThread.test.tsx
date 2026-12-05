@@ -105,6 +105,40 @@ describe("shared Issue threads", () => {
     },
   );
 
+  it.each(["available", "restricted"] as const)(
+    "shows the public Issue result with %s native history",
+    (traceState) => {
+      const open = vi.fn();
+      const reply = {
+        ...message,
+        traceState,
+        runtimeAddress: { deviceId: "execution-device", taskId: "execution-task" },
+        content: "",
+        metadata: { public_execution_reply: "Published Issue result" },
+      };
+      act(() =>
+        root.render(
+          <IssueProjectChatThread
+            thread={{ root: reply, replies: [] }}
+            canComment={false}
+            send={vi.fn()}
+            translate={translate}
+            executions={[]}
+            requireNativeHistoryGrant
+            onOpenExecution={open}
+          />,
+        ),
+      );
+      expect(container.textContent).toContain("Published Issue result");
+      const badge = container.querySelector<HTMLButtonElement>(
+        '[data-testid="cloud-task-activity-execution-badge-root"]',
+      )!;
+      expect(badge.disabled).toBe(traceState === "restricted");
+      act(() => badge.click());
+      expect(open).toHaveBeenCalledTimes(traceState === "available" ? 1 : 0);
+    },
+  );
+
   it("groups shuffled events under the actual root and keeps replies chronological", () => {
     const reply = {
       ...message,

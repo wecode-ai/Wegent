@@ -25,6 +25,8 @@ mod request_body;
 mod request_policy;
 pub mod retry_notifications;
 mod sse;
+mod text_generation;
+mod turn_listener;
 mod vision;
 mod websocket;
 
@@ -55,6 +57,8 @@ use fork::{codex_forked_from_thread_id, prepare_fork_request};
 pub use gateway_credentials::GatewayCredentials;
 pub use official_http::{official_http_route, OFFICIAL_HTTP_ROUTE};
 pub use request_policy::CodexRequestMode;
+pub use text_generation::{generate_text, TextGenerationError};
+pub use turn_listener::HarnessTurnListener;
 
 pub const API_KEY: &str = "wework-local-router";
 pub const ROUTE: &str = "/v1/codex-router/responses";

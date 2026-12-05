@@ -297,10 +297,11 @@ fn quota_wait_reserves_queue_capacity_only_when_ready_and_obeys_the_limit_on_res
         assert!(scheduler.finish("queued-issue").is_empty());
         assert_eq!(scheduler.available(kind), 1);
 
-        let waiting = &mut scheduler.queued_turns[0];
-        let mut state = wait(waiting).unwrap();
+        let mut waiting = scheduler.queued_turns.pop_front().unwrap();
+        let mut state = wait(&waiting).unwrap();
         state.next_check_at = 0;
-        set_wait(waiting, &state);
+        set_wait(&mut waiting, &state);
+        scheduler.queued_turns.push_front(waiting);
         assert_eq!(scheduler.available(kind), 0);
         assert!(scheduler.has_ready_queued_kind(kind));
         assert!(scheduler.enqueue(ready("later-issue")).is_none());
@@ -1187,7 +1188,7 @@ fn seed_wait(handler: &RuntimeWorkRpcHandler, active: bool) {
     }
     handler.store.upsert_task(link);
     let turns = VecDeque::from([queued_wait("waiting", now_ms() + 3_600_000)]);
-    handler.turn_scheduler.lock().unwrap().queued_turns = turns.clone();
+    handler.turn_scheduler.lock().unwrap().queued_turns.replace(turns.clone());
     handler.project_quota_waits(&turns);
 }
 

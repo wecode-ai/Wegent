@@ -221,7 +221,6 @@ export function createCloudTodoBoardMutations(
             preparedEnvironmentTaskRequest || forceStart
               ? {
                   ...preparedEnvironmentTaskRequest,
-                  runtime: 'codex',
                   message: initialInput,
                   ...(forceStart ? { forceStart: true } : {}),
                 }

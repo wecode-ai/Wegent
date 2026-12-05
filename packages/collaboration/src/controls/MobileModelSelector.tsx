@@ -9,7 +9,7 @@ import { DialogSurface } from './DialogSurface'
 import { ModelAutomaticReasoningOption } from './ModelAutomaticReasoningOption'
 import { TextField as ControlInput } from './TextField'
 import {
-  codexProviderId,
+  modelProviderId,
   isCloudModel,
   modelCompatibilityDisabledMessage,
 } from './model-selector-utils'
@@ -183,7 +183,7 @@ export function MobileModelSelector({
                       key={modelSelectionKey(model)}
                       type="button"
                       data-testid={`model-option-${getModelOptionId?.(model) ?? model.name}`}
-                      data-model-provider-id={codexProviderId(model)}
+                      data-model-provider-id={modelProviderId(model)}
                       aria-disabled={modelDisabled}
                       title={disabledMessage}
                       onClick={() => {

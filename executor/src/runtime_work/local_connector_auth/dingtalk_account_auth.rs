@@ -1,11 +1,188 @@
 //! Bridge DingTalk connection reads and replies through `plugin_account_auth`.
+use super::super::connection_managed_plugins::ManagedInstallation;
 use super::{
     connection_tools::{parse_connection_tool_output, prepare_connection_tool_from_manifest},
     AppIpcError,
 };
-use crate::plugin_account_auth::{broker, local_lifecycle, AuthError, ExecutionRequest};
+use crate::plugin_account_auth::{
+    broker, local_lifecycle, AuthError, ExecutionRequest, DINGTALK_SOURCE_IMAGE_COMMAND,
+    MAX_DINGTALK_SOURCE_IMAGE_BYTES,
+};
+use base64::{engine::general_purpose::STANDARD, Engine as _};
+use serde::Deserialize;
 use serde_json::{json, Value};
-use std::{collections::BTreeSet, fs, future::Future, path::Path};
+use std::{
+    collections::BTreeSet,
+    fs,
+    future::Future,
+    io::{Cursor, Write},
+    path::Path,
+};
+
+pub(super) fn has_account_auth(manifest: &Value, connector_slug: &str) -> bool {
+    manifest["connectors"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .any(|connector| {
+            connector["slug"].as_str() == Some(connector_slug)
+                && connector["accountAuth"].is_object()
+        })
+}
+
+pub(super) async fn run_registered(
+    root: &Path,
+    manifest: &Value,
+    connector_slug: &str,
+    installation: ManagedInstallation,
+    args: &[String],
+    output: Option<&mut tempfile::NamedTempFile>,
+) -> Result<Value, AppIpcError> {
+    let broker = broker::connection_account()
+        .await
+        .filter(|account| account.scope() == &installation.account)
+        .ok_or_else(|| {
+            map_plugin_auth_error(
+                AuthError("plugin_auth_broker_unavailable"),
+                "dingtalk",
+                connector_slug,
+            )
+        })?;
+    if let Some(file) = output {
+        if !dws_native_metadata(root).is_some_and(|metadata| {
+            metadata["capabilities"]
+                .as_array()
+                .is_some_and(|capabilities| {
+                    capabilities
+                        .iter()
+                        .any(|capability| capability == DINGTALK_SOURCE_IMAGE_COMMAND)
+                })
+        }) {
+            return Err(AppIpcError::new(
+                "connection_source_image_update_required",
+                "Update the DingTalk plugin to read images with this account",
+            ));
+        }
+        return download_source_image(&broker, connector_slug, installation, args, file).await;
+    }
+    if args
+        .first()
+        .is_some_and(|command| command == DINGTALK_SOURCE_IMAGE_COMMAND)
+    {
+        return Err(invalid_download());
+    }
+    run_dingtalk_account_auth_with(
+        root,
+        manifest,
+        connector_slug,
+        installation.id,
+        args,
+        |request| broker.execute(request, installation.checksum.clone()),
+        |id, slug| broker.list_accounts(id, slug),
+        || async { None },
+    )
+    .await
+}
+
+async fn download_source_image(
+    broker: &broker::ConnectionAccount,
+    connector_slug: &str,
+    installation: ManagedInstallation,
+    args: &[String],
+    file: &mut tempfile::NamedTempFile,
+) -> Result<Value, AppIpcError> {
+    let (path, args) = args.split_last().ok_or_else(invalid_download)?;
+    let args = args
+        .strip_suffix(&["--output".to_owned()])
+        .ok_or_else(invalid_download)?;
+    if Path::new(path) != file.path() || uses_output_file(args) {
+        return Err(invalid_download());
+    }
+    let (account_id, args) = strip_dingtalk_profile_arg(args)?;
+    let account = account_id.ok_or_else(invalid_download)?;
+    let expected = ["chat", "message", "download-media", "--type", "mediaId"];
+    if !args
+        .iter()
+        .map(String::as_str)
+        .take(expected.len())
+        .eq(expected)
+    {
+        return Err(invalid_download());
+    }
+    let mut command = vec![DINGTALK_SOURCE_IMAGE_COMMAND.to_owned()];
+    command.extend(args);
+    let stdout = broker
+        .execute(
+            ExecutionRequest {
+                installed_plugin_id: installation.id,
+                connector_slug: connector_slug.to_owned(),
+                account_id: Some(account),
+                args: command,
+                working_directory: None,
+            },
+            installation.checksum,
+        )
+        .await
+        .map_err(|error| map_plugin_auth_error(error, "dingtalk", connector_slug))?;
+    broker
+        .authorize()
+        .await
+        .map_err(|error| map_plugin_auth_error(error, "dingtalk", connector_slug))?;
+    write_source_image(&stdout, file)?;
+    Ok(json!({"success":true}))
+}
+
+fn invalid_download() -> AppIpcError {
+    AppIpcError::new(
+        "connection_tool_denied",
+        "Only a native source image download with a selected account is allowed",
+    )
+}
+
+fn invalid_image() -> AppIpcError {
+    AppIpcError::new(
+        "connection_cli_response_invalid",
+        "The DingTalk source download did not produce a valid image",
+    )
+}
+
+fn write_source_image(stdout: &str, file: &mut tempfile::NamedTempFile) -> Result<(), AppIpcError> {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    struct Download<'a> {
+        image_base64: &'a str,
+    }
+    let download: Download<'_> = serde_json::from_str(stdout).map_err(|_| invalid_image())?;
+    if download.image_base64.len() > MAX_DINGTALK_SOURCE_IMAGE_BYTES.div_ceil(3) * 4 {
+        return Err(invalid_image());
+    }
+    let bytes = STANDARD
+        .decode(download.image_base64)
+        .map_err(|_| invalid_image())?;
+    if bytes.len() > MAX_DINGTALK_SOURCE_IMAGE_BYTES {
+        return Err(invalid_image());
+    }
+    let format = image::guess_format(&bytes).map_err(|_| invalid_image())?;
+    if !matches!(
+        format,
+        image::ImageFormat::Png
+            | image::ImageFormat::Jpeg
+            | image::ImageFormat::Gif
+            | image::ImageFormat::WebP
+    ) {
+        return Err(invalid_image());
+    }
+    let (width, height) = image::ImageReader::with_format(Cursor::new(&bytes), format)
+        .into_dimensions()
+        .map_err(|_| invalid_image())?;
+    let maximum_pixels = image::Limits::default().max_alloc.unwrap_or(u64::MAX) / 4;
+    if width == 0 || height == 0 || u64::from(width) * u64::from(height) > maximum_pixels {
+        return Err(invalid_image());
+    }
+    file.as_file_mut()
+        .write_all(&bytes)
+        .map_err(|_| invalid_image())
+}
 
 pub(super) async fn try_run(
     root: &Path,
@@ -294,9 +471,13 @@ fn strip_dingtalk_profile_arg(
 }
 
 fn dws_account_auth_component_info(root: &Path, manifest: &Value) -> Value {
-    let version = dws_native_platform()
-        .and_then(|(platform, file_name)| {
-            read_dws_upstream_version(&root.join("scripts/native").join(platform).join(file_name))
+    let version = dws_native_metadata(root)
+        .and_then(|metadata| {
+            metadata["upstreamVersion"]
+                .as_str()
+                .map(str::trim)
+                .filter(|version| !version.is_empty())
+                .map(str::to_owned)
         })
         .or_else(|| {
             manifest["version"]
@@ -324,17 +505,14 @@ fn dws_native_platform() -> Option<(&'static str, &'static str)> {
     }
 }
 
-fn read_dws_upstream_version(metadata_path: &Path) -> Option<String> {
-    let metadata = fs::symlink_metadata(metadata_path).ok()?;
+fn dws_native_metadata(root: &Path) -> Option<Value> {
+    let (platform, file_name) = dws_native_platform()?;
+    let metadata_path = root.join("scripts/native").join(platform).join(file_name);
+    let metadata = fs::symlink_metadata(&metadata_path).ok()?;
     if !metadata.is_file() || metadata.len() > 65_536 {
         return None;
     }
-    let value: Value = serde_json::from_slice(&fs::read(metadata_path).ok()?).ok()?;
-    value["upstreamVersion"]
-        .as_str()
-        .map(str::trim)
-        .filter(|version| !version.is_empty())
-        .map(str::to_owned)
+    serde_json::from_slice(&fs::read(metadata_path).ok()?).ok()
 }
 
 fn parse_account_status_output(stdout: &str) -> Result<Option<(String, String)>, AppIpcError> {

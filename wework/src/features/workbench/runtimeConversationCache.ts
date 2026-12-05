@@ -1,3 +1,7 @@
+import {
+  mergeTranscriptRanges,
+  type LoadedTranscriptRange,
+} from '@wegent/chat-core/runtime-transcript-page'
 import { isRuntimeChatStreamDebugEnabled } from '@/stream/runtimeStreamDiagnostics'
 export {
   getConversationScrollSnapshot,
@@ -52,6 +56,7 @@ import {
   goalSnapshotVersionsByConversation,
   hasStartedTurnForMessage,
   hydrationByConversation,
+  loadedTranscriptRangesByConversation,
   interruptedGuidanceIdsByConversation,
   markRuntimeConversationArchived,
   metadataByConversation,
@@ -218,10 +223,22 @@ export function adoptRuntimeConversationThread(
   threadIdsByConversation.set(key, threadId)
   if (!previous || previous === threadId) return false
   supersededTurnIdsByConversation.delete(key)
+  loadedTranscriptRangesByConversation.delete(key)
   activeOptimisticInterruptionsByConversation.delete(key)
   cacheRuntimeConversationTurns(key, [])
   projectedMessagesByConversation.delete(key)
   return true
+}
+
+const EMPTY_LOADED_TRANSCRIPT_RANGES: LoadedTranscriptRange[] = []
+
+export function getRuntimeConversationLoadedRanges(
+  address: RuntimeTaskAddress
+): LoadedTranscriptRange[] {
+  return (
+    loadedTranscriptRangesByConversation.get(runtimeConversationKey(address)) ??
+    EMPTY_LOADED_TRANSCRIPT_RANGES
+  )
 }
 
 export function getRuntimeConversationTurns(
@@ -282,7 +299,8 @@ export function completeRuntimeConversationHydration(
   token: symbol,
   snapshotTurns: RuntimeConversationTurn[],
   threadId?: string | null,
-  supersededTurnIds: string[] = []
+  supersededTurnIds: string[] = [],
+  loadedRanges: LoadedTranscriptRange[] = EMPTY_LOADED_TRANSCRIPT_RANGES
 ): WorkbenchMessage[] {
   const key = runtimeConversationKey(address)
   const hydration = hydrationByConversation.get(key)
@@ -303,6 +321,11 @@ export function completeRuntimeConversationHydration(
   )
   hydrationByConversation.delete(key)
   cacheRuntimeConversationTurns(key, turns)
+  if (loadedRanges.length > 0 && turnsByConversation.has(key))
+    loadedTranscriptRangesByConversation.set(
+      key,
+      mergeTranscriptRanges(getRuntimeConversationLoadedRanges(address), loadedRanges)
+    )
   cancelPendingStreamingNotification(key)
   notifyRuntimeConversation(key)
   return projectRuntimeConversationMessages(key, turns)
@@ -338,7 +361,8 @@ export function reconcileRuntimeConversationSnapshot(
 
 export function replaceRuntimeConversationSnapshot(
   address: RuntimeTaskAddress,
-  snapshotTurns: RuntimeConversationTurn[]
+  snapshotTurns: RuntimeConversationTurn[],
+  loadedRanges: LoadedTranscriptRange[] = EMPTY_LOADED_TRANSCRIPT_RANGES
 ): WorkbenchMessage[] {
   const key = runtimeConversationKey(address)
   // Terminal history can arrive before the runtime acknowledges a submitted form.
@@ -372,7 +396,10 @@ export function replaceRuntimeConversationSnapshot(
       ),
     }
   })
+  loadedTranscriptRangesByConversation.delete(key)
   cacheRuntimeConversationTurns(key, turns)
+  if (loadedRanges.length > 0 && turnsByConversation.has(key))
+    loadedTranscriptRangesByConversation.set(key, loadedRanges)
   notifyRuntimeConversation(key)
   return projectRuntimeConversationMessages(key, turns)
 }

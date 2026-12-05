@@ -9,6 +9,7 @@ use serde_json::Value;
 use crate::remote_control_is_enabled;
 
 use super::runtime_rpc::Route;
+use super::runtime_work_project_snapshot::PROJECT_TASK_SNAPSHOT_METHOD;
 
 const PERSONAL_TASK_METHODS: [&str; 26] = [
     "runtime.tasks.create",
@@ -72,6 +73,9 @@ pub(super) enum TaskGrant {
 }
 
 pub(super) fn authorize(route: &Route, method: &str, project_read: bool) -> Option<TaskGrant> {
+    if method == PROJECT_TASK_SNAPSHOT_METHOD {
+        return project_read.then_some(TaskGrant::ProjectRead);
+    }
     if method == ASSISTANT_SHARE_DEFINITION_METHOD {
         return Some(TaskGrant::AssistantShareDefinition);
     }
@@ -229,6 +233,36 @@ mod tests {
         assert!(authorize(&target, "runtime.tasks.guidance", true).is_none());
         assert!(authorize(&target, "runtime.worktrees.capabilities", true).is_none());
         assert!(authorize(&target, "runtime.worktrees.preflight", true).is_none());
+    }
+
+    #[test]
+    fn project_snapshot_requires_the_server_grant_independently_of_device_settings() {
+        for access in [
+            Value::Null,
+            json!({"version": 1, "enabled": false}),
+            json!({"version": 1, "enabled": true}),
+        ] {
+            let mut target = route(access);
+            for device_type in [DeviceType::App, DeviceType::Cloud, DeviceType::Remote] {
+                target.device_type = device_type;
+                assert_eq!(
+                    authorize(&target, PROJECT_TASK_SNAPSHOT_METHOD, false),
+                    None
+                );
+                assert_eq!(
+                    authorize(&target, PROJECT_TASK_SNAPSHOT_METHOD, true),
+                    Some(TaskGrant::ProjectRead)
+                );
+            }
+        }
+        assert_ne!(
+            authorize(
+                &route(json!({"version": 1, "enabled": true})),
+                "runtime.tasks.get",
+                true,
+            ),
+            Some(TaskGrant::ProjectRead)
+        );
     }
 
     #[test]

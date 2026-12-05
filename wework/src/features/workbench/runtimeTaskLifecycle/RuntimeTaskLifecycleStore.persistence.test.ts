@@ -56,6 +56,25 @@ function taskKeys(...addresses: RuntimeTaskAddress[]): Set<string> {
 describe('runtime task lifecycle persistence during startup', () => {
   beforeEach(() => localStorage.clear())
 
+  it('backfills the oldest unread task into the v2 storage window without changing insertion order', () => {
+    const store = new RuntimeTaskLifecycleStore(userId)
+    const tasks = Array.from({ length: 201 }, (_, index) => ({
+      ...first,
+      taskId: 'history-' + index,
+    }))
+    store.batch(() => {
+      for (const address of tasks) completeInBackground(store, address)
+    })
+    expect([...storedKeys('unread')]).toEqual(tasks.slice(1).map(getRuntimeTaskLifecycleKey))
+
+    store.markRead(tasks[200])
+    expect([...storedKeys('unread')]).toEqual(tasks.slice(0, 200).map(getRuntimeTaskLifecycleKey))
+    store.userInputRequested(tasks[0], 'async')
+    expect([...storedKeys('unread')]).toEqual(tasks.slice(1, 200).map(getRuntimeTaskLifecycleKey))
+    store.userInputResponded(tasks[0])
+    expect([...storedKeys('unread')]).toEqual(tasks.slice(0, 200).map(getRuntimeTaskLifecycleKey))
+  })
+
   it('retains both unread tasks when device aliases load before task snapshots', () => {
     const previous = new RuntimeTaskLifecycleStore(userId)
     completeInBackground(previous, first)
@@ -70,7 +89,7 @@ describe('runtime task lifecycle persistence during startup', () => {
     expect(restored.getTask(first)?.derived.shouldShowUnread).toBe(true)
     expect(storedKeys('unread')).toEqual(taskKeys(first, second))
     restored.syncRuntimeTask(second, task(second))
-    expect(restored.getSnapshot().unreadTaskKeys).toEqual(taskKeys(first, second))
+    expect(new Set(restored.getSnapshot().unreadTaskKeys)).toEqual(taskKeys(first, second))
   })
 
   it('retains an unrestored task when unrelated state publishes and another task is read', () => {
@@ -221,7 +240,7 @@ describe('runtime task lifecycle persistence during startup', () => {
     reloaded.syncRuntimeTask(resolved, task(resolved))
     reloaded.syncRuntimeTask(second, task(second))
     reloaded.syncRuntimeTask(first, task(first))
-    expect(reloaded.getSnapshot().unreadTaskKeys).toEqual(taskKeys(resolved, second))
+    expect(new Set(reloaded.getSnapshot().unreadTaskKeys)).toEqual(taskKeys(resolved, second))
   })
 
   it('migrates an unrestored running alias and marks its interrupted completion unread', () => {

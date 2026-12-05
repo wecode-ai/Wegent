@@ -200,13 +200,28 @@ impl RuntimeWorkRpcHandler {
             // The draft runtime is required by materialize. The saved Team's
             // lead Bot determines the actual runtime for Team-backed profiles.
             let runtime = if agent["runtime"] == "wegent" {
-                "codex"
+                config["model"]["runtime"].as_str().unwrap_or("codex")
             } else {
                 agent["runtime"].as_str().unwrap_or_default()
             };
-            let intent = json!({"schemaVersion":3,"wegentTeamId":team,"cloudProjectId":payload["projectId"],
+            let mut intent = json!({"schemaVersion":3,"wegentTeamId":team,"cloudProjectId":payload["projectId"],
                 "deviceId":self.device_id,"taskId":task_id,"message":"Project coordination","runtime":runtime,"origin":origin,
                 "newSession":self.local_task_link(task_id).is_none(),"standaloneChatWorkspace":true});
+            if runtime == "acp" {
+                intent["providerInstanceId"] = config["model"]["provider"]
+                    .as_str()
+                    .map(|id| json!(id))
+                    .or_else(|| {
+                        payload
+                            .pointer("/options/modelOptions/providerInstanceId")
+                            .cloned()
+                    })
+                    .ok_or_else(|| {
+                        AppIpcError::new("provider_unavailable", "Choose an ACP provider instance")
+                    })?;
+                intent["modelId"] = config["model"]["model_id"].clone();
+                intent["modelType"] = json!("runtime");
+            }
             let compiled = self
                 .runtime_http(
                     reqwest::Method::POST,
@@ -225,14 +240,14 @@ impl RuntimeWorkRpcHandler {
             let request = &compiled["payload"]["executionRequest"];
             if !matches!(
                 request["bot"][0]["shell_type"].as_str(),
-                Some("Codex" | "ClaudeCode")
+                Some("Codex" | "ClaudeCode" | "ACP")
             ) || !matches!(
                 compiled["payload"]["runtime"].as_str(),
-                Some("codex" | "claude_code")
+                Some("codex" | "claude_code" | "acp")
             ) {
                 return Err(AppIpcError::new(
                     "unsupported_runtime",
-                    "Choose a Codex or Claude Code agent",
+                    "Choose a supported execution tool for the coordinator",
                 ));
             }
             agent["runtime"] = compiled["payload"]["runtime"].clone();

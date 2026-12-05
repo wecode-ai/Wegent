@@ -90,7 +90,7 @@ export function buildLocalRuntimeExecutionRequest(
           auth_token: input.cloudModelGateway.apiKey,
         }
       : {}),
-    bot: input.bot ?? [{ id: 0, shell_type: claudeRuntime ? 'ClaudeCode' : 'Codex' }],
+    bot: input.bot ?? [{ id: 0, shell_type: input.runtime === 'acp' ? 'Acp' : claudeRuntime ? 'ClaudeCode' : 'Codex' }],
     ...(input.runtimeExecutablePath
       ? { runtime_executable_path: input.runtimeExecutablePath }
       : {}),

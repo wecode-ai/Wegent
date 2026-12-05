@@ -282,7 +282,14 @@ export function IssueChatMessage({
     "data-message-id": message.messageId,
     "data-flash": flash ? "true" : undefined,
   };
-  const text = activityDisplayBody(message.content, "");
+  const text = activityDisplayBody(
+    message.sender.type === "agent" &&
+      message.status === "completed" &&
+      typeof message.metadata.public_execution_reply === "string"
+      ? message.metadata.public_execution_reply
+      : message.content,
+    "",
+  );
   const externalProgress = typeof message.metadata.externalProgress === "string"
     ? message.metadata.externalProgress
     : null;

@@ -163,6 +163,10 @@ export const assistantErrorMessages: Record<
     "conversation.assistant_error.types.dispatch_error.title": "任务调度失败",
     "conversation.assistant_error.types.dispatch_error.description":
       "请稍后重试；反复失败时请检查执行资源状态并提供错误详情。",
+    "conversation.assistant_error.types.team_tool_permissions_conflict.title":
+      "团队工具权限无法隔离",
+    "conversation.assistant_error.types.team_tool_permissions_conflict.description":
+      "当前执行工具无法分别限制各成员可用的工具。请检查成员的工具配置，或调整团队协作方式后重新发起任务。",
     "conversation.assistant_error.types.generic_error.title": "消息生成失败",
     "conversation.assistant_error.types.generic_error.description":
       "请求未能完成。你可以稍后重试，或查看错误详情。",
@@ -338,6 +342,10 @@ export const assistantErrorMessages: Record<
       "Task dispatch failed",
     "conversation.assistant_error.types.dispatch_error.description":
       "Retry later. If it fails again, check the execution resources and provide the error details.",
+    "conversation.assistant_error.types.team_tool_permissions_conflict.title":
+      "Team tool permissions cannot be isolated",
+    "conversation.assistant_error.types.team_tool_permissions_conflict.description":
+      "The current execution tool cannot enforce each team member’s tool permissions separately. Review the members’ tool settings or change the team’s collaboration mode before starting again.",
     "conversation.assistant_error.types.generic_error.title":
       "Message generation failed",
     "conversation.assistant_error.types.generic_error.description":

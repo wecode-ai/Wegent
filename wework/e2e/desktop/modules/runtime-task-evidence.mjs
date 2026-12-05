@@ -1,5 +1,6 @@
 import { readFile, readdir } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
 import { until } from './plugin-regression-fixture.mjs'
 
 export function waitForBackendRuntimeTerminal(cloud, deviceId, taskId, timeoutMs) {
@@ -56,6 +57,20 @@ export function findRuntimeWorkTask(runtimeWork, taskId) {
     .filter(task => task.taskId === taskId || task.task_id === taskId)
   if (matches.length > 1) throw new Error(`Duplicate owning executor task ID: ${taskId}`)
   return matches[0]
+}
+
+export function readPersistedRuntimeWorkTask(executorHome, taskId) {
+  const database = new DatabaseSync(join(executorHome, 'data', 'tasks.sqlite'), { readOnly: true })
+  try {
+    const row = database
+      .prepare(
+        'SELECT CAST(metadata AS TEXT) AS metadata FROM runtime_work_tasks WHERE task_id = ?'
+      )
+      .get(taskId)
+    return row ? JSON.parse(row.metadata) : null
+  } finally {
+    database.close()
+  }
 }
 
 export async function waitForForkTaskRow(control, sourceTaskId, timeoutMs) {

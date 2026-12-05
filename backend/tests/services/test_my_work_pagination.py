@@ -613,6 +613,66 @@ def test_attention_order_is_applied_before_pages_and_keeps_completed_last(
     assert cursor is None
 
 
+def test_attention_pages_prioritize_current_group_approval(test_db, test_user):
+    from app.models.delivery import ProjectChatAgent
+    from app.models.loop_item_execution import LoopItemExecution
+
+    project = _make_project(test_db, test_user)
+    current, stale, ordinary = add_items(test_db, project, test_user.id, 3)
+    agent = ProjectChatAgent(
+        id="workflow-leader",
+        cloud_project_id=project.id,
+        name="Workflow leader",
+        created_by_user_id=test_user.id,
+    )
+    test_db.add(agent)
+    group = {"id": 42, "leader": {"kind": "agent", "id": agent.id}}
+    for item, key in [(current, "current"), (stale, "superseded")]:
+        item.metadata_json = {
+            "collaboration_group": group,
+            "collaboration_group_assignment_key": key,
+        }
+        test_db.add(
+            LoopItemExecution(
+                loop_item_id=item.id,
+                cloud_project_id=project.id,
+                agent_id=agent.id,
+                status="pending_approval",
+                execution_payload=json.dumps(
+                    {
+                        "runtime_selection": {
+                            "executor_kind": "collaboration_group_dispatch"
+                        },
+                        "origin_context": {
+                            "assignment_key": "current",
+                            "collaboration_group": group,
+                            "collaboration_group_id": "42",
+                            "dispatch_id": "collaboration-group:42:current",
+                            "dispatch_kind": "collaboration_group",
+                            "dispatch_protocol_version": 2,
+                            "dispatch_role": "manager",
+                            "dispatch_task_id": item.id,
+                            "manager_agent_id": agent.id,
+                        },
+                    }
+                ),
+            )
+        )
+    test_db.commit()
+
+    page, cursor = loop_item_service.list_my_work_page(
+        test_db, test_user.id, attention=True, limit=1
+    )
+    assert [row["id"] for row in page] == [current.id]
+    page, _ = loop_item_service.list_my_work_page(
+        test_db, test_user.id, attention=True, cursor=cursor
+    )
+    assert {row["id"]: row["attention_order"][0] for row in page} == {
+        ordinary.id: 3,
+        stale.id: 3,
+    }
+
+
 def test_participating_attention_uses_comment_activity_and_personal_handoffs(
     test_db, test_user
 ):

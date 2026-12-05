@@ -138,11 +138,13 @@ fn goal_continuation_retains_the_event_receipt_without_a_new_source_trigger() {
     super::command_journal::project_queue(&mut journal, &VecDeque::new(), &[resumed]).unwrap();
     let receipt = journal.values().next().unwrap();
     assert_eq!(receipt.resource_event_keys, vec!["a".repeat(64)]);
-    assert!(!receipt
-        .turn
-        .request
-        .extra
-        .contains_key("resource_event_keys"));
+    assert!(
+        !receipt
+            .turn
+            .request
+            .extra
+            .contains_key("resource_event_keys")
+    );
     assert_eq!(
         receipt.fingerprint,
         RuntimeCommand::from_turn(&original, CommandState::Started)
@@ -174,13 +176,15 @@ fn same_id_cannot_change_input_or_account() {
         .extra
         .get_mut("runtime_command_input")
         .unwrap()["userId"] = json!(8);
-    assert!(first
-        .validate_replay(
-            &RuntimeCommand::from_turn(&other, CommandState::Queued)
-                .unwrap()
-                .unwrap()
-        )
-        .is_err());
+    assert!(
+        first
+            .validate_replay(
+                &RuntimeCommand::from_turn(&other, CommandState::Queued)
+                    .unwrap()
+                    .unwrap()
+            )
+            .is_err()
+    );
 }
 
 #[test]
@@ -265,4 +269,22 @@ fn cancelled_commands_cannot_be_resurrected_by_stale_queue_or_goal_records() {
         journal[&key("task", "command")].state,
         CommandState::Cancelled
     );
+}
+
+#[test]
+fn shell_command_recovery_requires_a_terminal_receipt() {
+    assert!(shell_terminal_outcome(&json!({"status":"not_committed"})).is_none());
+    assert!(shell_terminal_outcome(&json!({"status":"completed"})).is_none());
+    let outcome = shell_terminal_outcome(&json!({"status":"completed","text":"handoff"}));
+    assert!(
+        matches!(outcome, Some(ExecutionOutcome::Completed { content }) if content == "handoff")
+    );
+    assert!(matches!(
+        shell_terminal_outcome(&json!({"status":"failed","text":""})),
+        Some(ExecutionOutcome::Failed { .. })
+    ));
+    assert!(matches!(
+        shell_terminal_outcome(&json!({"status":"cancelled","text":""})),
+        Some(ExecutionOutcome::Cancelled { .. })
+    ));
 }

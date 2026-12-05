@@ -56,11 +56,14 @@ describe('tray native status', () => {
     })
   })
 
-  test('does not initialize Codex while home migration is pending', async () => {
+  test.each([
+    ['home migration is pending', { shouldPromptMigration: true }],
+    ['account usage is unavailable', { shouldPromptMigration: false, accountUsageReady: false }],
+  ])('does not request Codex quota when %s', async (_scenario, home) => {
     const apply = vi.fn()
     const requestExecutor = vi.fn(async (method: string) => {
       if (method === 'runtime.tasks.running_count') return { runningCount: 0 }
-      if (method === 'executor.codex_home.status') return { shouldPromptMigration: true }
+      if (method === 'executor.codex_home.status') return home
       if (method === 'runtime.codex.rate_limits.read') {
         throw new Error('rate limits must not initialize Codex')
       }

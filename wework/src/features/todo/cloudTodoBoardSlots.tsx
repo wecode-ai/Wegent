@@ -759,6 +759,7 @@ export function createCloudTodoBoardSlots(
               }}
               onMarkRead={isMyTasksBoard ? markTaskBoardItemRead : undefined}
               onLoadRuntimeGoal={loadBoardTaskRuntimeGoal}
+              projectChatClient={workspaceActive ? services.projectChatClient : undefined}
               getRuntimeTranscript={
                 workspaceActive ? services.runtimeWorkApi?.getRuntimeTranscript : undefined
               }

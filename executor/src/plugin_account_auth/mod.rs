@@ -28,6 +28,8 @@ pub use gateway::{ConnectionMetadata, NativeAuthGateway};
 pub use revocation::revoke_pending;
 
 pub const MAX_FRAME_BYTES: usize = 65_536;
+pub(crate) const DINGTALK_SOURCE_IMAGE_COMMAND: &str = "download-source-image";
+pub(crate) const MAX_DINGTALK_SOURCE_IMAGE_BYTES: usize = 8 * 1024 * 1024;
 const E2E_RECONCILE_MARKER_ENV: &str = "WEWORK_E2E_PLUGIN_ACCOUNT_RECONCILE_MARKER";
 const E2E_RETRY_SIGNAL_ENV: &str = "WEWORK_E2E_PLUGIN_ACCOUNT_RETRY_SIGNAL";
 
@@ -315,6 +317,26 @@ impl NativeAdapter {
         working_directory: Option<&Path>,
         timeout: Duration,
     ) -> Result<Vec<u8>, AuthError> {
+        self.run_with_output_limit(
+            interpreter,
+            credential,
+            arguments,
+            working_directory,
+            timeout,
+            process::MAX_STDOUT_BYTES,
+        )
+        .await
+    }
+
+    async fn run_with_output_limit(
+        &self,
+        interpreter: &Path,
+        credential: Credential,
+        arguments: &[String],
+        working_directory: Option<&Path>,
+        timeout: Duration,
+        output_limit: u64,
+    ) -> Result<Vec<u8>, AuthError> {
         if arguments.is_empty() {
             return Err(AuthError("plugin_auth_invalid_command"));
         }
@@ -325,13 +347,14 @@ impl NativeAdapter {
         self.validate_credential(&frame["credential"])?;
         let mut argv = vec!["run".to_owned()];
         argv.extend_from_slice(arguments);
-        Ok(process::invoke(
+        Ok(process::invoke_with_output_limit(
             self,
             interpreter,
             &argv,
             Some(frame),
             working_directory,
             timeout,
+            output_limit,
         )
         .await?
         .stdout)

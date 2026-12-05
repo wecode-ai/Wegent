@@ -49,6 +49,7 @@ export interface SharedIssueDetailTaskBinding {
 export interface SharedIssueDetailTaskExecutionState {
   status: ExecutionDisplayStatus;
   queuePosition?: number | null;
+  waitingForUserInput?: boolean;
 }
 
 export interface SharedIssueDetailCollaborator {

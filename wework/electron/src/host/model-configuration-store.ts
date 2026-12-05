@@ -11,12 +11,15 @@ import {
   type ModelProvider,
   type ResolvedProviderModel,
 } from './model-configuration-schema.js'
+import { HostCapabilityError } from './capability-router.js'
 import type { SecureValueStore } from './secure-value-store.js'
 import { findConfiguredLocalModelProviderProfile } from '../shared/model-provider-profiles.js'
 
 const EMPTY_FILE =
   '# WeWork local model connections. Cloud models are managed separately.\nversion: 1\nproviders: []\n'
 const LAST_GOOD_KEY = 'wework-models.last-good'
+const CREDENTIAL_STORAGE_ERROR =
+  'OS credential storage is unavailable. Restore access in your operating system, then reload the model settings.'
 
 interface LoadedConfiguration {
   path: string
@@ -279,6 +282,9 @@ export class ModelConfigurationStore {
   }
 
   private configurationError(error: unknown): string {
+    if (error instanceof HostCapabilityError && error.code === 'secure_storage_unavailable') {
+      return CREDENTIAL_STORAGE_ERROR
+    }
     return error instanceof Error && error.message.startsWith('model.yml')
       ? error.message
       : 'model.yml could not be read; choose or repair the file, then reload'
@@ -354,7 +360,13 @@ export class ModelConfigurationStore {
   async save(expectedRevision: string, providers: unknown): Promise<ModelConfigurationSnapshot> {
     return this.serial(async () => {
       this.requireWritable()
-      if (this.lastError) throw new Error('Fix and reload model.yml before saving')
+      if (this.lastError) {
+        throw new Error(
+          this.lastError === CREDENTIAL_STORAGE_ERROR
+            ? this.lastError
+            : 'Fix and reload model.yml before saving'
+        )
+      }
       const path = await this.boundPath()
       const current = await this.load(
         path,

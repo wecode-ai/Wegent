@@ -165,9 +165,12 @@ export function createProvider() {
       )
       const hasMore = page.hasMore && !reachedStart
       if (state.includeImages) {
+        const originals = new Map()
+        for (const message of page.messages) {
+          if (!originals.has(message.messageId)) originals.set(message.messageId, message)
+        }
         for (const item of items) {
-          const original = page.messages.find(message => message.messageId === item.id)
-          item.images = await readImages(ctx, source, original, readTool)
+          item.images = await readImages(ctx, source, originals.get(item.id), readTool)
         }
       }
       const time = hasMore ? nextNativeTime(page, state) : undefined
