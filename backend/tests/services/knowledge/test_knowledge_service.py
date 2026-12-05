@@ -485,6 +485,7 @@ class TestKnowledgeServiceUpdateDocumentContent:
         staged = MagicMock(parse_error=None)
         staged.body.storage_key = "new"
         staged.body.storage_backend = "s3"
+        cleanup_state = []
 
         with (
             patch.object(KnowledgeService, "get_document", return_value=document),
@@ -502,8 +503,9 @@ class TestKnowledgeServiceUpdateDocumentContent:
             prepare.side_effect = stage_before_lock
 
             def cleanup_after_commit(**kwargs):
-                db.commit.assert_called()
-                assert document.converted_attachment_id is None
+                cleanup_state.append(
+                    (db.commit.called, document.converted_attachment_id)
+                )
                 if isinstance(cleanup_outcome, Exception):
                     raise cleanup_outcome
                 return cleanup_outcome
@@ -527,6 +529,9 @@ class TestKnowledgeServiceUpdateDocumentContent:
         assert document.converted_attachment_id is None
         if cleanup_outcome is not None:
             cleanup.assert_called_once_with(db=db, context_id=999, user_id=99)
+            assert cleanup_state == [(True, None)]
+        else:
+            assert cleanup_state == []
 
     @pytest.mark.parametrize(
         "source_type, extension", [("file", ".pdf"), ("external", ".md")]

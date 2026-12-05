@@ -394,6 +394,9 @@ def _load_document_row(document_id: int) -> dict[str, Any]:
                 if document.converted_attachment_id is not None
                 else None
             ),
+            "multimodal_analysis_prompt": (document.source_config or {}).get(
+                "multimodal_analysis_prompt"
+            ),
             "index_generation": int(document.index_generation),
             "index_status": (
                 document.index_status.value

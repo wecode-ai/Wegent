@@ -15,7 +15,7 @@ from sqlalchemy.orm import Session
 from app.core.config import settings
 from app.models.knowledge import DocumentIndexStatus, KnowledgeDocument
 from app.services.knowledge.index_state_machine import mark_document_index_succeeded
-from app.services.rag.remote_gateway import RemoteIndexWaitInterrupted
+from app.services.rag.remote_gateway import RemoteRagGateway, RemoteRagGatewayError
 from app.tasks.knowledge_tasks import (
     LateIndexCleanupError,
     _build_stale_processing_error,
@@ -261,13 +261,15 @@ def test_index_document_task_marks_skip_result_as_failed():
 @pytest.mark.parametrize(
     "interruption",
     [
-        RemoteIndexWaitInterrupted("Runtime index result is pending"),
-        SoftTimeLimitExceeded(),
+        "transport",
+        "soft_limit_during_wait",
+        "soft_limit_during_request_build",
+        "soft_limit_during_preparation",
     ],
 )
-def test_index_document_task_keeps_current_generation_after_interruption(
+def test_index_document_task_only_waits_for_a_possible_callback(
     test_db: Session,
-    interruption: Exception,
+    interruption: str,
 ) -> None:
     task_kwargs = _task_kwargs()
     document = KnowledgeDocument(
@@ -281,6 +283,29 @@ def test_index_document_task_keeps_current_generation_after_interruption(
     test_db.add(document)
     test_db.commit()
     task_kwargs["document_id"] = document.id
+
+    before_submission = interruption in {
+        "soft_limit_during_preparation",
+        "soft_limit_during_request_build",
+    }
+    gateway = RemoteRagGateway()
+    post_error = (
+        RemoteRagGatewayError("connection lost", code="remote_transport_error")
+        if interruption == "transport"
+        else SoftTimeLimitExceeded()
+    )
+    preparation = SimpleNamespace(
+        gateway=gateway,
+        runtime_spec=SimpleNamespace(
+            attempt=object(),
+            source=SimpleNamespace(source_type="attachment", attachment_id=2),
+            knowledge_base_id=1,
+            document_id=document.id,
+        ),
+        delete_spec=None,
+        kb_info=SimpleNamespace(index_owner_user_id=3),
+        skip_result=None,
+    )
     with (
         _task_request_context(retries=0),
         patch(
@@ -290,21 +315,45 @@ def test_index_document_task_keeps_current_generation_after_interruption(
         patch(
             "app.tasks.knowledge_tasks.SessionLocal", return_value=nullcontext(test_db)
         ),
+        patch("app.services.knowledge.indexing.SessionLocal"),
         patch(
-            "app.services.knowledge.indexing.run_document_indexing",
-            side_effect=interruption,
-        ) as remote,
+            "app.services.knowledge.indexing._prepare_indexing_runtime",
+            return_value=preparation,
+            side_effect=(
+                SoftTimeLimitExceeded()
+                if interruption == "soft_limit_during_preparation"
+                else None
+            ),
+        ),
+        patch(
+            "app.services.rag.remote_gateway._build_remote_index_request",
+            side_effect=(
+                SoftTimeLimitExceeded()
+                if interruption == "soft_limit_during_request_build"
+                else None
+            ),
+        ),
+        patch.object(gateway, "_post_model", side_effect=post_error) as post,
     ):
-        result = index_document_task.run(**task_kwargs)
-        redelivery = index_document_task.run(**task_kwargs)
+        if before_submission:
+            with pytest.raises(SoftTimeLimitExceeded):
+                index_document_task.run(**task_kwargs)
+        else:
+            result = index_document_task.run(**task_kwargs)
+            redelivery = index_document_task.run(**task_kwargs)
+            assert result["status"] == "pending"
+            assert result["reason"] == "runtime_wait_interrupted"
+            assert redelivery["status"] == "skipped"
+            assert redelivery["reason"] == "already_in_progress"
+
     test_db.refresh(document)
-    assert result["status"] == "pending"
-    assert result["reason"] == "runtime_wait_interrupted"
-    assert redelivery["status"] == "skipped"
-    assert redelivery["reason"] == "already_in_progress"
-    assert document.index_status == DocumentIndexStatus.INDEXING
     assert document.index_generation == task_kwargs["index_generation"]
-    remote.assert_called_once()
+    if before_submission:
+        assert document.index_status == DocumentIndexStatus.FAILED
+        post.assert_not_awaited()
+    else:
+        assert document.index_status == DocumentIndexStatus.INDEXING
+        post.assert_awaited_once()
 
 
 def test_index_document_task_compensates_a_late_index_after_a_failed_write():

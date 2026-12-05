@@ -7,6 +7,7 @@ from __future__ import annotations
 from typing import Any
 
 import httpx
+from celery.exceptions import SoftTimeLimitExceeded
 from pydantic import ValidationError
 from sqlalchemy.orm import Session
 
@@ -59,6 +60,10 @@ class RemoteRagGatewayError(RuntimeError):
         self.retryable = retryable
         self.status_code = status_code
         self.details = details
+
+
+class RemoteIndexPreparationTimedOut(SoftTimeLimitExceeded):
+    """The Backend ran out of time before submitting the index request."""
 
 
 class RemoteIndexWaitInterrupted(RemoteRagGatewayError):
@@ -158,7 +163,12 @@ class RemoteRagGateway:
         if spec.source.source_type != "attachment" or spec.source.attachment_id is None:
             raise ValueError("RemoteRagGateway only supports attachment sources")
 
-        payload = _build_remote_index_request(spec, db=db)
+        try:
+            payload = _build_remote_index_request(spec, db=db)
+        except SoftTimeLimitExceeded as exc:
+            raise RemoteIndexPreparationTimedOut(
+                "Runtime request preparation timeout"
+            ) from exc
         try:
             return await report_index_execution(
                 execution_mode="remote",

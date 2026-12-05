@@ -46,7 +46,10 @@ from app.services.knowledge.splitter_config import (
     serialize_splitter_config,
 )
 from app.services.rag.gateway_factory import get_rag_gateway
-from app.services.rag.remote_gateway import RemoteIndexWaitInterrupted
+from app.services.rag.remote_gateway import (
+    RemoteIndexPreparationTimedOut,
+    RemoteIndexWaitInterrupted,
+)
 from app.services.rag.runtime_resolver import RagRuntimeResolver
 from shared.models import RemoteIndexAttempt, RemoteIndexSummary
 from shared.telemetry import add_span_event
@@ -396,6 +399,7 @@ def _run_indexing_gateway_calls(
     embedding_model_namespace: str,
 ) -> dict:
     loop = asyncio.new_event_loop()
+    runtime_call_started = False
     # Do NOT call asyncio.set_event_loop — that would overwrite the thread-local
     # loop with one we are about to close, breaking any subsequent async work on
     # this thread (e.g. the next Celery task in a thread-pool worker).
@@ -462,6 +466,7 @@ def _run_indexing_gateway_calls(
                 "embedding_model_namespace": embedding_model_namespace,
             },
         )
+        runtime_call_started = True
         result = loop.run_until_complete(gateway.index_document(runtime_spec, db=None))
         logger.info(
             "[Indexing] gateway index_document returned: status=%s indexed_count=%s index_name=%s",
@@ -470,12 +475,16 @@ def _run_indexing_gateway_calls(
             result.get("index_name"),
         )
         return result
-    except SoftTimeLimitExceeded:
+    except RemoteIndexPreparationTimedOut:
+        raise
+    except SoftTimeLimitExceeded as exc:
         pending = asyncio.all_tasks(loop)
         for task in pending:
             task.cancel()
         if pending:
             loop.run_until_complete(asyncio.gather(*pending, return_exceptions=True))
+        if runtime_call_started and runtime_spec.attempt is not None:
+            raise RemoteIndexWaitInterrupted("Runtime index result is pending") from exc
         raise
     finally:
         loop.run_until_complete(loop.shutdown_asyncgens())

@@ -18,7 +18,7 @@ import logging
 from typing import Optional
 
 from celery import Task
-from celery.exceptions import Retry, SoftTimeLimitExceeded
+from celery.exceptions import Retry
 from redis.exceptions import RedisError
 
 from app.core.cache import cache_manager
@@ -531,7 +531,7 @@ def index_document_task(
             # must reach Celery instead of being read as an indexing failure and
             # running the removal a second time.
             raise
-        except (RemoteIndexWaitInterrupted, SoftTimeLimitExceeded):
+        except RemoteIndexWaitInterrupted:
             logger.info(
                 "Runtime index callback pending: task_id=%s document_id=%s generation=%s",
                 task_id,
