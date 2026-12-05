@@ -599,7 +599,9 @@ def test_publication_rejects_foreign_or_missing_source_identity(
     assert test_db.query(ProjectChatMessage).filter_by(sender_type="agent").count() == 0
 
 
-def test_publication_continues_after_assignment_is_removed(test_db, test_user, scope):
+def test_publication_continues_after_assignment_is_removed(
+    test_db, test_user, scope, monkeypatch
+):
     project, issue, _, _, identity = scope
     assigned = loop_item_service.assign(
         test_db,
@@ -625,6 +627,14 @@ def test_publication_continues_after_assignment_is_removed(test_db, test_user, s
         item_id=issue.id,
         user_id=test_user.id,
         values=LoopItemUpdate(version=issue.version, assignee_user_id=None),
+    )
+
+    def unexpected_assignment_lookup(*args, **kwargs):
+        pytest.fail("An ordinary reply should not load the assignment history")
+
+    monkeypatch.setattr(
+        "app.services.project_chat.stand_in_replies.human_task_bindings",
+        unexpected_assignment_lookup,
     )
     late = publish(
         test_db,
