@@ -78,27 +78,37 @@ export function requestNewChatComposerFocus(workspaceTabId?: string) {
   })
 }
 
-export function requestWorkbenchComposerFocus(scopeKey: string) {
+export function requestWorkbenchComposerFocus(
+  scopeKey: string,
+  { retryUntilMounted = true }: { retryUntilMounted?: boolean } = {}
+) {
+  const previous = getPendingWorkbenchComposerFocus()
+  if (!retryUntilMounted && previous?.scopeKey === scopeKey) {
+    dispatchPendingWorkbenchComposerFocusRequest()
+    return
+  }
   const pending: PendingWorkbenchComposerFocus = {
     scopeKey,
     consumers: new Set<symbol>(),
     expiresAt: Date.now() + WORKBENCH_COMPOSER_FOCUS_TTL_MS,
   }
   pendingWorkbenchComposerFocus = pending
-  dispatchUntilWorkbenchComposerFocusConsumed(pending)
-}
-
-export function dispatchWorkbenchComposerFocusRequest(scopeKey: string) {
-  window.dispatchEvent(
-    new CustomEvent<WorkbenchComposerFocusDetail>(WORKBENCH_COMPOSER_FOCUS_EVENT, {
-      detail: { scopeKey },
-    })
-  )
+  if (retryUntilMounted) {
+    dispatchUntilWorkbenchComposerFocusConsumed(pending)
+  } else {
+    dispatchPendingWorkbenchComposerFocusRequest()
+    if (pendingWorkbenchComposerFocus === pending) pendingWorkbenchComposerFocus = previous
+  }
 }
 
 export function dispatchPendingWorkbenchComposerFocusRequest() {
   const pending = getPendingWorkbenchComposerFocus()
-  if (pending) dispatchWorkbenchComposerFocusRequest(pending.scopeKey)
+  if (!pending) return
+  window.dispatchEvent(
+    new CustomEvent<WorkbenchComposerFocusDetail>(WORKBENCH_COMPOSER_FOCUS_EVENT, {
+      detail: { scopeKey: pending.scopeKey },
+    })
+  )
 }
 
 export function consumeWorkbenchComposerFocusRequest(scopeKey: string, consumerId: symbol) {

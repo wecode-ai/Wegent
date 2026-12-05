@@ -662,6 +662,7 @@ export function createPaneSubmissionCommands(sessionOwner: PaneCommandContext) {
         primaryError =
           error instanceof Error ? error.message : i18n.t('workbench.project_chat_send_failed')
       } finally {
+        // Rejected launches can leave a failed optimistic row without creating an executor task.
         if (!sent && primaryAddress) options.onRuntimeTaskCreationAbandoned?.(primaryAddress)
       }
       if (parallelLaunches.length) {

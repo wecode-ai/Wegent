@@ -11,7 +11,7 @@ import { track } from '@/telemetry/client'
 import { buildRuntimeTaskRoute, navigateTo, parseRuntimeTaskRoute } from '@/lib/navigation'
 import { runtimeProjectToProject, runtimeProjectUiId } from '@/lib/runtime-project'
 import { getErrorMessage } from '@/lib/error-message'
-import { dispatchWorkbenchComposerFocusRequest } from '@/lib/workbenchComposerFocus'
+import { requestWorkbenchComposerFocus } from '@/lib/workbenchComposerFocus'
 import { logRuntimeTaskCreateStage } from '@/lib/runtime-create-diagnostics'
 import type {
   RuntimeTaskSummary,
@@ -232,7 +232,9 @@ export function useWorkbenchRuntimeTasks({
       if (reopeningCurrentTask) {
         window.requestAnimationFrame(() => {
           if (isHeld() && isCurrentRuntimeTask(address)) {
-            dispatchWorkbenchComposerFocusRequest(getRuntimeTaskChatScopeKey(address))
+            requestWorkbenchComposerFocus(getRuntimeTaskChatScopeKey(address), {
+              retryUntilMounted: false,
+            })
           }
         })
       }

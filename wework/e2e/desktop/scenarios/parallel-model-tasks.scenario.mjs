@@ -13,8 +13,9 @@ import {
   waitForCompletedRuntimeTaskThread,
 } from '../modules/runtime-task-evidence.mjs'
 import { waitForWorkbenchDebugState } from '../modules/workspace-flows.mjs'
-import { DEFAULT_MODEL_ID, selectE2EModel } from '../modules/shared.mjs'
+import { selectE2EModel } from '../modules/shared.mjs'
 
+const PRIMARY_MODEL_ID = 'gpt-5.6-terra'
 const SECOND_MODEL_ID = 'gpt-6.1-sol'
 const FIRST_PROMPT = 'Compare models in parallel for the desktop test.'
 const SECOND_FOLLOW_UP = 'Continue only the second model task.'
@@ -82,12 +83,6 @@ export function createDesktopScenario({ captureScreenshot, uiTimeoutMs }) {
         timeoutMs: uiTimeoutMs,
       })
       await selectE2EModel(control)
-      await control.command('clickWhenEnabled', testId('permission-mode-menu-button'), {
-        timeoutMs: uiTimeoutMs,
-      })
-      await control.command('clickWhenEnabled', testId('permission-mode-read-only'), {
-        timeoutMs: uiTimeoutMs,
-      })
 
       const picker = testId('model-selector-button')
       const alternateModel = testId(`workbench-parallel-model-${SECOND_MODEL_ID}`)
@@ -120,9 +115,22 @@ export function createDesktopScenario({ captureScreenshot, uiTimeoutMs }) {
         visible: true,
         timeoutMs: uiTimeoutMs,
       })
+      const primaryOption = testId(`model-option-${PRIMARY_MODEL_ID}`)
+      await control.command('clickWhenEnabled', primaryOption, {
+        visible: true,
+        timeoutMs: uiTimeoutMs,
+      })
       assert.match(await control.command('getText', picker), /2 (?:个模型|models)/)
       await captureScreenshot(control, 'parallel-models-02-primary-settings.png', 'body')
       await control.command('clickWhenEnabled', modeToggle, { timeoutMs: uiTimeoutMs })
+      await control.command(
+        'waitFor',
+        `${testId(`workbench-parallel-model-${PRIMARY_MODEL_ID}`)}[aria-checked="true"]`,
+        {
+          visible: true,
+          timeoutMs: uiTimeoutMs,
+        }
+      )
       await control.command('waitFor', `${alternateModel}[aria-checked="true"]`, {
         visible: true,
         timeoutMs: uiTimeoutMs,
@@ -140,6 +148,13 @@ export function createDesktopScenario({ captureScreenshot, uiTimeoutMs }) {
       })
       await control.command('press', alternateModel, { key: 'Escape' })
       await control.command('waitFor', alternateModel, { visible: false, timeoutMs: uiTimeoutMs })
+
+      await control.command('clickWhenEnabled', testId('permission-mode-menu-button'), {
+        timeoutMs: uiTimeoutMs,
+      })
+      await control.command('clickWhenEnabled', testId('permission-mode-read-only'), {
+        timeoutMs: uiTimeoutMs,
+      })
 
       // A single submission creates two task panes with separate persisted Codex threads.
       await control.command('fill', composer, { value: FIRST_PROMPT })
@@ -164,13 +179,13 @@ export function createDesktopScenario({ captureScreenshot, uiTimeoutMs }) {
       const left = `${split} ${primaryHost}`
       const right = `${split} ${paneHost}:not(${primaryHost})`
       await Promise.all([
-        waitForReply(control, left, FIRST_PROMPT, DEFAULT_MODEL_ID),
+        waitForReply(control, left, FIRST_PROMPT, PRIMARY_MODEL_ID),
         waitForReply(control, right, FIRST_PROMPT, SECOND_MODEL_ID),
       ])
       assert.equal(Number(await control.command('getElementCount', `${split} ${paneHost}`)), 2)
       assert.deepEqual(
         requestsByPrompt.get(FIRST_PROMPT)?.toSorted(),
-        [DEFAULT_MODEL_ID, SECOND_MODEL_ID].toSorted()
+        [PRIMARY_MODEL_ID, SECOND_MODEL_ID].toSorted()
       )
       const rightKey = await control.command('getAttribute', right, {
         value: 'data-workbench-pane-host',
@@ -178,7 +193,7 @@ export function createDesktopScenario({ captureScreenshot, uiTimeoutMs }) {
       const [, rightDeviceId, rightId] = rightKey.split(':')
       assert.ok(leftId && rightId && leftId !== rightId)
       for (const [taskId, modelLabel] of [
-        [leftId, 'Luna'],
+        [leftId, 'Terra'],
         [rightId, '6.1 Sol'],
       ]) {
         await control.command('waitFor', testId(`runtime-local-task-split-model-${taskId}`), {
@@ -215,8 +230,8 @@ export function createDesktopScenario({ captureScreenshot, uiTimeoutMs }) {
       )
       await captureScreenshot(control, 'parallel-models-04-independent-follow-up.png', 'body')
 
-      await control.command('hover', taskRow(rightId))
-      const archive = testId(`runtime-local-task-archive-${rightId}`)
+      await control.command('contextMenu', taskRow(rightId))
+      const archive = testId(`runtime-local-task-menu-archive-${rightId}`)
       await control.command('waitFor', archive, { visible: true, timeoutMs: uiTimeoutMs })
       await captureScreenshot(control, 'parallel-models-04-archive-action.png', 'body')
       await control.command('clickWhenEnabled', archive, {
@@ -234,8 +249,8 @@ export function createDesktopScenario({ captureScreenshot, uiTimeoutMs }) {
       await control.command('clickWhenEnabled', taskRow(leftId), { timeoutMs: uiTimeoutMs })
       const survivingPane = `[data-workbench-pane-host$=":${leftId}"]`
       await submit(control, survivingPane, FIRST_FOLLOW_UP)
-      await waitForReply(control, survivingPane, FIRST_FOLLOW_UP, DEFAULT_MODEL_ID)
-      assert.deepEqual(requestsByPrompt.get(FIRST_FOLLOW_UP), [DEFAULT_MODEL_ID])
+      await waitForReply(control, survivingPane, FIRST_FOLLOW_UP, PRIMARY_MODEL_ID)
+      assert.deepEqual(requestsByPrompt.get(FIRST_FOLLOW_UP), [PRIMARY_MODEL_ID])
       assert.equal(
         await waitForCompletedRuntimeTaskThread(control, leftId, MODEL_RESPONSE_TIMEOUT_MS),
         leftThread
@@ -248,6 +263,7 @@ export function createDesktopScenario({ captureScreenshot, uiTimeoutMs }) {
         visible: true,
         timeoutMs: uiTimeoutMs,
       })
+      await captureScreenshot(control, 'parallel-models-06-archived-list.png', 'body')
     },
   }
 }
