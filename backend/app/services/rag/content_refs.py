@@ -64,9 +64,12 @@ def build_content_ref_for_attachment(
         expires_delta_seconds=expires_delta_seconds,
     )
     base_url = settings.BACKEND_INTERNAL_URL.rstrip("/")
+    api_prefix = settings.API_PREFIX
+    if not base_url.endswith(api_prefix):
+        base_url = f"{base_url}{api_prefix}"
     return BackendAttachmentStreamContentRef(
         kind="backend_attachment_stream",
-        url=f"{base_url}{settings.API_PREFIX}/internal/rag/content/{attachment_id}",
+        url=f"{base_url}/internal/rag/content/{attachment_id}",
         auth_token=auth_token,
         expires_at=expires_at,
     )

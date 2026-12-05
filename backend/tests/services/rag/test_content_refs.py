@@ -4,6 +4,8 @@
 
 from unittest.mock import patch
 
+import pytest
+
 from app.models.subtask_context import ContextStatus, ContextType, SubtaskContext
 from app.services.rag.content_refs import build_content_ref_for_attachment
 
@@ -30,8 +32,26 @@ def _create_attachment_context(test_db, attachment_id: int = 101) -> SubtaskCont
     return context
 
 
-def test_build_content_ref_for_attachment_returns_backend_stream_ref(test_db) -> None:
+@pytest.mark.parametrize(
+    ("base_url", "api_prefix", "expected_api_url"),
+    [
+        ("https://backend.example.com", "/api", "https://backend.example.com/api"),
+        ("https://backend.example.com/api", "/api", "https://backend.example.com/api"),
+        (
+            "https://backend.example.com/gateway/custom-api/",
+            "/custom-api",
+            "https://backend.example.com/gateway/custom-api",
+        ),
+    ],
+)
+def test_build_content_ref_for_attachment_returns_backend_stream_ref(
+    test_db, monkeypatch, base_url: str, api_prefix: str, expected_api_url: str
+) -> None:
     context = _create_attachment_context(test_db)
+    monkeypatch.setattr(
+        "app.services.rag.content_refs.settings.BACKEND_INTERNAL_URL", base_url
+    )
+    monkeypatch.setattr("app.services.rag.content_refs.settings.API_PREFIX", api_prefix)
 
     content_ref = build_content_ref_for_attachment(
         db=test_db,
@@ -39,7 +59,7 @@ def test_build_content_ref_for_attachment_returns_backend_stream_ref(test_db) ->
     )
 
     assert content_ref.kind == "backend_attachment_stream"
-    assert content_ref.url.endswith(f"/api/internal/rag/content/{context.id}")
+    assert content_ref.url == f"{expected_api_url}/internal/rag/content/{context.id}"
     assert content_ref.auth_token
 
 
