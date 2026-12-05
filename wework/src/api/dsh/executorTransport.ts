@@ -447,73 +447,77 @@ function connectDshExecutorEventStream(
     const nextSource = new EventSource(
       `${EXECUTOR_BASE_PATH}/events?after=${encodeURIComponent(String(cursor))}&replay=${
         connected ? '1' : '0'
-      }`
+      }&batch=1`
     )
     source = nextSource
     nextSource.onopen = () => {
       if (source === nextSource) connected = true
     }
-    nextSource.onmessage = message => {
-      if (source !== nextSource) return
-      const parseStartedAt = import.meta.env.VITE_WEWORK_E2E === 'true' ? performance.now() : 0
-      let event: DshExecutorEventEnvelope
-      try {
-        event = JSON.parse(message.data) as DshExecutorEventEnvelope
-      } catch (error) {
-        console.error('[Wework] Executor event frame is not valid JSON', {
-          bytes: message.data.length,
-          error,
-        })
-        nextSource.close()
-        source = null
-        scheduleReconnect()
-        return
-      }
-      if (
-        event.protocolVersion !== 1 ||
-        !Number.isSafeInteger(event.sequence) ||
-        typeof event.event !== 'string'
-      ) {
-        console.error('[Wework] Executor event frame has an invalid envelope')
-        nextSource.close()
-        source = null
-        scheduleReconnect()
-        return
-      }
-      if (event.sequence <= cursor) return
-      if (import.meta.env.VITE_WEWORK_E2E === 'true' && performance.now() - parseStartedAt >= 50)
-        logRuntimeTaskCreateStage('executor-slow-event-parse', {
-          event: event.event,
-          sequence: event.sequence,
-          durationMs: performance.now() - parseStartedAt,
-          bytes: message.data.length,
-        })
-      cursor = event.sequence
-      reconnectDelayMs = INITIAL_RECONNECT_DELAY_MS
-      if (event.event === 'executor.stream.cursor') return
-      const throughSubscriber = lastExecutorEventSubscriber
-      try {
-        if (import.meta.env.MODE === 'e2e' || import.meta.env.VITE_WEWORK_E2E === 'true') {
-          deliverRuntimeTransport('event', event.event, event, () =>
-            enqueue(event, throughSubscriber)
-          )
-        } else {
-          enqueue(event, throughSubscriber)
-        }
-      } catch (error) {
-        console.error('[Wework] Executor event listener failed', {
-          event: event.event,
-          sequence: event.sequence,
-          error,
-        })
-      }
-    }
-    nextSource.onerror = () => {
+    const reconnectSource = () => {
       if (source !== nextSource) return
       nextSource.close()
       source = null
       scheduleReconnect()
     }
+    nextSource.onmessage = message => {
+      if (source !== nextSource) return
+      const parseStartedAt = import.meta.env.VITE_WEWORK_E2E === 'true' ? performance.now() : 0
+      let frame: DshExecutorEventEnvelope | DshExecutorEventEnvelope[]
+      try {
+        frame = JSON.parse(message.data)
+      } catch (error) {
+        console.error('[Wework] Executor event frame is not valid JSON', {
+          bytes: message.data.length,
+          error,
+        })
+        reconnectSource()
+        return
+      }
+      const events = Array.isArray(frame) ? frame : [frame]
+      let parseDurationMs =
+        import.meta.env.VITE_WEWORK_E2E === 'true' ? performance.now() - parseStartedAt : 0
+      const throughSubscriber = lastExecutorEventSubscriber
+      for (const event of events) {
+        if (
+          event?.protocolVersion !== 1 ||
+          !Number.isSafeInteger(event.sequence) ||
+          typeof event.event !== 'string'
+        ) {
+          console.error('[Wework] Executor event frame has an invalid envelope')
+          reconnectSource()
+          return
+        }
+        if (event.sequence <= cursor) continue
+        if (parseDurationMs >= 50) {
+          logRuntimeTaskCreateStage('executor-slow-event-parse', {
+            event: event.event,
+            sequence: event.sequence,
+            durationMs: parseDurationMs,
+            bytes: message.data.length,
+          })
+          parseDurationMs = 0
+        }
+        cursor = event.sequence
+        reconnectDelayMs = INITIAL_RECONNECT_DELAY_MS
+        if (event.event === 'executor.stream.cursor') continue
+        try {
+          if (import.meta.env.MODE === 'e2e' || import.meta.env.VITE_WEWORK_E2E === 'true') {
+            deliverRuntimeTransport('event', event.event, event, () =>
+              enqueue(event, throughSubscriber)
+            )
+          } else {
+            enqueue(event, throughSubscriber)
+          }
+        } catch (error) {
+          console.error('[Wework] Executor event listener failed', {
+            event: event.event,
+            sequence: event.sequence,
+            error,
+          })
+        }
+      }
+    }
+    nextSource.onerror = reconnectSource
   }
 
   const reconnect = () => {

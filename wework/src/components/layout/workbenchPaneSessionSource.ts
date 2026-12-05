@@ -590,7 +590,6 @@ export function createWorkbenchPaneSessionSource(
           separateTranscript &&
           streaming &&
           transcriptChanged &&
-          // The same snapshot was already checked before building the pane frame.
           (streamingTranscript?.messages !== messages || streamingTranscript.turns !== turns) &&
           isTranscriptOnlyStreamingUpdate(transcriptSnapshot, nextTranscript)
         if (transcriptChanged) {
@@ -616,13 +615,9 @@ export function createWorkbenchPaneSessionSource(
           }
         }
         transcriptSnapshot = nextTranscript
-        let paneChanged = false
-        if (!transcriptOnly) {
-          const next = createPaneSessionView(current, commands, search, attachmentCommands)
-          // A lifecycle notification can arrive after the same state was published with the transcript.
-          paneChanged = transcriptChanged || !isSamePaneSessionView(snapshot, next)
-          if (paneChanged) snapshot = next
-        }
+        const next = createPaneSessionView(current, commands, search, attachmentCommands)
+        const paneChanged = !isSamePaneSessionView(snapshot, next, transcriptOnly)
+        if (paneChanged) snapshot = next
         if (isActive()) diagnostics.observe(current)
         if (paneChanged) for (const listener of listeners) listener()
         if (transcriptChanged) for (const listener of transcriptListeners) listener()

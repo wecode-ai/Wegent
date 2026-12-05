@@ -86,6 +86,8 @@ The scenario seeds 156 conversations with history and issues 48 bundled-plugin s
 
 Each task-list request recomputes the visible tasks, their order, and their current state. Local IPC can reuse the compressed JSON response when subscription event histories are unchanged. Concurrent terminal transcript reads share reconciliation only when the device, conversation, Issue authorization scope, and execution outcome match.
 
+The desktop Renderer can receive complete Executor events from the same upstream read in one SSE message. It delivers events in order and advances the reconnect cursor for each event.
+
 ## Diagnosing Runtime Task Creation
 
 The frontend writes key task-creation stages to the persisted log with the `[Wework] Runtime task create diagnostic` prefix. This does not require Performance Diagnostics to be enabled. Records contain only the stage, task/device identifiers, model identifiers, elapsed time, and result; they do not contain message content, credentials, or model connection configuration.

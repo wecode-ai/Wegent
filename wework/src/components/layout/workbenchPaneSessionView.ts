@@ -173,10 +173,17 @@ export function createPaneSessionView(
 
 type PaneSessionView = ReturnType<typeof createPaneSessionView>
 
-export function isSamePaneSessionView(previous: PaneSessionView, next: PaneSessionView) {
+export function isSamePaneSessionView(
+  previous: PaneSessionView,
+  next: PaneSessionView,
+  transcriptOnly: boolean
+) {
   return (
-    equalExcept(previous, next, 'status') &&
-    equalExcept(previous.status, next.status, 'taskExecution') &&
+    (transcriptOnly
+      ? equalExcept(previous, next, 'status', 'messages', 'turns') &&
+        equalExcept(previous.status, next.status, 'taskExecution', 'activeAssistantMessage')
+      : equalExcept(previous, next, 'status') &&
+        equalExcept(previous.status, next.status, 'taskExecution')) &&
     equalExcept(previous.status.taskExecution, next.status.taskExecution)
   )
 }

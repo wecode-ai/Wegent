@@ -9,7 +9,10 @@ import {
   replaceRuntimeConversationSnapshot,
   runtimeConversationKey,
 } from '@/features/workbench/runtimeConversationCache'
-import { notifyRuntimeConversation } from '@/features/workbench/runtimeConversationCacheStore'
+import {
+  metadataByConversation,
+  notifyRuntimeConversation,
+} from '@/features/workbench/runtimeConversationCacheStore'
 import { resetRuntimeConversationQueueControllersForTests } from '@/features/workbench/runtimeConversationQueueController'
 import {
   RuntimeTaskLifecycleProvider,
@@ -356,7 +359,11 @@ async function renderSession(
 ) {
   const hook = renderHook(
     ({ currentRuntimeTask }) =>
-      useWorkbenchPaneSession({ currentRuntimeTask, debugSnapshotEnabled: false, separateTranscript }),
+      useWorkbenchPaneSession({
+        currentRuntimeTask,
+        debugSnapshotEnabled: false,
+        separateTranscript,
+      }),
     {
       initialProps: { currentRuntimeTask },
       wrapper: ({ children }: { children: ReactNode }) =>
@@ -418,11 +425,30 @@ test('publishes live text to the transcript without replacing the pane snapshot'
   )
   expect(result.current).toBe(pane)
 
+  const taskPlan = { plan: [{ step: 'Finish the response', status: 'inProgress' as const }] }
+  act(() => {
+    applyRuntimeConversationAction(address, {
+      type: 'assistant_chunk',
+      subtaskId: turnId,
+      itemId,
+      content: 'First and second and third',
+      contentMode: 'snapshot',
+    })
+    // Publish the plan and text in the same coalesced conversation notification.
+    metadataByConversation.set(runtimeConversationKey(address), {
+      goal: null,
+      taskPlan,
+      subagentStatuses: [],
+    })
+  })
+  await waitFor(() => expect(result.current.taskPlan).toBe(taskPlan))
+  expect(result.current.messages.at(-1)?.content).toBe('First and second and third')
+
   await act(async () => {
     applyRuntimeConversationAction(address, { type: 'assistant_done', subtaskId: turnId })
   })
   await waitFor(() => expect(result.current.messages.at(-1)?.status).toBe('done'))
-  expect(result.current.messages.at(-1)?.content).toBe('First and second')
+  expect(result.current.messages.at(-1)?.content).toBe('First and second and third')
 })
 
 function expectDraftPreserved(session: ReturnType<typeof useWorkbenchPaneSession>) {

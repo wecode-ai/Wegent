@@ -479,7 +479,7 @@ describe('DSH executor transport', () => {
     reconnectDshExecutorEvents()
     expect(sources).toHaveLength(2)
     expect(sources[0].closed).toBe(true)
-    expect(sources[1].url).toBe('/wework/executor/v1/events?after=1&replay=1')
+    expect(sources[1].url).toBe('/wework/executor/v1/events?after=1&replay=1&batch=1')
     emitExecutorEvent(sources[1].onmessage, eventEnvelope(1, 'response.created'))
     expect(listener).toHaveBeenCalledTimes(2)
     emitExecutorEvent(sources[1].onmessage, eventEnvelope(2, 'response.completed'))
@@ -488,7 +488,7 @@ describe('DSH executor transport', () => {
     unsubscribeSecond()
     expect(sources[1].closed).toBe(true)
     const unsubscribeFresh = subscribeDshExecutorEvents(listener)
-    expect(sources[2].url).toBe('/wework/executor/v1/events?after=0&replay=0')
+    expect(sources[2].url).toBe('/wework/executor/v1/events?after=0&replay=0&batch=1')
     unsubscribeSecond()
     expect(sources[2].closed).toBe(false)
     unsubscribeFresh()
@@ -532,7 +532,7 @@ describe('DSH executor transport', () => {
     const unsubscribe = subscribeDshExecutorEvents(listener)
 
     expect(sources).toHaveLength(1)
-    expect(sources[0].url).toBe('/wework/executor/v1/events?after=0&replay=0')
+    expect(sources[0].url).toBe('/wework/executor/v1/events?after=0&replay=0&batch=1')
     sources[0].onopen?.()
     sources[0].onmessage?.({
       data: JSON.stringify({
@@ -557,7 +557,7 @@ describe('DSH executor transport', () => {
 
     expect(sources).toHaveLength(2)
     expect(sources[0].closed).toBe(true)
-    expect(sources[1].url).toBe('/wework/executor/v1/events?after=7&replay=1')
+    expect(sources[1].url).toBe('/wework/executor/v1/events?after=7&replay=1&batch=1')
 
     sources[0].onmessage?.({
       data: JSON.stringify({
@@ -608,7 +608,7 @@ describe('DSH executor transport', () => {
     expect(sources).toHaveLength(1)
     vi.advanceTimersByTime(1)
     expect(sources).toHaveLength(2)
-    expect(sources[1].url).toBe('/wework/executor/v1/events?after=0&replay=1')
+    expect(sources[1].url).toBe('/wework/executor/v1/events?after=0&replay=1&batch=1')
 
     unsubscribe()
     consoleError.mockRestore()
@@ -636,12 +636,18 @@ describe('DSH executor transport', () => {
     const unsubscribe = subscribeDshExecutorEvents(listener)
 
     sources[0].onopen?.()
-    emitExecutorEvent(sources[0].onmessage, eventEnvelope(1, 'response.block.updated'))
-    emitExecutorEvent(sources[0].onmessage, eventEnvelope(2, 'response.completed'))
+    sources[0].onmessage?.({
+      data: JSON.stringify([
+        eventEnvelope(1, 'response.block.updated'),
+        eventEnvelope(1, 'response.block.updated'),
+        eventEnvelope(2, 'response.completed'),
+      ]),
+    } as MessageEvent)
     reconnectDshExecutorEvents()
 
     await vi.waitFor(() => expect(listener).toHaveBeenCalledTimes(2))
-    expect(sources[1].url).toBe('/wework/executor/v1/events?after=2&replay=1')
+    expect(listener.mock.calls.map(([event]) => event.sequence)).toEqual([1, 2])
+    expect(sources[1].url).toBe('/wework/executor/v1/events?after=2&replay=1&batch=1')
 
     unsubscribe()
     consoleError.mockRestore()
