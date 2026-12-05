@@ -148,6 +148,23 @@ export function createStandInAssignmentFirstReview(workspacePath) {
           `${label} first turn must not contain a human approval interaction`
         )
         assert.equal(await readFile(proofFile, 'utf8'), proofContents)
+        await until(
+          () =>
+            rpc('runtime.tasks.transcript', {
+              taskId: `stand-in-chat-${userId}-role-${roleId}`,
+              refresh: true,
+              limit: 20,
+            }),
+          value =>
+            value.messages?.some(
+              row =>
+                row.role === 'assistant' &&
+                row.content?.includes(`任务 ${binding.task_id}（done）：`) &&
+                row.content.includes(completion)
+            ),
+          modelResponseTimeoutMs,
+          `${label} assistant must report the reviewed Issue before its role is removed`
+        )
         return {
           deviceId,
           taskId: binding.task_id,
