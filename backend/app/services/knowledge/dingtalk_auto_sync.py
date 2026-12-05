@@ -159,11 +159,16 @@ def _index_timed_out(document: KnowledgeDocument) -> bool:
 def _is_unchanged(
     document: KnowledgeDocument, baseline: int | None, update_time: int | None
 ) -> bool:
-    """Whether the probe gives no evidence that an available copy changed.
+    """Whether the probe gives no reason to queue an automatic refresh.
 
-    A probe that reports no usable time is not evidence of change: an available
-    copy that already has a baseline keeps it, while a copy without one still
-    refreshes because only a refresh can establish that baseline.
+    An available copy with a baseline stays unchanged if the source timestamp
+    is missing or matches. An available copy without a baseline can refresh
+    to establish one.
+
+    After an indexing timeout, automatic refresh requires a confirmed source
+    change. Without an indexed baseline, the first usable timestamp is saved
+    as an observation for that generation. Only a later, different timestamp
+    triggers automatic refresh.
     """
     no_evidence_of_change = (
         baseline is not None if update_time is None else baseline == update_time
