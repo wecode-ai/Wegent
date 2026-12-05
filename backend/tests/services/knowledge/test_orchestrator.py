@@ -1834,121 +1834,26 @@ class TestKnowledgeOrchestrator:
         # original (20), so re-conversion is skipped for already-converted docs.
         assert mock_delay.call_args.kwargs["attachment_id"] == 77
 
-    def test_update_document_content_cleans_converted_attachment_on_success(
+    def test_update_document_content_schedules_the_committed_source_body(
         self, orchestrator, mock_db, mock_user
     ):
-        """converted_attachment_id is cleared unconditionally; on a successful
-        delete the orphan attachment is gone too."""
         document = SimpleNamespace(
-            id=1, kind_id=10, user_id=42, converted_attachment_id=999
+            id=1, kind_id=10, user_id=42, converted_attachment_id=None
         )
-        kb = SimpleNamespace(id=10)
-
         with (
-            patch("app.services.knowledge.orchestrator.KnowledgeService") as mock_svc,
-            patch.object(context_service, "delete_context") as mock_delete_context,
-            patch.object(orchestrator, "_schedule_indexing_celery") as mock_schedule,
+            patch("app.services.knowledge.orchestrator.KnowledgeService") as service,
+            patch.object(orchestrator, "_schedule_indexing_celery") as schedule,
         ):
-            mock_svc.update_document_content.return_value = document
-            mock_svc.get_knowledge_base.return_value = (kb, True)
-            mock_delete_context.return_value = True
-
+            service.update_document_content.return_value = document
+            service.get_knowledge_base.return_value = (SimpleNamespace(id=10), True)
             result = orchestrator.update_document_content(
                 db=mock_db,
                 user=mock_user,
                 document_id=1,
                 content="new content",
             )
-
         assert result["success"] is True
-        # Reference cleared so reindex uses the freshly-overwritten source
-        assert document.converted_attachment_id is None
-        mock_delete_context.assert_called_once_with(
-            db=mock_db, context_id=999, user_id=42
-        )
-        mock_db.commit.assert_called()
-        # The document handed to reindex carries no stale converted pointer
-        mock_schedule.assert_called_once()
-        assert (
-            mock_schedule.call_args.kwargs["document"].converted_attachment_id is None
-        )
-
-    def test_update_document_content_clears_reference_even_when_delete_returns_false(
-        self, orchestrator, mock_db, mock_user
-    ):
-        """Even when delete_context fails, the stale reference must be cleared so
-        the next reindex uses the freshly-overwritten source, not the old
-        converted Markdown (tmp/2.md P1). The leftover attachment is an orphan."""
-        document = SimpleNamespace(
-            id=1, kind_id=10, user_id=42, converted_attachment_id=999
-        )
-        kb = SimpleNamespace(id=10)
-
-        with (
-            patch("app.services.knowledge.orchestrator.KnowledgeService") as mock_svc,
-            patch.object(context_service, "delete_context") as mock_delete_context,
-            patch.object(orchestrator, "_schedule_indexing_celery") as mock_schedule,
-        ):
-            mock_svc.update_document_content.return_value = document
-            mock_svc.get_knowledge_base.return_value = (kb, True)
-            mock_delete_context.return_value = False  # physical delete failed
-
-            result = orchestrator.update_document_content(
-                db=mock_db,
-                user=mock_user,
-                document_id=1,
-                content="new content",
-            )
-
-        assert result["success"] is True
-        # Reference cleared unconditionally — reindex must not see the stale id
-        assert document.converted_attachment_id is None
-        mock_delete_context.assert_called_once_with(
-            db=mock_db, context_id=999, user_id=42
-        )
-        mock_schedule.assert_called_once()
-        assert (
-            mock_schedule.call_args.kwargs["document"].converted_attachment_id is None
-        )
-
-    def test_update_document_content_clears_reference_even_when_delete_raises_exception(
-        self, orchestrator, mock_db, mock_user
-    ):
-        """Even when delete_context raises an exception, the stale reference must
-        be cleared so the next reindex uses the freshly-overwritten source, not
-        the old converted Markdown (tmp/2.md P1, exception path). The leftover
-        attachment is an orphan."""
-        document = SimpleNamespace(
-            id=1, kind_id=10, user_id=42, converted_attachment_id=999
-        )
-        kb = SimpleNamespace(id=10)
-
-        with (
-            patch("app.services.knowledge.orchestrator.KnowledgeService") as mock_svc,
-            patch.object(context_service, "delete_context") as mock_delete_context,
-            patch.object(orchestrator, "_schedule_indexing_celery") as mock_schedule,
-        ):
-            mock_svc.update_document_content.return_value = document
-            mock_svc.get_knowledge_base.return_value = (kb, True)
-            mock_delete_context.side_effect = RuntimeError("storage unavailable")
-
-            result = orchestrator.update_document_content(
-                db=mock_db,
-                user=mock_user,
-                document_id=1,
-                content="new content",
-            )
-
-        assert result["success"] is True
-        # Reference cleared unconditionally — reindex must not see the stale id
-        assert document.converted_attachment_id is None
-        mock_delete_context.assert_called_once_with(
-            db=mock_db, context_id=999, user_id=42
-        )
-        mock_schedule.assert_called_once()
-        assert (
-            mock_schedule.call_args.kwargs["document"].converted_attachment_id is None
-        )
+        assert schedule.call_args.kwargs["document"].converted_attachment_id is None
 
     def test_reindex_document_returns_reason_specific_skip_message(
         self, orchestrator, mock_db, mock_user
@@ -1968,6 +1873,10 @@ class TestKnowledgeOrchestrator:
             mock_query.return_value.filter.return_value.first.return_value = (
                 mock_document
             )
+            locked_query = (
+                mock_query.return_value.filter.return_value.populate_existing.return_value
+            )
+            locked_query.with_for_update.return_value.first.return_value = mock_document
             with patch(
                 "app.services.knowledge.orchestrator.KnowledgeService.get_knowledge_base",
                 return_value=(mock_kb, True),
@@ -2017,6 +1926,10 @@ class TestKnowledgeOrchestrator:
             mock_query.return_value.filter.return_value.first.return_value = (
                 mock_document
             )
+            locked_query = (
+                mock_query.return_value.filter.return_value.populate_existing.return_value
+            )
+            locked_query.with_for_update.return_value.first.return_value = mock_document
             with patch(
                 "app.services.knowledge.orchestrator.KnowledgeService.get_knowledge_base",
                 return_value=(mock_kb, True),
@@ -2071,6 +1984,10 @@ class TestKnowledgeOrchestrator:
             mock_query.return_value.filter.return_value.first.return_value = (
                 mock_document
             )
+            locked_query = (
+                mock_query.return_value.filter.return_value.populate_existing.return_value
+            )
+            locked_query.with_for_update.return_value.first.return_value = mock_document
             with patch(
                 "app.services.knowledge.orchestrator.KnowledgeService.get_knowledge_base",
                 return_value=(mock_kb, True),

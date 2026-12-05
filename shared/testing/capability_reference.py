@@ -18,6 +18,7 @@ from sqlalchemy import (
     create_engine,
 )
 from sqlalchemy.orm import Session
+from sqlalchemy.pool import StaticPool
 
 from shared.models.db import Kind
 
@@ -36,7 +37,11 @@ def capability_reference_database(
     additional_tables: Sequence[Table] = (),
 ) -> Iterator[CapabilityReferenceDatabase]:
     """Create an isolated in-memory capability-reference database."""
-    engine = create_engine("sqlite:///:memory:")
+    engine = create_engine(
+        "sqlite:///:memory:",
+        poolclass=StaticPool,
+        connect_args={"check_same_thread": False},
+    )
     Kind.__table__.create(engine)
     for orm_table in additional_tables:
         orm_table.create(engine)

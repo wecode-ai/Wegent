@@ -129,6 +129,40 @@ class RemoteAuthorizedIndexResources(KnowledgeRuntimeProtocolModel):
     retriever: RemoteRetrievalResourceRef
 
 
+class RemoteIndexSummary(KnowledgeRuntimeProtocolModel):
+    user_id: int = Field(gt=0)
+    user_name: str
+
+
+class RemoteIndexAttempt(KnowledgeRuntimeProtocolModel):
+    generation: int = Field(ge=0)
+    cleanup_resources: RemoteAuthorizedIndexResources
+    store_chunks: bool = False
+    summary: RemoteIndexSummary | None = None
+
+
+class RemoteIndexSuccess(KnowledgeRuntimeProtocolModel):
+    status: Literal["success"] = "success"
+    indexed_count: int = Field(ge=0)
+    chunks_data: dict[str, Any] | None = None
+
+
+class RemoteIndexFailure(KnowledgeRuntimeProtocolModel):
+    status: Literal["failed"] = "failed"
+    error_code: str | None = None
+    error_model: str | None = None
+
+
+class RemoteIndexResult(KnowledgeRuntimeProtocolModel):
+    knowledge_base_id: int = Field(gt=0)
+    document_id: int = Field(gt=0)
+    generation: int = Field(ge=0)
+    result: Annotated[
+        RemoteIndexSuccess | RemoteIndexFailure, Field(discriminator="status")
+    ]
+    summary: RemoteIndexSummary | None = None
+
+
 class RemoteIndexRequest(KnowledgeRuntimeProtocolModel):
     """Index request - reference mode. KR resolves configs from DB.
 
@@ -144,8 +178,17 @@ class RemoteIndexRequest(KnowledgeRuntimeProtocolModel):
     file_extension: str | None = None
     content_ref: ContentRef
     authorized_resources: RemoteAuthorizedRetrievalResources | None = None
+    attempt: RemoteIndexAttempt | None = None
     trace_context: dict[str, Any] | None = None
     extensions: dict[str, Any] | None = None
+
+    @model_validator(mode="after")
+    def require_attempt_target(self) -> RemoteIndexRequest:
+        if self.attempt is not None and (
+            self.document_id is None or self.document_id <= 0
+        ):
+            raise ValueError("An indexing attempt requires a document ID")
+        return self
 
 
 class RemoteDeleteDocumentIndexRequest(KnowledgeRuntimeProtocolModel):

@@ -186,6 +186,11 @@ pub async fn post(
 pub fn processing_error(error: &anyhow::Error, generation: i64) -> Value {
     let runtime = error.downcast_ref::<RuntimeError>();
     let (code, message, retryable) = match runtime.map(|error| error.code.as_str()) {
+        Some("milvus_row_too_large") => (
+            "milvus_row_too_large",
+            "A document chunk exceeds the vector storage message limit. Its content was not truncated.",
+            false,
+        ),
         Some("embedding_dimension_mismatch") => (
             "embedding_dimension_mismatch",
             "The embedding model returned an unexpected vector dimension. Check the model configuration and rebuild the document index.",

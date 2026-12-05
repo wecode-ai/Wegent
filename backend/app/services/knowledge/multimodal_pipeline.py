@@ -153,10 +153,10 @@ def resolve_dispatch_for_document_or_none(
     )
 
 
-def apply_multimodal_prompt_override(
-    document: Any, multimodal_prompt_override: Optional[str], db: Session
+def stage_multimodal_prompt_override(
+    document: Any, multimodal_prompt_override: Optional[str]
 ) -> None:
-    """Persist (or clear) a per-document multimodal prompt override.
+    """Stage the prompt override in the transaction that queues the new attempt.
 
     Non-blank string → write override; blank string → clear (revert to KB
     default); ``None`` → leave unchanged (no-op). Used by the re-index endpoint
@@ -174,7 +174,6 @@ def apply_multimodal_prompt_override(
         source_config.pop("multimodal_analysis_prompt", None)
     document.source_config = source_config
     flag_modified(document, "source_config")
-    db.commit()
 
 
 def schedule_multimodal_indexing_or_none(

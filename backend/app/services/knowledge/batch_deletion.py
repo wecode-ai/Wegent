@@ -12,8 +12,10 @@ from typing import TYPE_CHECKING
 from fastapi import HTTPException
 from sqlalchemy.orm import Session
 
+from app.core.exceptions import CustomHTTPException
 from app.schemas.knowledge import BatchDeletionResult, BatchDocumentDeletionOutcome
 from app.services.knowledge.deletion_cleanup import IndexCleanupConfirmationRequired
+from app.services.knowledge.index_state_machine import INDEX_MUTATION_CONFLICT
 from app.services.rag.remote_gateway import RemoteRagGatewayError
 from shared.knowledge_cleanup import ContentDeletionOutcome
 
@@ -36,6 +38,11 @@ def failed_deletion(error: Exception | None) -> ContentDeletionOutcome:
             if error.status_code == 401
             else "index_cleanup_failed"
         )
+    elif (
+        isinstance(error, CustomHTTPException)
+        and error.error_code == INDEX_MUTATION_CONFLICT
+    ):
+        code = INDEX_MUTATION_CONFLICT
     elif isinstance(error, HTTPException):
         code = {403: "permission_denied", 404: "document_not_found"}.get(
             error.status_code, "internal_error"
@@ -96,6 +103,8 @@ def _summarize(items: list[BatchDocumentDeletionOutcome]) -> BatchDeletionResult
         codes = {item.error_code for item in items}
         if codes == {"document_not_found"}:
             message = "Document not found"
+        elif codes == {INDEX_MUTATION_CONFLICT}:
+            message = "Document indexing is in progress. Please retry later."
         elif codes <= {"permission_denied", "deletion_rejected"}:
             message = "Document deletion is not allowed"
     return BatchDeletionResult(

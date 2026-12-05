@@ -911,6 +911,13 @@ class KnowledgeTransferService:
             source_kb_id=source_kb_id,
         )
 
+        from app.services.knowledge.index_state_machine import (
+            assert_index_mutation_allowed,
+        )
+
+        for document in docs:
+            assert_index_mutation_allowed(db, document)
+
         KnowledgeTransferService.validate_transfer_document_names(
             db=db,
             source_documents=docs,

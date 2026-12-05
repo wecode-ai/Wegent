@@ -164,7 +164,7 @@ def test_prepare_document_index_enqueue_recovers_stale_queued_generation(
     assert document.index_generation == 4
 
 
-def test_prepare_document_index_enqueue_recovers_stale_indexing_generation(
+def test_prepare_document_index_enqueue_leaves_stale_indexing_to_scanner(
     test_db: Session, test_user: User
 ):
     knowledge_base = _create_knowledge_base(test_db, test_user)
@@ -190,12 +190,12 @@ def test_prepare_document_index_enqueue_recovers_stale_indexing_generation(
     decision = prepare_document_index_enqueue(test_db, document.id)
 
     test_db.refresh(document)
-    assert decision.should_enqueue is True
-    assert decision.reason == "scheduled_after_stale_recovery"
+    assert decision.should_enqueue is False
+    assert decision.reason == "already_in_progress"
     assert decision.previous_status == DocumentIndexStatus.INDEXING
-    assert decision.generation == 7
-    assert document.index_status == DocumentIndexStatus.QUEUED
-    assert document.index_generation == 7
+    assert decision.generation == 6
+    assert document.index_status == DocumentIndexStatus.INDEXING
+    assert document.index_generation == 6
 
 
 def test_prepare_document_index_enqueue_skips_success_without_override(
@@ -1023,11 +1023,30 @@ def test_external_refresh_enqueue_recovers_abandoned_snapshot_before_retry(
     test_db.commit()
     test_db.expire_all()
 
+    from contextlib import nullcontext
+
+    from app.tasks.knowledge_tasks import scan_stale_index_tasks
+
+    monkeypatch.setattr(
+        "app.tasks.knowledge_tasks.SessionLocal", lambda: nullcontext(test_db)
+    )
+    monkeypatch.setattr(
+        "app.core.cache.cache_manager.mget_sync_or_raise", lambda keys: {}
+    )
+    monkeypatch.setattr(
+        "app.core.cache.cache_manager.get_sync_or_raise", lambda key, **kwargs: None
+    )
+    assert scan_stale_index_tasks.run()["marked_count"] == 1
+    test_db.refresh(document)
+    assert document.index_status == DocumentIndexStatus.FAILED
+    assert document.processing_error_payload["retryable"] is True
+    assert document.external_source_config["sync"]["failed_version"] == "v2"
+    assert document.external_source_config["sync"]["last_error_retryable"] is False
     retried = prepare_external_refresh_enqueue(test_db, document.id)
 
     test_db.refresh(document)
     assert retried.should_enqueue is True
-    assert retried.reason == "scheduled_after_stale_recovery"
+    assert retried.reason == "scheduled"
     assert retried.generation == attempt.generation + 1
     assert document.attachment_id == 111
     assert document.index_status == DocumentIndexStatus.QUEUED

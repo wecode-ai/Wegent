@@ -57,11 +57,16 @@ from knowledge_remote_index_public import (
     _point_embedding_at,
     run_public_retrieval_scenario,
 )
+from knowledge_remote_index_recovery import (
+    assert_old_callback_rejected,
+    simulate_unreported_index_result,
+)
 from knowledge_remote_index_support import (
     ADMIN_USER_NAME,
     BACKEND_URL,
     CONVERSION_MARKER_PREFIX,
     EMBEDDING_MODEL_URL,
+    INTERNAL_SERVICE_TOKEN,
     KNOWLEDGE_RUNTIME_URL,
     UNREACHABLE_EMBEDDING_URL,
     _assert_local_operations_are_refused,
@@ -598,6 +603,9 @@ def _run_plain_document_scenario(
             owner_user_id,
             marker_a,
         )
+        _assert_index_callback_replay(
+            client, knowledge_base_id, document_id, generation
+        )
         rebuilt_content, generation = _rebuild_with_new_content(
             client,
             token,
@@ -608,6 +616,10 @@ def _run_plain_document_scenario(
             marker_a=marker_a,
             marker_b=marker_b,
         )
+        previous_generation = generation
+        simulate_unreported_index_result(
+            client, token, knowledge_base_id, document_id, generation, resource_name
+        )
         generation = _rebuild_through_entry(
             client,
             token,
@@ -615,6 +627,9 @@ def _run_plain_document_scenario(
             document_id,
             previous_generation=generation,
             marker_b=marker_b,
+        )
+        assert_old_callback_rejected(
+            client, knowledge_base_id, document_id, previous_generation
         )
         _assert_stale_generation_stands_down(
             client,
@@ -645,6 +660,45 @@ def _run_plain_document_scenario(
             document_id=document_id,
             knowledge_base_id=knowledge_base_id,
             resource_name=resource_name,
+        )
+
+
+def _assert_index_callback_replay(
+    client: httpx.Client, knowledge_base_id: int, document_id: int, generation: int
+) -> None:
+    """The committed attempt keeps its claim and accepts a duplicate callback."""
+    from redis import Redis
+
+    from app.core.config import settings
+    from shared.knowledge_contracts.index_execution import (
+        index_claim_key,
+        index_heartbeat_key,
+    )
+
+    body = {
+        "knowledge_base_id": knowledge_base_id,
+        "document_id": document_id,
+        "generation": generation,
+        "result": {"status": "success", "indexed_count": 1},
+    }
+    replay = client.post(
+        "/api/internal/rag/index-result",
+        headers=_auth_headers(INTERNAL_SERVICE_TOKEN),
+        json=body,
+        timeout=5,
+    )
+    _check(
+        replay.status_code == 200 and replay.json() == {"status": "duplicate"},
+        f"the same generation callback should be idempotent: {replay.text}",
+    )
+    with Redis.from_url(settings.REDIS_URL, socket_timeout=5) as redis:
+        claim_ttl = redis.ttl(index_claim_key(document_id, generation))
+        _check(
+            0 < claim_ttl <= 86400, f"expected retained 24-hour claim, TTL={claim_ttl}"
+        )
+        _check(
+            not redis.exists(index_heartbeat_key(document_id, generation)),
+            "the committed generation should have no heartbeat",
         )
 
 

@@ -6,18 +6,17 @@
 import pytest
 
 
-def test_enqueue_rejects_an_active_attempt_until_it_expires():
+def test_enqueue_leaves_expired_indexing_to_the_scanner():
     from shared.knowledge_module import IndexStateSnapshot, decide_index_transition
 
     snapshot = IndexStateSnapshot(status="indexing", generation=4)
     assert not decide_index_transition(snapshot, event="enqueue", stale=False).accepted
-    recovered = decide_index_transition(snapshot, event="enqueue", stale=True)
-    assert (
-        recovered.accepted,
-        recovered.generation,
-        recovered.next_status,
-        recovered.reason,
-    ) == (True, 5, "queued", "scheduled_after_stale_recovery")
+    expired = decide_index_transition(snapshot, event="enqueue", stale=True)
+    assert (expired.accepted, expired.generation, expired.reason) == (
+        False,
+        4,
+        "already_in_progress",
+    )
 
 
 @pytest.mark.parametrize("event", ["start", "success", "failure"])

@@ -21,7 +21,7 @@ Architecture:
 
 import base64
 import logging
-from typing import Any, Dict, List, Literal, Optional
+from typing import Any, Dict, List, Literal, Optional, cast
 
 from sqlalchemy.orm import Session
 from sqlalchemy.orm.exc import ObjectDeletedError
@@ -2278,45 +2278,6 @@ class KnowledgeOrchestrator:
             },
         )
 
-        # If the document has a converted attachment, clean it up.
-        # Content has been modified so the conversion result is stale.
-        # Drop the reference UNCONDITIONALLY: converted_attachment_id means
-        # "the current valid conversion result", and once the source content
-        # changes that semantics is void. Keeping the pointer (e.g. when
-        # delete_context returns False) would make the next reindex index the
-        # OLD converted Markdown (see tmp/2.md P1). If the physical attachment
-        # cannot be deleted now, leave it as an orphan for separate cleanup
-        # rather than holding onto the stale pointer.
-        old_converted_id = document.converted_attachment_id
-        if old_converted_id:
-            from app.services.context.context_service import context_service as _ctx_svc
-
-            document.converted_attachment_id = None
-            db.commit()
-            try:
-                deleted = _ctx_svc.delete_context(
-                    db=db,
-                    context_id=old_converted_id,
-                    user_id=document.user_id,
-                )
-                if deleted:
-                    logger.info(
-                        f"[Orchestrator] Cleaned up stale converted attachment "
-                        f"{old_converted_id} for document {document_id}"
-                    )
-                else:
-                    logger.warning(
-                        f"[Orchestrator] Converted attachment {old_converted_id} "
-                        f"not deleted for document {document_id} "
-                        f"(not found / owner mismatch / subtask-linked); "
-                        f"reference cleared, orphan left for cleanup"
-                    )
-            except Exception as e:
-                logger.warning(
-                    f"[Orchestrator] Failed to delete old converted attachment "
-                    f"{old_converted_id}: {e}; reference cleared, orphan left for cleanup"
-                )
-
         # Get knowledge base for indexing config
         kb, has_access = KnowledgeService.get_knowledge_base(
             db=db,
@@ -2345,7 +2306,6 @@ class KnowledgeOrchestrator:
                 caller_user_id=user.id,
                 trigger_summary=False,  # Don't re-generate summary on update
                 allow_if_success=True,
-                replace_active=True,
                 multimodal_dispatch_ctx=multimodal_dispatch_ctx,
                 trigger="content_update",
             )
@@ -2533,6 +2493,7 @@ class KnowledgeOrchestrator:
             allow_if_success=allow_if_success,
             replace_active=replace_active,
             expected_generation=expected_generation,
+            expected_kb_id=cast(int, event_kb_id),
         )
         if not enqueue_decision.should_enqueue:
             logger.info(
@@ -2844,19 +2805,20 @@ class KnowledgeOrchestrator:
         Raises:
             ValueError: If document not found, access denied, or RAG not configured
         """
-        from app.models.knowledge import DocumentIndexStatus, KnowledgeDocument
+        from app.models.knowledge import KnowledgeDocument
+        from app.services.knowledge.index_state_machine import (
+            assert_index_mutation_allowed,
+        )
         from app.services.knowledge.indexing import (
             extract_rag_config_from_knowledge_base,
             get_rag_indexing_skip_reason,
         )
 
-        # Get document with access check
         document = (
             db.query(KnowledgeDocument)
             .filter(KnowledgeDocument.id == document_id)
             .first()
         )
-
         if not document:
             raise ValueError("Document not found")
 
@@ -2898,15 +2860,6 @@ class KnowledgeOrchestrator:
         if skip_reason:
             raise ValueError(skip_reason)
 
-        # Apply an optional multimodal prompt override AFTER the access check so
-        # an unauthorized caller cannot poison the stored prompt. Powers the
-        # "modify prompt & re-analyze" action (non-multimodal docs ignore it).
-        from app.services.knowledge.multimodal_pipeline import (
-            apply_multimodal_prompt_override,
-        )
-
-        apply_multimodal_prompt_override(document, multimodal_prompt_override, db)
-
         # Extract RAG config using shared helper
         rag_params = extract_rag_config_from_knowledge_base(db, knowledge_base, user.id)
 
@@ -2921,12 +2874,33 @@ class KnowledgeOrchestrator:
         # non-multimodal files.
         from app.services.knowledge.multimodal_pipeline import (
             resolve_dispatch_for_document_or_none,
+            stage_multimodal_prompt_override,
         )
 
         multimodal_dispatch_ctx = resolve_dispatch_for_document_or_none(
             db, knowledge_base, document, settings
         )
 
+        body_identity = (
+            document.kind_id,
+            document.attachment_id,
+            document.converted_attachment_id,
+        )
+        document = KnowledgeService._lock_document_row(db, document_id)
+        if document is None or document.kind_id != body_identity[0]:
+            db.rollback()
+            raise ValueError("Document not found in knowledge base")
+        assert_index_mutation_allowed(db, document)
+        if (document.attachment_id, document.converted_attachment_id) != body_identity[
+            1:
+        ]:
+            db.rollback()
+            raise ValueError("Document body changed. Please retry.")
+        # The enqueue query refreshes the document. Flush the staged prompt
+        # while the lock is held so that read sees it in the same transaction.
+        if multimodal_prompt_override is not None:
+            stage_multimodal_prompt_override(document, multimodal_prompt_override)
+            db.flush()
         schedule_result = self._schedule_indexing_celery(
             db=db,
             knowledge_base=knowledge_base,
@@ -2954,6 +2928,7 @@ class KnowledgeOrchestrator:
             ),
         )
         if not schedule_result["scheduled"]:
+            db.rollback()
             reason = schedule_result["reason"]
             reason_messages = {
                 "already_in_progress": "Reindex already in progress",
@@ -3172,10 +3147,12 @@ class KnowledgeOrchestrator:
         Raises:
             ValueError: If document not found, not a web document, or refresh fails
         """
-        from app.models.knowledge import DocumentIndexStatus, KnowledgeDocument
-        from app.models.subtask_context import SubtaskContext
+        from app.core.exceptions import CustomHTTPException
         from app.schemas.knowledge import DocumentSourceType
         from app.services.context import context_service
+        from app.services.knowledge.index_state_machine import (
+            assert_index_mutation_allowed,
+        )
         from app.services.web_scraper import get_web_scraper_service
 
         logger.info(f"[Orchestrator] Refreshing web document {document_id}")
@@ -3224,6 +3201,10 @@ class KnowledgeOrchestrator:
                 "error_message": "Only web documents can be refreshed",
             }
 
+        # Reject already-busy documents before scraping. Recheck under the
+        # document lock before changing the attachment.
+        assert_index_mutation_allowed(db, document, edits_body=True)
+
         # Get the source URL from source_config
         source_config = document.source_config or {}
         url = source_config.get("url")
@@ -3235,6 +3216,24 @@ class KnowledgeOrchestrator:
                 "error_code": "NO_URL",
                 "error_message": "Document has no source URL",
             }
+
+        original_kb_id = document.kind_id
+        original_owner_id = document.user_id
+
+        def lock_refresh_document() -> KnowledgeDocument:
+            locked = KnowledgeService._lock_document_row(db, document_id)
+            if (
+                locked is None
+                or locked.kind_id != original_kb_id
+                or locked.user_id != original_owner_id
+                or locked.source_type != DocumentSourceType.WEB.value
+                or (locked.source_config or {}).get("url") != url
+            ):
+                db.rollback()
+                raise CustomHTTPException(409, "Document changed. Please retry.")
+            assert_index_mutation_allowed(db, locked, edits_body=True)
+            assert_user_content_is_mutable(getattr(locked, "origin", "user"))
+            return locked
 
         # Re-scrape the web page (async)
         service = get_web_scraper_service()
@@ -3255,6 +3254,7 @@ class KnowledgeOrchestrator:
         content_bytes = result.content.encode("utf-8")
         content_size = len(content_bytes)
 
+        document = lock_refresh_document()
         if document.attachment_id:
             # Try to overwrite existing attachment
             try:
@@ -3270,6 +3270,7 @@ class KnowledgeOrchestrator:
                     filename=document.name,
                     reason="web_refresh",
                     binary_data=content_bytes,
+                    commit=False,
                 )
                 logger.info(
                     f"[Orchestrator] Updated attachment {attachment.id} for web document"
@@ -3280,12 +3281,15 @@ class KnowledgeOrchestrator:
                     f"creating new one"
                 )
                 # Create new attachment if overwrite fails
+                db.rollback()
+                document = lock_refresh_document()
                 attachment, _ = context_service.upload_attachment(
                     db=db,
                     user_id=document.user_id,
                     filename=document.name,
                     binary_data=content_bytes,
                     subtask_id=0,
+                    commit=False,
                 )
                 document.attachment_id = attachment.id
                 logger.info(
@@ -3299,12 +3303,15 @@ class KnowledgeOrchestrator:
                 filename=document.name,
                 binary_data=content_bytes,
                 subtask_id=0,
+                commit=False,
             )
             document.attachment_id = attachment.id
             logger.info(
                 f"[Orchestrator] Created new attachment {attachment.id} for web document"
             )
 
+        old_converted_id = document.converted_attachment_id
+        document.converted_attachment_id = None
         # Update document metadata
         document.file_size = content_size
         source_config = dict(document.source_config or {})
@@ -3320,10 +3327,13 @@ class KnowledgeOrchestrator:
         document.clear_processing_error_payload()
         # Reset is_active to False, will be set to True after re-indexing
         document.is_active = False
+        expected_generation = document.index_generation
 
         try:
             db.commit()
             db.refresh(document)
+            if old_converted_id:
+                delete_attachment_best_effort(db, document.user_id, old_converted_id)
             logger.info(f"[Orchestrator] Updated web document {document.id} metadata")
 
             from shared.event_reporting.catalogs.knowledge import loaded_scalar, observe
@@ -3357,7 +3367,7 @@ class KnowledgeOrchestrator:
                         caller_user_id=user.id,
                         trigger_summary=trigger_summary,
                         allow_if_success=True,
-                        replace_active=True,
+                        expected_generation=expected_generation,
                         trigger="web_refresh",
                     )
 

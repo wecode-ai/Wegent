@@ -11,6 +11,7 @@ context types that can be associated with subtasks.
 
 import logging
 import os
+from dataclasses import dataclass
 from typing import Any, Dict, List, Optional, Tuple, Union
 
 from sqlalchemy.orm import Session, defer
@@ -30,12 +31,17 @@ from app.schemas.subtask_context import (
 from app.services.attachment.external_storage import (
     find_external_attachment_storage_adapter,
 )
+from app.services.attachment.mysql_storage import MySQLStorageBackend
 from app.services.attachment.parser import (
     DocumentParseError,
     DocumentParser,
     ParseResult,
 )
-from app.services.attachment.storage_backend import StorageError, generate_storage_key
+from app.services.attachment.storage_backend import (
+    StorageBackend,
+    StorageError,
+    generate_storage_key,
+)
 from app.services.attachment.storage_factory import get_storage_backend
 from app.stores.tasks import subtask_store
 from shared.telemetry.decorators import trace_sync
@@ -56,6 +62,40 @@ logger = logging.getLogger(__name__)
 def _should_encrypt() -> bool:
     """Check if attachment encryption is enabled."""
     return os.environ.get("ATTACHMENT_ENCRYPTION_ENABLED", "false").lower() == "true"
+
+
+@dataclass
+class PreparedAttachmentOverwrite:
+    """Body prepared without changing the live attachment."""
+
+    body: SubtaskContext
+    external_storage: StorageBackend | None
+    parse_error: DocumentParseError | None
+
+    def apply(self, context: SubtaskContext) -> None:
+        context.name = self.body.name
+        context.type_data = self.body.type_data
+        context.binary_data = self.body.binary_data
+        context.extracted_text = self.body.extracted_text
+        context.text_length = self.body.text_length
+        context.image_base64 = self.body.image_base64
+        context.status = self.body.status
+        context.error_message = self.body.error_message
+
+    def delete_unreferenced_body(self, key: str | None) -> None:
+        if self.external_storage is None or not key:
+            return
+        try:
+            if not self.external_storage.delete(key):
+                logger.warning(
+                    "Could not delete retired attachment body: %s", self.body.id
+                )
+        except Exception:
+            logger.warning(
+                "Could not delete retired attachment body: %s",
+                self.body.id,
+                exc_info=True,
+            )
 
 
 class NotFoundException(Exception):
@@ -231,27 +271,31 @@ class ContextService:
         binary_data: bytes,
     ) -> None:
         """Save attachment binary data with encryption metadata."""
-        is_encrypted = _should_encrypt()
-        data_to_store = encrypt_attachment(binary_data) if is_encrypted else binary_data
-
-        if is_encrypted:
-            logger.info(f"Encrypted attachment data for context {context.id}")
+        data_to_store = self._prepare_attachment_binary(context, binary_data)
 
         metadata = {
             "filename": filename,
             "mime_type": mime_type,
             "file_size": file_size,
             "user_id": context.user_id,
-            "is_encrypted": is_encrypted,
+            "is_encrypted": context.type_data["is_encrypted"],
         }
         storage_backend.save(context.storage_key, data_to_store, metadata)
 
-        base_type_data = context.type_data or {}
+    @staticmethod
+    def _prepare_attachment_binary(
+        context: SubtaskContext, binary_data: bytes
+    ) -> bytes:
+        is_encrypted = _should_encrypt()
         context.type_data = {
-            **base_type_data,
+            **(context.type_data or {}),
             "is_encrypted": is_encrypted,
             "encryption_version": 1 if is_encrypted else 0,
         }
+        if is_encrypted:
+            logger.info("Encrypted attachment data for context %s", context.id)
+            return encrypt_attachment(binary_data)
+        return binary_data
 
     def _parse_and_update_context(
         self,
@@ -504,6 +548,8 @@ class ContextService:
         filename: str,
         reason: str,
         binary_data: bytes,
+        *,
+        commit: bool = True,
     ) -> Tuple[SubtaskContext, Optional[TruncationInfo]]:
         """
         Overwrite an existing attachment without owner validation.
@@ -534,7 +580,9 @@ class ContextService:
             f"reason={reason}, owner_user_id={context.user_id}"
         )
 
-        return self._overwrite_attachment_impl(db, context, filename, binary_data)
+        return self._overwrite_attachment_impl(
+            db, context, filename, binary_data, commit=commit
+        )
 
     def _overwrite_attachment_impl(
         self,
@@ -542,6 +590,8 @@ class ContextService:
         context: SubtaskContext,
         filename: str,
         binary_data: bytes,
+        *,
+        commit: bool = True,
     ) -> Tuple[SubtaskContext, Optional[TruncationInfo]]:
         """Shared implementation for attachment overwrite."""
         extension, file_size, mime_type = self._validate_attachment_input(
@@ -590,11 +640,13 @@ class ContextService:
                 extension=extension,
             )
         except DocumentParseError:
-            db.commit()
+            if commit:
+                db.commit()
             raise
 
-        db.commit()
-        db.refresh(context)
+        if commit:
+            db.commit()
+            db.refresh(context)
 
         logger.info(
             f"Attachment overwritten successfully: id={context.id}, "
@@ -604,6 +656,57 @@ class ContextService:
         )
 
         return context, truncation_info
+
+    def prepare_attachment_overwrite(
+        self,
+        db: Session,
+        context: SubtaskContext,
+        filename: str,
+        binary_data: bytes,
+    ) -> PreparedAttachmentOverwrite:
+        """Stage the new body under a distinct external key before the row lock."""
+        extension, file_size, mime_type = self._validate_attachment_input(
+            filename, binary_data
+        )
+        storage = get_storage_backend(db)
+        in_database = isinstance(storage, MySQLStorageBackend)
+        new_key = (
+            context.storage_key
+            if in_database and context.storage_backend == storage.backend_type
+            else None
+        )
+        new_key = new_key or generate_storage_key(context.id, context.user_id)
+        body = SubtaskContext(
+            id=context.id,
+            user_id=context.user_id,
+            type_data=dict(context.type_data or {}),
+        )
+        self._reset_attachment_context(
+            body,
+            filename,
+            extension,
+            file_size,
+            mime_type,
+            storage.backend_type,
+            new_key,
+        )
+        prepared = PreparedAttachmentOverwrite(
+            body, None if in_database else storage, None
+        )
+        try:
+            if in_database:
+                body.binary_data = self._prepare_attachment_binary(body, binary_data)
+            else:
+                self._store_attachment_binary(
+                    storage, body, filename, mime_type, file_size, binary_data
+                )
+            self._parse_and_update_context(body, binary_data, extension)
+        except DocumentParseError as exc:
+            prepared.parse_error = exc
+        except Exception:
+            prepared.delete_unreferenced_body(new_key)
+            raise
+        return prepared
 
     def get_attachment_binary_data(
         self,

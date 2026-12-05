@@ -6,7 +6,9 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
+from collections.abc import Awaitable, Callable
 from typing import Any
 
 from knowledge_engine.embedding.factory import (
@@ -39,7 +41,12 @@ class IndexExecutor:
         self._config_loader = config_loader or RuntimeConfigLoader()
         self._content_fetcher = ContentFetcher()
 
-    async def execute(self, request: RemoteIndexRequest) -> dict[str, Any]:
+    async def execute(
+        self,
+        request: RemoteIndexRequest,
+        *,
+        before_write: Callable[[], Awaitable[None]] | None = None,
+    ) -> dict[str, Any]:
         """Execute the indexing operation.
 
         Args:
@@ -54,7 +61,8 @@ class IndexExecutor:
         """
         # Resolve configs from database, restricted to the resources Backend
         # authorized for this indexing call.
-        config = self._config_loader.resolve_index_config(
+        config = await asyncio.to_thread(
+            self._config_loader.resolve_index_config,
             knowledge_base_id=request.knowledge_base_id,
             user_id=request.user_id,
             document_id=request.document_id,
@@ -72,9 +80,12 @@ class IndexExecutor:
         if request.file_extension:
             file_extension = request.file_extension
 
+        if before_write is not None:
+            await before_write()
+
         # Create storage backend and embedding model from resolved configs
-        storage_backend = create_storage_backend_from_runtime_config(
-            config.retriever_config
+        storage_backend = await asyncio.to_thread(
+            create_storage_backend_from_runtime_config, config.retriever_config
         )
         embed_model = create_embedding_model_from_runtime_config(
             config.embedding_model_config

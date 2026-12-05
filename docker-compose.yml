@@ -329,8 +329,9 @@ services:
       - "${KNOWLEDGE_RUNTIME_PORT:-8200}:8200"
     environment:
       - TZ=${TZ:-Asia/Shanghai}
-      # Backend URL for fetching content
+      # Backend and Redis for index result delivery
       - BACKEND_INTERNAL_URL=${BACKEND_INTERNAL_URL:-http://backend:8000}
+      - REDIS_URL=${REDIS_URL:-redis://redis:6379/0}
       # Content fetching timeout in seconds
       - CONTENT_FETCH_TIMEOUT=${CONTENT_FETCH_TIMEOUT:-120}
       # Logging configuration

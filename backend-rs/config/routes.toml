@@ -1362,3 +1362,7 @@ path = "/api/v1/external-agent-replies"
 [[routes]]
 methods = ["GET"]
 path = "/api/v1/cloud-projects/:project_id/external-agents/:agent_id/connection"
+
+[[routes]]
+methods = ["POST"]
+path = "/api/internal/rag/index-result"

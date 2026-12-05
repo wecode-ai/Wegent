@@ -16,12 +16,14 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import Optional
+from typing import Optional, cast
 
 from pydantic import ValidationError
 from sqlalchemy.orm import Session
 
+from app.core.cache import cache_manager
 from app.core.config import settings
+from app.core.exceptions import CustomHTTPException
 from app.db.timezone import database_datetime_now
 from app.models.knowledge import DocumentIndexStatus, DocumentStatus, KnowledgeDocument
 from app.schemas.knowledge import DocumentProcessingError, DocumentProcessingStage
@@ -32,6 +34,7 @@ from app.services.knowledge.external_refresh_snapshot import (
     restore_external_refresh_snapshot,
 )
 from app.services.knowledge.processing_errors import generic_processing_error
+from shared.knowledge_contracts.index_execution import index_heartbeat_key
 from shared.knowledge_module import (
     CONVERSION_COMPLETE_STATUSES,
     IndexStateSnapshot,
@@ -93,6 +96,24 @@ ACTIVE_INDEX_STATUSES = {
 }
 
 
+INDEX_MUTATION_CONFLICT = "document_index_in_progress"
+
+
+def assert_index_mutation_allowed(
+    db: Session, document: KnowledgeDocument, *, edits_body: bool = False
+) -> None:
+    """Reject a conflicting mutation while its caller holds the document row lock."""
+    if document.index_status == DocumentIndexStatus.INDEXING or (
+        edits_body and document.index_status in ACTIVE_INDEX_STATUSES
+    ):
+        db.rollback()
+        raise CustomHTTPException(
+            status_code=409,
+            detail="Document indexing is in progress. Please retry later.",
+            error_code=INDEX_MUTATION_CONFLICT,
+        )
+
+
 def _index_snapshot(document: KnowledgeDocument | None) -> IndexStateSnapshot | None:
     """Supply primitive state to the module while the caller holds the row lock."""
     if document is None:
@@ -137,6 +158,24 @@ def _get_active_index_stale_reason_for(
     )
 
 
+def _is_still_stale(
+    document: KnowledgeDocument, expected_status: DocumentIndexStatus
+) -> bool:
+    if (
+        document.index_status != expected_status
+        or _get_active_index_stale_reason(document) is None
+    ):
+        return False
+    if expected_status != DocumentIndexStatus.INDEXING:
+        return True
+    # Runtime takes a current read lock before touching Milvus. Publishing
+    # its heartbeat first makes admission serialize with this final lookup.
+    key = index_heartbeat_key(
+        cast(int, document.id), cast(int, document.index_generation)
+    )
+    return cache_manager.get_sync_or_raise(key, short_timeout=True) is None
+
+
 def get_document_index_lock_name(document_id: int) -> str:
     """Return the Redis lock name for a document indexing task."""
     return f"knowledge:index_document:{document_id}"
@@ -168,7 +207,7 @@ def _record_transition(
 @trace_sync(
     span_name="knowledge.prepare_document_index_enqueue",
     tracer_name="knowledge.state_machine",
-    extract_attributes=lambda db, document_id, allow_if_success=False, replace_active=False, expected_generation=None, capture_refresh_snapshot=False: {
+    extract_attributes=lambda db, document_id, allow_if_success=False, replace_active=False, expected_generation=None, capture_refresh_snapshot=False, expected_kb_id=None: {
         "knowledge.document_id": document_id,
         "knowledge.allow_if_success": allow_if_success,
         "knowledge.replace_active": replace_active,
@@ -182,6 +221,7 @@ def _prepare_document_index_enqueue(
     replace_active: bool = False,
     expected_generation: Optional[int] = None,
     capture_refresh_snapshot: bool = False,
+    expected_kb_id: int | None = None,
 ) -> IndexEnqueueDecision:
     """
     Implement the atomic transition into a new indexing generation.
@@ -199,6 +239,13 @@ def _prepare_document_index_enqueue(
     current_status = (
         (document.index_status or DocumentIndexStatus.NOT_INDEXED) if document else None
     )
+    if (
+        document is not None
+        and expected_kb_id is not None
+        and document.kind_id != expected_kb_id
+    ):
+        db.rollback()
+        return IndexEnqueueDecision(False, None, "document_not_found")
     decision = decide_index_transition(
         _index_snapshot(document),
         event="enqueue",
@@ -264,6 +311,7 @@ def prepare_document_index_enqueue(
     allow_if_success: bool = False,
     replace_active: bool = False,
     expected_generation: Optional[int] = None,
+    expected_kb_id: int | None = None,
 ) -> IndexEnqueueDecision:
     """Prepare an ordinary document for a new indexing generation."""
     return _prepare_document_index_enqueue(
@@ -272,7 +320,7 @@ def prepare_document_index_enqueue(
         allow_if_success=allow_if_success,
         replace_active=replace_active,
         expected_generation=expected_generation,
-        capture_refresh_snapshot=False,
+        expected_kb_id=expected_kb_id,
     )
 
 
@@ -430,7 +478,7 @@ def _cleanup_external_refresh_attachments(
 @trace_sync(
     span_name="knowledge.mark_document_index_succeeded",
     tracer_name="knowledge.state_machine",
-    extract_attributes=lambda db, document_id, generation, chunks=None, chunk_storage_enabled=False: {
+    extract_attributes=lambda db, document_id, generation, chunks=None, chunk_storage_enabled=False, **_: {
         "knowledge.document_id": document_id,
         "knowledge.index_generation": generation,
         "knowledge.chunk_storage_enabled": chunk_storage_enabled,
@@ -473,8 +521,9 @@ def mark_document_index_succeeded(
         generation=generation,
     )
     document.index_status = DocumentIndexStatus(decision.next_status)
-    document.is_active = True
+    # A previously indexed document can be disabled while Runtime is working.
     document.status = DocumentStatus.ENABLED
+    document.is_active = True
     if chunk_storage_enabled:
         document.chunks = chunks
     else:
@@ -607,7 +656,7 @@ def mark_document_index_failed(
     *,
     error: Optional[DocumentProcessingError] = None,
     preserve_active_sync_index: bool = False,
-    require_stale: bool = False,
+    stale_status: DocumentIndexStatus | None = None,
 ) -> bool:
     """Persist a failed processing result for the active generation.
 
@@ -622,7 +671,7 @@ def mark_document_index_failed(
         return False
     # A scanner's snapshot may expire before a worker advances this attempt.
     # Recheck the current timeout while holding the existing document row lock.
-    if require_stale and _get_active_index_stale_reason(document) is None:
+    if stale_status is not None and not _is_still_stale(document, stale_status):
         db.rollback()
         return False
 
@@ -630,10 +679,24 @@ def mark_document_index_failed(
         generation=generation,
         stage=DocumentProcessingStage.SYSTEM,
     )
+    preserve_disabled = (
+        stale_status == DocumentIndexStatus.INDEXING
+        and document.is_active
+        and document.status == DocumentStatus.DISABLED
+    )
+    stale_content_version = None
+    if stale_status == DocumentIndexStatus.INDEXING:
+        current_sync = document.external_source_config.get("sync")
+        if isinstance(current_sync, dict) and current_sync.get("enabled"):
+            stale_content_version = current_sync.get(
+                "content_version"
+            ) or current_sync.get("observed_version")
     cleanup_attachment_ids = restore_external_refresh_snapshot(
         document,
         generation=generation,
     )
+    if preserve_disabled:
+        document.status = DocumentStatus.DISABLED
     snapshot_restored = cleanup_attachment_ids is not None
     external = document.external_source_config
     sync = external.get("sync")
@@ -656,7 +719,7 @@ def mark_document_index_failed(
         and not has_active_sync_index
         and _serves_previously_indexed_body(document)
     )
-    if snapshot_restored:
+    if snapshot_restored and stale_status != DocumentIndexStatus.INDEXING:
         # The restored snapshot already carries the previous body's outcome;
         # this attempt only reports what it learned about the source.
         persisted_error = _normalize_processing_error(candidate, generation)
@@ -674,6 +737,7 @@ def mark_document_index_failed(
         snapshot_restored
         or has_active_sync_index
         or keeps_served_body
+        or stale_content_version
         or persisted_error.code
         in {"external_source_unavailable", "external_source_missing"}
     ):
@@ -689,6 +753,11 @@ def mark_document_index_failed(
         if isinstance(sync, dict) and sync.get("enabled"):
             sync = dict(sync)
             sync["last_error_code"] = persisted_error.code
+            if stale_content_version:
+                # Skip automatic reindex of this version; a new remote version
+                # or an explicit rebuild can still start a new attempt.
+                sync["failed_version"] = stale_content_version
+                sync["last_error_retryable"] = False
             updates["sync"] = sync
         document.update_external_source_config(**updates)
 

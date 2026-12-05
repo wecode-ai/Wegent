@@ -10,11 +10,11 @@ import asyncio
 import logging
 from dataclasses import dataclass, field
 from time import perf_counter
-from typing import Any, Optional
+from typing import Any, Optional, cast
 
 from sqlalchemy import and_, case, func, or_
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, load_only
 from sqlalchemy.orm.attributes import flag_modified
 
 from app.core.exceptions import ValidationException
@@ -2211,11 +2211,20 @@ class KnowledgeService:
         # the row deletion: a starting task blocks and then finds no row, and a
         # finishing task blocks and then matches nothing, which routes it into the
         # existing late-index compensation.
+        from app.services.knowledge.index_state_machine import (
+            assert_index_mutation_allowed,
+        )
+
+        original_kb_id = doc.kind_id
         lock_started_at = perf_counter()
         locked_doc = KnowledgeService._lock_document_row(db, document_id)
         lock_finished_at = perf_counter()
         if locked_doc is None:
             return DocumentDeleteResult(success=False, kb_id=None)
+        if locked_doc.kind_id != original_kb_id:
+            db.rollback()
+            return DocumentDeleteResult(success=False, kb_id=None)
+        assert_index_mutation_allowed(db, locked_doc)
         doc = locked_doc
 
         # Store document_id (used as doc_ref in RAG), kind_id, and attachment_id before deletion for cleanup
@@ -2388,7 +2397,8 @@ class KnowledgeService:
         Raises:
             ValueError: If document is not TEXT type or permission denied
         """
-        from app.models.subtask_context import SubtaskContext
+        from app.core.exceptions import CustomHTTPException
+        from app.models.subtask_context import ContextType, SubtaskContext
         from app.services.context import context_service
 
         doc = KnowledgeService.get_document(db, document_id, user_id)
@@ -2488,6 +2498,14 @@ class KnowledgeService:
             raise ValueError("Knowledge base not found for document")
         KnowledgeService._assert_can_manage_document(db, kb, doc, user_id)
 
+        from app.services.knowledge.index_state_machine import (
+            assert_index_mutation_allowed,
+        )
+
+        # Fail fast for already busy documents, and repeat the check under
+        # lock before making the prepared body visible.
+        assert_index_mutation_allowed(db, doc, edits_body=True)
+
         if not doc.attachment_id:
             raise ValueError("Document has no attachment to update")
 
@@ -2496,24 +2514,84 @@ class KnowledgeService:
             .filter(SubtaskContext.id == doc.attachment_id)
             .first()
         )
-        if context is None:
+        if context is None or context.context_type != ContextType.ATTACHMENT.value:
             raise ValueError("Document attachment not found")
 
+        kb_id = doc.kind_id
+        owner_user_id = doc.user_id
+        attachment_id = doc.attachment_id
+        generation = doc.index_generation
+        source_type = doc.source_type
+        original_type_data = dict(context.type_data or {})
+        old_storage_key = context.storage_key
+        old_storage_backend = context.storage_backend
         binary_content = content.encode("utf-8")
-        doc.file_size = len(binary_content)
 
         filename = context.original_filename or _build_attachment_filename(
             doc.name, doc.file_extension
         )
-        context_service.overwrite_attachment_internal(
-            db=db,
-            context_id=context.id,
-            filename=filename,
-            reason="knowledge_manage",
-            binary_data=binary_content,
+        prepared = context_service.prepare_attachment_overwrite(
+            db,
+            context,
+            filename,
+            binary_content,
         )
+        try:
+            doc = KnowledgeService._lock_document_row(db, document_id)
+            if doc is None or doc.kind_id != kb_id or doc.user_id != owner_user_id:
+                db.rollback()
+                prepared.delete_unreferenced_body(prepared.body.storage_key)
+                return None
+            assert_index_mutation_allowed(db, doc, edits_body=True)
+            assert_user_content_is_mutable(
+                getattr(doc, "origin", ContentOrigin.USER.value)
+            )
+            context = (
+                db.query(SubtaskContext)
+                .options(
+                    load_only(SubtaskContext.context_type, SubtaskContext.type_data)
+                )
+                .filter(SubtaskContext.id == attachment_id)
+                .with_for_update()
+                .populate_existing()
+                .first()
+            )
+            if (
+                doc.attachment_id != attachment_id
+                or doc.index_generation != generation
+                or doc.source_type != source_type
+                or context is None
+                or context.context_type != ContextType.ATTACHMENT.value
+                or (context.type_data or {}) != original_type_data
+            ):
+                raise CustomHTTPException(409, "Document changed. Please retry.")
+            prepared.apply(context)
+            doc.file_size = len(binary_content)
+            old_converted_id = doc.converted_attachment_id
+            if old_converted_id and prepared.parse_error is None:
+                doc.converted_attachment_id = None
+        except Exception:
+            db.rollback()
+            prepared.delete_unreferenced_body(prepared.body.storage_key)
+            raise
 
+        # Keep the staged body on an ambiguous commit outcome: it may already
+        # be referenced by the live attachment.
+        db.commit()
+        if (
+            old_storage_backend == prepared.body.storage_backend
+            and old_storage_key != prepared.body.storage_key
+        ):
+            prepared.delete_unreferenced_body(old_storage_key)
+        if prepared.parse_error is not None:
+            raise prepared.parse_error
         db.refresh(doc)
+        if old_converted_id:
+            from app.services.knowledge.attachment_cleanup import (
+                delete_attachment_best_effort,
+            )
+
+            delete_attachment_best_effort(db, cast(int, doc.user_id), old_converted_id)
         return doc
 
     # ============== Accessible Knowledge Query ==============

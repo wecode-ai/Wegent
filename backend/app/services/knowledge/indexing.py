@@ -26,6 +26,7 @@ import logging
 from dataclasses import dataclass
 from typing import Any, Optional
 
+from celery.exceptions import SoftTimeLimitExceeded
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
@@ -45,7 +46,9 @@ from app.services.knowledge.splitter_config import (
     serialize_splitter_config,
 )
 from app.services.rag.gateway_factory import get_rag_gateway
+from app.services.rag.remote_gateway import RemoteIndexWaitInterrupted
 from app.services.rag.runtime_resolver import RagRuntimeResolver
+from shared.models import RemoteIndexAttempt, RemoteIndexSummary
 from shared.telemetry import add_span_event
 
 logger = logging.getLogger(__name__)
@@ -236,6 +239,8 @@ def _prepare_indexing_runtime(
     document_id: Optional[int],
     kb_index_info: Optional[KnowledgeBaseIndexInfo],
     caller_user_id: int | None,
+    index_generation: int | None,
+    summary: RemoteIndexSummary | None,
 ) -> _IndexingPreparation:
     file_extension = None
     file_size = None
@@ -359,6 +364,17 @@ def _prepare_indexing_runtime(
                 f"{document_id}: {e}"
             ) from e
 
+    if index_generation is not None:
+        if delete_spec is None:
+            raise ValueError("An indexing attempt requires a document cleanup target")
+        runtime_spec.attempt = RemoteIndexAttempt(
+            generation=index_generation,
+            cleanup_resources=delete_spec.authorized_resources,
+            store_chunks=settings.CHUNK_STORAGE_ENABLED,
+            summary=summary,
+        )
+        delete_spec = None
+
     return _IndexingPreparation(
         runtime_spec=runtime_spec,
         delete_spec=delete_spec,
@@ -454,6 +470,13 @@ def _run_indexing_gateway_calls(
             result.get("index_name"),
         )
         return result
+    except SoftTimeLimitExceeded:
+        pending = asyncio.all_tasks(loop)
+        for task in pending:
+            task.cancel()
+        if pending:
+            loop.run_until_complete(asyncio.gather(*pending, return_exceptions=True))
+        raise
     finally:
         loop.run_until_complete(loop.shutdown_asyncgens())
         loop.close()
@@ -475,6 +498,7 @@ def run_document_indexing(
     trigger_summary: bool = True,
     db: Optional[Session] = None,
     caller_user_id: int | None = None,
+    index_generation: int | None = None,
 ) -> dict:
     """
     Core function for RAG document indexing.
@@ -537,6 +561,14 @@ def run_document_indexing(
             splitter_config_dict=splitter_config_dict,
             kb_index_info=kb_index_info,
             caller_user_id=caller_user_id,
+            index_generation=index_generation,
+            summary=(
+                RemoteIndexSummary(user_id=user_id, user_name=user_name)
+                if index_generation is not None
+                and trigger_summary
+                and settings.SUMMARY_ENABLED
+                else None
+            ),
         )
     except Exception as e:
         logger.error(
@@ -607,6 +639,8 @@ def run_document_indexing(
             "chunks_data": result.get("chunks_data"),
         }
 
+    except (RemoteIndexWaitInterrupted, SoftTimeLimitExceeded):
+        raise
     except Exception as e:
         logger.error(
             f"[Indexing] FAILED: kb_id={knowledge_base_id}, document_id={document_id}, "

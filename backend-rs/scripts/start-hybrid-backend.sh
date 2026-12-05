@@ -286,6 +286,7 @@ echo "Starting Python Backend upstream on http://127.0.0.1:$PYTHON_UPSTREAM_PORT
 (
     cd "$BACKEND_DIR"
     export DB_INITIALIZATION_OWNER=rust
+    export KNOWLEDGE_INDEX_RUNTIME_CALLBACK_ENABLED="${KNOWLEDGE_INDEX_RUNTIME_CALLBACK_ENABLED:-true}"
     # brz-http-gateway 0.1.4 does not install hyper-util's pool timer. Keep
     # upstream sockets alive beyond the longest CI job so its pooled client
     # cannot reuse a socket that Uvicorn expired during the run.

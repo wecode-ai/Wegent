@@ -183,6 +183,44 @@ def test_unchanged_copy_stays_available_without_fetching_content(
     assert import_dispatches == []
 
 
+@pytest.mark.parametrize("source_changed", [False, True])
+def test_timed_out_copy_only_refreshes_after_a_source_change(
+    test_db: Session,
+    imported_copy: KnowledgeDocument,
+    live_update_time: AsyncMock,
+    import_dispatches: list[dict],
+    source_changed: bool,
+) -> None:
+    from app.schemas.knowledge import DocumentProcessingStage
+    from app.services.knowledge.dingtalk_auto_sync import refresh_dingtalk_copy
+    from app.services.knowledge.processing_errors import build_processing_error
+
+    generation = imported_copy.index_generation
+    baseline = 1789562644000
+    imported_copy.index_status = DocumentIndexStatus.FAILED
+    imported_copy.update_external_source_config(source_update_time=baseline)
+    imported_copy.set_processing_error_payload(
+        build_processing_error(
+            stage=DocumentProcessingStage.INDEXING,
+            code="indexing_timeout",
+            message="Document indexing timed out. Please retry.",
+            retryable=True,
+            generation=generation,
+        ).model_dump(mode="json")
+    )
+    test_db.commit()
+    live_update_time.return_value = baseline + 1000 if source_changed else baseline
+
+    assert (
+        refresh_dingtalk_copy(test_db, imported_copy.id, generation) is source_changed
+    )
+    assert len(import_dispatches) == int(source_changed)
+    test_db.refresh(imported_copy)
+    if not source_changed:
+        assert imported_copy.index_generation == generation
+        assert imported_copy.index_status == DocumentIndexStatus.FAILED
+
+
 def test_missing_live_timestamp_keeps_an_available_copy(
     test_db: Session,
     imported_copy: KnowledgeDocument,

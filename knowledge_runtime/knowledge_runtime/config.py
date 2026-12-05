@@ -64,6 +64,23 @@ class Settings(BaseSettings):
         ),
     )
 
+    backend_internal_url: str = Field(
+        default="http://localhost:8000",
+        validation_alias=AliasChoices(
+            "KNOWLEDGE_RUNTIME_BACKEND_INTERNAL_URL", "BACKEND_INTERNAL_URL"
+        ),
+    )
+    backend_api_prefix: str = Field(
+        default="/api",
+        validation_alias=AliasChoices(
+            "KNOWLEDGE_RUNTIME_BACKEND_API_PREFIX", "API_PREFIX"
+        ),
+    )
+    redis_url: str = Field(
+        default="redis://localhost:6379/0",
+        validation_alias=AliasChoices("KNOWLEDGE_RUNTIME_REDIS_URL", "REDIS_URL"),
+    )
+
     # Database connection for config resolution
     database_url: str = Field(
         default="",

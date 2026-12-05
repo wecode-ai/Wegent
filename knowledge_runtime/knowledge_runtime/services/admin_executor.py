@@ -60,6 +60,8 @@ class AdminExecutor:
     async def delete_document_index(
         self,
         request: RemoteDeleteDocumentIndexRequest,
+        *,
+        require_confirmation: bool = False,
     ) -> dict[str, Any]:
         """Delete a document's index from a knowledge base."""
         from knowledge_engine.services.document_service import DocumentService
@@ -67,7 +69,8 @@ class AdminExecutor:
             DocumentServiceIndexAdapter,
         )
 
-        config = self._config_loader.resolve_admin_config(
+        config = await asyncio.to_thread(
+            self._config_loader.resolve_admin_config,
             knowledge_base_id=request.knowledge_base_id,
             operation="delete",
             authorized=request.authorized_resources,
@@ -101,6 +104,7 @@ class AdminExecutor:
                     doc_ref=request.document_ref,
                     user_id=config.index_owner_user_id,
                 ),
+                require_confirmation=require_confirmation,
             )
 
     @trace_async(

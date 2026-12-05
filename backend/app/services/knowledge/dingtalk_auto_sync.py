@@ -161,6 +161,12 @@ def _is_unchanged(
     no_evidence_of_change = (
         baseline is not None if update_time is None else baseline == update_time
     )
+    if (
+        document.index_status == DocumentIndexStatus.FAILED
+        and (document.processing_error_payload or {}).get("code") == "indexing_timeout"
+    ):
+        # Only a confirmed source change can start an automatic refresh after timeout.
+        return baseline is None or no_evidence_of_change
     return bool(
         no_evidence_of_change
         and document.index_status == DocumentIndexStatus.SUCCESS
