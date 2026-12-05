@@ -119,10 +119,8 @@ async function verifyMissingGoalSnapshotReconciliation({ composerSelector, contr
     kind: 'event',
     name: 'runtime.turn.updated',
     holdFollowing: true,
-    where: [
-      { path: 'payload.taskId', equals: goalTaskId },
-      { path: 'payload.data.task.goalStatus', equals: null },
-    ],
+    where: [{ path: 'payload.taskId', equals: goalTaskId }],
+    firstWhere: [{ path: 'payload.data.task.goalStatus', equals: null }],
   })
   // A refreshed task list can independently repair the sidebar from the same snapshot.
   await gates.arm({
@@ -137,10 +135,8 @@ async function verifyMissingGoalSnapshotReconciliation({ composerSelector, contr
     kind: 'response',
     name: 'runtime.tasks.get',
     holdFollowing: true,
-    where: [
-      { path: 'params.taskId', equals: goalTaskId },
-      { path: 'result.task.goalStatus', equals: null },
-    ],
+    where: [{ path: 'params.taskId', equals: goalTaskId }],
+    firstWhere: [{ path: 'result.task.goalStatus', equals: null }],
   })
   try {
     const clearResponse = JSON.parse(

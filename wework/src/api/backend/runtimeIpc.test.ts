@@ -54,13 +54,54 @@ describe('desktop runtime IPC adapter', () => {
 
       const delivered = vi.fn()
       const pending = client.request(method, params, 'cloud-device', 500).then(delivered)
-      await Promise.resolve()
-      expect(request).toHaveBeenCalledWith(method, params, 'cloud-device', 500)
-      expect(readRuntimeTransportGate('initialize')?.value).toEqual({ params, result })
+      await vi.waitFor(() => {
+        expect(request).toHaveBeenCalledWith(method, params, 'cloud-device', 500)
+        expect(readRuntimeTransportGate('initialize')?.value).toEqual({
+          params,
+          result,
+          deviceId: 'cloud-device',
+        })
+      })
       expect(delivered).not.toHaveBeenCalled()
       releaseRuntimeTransportGate('initialize')
       await pending
       expect(delivered).toHaveBeenCalledWith(result)
+    } finally {
+      resetRuntimeTransportGates()
+      vi.unstubAllEnvs()
+    }
+  })
+
+  it('rejects an armed request before Socket dispatch and forwards the retry', async () => {
+    vi.stubEnv('VITE_WEWORK_E2E', 'true')
+    try {
+      const request = vi.fn().mockResolvedValue({ accepted: true })
+      vi.mocked(createSharedCloudRuntimeIpcClient).mockReturnValueOnce({
+        request,
+        dispose: vi.fn(),
+      })
+      const client = createCloudRuntimeIpcClient({
+        socketBaseUrl: 'https://cloud.example.com',
+        socketPath: '/socket.io',
+        token: 'desktop-token',
+      })
+      const method = 'runtime.tasks.send'
+      const params = { taskId: 'task-1' }
+      armRuntimeTransportGate({
+        id: 'send-failure',
+        kind: 'request',
+        name: method,
+        rejectRequest: 'intentional transport failure',
+      })
+      await expect(client.request(method, params, 'cloud-device')).rejects.toThrow(
+        'intentional transport failure'
+      )
+      expect(request).not.toHaveBeenCalled()
+      expect(readRuntimeTransportGate('send-failure')?.dropped).toBe(true)
+      await expect(client.request(method, params, 'cloud-device')).resolves.toEqual({
+        accepted: true,
+      })
+      expect(request).toHaveBeenCalledOnce()
     } finally {
       resetRuntimeTransportGates()
       vi.unstubAllEnvs()

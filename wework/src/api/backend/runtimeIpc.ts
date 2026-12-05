@@ -1,4 +1,4 @@
-import { gateRuntimeResponse } from '@/e2e/runtime-transport-gates'
+import { gateRuntimeRequest, gateRuntimeResponse } from '@/e2e/runtime-transport-gates'
 import { createCloudRuntimeIpcClient as createSharedCloudRuntimeIpcClient } from '@wegent/chat-core'
 
 export { RUNTIME_TRANSCRIPT_ACK_TIMEOUT_MS } from '@wegent/chat-core'
@@ -23,9 +23,10 @@ export function createCloudRuntimeIpcClient(options: {
       deviceId?: string,
       timeoutMs?: number
     ): Promise<T> {
+      await gateRuntimeRequest(method, params, deviceId)
       // Hold only the delivery to the renderer after the real cloud operation completes.
       const result = await client.request<T>(method, params, deviceId, timeoutMs)
-      return gateRuntimeResponse(method, params, result)
+      return gateRuntimeResponse(method, params, result, undefined, { deviceId })
     },
   }
 }

@@ -10,6 +10,7 @@ import { createDesktopScenario as createArchivedWorktreeCleanup } from '../scena
 import { createGoalResumeRouteStory } from '../scenarios/goal-resume-route.scenario.mjs'
 import { createDesktopScenario as createMcpResumeRecovery } from '../scenarios/mcp-resume-recovery.scenario.mjs'
 import { createDesktopScenario as createMcpApps } from '../scenarios/mcp-apps.scenario.mjs'
+import { createDesktopScenario as createInputAnswerPersistence } from '../scenarios/runtime-input-answer-persistence.scenario.mjs'
 import { createLoadedCompactionProfileVerification } from '../scenarios/loaded-compaction-profile.mjs'
 import { createInterruptedCompactionScenario } from '../scenarios/interrupted-context-compaction.mjs'
 import { createDesktopScenario as createOverloadRecovery } from '../scenarios/model-overload-recovery.scenario.mjs'
@@ -789,6 +790,7 @@ async function verifyCloudCheckpoint({
   codexHome,
   control,
   desktopScenario,
+  electronUserDataDirectory,
   executorLogPath,
   restartDesktopApp,
   setPhase,
@@ -1465,6 +1467,30 @@ async function verifyCloudCheckpoint({
         timeoutMs: WORKBENCH_READY_TIMEOUT_MS,
       })
       await assertMovedProject(control, moved.projectKey, moved.address, DEFAULT_STEP_TIMEOUT_MS)
+      setPhase('cloud-runtime-input-answer-persistence')
+      const inputAnswers = createInputAnswerPersistence({
+        electronUserDataDirectory,
+        resultDir,
+        restartDesktopApp,
+        uiTimeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+        modelResponseTimeoutMs: WORKBENCH_READY_TIMEOUT_MS,
+        workbenchReadyTimeoutMs: WORKBENCH_READY_TIMEOUT_MS,
+        workspacePath: destination,
+      })
+      await withCloudRuntimeRequest(cloudEnvironment, request =>
+        withScenario(inputAnswers, () =>
+          inputAnswers.verifyRemote(control, {
+            deviceId: CLOUD_DEVICE_ID,
+            codexHome: cloudEnvironment.remoteCodexHome,
+            rpc: (method, params) => request(method, params, CLOUD_DEVICE_ID),
+            open: () =>
+              control.command(
+                'clickWhenEnabled',
+                `[data-testid="project-row-${destinationProjectUiId}"] [data-testid="project-new-conversation-button"]`
+              ),
+          })
+        )
+      )
       return
     }
     case 'workspace-attachments': {

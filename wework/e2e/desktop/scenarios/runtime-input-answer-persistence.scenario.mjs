@@ -1,7 +1,7 @@
 import { selectedToolCall } from '../modules/model-tool-calls.mjs'
 import { createDesktopScenario as createConsecutiveQuestions } from './consecutive-questions.scenario.mjs'
 import assert from 'node:assert/strict'
-import { writeFile } from 'node:fs/promises'
+import { readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 
 import { mcpElicitationConfigToml } from '../modules/desktop-build-flows.mjs'
@@ -12,10 +12,13 @@ import {
   lastUserMessageBody,
 } from '../modules/runtime-input-answer-model.mjs'
 import {
+  localInputAnswerTransport,
+  remoteInputAnswerTransport,
+} from '../modules/runtime-input-answer-transport.mjs'
+import {
   assistantMessage,
   createSse,
   handleEmptyReplyPrediction,
-  namespacedFunctionCall,
   readRequestBody,
   responseCompleted,
   responseCreated,
@@ -98,31 +101,9 @@ async function waitForConversationMessages(control, address, expectedLength, mes
   assert.fail(`${message}: observed=${latest.length}`)
 }
 
-async function waitForRequestHold(control) {
-  const held = JSON.parse(await control.command('awaitLocalExecutorRequestHold', 'body'))
-  assert.ok(held?.heldCount > 0, `The request hold was never entered: ${JSON.stringify(held)}`)
-  return held
-}
-
-async function releaseRequestHold(control, timeoutMs) {
-  assert.equal(
-    await control.command('releaseLocalExecutorRequestHold', 'body'),
-    'true',
-    'The work-list refresh gate was not held'
-  )
-  const startedAt = Date.now()
-  let latest = null
-  while (Date.now() - startedAt < timeoutMs) {
-    latest = JSON.parse(await control.command('getLocalExecutorRequestHoldSnapshot', 'body'))
-    if (latest?.released && latest.completedCount === latest.heldCount) return
-    await new Promise(resolve => setTimeout(resolve, 100))
-  }
-  assert.fail(`The held executor request never completed: ${JSON.stringify(latest)}`)
-}
-
-async function recordElicitationFailure(control, scope, resultDir, transportCaptureId) {
+async function recordElicitationFailure(control, scope, resultDir, transportCaptureId, transport) {
   try {
-    const transport = JSON.parse(
+    const formDelivery = JSON.parse(
       await control.command('readRuntimeTransportGate', 'body', { value: transportCaptureId })
     )
     const history = {}
@@ -136,13 +117,7 @@ async function recordElicitationFailure(control, scope, resultDir, transportCapt
     const snapshot = JSON.parse(await control.command('getWorkbenchDebugSnapshot', 'body'))
     const task = snapshot.pane?.currentRuntimeTask ?? snapshot.workbench?.currentRuntimeTask
     const address = task && { deviceId: task.deviceId, taskId: task.taskId }
-    const native = task?.taskId
-      ? JSON.parse(
-          await control.command('getLocalRuntimeTranscript', 'body', {
-            value: JSON.stringify({ taskId: task.taskId, limit: 100 }),
-          })
-        )
-      : null
+    const native = address ? await transport.transcript(address) : null
     const messages = address
       ? JSON.parse(
           await control.command('getRuntimeConversationMessages', 'body', {
@@ -156,7 +131,7 @@ async function recordElicitationFailure(control, scope, resultDir, transportCapt
         {
           scope,
           address,
-          transport,
+          transport: formDelivery,
           history,
           native,
           messages,
@@ -171,7 +146,7 @@ async function recordElicitationFailure(control, scope, resultDir, transportCapt
   }
 }
 
-async function openElicitation(control, scope, composer, timeoutMs, resultDir) {
+async function openElicitation(control, scope, composer, timeoutMs, resultDir, transport) {
   // Observe the original form event without holding or changing its delivery.
   const transportCaptureId = `elicitation-form-${Date.now()}`
   await control.command('armRuntimeTransportGate', 'body', {
@@ -234,7 +209,7 @@ async function openElicitation(control, scope, composer, timeoutMs, resultDir) {
     }
     await new Promise(resolve => setTimeout(resolve, 100))
   }
-  await recordElicitationFailure(control, scope, resultDir, transportCaptureId)
+  await recordElicitationFailure(control, scope, resultDir, transportCaptureId, transport)
   assert.fail(`Timed out waiting for the elicitation form in ${scope}`)
 }
 
@@ -270,8 +245,38 @@ async function assertAcceptedAnswerCached(control, scope) {
   )
 }
 
-async function startNewChat(control, composer, timeoutMs) {
-  await control.command('click', '[data-testid="new-chat-button"]')
+async function verifyAnswerWhileWorkListRefreshIsHeld(
+  control,
+  { scope, gate, timeoutMs, earlyRefreshMessage, transport, taskId }
+) {
+  const assertAnswerDispatched = await transport.observeAnswer?.(taskId)
+  await transport.arm('runtime.tasks.list', 'after-response')
+  await control.command('click', `${scope} ${ANSWER_OPTION}`)
+  await assertAnswerDispatched?.(timeoutMs)
+  await transport.wait(timeoutMs)
+  await assertAcceptedAnswerCached(control, scope)
+  gate.resolve()
+  await control.command('waitFor', `${scope} [data-testid="message-assistant"]`, {
+    text: COMPLETION,
+    visible: true,
+    timeoutMs,
+  })
+  await assertAnswerSummary(control, scope)
+  assert.equal(
+    await transport.released(),
+    false,
+    earlyRefreshMessage
+  )
+  await transport.release(timeoutMs)
+  await control.command('waitFor', `${scope} [data-testid="request-user-input-summary"]`, {
+    text: ANSWER_TEXT,
+    visible: true,
+    timeoutMs,
+  })
+}
+
+async function startNewChat(control, composer, timeoutMs, open) {
+  await open()
   await control.command('waitFor', `${WORKBENCH} [data-testid="desktop-empty-composer-frame"]`, {
     visible: true,
     timeoutMs,
@@ -342,44 +347,47 @@ function createPersistenceScenario({ resultDir, uiTimeoutMs, modelResponseTimeou
       for (const gate of pendingGates) gate.resolve()
       pendingGates.clear()
     },
-    async verify(control) {
+    async verify(control, cloudProject) {
       const taskTimeoutMs = Math.max(uiTimeoutMs, modelResponseTimeoutMs, 30_000)
+      const transport = cloudProject
+        ? remoteInputAnswerTransport(control, cloudProject)
+        : localInputAnswerTransport(control)
+      const open =
+        cloudProject?.open ?? (() => control.command('click', '[data-testid="new-chat-button"]'))
+      const newChat = () => startNewChat(control, ACTIVE_COMPOSER_SELECTOR, taskTimeoutMs, open)
+      const elicit = (scope, composer) =>
+        openElicitation(control, scope, composer, taskTimeoutMs, resultDir, transport)
+      const getTask = async message => {
+        const snapshot = await waitForWorkbenchDebugState(
+          control,
+          state => state.workbench?.currentRuntimeTask?.taskId,
+          message,
+          taskTimeoutMs
+        )
+        const address = snapshot.workbench.currentRuntimeTask
+        if (cloudProject) {
+          assert.equal(address.deviceId, cloudProject.deviceId)
+          const { task } = await cloudProject.rpc('runtime.tasks.get', { address })
+          assert.equal(task?.taskId, address.taskId, 'The remote Executor did not own this task')
+        }
+        return address
+      }
+      if (cloudProject) await newChat()
       await control.command('waitFor', ACTIVE_COMPOSER_SELECTOR, {
         timeoutMs: taskTimeoutMs,
       })
       await selectE2EModel(control, DEFAULT_MODEL_ID, DEFAULT_MODEL_LABEL, WORKBENCH)
 
       const mainGate = nextContinuationGate()
-      await openElicitation(control, WORKBENCH, ACTIVE_COMPOSER_SELECTOR, taskTimeoutMs, resultDir)
-      await waitForWorkbenchDebugState(
-        control,
-        snapshot => snapshot.workbench?.currentRuntimeTask?.taskId,
-        'The main elicitation was not attached to a runtime task',
-        taskTimeoutMs
-      )
-      await control.command('holdLocalExecutorRequests', 'body', {
-        value: JSON.stringify({ method: 'runtime.tasks.list' }),
-      })
-      await control.command('click', `${WORKBENCH} ${ANSWER_OPTION}`)
-      await waitForRequestHold(control)
-      await assertAcceptedAnswerCached(control, WORKBENCH)
-      mainGate.resolve()
-      await control.command('waitFor', `${WORKBENCH} [data-testid="message-assistant"]`, {
-        text: COMPLETION,
-        visible: true,
+      await elicit(WORKBENCH, ACTIVE_COMPOSER_SELECTOR)
+      const mainAddress = await getTask('The main elicitation was not attached to a runtime task')
+      await verifyAnswerWhileWorkListRefreshIsHeld(control, {
+        scope: WORKBENCH,
+        gate: mainGate,
         timeoutMs: taskTimeoutMs,
-      })
-      await assertAnswerSummary(control, WORKBENCH)
-      assert.equal(
-        JSON.parse(await control.command('getLocalExecutorRequestHoldSnapshot', 'body'))?.released,
-        false,
-        'The terminal history was asserted after the work-list refresh completed'
-      )
-      await releaseRequestHold(control, taskTimeoutMs)
-      await control.command('waitFor', `${WORKBENCH} [data-testid="request-user-input-summary"]`, {
-        text: ANSWER_TEXT,
-        visible: true,
-        timeoutMs: taskTimeoutMs,
+        transport,
+        taskId: mainAddress.taskId,
+        earlyRefreshMessage: 'The terminal history was asserted after the work-list refresh completed',
       })
 
       const sideGate = nextContinuationGate()
@@ -389,49 +397,30 @@ function createPersistenceScenario({ resultDir, uiTimeoutMs, modelResponseTimeou
       })
       await control.command('waitFor', SIDE_CHAT, { visible: true, timeoutMs: taskTimeoutMs })
       await control.command('waitFor', SIDE_COMPOSER, { visible: true, timeoutMs: taskTimeoutMs })
-      await openElicitation(control, SIDE_CHAT, SIDE_COMPOSER, taskTimeoutMs, resultDir)
-      await control.command('holdLocalExecutorRequests', 'body', {
-        value: JSON.stringify({ method: 'runtime.tasks.list' }),
-      })
-      await control.command('click', `${SIDE_CHAT} ${ANSWER_OPTION}`)
-      await waitForRequestHold(control)
-      await assertAcceptedAnswerCached(control, SIDE_CHAT)
-      sideGate.resolve()
-      await control.command('waitFor', `${SIDE_CHAT} [data-testid="message-assistant"]`, {
-        text: COMPLETION,
-        visible: true,
+      const readTemporaryTask = await transport.observeTemporaryTask?.(PROMPT, mainAddress.taskId)
+      await elicit(SIDE_CHAT, SIDE_COMPOSER)
+      await verifyAnswerWhileWorkListRefreshIsHeld(control, {
+        scope: SIDE_CHAT,
+        gate: sideGate,
         timeoutMs: taskTimeoutMs,
-      })
-      await assertAnswerSummary(control, SIDE_CHAT)
-      assert.equal(
-        JSON.parse(await control.command('getLocalExecutorRequestHoldSnapshot', 'body'))?.released,
-        false,
-        'The temporary-chat terminal history settled after its work-list refresh completed'
-      )
-      await releaseRequestHold(control, taskTimeoutMs)
-      await control.command('waitFor', `${SIDE_CHAT} [data-testid="request-user-input-summary"]`, {
-        text: ANSWER_TEXT,
-        visible: true,
-        timeoutMs: taskTimeoutMs,
+        transport,
+        taskId: await readTemporaryTask?.(taskTimeoutMs),
+        earlyRefreshMessage:
+          'The temporary-chat terminal history settled after its work-list refresh completed',
       })
 
-      await startNewChat(control, ACTIVE_COMPOSER_SELECTOR, taskTimeoutMs)
+      await newChat()
       const failureGate = nextContinuationGate()
-      await openElicitation(control, WORKBENCH, ACTIVE_COMPOSER_SELECTOR, taskTimeoutMs, resultDir)
-      const failureTask = await waitForWorkbenchDebugState(
-        control,
-        snapshot => snapshot.workbench?.currentRuntimeTask?.taskId,
-        'The transport-failure elicitation was not attached to a runtime task',
-        taskTimeoutMs
+      await elicit(WORKBENCH, ACTIVE_COMPOSER_SELECTOR)
+      const failureAddress = await getTask(
+        'The transport-failure elicitation was not attached to a runtime task'
       )
-      const failureAddress = failureTask.workbench.currentRuntimeTask
-      await control.command('failNextLocalExecutorRequest', 'body', {
-        value: JSON.stringify({
-          method: 'runtime.tasks.send',
-          message: 'Desktop E2E intentional runtime transport failure',
-        }),
-      })
+      await transport.rejectNextSend(
+        'Desktop E2E intentional runtime transport failure',
+        failureAddress.taskId
+      )
       await control.command('click', `${WORKBENCH} ${ANSWER_OPTION}`)
+      await transport.waitForRejectedSend?.(failureAddress.taskId, taskTimeoutMs)
       await waitForWorkbenchDebugState(
         control,
         snapshot => String(snapshot.workbench?.error ?? '').includes('transport failure'),
@@ -474,32 +463,19 @@ function createPersistenceScenario({ resultDir, uiTimeoutMs, modelResponseTimeou
       })
       await assertAnswerSummary(control, WORKBENCH)
 
-      await startNewChat(control, ACTIVE_COMPOSER_SELECTOR, taskTimeoutMs)
+      await newChat()
       const rejectionGate = deferred()
       // Cancellation can return the real MCP result before turn interruption settles.
       rejectionGate.cancelled = true
       activeContinuationGate = rejectionGate
-      await openElicitation(control, WORKBENCH, ACTIVE_COMPOSER_SELECTOR, taskTimeoutMs, resultDir)
-      const rejectionTask = await waitForWorkbenchDebugState(
-        control,
-        snapshot => snapshot.workbench?.currentRuntimeTask?.taskId,
-        'The rejection elicitation was not attached to a runtime task',
-        taskTimeoutMs
+      await elicit(WORKBENCH, ACTIVE_COMPOSER_SELECTOR)
+      const rejectionAddress = await getTask(
+        'The rejection elicitation was not attached to a runtime task'
       )
-      const rejectionAddress = rejectionTask.workbench.currentRuntimeTask
-      await control.command('holdLocalExecutorRequests', 'body', {
-        value: JSON.stringify({
-          method: 'runtime.tasks.send',
-          phase: 'before-dispatch',
-        }),
-      })
+      await transport.arm('runtime.tasks.send', 'before-dispatch', rejectionAddress.taskId)
       await control.command('click', `${WORKBENCH} ${ANSWER_OPTION}`)
-      await waitForRequestHold(control)
-      const cancelled = JSON.parse(
-        await control.command('cancelRuntimeTaskDirectly', 'body', {
-          value: JSON.stringify(rejectionAddress),
-        })
-      )
+      await transport.wait(taskTimeoutMs)
+      const cancelled = await transport.cancel(rejectionAddress)
       assert.equal(cancelled.accepted, true, 'The runtime task did not accept cancellation')
       rejectionGate.resolve()
       await waitForWorkbenchDebugState(
@@ -508,7 +484,7 @@ function createPersistenceScenario({ resultDir, uiTimeoutMs, modelResponseTimeou
         'The runtime turn did not finish before the stale answer was dispatched',
         taskTimeoutMs
       )
-      await releaseRequestHold(control, taskTimeoutMs)
+      await transport.release(taskTimeoutMs)
       await waitForWorkbenchDebugState(
         control,
         snapshot =>
@@ -528,24 +504,15 @@ function createPersistenceScenario({ resultDir, uiTimeoutMs, modelResponseTimeou
         'A rejected input answer was recorded as accepted'
       )
 
-      await startNewChat(control, ACTIVE_COMPOSER_SELECTOR, taskTimeoutMs)
+      await newChat()
       const archiveGate = nextContinuationGate()
-      await openElicitation(control, WORKBENCH, ACTIVE_COMPOSER_SELECTOR, taskTimeoutMs, resultDir)
-      const archiveTask = await waitForWorkbenchDebugState(
-        control,
-        snapshot => snapshot.workbench?.currentRuntimeTask?.taskId,
-        'The archive elicitation was not attached to a runtime task',
-        taskTimeoutMs
+      await elicit(WORKBENCH, ACTIVE_COMPOSER_SELECTOR)
+      const archiveAddress = await getTask(
+        'The archive elicitation was not attached to a runtime task'
       )
-      const archiveAddress = archiveTask.workbench.currentRuntimeTask
-      await control.command('holdLocalExecutorRequests', 'body', {
-        value: JSON.stringify({
-          method: 'runtime.tasks.send',
-          phase: 'after-response',
-        }),
-      })
+      await transport.arm('runtime.tasks.send', 'after-response', archiveAddress.taskId)
       await control.command('click', `${WORKBENCH} ${ANSWER_OPTION}`)
-      await waitForRequestHold(control)
+      await transport.wait(taskTimeoutMs)
       const archiveRow = `[data-testid="runtime-local-task-row-${archiveAddress.taskId}"]`
       const archiveButton = `[data-testid="runtime-local-task-archive-${archiveAddress.taskId}"]`
       await control.command('waitFor', archiveRow, { visible: true, timeoutMs: taskTimeoutMs })
@@ -566,11 +533,11 @@ function createPersistenceScenario({ resultDir, uiTimeoutMs, modelResponseTimeou
         'The archived conversation cache was not cleared',
         taskTimeoutMs
       )
-      await startNewChat(control, ACTIVE_COMPOSER_SELECTOR, taskTimeoutMs)
+      await newChat()
       // Archiving cancels the live turn. Release the model and the held answer
       // only afterward so late completions cannot restore the conversation.
       archiveGate.resolve()
-      await releaseRequestHold(control, taskTimeoutMs)
+      await transport.release(taskTimeoutMs)
       await new Promise(resolve => setTimeout(resolve, 500))
       assert.deepEqual(
         JSON.parse(
@@ -597,6 +564,20 @@ export function createDesktopScenario(options) {
   const consecutive = createConsecutiveQuestions(options)
   return {
     ...persistence,
+    async verifyRemote(control, cloudProject) {
+      const configPath = join(cloudProject.codexHome, 'config.toml')
+      const originalConfig = await readFile(configPath, 'utf8')
+      try {
+        await writeFile(configPath, `${originalConfig}\n${persistence.codexConfigToml}`)
+        await cloudProject.rpc('runtime.codex.app_server.restart', {})
+        await persistence.verify(control, cloudProject)
+        await consecutive.verify(control, cloudProject)
+      } finally {
+        persistence.cleanup()
+        await writeFile(configPath, originalConfig)
+        await cloudProject.rpc('runtime.codex.app_server.restart', {})
+      }
+    },
     cleanup() {
       consecutive.cleanup()
       persistence.cleanup()

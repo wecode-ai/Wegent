@@ -3,6 +3,7 @@ import { mkdir, readFile, rename, rm, rmdir } from 'node:fs/promises'
 import { join } from 'node:path'
 import { DEFAULT_STEP_TIMEOUT_MS } from './shared.mjs'
 import { verifyProjectFieldFocus } from './project-create-focus-indicator.mjs'
+import { runtimeTransportGates } from './runtime-transport-gates.mjs'
 
 export const NATIVE_RECOVERY_TEXT = 'WEWORK_UNSENT_NATIVE_REPLY_MUST_SURVIVE'
 const TAB = '[data-testid="workspace-tab-select-pending-interactions"]'
@@ -44,10 +45,130 @@ export async function pendingFixture(storagePath, question) {
   )
 }
 
+const SEND = 'runtime.tasks.send'
+const DISCONNECT = 'Native reply transport disconnected'
+
+function localReplyTransport(control) {
+  const snapshot = async () =>
+    JSON.parse(await control.command('getLocalExecutorRequestHoldSnapshot', 'body'))
+  const release = () => control.command('releaseLocalExecutorRequestHold', 'body')
+  return {
+    arm: () =>
+      control.command('holdLocalExecutorRequests', 'body', {
+        value: JSON.stringify({ method: SEND, phase: 'before-dispatch' }),
+      }),
+    async waitForNativeReply() {
+      const native = JSON.parse(await control.command('awaitLocalExecutorRequestHold', 'body'))
+      assert.equal(native.heldCount, 1, 'The native reply must be sending before the task answer')
+      await control.command('failNextLocalExecutorRequest', 'body', {
+        value: JSON.stringify({ method: SEND, message: DISCONNECT }),
+      })
+    },
+    waitForOverlap: () =>
+      waitFor(
+        snapshot,
+        hold => hold?.heldCount === 2,
+        'The real task answer did not overlap the native send'
+      ),
+    async release() {
+      assert.equal(await release(), 'true')
+    },
+    waitForCompletion: () =>
+      waitFor(
+        snapshot,
+        hold => hold?.completedCount === 2,
+        'The two concurrent sends did not finish'
+      ),
+    cleanup: release,
+  }
+}
+
+function remoteReplyTransport(control, fixture, deviceId, taskAnswerText) {
+  const [fixtureDevice, taskId] = JSON.parse(fixture.interactionId)
+  assert.equal(fixtureDevice, deviceId)
+  assert.ok(taskId, 'The native reply must address a remote task')
+  const gates = runtimeTransportGates(control)
+  const native = 'native-reply-before-dispatch'
+  const answer = 'task-answer-before-dispatch'
+  const accepted = 'task-answer-socket-response'
+  const where = [
+    { path: 'deviceId', equals: deviceId },
+    { path: 'params.taskId', equals: taskId },
+  ]
+  assert.ok(taskAnswerText, 'The remote overlap gate requires the intended task answer')
+  const taskAnswerWhere = [...where, { path: 'params.message', equals: taskAnswerText }]
+  const assertTarget = capture => {
+    assert.equal(capture.value.deviceId, deviceId)
+    assert.equal(capture.value.params.taskId, taskId)
+  }
+  let nativeMessageId
+  return {
+    arm: () =>
+      gates.arm({
+        id: native,
+        kind: 'request',
+        name: SEND,
+        hold: true,
+        rejectRequest: DISCONNECT,
+        where: [
+          ...where,
+          {
+            path: 'params.requestUserInputResponse.answers.*.answers.*',
+            equals: NATIVE_RECOVERY_TEXT,
+          },
+        ],
+      }),
+    async waitForNativeReply(reply) {
+      const pending = await gates.wait(native)
+      assertTarget(pending)
+      nativeMessageId = reply.id
+      assert.equal(pending.value.params.clientUserMessageId, nativeMessageId)
+      assert.equal(pending.deliveries, 0)
+      assert.equal(pending.dropped, undefined)
+      await gates.arm({ id: answer, kind: 'request', name: SEND, where: taskAnswerWhere })
+    },
+    async waitForOverlap() {
+      const taskAnswer = await gates.wait(answer)
+      assertTarget(taskAnswer)
+      assert.equal(taskAnswer.value.params.message, taskAnswerText)
+      const answerMessageId = taskAnswer.value.params.clientUserMessageId
+      assert.ok(answerMessageId, 'The real task answer did not expose its message ID')
+      assert.notEqual(answerMessageId, nativeMessageId)
+      assert.equal(taskAnswer.deliveries, 0)
+      const pending = await gates.read(native)
+      assert.equal(pending.deliveries, 0, 'The native reply must still be held')
+      assert.equal(pending.dropped, undefined)
+      await gates.arm({
+        id: accepted,
+        kind: 'response',
+        name: SEND,
+        hold: false,
+        where: [
+          ...taskAnswerWhere,
+          { path: 'params.clientUserMessageId', equals: answerMessageId },
+        ],
+      })
+    },
+    async release() {
+      await gates.release(native)
+      assert.equal((await gates.read(native)).dropped, true)
+      await gates.release(answer)
+    },
+    async waitForCompletion() {
+      const response = await gates.wait(accepted)
+      assertTarget(response)
+      assert.equal(response.value.params.message, taskAnswerText)
+      assert.equal(response.value.result.accepted, true, 'The Socket task answer was not accepted')
+      assert.equal((await gates.read(native)).deliveries, 0)
+    },
+    cleanup: () => gates.reset(),
+  }
+}
+
 /** Reuse the existing turn, executor failure gate, host queue and actual disk store. */
 export async function answerWithNativeReplyStorageFailure(
   control,
-  { electronUserDataDirectory, question, submit, waitForTaskAnswer }
+  { electronUserDataDirectory, question, submit, waitForTaskAnswer, remoteDeviceId, taskAnswerText }
 ) {
   const storagePath = join(electronUserDataDirectory, 'renderer-local-storage.json')
   await control.command('flushRendererStorage', 'body')
@@ -58,32 +179,23 @@ export async function answerWithNativeReplyStorageFailure(
         value: fixture.accountKey,
       })
     )
-  await control.command('holdLocalExecutorRequests', 'body', {
-    value: JSON.stringify({ method: 'runtime.tasks.send', phase: 'before-dispatch' }),
-  })
-  const reply = JSON.parse(
-    await control.command('enqueueNativeNotificationReply', 'body', {
-      value: JSON.stringify({ ...fixture, text: NATIVE_RECOVERY_TEXT }),
-    })
-  )
+  const transport = remoteDeviceId
+    ? remoteReplyTransport(control, fixture, remoteDeviceId, taskAnswerText)
+    : localReplyTransport(control)
   const backup = `${storagePath}.native-reply-recovery-${Date.now()}`
   let blocked = false
   let moved = false
+  let reply
   try {
-    const nativeHold = JSON.parse(await control.command('awaitLocalExecutorRequestHold', 'body'))
-    assert.equal(nativeHold.heldCount, 1, 'The native reply must be sending before the task answer')
-    await control.command('failNextLocalExecutorRequest', 'body', {
-      value: JSON.stringify({
-        method: 'runtime.tasks.send',
-        message: 'Native reply transport disconnected',
-      }),
-    })
-    await submit()
-    await waitFor(
-      async () => JSON.parse(await control.command('getLocalExecutorRequestHoldSnapshot', 'body')),
-      hold => hold?.heldCount === 2,
-      'The real task answer did not overlap the native send'
+    await transport.arm()
+    reply = JSON.parse(
+      await control.command('enqueueNativeNotificationReply', 'body', {
+        value: JSON.stringify({ ...fixture, text: NATIVE_RECOVERY_TEXT }),
+      })
     )
+    await transport.waitForNativeReply(reply)
+    await submit()
+    await transport.waitForOverlap()
     await control.command('flushRendererStorage', 'body')
     await rename(storagePath, backup)
     moved = true
@@ -101,13 +213,9 @@ export async function answerWithNativeReplyStorageFailure(
       }
     }
     blocked = true
-    assert.equal(await control.command('releaseLocalExecutorRequestHold', 'body'), 'true')
+    await transport.release()
     await waitForTaskAnswer()
-    await waitFor(
-      async () => JSON.parse(await control.command('getLocalExecutorRequestHoldSnapshot', 'body')),
-      hold => hold?.completedCount === 2,
-      'The two concurrent sends did not finish'
-    )
+    await transport.waitForCompletion()
     // A real filesystem error, not a mocked rendererStorage success/failure response.
     await assert.rejects(
       () => control.command('flushRendererStorage', 'body'),
@@ -123,7 +231,7 @@ export async function answerWithNativeReplyStorageFailure(
     )
   } finally {
     try {
-      await control.command('releaseLocalExecutorRequestHold', 'body')
+      await transport.cleanup()
     } finally {
       if (blocked) await rmdir(storagePath)
       if (moved) await rename(backup, storagePath)
