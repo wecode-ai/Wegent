@@ -25,6 +25,7 @@ export interface ConversationQueuePanelProps {
   queuedMessages: QueuedWorkbenchMessage[]
   guidanceMessages: GuidanceWorkbenchMessage[]
   onCancelQueuedMessage?: (id: string) => void
+  canCancelQueuedMessage?: (id: string) => boolean
   onForceStartQueuedMessage?: (id: string) => void
   onSendQueuedAsGuidance?: (id: string) => void
   onInterruptAndSendQueuedMessage?: (id: string) => void
@@ -44,6 +45,7 @@ export function ConversationQueuePanel({
   queuedMessages,
   guidanceMessages,
   onCancelQueuedMessage,
+  canCancelQueuedMessage,
   onForceStartQueuedMessage,
   onSendQueuedAsGuidance,
   onInterruptAndSendQueuedMessage,
@@ -161,7 +163,11 @@ export function ConversationQueuePanel({
                     queuedMessageIds.length > 1 &&
                     Boolean(onReorderQueuedMessages)
                   }
-                  onCancel={onCancelQueuedMessage}
+                  onCancel={
+                    canCancelQueuedMessage?.(message.id) === false
+                      ? undefined
+                      : onCancelQueuedMessage
+                  }
                 />
               ))}
             </div>

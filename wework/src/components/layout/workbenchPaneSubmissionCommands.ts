@@ -5,6 +5,12 @@ import { includeDraftAttachmentGroup } from '@wegent/collaboration/composer'
 import i18n from '@/i18n'
 
 import { isRuntimeTaskBusyError } from '@/features/workbench/runtimePaneStatus'
+import {
+  enqueueSequenceFollower,
+  readSequenceAdmission,
+} from '@/features/workbench/runtimeMessageSequenceAdmission'
+import { getRuntimeConversationQueuedMessages } from '@/features/workbench/runtimeConversationCache'
+import { getRuntimeConversationQueueController } from '@/features/workbench/runtimeConversationQueueController'
 import { runtimeTaskLifecycleTransitionChanged } from '@/features/workbench/runtimeTaskLifecycle'
 
 import { resolveAutomaticModel } from '@/features/workbench/runtimeModelSelection'
@@ -94,6 +100,7 @@ export function createPaneSubmissionCommands(sessionOwner: PaneCommandContext) {
       codeCommentContexts: draftCodeComments,
       compactRuntimePaneTask,
       currentRuntimeTask,
+      draftStore,
       goalDraftActive,
       getInput,
       getInputRevisionForScope,
@@ -106,6 +113,7 @@ export function createPaneSubmissionCommands(sessionOwner: PaneCommandContext) {
       queuedMessageBusyBlocks,
       resetAttachments: resetDraftAttachments,
       sendCurrentInput,
+      sendRuntimePaneMessage,
       setGoalDraftActiveForScope,
       setRuntimeGoal,
     } = sessionOwner.frame
@@ -126,6 +134,13 @@ export function createPaneSubmissionCommands(sessionOwner: PaneCommandContext) {
       replaceInputForScope,
       setQueuedMessages,
     } = sessionOwner.commands
+
+    const sequenceAdmission = options.sequenceDraftScope
+      ? readSequenceAdmission(draftStore, options.sequenceDraftScope)
+      : undefined
+    if (options.sequenceDraftScope && !sequenceAdmission?.scopes.has(inputScopeKey)) {
+      throw new Error(i18n.t('workbench.message_sequence_submit_failed'))
+    }
 
     const { attachments: draftAttachments, captureAttachments } = attachmentState
     const { getDraftEditVersion } = sessionOwner.commands
@@ -504,6 +519,7 @@ export function createPaneSubmissionCommands(sessionOwner: PaneCommandContext) {
       !effectiveSubmittedInput &&
       currentAttachments.length === 0 &&
       !firstSequenceStep?.attachmentIds?.length &&
+      !options.prepareInitialMessageSequence &&
       !hasCodeComments
     ) {
       void sendCurrentInput('', {
@@ -540,7 +556,43 @@ export function createPaneSubmissionCommands(sessionOwner: PaneCommandContext) {
       visibleSubmittedInput,
       currentAttachments
     )
-    if (!currentRuntimeTask) {
+    const makeQueuedMessage = (): RuntimePaneQueuedMessage => ({
+      id: `queued-runtime-pane-${crypto.randomUUID()}`,
+      content: hasCodeComments
+        ? appendCodeCommentContexts(messageInput, codeCommentContexts)
+        : messageInput,
+      ...(hasCodeComments
+        ? { displayContent: messageInput, codeComments: codeCommentContexts }
+        : {}),
+      status: 'queued',
+      createdAt: new Date().toISOString(),
+      attachments: persistAttachmentReferences(currentAttachments),
+      ...(hasImageMarkupComments(currentAttachments)
+        ? { imageMarkupDraftText: visibleSubmittedInput }
+        : {}),
+      additionalContext: resolvedAdditionalContext,
+      cloudProjectId: options.cloudProjectId,
+      origin: options.origin,
+      ...getRuntimeModelFields(),
+    })
+    if (
+      !standalone &&
+      !options.interruptWhenBusy &&
+      !options.guideWhenBusy &&
+      readSequenceAdmission(draftStore, inputScopeKey) &&
+      enqueueSequenceFollower(draftStore, inputScopeKey, makeQueuedMessage(), address =>
+        getRuntimeConversationQueueController(address).attach({
+          lifecycleStore,
+          sendRuntimePaneMessage,
+        })
+      )
+    ) {
+      resetAttachments()
+      clearSubmittedInput()
+      clearCodeCommentsAfterCommit('send_success', codeCommentContexts)
+      return true
+    }
+    if (!currentRuntimeTask || sequenceAdmission) {
       let errorScopeKey = inputScopeKey
       let submissionScopeKey = inputScopeKey
       let reportedError = false
@@ -560,6 +612,8 @@ export function createPaneSubmissionCommands(sessionOwner: PaneCommandContext) {
       resetAttachments()
       let sent: boolean | RuntimeTaskAddress
       try {
+        const submissionModel = resolveSubmissionModelSelection()
+        options.onSequenceModelSelection?.(submissionModel.modelSelection)
         sent = await sendCurrentInput(messageInput, {
           forceNewTask: true,
           attachments: messageAttachments,
@@ -568,6 +622,7 @@ export function createPaneSubmissionCommands(sessionOwner: PaneCommandContext) {
           codeCommentContexts,
           initialGoal: pendingInitialGoal,
           initialMessageSequence: options.initialMessageSequence,
+          prepareInitialMessageSequence: options.prepareInitialMessageSequence,
           additionalContext: resolvedAdditionalContext,
           cloudProjectId: options.cloudProjectId,
           origin: options.origin,
@@ -580,7 +635,7 @@ export function createPaneSubmissionCommands(sessionOwner: PaneCommandContext) {
             ? { runtimePermissionMode: options.runtimePermissionMode }
             : {}),
           ...(options.wegentTeamId ? { wegentTeamId: options.wegentTeamId } : {}),
-          ...resolveSubmissionModelSelection(),
+          ...submissionModel,
           onError: nextError => {
             reportedError = true
             setErrorForScope(errorScopeKey, nextError)
@@ -663,29 +718,16 @@ export function createPaneSubmissionCommands(sessionOwner: PaneCommandContext) {
       return Boolean(sent)
     }
 
-    const queuedMessage: RuntimePaneQueuedMessage = {
-      id: `queued-runtime-pane-${crypto.randomUUID()}`,
-      content: hasCodeComments
-        ? appendCodeCommentContexts(messageInput, codeCommentContexts)
-        : messageInput,
-      ...(hasCodeComments
-        ? { displayContent: messageInput, codeComments: codeCommentContexts }
-        : {}),
-      status: 'queued',
-      createdAt: new Date().toISOString(),
-      attachments: persistAttachmentReferences(currentAttachments),
-      ...(hasImageMarkupComments(currentAttachments)
-        ? { imageMarkupDraftText: visibleSubmittedInput }
-        : {}),
-      additionalContext: resolvedAdditionalContext,
-      cloudProjectId: options.cloudProjectId,
-      origin: options.origin,
-      ...getRuntimeModelFields(),
-    }
+    const queuedMessage = makeQueuedMessage()
 
     resetAttachments()
     clearSubmittedInput()
-    if (paneIsBusy) {
+    const hasLocalMessages =
+      currentRuntimeTask &&
+      !options.interruptWhenBusy &&
+      !options.guideWhenBusy &&
+      getRuntimeConversationQueuedMessages(currentRuntimeTask).length > 0
+    if (paneIsBusy || hasLocalMessages) {
       if (options.interruptWhenBusy) {
         const sent = await interruptAndSendQueuedMessage(queuedMessage)
         if (!sent) {

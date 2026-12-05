@@ -56,11 +56,15 @@ export function syncTrayMenuState(
   lastRequestedState = state
   const trace = (phase: 'requested' | 'applied') => {
     if (import.meta.env.VITE_WEWORK_E2E === 'true') {
-      console.info('[Wework] Tray synchronization', {
-        phase,
-        unreadTasks: state.unread.length + state.unreadMore.length,
-        unreadNotifications: state.unreadCount,
-      })
+      console.info(
+        '[wework-e2e-tray]',
+        JSON.stringify({
+          phase,
+          unreadTasks: state.unread.length + state.unreadMore.length,
+          unreadNotifications: state.unreadCount,
+          runningTasks: state.running.length + state.runningMore.length,
+        })
+      )
     }
   }
   trace('requested')

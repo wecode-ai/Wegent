@@ -13,7 +13,15 @@ import type { RuntimeMessageSequenceBatch } from '@/api/runtimeMessageSequence'
 import { getAppPreferences, updateAppPreferences } from '@/desktop/appPreferences'
 import { useTranslation } from '@/hooks/useTranslation'
 import type { ScopedDraftStore } from '@/features/workbench/scopedDraftStore'
-import type { Attachment } from '@/types/api'
+import {
+  admitSequence,
+  cancelSequenceAdmissionMessage,
+  readSequenceAdmission,
+  readSequenceAdmissionMessages,
+  subscribeSequenceAdmission,
+} from '@/features/workbench/runtimeMessageSequenceAdmission'
+import type { Attachment, ModelSelectionConfig, RuntimeTaskAddress } from '@/types/api'
+import { ConversationQueuePanel } from '../ConversationQueuePanel'
 import {
   ComposerMessageSequenceEditor,
   type ComposerMessageStep,
@@ -24,9 +32,15 @@ export interface ComposerMessageSequenceTarget {
   draftOwner: ScopedDraftStore
   prepare?: (
     batch: RuntimeMessageSequenceBatch,
-    drafts: ComposerMessageStep[]
+    drafts: ComposerMessageStep[],
+    deviceId?: string
   ) => Promise<RuntimeMessageSequenceBatch>
-  submit: (batch: RuntimeMessageSequenceBatch) => Promise<void>
+  submit: (
+    batch: RuntimeMessageSequenceBatch,
+    prepare: (deviceId?: string) => Promise<RuntimeMessageSequenceBatch>,
+    bind: (address: RuntimeTaskAddress) => void,
+    modelSnapshot: { selection?: ModelSelectionConfig | null }
+  ) => Promise<RuntimeTaskAddress>
 }
 
 interface SequenceDraft {
@@ -34,8 +48,6 @@ interface SequenceDraft {
   id: string
   open: boolean
   steps: ComposerMessageStep[]
-  prepared?: RuntimeMessageSequenceBatch
-  submitting?: boolean
   source?: { id: string; content: string; attachmentIds: number[]; revision: number }
 }
 
@@ -110,20 +122,29 @@ export function useComposerMessageSequence({
   const { t } = useTranslation('common')
   const panelId = useId()
   const [draft, setDraft] = useSequenceDraft(target?.draftOwner, target?.scope ?? '')
+  const owner = target?.draftOwner
+  const admissionScope = target?.scope ?? ''
+  const subscribeAdmission = useCallback(
+    (listener: DraftListener) =>
+      owner ? subscribeSequenceAdmission(owner, admissionScope, listener) : () => {},
+    [owner, admissionScope]
+  )
+  const readAdmission = useCallback(
+    () => (owner ? readSequenceAdmission(owner, admissionScope)?.revision : undefined),
+    [owner, admissionScope]
+  )
+  useSyncExternalStore(subscribeAdmission, readAdmission, readAdmission)
   const [saving, setSaving] = useState(false)
-  const [error, setError] = useState<string | null>(null)
   const visible = target && draft?.scope === target.scope ? draft : null
-  const busy = Boolean(visible?.submitting)
   if (!target) return null
   const { scope, draftOwner } = target
+  const admission = readSequenceAdmission(draftOwner, scope)
+  const busy = Boolean(admission)
 
   function updateSteps(steps: ComposerMessageStep[]) {
     setDraft(current =>
-      current?.scope === scope
-        ? { ...current, id: crypto.randomUUID(), steps, prepared: undefined }
-        : current
+      current?.scope === scope ? { ...current, id: crypto.randomUUID(), steps } : current
     )
-    setError(null)
   }
 
   function toggle() {
@@ -147,13 +168,11 @@ export function useComposerMessageSequence({
           }
         : undefined
     setDraft({ scope, id: crypto.randomUUID(), open: true, steps: [first], source })
-    setError(null)
   }
 
   function onSelectGroup(group: QuickPhraseGroup) {
     if (busy) return
     const incoming = group.steps.map(step => ({ ...step, id: crypto.randomUUID() }))
-    setError(null)
     setDraft({
       scope,
       id: crypto.randomUUID(),
@@ -163,47 +182,54 @@ export function useComposerMessageSequence({
     })
   }
 
-  async function submit(next: SequenceDraft) {
-    if (!target || busy) return
-    setDraft(current => (current?.id === next.id ? { ...current, submitting: true } : current))
-    setError(null)
-    try {
-      let prepared = next.prepared
-      if (!prepared) {
-        const batch = {
-          id: next.id,
-          steps: next.steps.map(
-            ({ id, content, mode: stepMode, attachments: stepAttachments }) => ({
-              id,
-              content: content.trim(),
-              mode: stepMode,
-              attachments: stepAttachments,
-            })
-          ),
-        }
-        prepared = target.prepare ? await target.prepare(batch, next.steps) : batch
-        setDraft(current => (current?.id === next.id ? { ...current, prepared } : current))
-      }
-      await target.submit(prepared)
-      const source = next.source
-      const sourceStep = source && next.steps.find(step => step.id === source.id)
-      if (source && sourceStep) {
-        const admittedIds = new Set(sourceStep.attachments?.map(attachment => attachment.id))
-        clearDraft(
-          scope,
-          source.content,
-          source.attachmentIds.filter(id => admittedIds.has(id)),
-          source.revision
-        )
-      }
-      setDraft(current => (current?.id === next.id ? null : current))
-    } catch (cause) {
-      setError(
-        cause instanceof Error ? cause.message : t('workbench.message_sequence_submit_failed')
-      )
-    } finally {
-      setDraft(current => (current?.id === next.id ? { ...current, submitting: false } : current))
+  function submit(next: SequenceDraft) {
+    if (!target || !next.steps.length || !next.steps.every(hasMessage)) return
+    const batch = {
+      id: next.id,
+      steps: next.steps.map(({ id, content, mode: stepMode, attachments: stepAttachments }) => ({
+        id,
+        content: content.trim(),
+        mode: stepMode,
+        attachments: stepAttachments,
+      })),
     }
+    let prepared: RuntimeMessageSequenceBatch | undefined
+    let boundDeviceId: string | undefined
+    const prepare = async (deviceId?: string) => {
+      if (boundDeviceId && deviceId !== boundDeviceId) {
+        throw new Error(t('workbench.message_sequence_original_device_required'))
+      }
+      boundDeviceId = deviceId
+      prepared ??= target.prepare ? await target.prepare(batch, next.steps, deviceId) : batch
+      return prepared
+    }
+    const modelSnapshot: { selection?: ModelSelectionConfig | null } = {}
+    const start = admitSequence(
+      draftOwner,
+      scope,
+      batch.steps.map(step => ({
+        id: step.id,
+        content: step.content || t('workbench.message_sequence_attached_files'),
+        createdAt: '',
+        status: 'sending',
+      })),
+      bind => target.submit(batch, prepare, bind, modelSnapshot),
+      t('workbench.message_sequence_submit_failed')
+    )
+    if (!start) return
+    const source = next.source
+    const sourceStep = source && next.steps.find(step => step.id === source.id)
+    if (source && sourceStep) {
+      const admittedIds = new Set(sourceStep.attachments?.map(attachment => attachment.id))
+      clearDraft(
+        scope,
+        source.content,
+        source.attachmentIds.filter(id => admittedIds.has(id)),
+        source.revision
+      )
+    }
+    setDraft(current => (current?.id === next.id ? null : current))
+    start()
   }
 
   const label = t('workbench.message_sequence_action')
@@ -254,11 +280,6 @@ export function useComposerMessageSequence({
         disabled={disabled || busy}
         onChange={updateSteps}
       />
-      {error && (
-        <div role="alert" className="py-1 text-xs text-destructive">
-          {error}
-        </div>
-      )}
       <div className="flex flex-wrap items-center gap-1.5 pt-2">
         <Button
           type="button"
@@ -338,7 +359,26 @@ export function useComposerMessageSequence({
       />
     </section>
   ) : null
-  return { action, panel, draftOpen: Boolean(visible?.open), onSelectGroup }
+  const pending = busy ? (
+    <div data-testid="composer-message-sequence-pending">
+      <ConversationQueuePanel
+        queuedMessages={readSequenceAdmissionMessages(draftOwner, scope)}
+        guidanceMessages={[]}
+        preserveQueueOrder
+        queuePaused={Boolean(admission?.error)}
+        onResumeQueue={admission?.retry}
+        resumeQueueLabel={t('workbench.message_sequence_retry')}
+        onCancelQueuedMessage={id => cancelSequenceAdmissionMessage(draftOwner, scope, id)}
+        canCancelQueuedMessage={id =>
+          Boolean(
+            admission?.followers.has(id) ||
+            (admission?.error && !admission.followers.size && admission.steps[0]?.id === id)
+          )
+        }
+      />
+    </div>
+  ) : null
+  return { action, panel, pending, draftOpen: Boolean(visible?.open), onSelectGroup }
 }
 
 function hasMessage(step: ComposerMessageStep) {

@@ -47,6 +47,7 @@ import { WorkbenchHarnessSelector } from './WorkbenchHarnessSelector'
 import { requestOpenCloudDeviceSettings } from './workbenchShellEvents'
 import { WorktreeCreationStatus } from './WorktreeCreationStatus'
 import type { PaneTranscript } from './workbenchPaneConversationPresentation'
+import type { RuntimeTaskAddress } from '@/types/api'
 
 function DesktopTranscript({
   transcript,
@@ -201,7 +202,6 @@ export function DesktopWorkbenchConversationView({
     !currentRuntimeTask.projectSession &&
     !currentRuntimeTask.runtimeHandle?.origin &&
     !runtimeTaskSummary?.parent &&
-    runtimeTaskSummary?.optimistic !== true &&
     (currentRuntimeUsesCodex || currentRuntimeTask.runtime === 'claude_code')
       ? currentRuntimeTask
       : null
@@ -209,19 +209,34 @@ export function DesktopWorkbenchConversationView({
     scope: paneSession.scopeKey,
     draftOwner: paneSession.draftStore,
     task: sequenceTask,
+    optimistic: runtimeTaskSummary?.optimistic === true,
     deviceId: activeDeviceId,
     devices,
     services,
     create:
       !currentRuntimeTask &&
       (activeNewChatRuntime === 'codex' || activeNewChatRuntime === 'claude_code')
-        ? batch => {
+        ? async (batch, prepare, bind, modelSnapshot) => {
             const first = batch.steps[0]
-            if (!first) return Promise.resolve(false)
-            return submitWorkbenchInput(first.content, {
+            let address: RuntimeTaskAddress | undefined
+            await submitWorkbenchInput(first.content, {
               initialMessageSequence: batch,
+              prepareInitialMessageSequence: prepare,
+              sequenceDraftScope: paneSession.scopeKey,
               standaloneAttachments: first.attachments ?? [],
+              ...(modelSnapshot.selection !== undefined
+                ? { modelSelection: modelSnapshot.selection }
+                : {}),
+              onSequenceModelSelection: selection => {
+                modelSnapshot.selection = selection
+              },
+              onRuntimeTaskCreated: bind,
+              onRuntimeTaskReady: ready => {
+                address = ready
+              },
             })
+            if (!address) throw new Error(t('workbench.message_sequence_submit_failed'))
+            return address
           }
         : undefined,
   })

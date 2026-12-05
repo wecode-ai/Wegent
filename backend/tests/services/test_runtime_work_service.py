@@ -3280,6 +3280,52 @@ def test_runtime_create_resolves_owned_attachments_for_all_sequence_steps(monkey
     ]
 
 
+def test_runtime_create_preserves_inline_attachments_from_both_sources(monkeypatch):
+    from app.schemas.runtime_work import RuntimeTaskCreateRequest
+    from app.services import runtime_work_service
+
+    top = {"id": 17, "original_filename": "summary.txt"}
+    first = {"id": 18, "original_filename": "evidence.txt"}
+    request = RuntimeTaskCreateRequest(
+        runtime="codex",
+        message="Review the attachments",
+        attachments=[top],
+        initialMessageSequence={
+            "id": "batch",
+            "steps": [
+                {
+                    "id": "first",
+                    "mode": "normal",
+                    "content": "Review the attachments",
+                    "attachments": [top, first],
+                }
+            ],
+        },
+    )
+
+    def build_execution_request(*, db, user_id, request, **_):
+        return SimpleNamespace(
+            attachments=runtime_work_service._runtime_create_attachment_payloads(
+                db, user_id, request
+            ),
+            to_dict=lambda: {},
+        )
+
+    monkeypatch.setattr(
+        runtime_work_service, "_build_runtime_execution_request", build_execution_request
+    )
+    compiled = runtime_work_service._compile_runtime_task_create(
+        db=Mock(),
+        user_id=9,
+        request=request,
+        target=runtime_work_service.RuntimeTaskTarget(
+            device_id="cloud-device", workspace_path=None
+        ),
+    )
+
+    assert compiled.payload["attachments"] == [top, first]
+
+
 @pytest.mark.parametrize(
     ("requested_runtime", "shell_type", "expected_runtime"),
     [("claude_code", "Codex", "codex"), ("codex", "ClaudeCode", "claude_code")],

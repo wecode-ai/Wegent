@@ -497,13 +497,13 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
   const planModeActive = controls.selectedModelOptions.collaborationMode === 'plan'
   const clearSequenceDraft = useStableEvent(
     (scope: string, expected: string, ids: number[], revision: number) => {
-      for (const id of ids) controls.releaseAttachmentForScope?.(scope, id)
       if (
         messageSequenceTarget?.scope !== scope ||
         messageSequenceTarget.draftOwner.read(scope).revision !== revision ||
         (composerRef.current?.getValue() ?? value) !== expected
       )
         return
+      for (const id of ids) controls.releaseAttachmentForScope?.(scope, id)
       composerRef.current?.setValue('', 0)
       onChange('')
     }
@@ -665,7 +665,7 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
     onCompositionEnd,
     onSubmit: handleSubmit,
     disabled,
-    submitDisabled: messageSequence?.draftOpen || submitDisabled,
+    submitDisabled: messageSequence?.draftOpen || (submitDisabled && !messageSequence?.pending),
     requireText,
     allowEmptySubmit,
     disabledReason,
@@ -909,10 +909,11 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
               )
             }
             inputLeadingContext={
-              messageSequence?.panel ? (
+              messageSequence?.panel || messageSequence?.pending ? (
                 <div className="w-full min-w-0 space-y-1">
                   {inputLeadingContext}
                   {messageSequence.panel}
+                  {messageSequence.pending}
                 </div>
               ) : (
                 inputLeadingContext

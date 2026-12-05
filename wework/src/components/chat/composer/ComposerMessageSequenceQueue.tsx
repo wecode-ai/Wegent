@@ -117,9 +117,17 @@ export function ComposerMessageSequenceQueue({
         confirmTestId="sequence-queued-edit-submit"
         onClose={() => setEditing(null)}
         onSubmit={async content => {
-          if (editing) {
+          if (!editing) return
+          if (editing.revision === snapshot.revision) {
             await change({ action: 'edit', step: { ...editing.step, content } }, editing.revision)
+            return
           }
+          const index = positions.get(editing.step.id)
+          const current = index === undefined ? undefined : snapshot.steps[index]
+          if (!current || current.id === lockedHead || current.content !== editing.step.content) {
+            throw new Error(t('workbench.message_sequence_edit_reopen'))
+          }
+          await change({ action: 'edit', step: { ...current, content } }, snapshot.revision)
         }}
       />
     </div>

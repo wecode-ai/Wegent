@@ -1,7 +1,7 @@
 import type {
-  RuntimeMessageSequenceBatch,
   RuntimeMessageSequenceChange,
   RuntimeMessageSequenceSnapshot,
+  RuntimeMessageSequenceStep,
 } from '@/api/runtimeMessageSequence'
 import type { ComposerMessageSequenceTarget } from '@/components/chat/composer/useComposerMessageSequence'
 import { composeImageMarkupMessage } from '@/components/chat/image-preview/imageEdit'
@@ -17,6 +17,7 @@ export function useDesktopPaneMessageSequence({
   scope,
   draftOwner,
   task,
+  optimistic,
   deviceId,
   devices,
   services,
@@ -25,10 +26,11 @@ export function useDesktopPaneMessageSequence({
   scope: string
   draftOwner: ScopedDraftStore
   task?: RuntimeTaskAddress | null
+  optimistic?: boolean
   deviceId?: string | null
   devices: DeviceInfo[]
   services?: WorkbenchServices | null
-  create?: (batch: RuntimeMessageSequenceBatch) => Promise<boolean | void>
+  create?: ComposerMessageSequenceTarget['submit']
 }):
   | (ComposerMessageSequenceTarget & {
       queue?: {
@@ -40,9 +42,26 @@ export function useDesktopPaneMessageSequence({
   const { t } = useTranslation('common')
   const runtime = services?.runtimeWorkApi
   const attachmentApi = services?.attachmentApi
-  const sequence = useRuntimeMessageSequence(runtime?.controlRuntimeMessageSequence, task)
+  const sequence = useRuntimeMessageSequence(
+    runtime?.controlRuntimeMessageSequence,
+    optimistic ? null : task
+  )
   if (!task && !create) return undefined
   if (task && !runtime?.controlRuntimeMessageSequence) return undefined
+
+  const uploadedFiles = new Map<string | File, Attachment>()
+  const preparedSteps = new Map<string, RuntimeMessageSequenceStep>()
+  async function upload(file: string | File) {
+    const cached = uploadedFiles.get(file)
+    if (cached) return cached
+    const selected = typeof file === 'string' ? (await readDroppedFiles([file]))[0] : file
+    if (!attachmentApi || !selected) {
+      throw new Error(t('workbench.message_sequence_attachment_unavailable'))
+    }
+    const attachment = await attachmentApi.uploadAttachment(selected)
+    uploadedFiles.set(file, attachment)
+    return attachment
+  }
 
   return {
     scope,
@@ -70,50 +89,49 @@ export function useDesktopPaneMessageSequence({
             },
           }
         : undefined,
-    async prepare(batch, drafts) {
-      const steps = await Promise.all(
-        batch.steps.map(async (step, index) => {
-          const draft = drafts[index]
-          const paths = draft.attachmentPaths ?? []
-          const storedFiles = paths.length ? await readDroppedFiles(paths) : []
-          const files = [...storedFiles, ...(draft.files ?? [])]
-          let attached: Attachment[] = []
-          if (files.length > 0) {
-            if (!attachmentApi || storedFiles.length !== paths.length) {
-              throw new Error(t('workbench.message_sequence_attachment_unavailable'))
-            }
-            attached = await Promise.all(files.map(file => attachmentApi.uploadAttachment(file)))
-          }
-          const { content, attachments } = composeImageMarkupMessage(step.content, [
-            ...(step.attachments ?? []),
-            ...attached,
-          ])
-          const targetDeviceId = task?.deviceId ?? deviceId
-          const transport = targetDeviceId
-            ? await prepareRuntimeAttachmentsForDevice(
-                targetDeviceId,
-                devices,
-                step.attachmentIds,
-                attachments,
-                attachmentApi?.uploadLocalAttachmentToCloud
-              )
-            : { attachments }
-          return { ...step, content, ...transport }
-        })
-      )
+    async prepare(batch, drafts, preparationDeviceId) {
+      const targetDeviceId = preparationDeviceId ?? task?.deviceId ?? deviceId
+      const steps: RuntimeMessageSequenceStep[] = []
+      for (const [index, step] of batch.steps.entries()) {
+        const key = JSON.stringify([batch.id, targetDeviceId, step.id])
+        const cached = preparedSteps.get(key)
+        if (cached) {
+          steps.push(cached)
+          continue
+        }
+        const draft = drafts[index]
+        const records = [...(step.attachments ?? [])]
+        for (const file of [...(draft.attachmentPaths ?? []), ...(draft.files ?? [])]) {
+          records.push(await upload(file))
+        }
+        const { content, attachments } = composeImageMarkupMessage(step.content, records)
+        const transport = targetDeviceId
+          ? await prepareRuntimeAttachmentsForDevice(
+              targetDeviceId,
+              devices,
+              step.attachmentIds,
+              attachments,
+              attachmentApi?.uploadLocalAttachmentToCloud
+            )
+          : { attachments }
+        const prepared = { ...step, content, ...transport }
+        preparedSteps.set(key, prepared)
+        steps.push(prepared)
+      }
       return { ...batch, steps }
     },
-    async submit(batch) {
+    async submit(batch, prepare, bind, modelSnapshot) {
       if (task) {
+        const prepared = await prepare(task.deviceId)
         const result = await runtime?.controlRuntimeMessageSequence?.({
           address: task,
           action: 'append',
-          batch,
+          batch: prepared,
         })
         sequence.refresh()
-        if (result && 'accepted' in result && result.accepted) return
-      } else if (await create?.(batch)) {
-        return
+        if (result && 'accepted' in result && result.accepted) return task
+      } else if (create) {
+        return create(batch, prepare, bind, modelSnapshot)
       }
       throw new Error(t('workbench.message_sequence_submit_failed'))
     },

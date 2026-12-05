@@ -29,6 +29,9 @@ export interface SendRequestUserInputResponseOptions {
 
 export interface RuntimePaneSendOptions {
   initialMessageSequence?: RuntimeMessageSequenceBatch
+  prepareInitialMessageSequence?: (deviceId: string) => Promise<RuntimeMessageSequenceBatch>
+  sequenceDraftScope?: string
+  onSequenceModelSelection?: (selection: ModelSelectionConfig | null | undefined) => void
   standaloneAttachments?: Attachment[]
   // Identifies the draft attachment whose full UI group belongs to a standalone submission.
   draftAttachmentSourceId?: number

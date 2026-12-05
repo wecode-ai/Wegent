@@ -1716,7 +1716,7 @@ def _compile_runtime_task_create(
                 "attachment_ids": list(
                     dict.fromkeys([*request.attachment_ids, *first.attachment_ids])
                 ),
-                "attachments": request.attachments or first.attachments,
+                "attachments": [*request.attachments, *first.attachments],
             }
         )
 
