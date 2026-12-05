@@ -1319,67 +1319,34 @@ jobs:
           DESKTOP_OTHER_E2E_RESULT: ${{ needs.wework-desktop-e2e.result }}
           MACOS_INSPECTOR_E2E_RESULT: ${{ needs.wework-desktop-memory-e2e.result }}
         run: |
-          if [[ "$CHANGES_RESULT" != "success" ]]; then
-            echo "Wework E2E change detection completed with: $CHANGES_RESULT"
-            exit 1
+          failures=()
+          record_failure() {
+            local required="$1" name="$2" result="$3"
+            if [[ "$required" == "true" && "$result" != "success" ]]; then
+              failures+=("$name completed with: $result")
+            fi
+          }
+
+          shared_build_required=false
+          if [[ "$RUN_DESKTOP_CORE_E2E" == "true" || "$RUN_DESKTOP_CLOUD_E2E" == "true" || "$RUN_DESKTOP_OTHER_E2E" == "true" ]]; then
+            shared_build_required=true
           fi
 
-          if [[ "$RUN_E2E" != "true" && \
-            "$RUN_DESKTOP_CORE_E2E" != "true" && \
-            "$RUN_WINDOWS_DESKTOP_CORE_E2E" != "true" && \
-            "$RUN_DESKTOP_CLOUD_E2E" != "true" && \
-            "$RUN_DESKTOP_OTHER_E2E" != "true" && \
-            "$RUN_MACOS_INSPECTOR_E2E" != "true" ]]; then
-            echo "Wework E2E is not required for this event"
-            exit 0
-          fi
+          record_failure true "Wework E2E change detection" "$CHANGES_RESULT"
+          record_failure "$RUN_E2E" "Wework browser E2E" "$WEB_E2E_RESULT"
+          record_failure "$shared_build_required" "Shared Wework desktop E2E build" "$DESKTOP_CORE_BUILD_RESULT"
+          record_failure "$RUN_DESKTOP_CLOUD_E2E" "Wework desktop Cloud E2E" "$DESKTOP_CLOUD_E2E_RESULT"
+          record_failure "$RUN_DESKTOP_CORE_E2E" "Wework desktop Core E2E" "$DESKTOP_CORE_E2E_RESULT"
+          record_failure "$RUN_WINDOWS_DESKTOP_CORE_E2E" "Windows Wework desktop Core E2E build" "$WINDOWS_DESKTOP_CORE_BUILD_RESULT"
+          record_failure "$RUN_WINDOWS_DESKTOP_CORE_E2E" "Windows Wework desktop Core E2E" "$WINDOWS_DESKTOP_CORE_E2E_RESULT"
+          record_failure "$RUN_DESKTOP_OTHER_E2E" "Wework desktop non-Core E2E" "$DESKTOP_OTHER_E2E_RESULT"
+          record_failure "$RUN_MACOS_INSPECTOR_E2E" "Wework desktop macOS E2E" "$MACOS_INSPECTOR_E2E_RESULT"
 
-          if [[ "$RUN_E2E" == "true" && "$WEB_E2E_RESULT" != "success" ]]; then
-            echo "Wework browser E2E completed with: $WEB_E2E_RESULT"
-            exit 1
-          fi
-
-          if [[ ( "$RUN_DESKTOP_CORE_E2E" == "true" || \
-            "$RUN_DESKTOP_CLOUD_E2E" == "true" || \
-            "$RUN_DESKTOP_OTHER_E2E" == "true" ) && \
-            "$DESKTOP_CORE_BUILD_RESULT" != "success" ]]; then
-            echo "Shared Wework desktop E2E build completed with: $DESKTOP_CORE_BUILD_RESULT"
-            exit 1
-          fi
-
-          if [[ "$RUN_DESKTOP_CLOUD_E2E" == "true" && \
-            "$DESKTOP_CLOUD_E2E_RESULT" != "success" ]]; then
-            echo "Wework desktop Cloud E2E completed with: $DESKTOP_CLOUD_E2E_RESULT"
-            exit 1
-          fi
-
-          if [[ "$RUN_DESKTOP_CORE_E2E" == "true" && \
-            "$DESKTOP_CORE_E2E_RESULT" != "success" ]]; then
-            echo "Wework desktop Core E2E completed with: $DESKTOP_CORE_E2E_RESULT"
-            exit 1
-          fi
-
-          if [[ "$RUN_WINDOWS_DESKTOP_CORE_E2E" == "true" && \
-            "$WINDOWS_DESKTOP_CORE_BUILD_RESULT" != "success" ]]; then
-            echo "Windows Wework desktop Core E2E build completed with: $WINDOWS_DESKTOP_CORE_BUILD_RESULT"
-            exit 1
-          fi
-
-          if [[ "$RUN_WINDOWS_DESKTOP_CORE_E2E" == "true" && \
-            "$WINDOWS_DESKTOP_CORE_E2E_RESULT" != "success" ]]; then
-            echo "Windows Wework desktop Core E2E completed with: $WINDOWS_DESKTOP_CORE_E2E_RESULT"
-            exit 1
-          fi
-
-          if [[ "$RUN_DESKTOP_OTHER_E2E" == "true" && \
-            "$DESKTOP_OTHER_E2E_RESULT" != "success" ]]; then
-            echo "Wework desktop non-Core E2E completed with: $DESKTOP_OTHER_E2E_RESULT"
-            exit 1
-          fi
-
-          if [[ "$RUN_MACOS_INSPECTOR_E2E" == "true" && \
-            "$MACOS_INSPECTOR_E2E_RESULT" != "success" ]]; then
-            echo "Wework desktop macOS Inspector E2E completed with: $MACOS_INSPECTOR_E2E_RESULT"
+          if (( ${#failures[@]} > 0 )); then
+            {
+              printf '### Wework E2E checks that did not succeed\n\n'
+              printf -- '- %s\n' "${failures[@]}"
+            } | tee -a "$GITHUB_STEP_SUMMARY"
             exit 1
           fi
 
@@ -1497,7 +1464,12 @@ jobs:
           node wework/e2e/desktop/run-checkpoints.mjs --memory-only
 
       - name: Run Wework desktop macOS Inspector E2E
-        if: github.event_name != 'merge_group' && (github.event_name != 'pull_request' || needs.changes.outputs.wework_desktop_macos_inspector_e2e == 'true' || contains(github.event.pull_request.labels.*.name, 'ci:all'))
+        if: >-
+          ${{ !cancelled() && steps.macos-build.outcome == 'success' &&
+          github.event_name != 'merge_group' &&
+          (github.event_name != 'pull_request' ||
+          needs.changes.outputs.wework_desktop_macos_inspector_e2e == 'true' ||
+          contains(github.event.pull_request.labels.*.name, 'ci:all')) }}
         env:
           CI: true
           WEWORK_E2E_PARALLEL_CHECKPOINTS: "3"
