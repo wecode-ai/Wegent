@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { accountCommandResult } from './account-auth-command.mjs'
 import {
   assistantMessage,
   mcpToolRequestEvents,
@@ -7,6 +8,7 @@ import {
   selectTool,
 } from './response-protocol.mjs'
 import { readMcpToolOutput } from './mcp-tool-results.mjs'
+import { shellCommandPollResponse } from './shell-command-response.mjs'
 import { waitForValue } from './wait.mjs'
 
 export function standInTaskFollowup({
@@ -42,12 +44,16 @@ export function standInTaskFollowup({
     if (latest.includes(firstWork) || latest.includes(nextWork)) {
       const followup = latest.includes(nextWork)
       const id = (followup ? nextCall : initialCall) + '-shell'
-      if (!requestContainsToolOutput(body, id)) {
+      const result = accountCommandResult(body.input, id)
+      if (!result) {
         const cmd = followup ? 'pwd && ls' : 'pwd'
         return selectedToolCall(id, selectTool(body, 'exec_command', { cmd }))
       }
-      const output = readMcpToolOutput(body, id)
-      const directory = output
+      if (result.sessionId) {
+        return shellCommandPollResponse(body, result.pollId, result.sessionId)
+      }
+      assert.match(result.output, /^(?:Process exited with code 0|Exit code: 0)\r?$/m)
+      const directory = result.output
         .split('\n')
         .find(line => line.startsWith('/'))
         ?.trim()
