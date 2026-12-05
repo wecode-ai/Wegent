@@ -1,11 +1,13 @@
 import assert from 'node:assert/strict'
 import { issueCommentFormSelector } from './issue-comment-selectors.mjs'
 import { setAssignmentNotification } from './issue-save-notification-flows.mjs'
+import { readProjectChatMessages } from './project-chat-snapshot.mjs'
+import { until } from './plugin-regression-fixture.mjs'
 
 /** Exercise comment handoff against real project members, comments and assignment APIs. */
 export async function verifyCommentAssignment(
   control,
-  { request, memberRequest, project, owner, member }
+  { request, memberRequest, project, projectChat, owner, member, uiTimeoutMs = 10_000 }
 ) {
   const content = '[data-workspace-tab-content][aria-hidden="false"]'
   const scoped = selector => `${content} ${selector}`
@@ -135,6 +137,64 @@ export async function verifyCommentAssignment(
     parentComments.filter(comment => comment.body.includes(childBody)).length,
     1,
     'The original parent comment must be saved exactly once'
+  )
+
+  // Story: a visible user thread reply retains its own child-Issue action.
+  const threadRoot = await until(
+    async () => {
+      const messages = await readProjectChatMessages(projectChat, issue.id, uiTimeoutMs)
+      return messages.find(
+        message => message.sender.type === 'user' && message.content === childBody
+      )
+    },
+    Boolean,
+    'The parent comment did not persist as a thread root',
+    uiTimeoutMs
+  )
+  assert.ok(threadRoot, 'The parent comment must exist as the thread root')
+  const threadReplyBody = `线程用户回复保留子事项入口-${process.pid}`
+  await control.command(
+    'click',
+    scoped(`[data-testid="cloud-task-activity-reply-toggle-${threadRoot.messageId}"]`)
+  )
+  await control.command('waitFor', scoped('[data-testid="issue-reply-composer"]'), {
+    timeoutMs: uiTimeoutMs,
+  })
+  const threadComposer = scoped(
+    '[data-testid="issue-reply-composer"] [data-testid="cloud-task-activity-composer"]'
+  )
+  await control.command('fill', threadComposer, { value: threadReplyBody })
+  await control.command(
+    'waitFor',
+    scoped('[data-testid="issue-reply-composer"] [data-testid="send-message-button"]:enabled'),
+    { timeoutMs: uiTimeoutMs }
+  )
+  await control.command('press', threadComposer, { key: 'Enter' })
+  await control.command('waitFor', scoped('[data-testid="cloud-task-activity-list"]'), {
+    text: threadReplyBody,
+    timeoutMs: uiTimeoutMs,
+  })
+  const threadReply = await until(
+    async () => {
+      const messages = await readProjectChatMessages(projectChat, issue.id, uiTimeoutMs)
+      return messages.find(
+        message => message.sender.type === 'user' && message.content === threadReplyBody
+      )
+    },
+    Boolean,
+    'The user thread reply did not persist',
+    uiTimeoutMs
+  )
+  assert.ok(threadReply, 'The user thread reply must be persisted')
+  const threadChildAction = scoped(
+    `[data-testid="issue-comment-create-child-${threadReply.messageId}"]`
+  )
+  await control.command('waitFor', threadChildAction, { visible: true, timeoutMs: uiTimeoutMs })
+  await control.command('click', threadChildAction)
+  await control.command(
+    'waitFor',
+    `[data-testid="issue-comment-child-form-${threadReply.messageId}"]`,
+    { visible: true, timeoutMs: uiTimeoutMs }
   )
 
   // Story: an existing visible comment without @mentions can also seed a child and records a source reply.

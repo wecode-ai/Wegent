@@ -8,6 +8,7 @@ import { IssueHumanRequests } from './IssueHumanRequests'
 import { IssueManagerEvent } from './IssueManagerEvent'
 import { IssueReplyContext } from './IssueReplyContext'
 import { issueReplyCopy } from './issueReplyCopy'
+import { issueMessageActionLayout, issueMessageMarkdownForCopy } from './issueMessageCopy'
 import { IssueTimelineActions } from './IssueTimelineActions'
 import { boundCardSessionAddress } from './taskActivityHelpers'
 
@@ -159,6 +160,16 @@ function TaskActivityContent(props: TaskActivityViewProps) {
           item => item.device_id === address.deviceId && item.task_id === address.taskId
         )
       : undefined
+    const copyMarkdown = issueMessageMarkdownForCopy(message, eventOnly)
+    const actionLayout = issueMessageActionLayout({
+      eventOnly,
+      isRoot,
+      issueTimeline,
+      markdown: copyMarkdown,
+    })
+    const childAction = actionLayout.showInlineChildAction
+      ? renderCommentChildAction(message)
+      : null
     return (
       <div key={message.messageId}>
         <ChatMessage
@@ -208,7 +219,24 @@ function TaskActivityContent(props: TaskActivityViewProps) {
           onStopExecution={address ? () => void stopRuntimeTask(message) : undefined}
           stopping={cancellingMessageId === message.messageId}
         />
-        {!eventOnly && !isRoot && renderCommentChildAction(message)}
+        {actionLayout.showInlineActions && (actionLayout.showInlineCopy || childAction) ? (
+          <IssueTimelineActions
+            rootId={message.messageId}
+            copy={
+              actionLayout.showInlineCopy && copyMarkdown
+                ? {
+                    label: t('workbench.task_activity_copy_markdown'),
+                    copiedLabel: t('workbench.task_activity_copied'),
+                    failedLabel: t('workbench.task_activity_copy_failed'),
+                    getContent: () => copyMarkdown,
+                    copyText: copyTextToClipboard,
+                  }
+                : undefined
+            }
+          >
+            {childAction}
+          </IssueTimelineActions>
+        ) : null}
       </div>
     )
   }
@@ -416,9 +444,15 @@ function TaskActivityContent(props: TaskActivityViewProps) {
                     </div>
                     <IssueTimelineActions
                       rootId={rootId}
-                      replyLabel={cardReplyLabel(card)}
-                      active={replyTarget?.root.messageId === rootId}
-                      onReply={canReply ? () => beginReply(card) : undefined}
+                      reply={
+                        canReply
+                          ? {
+                              label: cardReplyLabel(card),
+                              active: replyTarget?.root.messageId === rootId,
+                              onClick: () => beginReply(card),
+                            }
+                          : undefined
+                      }
                     >
                       {renderCommentChildAction(card.root)}
                     </IssueTimelineActions>
@@ -428,6 +462,7 @@ function TaskActivityContent(props: TaskActivityViewProps) {
               const executions = [card.root, ...card.replies].filter(
                 message => message.sender.type === 'agent'
               )
+              const rootCopyMarkdown = issueMessageMarkdownForCopy(card.root)
               return (
                 <IssueActivityThread
                   key={rootId}
@@ -446,9 +481,22 @@ function TaskActivityContent(props: TaskActivityViewProps) {
                       {issueTimeline ? (
                         <IssueTimelineActions
                           rootId={rootId}
-                          replyLabel={cardReplyLabel(card)}
-                          active={replyTarget?.root.messageId === rootId}
-                          onReply={() => beginReply(card)}
+                          reply={{
+                            label: cardReplyLabel(card),
+                            active: replyTarget?.root.messageId === rootId,
+                            onClick: () => beginReply(card),
+                          }}
+                          copy={
+                            rootCopyMarkdown
+                              ? {
+                                  label: t('workbench.task_activity_copy_markdown'),
+                                  copiedLabel: t('workbench.task_activity_copied'),
+                                  failedLabel: t('workbench.task_activity_copy_failed'),
+                                  getContent: () => rootCopyMarkdown,
+                                  copyText: copyTextToClipboard,
+                                }
+                              : undefined
+                          }
                         >
                           {renderCommentChildAction(card.root)}
                         </IssueTimelineActions>
