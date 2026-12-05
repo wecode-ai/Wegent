@@ -1,6 +1,11 @@
 import { processingBlocks, turnStatus } from "./runtime-turn-helpers";
 import { nestWorkbenchProcessingBlocks } from "./workbench-message-reducer";
 
+import type { ConversationSearchSource } from "./conversation-search";
+import {
+  projectPluginWorkspaceResultText,
+  stripPluginWorkspaceResultMarkers,
+} from "./plugin-workspace-result";
 import { parseCodeCommentContexts } from "./code-comment-context";
 import type {
   ProcessingBlock,
@@ -239,5 +244,241 @@ export function projectedGuidanceBlock(
     toolInput: { message: message.content },
     status: message.status === "pending" ? "streaming" : "done",
     createdAt: Number.isFinite(createdAt) ? createdAt : Date.now(),
+  };
+}
+
+type RuntimeDisplaySegment<Block> =
+  | {
+      id: string;
+      kind: "content";
+      content: string;
+      sources: ConversationSearchSource[];
+    }
+  | {
+      id: string;
+      kind: "processing";
+      blocks: Block[];
+    };
+
+function getOrderedRuntimeDisplaySegments<
+  Block extends { id: string; type: string; anchorBlockId?: string },
+>(
+  items: RuntimeAssistantDisplayItem[] | undefined,
+  displayBlocks: Block[],
+  includeSearchSources: boolean,
+): RuntimeDisplaySegment<Block>[] {
+  if (!items?.length) return [];
+
+  const blocksById = new Map(displayBlocks.map((block) => [block.id, block]));
+  const subagentsByAnchorId = new Map(
+    displayBlocks.flatMap((block) =>
+      block.type === "subagent" && block.anchorBlockId
+        ? [[block.anchorBlockId, block] as const]
+        : [],
+    ),
+  );
+  const renderedAnchoredSubagentIds = new Set<string>();
+  const segments: RuntimeDisplaySegment<Block>[] = [];
+
+  items.forEach((item) => {
+    if (item.type === "assistant_text") {
+      const projection = includeSearchSources
+        ? projectPluginWorkspaceResultText(item.content)
+        : undefined;
+      const content =
+        projection?.content ?? stripPluginWorkspaceResultMarkers(item.content);
+      if (!content.trim()) return;
+      const previous = segments.at(-1);
+      if (previous?.kind === "content") {
+        const start = previous.content.length + 2;
+        if (projection)
+          previous.sources.push(
+            ...projection.sources.map((source) => ({
+              ...source,
+              itemId: item.id,
+              start: source.start + start,
+              end: source.end + start,
+            })),
+          );
+        previous.content = `${previous.content}\n\n${content}`;
+      } else {
+        segments.push({
+          kind: "content",
+          id: item.id,
+          content,
+          sources:
+            projection?.sources.map((source) => ({
+              ...source,
+              itemId: item.id,
+            })) ?? [],
+        });
+      }
+      return;
+    }
+
+    const block = subagentsByAnchorId.get(item.id) ?? blocksById.get(item.id);
+    if (!block) return;
+    if (block.type === "subagent" && block.anchorBlockId) {
+      if (renderedAnchoredSubagentIds.has(block.id)) return;
+      renderedAnchoredSubagentIds.add(block.id);
+    }
+    const previous = segments.at(-1);
+    if (previous?.kind === "processing") {
+      previous.blocks.push(block);
+    } else {
+      segments.push({ id: item.id, kind: "processing", blocks: [block] });
+    }
+  });
+
+  return segments;
+}
+
+interface RuntimeAssistantContent {
+  id: string;
+  content: string;
+  status: string;
+  error?: string | null;
+  runtimeStatus?: WorkbenchMessage["runtimeStatus"];
+  runtimeDisplayItems?: RuntimeAssistantDisplayItem[];
+}
+
+export function isCancelledAssistantMessage(
+  message: RuntimeAssistantContent,
+): boolean {
+  return message.runtimeStatus === "cancelled";
+}
+
+function isCancelledPlaceholderContent(content: string): boolean {
+  return ["interrupted", "cancelled", "canceled", "aborted"].includes(
+    content.trim().toLowerCase(),
+  );
+}
+
+const RAW_FAILED_MESSAGE_PATTERNS = [
+  /^api error:/i,
+  /^task failed/i,
+  /^error:/i,
+  /"error"\s*:/i,
+  /"error_(type|code)"\s*:/i,
+  /\b(status|type)\s*:\s*failed\b/i,
+];
+
+export function shouldHideFailedAssistantContent(message: RuntimeAssistantContent) {
+  if (message.status !== "failed" || !message.error) return false;
+
+  const content = message.content.trim();
+  const error = message.error.trim();
+  if (!content) return false;
+  if (content === error) return true;
+
+  return RAW_FAILED_MESSAGE_PATTERNS.some((pattern) => pattern.test(content));
+}
+
+/** Applies the same prose visibility rules to rendering and search projection. */
+export function getAssistantContentPresentation(message: RuntimeAssistantContent): {
+  content: string;
+  hidden: boolean;
+} {
+  const hidden =
+    shouldHideFailedAssistantContent(message) ||
+    (isCancelledAssistantMessage(message) &&
+      isCancelledPlaceholderContent(message.content));
+  return {
+    content: hidden ? "" : stripPluginWorkspaceResultMarkers(message.content),
+    hidden,
+  };
+}
+
+export interface AssistantProseRegion {
+  id: string;
+  content: string;
+  sources: ConversationSearchSource[];
+}
+
+/** Rendering and search share the prose layout. Only the index needs source offsets. */
+export function projectRuntimeAssistantDisplay<
+  Block extends { id: string; type: string; anchorBlockId?: string },
+>(
+  message: RuntimeAssistantContent,
+  blocks: Block[],
+  includeSearchSources = false,
+) {
+  const presentation = getAssistantContentPresentation(message);
+  const hasContent = Boolean(presentation.content.trim());
+  const items = message.runtimeDisplayItems;
+  const firstTextIndex =
+    items?.findIndex((item) => item.type === "assistant_text") ?? -1;
+  const firstItem = items?.[firstTextIndex];
+  // Tool history followed by prose already has the default presentation order.
+  const ordered =
+    (hasContent &&
+      blocks.length &&
+      firstTextIndex >= 0 &&
+      items?.some(
+        (item, index) => index > firstTextIndex && item.type === "block",
+      )) ||
+    includeSearchSources
+      ? getOrderedRuntimeDisplaySegments(
+          message.runtimeDisplayItems,
+          blocks,
+          includeSearchSources,
+        )
+      : [];
+  const contentSegments = ordered.filter(
+    (segment) => segment.kind === "content",
+  );
+  const orderedContent = contentSegments
+    .map((segment) => segment.content)
+    .join("\n\n");
+  const firstProseIndex = ordered.findIndex(
+    (segment) => segment.kind === "content",
+  );
+  const interleaved =
+    hasContent &&
+    orderedContent === presentation.content &&
+    ordered.some(
+      (segment, index) =>
+        index > firstProseIndex && segment.kind === "processing",
+    );
+  const finalRegion: AssistantProseRegion = {
+    id: firstItem?.id ?? message.id,
+    content: presentation.content,
+    sources: [],
+  };
+  if (includeSearchSources && !firstItem && presentation.content) {
+    finalRegion.sources = projectPluginWorkspaceResultText(
+      message.content,
+    ).sources.map((source) => ({ ...source, itemId: message.id }));
+  } else if (includeSearchSources) {
+    let cursor = 0;
+    for (const segment of contentSegments) {
+      const offset = presentation.content.indexOf(segment.content, cursor);
+      if (offset < 0) continue;
+      finalRegion.sources.push(
+        ...segment.sources.map((source) => ({
+          ...source,
+          start: source.start + offset,
+          end: source.end + offset,
+        })),
+      );
+      cursor = offset + segment.content.length;
+    }
+  }
+  const segments: RuntimeDisplaySegment<Block>[] = interleaved
+    ? ordered
+    : [
+        ...(blocks.length
+          ? [{ id: blocks[0].id, kind: "processing" as const, blocks }]
+          : []),
+        ...(presentation.content
+          ? [{ kind: "content" as const, ...finalRegion }]
+          : []),
+      ];
+  return {
+    ...presentation,
+    blocks,
+    segments,
+    interleaved,
+    finalRegion,
   };
 }
