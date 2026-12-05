@@ -31,6 +31,13 @@ ruby -ryaml -e '
   manual_runtime = consumer_workflow.fetch("jobs").fetch(manual_runtime_job)
   raise "Manual Linux runtime production needs both components" unless manual_runtime.dig("strategy", "matrix", "component").sort == %w[backend-rs executor]
   raise "The desktop package must wait for manual runtime production" unless consumer.fetch("needs").include?(manual_runtime_job)
+  quote = 39.chr
+  %w[core cloud other].zip(%w[wework-desktop-core-e2e wework-desktop-cloud-e2e wework-desktop-e2e]).each do |family, job|
+    condition = consumer_workflow.fetch("jobs").fetch(job).fetch("if")
+    raise "#{job} must override implicit success when manual production is skipped" unless condition.include?("!cancelled()")
+    raise "#{job} must require a successful shared build" unless condition.include?("needs.build-wework-desktop-core-e2e.result == #{quote}success#{quote}")
+    raise "#{job} must honor its change classification" unless condition.include?("needs.changes.outputs.wework_desktop_#{family}_e2e == #{quote}true#{quote}")
+  end
   [["workflow_dispatch", false, true], ["workflow_dispatch", true, false],
    ["pull_request", false, false], ["merge_group", false, false], ["schedule", false, false]].each do |event, macos_only, expected|
     condition = manual_runtime.fetch("if").gsub(/\$\{\{|\}\}/, "")
