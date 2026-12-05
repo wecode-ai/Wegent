@@ -894,12 +894,12 @@ impl RuntimeWorkRpcHandler {
             config["projectId"].as_str().unwrap_or_default(),
             issue["id"].as_str().unwrap_or_default()
         ));
-        let _guard = if config["manual"] == true {
+        let manual = config["manual"] == true;
+        let mut execution_config = std::borrow::Cow::Borrowed(config);
+        let _guard = if manual {
             None
         } else {
-            Some(gate.lock().await)
-        };
-        if config["manual"] != true {
+            let guard = gate.lock().await;
             let store =
                 LocalTaskStore::open(self.task_store_path.as_ref()).map_err(settings_error)?;
             let bindings = store
@@ -917,20 +917,19 @@ impl RuntimeWorkRpcHandler {
             }
             if config["projectName"]
                 .as_str()
-                .is_some_and(|name| !name.trim().is_empty())
+                .is_none_or(|name| name.trim().is_empty())
             {
-                return self.execute_stand_in_task(config, issue, binding).await;
+                let project = config["projectId"]
+                    .as_str()
+                    .and_then(|id| store.get_project(id).ok());
+                if let Some(project) = project {
+                    execution_config.to_mut()["projectName"] = json!(project.name);
+                }
             }
-            let mut config = config.clone();
-            if let Some(project) = config["projectId"]
-                .as_str()
-                .and_then(|id| store.get_project(id).ok())
-            {
-                config["projectName"] = json!(project.name);
-            }
-            return self.execute_stand_in_task(&config, issue, binding).await;
-        }
-        self.execute_stand_in_task(config, issue, binding).await
+            Some(guard)
+        };
+        self.execute_stand_in_task(&execution_config, issue, binding)
+            .await
     }
 
     /// Prepare an independent stand-in profile using its model policy.
