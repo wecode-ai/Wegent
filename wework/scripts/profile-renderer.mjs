@@ -26,7 +26,10 @@ import { waitForWorkbenchDebugState } from '../e2e/desktop/modules/workspace-flo
 import { currentExecutorPid } from '../e2e/desktop/modules/executor-restart-readiness.mjs'
 import { requestExecutor } from '../e2e/desktop/modules/executor-rpc.mjs'
 import { waitForValue } from '../e2e/desktop/modules/workspace-agent-setup.mjs'
-import { waitForClosedStartupSplash } from '../e2e/desktop/modules/native-window-state.mjs'
+import {
+  waitForClosedStartupSplash,
+  waitForWindowState,
+} from '../e2e/desktop/modules/native-window-state.mjs'
 import { waitForLogPattern, withTimeout } from '../e2e/desktop/modules/shared.mjs'
 import {
   createDevtoolsClient,
@@ -124,6 +127,17 @@ const rendererTimingMarkers = new Set([
 const rendererThreadName =
   /^(?:CrRendererMain|Compositor|CompositorTileWorker\d*|ThreadPool(?:Foreground|Background)Worker|V8Worker|DedicatedWorker thread|ServiceWorkerThread|Chrome_ChildIOThread)$/
 const MAX_TIMER_FRAME_CONTEXTS = 64
+
+export function isForegroundPresentation(state) {
+  return (
+    state.activity === 'foreground' &&
+    state.visibility === 'visible' &&
+    state.focused === true &&
+    state.native?.visible === true &&
+    state.native.focused === true &&
+    state.native.minimized === false
+  )
+}
 
 function rendererTimerKey({ pid, tid, args }) {
   const data = args?.data
@@ -1022,6 +1036,13 @@ export function createDesktopScenario({
         )
         return
       }
+      await control.command('focusMainWindow', 'body')
+      await waitForWindowState(
+        control,
+        state => state.visible && state.focused && !state.minimized,
+        'The renderer profile requires a visible, focused native window before warmup',
+        uiTimeoutMs
+      )
       const textTimeoutMs = uiTimeoutMs + concurrentStreamPieces * streamIntervalMs
       const client = await createDevtoolsClient(resultDir, textTimeoutMs + 5000)
       const targets = await client({ action: 'targets' })
@@ -1052,12 +1073,25 @@ export function createDesktopScenario({
           performance.mark(${JSON.stringify(`wework-profile:${phase}`)});
           globalThis[Symbol.for('wework:component-render-diagnostics')]?.phase(${JSON.stringify(phase)});
         }`)
-      const windowState = () =>
-        evaluate(`(async () => ({
-          activity: await window.weworkElectronLifecycle.getWorkbenchActivity(),
-          visibility: document.visibilityState,
-          focused: document.hasFocus(),
-        }))()`)
+      const windowState = async () => {
+        const [renderer, nativeJson] = await Promise.all([
+          evaluate(`(async () => ({
+            activity: await window.weworkElectronLifecycle.getWorkbenchActivity(),
+            visibility: document.visibilityState,
+            focused: document.hasFocus(),
+          }))()`),
+          control.command('getNativeWindowState', 'body'),
+        ])
+        const native = JSON.parse(nativeJson)
+        return {
+          ...renderer,
+          native: {
+            visible: native.visible,
+            focused: native.focused,
+            minimized: native.minimized,
+          },
+        }
+      }
       const sampleHeap = async phase => {
         const { usedSize } = await client({
           action: 'command',
@@ -1224,7 +1258,10 @@ export function createDesktopScenario({
         )
         assert.equal(running.runningCount, 0, 'The idle profile requires zero running tasks')
         const before = await windowState()
-        assert.equal(before.activity, 'foreground', 'Measure the foreground presentation path')
+        assert.ok(
+          isForegroundPresentation(before),
+          `Measure the native foreground presentation path: ${JSON.stringify(before)}`
+        )
         if (capture) {
           if (threadTiming) {
             await control.command('startComponentRenderDiagnosticCapture', 'body')
@@ -1435,7 +1472,7 @@ export function createDesktopScenario({
           after,
           foregroundWindow.before,
           foregroundWindow.after,
-        ].every(state => state.activity === 'foreground')
+        ].every(isForegroundPresentation)
         const exceededLimits = Object.entries(limits)
           .filter(([metric, limit]) => !(measurements[metric] < limit))
           .map(([metric, limit]) => ({ metric, measured: measurements[metric], limit }))
@@ -1586,7 +1623,7 @@ async function main() {
       WEWORK_E2E_APP_BIN: app,
       WEWORK_E2E_EXECUTOR_BIN: executor,
       WEWORK_E2E_DESKTOP_SCENARIO_ONLY: 'true',
-      WEWORK_E2E_BACKGROUND_WINDOW: '1',
+      WEWORK_E2E_BACKGROUND_WINDOW: args.includes('--executor-only') ? '1' : '0',
       WEWORK_E2E_DESKTOP_SCENARIO_MODULE: import.meta.url,
       WEWORK_RENDERER_PROFILE_CAPTURE: String(args.includes('--capture')),
       WEWORK_RENDERER_PROFILE_THREAD_TIMING: String(args.includes('--thread-timing')),

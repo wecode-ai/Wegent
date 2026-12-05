@@ -5,13 +5,34 @@ import { mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from 'node:
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect, test } from 'vitest'
-import { formatRendererThreadTiming, installTurnUpdateProbe } from './profile-renderer.mjs'
+import {
+  formatRendererThreadTiming,
+  installTurnUpdateProbe,
+  isForegroundPresentation,
+} from './profile-renderer.mjs'
 import { createRendererPhaseGcTraces } from './renderer-phase-gc-traces.mjs'
 import { concurrentPercent, parseCpuCounters, peakTenSecondCpu } from './profile-renderer-cpu.mjs'
 import {
   archiveRendererAssets,
   readRendererCatalogActivity,
 } from './renderer-profile-diagnostics.mjs'
+
+test('requires a real native foreground window even when the renderer reports foreground', () => {
+  const hidden = {
+    activity: 'foreground',
+    visibility: 'visible',
+    focused: false,
+    native: { visible: false, focused: false, minimized: false },
+  }
+  expect(isForegroundPresentation(hidden)).toBe(false)
+  expect(
+    isForegroundPresentation({
+      ...hidden,
+      focused: true,
+      native: { visible: true, focused: true, minimized: false },
+    })
+  ).toBe(true)
+})
 
 test.each(['start', 'finish', 'finish-response', 'export'])(
   'isolates a GC trace %s failure and releases the native recording before the next phase',
