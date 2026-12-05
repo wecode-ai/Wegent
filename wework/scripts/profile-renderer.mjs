@@ -49,6 +49,7 @@ import {
 import { measureBoundRefresh, seedIssueHistory } from './profile-renderer-bound-refresh.mjs'
 import { concurrentPercent, cpuPercent, cpuSnapshot } from './profile-renderer-cpu.mjs'
 import { createRendererIdleGcTrace } from './renderer-idle-gc-trace.mjs'
+import { createRendererAllocationSampling } from './renderer-allocation-sampling.mjs'
 import {
   executorHistoryHandle,
   measureDeferredPluginSync,
@@ -1119,6 +1120,7 @@ export function createDesktopScenario({
                 ...formatRendererThreadTiming(trace, pids, profile, rendererOrigin),
                 concurrentCpuSamples: concurrentCpuEvidence,
                 componentRenderDiagnostics,
+                allocations: allocationSampling?.result ?? null,
               })
             : undefined
         )
@@ -1181,6 +1183,10 @@ export function createDesktopScenario({
             formatTrace: formatRendererThreadTiming,
           })
         : undefined
+      const allocationSampling =
+        capture && threadTiming
+          ? createRendererAllocationSampling(command, rendererOrigin)
+          : undefined
       let probingTurnUpdates = false
       let performanceMetricsEnabled = false
       let verificationFailed = false
@@ -1414,7 +1420,12 @@ export function createDesktopScenario({
           uiTimeoutMs,
           modelResponseTimeoutMs,
           observeForegroundText: text => observeText(client, target, text, textTimeoutMs),
-          mark,
+          mark: allocationSampling
+            ? async phase => {
+                await mark(phase)
+                await allocationSampling.mark(phase)
+              }
+            : mark,
           windowState,
           readRendererMetrics,
           sampleCpu,
@@ -1524,6 +1535,7 @@ export function createDesktopScenario({
         try {
           await idleGcTrace?.stop()
           await idleGcTrace?.cleanup()
+          await allocationSampling?.cleanup()
           if (performanceMetricsEnabled) {
             try {
               await command('Performance.disable')

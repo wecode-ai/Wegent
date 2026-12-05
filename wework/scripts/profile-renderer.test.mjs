@@ -11,11 +11,60 @@ import {
   isForegroundPresentation,
 } from './profile-renderer.mjs'
 import { createRendererIdleGcTrace } from './renderer-idle-gc-trace.mjs'
+import { sanitizeRendererAllocations } from './renderer-allocation-sampling.mjs'
 import { concurrentPercent, parseCpuCounters, peakTenSecondCpu } from './profile-renderer-cpu.mjs'
 import {
   archiveRendererAssets,
   readRendererCatalogActivity,
 } from './renderer-profile-diagnostics.mjs'
+
+test('exports bounded allocation callsites and sizes without source URLs or object values', () => {
+  const origin = 'http://127.0.0.1:5000'
+  const frame = {
+    functionName: 'private-function',
+    scriptId: 'private-script',
+    lineNumber: 1,
+    columnNumber: 2,
+  }
+  const child = {
+    id: 2,
+    selfSize: 65536,
+    callFrame: {
+      ...frame,
+      url: origin + '/wework/app/assets/main-abcdefgh.js?token=private-token',
+    },
+    children: [],
+    objectValue: 'private-value',
+  }
+  const profile = {
+    head: {
+      id: 1,
+      selfSize: 0,
+      callFrame: { ...frame, url: 'https://private-origin.test/script.js' },
+      children: [child],
+    },
+    samples: [{ nodeId: 2, ordinal: 1, size: 65536, objectValue: 'private-value' }],
+  }
+  const result = sanitizeRendererAllocations(profile, origin)
+  expect(result.nodes[1]).toEqual({
+    id: 2,
+    selfSize: 65536,
+    callFrame: {
+      category: 'application',
+      asset: 'main-abcdefgh.js',
+      lineNumber: 1,
+      columnNumber: 2,
+    },
+    children: [],
+  })
+  expect(result.samples).toEqual([{ nodeId: 2, ordinal: 1, size: 65536 }])
+  expect(JSON.stringify(result)).not.toContain('private')
+  expect(() =>
+    sanitizeRendererAllocations({ ...profile, samples: new Array(50001) }, origin)
+  ).toThrow()
+  child.children.push(child)
+  expect(() => sanitizeRendererAllocations(profile, origin)).toThrow()
+})
 
 test('requires a real native foreground window even when the renderer reports foreground', () => {
   const hidden = {
@@ -463,13 +512,13 @@ test('archives only sampled regular build assets with matching hashes and existi
       'main-A1b2C3d4.js',
       'linked-A1b2C3d4.js',
       'missing-A1b2C3d4.js',
-      'secondary-A1b2C3d4.js',
       '../private.js',
     ]
     const directory = join(root, 'diagnostics')
     const result = await archiveRendererAssets(
       {
         cpuProfile: { nodes: names.map(asset => ({ callFrame: { asset } })) },
+        allocations: { nodes: [{ callFrame: { asset: 'secondary-A1b2C3d4.js' } }] },
         traceEvents: [{ bundle: 'main-A1b2C3d4.js' }],
       },
       {
