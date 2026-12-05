@@ -25,7 +25,7 @@ import {
   configureFirstProjectExecutionEnvironment,
   createLocalCollaborationProject,
 } from '../modules/workspace-flows.mjs'
-import { waitForValue } from '../modules/wait.mjs'
+import { waitForValue, withTimeout } from '../modules/wait.mjs'
 
 const ACTIVE_PROJECT_CONTENT = '[data-workspace-tab-content][aria-hidden="false"]'
 const marker = 'WEWORK_ISSUE_REPLY_REJECTION'
@@ -142,17 +142,18 @@ async function withProjectChat(cloud, timeout, use) {
       socket.once('connect_error', reject)
       socket.connect()
     })
-    return await use(async (event, data) => {
+    const emit = async (event, data) => {
       const ack = await socket.timeout(timeout).emitWithAck(event, data)
       assert.equal(ack.ok, true, `${event}: ${JSON.stringify(ack.error)}`)
       return ack.result
-    })
+    }
+    return await use(emit, socket)
   } finally {
     socket.disconnect()
   }
 }
 
-async function remoteIssue(cloud, owner, rpc, emit, request) {
+async function remoteIssue(cloud, owner, rpc, emit, socket, request) {
   const remote = await cloud.waitForDeviceType(REMOTE_DOCKER_DEVICE_ID, 'remote')
   const workspace = await request('/api/v1/workspaces', { name: `${marker}-remote` })
   const project = await request('/api/v1/cloud-projects', {
@@ -181,10 +182,26 @@ async function remoteIssue(cloud, owner, rpc, emit, request) {
     description: marker,
   })
   const scope = { projectId: String(project.id), taskId: String(issue.id) }
+  const reopenedNotification = Promise.withResolvers()
+  socket.on('wework:loop_item:changed', change => {
+    if (
+      String(change.projectId) === scope.projectId &&
+      String(change.itemId) === scope.taskId &&
+      change.reason === 'human_reply_rejected'
+    ) {
+      reopenedNotification.resolve(change)
+    }
+  })
   const questionsPath = `/api/v1/loop-items/${issue.id}/human-requests`
   return {
     route: 'remote',
     expectedDevice: REMOTE_DOCKER_DEVICE_ID,
+    waitForReopeningNotification: () =>
+      withTimeout(
+        reopenedNotification.promise,
+        35_000,
+        'The Issue recipient did not receive the reopening notification over Socket.IO'
+      ),
     rpc,
     questions: async () => (await request(questionsPath)).items,
     assign: question =>
@@ -308,6 +325,7 @@ async function verifyReply(fixture, wait, queue) {
   assert.ok(failed.error?.includes(cancellation), JSON.stringify(failed))
   assert.equal(failed.task, task)
   const readQuestion = async () => (await fixture.questions()).find(item => item.id === question.id)
+  const notification = await fixture.waitForReopeningNotification?.()
   const reopened = await wait(
     readQuestion,
     item => item?.status === 'pending' && item.delivery_error === 'rejected',
@@ -351,6 +369,7 @@ async function verifyReply(fixture, wait, queue) {
     rejectedId,
     retryId,
     rejectionEvents: 1,
+    notification,
     queuedReplies,
   }
 }
@@ -467,12 +486,15 @@ export function createDesktopScenario({
       active = true
       const evidence = [await verifyRoute(await localIssue(control, owner, uiTimeoutMs), wait)]
       assert.equal(acceptedRequests, 1, 'The local Executor must continue exactly once')
-      await withProjectChat(cloud, uiTimeoutMs, emit =>
+      await withProjectChat(cloud, uiTimeoutMs, (emit, socket) =>
         withCloudRuntimeRequest(cloud, async remoteRequest => {
           const remoteRpc = (method, params) =>
             remoteRequest(method, params, REMOTE_DOCKER_DEVICE_ID)
           evidence.push(
-            await verifyRoute(await remoteIssue(cloud, owner, remoteRpc, emit, request), wait)
+            await verifyRoute(
+              await remoteIssue(cloud, owner, remoteRpc, emit, socket, request),
+              wait
+            )
           )
         })
       )
