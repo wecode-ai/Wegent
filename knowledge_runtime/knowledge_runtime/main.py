@@ -12,6 +12,7 @@ from typing import Any
 
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
+from redis.asyncio import BlockingConnectionPool, Redis
 
 from knowledge_engine.embedding.errors import EmbeddingDimensionMismatchError
 from knowledge_engine.storage.errors import MilvusRowTooLargeError
@@ -50,7 +51,17 @@ async def lifespan(app: FastAPI):
     logger.info(
         f"knowledge_runtime starting on {settings.host}:{settings.port}",
     )
-    yield
+    async with Redis.from_pool(
+        BlockingConnectionPool.from_url(
+            settings.redis_url,
+            max_connections=64,
+            timeout=2,
+            socket_connect_timeout=2,
+            socket_timeout=5,
+        )
+    ) as redis:
+        app.state.index_redis = redis
+        yield
     logger.info("knowledge_runtime shutting down")
 
 

@@ -29,6 +29,20 @@ def cache():
 
 
 @pytest.mark.asyncio
+async def test_lock_sensitive_redis_lookup_has_a_separate_short_timeout(cache):
+    async with managed_cache(cache):
+        short = cache._get_sync_client(short_timeout=True)
+        primary = cache._get_sync_client()
+        assert cache._get_sync_client(short_timeout=True) is short
+        assert short.connection_pool is not primary.connection_pool
+        options = short.connection_pool.connection_kwargs
+        assert options["socket_timeout"] == options["socket_connect_timeout"] == 2
+        assert options["retry"]._retries == 0
+        assert primary.connection_pool.connection_kwargs["socket_timeout"] == 5
+    assert cache._short_sync_client is None
+
+
+@pytest.mark.asyncio
 async def test_clients_share_pool_without_closing_it_between_operations(
     cache, monkeypatch
 ):

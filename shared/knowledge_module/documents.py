@@ -338,7 +338,10 @@ def build_document_delete_request(
 
 
 async def delete_document(
-    adapter: DocumentIndexAdapter, request: DocumentDeleteRequest
+    adapter: DocumentIndexAdapter,
+    request: DocumentDeleteRequest,
+    *,
+    require_confirmation: bool = False,
 ) -> dict[str, Any]:
     """Delete one document's chunks under the shared identity.
 
@@ -348,6 +351,8 @@ async def delete_document(
     """
     result = await adapter.delete_document(request=request)
     finalized = dict(result or {})
+    if require_confirmation and finalized.get("status") != "deleted":
+        raise KnowledgeDocumentError("Document index cleanup was not confirmed")
     finalized.setdefault("knowledge_id", request.knowledge_id)
     finalized.setdefault("doc_ref", request.doc_ref)
     finalized.setdefault("deleted_chunks", 0)

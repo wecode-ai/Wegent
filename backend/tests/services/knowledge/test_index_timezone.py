@@ -271,6 +271,12 @@ def test_scanner_observes_timeout_boundary_in_session_timezone(
         side_effect=lambda: Session(bind=test_db.get_bind()),
     )
 
+    monkeypatch.setattr(
+        "app.core.cache.cache_manager.mget_sync_or_raise", lambda keys: {}
+    )
+    monkeypatch.setattr(
+        "app.core.cache.cache_manager.get_sync_or_raise", lambda key, **kwargs: None
+    )
     result = knowledge_tasks.scan_stale_index_tasks()
 
     assert result["marked_count"] == int(expired)

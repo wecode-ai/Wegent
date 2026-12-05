@@ -9,10 +9,13 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from celery.exceptions import SoftTimeLimitExceeded
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
 from app.models.knowledge import DocumentIndexStatus, KnowledgeDocument
+from app.services.knowledge.index_state_machine import mark_document_index_succeeded
+from app.services.rag.remote_gateway import RemoteIndexWaitInterrupted
 from app.tasks.knowledge_tasks import (
     LateIndexCleanupError,
     _build_stale_processing_error,
@@ -135,6 +138,9 @@ def test_index_document_task_can_succeed_after_duplicate_exhausts_lock_retries(
         observations.append(
             (duplicate["status"], duplicate["reason"], document.index_status)
         )
+        assert mark_document_index_succeeded(
+            test_db, document.id, document.index_generation
+        )
         return {"status": "success", "indexed_count": 1}
 
     with (
@@ -252,208 +258,53 @@ def test_index_document_task_marks_skip_result_as_failed():
     assert result["index_generation"] == 5
 
 
-def test_index_document_task_routes_indexing_through_gateway():
-    start_decision = MagicMock(should_execute=True, reason="started")
-    success_finalize_mock = MagicMock(return_value=True)
-    task_db = MagicMock()
-    indexing_db = MagicMock()
-
-    with _task_request_context(retries=0), ExitStack() as stack:
-        stack.enter_context(
-            patch(
-                "app.tasks.knowledge_tasks.distributed_lock.acquire_watchdog_context",
-                return_value=_lock_context(True),
-            )
-        )
-        stack.enter_context(
-            patch(
-                "app.services.knowledge.index_state_machine.mark_document_index_started",
-                return_value=start_decision,
-            )
-        )
-        stack.enter_context(
-            patch(
-                "app.services.knowledge.index_state_machine.mark_document_index_succeeded",
-                success_finalize_mock,
-            )
-        )
-        stack.enter_context(
-            patch(
-                "app.services.knowledge.indexing.resolve_kb_index_info",
-                return_value=SimpleNamespace(
-                    index_owner_user_id=3,
-                    summary_enabled=False,
-                ),
-            )
-        )
-        mock_resolve = stack.enter_context(
-            patch(
-                "app.services.knowledge.indexing.RagRuntimeResolver.build_index_runtime_spec",
-                return_value=object(),
-            )
-        )
-        mock_gateway = MagicMock()
-        mock_gateway.delete_document_index = AsyncMock(
-            return_value={"deleted_chunks": 0}
-        )
-        mock_gateway.index_document = AsyncMock(
-            return_value={
-                "status": "success",
-                "document_id": 4,
-                "knowledge_base_id": "1",
-                "chunks_data": {"total_count": 8},
-            }
-        )
-        stack.enter_context(
-            patch(
-                "app.services.knowledge.indexing.RagRuntimeResolver.build_delete_runtime_spec",
-                return_value=object(),
-            )
-        )
-        mock_get_rag_gateway = stack.enter_context(
-            patch(
-                "app.services.knowledge.indexing.get_rag_gateway",
-                return_value=mock_gateway,
-            )
-        )
-        stack.enter_context(
-            patch(
-                "app.tasks.knowledge_tasks.SessionLocal",
-                side_effect=lambda: nullcontext(task_db),
-            )
-        )
-        stack.enter_context(
-            patch(
-                "app.services.knowledge.indexing.SessionLocal",
-                return_value=indexing_db,
-            )
-        )
-
-        result = index_document_task.run(**_task_kwargs())
-
-    assert result["status"] == "success"
-    mock_resolve.assert_called_once()
-    mock_get_rag_gateway.assert_called_once()
-    mock_gateway.index_document.assert_awaited_once_with(
-        mock_resolve.return_value,
-        db=None,
+@pytest.mark.parametrize(
+    "interruption",
+    [
+        RemoteIndexWaitInterrupted("Runtime index result is pending"),
+        SoftTimeLimitExceeded(),
+    ],
+)
+def test_index_document_task_keeps_current_generation_after_interruption(
+    test_db: Session,
+    interruption: Exception,
+) -> None:
+    task_kwargs = _task_kwargs()
+    document = KnowledgeDocument(
+        kind_id=int(task_kwargs["knowledge_base_id"]),
+        user_id=task_kwargs["user_id"],
+        name="long.md",
+        file_extension="md",
+        index_status=DocumentIndexStatus.QUEUED,
+        index_generation=task_kwargs["index_generation"],
     )
-
-
-def test_index_document_task_enqueues_summary_after_finalize(
-    monkeypatch: pytest.MonkeyPatch,
-):
-    monkeypatch.setattr(settings, "SUMMARY_ENABLED", True)
-    start_decision = MagicMock(should_execute=True, reason="started")
-    success_finalize_mock = MagicMock(return_value=True)
-    summary_delay_mock = MagicMock()
-
-    with _task_request_context(retries=0), ExitStack() as stack:
-        stack.enter_context(
-            patch(
-                "app.tasks.knowledge_tasks.distributed_lock.acquire_watchdog_context",
-                return_value=_lock_context(True),
-            )
-        )
-        stack.enter_context(
-            patch(
-                "app.services.knowledge.index_state_machine.mark_document_index_started",
-                return_value=start_decision,
-            )
-        )
-        stack.enter_context(
-            patch(
-                "app.services.knowledge.index_state_machine.mark_document_index_succeeded",
-                success_finalize_mock,
-            )
-        )
-        stack.enter_context(
-            patch(
-                "app.services.knowledge.indexing.run_document_indexing",
-                return_value={
-                    "status": "success",
-                    "document_id": 4,
-                    "knowledge_base_id": "1",
-                    "chunks_data": {"total_count": 8},
-                },
-            )
-        )
-        stack.enter_context(
-            patch(
-                "app.services.knowledge.indexing.get_kb_index_info",
-                return_value=MagicMock(summary_enabled=True),
-            )
-        )
-        stack.enter_context(
-            patch(
-                "app.tasks.knowledge_tasks.generate_document_summary_task.delay",
-                summary_delay_mock,
-            )
-        )
-        stack.enter_context(
-            patch(
-                "app.tasks.knowledge_tasks.SessionLocal",
-                side_effect=_session_factory(),
-            )
-        )
-
-        result = index_document_task.run(**(_task_kwargs() | {"trigger_summary": True}))
-
-    success_finalize_mock.assert_called_once()
-    summary_delay_mock.assert_called_once_with(
-        document_id=4,
-        user_id=3,
-        user_name="tester",
-    )
-    assert result["status"] == "success"
-    assert result["index_generation"] == 5
-
-
-def test_index_document_task_deletes_late_index_after_document_deletion():
-    start_decision = MagicMock(should_execute=True, reason="started")
-    cleanup_mock = MagicMock(return_value=True)
-
-    with _task_request_context(retries=0), ExitStack() as stack:
-        stack.enter_context(
-            patch(
-                "app.tasks.knowledge_tasks.distributed_lock.acquire_watchdog_context",
-                return_value=_lock_context(True),
-            )
-        )
-        stack.enter_context(
-            patch(
-                "app.services.knowledge.index_state_machine.mark_document_index_started",
-                return_value=start_decision,
-            )
-        )
-        stack.enter_context(
-            patch(
-                "app.services.knowledge.index_state_machine.mark_document_index_succeeded",
-                return_value=False,
-            )
-        )
-        stack.enter_context(
-            patch(
-                "app.services.knowledge.indexing.run_document_indexing",
-                return_value={"status": "success", "chunks_data": []},
-            )
-        )
-        stack.enter_context(
-            patch(
-                "app.tasks.knowledge_tasks._delete_late_index_if_document_was_deleted",
-                cleanup_mock,
-            )
-        )
-        stack.enter_context(
-            patch(
-                "app.tasks.knowledge_tasks.SessionLocal",
-                side_effect=_session_factory(),
-            )
-        )
-        result = index_document_task.run(**_task_kwargs())
-
-    cleanup_mock.assert_called_once()
-    assert result["reason"] == "stale_or_already_finalized"
+    test_db.add(document)
+    test_db.commit()
+    task_kwargs["document_id"] = document.id
+    with (
+        _task_request_context(retries=0),
+        patch(
+            "app.tasks.knowledge_tasks.distributed_lock.acquire_watchdog_context",
+            side_effect=lambda *args, **kwargs: _lock_context(True),
+        ),
+        patch(
+            "app.tasks.knowledge_tasks.SessionLocal", return_value=nullcontext(test_db)
+        ),
+        patch(
+            "app.services.knowledge.indexing.run_document_indexing",
+            side_effect=interruption,
+        ) as remote,
+    ):
+        result = index_document_task.run(**task_kwargs)
+        redelivery = index_document_task.run(**task_kwargs)
+    test_db.refresh(document)
+    assert result["status"] == "pending"
+    assert result["reason"] == "runtime_wait_interrupted"
+    assert redelivery["status"] == "skipped"
+    assert redelivery["reason"] == "already_in_progress"
+    assert document.index_status == DocumentIndexStatus.INDEXING
+    assert document.index_generation == task_kwargs["index_generation"]
+    remote.assert_called_once()
 
 
 def test_index_document_task_compensates_a_late_index_after_a_failed_write():
@@ -508,7 +359,7 @@ def test_index_document_task_retries_a_failed_late_index_cleanup():
     """A failed compensation retries instead of ending as a clean skip."""
     from celery.exceptions import Retry
 
-    start_decision = MagicMock(should_execute=True, reason="started")
+    start_decision = MagicMock(should_execute=False, reason="document_not_found")
     cleanup_mock = MagicMock(side_effect=RuntimeError("vector store down"))
     retry_mock = MagicMock(side_effect=Retry("retry requested"))
 
@@ -523,18 +374,6 @@ def test_index_document_task_retries_a_failed_late_index_cleanup():
             patch(
                 "app.services.knowledge.index_state_machine.mark_document_index_started",
                 return_value=start_decision,
-            )
-        )
-        stack.enter_context(
-            patch(
-                "app.services.knowledge.index_state_machine.mark_document_index_succeeded",
-                return_value=False,
-            )
-        )
-        stack.enter_context(
-            patch(
-                "app.services.knowledge.indexing.run_document_indexing",
-                return_value={"status": "success", "chunks_data": []},
             )
         )
         stack.enter_context(
@@ -560,7 +399,7 @@ def test_index_document_task_retries_a_failed_late_index_cleanup():
 
 def test_index_document_task_owns_a_failed_cleanup_outside_a_worker():
     """A direct call cannot retry, so the cleanup failure is its own failure."""
-    start_decision = MagicMock(should_execute=True, reason="started")
+    start_decision = MagicMock(should_execute=False, reason="document_not_found")
     cleanup_mock = MagicMock(side_effect=RuntimeError("vector store down"))
 
     with _task_request_context(retries=0), ExitStack() as stack:
@@ -574,18 +413,6 @@ def test_index_document_task_owns_a_failed_cleanup_outside_a_worker():
             patch(
                 "app.services.knowledge.index_state_machine.mark_document_index_started",
                 return_value=start_decision,
-            )
-        )
-        stack.enter_context(
-            patch(
-                "app.services.knowledge.index_state_machine.mark_document_index_succeeded",
-                return_value=False,
-            )
-        )
-        stack.enter_context(
-            patch(
-                "app.services.knowledge.indexing.run_document_indexing",
-                return_value={"status": "success", "chunks_data": []},
             )
         )
         stack.enter_context(
@@ -608,7 +435,7 @@ def test_index_document_task_owns_a_failed_cleanup_outside_a_worker():
 
 def test_index_document_task_reports_an_exhausted_late_index_cleanup():
     """The last allowed attempt re-raises, so the cleanup failure stays visible."""
-    start_decision = MagicMock(should_execute=True, reason="started")
+    start_decision = MagicMock(should_execute=False, reason="document_not_found")
     cleanup_mock = MagicMock(side_effect=RuntimeError("vector store down"))
     retry_mock = MagicMock()
 
@@ -626,18 +453,6 @@ def test_index_document_task_reports_an_exhausted_late_index_cleanup():
             patch(
                 "app.services.knowledge.index_state_machine.mark_document_index_started",
                 return_value=start_decision,
-            )
-        )
-        stack.enter_context(
-            patch(
-                "app.services.knowledge.index_state_machine.mark_document_index_succeeded",
-                return_value=False,
-            )
-        )
-        stack.enter_context(
-            patch(
-                "app.services.knowledge.indexing.run_document_indexing",
-                return_value={"status": "success", "chunks_data": []},
             )
         )
         stack.enter_context(

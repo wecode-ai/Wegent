@@ -432,11 +432,19 @@ class TestKnowledgeServiceDocumentFolderQueries:
 @pytest.mark.unit
 class TestKnowledgeServiceUpdateDocumentContent:
     @pytest.mark.parametrize(
-        "source_type, extension",
-        [("text", "md"), ("file", "md"), ("file", ".md"), ("file", ".MD")],
+        "source_type, extension, cleanup_outcome",
+        [
+            ("text", "md", None),
+            ("file", "md", None),
+            ("file", ".md", None),
+            ("file", ".MD", None),
+            ("file", "md", True),
+            ("file", "md", False),
+            ("file", "md", RuntimeError("storage unavailable")),
+        ],
     )
     def test_update_document_content_overwrites_attachment_binary(
-        self, source_type: str, extension: str
+        self, source_type: str, extension: str, cleanup_outcome
     ) -> None:
         """Editable documents should update attachment storage before reindexing."""
         db = MagicMock()
@@ -448,11 +456,19 @@ class TestKnowledgeServiceUpdateDocumentContent:
             attachment_id=20,
             name="release-notes",
             file_size=12,
+            converted_attachment_id=999 if cleanup_outcome is not None else None,
+            index_generation=1,
+            index_status="success",
+            user_id=99,
         )
         knowledge_base = SimpleNamespace(namespace="default")
         attachment = SimpleNamespace(
             id=20,
             original_filename="release-notes.md",
+            context_type="attachment",
+            type_data={},
+            storage_key="old",
+            storage_backend="s3",
         )
 
         kb_query = MagicMock()
@@ -461,14 +477,38 @@ class TestKnowledgeServiceUpdateDocumentContent:
         attachment_query = MagicMock()
         attachment_query.filter.return_value.first.return_value = attachment
 
-        db.query.side_effect = [kb_query, attachment_query]
+        locked_attachment = (
+            attachment_query.options.return_value.filter.return_value.with_for_update.return_value
+        )
+        locked_attachment.populate_existing.return_value.first.return_value = attachment
+        db.query.side_effect = [kb_query, attachment_query, attachment_query]
+        staged = MagicMock(parse_error=None)
+        staged.body.storage_key = "new"
+        staged.body.storage_backend = "s3"
 
         with (
             patch.object(KnowledgeService, "get_document", return_value=document),
             patch.object(
-                context_service, "overwrite_attachment_internal"
-            ) as mock_overwrite_attachment,
+                KnowledgeService, "_lock_document_row", return_value=document
+            ) as lock,
+            patch.object(context_service, "prepare_attachment_overwrite") as prepare,
+            patch.object(context_service, "delete_context") as cleanup,
         ):
+
+            def stage_before_lock(*args):
+                lock.assert_not_called()
+                return staged
+
+            prepare.side_effect = stage_before_lock
+
+            def cleanup_after_commit(**kwargs):
+                db.commit.assert_called()
+                assert document.converted_attachment_id is None
+                if isinstance(cleanup_outcome, Exception):
+                    raise cleanup_outcome
+                return cleanup_outcome
+
+            cleanup.side_effect = cleanup_after_commit
             result = KnowledgeService.update_document_content(
                 db=db,
                 document_id=document.id,
@@ -478,14 +518,15 @@ class TestKnowledgeServiceUpdateDocumentContent:
 
         assert result is document
         assert document.file_size == len("# Updated release notes".encode("utf-8"))
-        mock_overwrite_attachment.assert_called_once_with(
-            db=db,
-            context_id=20,
-            filename="release-notes.md",
-            reason="knowledge_manage",
-            binary_data="# Updated release notes".encode("utf-8"),
+        prepare.assert_called_once_with(
+            db, attachment, "release-notes.md", b"# Updated release notes"
         )
+        staged.apply.assert_called_once_with(attachment)
+        staged.delete_unreferenced_body.assert_called_once_with("old")
         db.refresh.assert_called_once_with(document)
+        assert document.converted_attachment_id is None
+        if cleanup_outcome is not None:
+            cleanup.assert_called_once_with(db=db, context_id=999, user_id=99)
 
     @pytest.mark.parametrize(
         "source_type, extension", [("file", ".pdf"), ("external", ".md")]
@@ -605,6 +646,7 @@ class TestKnowledgeServiceDeleteDocument:
     def test_delete_document_routes_cleanup_with_resolved_owner_scope(self) -> None:
         db = MagicMock()
         document = SimpleNamespace(
+            index_status="success",
             id=8,
             kind_id=10,
             attachment_id=20,
@@ -705,6 +747,7 @@ class TestKnowledgeServiceDeleteDocument:
         """
         db = MagicMock()
         document = SimpleNamespace(
+            index_status="success",
             id=8,
             kind_id=10,
             attachment_id=None,
@@ -790,6 +833,7 @@ class TestKnowledgeServiceDeleteDocument:
         """A failed remote removal keeps the document so the caller can retry."""
         db = MagicMock()
         document = SimpleNamespace(
+            index_status="success",
             id=8,
             kind_id=10,
             attachment_id=20,
@@ -864,6 +908,7 @@ class TestKnowledgeServiceDeleteDocument:
         """A broken retrieval config is a server failure, not access denial."""
         db = MagicMock()
         document = SimpleNamespace(
+            index_status="success",
             id=8,
             kind_id=10,
             attachment_id=None,
@@ -930,6 +975,7 @@ class TestKnowledgeServiceDeleteDocument:
         """A removal the runtime did not confirm must not read as success."""
         db = MagicMock()
         document = SimpleNamespace(
+            index_status="success",
             id=8,
             kind_id=10,
             attachment_id=None,
@@ -1004,6 +1050,7 @@ class TestKnowledgeServiceDeleteDocument:
         document."""
         db = MagicMock()
         document = SimpleNamespace(
+            index_status="success",
             id=9,
             kind_id=10,
             attachment_id=30,
@@ -1085,6 +1132,7 @@ class TestKnowledgeServiceDeleteDocument:
     def test_delete_document_treats_deleted_status_as_success(self) -> None:
         db = MagicMock()
         document = SimpleNamespace(
+            index_status="success",
             id=8,
             kind_id=10,
             attachment_id=None,

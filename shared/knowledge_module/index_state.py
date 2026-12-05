@@ -61,8 +61,9 @@ def decide_index_transition(
             "success": "already_completed",
             "not_indexed": "not_scheduled",
             "failed": "already_failed",
-        }.get(snapshot.status)
-        if reason:
+            "indexing": "already_in_progress",
+        }.get(snapshot.status, "not_queued")
+        if snapshot.status != "queued":
             return IndexStateDecision(False, reason, generation)
         return IndexStateDecision(True, "started", generation, "indexing")
     allowed = {"queued", "indexing"} if event == "success" else ACTIVE_INDEX_STATUSES
@@ -82,6 +83,8 @@ def _decide_enqueue(
 ) -> IndexStateDecision:
     if expected is not None and snapshot.generation != expected:
         return IndexStateDecision(False, "stale_generation", expected)
+    if snapshot.status == "indexing" and not replace_active:
+        return IndexStateDecision(False, "already_in_progress", snapshot.generation)
     active = snapshot.status in ACTIVE_INDEX_STATUSES and not replace_active
     if active and not stale:
         return IndexStateDecision(False, "already_in_progress", snapshot.generation)

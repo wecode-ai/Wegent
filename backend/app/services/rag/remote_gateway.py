@@ -61,6 +61,10 @@ class RemoteRagGatewayError(RuntimeError):
         self.details = details
 
 
+class RemoteIndexWaitInterrupted(RemoteRagGatewayError):
+    """The HTTP wait ended without knowing whether Runtime finished."""
+
+
 class RemoteRagGateway:
     """Send authorized resource references for Runtime-owned execution."""
 
@@ -155,13 +159,30 @@ class RemoteRagGateway:
             raise ValueError("RemoteRagGateway only supports attachment sources")
 
         payload = _build_remote_index_request(spec, db=db)
-        return await report_index_execution(
-            execution_mode="remote",
-            spec=spec,
-            execute=lambda: self._post_model(
-                "/internal/rag/index", payload, timeout=600.0
-            ),
-        )
+        try:
+            return await report_index_execution(
+                execution_mode="remote",
+                spec=spec,
+                execute=lambda: self._post_model(
+                    "/internal/rag/index", payload, timeout=600.0
+                ),
+            )
+        except RemoteRagGatewayError as exc:
+            if spec.attempt is not None and (
+                exc.code == "remote_transport_error"
+                or exc.status_code == 408
+                or (exc.status_code is not None and exc.status_code >= 500)
+            ):
+                raise RemoteIndexWaitInterrupted(
+                    "Runtime index result is pending",
+                    code=exc.code,
+                    status_code=exc.status_code,
+                ) from exc
+            raise
+        except ValueError as exc:
+            if spec.attempt is None:
+                raise
+            raise RemoteIndexWaitInterrupted("Invalid Runtime index response") from exc
 
     async def query(
         self,
@@ -291,6 +312,7 @@ def _build_remote_index_request(
             user_id=spec.caller_user_id or spec.index_owner_user_id,
             document_id=spec.document_id,
             source_file=source_file,
+            attempt=spec.attempt,
             file_extension=file_extension,
             content_ref=build_content_ref_for_attachment(
                 db=db,

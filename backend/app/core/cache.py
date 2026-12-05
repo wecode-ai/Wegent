@@ -8,13 +8,15 @@ import os
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from threading import Lock
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, cast
 
 import orjson
 from redis import ConnectionPool as SyncConnectionPool
 from redis import Redis as SyncRedis
 from redis.asyncio import BlockingConnectionPool, Redis
 from redis.asyncio.client import PubSub
+from redis.backoff import NoBackoff
+from redis.retry import Retry
 
 from app.core.config import settings
 
@@ -56,6 +58,7 @@ class RedisCache:
         self._async_client_lock = Lock()
         self._sync_pool: Optional[SyncConnectionPool] = None
         self._sync_client: Optional[SyncRedis] = None
+        self._short_sync_client: Optional[SyncRedis] = None
         self._sync_client_lock = Lock()
 
     async def start(self) -> None:
@@ -109,9 +112,21 @@ class RedisCache:
             if not application_owned:
                 await client.aclose()
 
-    def _get_sync_client(self) -> SyncRedis:
+    def _get_sync_client(self, *, short_timeout: bool = False) -> SyncRedis:
         """Return the process-owned synchronous Redis client."""
         with self._sync_client_lock:
+            if short_timeout:
+                if self._short_sync_client is None:
+                    pool = SyncConnectionPool.from_url(self._url)
+                    pool.connection_kwargs.update(
+                        decode_responses=False,
+                        socket_connect_timeout=2,
+                        socket_timeout=2,
+                        retry=Retry(NoBackoff(), 0),
+                        retry_on_timeout=False,
+                    )
+                    self._short_sync_client = SyncRedis.from_pool(pool)
+                return self._short_sync_client
             if self._sync_client is None:
                 self._sync_pool = SyncConnectionPool.from_url(
                     self._url, **self._connection_params
@@ -141,10 +156,13 @@ class RedisCache:
             self._pool = None
             self._owner_loop = None
             self._owner_pid = None
-        sync_client = self._sync_client
-        sync_pool = self._sync_pool
-        self._sync_client = None
-        self._sync_pool = None
+        with self._sync_client_lock:
+            sync_client = self._sync_client
+            sync_pool = self._sync_pool
+            short_sync_client = self._short_sync_client
+            self._sync_client = None
+            self._sync_pool = None
+            self._short_sync_client = None
 
         try:
             if client is not None:
@@ -158,6 +176,8 @@ class RedisCache:
                     sync_client.close()
                 if sync_pool is not None:
                     sync_pool.disconnect()
+                if short_sync_client is not None:
+                    short_sync_client.close()
 
     async def subscribe(self, channel: str) -> tuple[Redis, PubSub]:
         """Open a dedicated subscription without borrowing the command pool.
@@ -230,6 +250,15 @@ class RedisCache:
             if data is not None
         }
 
+    def mget_sync_or_raise(self, keys: List[str]) -> Dict[str, Any]:
+        """Get a batch of values without treating Redis errors as misses."""
+        values = cast(list[bytes | None], self._get_sync_client().mget(keys))
+        return {
+            key: self._decode(data)
+            for key, data in zip(keys, values)
+            if data is not None
+        }
+
     def get_sync(self, key: str) -> Optional[Any]:
         """Get value from cache synchronously"""
         try:
@@ -238,9 +267,16 @@ class RedisCache:
             logger.error("Error getting cache key %s (sync): %s", key, e)
             return None
 
-    def get_sync_or_raise(self, key: str) -> Optional[Any]:
+    def get_sync_or_raise(
+        self, key: str, *, short_timeout: bool = False
+    ) -> Optional[Any]:
         """Synchronously get a value without hiding Redis failures."""
-        data = self._get_sync_client().get(key)
+        client = (
+            self._get_sync_client(short_timeout=True)
+            if short_timeout
+            else self._get_sync_client()
+        )
+        data = client.get(key)
         if data is None:
             return None
         return self._decode(data)

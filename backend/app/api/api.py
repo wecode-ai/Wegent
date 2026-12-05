@@ -118,6 +118,7 @@ from app.api.endpoints.internal import (
     services_router,
     workspace_archives_router,
 )
+from app.api.endpoints.internal.index_result import router as index_result_router
 
 # RAG internal router is conditionally imported based on STANDALONE_MODE
 if not settings.STANDALONE_MODE:
@@ -444,6 +445,7 @@ api_router.include_router(
 api_router.include_router(
     internal_robot_queue.router, prefix="/internal", tags=["internal-robot-queue"]
 )
+api_router.include_router(index_result_router, prefix="/internal")
 api_router.include_router(
     internal_attachments_router,
     prefix="/internal",

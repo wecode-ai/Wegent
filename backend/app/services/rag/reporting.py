@@ -137,7 +137,11 @@ async def report_index_execution(
             lambda: {
                 "kb_id": spec.knowledge_base_id,
                 "document_id": spec.document_id,
-                "status": _outcome_status(error),
+                "status": (
+                    "failure"
+                    if loaded_scalar(result, "status") == "failed"
+                    else _outcome_status(error)
+                ),
                 "error_code": error_code_for(error) if error is not None else None,
                 "data": {
                     "execution_mode": execution_mode,

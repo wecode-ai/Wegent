@@ -18,8 +18,10 @@ import logging
 from typing import Optional
 
 from celery import Task
-from celery.exceptions import Retry
+from celery.exceptions import Retry, SoftTimeLimitExceeded
+from redis.exceptions import RedisError
 
+from app.core.cache import cache_manager
 from app.core.celery_app import celery_app
 from app.core.config import settings
 from app.core.distributed_lock import distributed_lock
@@ -29,6 +31,7 @@ from app.services.knowledge.processing_errors import (
     build_processing_error,
     map_indexing_exception,
 )
+from shared.knowledge_contracts.index_execution import index_heartbeat_key
 from shared.telemetry.decorators import trace_sync
 
 logger = logging.getLogger(__name__)
@@ -338,12 +341,9 @@ def index_document_task(
         get_document_index_lock_name,
         mark_document_index_failed,
         mark_document_index_started,
-        mark_document_index_succeeded,
     )
-    from app.services.knowledge.indexing import (
-        get_kb_index_info,
-        run_document_indexing,
-    )
+    from app.services.knowledge.indexing import run_document_indexing
+    from app.services.rag.remote_gateway import RemoteIndexWaitInterrupted
 
     task_id = getattr(self.request, "id", "unknown")
     retry_count = getattr(self.request, "retries", 0)
@@ -476,6 +476,11 @@ def index_document_task(
                 "index_generation": index_generation,
             }
 
+        logger.info(
+            "Claimed document index: document_id=%s generation=%s",
+            document_id,
+            index_generation,
+        )
         try:
             from app.services.rag.reporting import index_execution_context
 
@@ -498,6 +503,7 @@ def index_document_task(
                     splitter_config_dict=splitter_config_dict,
                     document_id=document_id,
                     trigger_summary=trigger_summary,
+                    index_generation=index_generation,
                 )
 
             if result.get("status") == "skipped":
@@ -514,87 +520,9 @@ def index_document_task(
                             generation=index_generation,
                         ),
                     )
-
                 if not finalized:
-                    # The skip left no chunks behind (the preparation stopped
-                    # before any write), so only supersession is reported here.
-                    logger.info(
-                        f"[Celery RAG Indexing] Task skip result was ignored after supersession: "
-                        f"task_id={task_id}, document_id={document_id}, "
-                        f"index_generation={index_generation}, reason={result.get('reason')}"
-                    )
-                    return {
-                        "status": "skipped",
-                        "reason": "stale_skip_result",
-                        "document_id": document_id,
-                        "knowledge_base_id": knowledge_base_id,
-                        "index_generation": index_generation,
-                    }
+                    result["reason"] = "stale_skip_result"
 
-                logger.info(
-                    f"[Celery RAG Indexing] Task finished with skip result and was marked failed: "
-                    f"task_id={task_id}, document_id={document_id}, "
-                    f"index_generation={index_generation}, reason={result.get('reason')}"
-                )
-                result["index_generation"] = index_generation
-                return result
-
-            with SessionLocal() as finalize_db:
-                finalized = mark_document_index_succeeded(
-                    db=finalize_db,
-                    document_id=document_id,
-                    generation=index_generation,
-                    chunks=result.get("chunks_data"),
-                    chunk_storage_enabled=settings.CHUNK_STORAGE_ENABLED,
-                )
-
-            if not finalized:
-                deleted = _cleanup_late_index_or_retry(
-                    self,
-                    document_id=document_id,
-                    knowledge_base_id=knowledge_base_id,
-                    user_id=user_id,
-                )
-                logger.info(
-                    f"[Celery RAG Indexing] Task completed but finalization was skipped: "
-                    f"task_id={task_id}, document_id={document_id}, "
-                    f"index_generation={index_generation}, "
-                    f"reason=stale_or_already_finalized, deleted_late_index={deleted}"
-                )
-                return {
-                    "status": "skipped",
-                    "reason": "stale_or_already_finalized",
-                    "document_id": document_id,
-                    "knowledge_base_id": knowledge_base_id,
-                    "index_generation": index_generation,
-                }
-
-            if trigger_summary:
-                try:
-                    with SessionLocal() as summary_db:
-                        kb_info = get_kb_index_info(
-                            db=summary_db,
-                            knowledge_base_id=knowledge_base_id,
-                            current_user_id=user_id,
-                        )
-                    if settings.SUMMARY_ENABLED and kb_info.summary_enabled:
-                        _enqueue_document_summary_task(
-                            document_id=document_id,
-                            user_id=user_id,
-                            user_name=user_name,
-                        )
-                except Exception as summary_error:
-                    logger.warning(
-                        f"[Celery RAG Indexing] Failed to prepare document summary "
-                        f"for document {document_id}: {summary_error}",
-                        exc_info=True,
-                    )
-
-            logger.info(
-                f"[Celery RAG Indexing] Completed: task_id={task_id}, "
-                f"document_id={document_id}, attachment_id={attachment_id}, "
-                f"index_generation={index_generation}, result={result}"
-            )
             result["index_generation"] = index_generation
             return result
 
@@ -603,6 +531,20 @@ def index_document_task(
             # must reach Celery instead of being read as an indexing failure and
             # running the removal a second time.
             raise
+        except (RemoteIndexWaitInterrupted, SoftTimeLimitExceeded):
+            logger.info(
+                "Runtime index callback pending: task_id=%s document_id=%s generation=%s",
+                task_id,
+                document_id,
+                index_generation,
+            )
+            return {
+                "status": "pending",
+                "reason": "runtime_wait_interrupted",
+                "document_id": document_id,
+                "knowledge_base_id": knowledge_base_id,
+                "index_generation": index_generation,
+            }
         except Exception as exc:
             with SessionLocal() as finalize_db:
                 finalized = mark_document_index_failed(
@@ -795,7 +737,8 @@ def update_kb_summary_task(
 
 
 @celery_app.task(name="app.tasks.knowledge_tasks.scan_stale_index_tasks")
-def scan_stale_index_tasks():
+@trace_sync("knowledge.scan_stale_index_tasks", "knowledge.tasks")
+def scan_stale_index_tasks() -> dict[str, int]:
     """Scan in-flight indexing states and mark stale ones as FAILED.
 
     This is the safety net for scenarios where converter/indexing workers
@@ -806,8 +749,8 @@ def scan_stale_index_tasks():
     not yet active for retrieval. Index status, not retrieval activation,
     identifies an attempt that needs timeout recovery.
 
-    Idempotency: mark_document_index_failed uses WHERE generation=N AND
-    status IN (ACTIVE), so normally completed documents are unaffected.
+    Redis errors and live heartbeats leave Runtime attempts untouched.
+    Finalization rechecks generation, exact status and age under the row lock.
     """
     from app.models.knowledge import DocumentIndexStatus, KnowledgeDocument
     from app.services.knowledge.index_state_machine import (
@@ -836,31 +779,68 @@ def scan_stale_index_tasks():
             .all()
         )
 
-        marked_count = 0
-        for doc_id, generation, index_status, updated_at in active_docs:
-            stale_reason = _get_active_index_stale_reason_for(index_status, updated_at)
-            if stale_reason is not None:
-                finalized = mark_document_index_failed(
-                    db=db,
-                    document_id=doc_id,
-                    generation=generation,
-                    error=_build_stale_processing_error(
-                        index_status,
-                        generation=generation,
-                    ),
-                    require_stale=True,
+    stale_docs = [
+        (doc_id, generation, status)
+        for doc_id, generation, status, updated_at in active_docs
+        if _get_active_index_stale_reason_for(status, updated_at) is not None
+    ]
+    marked_count = 0
+    redis_available = True
+    batch_size = 128
+    for offset in range(0, len(stale_docs), batch_size):
+        batch = stale_docs[offset : offset + batch_size]
+        heartbeat_keys = {
+            doc_id: index_heartbeat_key(doc_id, generation)
+            for doc_id, generation, status in batch
+            if status == DocumentIndexStatus.INDEXING
+        }
+        heartbeats = {}
+        if heartbeat_keys and redis_available:
+            try:
+                heartbeats = cache_manager.mget_sync_or_raise(
+                    list(heartbeat_keys.values())
                 )
+            except RedisError:
+                redis_available = False
+                logger.exception("[StaleScanner] Redis heartbeat lookup failed")
+
+        with SessionLocal() as db:
+            for doc_id, generation, status in batch:
+                heartbeat_key = heartbeat_keys.get(doc_id)
+                if heartbeat_key and (
+                    not redis_available or heartbeat_key in heartbeats
+                ):
+                    continue
+                try:
+                    finalized = mark_document_index_failed(
+                        db=db,
+                        document_id=doc_id,
+                        generation=generation,
+                        error=_build_stale_processing_error(
+                            status, generation=generation
+                        ),
+                        stale_status=status,
+                    )
+                except RedisError:
+                    db.rollback()
+                    redis_available = False
+                    logger.exception(
+                        "[StaleScanner] Final heartbeat lookup failed: document_id=%s",
+                        doc_id,
+                    )
+                    continue
                 if finalized:
                     marked_count += 1
                     logger.info(
-                        f"[StaleScanner] Marked document {doc_id} as FAILED, "
-                        f"reason={stale_reason}, status_was={index_status}"
+                        "[StaleScanner] Marked document %s as FAILED, status_was=%s",
+                        doc_id,
+                        status,
                     )
 
-        logger.info(
-            f"[StaleScanner] Scan complete, marked {marked_count} documents as FAILED"
-        )
-        return {"marked_count": marked_count, "scanned_count": len(active_docs)}
+    logger.info(
+        "[StaleScanner] Scan complete, marked %s documents as FAILED", marked_count
+    )
+    return {"marked_count": marked_count, "scanned_count": len(active_docs)}
 
 
 @celery_app.task(name="app.tasks.knowledge_tasks.cleanup_knowledge_attachment_orphans")

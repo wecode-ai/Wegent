@@ -10,6 +10,7 @@ from app.services.knowledge.splitter_config import (
 from shared.models import (
     RemoteAuthorizedIndexResources,
     RemoteAuthorizedRetrievalResources,
+    RemoteIndexAttempt,
     RemoteKnowledgeBaseRetrievalOverride,
     RetrievalScope,
     SearchHints,
@@ -53,6 +54,7 @@ class IndexRuntimeSpec(RuntimeSpecModel):
     knowledge_base_id: int
     document_id: Optional[int] = None
     index_owner_user_id: int
+    attempt: RemoteIndexAttempt | None = None
     retriever_name: str
     retriever_namespace: str
     embedding_model_name: str
