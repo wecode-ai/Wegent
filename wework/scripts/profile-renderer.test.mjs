@@ -6,11 +6,85 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect, test } from 'vitest'
 import { formatRendererThreadTiming, installTurnUpdateProbe } from './profile-renderer.mjs'
+import { createRendererPhaseGcTraces } from './renderer-phase-gc-traces.mjs'
 import { concurrentPercent, parseCpuCounters, peakTenSecondCpu } from './profile-renderer-cpu.mjs'
 import {
   archiveRendererAssets,
   readRendererCatalogActivity,
 } from './renderer-profile-diagnostics.mjs'
+
+test.each(['start', 'finish', 'finish-response', 'export'])(
+  'isolates a GC trace %s failure and releases the native recording before the next phase',
+  async failure => {
+    let recording = false
+    let failed = false
+    const events = []
+    const openStreams = new Set()
+    const command = async (method, params) => {
+      if (method === 'Tracing.start') {
+        if (recording) throw new Error('A native recording is still active')
+        recording = true
+        if (!failed && failure === 'start') {
+          failed = true
+          throw new Error('The recording started but its response was lost')
+        }
+      } else if (method === 'Tracing.end') {
+        if (!recording) throw new Error('There is no native recording to end')
+        if (!failed && failure === 'finish') {
+          failed = true
+          throw new Error('The end request did not reach the renderer')
+        }
+        recording = false
+        const stream = `trace-${events.length}`
+        openStreams.add(stream)
+        events.push({ method: 'Tracing.tracingComplete', params: { stream } })
+        if (!failed && failure === 'finish-response') {
+          failed = true
+          throw new Error('The recording ended but its response was lost')
+        }
+      } else if (method === 'IO.read') {
+        return { data: JSON.stringify({ traceEvents: [] }), eof: true }
+      } else if (method === 'IO.close') {
+        expect(openStreams.delete(params.handle)).toBe(true)
+      }
+      return {}
+    }
+    const traces = createRendererPhaseGcTraces({
+      client: async ({ after }) => ({
+        events: events.slice(after),
+        lost: 0,
+        next: events.length,
+        latest: events.length,
+        attached: true,
+      }),
+      command,
+      target: 'renderer',
+      pids: [10],
+      formatTrace: trace => {
+        if (!failed && failure === 'export') {
+          failed = true
+          throw new Error('The trace could not be formatted')
+        }
+        return formatRendererThreadTiming(trace, [10])
+      },
+    })
+    await traces.start('idle')
+    await traces.stop()
+    expect(traces.results.idle).toEqual({
+      unavailable: true,
+      stage: failure.startsWith('finish') ? 'finish' : failure,
+    })
+    await traces.cleanup()
+    expect(recording).toBe(false)
+    expect(openStreams.size).toBe(0)
+    await traces.start('single-task')
+    expect(recording).toBe(true)
+    await traces.stop()
+    expect(recording).toBe(false)
+    expect(openStreams.size).toBe(0)
+    expect(traces.results['single-task'].unavailable).toBeUndefined()
+  }
+)
 
 test('exports only allowlisted renderer trace timing and preserves missing thread duration', () => {
   const primary = { pid: 10, tid: 2 }

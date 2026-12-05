@@ -360,7 +360,7 @@ export async function stopPerformanceRecording(client, directory, target, output
   }
 }
 
-export async function readCompletedPerformanceTrace(client, command, target, state) {
+export async function waitForCompletedPerformanceTrace(client, target, state) {
   const events = [...(state.events ?? [])]
   let cursor = state.after
   let lost = state.lostEvents ?? 0
@@ -377,8 +377,19 @@ export async function readCompletedPerformanceTrace(client, command, target, sta
     if (!complete) await new Promise(resolve => setTimeout(resolve, 50))
   }
   if (!complete.params.stream) throw new Error('Trace did not return a stream')
-  const trace = JSON.parse(await readProtocolStream(command, complete.params.stream))
-  return { trace, traceDataLoss: complete.params.dataLossOccurred ?? false, events, cursor, lost }
+  return {
+    stream: complete.params.stream,
+    traceDataLoss: complete.params.dataLossOccurred ?? false,
+    events,
+    cursor,
+    lost,
+  }
+}
+
+export async function readCompletedPerformanceTrace(client, command, target, state) {
+  const { stream, ...completed } = await waitForCompletedPerformanceTrace(client, target, state)
+  const trace = JSON.parse(await readProtocolStream(command, stream))
+  return { trace, ...completed }
 }
 
 async function finishPerformanceRecording(
