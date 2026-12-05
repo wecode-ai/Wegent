@@ -16,7 +16,8 @@ from sqlalchemy import (
     union_all,
 )
 from sqlalchemy.orm import Query, Session
-from sqlalchemy.sql import CTE, Select
+from sqlalchemy.sql import Select
+from sqlalchemy.sql.selectable import CTE
 
 from app.models.cloud_project import CloudProject
 from app.models.delivery import project_parent_relationships

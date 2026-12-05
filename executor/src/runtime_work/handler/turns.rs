@@ -4044,9 +4044,20 @@ mod tests {
             json!({"sourceTaskId":"parent","userId":7,"roleDelegation":branch,"attempt":1});
         handler.upsert_local_task(RuntimeTaskLink {
             local_task_id: task.into(),
-            runtime_handle: json!({"origin":{"sourceTaskId":"parent","userId":7,"roleDelegation":branch}}),
+            runtime_handle: json!({
+                "origin": {
+                    "type": "stand_in_task",
+                    "standInId": "specialist-role",
+                    "sourceTaskId": "parent",
+                    "userId": 7,
+                    "deviceId": handler.device_id,
+                    "roleDelegation": branch,
+                },
+                "executionRequest": {"user_id": 7},
+            }),
             ..Default::default()
         });
+        handler.check_role_stop_attempt(task, Some(0)).unwrap();
 
         let gate = handler.task_send_gate(task);
         let guard = gate.lock().await;
@@ -4076,7 +4087,12 @@ mod tests {
         drop(guard);
         assert_eq!(stop.await.unwrap_err().code, "permission_denied");
 
-        let intent = json!({"followupRequestId":"followup"});
+        let intent = json!({
+            "followupRequestId": "followup",
+            "roleId": "specialist-role",
+            "sourceTaskId": "parent",
+            "roleDelegation": branch,
+        });
         let receipt = handler
             .send_stand_in_role_retry(&intent, payload.clone(), 1)
             .await

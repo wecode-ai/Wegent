@@ -12,6 +12,11 @@ ruby -ryaml -e '
   artifact = step.fetch("env").fetch("RUNTIME_ARTIFACTS")
   raise "Desktop runtime consumers must not compile Rust" if step.fetch("run").match?(/cargo build|apt-get/)
   workflow = YAML.safe_load(File.read(ARGV[1]))
+  producer_title = workflow.fetch("run-name")
+  probe_title = step.fetch("env").fetch("RUNTIME_PRODUCER_RUN_TITLE")
+  unless producer_title == probe_title && probe_title.end_with?("}}")
+    raise "The OCI probe and producer must share a complete workflow title expression"
+  end
   producer = workflow.fetch("jobs").fetch("build-backend-rs-e2e-runtime")
   raise "Backend Rust binaries must target the Noble consumer GLIBC" unless producer.fetch("runs-on") == "ubuntu-24.04"
   consumer_workflow = YAML.safe_load(File.read(ARGV[2]))

@@ -45,7 +45,8 @@ runs:
         GITHUB_TOKEN: ${{ github.token }}
         RUNTIME_ARTIFACTS: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository }}
         TRACK_RUNTIME_PRODUCERS: ${{ (github.event_name == 'pull_request' && github.event.action != 'labeled') || github.event_name == 'merge_group' }}
-        RUNTIME_PRODUCER_RUN_TITLE: ${{ github.event_name == 'pull_request' && format('E2E Tests · PR #{0} · {1}', github.event.pull_request.number, github.event.action) || '' }}
+        RUNTIME_PRODUCER_RUN_TITLE: >-
+          ${{ github.event_name == 'pull_request' && format('E2E Tests · PR #{0} · {1}', github.event.pull_request.number, github.event.action) || '' }}
         RUNTIME_HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
         # Allow the producer's 25-minute deadline plus runner queue time.
         # The 35-minute consumer deadline leaves time for setup and archiving.

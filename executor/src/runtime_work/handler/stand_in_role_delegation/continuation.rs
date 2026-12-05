@@ -102,6 +102,9 @@ impl RuntimeWorkRpcHandler {
             let link = self.local_task_link(id).ok_or_else(denied)?;
             self.validate_local_role_attempt_binding(&link, intent, identity.user)?;
             self.validate_continued_read_sources(identity, &link, args)?;
+        } else {
+            // Remote primary requests cannot carry device-local read references.
+            super::super::stand_in_read_sources::validate_continued_source_selection(&[], args)?;
         }
         let mut role = json!({"id":"@primary","executionDeviceId":intent["targetDevice"]});
         let message = required(args, "message")?;

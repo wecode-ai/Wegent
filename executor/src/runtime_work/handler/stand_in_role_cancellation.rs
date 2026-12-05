@@ -133,7 +133,8 @@ impl RuntimeWorkRpcHandler {
             let owner = link.runtime_handle["origin"]["userId"]
                 .as_i64()
                 .ok_or_else(denied)?;
-            if role_attempt(&link) > attempt
+            if !owned_role_task(&link, owner, &self.device_id)
+                || role_attempt(&link) > attempt
                 || attempt
                     .checked_add(1)
                     .is_some_and(|next| self.role_attempt_is_admitted(&link, owner, next))

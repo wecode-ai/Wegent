@@ -30,6 +30,26 @@ pub(super) fn same_source(left: &Value, right: &Value) -> bool {
     KEYS.iter().all(|key| left[*key] == right[*key])
 }
 
+pub(super) fn validate_continued_source_selection(
+    existing: &[Value],
+    args: &Value,
+) -> Result<(), AppIpcError> {
+    if let Some(requested) = args.get("readSources") {
+        let requested = selection(Some(requested))?;
+        if requested.len() != existing.len()
+            || requested
+                .iter()
+                .any(|source| !existing.iter().any(|saved| same_source(source, saved)))
+        {
+            return Err(AppIpcError::new(
+                "delegated_read_scope_immutable",
+                "Create a new delegated task to select a different read source scope",
+            ));
+        }
+    }
+    Ok(())
+}
+
 fn selection(value: Option<&Value>) -> Result<Vec<Value>, AppIpcError> {
     let Some(value) = value else {
         return Ok(Vec::new());
@@ -195,19 +215,7 @@ impl RuntimeWorkRpcHandler {
     ) -> Result<(), AppIpcError> {
         let saved = &link.runtime_handle["executionRequest"]["standInDelegation"];
         let existing = selection(saved.get("readSources"))?;
-        if let Some(requested) = args.get("readSources") {
-            let requested = selection(Some(requested))?;
-            if requested.len() != existing.len()
-                || requested
-                    .iter()
-                    .any(|source| !existing.iter().any(|saved| same_source(source, saved)))
-            {
-                return Err(AppIpcError::new(
-                    "delegated_read_scope_immutable",
-                    "Create a new delegated task to select a different read source scope",
-                ));
-            }
-        }
+        validate_continued_source_selection(&existing, args)?;
         if existing.is_empty() {
             return Ok(());
         }
@@ -478,11 +486,39 @@ mod tests {
             )
             .await
             .is_err());
-        assert_eq!(handler.stand_in_task_operation(parent.clone(),"continue_task",json!({"taskId":child.task_id,"requestId":"expand","message":"Expand","readSources":[source,added]})).await.unwrap_err().code,"delegated_read_scope_immutable");
-        handler.store.update_task(&child.task_id, |link| {
-            link.thread_id = Some("child-thread".into())
+        let expand = json!({
+            "taskId":child.task_id, "requestId":"expand", "message":"Expand",
+            "readSources":[source,added]
         });
-        let continued=handler.stand_in_task_operation(parent,"continue_task",json!({"taskId":child.task_id,"requestId":"same-scope","message":"Continue the same scope"})).await.unwrap();
+        assert_eq!(
+            handler.stand_in_task_operation(parent.clone(), "continue_task", expand.clone())
+                .await.unwrap_err().code,
+            "permission_denied"
+        );
+        let caller = Some("owner-read-request");
+        assert_eq!(
+            handler.stand_in_task_operation_from_command(parent.clone(), "continue_task", expand, caller)
+                .await.unwrap_err().code,
+            "delegated_read_scope_immutable"
+        );
+        // The fixture never runs Codex. Settle attempt zero and acknowledge
+        // its result before asking the real scheduler to admit the followup.
+        assert!(handler.remove_queued_turn(&child.task_id).await.unwrap());
+        handler.store.update_task(&child.task_id, |link| {
+            super::super::execution_control::settle_local_execution_link(
+                link, Some("child-thread".into()), "done",
+            );
+            link.runtime_handle["standInResultReceipt"] = json!(
+                super::super::stand_in_task_results::stand_in_result_command(
+                    link, link.completed_at.unwrap(), "done",
+                )
+            );
+        }).unwrap();
+        let continued = handler.stand_in_task_operation_from_command(
+            parent, "continue_task",
+            json!({"taskId":child.task_id,"requestId":"same-scope","message":"Continue the same scope"}),
+            caller,
+        ).await.unwrap();
         assert_eq!(continued["accepted"], true);
         let queued = handler
             .turn_scheduler

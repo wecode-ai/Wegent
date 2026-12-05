@@ -25,6 +25,10 @@
     "https://github.com/wecode-ai/Wegent/actions/runs/45602192992/job/139164943884"
   ],
   "workers": 4,
+  "cloudProvisionalCosts": {
+    "async-turn-hooks": "Core observation (40 seconds) plus 40 seconds for Cloud setup.",
+    "permission-modes": "Conservative Core observation (486 seconds) pending the first complete Cloud run."
+  },
   "coreMeasurements": {
     "statistic": "75th percentile with linear interpolation, rounded up",
     "checkpointsPerSample": 160,
@@ -285,6 +289,7 @@
       "workspace-tabs": 129
     },
     "cloud": {
+      "async-turn-hooks": 80,
       "automation-lifecycle": 104,
       "browser-multi-tabs": 82,
       "cloud-device-lifecycle": 129,
@@ -307,6 +312,7 @@
       "embedded-browser": 356,
       "goal-lifecycle": 218,
       "model-routing": 534,
+      "permission-modes": 486,
       "plugin-account-auth-conversation": 278,
       "plugin-account-auth-coordination": 162,
       "plugin-account-auth-dws": 216,
