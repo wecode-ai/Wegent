@@ -53,7 +53,8 @@ classify_workbench_path() {
       select_target "cloud:stand-in-permissions"
       return
       ;;
-    wework/e2e/desktop/modules/workspace-agent-setup.mjs)
+    wework/e2e/desktop/modules/workspace-agent-setup.mjs | \
+      wework/e2e/desktop/modules/issue-execution-activity-order.mjs)
       select_target "core:collaboration-local-agent-dispatch"
       select_target "core:collaboration-remote-agent-dispatch"
       return
