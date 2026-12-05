@@ -491,11 +491,18 @@ async fn busy_runtime_allows_current_plugins_but_defers_changed_or_missing_plugi
         json!({"status": "ready", "updated": false})
     );
     fs::write(target.cache_root.join("skills/example/SKILL.md"), "old").unwrap();
+    let _configuration = handler
+        .bundled_plugin_marketplace_reconciliation
+        .lock()
+        .await;
     assert_eq!(
-        handler
-            .sync_bundled_plugin_target(target.clone())
-            .await
-            .unwrap(),
+        tokio::time::timeout(
+            std::time::Duration::from_secs(1),
+            handler.sync_bundled_plugin_target(target.clone()),
+        )
+        .await
+        .expect("An active turn should defer a stale cache without waiting to write")
+        .unwrap(),
         json!({"status": "deferred", "updated": false})
     );
     assert_eq!(

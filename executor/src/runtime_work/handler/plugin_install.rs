@@ -111,10 +111,18 @@ impl RuntimeWorkRpcHandler {
     ) -> Vec<Result<Value, AppIpcError>> {
         let mut results = Vec::with_capacity(targets.len());
         let mut changed = Vec::new();
+        let active_tasks = self.active_bundled_plugin_tasks();
         // Unchanged plugins remain usable while unrelated work or RPCs are active.
         for (index, target) in targets.into_iter().enumerate() {
             match bundled_plugin_cache_is_current_async(&target).await {
                 Ok(true) => results.push(Some(Ok(json!({"status":"ready","updated":false})))),
+                Ok(false) if active_tasks > 0 => {
+                    results.push(Some(deferred_bundled_plugin_sync(
+                        target.plugin_key,
+                        "scheduler_or_background",
+                        &[("active_tasks", active_tasks)],
+                    )));
+                }
                 Ok(false) => {
                     changed.push((index, target));
                     results.push(None);
