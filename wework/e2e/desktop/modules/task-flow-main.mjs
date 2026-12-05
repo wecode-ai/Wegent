@@ -1372,7 +1372,7 @@ async function main() {
             : shouldConfigureToolDetailsMcp()
               ? toolDetailsMcpConfigToml()
               : '',
-          ['model-routing', 'resilience'].includes(SELECTED_DESKTOP_SEGMENT)
+          ['model-routing', 'resilience', 'goal-lifecycle'].includes(SELECTED_DESKTOP_SEGMENT)
             ? '[features.multi_agent_v2]\nenabled = true\n'
             : '',
         ].join('\n'),

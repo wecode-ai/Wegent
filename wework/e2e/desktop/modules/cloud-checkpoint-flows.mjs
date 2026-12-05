@@ -8,6 +8,7 @@ import { createGuidanceStory } from '../scenarios/native-guidance.scenario.mjs'
 import { createDesktopScenario as createArchivedForkCleanup } from '../scenarios/archived-fork-cleanup.scenario.mjs'
 import { createDesktopScenario as createArchivedWorktreeCleanup } from '../scenarios/archived-worktree-cleanup.scenario.mjs'
 import { createGoalResumeRouteStory } from '../scenarios/goal-resume-route.scenario.mjs'
+import { createDesktopScenario as createGoalNativeCommand } from '../scenarios/goal-native-command.scenario.mjs'
 import { createDesktopScenario as createMcpResumeRecovery } from '../scenarios/mcp-resume-recovery.scenario.mjs'
 import { createDesktopScenario as createMcpApps } from '../scenarios/mcp-apps.scenario.mjs'
 import { createDesktopScenario as createInputAnswerPersistence } from '../scenarios/runtime-input-answer-persistence.scenario.mjs'
@@ -1159,6 +1160,16 @@ async function verifyCloudCheckpoint({
         })
         await withScenario(stateSync, () => stateSync.verify(control))
       })
+      setPhase('cloud-goal-native-command')
+      await withCloudRuntimeRequest(cloudEnvironment, async request => {
+        const nativeCommand = createGoalNativeCommand({
+          workspacePath,
+          newChatSelector,
+          verifyTaskOwner,
+          goalRpc: (method, params) => request(method, params, CLOUD_DEVICE_ID),
+        })
+        await withScenario(nativeCommand, () => nativeCommand.verify(control))
+      })
       return
     }
     case 'supervisor-lifecycle':
@@ -1305,6 +1316,83 @@ async function verifyCloudCheckpoint({
         await withScenario(interruption, () => interruption.verify(control))
       } finally {
         interruption.cleanup()
+      }
+      setPhase('cloud-background-conversation-queues')
+      const {
+        CONVERSATION_QUEUE_PROMPTS,
+        createHeldQueueModel,
+        verifyBackgroundConversationQueues,
+        waitForRequestCount,
+      } = await import('./runtime-queue-controls.mjs')
+      const { handleEmptyReplyPrediction, readRequestBody } =
+        await import('./response-protocol.mjs')
+      const sourcePrompt = 'QUEUE_CLOUD_SOURCE_WEWORK_DESKTOP_E2E'
+      const queueModel = createHeldQueueModel({
+        sourcePrompt,
+        ...CONVERSATION_QUEUE_PROMPTS,
+      })
+      const queueScenario = {
+        async handleHttp(request, response, url) {
+          if (
+            request.method !== 'POST' ||
+            !['/v1/responses', '/responses'].includes(url.pathname)
+          ) {
+            return false
+          }
+          const body = await readRequestBody(request)
+          if (handleEmptyReplyPrediction(body, response)) return true
+          return queueModel.respond(request, response, body)
+        },
+      }
+      try {
+        await withScenario(queueScenario, async () => {
+          const startQueueSource = async () => {
+            await control.command('clickWhenEnabled', newChatSelector)
+            await selectE2EModel(control)
+            await control.command('fill', composerSelector, { value: sourcePrompt })
+            await control.command('press', composerSelector, { key: 'Enter' })
+            await waitForRequestCount(queueModel.requests, 1, WORKBENCH_READY_TIMEOUT_MS)
+            return verifySubmittedTask()
+          }
+          const other = await verifySubmittedTask()
+          await withCloudRuntimeRequest(cloudEnvironment, async request => {
+            const complete = address =>
+              waitForCompletedOwnerTaskThread(
+                async () =>
+                  (await request('runtime.tasks.get', { address }, address.deviceId)).task,
+                address.taskId,
+                DEFAULT_STEP_TIMEOUT_MS
+              )
+            await complete(other)
+            const source = await startQueueSource()
+            assert.notEqual(
+              source.taskId,
+              other.taskId,
+              'Queue navigation requires two cloud tasks'
+            )
+            await verifyBackgroundConversationQueues({
+              control,
+              composerSelector,
+              source,
+              other,
+              sourcePrompt,
+              expectedRequestsBeforeDrain: 1,
+              activateTask: ({ taskId }) =>
+                control.command(
+                  'clickWhenEnabled',
+                  `[data-testid="runtime-local-task-row-${taskId}"]`,
+                  { timeoutMs: DEFAULT_STEP_TIMEOUT_MS }
+                ),
+              waitForCompletedTask: () => complete(source),
+              captureScreenshot: captureVerificationScreenshot,
+              uiTimeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+              modelResponseTimeoutMs: WORKBENCH_READY_TIMEOUT_MS,
+              ...queueModel,
+            })
+          })
+        })
+      } finally {
+        for (const release of queueModel.releases.values()) release()
       }
       return
     }
