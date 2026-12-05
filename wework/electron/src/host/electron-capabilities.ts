@@ -729,6 +729,7 @@ export function createElectronCapabilityRouter(
     return browser.evaluate(label, expression)
   })
   router.register('browser.pageState', params => browser.state(stringParam(params, 'label')))
+  router.register('browser.agentApprovalStates', () => browser.agentApprovalStates())
   router.register('browser.relabel', params =>
     browser.relabel(stringParam(params, 'fromLabel'), stringParam(params, 'toLabel'))
   )

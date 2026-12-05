@@ -1,9 +1,13 @@
-import { readFile } from 'node:fs/promises'
-import { join } from 'node:path'
 import vm from 'node:vm'
 import { describe, expect, test } from 'vitest'
-
-const actionRuntimePath = join(import.meta.dirname, 'embedded_browser_action.js')
+import {
+  FixtureDomElement,
+  FixtureDomHTMLElement,
+  FixtureDomNode,
+  FixtureDomShadowRoot,
+  FixtureDomText,
+} from '../../../test-fixtures/browser-dom.js'
+import { loadBrowserRuntimeScript } from '../browser-runtime-scripts.js'
 
 interface FakeActionElement {
   nodeType: number
@@ -17,6 +21,7 @@ interface FakeActionElement {
   textContent: string
   children: FakeActionElement[]
   parentElement: FakeActionElement | null
+  parentNode?: unknown
   ownerDocument: FakeActionDocument
   clicked: number
   getAttribute(name: string): string | null
@@ -52,7 +57,13 @@ function runActionInVm(
   }
 ) {
   const styles = options.styles ?? new WeakMap<FakeActionElement, Record<string, string>>()
+  const ElementType = FixtureDomElement
   const fakeWindow: Record<string, unknown> = {
+    Node: FixtureDomNode,
+    Element: ElementType,
+    HTMLElement: FixtureDomHTMLElement,
+    Text: FixtureDomText,
+    ShadowRoot: FixtureDomShadowRoot,
     innerWidth: 1280,
     innerHeight: 800,
     scrollX: 0,
@@ -116,6 +127,7 @@ function runActionInVm(
       textContent: opts.text ?? '',
       children,
       parentElement: opts.parent ?? null,
+      parentNode: undefined,
       ownerDocument: doc,
       clicked: 0,
       getAttribute: name => (name in attrs ? attrs[name] : null),
@@ -139,6 +151,7 @@ function runActionInVm(
       },
       closest: () => null,
     }
+    Object.setPrototypeOf(el, ElementType.prototype)
     for (const child of children) child.parentElement = el
     if (opts.parent) opts.parent.children.push(el)
     if (opts.style) styles.set(el, opts.style)
@@ -161,7 +174,7 @@ function runActionInVm(
         CSS: { escape: (value: string) => value },
       })
       const rendered = source.replace('__WEWORK_ACTION_INPUT__', () => JSON.stringify(input))
-      return vm.runInContext(rendered, context) as {
+      return vm.runInContext(rendered, context, { timeout: 1000 }) as {
         ok: boolean
         target?: { role?: string; name?: string }
         error?: { code?: string; message?: string }
@@ -173,7 +186,7 @@ function runActionInVm(
 
 describe('embedded browser action runtime', () => {
   test('resolves visible semantic role+name targets and prefers inner controls over wrappers', async () => {
-    const source = await readFile(actionRuntimePath, 'utf8')
+    const source = await loadBrowserRuntimeScript('embedded_browser_action.js')
     const harness = runActionInVm(
       source,
       { action: 'click', role: 'menuitemcheckbox', name: 'English' },
@@ -236,6 +249,32 @@ describe('embedded browser action runtime', () => {
     const hiddenResult = hiddenHarness.run([], null)
     expect(hiddenResult.ok).toBe(false)
     expect(hiddenResult.error?.code).toBe('element_not_visible')
+
+    const transparentHarness = runActionInVm(
+      source,
+      { action: 'click', role: 'button', name: '保存' },
+      {}
+    )
+    let transparentParent = transparentHarness.makeEl('div', {
+      style: { display: 'block', visibility: 'visible', opacity: '0' },
+      parent: transparentHarness.doc.body,
+    })
+    class AdoptedElementType extends FixtureDomNode {}
+    Object.setPrototypeOf(transparentParent, AdoptedElementType.prototype)
+    for (let depth = 0; depth < 40; depth++) {
+      transparentParent = transparentHarness.makeEl('div', { parent: transparentParent })
+    }
+    const transparentChild = transparentHarness.makeEl('button', {
+      text: '保存',
+      parent: transparentParent,
+    })
+    const transparentResult = transparentHarness.run([], transparentChild)
+    expect(transparentResult.ok).toBe(false)
+    expect(transparentResult.error).toMatchObject({
+      code: 'element_not_visible',
+      message: expect.stringContaining('ancestor <div> has near-zero opacity'),
+    })
+    expect(transparentChild.clicked).toBe(0)
 
     // <label for="..."> takes precedence over placeholder for semantic textbox matching.
     const labelHarness = runActionInVm(
@@ -333,6 +372,7 @@ describe('embedded browser action runtime', () => {
       offsetHeight: 200,
     })
     const iframeWin = {
+      Element: frameHarness.doc.defaultView.Element,
       frameElement: iframeEl,
       innerWidth: 400,
       innerHeight: 200,
@@ -366,10 +406,21 @@ describe('embedded browser action runtime', () => {
     expect(frameResult.ok).toBe(true)
     expect(topSave.clicked).toBe(1)
     expect(iframeSave.clicked).toBe(0)
+
+    // A border does not provide a content viewport for a zero-sized frame.
+    frameHarness.doc.body.children = [iframeEl]
+    iframeEl.getBoundingClientRect = () => ({ x: 0, y: 0, width: 4, height: 4 })
+    Object.assign(iframeEl, { clientWidth: 0, clientHeight: 0, offsetWidth: 4, offsetHeight: 4 })
+    const zeroFrameResult = frameHarness.run([], null)
+    expect(zeroFrameResult.error).toMatchObject({
+      code: 'element_not_visible',
+      message: expect.stringContaining('ancestor <iframe> has no layout bounds'),
+    })
+    expect(iframeSave.clicked).toBe(0)
   })
 
   test('prefers the first visible element when a CSS selector matches hidden and visible nodes', async () => {
-    const source = await readFile(actionRuntimePath, 'utf8')
+    const source = await loadBrowserRuntimeScript('embedded_browser_action.js')
     const harness = runActionInVm(
       source,
       { action: 'click', selector: '[role="menuitemcheckbox"]' },
@@ -381,10 +432,14 @@ describe('embedded browser action runtime', () => {
       rect: { x: 0, y: 0, width: 0, height: 0 },
       style: { display: 'none', visibility: 'hidden', opacity: '0', cursor: 'default' },
     })
+    const boxlessParent = harness.makeEl('div', {
+      style: { display: 'contents', visibility: 'visible', opacity: '0' },
+    })
     const visibleItem = harness.makeEl('g-menu-item', {
       attrs: { role: 'menuitemcheckbox' },
       text: 'English (英语)',
       tabIndex: -1,
+      parent: boxlessParent,
     })
 
     const result = harness.run([hiddenItem, visibleItem], visibleItem)
@@ -400,10 +455,39 @@ describe('embedded browser action runtime', () => {
         }),
       ])
     )
+
+    let hiddenScrolls = 0
+    hiddenItem.scrollIntoView = () => {
+      hiddenScrolls++
+    }
+    const hiddenResult = harness.run([hiddenItem], null)
+    expect(hiddenResult.error?.code).toBe('element_not_visible')
+    expect(hiddenScrolls).toBe(0)
+  })
+
+  test('ignores non-ShadowRoot hosts and terminates cyclic ancestor chains', async () => {
+    const source = await loadBrowserRuntimeScript('embedded_browser_action.js')
+    const fixture = runActionInVm(source, { action: 'click', selector: 'button' }, {})
+    const button = fixture.makeEl('button', { text: 'Visible', parent: fixture.doc.body })
+    fixture.doc.body.parentNode = { nodeType: 11, host: fixture.doc.body }
+    expect(fixture.run([button], button).ok).toBe(true)
+    expect(button.clicked).toBe(1)
+
+    const cyclic = runActionInVm(source, { action: 'click', selector: 'button' }, {})
+    const parent = cyclic.makeEl('div', { parent: cyclic.doc.body })
+    const child = cyclic.makeEl('button', { text: 'Cyclic', parent })
+    parent.parentElement = parent
+    const result = cyclic.run([child], child)
+    expect(result.ok).toBe(false)
+    expect(result.error).toMatchObject({
+      code: 'element_not_visible',
+      message: expect.stringContaining('ancestor visibility chain contains a cycle'),
+    })
+    expect(child.clicked).toBe(0)
   })
 
   test('resolves roving-tabindex menuitemcheckbox targets on coordinate clicks instead of climbing to the menu container', async () => {
-    const source = await readFile(actionRuntimePath, 'utf8')
+    const source = await loadBrowserRuntimeScript('embedded_browser_action.js')
     const harness = runActionInVm(source, { action: 'click', x: 50, y: 36 }, {})
     const menu = harness.makeEl('g-menu', { attrs: { role: 'menu' }, tabIndex: 0 })
     const item = harness.makeEl('g-menu-item', {
@@ -423,16 +507,28 @@ describe('embedded browser action runtime', () => {
   })
 
   test('uses the deepest shadow target for coordinate hit testing and visibility', async () => {
-    const source = await readFile(actionRuntimePath, 'utf8')
-
-    expect(source).toContain('const hit = deepestElementFromPoint(document, x, y)')
-    expect(source).toContain('function deepestElementInDocument(doc, x, y)')
-    expect(source).toContain('element.shadowRoot.elementFromPoint(x, y)')
-    expect(source).toContain('if (root?.host)')
+    const source = await loadBrowserRuntimeScript('embedded_browser_action.js')
+    const harness = runActionInVm(source, { action: 'click', x: 40, y: 40 }, {})
+    const host = harness.makeEl('custom-button', {
+      attrs: { role: 'button', 'aria-label': 'Shadow target' },
+      parent: harness.doc.body,
+    })
+    const label = harness.makeEl('span', { text: 'Shadow label' })
+    const shadow = Object.assign(new FixtureDomShadowRoot(host), {
+      children: [label],
+      elementFromPoint: () => label,
+    })
+    Object.defineProperty(host, 'shadowRoot', { value: shadow })
+    label.parentNode = shadow
+    Object.defineProperty(label, 'getRootNode', { value: () => shadow })
+    const result = harness.run([], host)
+    expect(result.ok).toBe(true)
+    expect(host.clicked).toBe(1)
+    expect(label.clicked).toBe(0)
   })
 
   test('keeps local target coordinates separate from parent-frame viewport coordinates', async () => {
-    const source = await readFile(actionRuntimePath, 'utf8')
+    const source = await loadBrowserRuntimeScript('embedded_browser_action.js')
 
     expect(source).toContain('viewportRect: geometry.viewportRect')
     expect(source).toContain('point = pointInParentFrame(frame, point)')
@@ -440,7 +536,7 @@ describe('embedded browser action runtime', () => {
   })
 
   test('keeps preflight warnings iterable for failed visibility checks', async () => {
-    const source = await readFile(actionRuntimePath, 'utf8')
+    const source = await loadBrowserRuntimeScript('embedded_browser_action.js')
 
     expect(source).toMatch(
       /function errorResult[\s\S]*?error: errorObject\(code, message, suggestedNextAction\),\s*warnings: \[\]/

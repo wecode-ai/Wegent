@@ -412,59 +412,70 @@ async fn execute_combined_tool(
         }
     }
 
-    let wait = match call_bridge(
-        client,
-        wait_payload(name, arguments),
-        context,
-        sequence,
-        name,
-        started,
-    )
-    .await
-    {
-        Ok(value) => normalize_wait_result(
-            arguments,
-            &value,
-            WaitConditionOptions {
-                allow_flat_text: name == "browser_wait_and_inspect",
-                allow_flat_selector: name == "browser_wait_and_inspect",
-                allow_flat_url: name == "browser_wait_and_inspect",
-            },
-        ),
-        Err(message) => json!({
-            "ok": false,
-            "reason": "operation_failed",
-            "elapsedMs": 0,
-            "observed": {},
-            "warnings": [],
-            "error": { "code": "bridge_wait_failed", "message": message }
-        }),
-    };
-    collect_warnings(&mut warnings, wait.get("warnings"));
-    if wait.get("ok").and_then(Value::as_bool) == Some(false) && error.is_none() {
-        error = wait.get("error").cloned();
-    }
+    let stopped = error
+        .as_ref()
+        .and_then(|value| value.get("code"))
+        .and_then(Value::as_str)
+        .is_some_and(|code| result_text::approval_error_guidance(Some(code)).is_some());
+    let (wait, inspect) = if stopped {
+        (None, None)
+    } else {
+        let wait = match call_bridge(
+            client,
+            wait_payload(name, arguments),
+            context,
+            sequence,
+            name,
+            started,
+        )
+        .await
+        {
+            Ok(value) => normalize_wait_result(
+                arguments,
+                &value,
+                WaitConditionOptions {
+                    allow_flat_text: name == "browser_wait_and_inspect",
+                    allow_flat_selector: name == "browser_wait_and_inspect",
+                    allow_flat_url: name == "browser_wait_and_inspect",
+                },
+            ),
+            Err(message) => json!({
+                "ok": false,
+                "reason": "operation_failed",
+                "elapsedMs": 0,
+                "observed": {},
+                "warnings": [],
+                "error": { "code": "bridge_wait_failed", "message": message }
+            }),
+        };
+        collect_warnings(&mut warnings, wait.get("warnings"));
+        if wait.get("ok").and_then(Value::as_bool) == Some(false) && error.is_none() {
+            error = wait.get("error").cloned();
+        }
 
-    let inspect = match call_bridge(
-        client,
-        combined_inspect_payload(arguments),
-        context,
-        sequence,
-        name,
-        started,
-    )
-    .await
-    {
-        Ok(value) => {
-            collect_warnings(&mut warnings, value.get("warnings"));
-            Some(value)
-        }
-        Err(message) => {
-            if error.is_none() {
-                error = Some(json!({ "code": "bridge_inspect_failed", "message": message }));
+        let inspect = match call_bridge(
+            client,
+            combined_inspect_payload(arguments),
+            context,
+            sequence,
+            name,
+            started,
+        )
+        .await
+        {
+            Ok(value) => {
+                collect_warnings(&mut warnings, value.get("warnings"));
+                Some(value)
             }
-            None
-        }
+            Err(message) => {
+                if error.is_none() {
+                    error = Some(json!({ "code": "bridge_inspect_failed", "message": message }));
+                }
+                None
+            }
+        };
+
+        (Some(wait), inspect)
     };
 
     let action_ok = action
@@ -472,7 +483,11 @@ async fn execute_combined_tool(
         .and_then(|value| value.get("ok"))
         .and_then(Value::as_bool)
         .unwrap_or(true);
-    let wait_ok = wait.get("ok").and_then(Value::as_bool).unwrap_or(false);
+    let wait_ok = wait
+        .as_ref()
+        .and_then(|value| value.get("ok"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
     let ok = action_ok && wait_ok && inspect.is_some() && error.is_none();
 
     let mut result = Map::new();
@@ -485,7 +500,9 @@ async fn execute_combined_tool(
     if let Some(action) = action {
         result.insert("action".to_owned(), action);
     }
-    result.insert("wait".to_owned(), wait);
+    if let Some(wait) = wait {
+        result.insert("wait".to_owned(), wait);
+    }
     if let Some(inspect) = inspect {
         result.insert("inspect".to_owned(), inspect);
     }
