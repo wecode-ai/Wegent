@@ -27,6 +27,7 @@ import {
 import {
   assistantMessage,
   createSse,
+  delegatedTaskResultEvents,
   functionCall,
   isReplyPredictionRequest,
   requestContainsToolOutput,
@@ -118,6 +119,13 @@ export function createDesktopScenario({
         return false
       const body = await readRequestBody(request)
       if (isReplyPredictionRequest(body)) return false
+      const resultEvents = delegatedTaskResultEvents(body)
+      if (resultEvents) {
+        const id = `stand-in-workspace-result-${Date.now()}`
+        response.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8' })
+        response.end(createSse([responseCreated(id), ...resultEvents, responseCompleted(id)]))
+        return true
+      }
       let events = [assistantMessage('已完成核对。')]
       if (JSON.stringify(body.input ?? []).includes(MARKER)) {
         const pending = [

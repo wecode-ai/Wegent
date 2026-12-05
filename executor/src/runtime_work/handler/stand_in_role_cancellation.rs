@@ -31,7 +31,9 @@ impl RuntimeWorkRpcHandler {
                 let origin = &link.runtime_handle["origin"];
                 owned_role_task(&link, user, &self.device_id)
                     && (crate::task_runtime::personal_stand_in::supports_role_delegation(origin)
-                        || crate::task_runtime::personal_stand_in::supports_routine_issue_delegation(origin))
+                        || crate::task_runtime::personal_stand_in::supports_issue_role_delegation(
+                            origin,
+                        ))
             })
         };
         if !authorized {

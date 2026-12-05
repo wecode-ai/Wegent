@@ -1893,48 +1893,51 @@ impl RuntimeWorkRpcHandler {
             return None;
         }
         let permission_source = StandInPermissionSource::from_queued_request(&turn.request);
-        let use_saved_stand_in_permissions = permission_source
-            != StandInPermissionSource::SourcePolicy
-            && !turn.request.extra.contains_key("resource_event_keys");
-        let (saved_permissions, private_chat) = if use_saved_stand_in_permissions {
-            let direct_issue_turn = permission_source == StandInPermissionSource::OwnerTurn
-                && !super::automatic_turns::is_automatic_input(&turn.request)
-                && !turn.request.extra.contains_key("standInSchedule")
-                && turn.send_payload.as_ref().is_some_and(|payload| {
-                    payload["source"]["source"] != "im" && payload.get("issueCommentId").is_none()
-                });
+        let resource_event_turn = turn.request.extra.contains_key("resource_event_keys");
+        let use_saved_stand_in_permissions =
+            permission_source != StandInPermissionSource::SourcePolicy && !resource_event_turn;
+        let (saved_permissions, private_chat) = {
             let (saved, private, issue, issue_origin) = self
                 .store
                 .read_task(&turn.local_task_id, |link| {
                     let origin = &link.runtime_handle["origin"];
-                    let issue =
-                        super::super::conversation_sessions::is_stand_in_issue_origin(origin);
-                    let saved = (!issue || direct_issue_turn)
+                    let issue = !resource_event_turn
+                        && super::super::conversation_sessions::is_stand_in_issue_origin(origin);
+                    let saved = (issue || use_saved_stand_in_permissions)
                         .then(|| super::stand_in_task_permissions::task_permissions(link))
                         .flatten();
-                    let issue_origin = direct_issue_turn
+                    let issue_origin = issue
                         .then(|| self.owned_issue_origin(link).cloned())
                         .flatten();
                     (
                         saved,
-                        super::super::util::runtime_origin(&link.runtime_handle)
-                            .is_some_and(super::super::util::private_stand_in_chat),
+                        use_saved_stand_in_permissions
+                            && super::super::util::runtime_origin(&link.runtime_handle)
+                                .is_some_and(super::super::util::private_stand_in_chat),
                         issue,
                         issue_origin,
                     )
                 })
                 .unwrap_or_default();
             let permissions = if issue {
-                issue_origin.and_then(|origin| {
-                    self.resolve_issue_permissions(&turn.local_task_id, &origin, saved)?
-                        .grant
-                })
-            } else {
+                match issue_origin.and_then(|origin| {
+                    self.resolve_issue_permissions(&turn.local_task_id, &origin, saved)
+                }) {
+                    Some(resolved) => resolved.grant,
+                    None => saved.filter(|permissions| {
+                        matches!(
+                            permissions.permission_mode,
+                            crate::protocol::StandInPermissionMode::ReadOnly
+                                | crate::protocol::StandInPermissionMode::WorkspaceWrite
+                        )
+                    }),
+                }
+            } else if use_saved_stand_in_permissions {
                 saved
+            } else {
+                None
             };
             (permissions, private)
-        } else {
-            (None, false)
         };
         turn.request.stand_in_task_permissions = saved_permissions;
         turn.request.owner_stand_in_chat = private_chat

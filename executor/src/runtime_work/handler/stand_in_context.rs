@@ -198,7 +198,7 @@ impl RuntimeWorkRpcHandler {
         if request
             .extra
             .get("origin")
-            .is_some_and(crate::task_runtime::personal_stand_in::supports_routine_issue_delegation)
+            .is_some_and(crate::task_runtime::personal_stand_in::supports_issue_role_delegation)
         {
             return;
         }

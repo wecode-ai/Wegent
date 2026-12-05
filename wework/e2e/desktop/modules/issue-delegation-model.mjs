@@ -7,6 +7,7 @@ import { selectedToolCall } from './model-tool-calls.mjs'
 import {
   assistantMessage,
   createSse,
+  delegatedTaskResultEvents,
   handleModelMaintenanceRequest,
   isReplyPredictionRequest,
   readRequestBody,
@@ -52,6 +53,11 @@ export function createIssueDelegationModel({
       const body = await readRequestBody(req)
       if (handleModelMaintenanceRequest(body, response)) return true
       if (isReplyPredictionRequest(body)) return false
+      const resultEvents = delegatedTaskResultEvents(body)
+      if (resultEvents) {
+        reply(response, resultEvents)
+        return true
+      }
       const input = JSON.stringify(body.input)
       if (!input.includes(marker)) return false
       if (isCollaborationSubagentRequest(req.headers)) {

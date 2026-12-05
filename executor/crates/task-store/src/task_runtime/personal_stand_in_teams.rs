@@ -36,16 +36,7 @@ pub fn supports_role_delegation(origin: &Value) -> bool {
             || team_scope_id(&origin["conversationScope"]).is_some())
 }
 
-/// Issue-source delegation accepts only fixed, tool-free administrative operations.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum RoutineIssueOperation {
-    Summarize,
-    Classify,
-    StatusSummary,
-}
-
-pub fn supports_routine_issue_delegation(origin: &Value) -> bool {
+pub fn supports_issue_role_delegation(origin: &Value) -> bool {
     origin["type"] == "issue_dispatch"
         && origin["initiatedBy"] == "stand_in"
         && origin["publicConversation"] == true
@@ -62,41 +53,6 @@ pub fn supports_routine_issue_delegation(origin: &Value) -> bool {
                 .is_some_and(|id| !id.is_empty()),
             _ => false,
         }
-}
-
-pub fn routine_issue_delegation_allowed(role: &Value, target: &str) -> bool {
-    role["enabled"] == true
-        && role["id"] != target
-        && role["routineIssueDelegationRoles"]
-            .as_array()
-            .is_some_and(|ids| ids.iter().any(|id| id == target))
-}
-
-pub(super) fn validate_routine_issue_delegations(identity: &Value) -> Result<(), TaskRuntimeError> {
-    let Some(rules) = identity.get("routineIssueDelegationRoles") else {
-        return Ok(());
-    };
-    let mut seen = HashSet::new();
-    let valid = rules.as_array().is_some_and(|ids| {
-        ids.len() <= 64
-            && ids.iter().all(|id| {
-                id.as_str().is_some_and(|id| {
-                    !id.is_empty()
-                        && id.len() <= 64
-                        && id
-                            .chars()
-                            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_'))
-                        && identity["id"] != id
-                        && seen.insert(id)
-                })
-            })
-    });
-    if !valid {
-        return Err(TaskRuntimeError::Invalid(
-            "invalid routine Issue delegation roles".into(),
-        ));
-    }
-    Ok(())
 }
 
 pub fn stand_in_team(settings: &Value, id: &str) -> Option<StandInTeam> {
