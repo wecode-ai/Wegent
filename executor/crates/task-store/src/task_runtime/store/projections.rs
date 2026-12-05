@@ -223,28 +223,45 @@ pub(super) struct ExecutionProjection {
     completed_at: Option<String>,
 }
 
-pub(super) fn execution_projection(
-    row: &Row<'_>,
-    offset: usize,
-) -> rusqlite::Result<ExecutionProjection> {
-    let metadata: Value = row
-        .get::<_, Option<String>>(offset + 6)?
-        .and_then(|value| serde_json::from_str(&value).ok())
-        .unwrap_or(Value::Null);
-    Ok(ExecutionProjection {
-        id: row.get(offset)?,
-        state: local_execution_display_state(
-            &row.get::<_, String>(offset + 1)?,
-            &row.get::<_, String>(offset + 2)?,
-            &row.get::<_, String>(offset + 3)?,
-        ),
-        agent_name: super::record_rows::execution_agent_name(
-            &metadata,
-            row.get(offset + 4)?,
-            row.get(offset + 5)?,
-        ),
-        completed_at: row.get(offset + 7)?,
-    })
+#[derive(serde::Deserialize)]
+pub(super) struct ExecutionProjectionRow(
+    i64,
+    String,
+    String,
+    String,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+);
+
+impl ExecutionProjectionRow {
+    pub(super) fn project(self) -> ExecutionProjection {
+        let Self(id, status, observed, sync, name, title, metadata, completed_at) = self;
+        let metadata = metadata
+            .and_then(|value| serde_json::from_str(&value).ok())
+            .unwrap_or(Value::Null);
+        ExecutionProjection {
+            id,
+            state: local_execution_display_state(&status, &observed, &sync),
+            agent_name: super::record_rows::execution_agent_name(&metadata, name, title),
+            completed_at,
+        }
+    }
+}
+
+fn execution_projection(row: &Row<'_>) -> rusqlite::Result<ExecutionProjection> {
+    Ok(ExecutionProjectionRow(
+        row.get(0)?,
+        row.get(1)?,
+        row.get(2)?,
+        row.get(3)?,
+        row.get(4)?,
+        row.get(5)?,
+        row.get(6)?,
+        row.get(7)?,
+    )
+    .project())
 }
 
 /// Newest execution attempt for one task, projected to the UI vocabulary.
@@ -261,7 +278,7 @@ pub(super) fn latest_execution(
              ORDER BY e.id DESC
              LIMIT 1",
             params![item_id],
-            |row| execution_projection(row, 0),
+            execution_projection,
         )
         .optional()
         .map_err(TaskRuntimeError::from)
@@ -285,7 +302,7 @@ pub(super) fn latest_executions_for_items(
          WHERE e.loop_item_id IN ({placeholders}) ORDER BY e.id DESC"
     ))?;
     let rows = statement.query_map(params_from_iter(item_ids), |row| {
-        Ok((row.get::<_, String>(8)?, execution_projection(row, 0)?))
+        Ok((row.get::<_, String>(8)?, execution_projection(row)?))
     })?;
     let mut executions = HashMap::new();
     for row in rows {

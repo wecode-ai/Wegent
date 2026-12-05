@@ -305,6 +305,11 @@ function runtimeMessageTimestampFromTurn(
     : undefined;
 }
 
+const addressedTurnIndexes = new WeakMap<
+  RuntimeConversationTurn[],
+  { turnId: string; index: number }
+>();
+
 export function updateTurn(
   turns: RuntimeConversationTurn[],
   turnId: string | undefined,
@@ -312,12 +317,22 @@ export function updateTurn(
   allowCancelled = false,
 ): RuntimeConversationTurn[] {
   if (!turnId) return turns;
-  const index = turns.findIndex((turn) => turn.id === turnId);
+  const previous = addressedTurnIndexes.get(turns);
+  const index =
+    previous?.turnId === turnId
+      ? previous.index
+      : turns.findIndex((turn) => turn.id === turnId);
   if (index < 0) return turns;
   const turn = turns[index];
   if (turn.status === "cancelled" && !allowCancelled) return turns;
   const updated = update(turn);
-  return turn === updated ? turns : replaceAt(turns, index, updated);
+  if (turn === updated) return turns;
+  const next = replaceAt(turns, index, updated);
+  if (updated.id === turnId) {
+    // The same turn keeps its position across successive streaming revisions.
+    addressedTurnIndexes.set(next, { turnId, index });
+  }
+  return next;
 }
 
 export function updateFailedTurn(

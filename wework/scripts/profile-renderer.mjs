@@ -93,8 +93,8 @@ const limits = {
   boundRefreshBatchSqliteVmSteps: 12_288,
   boundRefreshSqliteStatements: 2,
   boundRefreshTaskStoreSqliteStatements: 6,
-  // The original refresh executes 14,774 VM steps on the same board and binding fixture.
-  boundRefreshTaskStoreSqliteVmSteps: 2_954,
+  // The original refresh executes 52,844 VM steps on the 480-Issue board fixture.
+  boundRefreshTaskStoreSqliteVmSteps: 10_568,
   maxTurnUpdateLongTaskMs: 100,
   peakObservedJsHeapBytes: 200_000_000,
 }

@@ -21,7 +21,7 @@ const TASK_LIST_ENCODING_CACHE_MAX_BYTES: usize = 4 * 1024 * 1024;
 static TASK_LIST_ENCODING_CACHE: Mutex<Option<Arc<TaskListEncoding>>> = Mutex::new(None);
 
 struct TaskListEncoding {
-    raw: Box<RawValue>,
+    result: Value,
     compressed: Arc<RawValue>,
 }
 
@@ -94,10 +94,19 @@ pub(crate) fn serialize_app_ipc_response(
         result: &'a RawValue,
     }
 
+    if method == "runtime.tasks.list" {
+        let cached = TASK_LIST_ENCODING_CACHE.lock().unwrap().clone();
+        if let Some(cached) = cached.filter(|entry| entry.result == result) {
+            return serde_json::to_vec(&WireResponse {
+                header: response,
+                result: &cached.compressed,
+            });
+        }
+    }
     let raw = serde_json::value::to_raw_value(&result)?;
     let compressed;
     let result = if raw.get().len() > APP_IPC_COMPRESSION_THRESHOLD_BYTES {
-        compressed = compress_app_ipc_result(method, raw)?;
+        compressed = compress_app_ipc_result(method, raw, result)?;
         compressed.as_ref()
     } else {
         raw.as_ref()
@@ -108,16 +117,13 @@ pub(crate) fn serialize_app_ipc_response(
     })
 }
 
-fn compress_app_ipc_result(method: &str, raw: Box<RawValue>) -> serde_json::Result<Arc<RawValue>> {
+fn compress_app_ipc_result(
+    method: &str,
+    raw: Box<RawValue>,
+    result: Value,
+) -> serde_json::Result<Arc<RawValue>> {
     let cacheable =
         method == "runtime.tasks.list" && raw.get().len() <= TASK_LIST_ENCODING_CACHE_MAX_BYTES;
-    if cacheable {
-        let cached = TASK_LIST_ENCODING_CACHE.lock().unwrap().clone();
-        if let Some(cached) = cached.filter(|cached| cached.raw.get() == raw.get()) {
-            return Ok(Arc::clone(&cached.compressed));
-        }
-    }
-
     let envelope = compressed_response(
         "app IPC",
         method,
@@ -127,11 +133,11 @@ fn compress_app_ipc_result(method: &str, raw: Box<RawValue>) -> serde_json::Resu
     );
     let encoded: Arc<RawValue> = serde_json::value::to_raw_value(&envelope)?.into();
 
-    // The request still builds its current result. Only reuse the encoding of
-    // identical result bytes, with each request's header serialized separately.
+    // Compare the current result before serializing it. Array ordering and all
+    // response values still participate in the comparison.
     if cacheable && envelope.get("__runtimeRpcEncoding").is_some() {
         let entry = Arc::new(TaskListEncoding {
-            raw,
+            result,
             compressed: Arc::clone(&encoded),
         });
         let previous = TASK_LIST_ENCODING_CACHE.lock().unwrap().replace(entry);

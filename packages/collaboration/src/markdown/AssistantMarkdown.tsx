@@ -74,6 +74,8 @@ const STREAMING_DIAGRAM_LANGUAGES = new Map([
 const MarkdownStreamingContext = createContext(false)
 const completeMarkdownSource = (content: string) => [content]
 const markdownPlugins = { math }
+// Math nodes can originate in delimiters, raw HTML or a language-math fence.
+const mathSyntax = /[$<\\]|```|~~~/
 
 type MarkdownPositionedNode = { position?: { start?: { line?: number } } }
 
@@ -439,9 +441,11 @@ const AssistantMarkdownContent = memo(function AssistantMarkdownContent({
                 <Streamdown
                   mode={streamdownMode}
                   parseIncompleteMarkdown={variant === 'default' || isStreaming}
-                  plugins={markdownPlugins}
+                  plugins={mathSyntax.test(part.content) ? markdownPlugins : undefined}
                   parseMarkdownIntoBlocksFn={
-                    part.wholeSource || parseWindowInOnePass ? completeMarkdownSource : undefined
+                    streamdownMode === 'static' || part.wholeSource || parseWindowInOnePass
+                      ? completeMarkdownSource
+                      : undefined
                   }
                   isAnimating={false}
                   controls={false}

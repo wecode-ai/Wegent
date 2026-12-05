@@ -171,23 +171,9 @@ impl RuntimeWorkRpcHandler {
                 && !thread_already_listed(link, discovered_thread_ids)
         });
         let summary_count = summaries.len();
-        let mut queued_positions = HashMap::new();
-        if summary_count != 0 {
-            let scheduler = self
-                .turn_scheduler
-                .lock()
-                .expect("runtime turn scheduler lock should not be poisoned");
-            for (position, turn) in scheduler.queued_turns.iter().enumerate() {
-                if turn.platform_command.is_none() {
-                    queued_positions
-                        .entry(turn.local_task_id.clone())
-                        .or_insert(position);
-                }
-            }
-        }
         for mut link in summaries {
             let running = self.is_active_local_task(&link.local_task_id);
-            let queue_position = queued_positions.get(&link.local_task_id).copied();
+            let queue_position = self.queued_local_task_position(&link.local_task_id);
             apply_local_execution_state(&mut link, running, queue_position);
             link.list_order = Some(links.len());
             links.push(link);

@@ -29,17 +29,17 @@ export const E2E_RUNTIME_EVENT_DISPATCHERS_KEY = '__WEWORK_E2E_RUNTIME_EVENT_DIS
 export const E2E_RUNTIME_EVENT_LISTENERS_KEY = '__WEWORK_E2E_RUNTIME_EVENT_LISTENERS__'
 
 export function createRuntimeChatStream(deps: RuntimeChatStreamDeps) {
-  let subscriptions: Array<
-    [
-      number,
-      {
-        handlers: ChatStreamHandlers
-        state: ReturnType<typeof createResponseApiStreamState>
-        eventCount: number
-        textDeltaCount: number
-      },
-    ]
-  > = []
+  type SubscriptionEntry = [
+    number,
+    {
+      handlers: ChatStreamHandlers
+      state: ReturnType<typeof createResponseApiStreamState>
+      eventCount: number
+      textDeltaCount: number
+    },
+  ]
+  const subscriptions = new Map<SubscriptionEntry[0], SubscriptionEntry[1]>()
+  let subscriptionSnapshot: SubscriptionEntry[] | undefined
   let nativeCleanup: (() => void) | null = null
   let nativeSubscribePromise: Promise<void> | null = null
   let batchDeadline = 0
@@ -76,7 +76,7 @@ export function createRuntimeChatStream(deps: RuntimeChatStreamDeps) {
     }
     // A handler can subscribe or unsubscribe during delivery. Preserve the
     // listeners that were present when this event started.
-    const subscriptionEntries = subscriptions
+    const subscriptionEntries = (subscriptionSnapshot ??= [...subscriptions])
     const debugEnabled = isRuntimeChatStreamDebugEnabled()
     if (debugEnabled) logRuntimeChatStreamNativeEvent(event, subscriptionEntries)
     if (
@@ -323,7 +323,8 @@ export function createRuntimeChatStream(deps: RuntimeChatStreamDeps) {
         eventCount: 0,
         textDeltaCount: 0,
       }
-      subscriptions = [...subscriptions, [subscriptionId, subscription]]
+      subscriptions.set(subscriptionId, subscription)
+      subscriptionSnapshot = undefined
       activeRuntimeChatStreamSubscriptions += 1
       logRuntimeChatStreamSubscription('subscribed', subscriptionId, {
         activeSubscriptions: activeRuntimeChatStreamSubscriptions,
@@ -336,7 +337,8 @@ export function createRuntimeChatStream(deps: RuntimeChatStreamDeps) {
         if (released) return
         released = true
         flushPendingStreamEvent()
-        subscriptions = subscriptions.filter(([id]) => id !== subscriptionId)
+        subscriptions.delete(subscriptionId)
+        subscriptionSnapshot = undefined
         activeRuntimeChatStreamSubscriptions = Math.max(0, activeRuntimeChatStreamSubscriptions - 1)
         logRuntimeChatStreamSubscription('unsubscribed', subscriptionId, {
           activeSubscriptions: activeRuntimeChatStreamSubscriptions,

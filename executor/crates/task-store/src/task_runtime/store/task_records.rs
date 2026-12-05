@@ -1,5 +1,36 @@
 use super::*;
 
+// The board index stores the serialized list projection in display order. Point
+// reads still use the authoritative row, and SQLite maintains the index on writes.
+pub(super) const BOARD_ITEM_SQL: &str = "CAST(json_object(
+    'id',id,'resource_type',resource_type,'project_space',project_space,
+    'cloud_project_id',cloud_project_id,'parent_id',parent_id,'public_id',public_id,
+    'project_key',project_key,'name',name,'title',title,'description','',
+    'sequence_number',sequence_number,'next_item_number',next_item_number,'status',status,
+    'priority',priority,'sort_order',sort_order,'current_delivery_id',current_delivery_id,
+    'metadata',json('{}'),
+    'version',version,'created_at',created_at,'updated_at',updated_at,'completed_at',completed_at,
+    'assignee_agent_id',assignee_agent_id,'created_by_user_id',COALESCE(created_by_user_id,0),
+    'assignee_user_id',assignee_user_id
+) AS TEXT)";
+
+fn decode_board_json<T: serde::de::DeserializeOwned>(
+    row: &Row<'_>,
+    column: usize,
+) -> rusqlite::Result<T> {
+    let payload = row.get_ref(column)?;
+    let bytes = payload.as_bytes().map_err(|error| {
+        rusqlite::Error::FromSqlConversionFailure(column, payload.data_type(), Box::new(error))
+    })?;
+    serde_json::from_slice(bytes).map_err(|error| {
+        rusqlite::Error::FromSqlConversionFailure(
+            column,
+            rusqlite::types::Type::Text,
+            Box::new(error),
+        )
+    })
+}
+
 impl LocalTaskStore {
     pub fn list_tasks(&self, project_id: &str) -> Result<Vec<LoopItem>, TaskRuntimeError> {
         self.list_project_tasks(&self.get_project(project_id)?)
@@ -16,61 +47,92 @@ impl LocalTaskStore {
             )));
         }
         let connection = self.connection()?;
-        let mut statement = connection.prepare_cached(
-            "SELECT t.id, t.resource_type, t.project_space, t.cloud_project_id, t.parent_id,
-                    t.public_id, t.project_key, t.name, t.title, t.description, t.sequence_number,
-                    t.next_item_number, t.status, t.priority, t.sort_order, t.current_delivery_id,
-                    t.metadata, t.version, t.created_at, t.updated_at, t.completed_at,
-                    t.assignee_agent_id, t.created_by_user_id, t.assignee_user_id,
-                    e.id, e.status, e.observed_state, e.sync_state, a.name, a.title, a.metadata,
-                    e.completed_at,
-                    CASE WHEN CASE WHEN json_valid(t.metadata)
-                                   THEN json_type(t.metadata, '$.runner_binding') END IS NULL THEN
-                        CASE WHEN e.id IS NULL THEN (
-                            SELECT json_group_array(DISTINCT device_id) FROM loop_items
-                            WHERE loop_item_id=t.id AND resource_type='execution' AND device_id!=''
-                        ) ELSE (
-                        SELECT json_group_array(device)
-                        FROM (
-                            SELECT runtime_device_id AS device FROM loop_item_executions
-                            WHERE loop_item_id=t.id AND runtime_device_id!=''
-                            UNION SELECT device_id FROM loop_items
-                            WHERE loop_item_id=t.id AND resource_type='execution' AND device_id!=''
-                        )
-                        ) END
-                    END
-             FROM loop_items t
-             LEFT JOIN loop_item_executions e ON e.id = (
-                 SELECT id FROM loop_item_executions WHERE loop_item_id=t.id ORDER BY id DESC LIMIT 1
-             )
-             LEFT JOIN loop_items a ON a.id=e.agent_id AND a.resource_type='chat_agent'
-                 AND (a.cloud_project_id=e.cloud_project_id OR EXISTS (
-                     SELECT 1 FROM loop_items b WHERE b.resource_type='project_team_binding'
-                       AND b.id='project-team:' || json_array(e.cloud_project_id,a.id)
-                 ))
-             WHERE t.resource_type='task' AND t.cloud_project_id=?1 AND t.deleted_at IS NULL
-             ORDER BY t.sort_order, t.updated_at DESC, t.id",
-        )?;
-        let rows = statement.query_map([&project.id], |row| {
-            let mut item = projections::map_loop_item_fields(row)?;
-            if let Some(devices) = row.get::<_, Option<String>>(32)? {
-                let devices = serde_json::from_str(&devices).map_err(|error| {
-                    rusqlite::Error::FromSqlConversionFailure(
-                        32,
-                        rusqlite::types::Type::Text,
-                        Box::new(error),
-                    )
-                })?;
-                crate::task_runtime::runner_history::apply_devices(&mut item.metadata, devices);
+        use std::sync::LazyLock;
+        static BOARD_SQL: LazyLock<String> = LazyLock::new(|| {
+            format!(
+                "SELECT 0, payload, description, metadata FROM (
+                     SELECT {BOARD_ITEM_SQL} AS payload, description, metadata
+                     FROM loop_items INDEXED BY ix_loop_items_board_projection
+                     WHERE cloud_project_id=?1 AND resource_type='task' AND deleted_at IS NULL
+                     ORDER BY sort_order, updated_at DESC, id
+                 )
+                 UNION ALL
+                 SELECT DISTINCT 1, json_array(t.id,binding.device_id,NULL), NULL, NULL
+                 FROM loop_items t INDEXED BY ix_loop_items_board_projection
+                 CROSS JOIN loop_items binding INDEXED BY ix_loop_items_runner_history
+                    ON binding.loop_item_id=t.id
+                 WHERE t.cloud_project_id=?1 AND t.resource_type='task' AND t.deleted_at IS NULL
+                   AND binding.resource_type='execution' AND binding.device_id!=''
+                 UNION ALL
+                 SELECT 1, json_array(t.id,NULL,
+                     json_array(e.id,e.status,e.observed_state,e.sync_state,
+                                a.name,a.title,a.metadata,e.completed_at)), NULL, NULL
+                 FROM (SELECT 1 WHERE EXISTS(SELECT 1 FROM loop_item_executions)) available
+                 CROSS JOIN loop_items t INDEXED BY ix_loop_items_board_projection
+                 CROSS JOIN loop_item_executions e ON e.id=(
+                     SELECT id FROM loop_item_executions INDEXED BY ix_exec_item_latest
+                     WHERE loop_item_id=t.id ORDER BY id DESC LIMIT 1
+                 )
+                 LEFT JOIN loop_items a ON a.id=e.agent_id AND a.resource_type='chat_agent'
+                     AND (a.cloud_project_id=e.cloud_project_id OR EXISTS (
+                         SELECT 1 FROM loop_items b WHERE b.resource_type='project_team_binding'
+                           AND b.id='project-team:' || json_array(e.cloud_project_id,a.id)
+                     ))
+                 WHERE t.cloud_project_id=?1 AND t.resource_type='task' AND t.deleted_at IS NULL
+                 UNION ALL
+                 SELECT DISTINCT 1, json_array(t.id,e.runtime_device_id,NULL), NULL, NULL
+                 FROM (SELECT 1 WHERE EXISTS(SELECT 1 FROM loop_item_executions)) available
+                 CROSS JOIN loop_items t INDEXED BY ix_loop_items_board_projection
+                 CROSS JOIN loop_item_executions e INDEXED BY ix_exec_item_latest ON e.loop_item_id=t.id
+                 WHERE t.cloud_project_id=?1 AND t.resource_type='task' AND t.deleted_at IS NULL
+                   AND CASE WHEN json_valid(t.metadata)
+                            THEN json_type(t.metadata,'$.runner_binding') END IS NULL
+                   AND e.runtime_device_id!=''"
+            )
+        });
+        let mut statement = connection.prepare_cached(&BOARD_SQL)?;
+        let mut rows = statement.query([&project.id])?;
+        let mut items = Vec::new();
+        let mut devices = HashMap::<String, HashSet<String>>::new();
+        let mut executions = HashMap::new();
+        while let Some(row) = rows.next()? {
+            if row.get::<_, i64>(0)? == 0 {
+                let mut item = decode_board_json::<LoopItem>(row, 1)?;
+                item.description = row.get(2)?;
+                item.metadata = row
+                    .get::<_, Option<String>>(3)?
+                    .and_then(|metadata| serde_json::from_str(&metadata).ok())
+                    .unwrap_or_else(|| json!({}));
+                items.push(item);
+                continue;
             }
-            let execution = if row.get::<_, Option<i64>>(24)?.is_some() {
-                Some(projections::execution_projection(row, 24)?)
-            } else {
-                None
-            };
-            Ok(attach_execution(item, execution))
-        })?;
-        collect_items(rows)
+            let (id, device, execution): (
+                String,
+                Option<String>,
+                Option<projections::ExecutionProjectionRow>,
+            ) = decode_board_json(row, 1)?;
+            if let Some(device) = device.filter(|device| !device.is_empty()) {
+                devices.entry(id.clone()).or_default().insert(device);
+            }
+            if let Some(execution) = execution {
+                executions.insert(id, execution.project());
+            }
+        }
+        Ok(items
+            .into_iter()
+            .map(|mut item| {
+                if item.metadata.get("runner_binding").is_none() {
+                    if let Some(devices) = devices.remove(&item.id) {
+                        crate::task_runtime::runner_history::apply_devices(
+                            &mut item.metadata,
+                            devices.into_iter().collect(),
+                        );
+                    }
+                }
+                let execution = executions.remove(&item.id);
+                attach_execution(item, execution)
+            })
+            .collect())
     }
 
     pub fn get_task(&self, project_id: &str, task_id: &str) -> Result<LoopItem, TaskRuntimeError> {

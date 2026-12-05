@@ -315,18 +315,18 @@ pub(super) const RUNTIME_QUERY_SCHEMA_IS_CURRENT_SQL: &str = "SELECT count(*) = 
          AND name IN ('ix_loop_items_bound_runtime_task', 'ix_loop_items_unfinished_arrangement_user',
                       'ix_coordination_assignment_attempt', 'ix_stand_in_role_request_root', 'ix_stand_in_role_request_parent',
                       'ix_loop_items_git_sent_event', 'ix_issue_feedback_owner', 'ix_exec_item_latest',
-                      'ix_loop_items_board_order', 'ix_loop_items_runner_history'))";
+                      'ix_loop_items_board_projection', 'ix_loop_items_runner_history'))";
 
 fn ensure_runtime_query_schema(connection: &Connection) -> Result<(), rusqlite::Error> {
-    connection.execute_batch(
+    connection.execute_batch(&format!(
         "CREATE TABLE IF NOT EXISTS binding_runtime_observations (
              binding_id TEXT PRIMARY KEY REFERENCES loop_items(id) ON DELETE CASCADE,
              observed_at_ms INTEGER NOT NULL
          ) WITHOUT ROWID;
          CREATE INDEX IF NOT EXISTS ix_exec_item_latest
             ON loop_item_executions(loop_item_id, id DESC);
-         CREATE INDEX IF NOT EXISTS ix_loop_items_board_order
-            ON loop_items(cloud_project_id, sort_order, updated_at DESC, id)
+         CREATE INDEX IF NOT EXISTS ix_loop_items_board_projection
+            ON loop_items(cloud_project_id, sort_order, updated_at DESC, id, {})
             WHERE resource_type='task' AND deleted_at IS NULL;
          CREATE INDEX IF NOT EXISTS ix_loop_items_runner_history
             ON loop_items(loop_item_id, device_id)
@@ -364,7 +364,8 @@ fn ensure_runtime_query_schema(connection: &Connection) -> Result<(), rusqlite::
             WHERE resource_type='stand_in_role_request' AND json_valid(metadata);
          CREATE INDEX IF NOT EXISTS ix_issue_feedback_owner
             ON loop_items(resource_type,user_id,device_id,status,created_at,id);",
-    )
+        super::task_records::BOARD_ITEM_SQL
+    ))
 }
 
 pub(super) fn schema_is_current(connection: &Connection) -> Result<bool, rusqlite::Error> {
