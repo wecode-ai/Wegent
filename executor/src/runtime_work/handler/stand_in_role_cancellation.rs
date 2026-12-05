@@ -209,7 +209,8 @@ impl RuntimeWorkRpcHandler {
         let completed = if stopped
             && self
                 .local_task_link(id)
-                .is_some_and(|link| completed_role_attempt_status(&link, attempt).is_some()) {
+                .is_some_and(|link| completed_role_attempt_status(&link, attempt).is_some())
+        {
             self.remote_role_task_status(payload).await?
         } else {
             Value::Null
