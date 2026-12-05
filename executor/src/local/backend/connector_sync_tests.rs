@@ -21,6 +21,7 @@ struct MockServerState {
     expected_auth: String,
     expires_in: i64,
     fail_catalog: Arc<AtomicBool>,
+    combined_catalog: Arc<AtomicBool>,
     requests: Arc<Mutex<Vec<RecordedRequest>>>,
     token_calls: Arc<AtomicU64>,
 }
@@ -94,7 +95,7 @@ async fn mock_installed(
     if auth.as_deref() != Some(state.expected_auth.as_str()) {
         return Err(StatusCode::UNAUTHORIZED);
     }
-    Ok(Json(json!({
+    let mut response = json!({
         "apps": [
             {
                 "slug": "dingtalk_docs",
@@ -131,7 +132,16 @@ async fn mock_installed(
                 ]
             }
         ]
-    })))
+    });
+    if state.combined_catalog.load(Ordering::Acquire) {
+        response["authorization_required_apps"] = json!([{
+            "slug": "dingtalk_sheet",
+            "name": "DingTalk Sheet",
+            "description": "Sheets connector",
+            "tool_loading_mode": "lazy",
+        }]);
+    }
+    Ok(Json(response))
 }
 
 async fn mock_catalog(
@@ -201,6 +211,7 @@ async fn spawn_mock_backend(
         expected_auth: "Bearer wg-cloud-test-key".to_owned(),
         expires_in,
         fail_catalog: Arc::new(AtomicBool::new(fail_catalog)),
+        combined_catalog: Arc::new(AtomicBool::new(false)),
         requests: Arc::new(Mutex::new(Vec::new())),
         token_calls: Arc::new(AtomicU64::new(0)),
     };
@@ -360,7 +371,15 @@ fn refresh_delay_and_retry_backoff_match_contract() {
 
 #[tokio::test]
 async fn cold_start_sync_configures_and_syncs_with_matching_revision_and_device_key() {
-    let (origin, server_state, server) = spawn_mock_backend(900, false).await;
+    assert_cold_start_sync(false).await;
+    assert_cold_start_sync(true).await;
+}
+
+async fn assert_cold_start_sync(combined_catalog: bool) {
+    let (origin, server_state, server) = spawn_mock_backend(900, combined_catalog).await;
+    server_state
+        .combined_catalog
+        .store(combined_catalog, Ordering::Release);
     let (handler, calls, notified) = RecordingRpcHandler::new();
     let connected = Arc::new(AtomicBool::new(true));
     let trigger = Arc::new(Notify::new());
@@ -410,12 +429,14 @@ async fn cold_start_sync_configures_and_syncs_with_matching_revision_and_device_
     assert_eq!(apps[2]["tools"], json!([]));
 
     let requests = server_state.requests.lock().unwrap().clone();
-    assert_eq!(requests.len(), 3);
+    assert_eq!(requests.len(), if combined_catalog { 2 } else { 3 });
     assert_eq!(requests[0].0, "POST /api/connector-runtime/token");
     assert_eq!(requests[0].1.as_deref(), Some("Bearer wg-cloud-test-key"));
     assert_eq!(requests[1].0, "GET /api/apps/installed");
     assert_eq!(requests[1].2.as_deref(), Some("compact"));
-    assert_eq!(requests[2].0, "GET /api/connector-apps");
+    if !combined_catalog {
+        assert_eq!(requests[2].0, "GET /api/connector-apps");
+    }
 
     server.abort();
 }

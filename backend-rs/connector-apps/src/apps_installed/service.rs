@@ -21,7 +21,9 @@ use brz_json::{JsonProjection, OpaqueJson};
 use super::connection::{self, ConnectorConnection};
 use super::db::{self, KindRow, UserRow};
 use super::mcp::{self, UpstreamTool};
-use super::models::{InstalledApp, InstalledResponse, ToolSummary, connected_no_auth};
+use super::models::{
+    AuthorizationRequiredApp, InstalledApp, InstalledResponse, ToolSummary, connected_no_auth,
+};
 
 /// Runtime view of one connector app (`ConnectorApp` dataclass).
 #[derive(Debug, Clone)]
@@ -668,6 +670,7 @@ where
     // so users can see the integration exists and re-authorize it.
     let visible = visible_apps(apps, user);
     let mut items = Vec::new();
+    let mut authorization_required_apps = compact.then(Vec::new);
     for app in visible {
         let stored = if app.auth_type == "none" {
             None
@@ -678,11 +681,29 @@ where
                 .map(ConnectorConnection::from_row)
         };
         let live_tools = tools_by_app.get(app.slug.as_str()).map(Vec::as_slice);
-        if let Some(item) = installed_app_projection(app, stored.as_ref(), live_tools, compact) {
+        let item = installed_app_projection(app, stored.as_ref(), live_tools, compact);
+        if let Some(pending) = &mut authorization_required_apps {
+            if app.auth_type == "oauth2"
+                && item
+                    .as_ref()
+                    .is_none_or(|item| !item.callable && item.connection.status != "connected")
+            {
+                pending.push(AuthorizationRequiredApp {
+                    slug: app.slug.clone(),
+                    name: app.name.clone(),
+                    description: app.description.clone(),
+                    tool_loading_mode: app.tool_loading_mode.clone(),
+                });
+            }
+        }
+        if let Some(item) = item {
             items.push(item);
         }
     }
-    Ok(InstalledResponse { apps: items })
+    Ok(InstalledResponse {
+        apps: items,
+        authorization_required_apps,
+    })
 }
 
 /// Project one visible app into its installed entry, or `None` when the

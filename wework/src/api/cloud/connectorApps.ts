@@ -51,6 +51,10 @@ export interface WegentInstalledConnectorApp {
 
 export interface WegentInstalledConnectorResponse {
   apps: WegentInstalledConnectorApp[]
+  authorization_required_apps?: Pick<
+    WegentConnectorApp,
+    'slug' | 'name' | 'description' | 'tool_loading_mode'
+  >[]
 }
 
 export interface ConnectorOAuthSession {
