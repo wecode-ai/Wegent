@@ -646,9 +646,7 @@ impl RuntimeWorkRpcHandler {
         }
         let payload = remote_result_message(parent, user, &request["intent"], result, receipt);
         let accepted = self.send_stand_in_role_result(payload).await?;
-        let delivered = accepted["accepted"] == true
-            || (accepted["success"] == true && accepted["accepted"] != false);
-        if delivered {
+        if role_result_was_accepted(&accepted) {
             record(status, Some(receipt))
         } else {
             record("waiting_for_parent", None)
@@ -670,6 +668,12 @@ impl RuntimeWorkRpcHandler {
             Err(error) => Err(error),
         }
     }
+}
+
+pub(super) fn role_result_was_accepted(result: &Value) -> bool {
+    result["success"] != false
+        && result["accepted"] != false
+        && (result["accepted"] == true || result["success"] == true)
 }
 
 pub(super) fn role_result_receipt(result: &Value) -> Result<&str, AppIpcError> {
@@ -749,6 +753,19 @@ mod followup_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn role_result_needs_positive_acknowledgment_without_explicit_rejection() {
+        for (result, accepted) in [
+            (json!({"accepted": true}), true),
+            (json!({"success": true}), true),
+            (json!({"accepted": true, "success": false}), false),
+            (json!({"accepted": false, "success": true}), false),
+            (json!({}), false),
+        ] {
+            assert_eq!(role_result_was_accepted(&result), accepted, "{result}");
+        }
+    }
 
     #[tokio::test]
     async fn issue_delegation_result_cannot_target_a_mismatched_issue_parent() {

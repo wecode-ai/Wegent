@@ -494,10 +494,7 @@ impl RuntimeWorkRpcHandler {
     async fn deliver_local_role_result(&self, id: &str, payload: Value) -> Result<(), AppIpcError> {
         let command = payload["commandId"].clone();
         let result = Box::pin(self.send_stand_in_role_result(payload)).await?;
-        if result["success"] == false
-            || result["accepted"] == false
-            || (result["accepted"] != true && result["success"] != true)
-        {
+        if !super::stand_in_role_results::role_result_was_accepted(&result) {
             return Err(AppIpcError::new(
                 result["code"].as_str().unwrap_or("not_accepted"),
                 "The parent did not accept the specialist result",
