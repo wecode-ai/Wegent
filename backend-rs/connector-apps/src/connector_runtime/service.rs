@@ -10,8 +10,7 @@
 use brz_mysql::Mysql;
 
 use crate::apps_installed::db::{self, UserRow};
-use crate::apps_installed::mcp::{self, UpstreamTool};
-use crate::apps_installed::refresh;
+use crate::apps_installed::mcp::UpstreamTool;
 use crate::apps_installed::service::{self as apps, ConnectorApp};
 use crate::http_compat::FastApiError;
 
@@ -100,44 +99,10 @@ where
                 .await
                 .map_err(|_| FastApiError::internal())?
         };
-        let (headers, attempted_access) = match apps::session_headers(mysql, app, user).await {
-            Ok(headers) => headers,
-            Err(error) => {
-                refresh::record_session_error(mysql, row.as_ref(), &error).await;
-                tracing::warn!(
-                    connector = %app.slug,
-                    %error,
-                    "skipping unavailable connector during tool discovery"
-                );
-                continue;
-            }
+        let Some(discovery) = apps::discover_mcp_tools(mysql, app, user, row.as_ref()).await else {
+            continue;
         };
-        let upstream =
-            match mcp::list_tools_for_transport(&app.transport, &app.mcp_url, &headers).await {
-                Ok(upstream) => upstream,
-                // `except HTTPException`: an app whose discovery failed is
-                // skipped with a warning, not reported to the caller.
-                Err(error) => {
-                    refresh::record_directory_error(
-                        mysql,
-                        row.as_ref(),
-                        attempted_access.as_deref(),
-                        &error,
-                    )
-                    .await;
-                    tracing::warn!(
-                        connector = %app.slug,
-                        %error,
-                        "skipping unavailable connector during tool discovery"
-                    );
-                    continue;
-                }
-            };
-        let allowlist = &app.tool_allowlist;
-        for tool in upstream {
-            if !allowlist.is_empty() && !allowlist.contains(&tool.name) {
-                continue;
-            }
+        for tool in discovery.tools {
             tools.push(tool_from_upstream(app, &tool));
         }
     }

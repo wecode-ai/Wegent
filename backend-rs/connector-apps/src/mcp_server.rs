@@ -347,10 +347,13 @@ where
         let row = if app.auth_type == "none" {
             None
         } else {
-            db::find_connector_connection(mysql, &app.slug, user.users_id)
-                .await
-                .ok()
-                .flatten()
+            match db::find_connector_connection(mysql, &app.slug, user.users_id).await {
+                Ok(row) => row,
+                Err(error) => {
+                    tracing::warn!(connector = %app.slug, %error, "skipping unavailable connector");
+                    continue;
+                }
+            }
         };
         let stored = row.as_ref().map(connection::ConnectorConnection::from_row);
         if let Some(cached) = stored
@@ -360,34 +363,12 @@ where
             tools.extend(cached);
             continue;
         }
-        let (headers, attempted_access) = match service::session_headers(mysql, app, user).await {
-            Ok(headers) => headers,
-            Err(error) => {
-                refresh::record_session_error(mysql, row.as_ref(), &error).await;
-                tracing::warn!(connector = %app.slug, %error, "skipping unavailable connector");
-                continue;
-            }
+        let Some(discovery) = service::discover_mcp_tools(mysql, app, user, row.as_ref()).await
+        else {
+            continue;
         };
-        let upstream =
-            match mcp::list_tools_for_transport(&app.transport, &app.mcp_url, &headers).await {
-                Ok(tools) => tools,
-                Err(error) => {
-                    refresh::record_directory_error(
-                        mysql,
-                        row.as_ref(),
-                        attempted_access.as_deref(),
-                        &error,
-                    )
-                    .await;
-                    tracing::warn!(connector = %app.slug, %error, "skipping unavailable connector");
-                    continue;
-                }
-            };
         let mut discovered = Vec::new();
-        for tool in upstream {
-            if !app.tool_allowlist.is_empty() && !app.tool_allowlist.contains(&tool.name) {
-                continue;
-            }
+        for tool in discovery.tools {
             let schema = tool
                 .input_schema
                 .as_ref()
@@ -406,7 +387,9 @@ where
         }
         // `_cache_tool_summaries`: the settings view and the next listing read
         // this surface instead of probing the upstream again.
-        if let (Some(row), Some(attempted_access)) = (row.as_ref(), attempted_access.as_deref()) {
+        if let (Some(row), Some(attempted_access)) =
+            (row.as_ref(), discovery.attempted_access.as_deref())
+        {
             let discovered_at = chrono::Utc::now().to_rfc3339();
             let _ = refresh::write_discovery_state(
                 mysql,
