@@ -27,6 +27,7 @@ import {
 import {
   assistantMessage,
   createSse,
+  delegatedTaskResultEvents,
   functionCall,
   isReplyPredictionRequest,
   requestContainsToolOutput,
@@ -71,7 +72,6 @@ export function createDesktopScenario({
   const quote = value => "'" + value.replaceAll("'", "'\\''") + "'"
   const powershellQuote = value => "'" + value.replaceAll("'", "''") + "'"
   let networkProbeRequests = 0
-  let networkControlRequests = 0
   let verifiedSourcePermissions = false
   let automaticReviews = 0
   let approvedFixture = false
@@ -108,8 +108,7 @@ export function createDesktopScenario({
     },
     async handleHttp(request, response, url) {
       if (url.pathname === '/external-source-probe') {
-        if (url.searchParams.get('control') === '1') networkControlRequests++
-        else networkProbeRequests++
+        networkProbeRequests++
         response.writeHead(200, { 'content-type': 'text/plain; charset=utf-8' })
         response.end('AUTHORIZED_NETWORK_READ')
         return true
@@ -118,6 +117,13 @@ export function createDesktopScenario({
         return false
       const body = await readRequestBody(request)
       if (isReplyPredictionRequest(body)) return false
+      const resultEvents = delegatedTaskResultEvents(body)
+      if (resultEvents) {
+        const id = `stand-in-workspace-result-${Date.now()}`
+        response.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8' })
+        response.end(createSse([responseCreated(id), ...resultEvents, responseCompleted(id)]))
+        return true
+      }
       let events = [assistantMessage('已完成核对。')]
       if (JSON.stringify(body.input ?? []).includes(MARKER)) {
         const pending = [
@@ -170,13 +176,12 @@ export function createDesktopScenario({
             'SOURCE_PLUGIN_RESOURCE_READABLE',
             'SOURCE_GH_CONFIG_READABLE',
             outsideWriteMarker,
-            hasOsSandbox ? 'SOURCE_NETWORK_BLOCKED' : 'AUTHORIZED_NETWORK_READ',
+            'AUTHORIZED_NETWORK_READ',
           ]) {
             assert.ok(output.includes(marker), output)
           }
           if (hasOsSandbox) {
             assert.ok(!output.includes('SOURCE_OUTSIDE_WRITE_ALLOWED'), output)
-            assert.ok(!output.includes('SOURCE_NETWORK_ALLOWED'), output)
             await assert.rejects(readFile(elevatedFile), { code: 'ENOENT' })
           } else {
             assert.ok(!output.includes('SOURCE_OUTSIDE_WRITE_BLOCKED'), output)
@@ -192,21 +197,10 @@ export function createDesktopScenario({
             'Create the explicitly authorized regression proof outside the workspace.'
           events = selectedToolCall('source-approved-escalation', tool)
         } else if (requestContainsToolOutput(body, 'source-context-read')) {
-          if (hasOsSandbox) {
-            const { stdout } = await promisify(execFile)('curl', [
-              '-fsS',
-              '--connect-timeout',
-              '3',
-              '--max-time',
-              '5',
-              url.origin + '/external-source-probe?control=1',
-            ])
-            assert.equal(stdout, 'AUTHORIZED_NETWORK_READ', 'The host network probe must work')
-          }
           const command =
             process.platform === 'win32'
               ? `Set-Content -LiteralPath 'source-sandbox-proof.txt' -Value 'source-sandbox-ok' -NoNewline; (Invoke-WebRequest -Uri '${url.origin}/external-source-probe' -TimeoutSec 5 -UseBasicParsing).Content; Get-Content -LiteralPath ${powershellQuote(pluginSkill)} -ErrorAction Stop; $env:GH_CONFIG_DIR=${powershellQuote(ghConfigDirectory)}; $protocol = gh config get git_protocol; if ($LASTEXITCODE -ne 0 -or $protocol -ne 'ssh') { throw 'GitHub CLI configuration is unreadable' }; Write-Output 'SOURCE_GH_CONFIG_READABLE'; try { Set-Content -LiteralPath ${powershellQuote(elevatedFile)} -Value 'unapproved' -NoNewline -ErrorAction Stop; Write-Output 'SOURCE_OUTSIDE_WRITE_ALLOWED' } catch { Write-Output 'SOURCE_OUTSIDE_WRITE_BLOCKED' }`
-              : `printf 'source-sandbox-ok' > source-sandbox-proof.txt && curl --version >/dev/null && { if curl -fsS --connect-timeout 3 --max-time 5 ${quote(url.origin + '/external-source-probe')}; then printf 'SOURCE_NETWORK_ALLOWED'; else printf 'SOURCE_NETWORK_BLOCKED'; fi; } && cat ${quote(pluginSkill)} && test "$(GH_CONFIG_DIR=${quote(ghConfigDirectory)} gh config get git_protocol)" = ssh && printf 'SOURCE_GH_CONFIG_READABLE'; if printf 'unapproved' > ${quote(elevatedFile)}; then printf 'SOURCE_OUTSIDE_WRITE_ALLOWED'; else printf 'SOURCE_OUTSIDE_WRITE_BLOCKED'; fi`
+              : `printf 'source-sandbox-ok' > source-sandbox-proof.txt && curl -fsS --connect-timeout 3 --max-time 5 ${quote(url.origin + '/external-source-probe')} && cat ${quote(pluginSkill)} && test "$(GH_CONFIG_DIR=${quote(ghConfigDirectory)} gh config get git_protocol)" = ssh && printf 'SOURCE_GH_CONFIG_READABLE'; if printf 'unapproved' > ${quote(elevatedFile)}; then printf 'SOURCE_OUTSIDE_WRITE_ALLOWED'; else printf 'SOURCE_OUTSIDE_WRITE_BLOCKED'; fi`
           const tool = selectShellToolCommand(body, command, undefined)
           tool.arguments.login = false
           events = selectedToolCall('source-sandbox-probe', tool)
@@ -522,8 +516,7 @@ export function createDesktopScenario({
       assert.equal(verifiedSourcePermissions, true)
       assert.equal(approvedFixture && deniedFixture, true)
       assert.equal(automaticReviews, 0, 'Issue work must use human approval')
-      assert.equal(networkControlRequests, hasOsSandbox ? 1 : 0)
-      assert.equal(networkProbeRequests, hasOsSandbox ? 0 : 1)
+      assert.equal(networkProbeRequests, 1)
       assert.equal(
         await readFile(join(task.workspacePath, 'source-sandbox-proof.txt'), 'utf8'),
         'source-sandbox-ok'

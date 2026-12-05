@@ -2042,6 +2042,15 @@ impl RuntimeWorkRpcHandler {
             }
             Some(OwnerMessage::Direct) => StandInPermissionSource::SavedTask,
             _ if role_retry_attempt.is_some() => StandInPermissionSource::SavedTask,
+            _ if activity
+                && from_event
+                && request
+                    .extra
+                    .get("standInRoleResultRoot")
+                    .is_some_and(Value::is_string) =>
+            {
+                StandInPermissionSource::SavedTask
+            }
             _ => StandInPermissionSource::SourcePolicy,
         };
         let turn = SpawnTurnRequest {

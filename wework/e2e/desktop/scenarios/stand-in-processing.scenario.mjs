@@ -515,7 +515,7 @@ export function createDesktopScenario({
         assert.deepEqual(first.task.runtimeHandle.taskPermissions, AUTOMATIC_FULL_ACCESS)
         const issueLog = join(resultDir, 'executor.log')
         const assignmentLog = await readFile(issueLog, 'utf8')
-        assertNativeThreadPermission(assignmentLog, threadId, 'wework-source-read-offline')
+        assertNativeThreadPermission(assignmentLog, threadId, ':danger-full-access')
         const [direct, interrupt, freshSession] = ISSUE_OWNER_PROBES
         const sendOwnerTurn = (method, message, turn, options = {}) =>
           rpc(control, method, {
@@ -645,7 +645,7 @@ export function createDesktopScenario({
         assertNativeThreadPermission(
           (await readFile(issueLog, 'utf8')).slice(beforeBackground),
           threadId,
-          'wework-source-read-offline'
+          ':danger-full-access'
         )
         await captureScreenshot(control, 'silent-04-original-session-continued.png')
         const continued = await waitFor(
