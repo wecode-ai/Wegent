@@ -5,6 +5,7 @@ import { join, normalize } from 'node:path'
 
 import { verifyLocalExecutorUsesCloudSocketUrl } from '../modules/cloud-environment.mjs'
 import { withCloudRuntimeRequest } from '../modules/cloud-runtime-request.mjs'
+import { requestExecutor } from '../modules/executor-rpc.mjs'
 import { readMcpToolOutput } from '../modules/mcp-tool-results.mjs'
 import { modelRequestTexts } from '../modules/model-tool-output.mjs'
 import { TransportFaultProxy } from '../modules/transport-fault-proxy.mjs'
@@ -12,6 +13,7 @@ import { waitForScenarioProgress } from '../modules/scenario-progress.mjs'
 import { createWorkbenchControlCollaboration } from '../modules/workbench-control-collaboration.mjs'
 import {
   findRuntimeWorkTask,
+  waitForCompletedOwnerTaskThread,
   waitForCompletedRuntimeTaskThread,
 } from '../modules/runtime-task-evidence.mjs'
 import {
@@ -47,6 +49,7 @@ const UNIFIED_HISTORY = 'WEWORK_CONTROL_UNIFIED_HISTORY_E2E'
 const REMOTE_CREATED = 'WEWORK_CONTROL_REMOTE_CREATED_E2E'
 const REMOTE_FOLLOW_UP = 'WEWORK_CONTROL_REMOTE_FOLLOW_UP_E2E'
 const REMOTE_UI_FOLLOW_UP = 'WEWORK_CONTROL_REMOTE_UI_FOLLOW_UP_E2E'
+const TEAM_TURN = 'WEWORK_CONTROL_TEAM_TURN'
 const SCOPED_CREATED = 'WEWORK_CONTROL_SCOPED_CREATED_E2E'
 const SCOPED_FOLLOW_UP = 'WEWORK_CONTROL_SCOPED_FOLLOW_UP_E2E'
 const CLOUD_TITLE = '发个评论帮我@control-e2e CONTROL_CLOUD_E2E'
@@ -116,6 +119,7 @@ export function createDesktopScenario({ uiTimeoutMs, modelResponseTimeoutMs }) {
   let cloudUiFollowUpRequests = 0
   let remoteUiFollowUpRequests = 0
   let failure
+  const teamTurnRequests = new Map()
   const progress = new EventEmitter()
   const request = async (path, body) => {
     const response = await fetch(`${cloud.backendUrl}${path}`, {
@@ -131,6 +135,75 @@ export function createDesktopScenario({ uiTimeoutMs, modelResponseTimeoutMs }) {
     return response.json()
   }
   const observed = []
+  async function verifyTeamFollowup(control, { deviceId, materializeDeviceId, rpc, label }, team) {
+    const initial = `${TEAM_TURN}_${label}_INITIAL`
+    const followUp = `${TEAM_TURN}_${label}_FOLLOW_UP`
+    const { payload, runtimeHandle } = await request('/api/runtime-work/materialize', {
+      schemaVersion: 3,
+      wegentTeamId: team.id,
+      deviceId: materializeDeviceId,
+      workspacePath: cloudEnvironment.workspacePath,
+      runtime: 'codex',
+      message: initial,
+      modelId: CLOUD_PUBLIC_MODEL_NAME,
+      modelType: 'public',
+      modelOptions: CLOUD_PUBLIC_MODEL_OPTIONS,
+      modelSelection: {
+        modelName: CLOUD_PUBLIC_MODEL_NAME,
+        modelType: 'public',
+        options: CLOUD_PUBLIC_MODEL_OPTIONS,
+      },
+    })
+    assert.equal(runtimeHandle?.wegentTeam?.id, team.id)
+    const created = await rpc('runtime.tasks.create', { ...payload, runtimeHandle })
+    assert.equal(created.accepted, true, created.error)
+    const { taskId } = created
+    assert.ok(taskId)
+    const address = { deviceId, taskId, workspacePath: payload.workspacePath }
+    const readTask = async () => {
+      const snapshot = await rpc('runtime.tasks.get', { taskId, address })
+      if (snapshot.code === 'task_not_found') return undefined
+      assert.equal(snapshot.deviceId, deviceId)
+      assert.equal(snapshot.success, true, snapshot.error)
+      assert.notEqual(snapshot.task?.status, 'failed', label + ': Team task failed')
+      return snapshot.task
+    }
+    const waitForThread = () =>
+      waitForCompletedOwnerTaskThread(readTask, taskId, modelResponseTimeoutMs)
+    const threadId = await waitForThread()
+    await control.command('clickWhenEnabled', `[data-testid="runtime-local-task-row-${taskId}"]`, {
+      timeoutMs: uiTimeoutMs,
+    })
+    const waitForReply = marker =>
+      control.command('waitFor', `${WORKBENCH} [data-testid="message-assistant"]`, {
+        text: marker + '_DONE',
+        timeoutMs: modelResponseTimeoutMs,
+      })
+    await waitForReply(initial)
+    const assertTask = async () => {
+      const task = await readTask()
+      assert.equal(task.taskId, taskId)
+      assert.equal(task.threadId, threadId)
+      assert.equal(normalize(task.workspacePath), normalize(address.workspacePath))
+      assert.equal(task.runtimeHandle.wegentTeam?.id, team.id)
+      assert.equal(task.runtimeHandle.modelSelection?.modelName, CLOUD_PUBLIC_MODEL_NAME)
+      const selected = JSON.parse(await control.command('getWorkbenchDebugSnapshot', 'body'))
+        .workbench.currentRuntimeTask
+      assert.equal(selected.deviceId, deviceId)
+      assert.equal(selected.taskId, taskId)
+      assert.ok(task.runtimeHandle.lastTurnId, label + ': Team task needs a native turn')
+      return task.runtimeHandle.lastTurnId
+    }
+    const initialTurn = await assertTask()
+    await control.command('fill', COMPOSER, { value: followUp })
+    await control.command('clickWhenEnabled', `${WORKBENCH} [data-testid="send-message-button"]`)
+    await waitForReply(followUp)
+    await waitForThread()
+    assert.notEqual(await assertTask(), initialTurn, label + ': follow-up must start a new turn')
+    assert.equal(teamTurnRequests.get(initial), 1, label + ': Team creation must run once')
+    assert.equal(teamTurnRequests.get(followUp), 1, label + ': Team follow-up must run once')
+  }
+
   const steps = [
     [
       'get_control_context',
@@ -623,6 +696,14 @@ export function createDesktopScenario({ uiTimeoutMs, modelResponseTimeoutMs }) {
                   }).events,
                   responseCompleted(id),
                 ]
+        } else if (serialized.includes(TEAM_TURN)) {
+          const input = modelRequestTexts(body, 'user')
+          const turn = [
+            ...input.matchAll(/WEWORK_CONTROL_TEAM_TURN_(?:LOCAL|REMOTE)_(?:INITIAL|FOLLOW_UP)/g),
+          ].at(-1)?.[0]
+          assert.ok(turn, 'The Team native request must contain its latest user message')
+          teamTurnRequests.set(turn, (teamTurnRequests.get(turn) ?? 0) + 1)
+          events = [assistantMessage(turn + '_DONE'), responseCompleted(id)]
         } else if (serialized.includes(SCOPED_FOLLOW_UP)) {
           scopedFollowUps += 1
           events = [assistantMessage('WEWORK_CONTROL_SCOPED_RESUMED'), responseCompleted(id)]
@@ -866,6 +947,53 @@ export function createDesktopScenario({ uiTimeoutMs, modelResponseTimeoutMs }) {
         remoteUiFollowUpRequests,
         1,
         'Desktop follow-up must send one original-task turn'
+      )
+      const registeredLocal = devices.find(
+        device => device.device_type === 'app' && device.app_device_id === sourceDeviceId
+      )
+      assert.ok(
+        registeredLocal?.device_id,
+        'Local Team fixture requires the registered owner device'
+      )
+      const remoteDevice = devices.find(device => device.device_id === CLOUD_DEVICE_ID)
+      assert.equal(remoteDevice?.device_type, 'cloud', 'Team follow-up must use non-App Socket RPC')
+      const teamBot = await request('/api/bots', {
+        name: `Control native Team bot ${process.pid}`,
+        shell_name: 'Codex',
+        agent_config: { bind_model: CLOUD_PUBLIC_MODEL_NAME, bind_model_type: 'public' },
+      })
+      const team = await request('/api/teams', {
+        name: `control-native-team-${process.pid}`,
+        namespace: 'default',
+        collaboration_model: 'pipeline',
+        bots: [{ bot_id: teamBot.id }],
+      })
+      assert.ok(team.id, 'The Team follow-up fixture must be a real Backend Team')
+      await verifyTeamFollowup(
+        control,
+        {
+          deviceId: sourceDeviceId,
+          materializeDeviceId: registeredLocal.device_id,
+          rpc: (method, params) => requestExecutor(control, method, params, uiTimeoutMs),
+          label: 'LOCAL',
+        },
+        team
+      )
+      const socketEnvironment = {
+        backendUrl: cloudEnvironment.socketUrl,
+        authToken: cloudEnvironment.authToken,
+      }
+      await withCloudRuntimeRequest(socketEnvironment, request =>
+        verifyTeamFollowup(
+          control,
+          {
+            deviceId: CLOUD_DEVICE_ID,
+            materializeDeviceId: CLOUD_DEVICE_ID,
+            rpc: (method, params) => request(method, params, CLOUD_DEVICE_ID),
+            label: 'REMOTE',
+          },
+          team
+        )
       )
       await control.command('click', `[data-testid="runtime-local-task-row-${createdTaskId}"]`)
       await control.command('waitFor', '[data-testid="message-assistant"]', {

@@ -217,6 +217,7 @@ class RuntimeRpcService:
         allow_app_device_task_reading: bool = False,
         allow_app_device_catalog_reading: bool = False,
         allow_app_device_stand_in: bool = False,
+        via_control_task: bool = False,
     ) -> dict[str, Any]:
         """Call `runtime:rpc` on an online local executor and return its result."""
 
@@ -379,6 +380,9 @@ class RuntimeRpcService:
                 and not identity.project_group_execution
             ):
                 request["personalRuntimeControl"] = True
+        if method == "runtime.tasks.send" and via_control_task:
+            # Keep the authenticated control origin outside client-supplied payloads.
+            request["personalRuntimeControl"] = True
         request_id = uuid4().hex
         request["request_id"] = request_id
         socket_ref = hashlib.sha256(route.socket_id.encode()).hexdigest()[:12]

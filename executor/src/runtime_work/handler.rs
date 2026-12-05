@@ -1540,6 +1540,9 @@ impl RuntimeWorkRpcHandler {
                     self.create_personal_control_task(compiled).await
                 })
             }
+            "runtime.tasks.send" if personal_control => {
+                dispatch::boxed_rpc(|| self.send_message(payload))
+            }
             _ => self.dispatch_method(method, payload),
         }
         .await;

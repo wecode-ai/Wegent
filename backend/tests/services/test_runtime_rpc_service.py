@@ -96,7 +96,7 @@ def _socketio_with_call(call: AsyncMock, *, connected: bool = True):
 
 
 @pytest.mark.asyncio
-async def test_runtime_create_envelope_only_carries_verified_personal_control(
+async def test_runtime_envelope_only_carries_verified_personal_control(
     monkeypatch,
 ):
     from app.services.auth import create_task_token
@@ -129,6 +129,17 @@ async def test_runtime_create_envelope_only_carries_verified_personal_control(
         )
         envelope = sio_call.await_args.args[1]
         assert (envelope.get("personalRuntimeControl") is True) is expected
+
+    for via_control_task in (False, True):
+        await module.RuntimeRpcService().call(
+            user_id=7,
+            device_id="device-1",
+            method="runtime.tasks.send",
+            payload={"taskId": "task-1", "personalRuntimeControl": True},
+            via_control_task=via_control_task,
+        )
+        envelope = sio_call.await_args.args[1]
+        assert (envelope.get("personalRuntimeControl") is True) is via_control_task
 
 
 @pytest.mark.asyncio

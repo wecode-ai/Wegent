@@ -11,6 +11,14 @@ pub(in crate::runtime_work::handler) fn continuation_operation_id(
     )
 }
 
+fn control_message_payload(link: &RuntimeTaskLink, message: &str, message_id: &str) -> Value {
+    let selection = link
+        .runtime_handle
+        .get("modelSelection")
+        .or_else(|| link.runtime_handle.get("model_selection"));
+    json!({"message":message,"clientUserMessageId":message_id,"modelSelection":selection})
+}
+
 impl RuntimeWorkRpcHandler {
     pub(in crate::runtime_work::handler) async fn control_execution_payload(
         &self,
@@ -22,14 +30,10 @@ impl RuntimeWorkRpcHandler {
         if let Some(config) = self.runtime_model_config(&link.local_task_id) {
             request.model_config = config;
         }
-        let selection = link
-            .runtime_handle
-            .get("modelSelection")
-            .or_else(|| link.runtime_handle.get("model_selection"))
-            .cloned()
-            .unwrap_or(Value::Null);
-        let mut payload = json!({"taskId":link.local_task_id,"workspacePath":link.workspace_path,
-            "runtime":link.runtime,"message":message,"clientUserMessageId":message_id,"modelSelection":selection});
+        let mut payload = control_message_payload(link, message, message_id);
+        payload["taskId"] = json!(link.local_task_id);
+        payload["workspacePath"] = json!(link.workspace_path);
+        payload["runtime"] = json!(link.runtime);
         request.task_id = link.local_task_id.clone();
         request.subtask_id = message_id.to_owned();
         request.prompt = json!(message);
@@ -46,6 +50,7 @@ impl RuntimeWorkRpcHandler {
                 "Cannot compile conversation execution",
             )
         })?;
+        let selection = &payload["modelSelection"];
         let model_type = selection["modelType"]
             .as_str()
             .or_else(|| selection["model_type"].as_str())
@@ -144,7 +149,7 @@ impl RuntimeWorkRpcHandler {
         let use_backend = device != self.device_id;
         let mut payload = if use_backend {
             // The existing Backend compiler owns project permissions and the current Team profile.
-            json!({"modelSelection":link.runtime_handle.get("modelSelection").or_else(|| link.runtime_handle.get("model_selection"))})
+            control_message_payload(&link, message, &operation_id)
         } else {
             let mut intent = self
                 .control_execution_payload(&link, message, &operation_id)
@@ -169,11 +174,13 @@ impl RuntimeWorkRpcHandler {
             }
         };
         payload["queueIfBusy"] = json!(queue_if_busy);
-        if let Some(presentation) = args.get("user_message_presentation") {
-            payload["userMessagePresentation"] = presentation.clone();
-        }
-        if let Some(keys) = args.get("resource_event_keys") {
-            payload["resourceEventKeys"] = keys.clone();
+        if from_event {
+            if let Some(presentation) = args.get("user_message_presentation") {
+                payload["userMessagePresentation"] = presentation.clone();
+            }
+            if let Some(keys) = args.get("resource_event_keys") {
+                payload["resourceEventKeys"] = keys.clone();
+            }
         }
         let mut receipt = json!({"operation_id":operation_id,"conversation_id":args["conversation_id"],
             "device_id":device,"task_id":link.local_task_id,"fingerprint":fingerprint,"delivery_status":"pending","created_at":now_ms()});
@@ -194,10 +201,12 @@ impl RuntimeWorkRpcHandler {
             return Ok(json!({"operation":existing,"duplicate":true}));
         }
         let result = if use_backend {
-            self.control_backend(context, "/runtime-work/send", json!({"address":{
+            payload["address"] = json!({
                 "deviceId":device,"taskId":link.local_task_id,"workspacePath":link.workspace_path,
-                "runtimeHandle":{"wegentTeam":link.runtime_handle["wegentTeam"]}},
-                "message":message,"clientUserMessageId":operation_id,"modelSelection":payload["modelSelection"],"queueIfBusy":payload["queueIfBusy"]})).await
+                "runtimeHandle":{"wegentTeam":link.runtime_handle["wegentTeam"]}
+            });
+            self.control_backend(context, "/runtime-work/send", payload)
+                .await
         } else if from_event {
             self.send_message_from_event(payload).await
         } else {
