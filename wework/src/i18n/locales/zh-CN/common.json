@@ -391,6 +391,8 @@
     "task_activity_note_label": "备注",
     "task_activity_copy": "复制",
     "task_activity_copied": "已复制",
+    "task_activity_copy_markdown": "复制 Markdown",
+    "task_activity_copy_failed": "复制失败",
     "task_activity_copy_details": "复制执行详情",
     "task_activity_no_status_details": "没有更多执行信息",
     "task_activity_approve": "批准执行",

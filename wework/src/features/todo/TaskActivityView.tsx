@@ -8,6 +8,7 @@ import { IssueHumanRequests } from './IssueHumanRequests'
 import { IssueManagerEvent } from './IssueManagerEvent'
 import { IssueReplyContext } from './IssueReplyContext'
 import { issueReplyCopy } from './issueReplyCopy'
+import { issueMessageMarkdownForCopy } from './issueMessageCopy'
 import { IssueTimelineActions } from './IssueTimelineActions'
 import { boundCardSessionAddress } from './taskActivityHelpers'
 
@@ -159,6 +160,7 @@ function TaskActivityContent(props: TaskActivityViewProps) {
           item => item.device_id === address.deviceId && item.task_id === address.taskId
         )
       : undefined
+    const copyMarkdown = issueMessageMarkdownForCopy(message, eventOnly)
     return (
       <div key={message.messageId}>
         <ChatMessage
@@ -208,6 +210,18 @@ function TaskActivityContent(props: TaskActivityViewProps) {
           onStopExecution={address ? () => void stopRuntimeTask(message) : undefined}
           stopping={cancellingMessageId === message.messageId}
         />
+        {copyMarkdown ? (
+          <IssueTimelineActions
+            rootId={message.messageId}
+            copy={{
+              label: t('workbench.task_activity_copy_markdown'),
+              copiedLabel: t('workbench.task_activity_copied'),
+              failedLabel: t('workbench.task_activity_copy_failed'),
+              getContent: () => copyMarkdown,
+              copyText: copyTextToClipboard,
+            }}
+          />
+        ) : null}
         {!eventOnly && !isRoot && renderCommentChildAction(message)}
       </div>
     )
@@ -416,9 +430,15 @@ function TaskActivityContent(props: TaskActivityViewProps) {
                     </div>
                     <IssueTimelineActions
                       rootId={rootId}
-                      replyLabel={cardReplyLabel(card)}
-                      active={replyTarget?.root.messageId === rootId}
-                      onReply={canReply ? () => beginReply(card) : undefined}
+                      reply={
+                        canReply
+                          ? {
+                              label: cardReplyLabel(card),
+                              active: replyTarget?.root.messageId === rootId,
+                              onClick: () => beginReply(card),
+                            }
+                          : undefined
+                      }
                     >
                       {renderCommentChildAction(card.root)}
                     </IssueTimelineActions>
@@ -446,9 +466,11 @@ function TaskActivityContent(props: TaskActivityViewProps) {
                       {issueTimeline ? (
                         <IssueTimelineActions
                           rootId={rootId}
-                          replyLabel={cardReplyLabel(card)}
-                          active={replyTarget?.root.messageId === rootId}
-                          onReply={() => beginReply(card)}
+                          reply={{
+                            label: cardReplyLabel(card),
+                            active: replyTarget?.root.messageId === rootId,
+                            onClick: () => beginReply(card),
+                          }}
                         >
                           {renderCommentChildAction(card.root)}
                         </IssueTimelineActions>
