@@ -53,7 +53,10 @@ wait_for_url() {
 etcd="knowledge-etcd-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
 milvus="knowledge-milvus-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
 containers+=("$etcd")
+# The per-job store is disposable. Keep WAL sync off the runner's shared disk
+# so storage contention does not consume Milvus's document cleanup deadline.
 docker run -d --name "$etcd" --network "$E2E_DOCKER_NETWORK" --network-alias etcd \
+  --tmpfs /etcd:rw,size=256m \
   -e ETCD_ADVERTISE_CLIENT_URLS=http://etcd:2379 \
   -e ETCD_LISTEN_CLIENT_URLS=http://0.0.0.0:2379 -e ETCD_DATA_DIR=/etcd \
   gcr.io/etcd-development/etcd:v3.5.16 > /dev/null
