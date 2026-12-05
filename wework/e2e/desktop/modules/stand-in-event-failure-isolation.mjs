@@ -21,13 +21,18 @@ const EVENT_RETIREMENT_TIMEOUT_MS = 15_000
 
 export function createEventFailureIsolation({ executorHome, uiTimeoutMs, modelResponseTimeoutMs }) {
   let modelCalls = 0
+  let reportedTaskId
   return {
     async handleHttp(request, response, url) {
       if (request.method !== 'POST' || !['/responses', '/v1/responses'].includes(url.pathname)) {
         return false
       }
       const body = await readRequestBody(request)
-      const resultEvents = delegatedTaskResultEvents(body)
+      const resultEvents = delegatedTaskResultEvents(body, {
+        onReadResult({ taskId, status, answer }) {
+          if (status === 'done' && answer === RESULT) reportedTaskId = taskId
+        },
+      })
       if (resultEvents) {
         const resultId = `event-failure-isolation-result-${Date.now()}`
         response.writeHead(200, { 'content-type': 'text/event-stream' })
@@ -161,6 +166,14 @@ export function createEventFailureIsolation({ executorHome, uiTimeoutMs, modelRe
           'The independent source must complete its real native turn'
         )
         assert.ok(modelCalls > 0, 'The independent event must reach the native model')
+        // Restoring the original settings revokes this temporary source. Keep it
+        // active until the result turn has read the exact child's transcript.
+        await storyUntil(
+          () => reportedTaskId,
+          id => id === work.taskId,
+          modelResponseTimeoutMs,
+          'The reporting conversation must read the independent result before source revocation'
+        )
       } finally {
         database.close()
         await rpc('runtime.stand_in.personal.save', {
