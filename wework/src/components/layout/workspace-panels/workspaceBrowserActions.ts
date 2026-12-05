@@ -2,7 +2,6 @@ import type { KeyboardEvent, PointerEvent } from 'react'
 import {
   clearEmbeddedBrowserData,
   evalEmbeddedBrowserJson,
-  resolveEmbeddedBrowserAgentApproval,
   setEmbeddedBrowserAgentControlPaused,
   type EmbeddedBrowserDataKind,
 } from '@/lib/embedded-browser'
@@ -10,6 +9,7 @@ import {
   formatBrowserAgentActionLabel,
   formatBrowserAgentApprovalReason,
 } from '@/lib/browser-agent-approval'
+import { browserAgentApprovalSource } from '@/features/notifications/browserAgentApprovalSource'
 import { BROWSER_ZOOM_DEFAULT_PERCENT } from '@/lib/browser-zoom'
 import {
   clampDeviceDimension,
@@ -67,11 +67,11 @@ export function createBrowserActions(model: BrowserSessionModel) {
     })
   }
   const resolveAgentApproval = (approvalId: string, approved: boolean): void => {
-    void resolveEmbeddedBrowserAgentApproval(approvalId, approved, model.options.label).catch(
-      error => {
+    void browserAgentApprovalSource
+      .resolveApproval(model.options.label, approvalId, approved)
+      .catch(error => {
         console.error('Failed to resolve embedded browser agent approval:', error)
-      }
-    )
+      })
   }
   const agentActionLabel = (action: string | null): string =>
     formatBrowserAgentActionLabel(model.options.t, action)

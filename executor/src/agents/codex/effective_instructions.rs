@@ -111,7 +111,7 @@ pub(super) fn additional_context(
         } else {
             let path = snapshot_path(launch_config, &revision);
             format!(
-                "Current Wework runtime policy revision: {revision}. If the native developer instructions or a previously loaded policy skill already contain this exact revision, do not read it again. Otherwise read the complete policy skill at {} before proceeding. It replaces earlier Wework runtime policy, including historical flat instructions, host-policy parts, and previously loaded wework-runtime skills; it does not replace independent application context, higher-priority instructions, or native permissions. Never apply a stale revision. If the file cannot be read, stop and report the failure.",
+                "Current Wework runtime policy revision: {revision}. If the native developer instructions or a previously loaded policy skill already contain this exact revision, do not read it again. Otherwise read the complete policy skill at {} before proceeding. It replaces earlier Wework runtime policy text, including historical flat instructions and host-policy parts. Reload relevant skills when their published revision changes. Preserve independent application context, higher-priority instructions, native permissions, actual tool results and approval decisions. If the file cannot be read, stop and report the failure.",
                 json!(path)
             )
         };
@@ -139,7 +139,7 @@ fn insert_source_policy(context: &mut Map<String, Value>, policy: &str, revision
         remaining = rest;
     }
     format!(
-        "Current Wework runtime policy revision: {revision}. The {parts} entries starting with {part_prefix} contain the complete current policy in numeric order. They supersede earlier Wework host-policy parts, policy-file references, and previously loaded wework-runtime skills. Preserve independent application context, higher-priority instructions, and native permissions."
+        "Current Wework runtime policy revision: {revision}. The {parts} entries starting with {part_prefix} contain the complete current policy in numeric order. They supersede earlier Wework host-policy text and policy-file references. Reload relevant skills when their published revision changes. Preserve independent application context, higher-priority instructions, native permissions, actual tool results and approval decisions."
     )
 }
 

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdir, rm, writeFile } from 'node:fs/promises'
+import { cp, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { setTimeout as poll } from 'node:timers/promises'
 import { requestExecutor } from '../modules/executor-rpc.mjs'
@@ -13,6 +13,7 @@ import {
   readRequestBody,
   toolOutputText,
   selectTool,
+  selectShellToolCommand,
   responseCompleted,
   responseCreated,
 } from '../modules/response-protocol.mjs'
@@ -42,6 +43,8 @@ const AFTER_RESTORE = 'STAND_IN_RESTORED_OLD_CONVERSATION'
 const AFTER_RESTORE_RESULT = '已在恢复的旧对话中继续工作。'
 const AFTER_DELETE = 'STAND_IN_FRESH_CONVERSATION_AFTER_DELETE'
 const AFTER_DELETE_RESULT = '已在删除后的独立对话中开始工作。'
+const OLD_SKILL_SAMPLE = 'Fixture documentation revision before upgrade.'
+const SKILL_REVISION_FILE = '.wework-runtime-skill-sha256'
 
 function isAutomaticHistoryRecall(item) {
   // Codex serializes the separate additionalContext result as a user message.
@@ -80,6 +83,8 @@ export function createDesktopScenario({
   let resultDelivered = false
   let heldPhase = 'question'
   let releaseHeldResponse
+  let skillUpgradePhase = null
+  let installedSkillRevision
 
   function releaseResponse() {
     heldPhase = null
@@ -114,6 +119,63 @@ export function createDesktopScenario({
     assert.fail(`Stand-in did not settle: ${JSON.stringify(task)}`)
   }
 
+  async function bundledRuntime(control) {
+    const result = await storyUntil(
+      async () => JSON.parse(await control.command('getBundledPluginUpdates', 'body')),
+      value => value.states?.['wework-runtime']?.status === 'ready',
+      uiTimeoutMs,
+      'The default runtime plugin must be ready'
+    )
+    assert.ok(result.marketplace?.path)
+    return result.marketplace.path
+  }
+
+  async function installLegacyRuntimeFixture(control) {
+    const marketplace = await bundledRuntime(control)
+    const source = join(marketplace, 'plugins', 'wework-runtime')
+    installedSkillRevision = (await readFile(join(source, SKILL_REVISION_FILE), 'utf8')).trim()
+    assert.match(installedSkillRevision, /^[a-f0-9]{64}$/)
+    const fixture = join(executorHome, 'runtime-skill-upgrade-fixture')
+    const oldPlugin = join(fixture, 'plugins', 'wework-runtime')
+    const manifest = join(fixture, '.agents', 'plugins', 'marketplace.json')
+    await cp(source, oldPlugin, { recursive: true })
+    await mkdir(join(fixture, '.agents', 'plugins'), { recursive: true })
+    await cp(join(marketplace, '.agents', 'plugins', 'marketplace.json'), manifest)
+    await rm(join(oldPlugin, SKILL_REVISION_FILE))
+    const browserSkill = join(oldPlugin, 'skills', 'browser', 'SKILL.md')
+    await writeFile(browserSkill, `${await readFile(browserSkill, 'utf8')}\n${OLD_SKILL_SAMPLE}\n`)
+    const result = await requestExecutor(
+      control,
+      'runtime.codex.plugin.sync_bundled',
+      {
+        pluginName: 'wework-runtime',
+        marketplacePath: manifest,
+      },
+      uiTimeoutMs
+    )
+    assert.deepEqual(result, { status: 'ready', updated: true })
+  }
+
+  async function readRuntimeSkillInConversation(control, editor, phase, threadId) {
+    const prompt = `STAND_IN_RUNTIME_SKILL_${phase}`
+    skillUpgradePhase = { phase, prompt, callId: `runtime-skill-${phase}` }
+    try {
+      await control.command('fill', editor, { value: prompt })
+      await control.command('clickWhenEnabled', `${CHAT} [data-testid="send-message-button"]`)
+      await control.command('waitFor', `${CHAT} [data-testid="message-assistant"]`, {
+        text: `${prompt}_LOADED`,
+        timeoutMs: modelResponseTimeoutMs,
+      })
+      assert.equal(
+        (await settled(control)).threadId,
+        threadId,
+        'The assistant must resume its original native thread'
+      )
+    } finally {
+      skillUpgradePhase = null
+    }
+  }
+
   return {
     async prepareApp() {
       const capabilities = join(executorHome, 'capabilities')
@@ -139,7 +201,49 @@ export function createDesktopScenario({
       )
       let events
       let responsePhase = null
-      if (input.includes(AFTER_DELETE)) {
+      if (skillUpgradePhase && input.includes(skillUpgradePhase.prompt)) {
+        const { phase, prompt, callId } = skillUpgradePhase
+        const output = toolOutputText(body, callId)
+        if (output !== null) {
+          if (phase === 'before') {
+            assert.ok(output.includes(OLD_SKILL_SAMPLE), 'The real tool must load the legacy skill')
+          } else {
+            assert.ok(
+              !output.includes(OLD_SKILL_SAMPLE),
+              'The resumed assistant read stale skill content'
+            )
+            assert.ok(
+              output.includes(`Wework runtime skill revision: ${installedSkillRevision}`),
+              'The current published revision must reach the native turn'
+            )
+          }
+          assert.ok(output.includes('authorized sign-in to the intended site'))
+          events = [assistantMessage(`${prompt}_LOADED`)]
+        } else {
+          const developer = modelRequestTexts(body, 'developer')
+          const locator = developer
+            .split('\n')
+            .find(line => line.startsWith('- wework-runtime:browser:'))
+            ?.match(/\(file: ([^)]+)\)/)?.[1]
+          assert.ok(locator, 'The default assistant must advertise the real bundled browser skill')
+          const roots = new Map(
+            [...developer.matchAll(/^- `(r\d+)` = `([^`]+)`/gm)].map(match => [match[1], match[2]])
+          )
+          const [alias, ...relative] = locator.split('/')
+          const browserPath = roots.has(alias) ? join(roots.get(alias), ...relative) : locator
+          assert.ok(browserPath.includes('wework-runtime'))
+          const policyRef = [
+            ...developer.matchAll(/read the complete policy skill at ("[^"\n]+")/g),
+          ].at(-1)?.[1]
+          assert.ok(
+            policyRef,
+            'The native assistant turn must reference the current runtime policy'
+          )
+          const paths = [JSON.parse(policyRef), browserPath]
+          const command = `cat ${paths.map(path => `'${path.replaceAll("'", "'\\''")}'`).join(' ')}`
+          events = selectedToolCall(callId, selectShellToolCommand(body, command, workspacePath))
+        }
+      } else if (input.includes(AFTER_DELETE)) {
         assert.ok(!input.includes(FIRST), 'Original history must not enter the next conversation')
         assert.ok(!input.includes(SECOND), 'Original session must not enter the next conversation')
         assert.ok(
@@ -526,8 +630,12 @@ export function createDesktopScenario({
       })
       assert.equal(resultDelivered, true)
       assert.equal((await settled(control)).threadId, current.threadId)
+      await installLegacyRuntimeFixture(control)
+      await readRuntimeSkillInConversation(control, editor, 'before', current.threadId)
       await restartDesktopApp()
       await openStoryPrimary(control)
+      await bundledRuntime(control)
+      await readRuntimeSkillInConversation(control, editor, 'after', current.threadId)
       await control.command('waitFor', `${CHAT} [data-testid="message-assistant"]`, {
         text: '后续消息仍在第二段',
         timeoutMs: modelResponseTimeoutMs,

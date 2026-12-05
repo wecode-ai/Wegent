@@ -94,7 +94,7 @@ function BrowserAgentApprovalNoticeCard({ item }: { item: BrowserAgentApprovalNo
   }
 
   const { approval, event } = item
-  const actionLabel = formatBrowserAgentActionLabel(t, event.action || approval.actionKind)
+  const actionLabel = formatBrowserAgentActionLabel(t, approval.actionKind)
   const title = t('workbench.browser_agent_approval_required', { action: actionLabel })
   const reason = formatBrowserAgentApprovalReason(t, approval, event.message)
   const page = formatBrowserAgentApprovalPage(approval)

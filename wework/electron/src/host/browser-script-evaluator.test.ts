@@ -10,7 +10,7 @@ import {
   FixtureDomShadowRoot,
   FixtureDomText,
 } from '../../test-fixtures/browser-dom.js'
-import { BrowserScriptEvaluator } from './browser-script-evaluator.js'
+import { BrowserScriptEvaluator, takeDomApprovalTarget } from './browser-script-evaluator.js'
 import { loadBrowserRuntimeScript } from './browser-runtime-scripts.js'
 
 test('negative text waits avoid layout and rendered-text reads proportional to hidden siblings', async () => {
@@ -19,9 +19,10 @@ test('negative text waits avoid layout and rendered-text reads proportional to h
   const rendered = script.replace('__WEWORK_WAIT_INPUT__', () =>
     JSON.stringify({ waitId: 'negative-text', options: { condition: { textVisible: needle } } })
   )
-  const probe = (count: number) => {
+  const probe = (count: number, visibleCount = 0) => {
     let styleReads = 0
     let textReads = 0
+    let layoutReads = 0
     class CountingHTMLElement extends FixtureDomHTMLElement {
       get innerText(): string {
         textReads++
@@ -57,7 +58,10 @@ test('negative text waits avoid layout and rendered-text reads proportional to h
           children: [],
           childNodes: [],
           firstChild: null,
-          getBoundingClientRect: () => ({ x: 0, y: 0, width: 100, height: 20 }),
+          getBoundingClientRect: () => {
+            layoutReads++
+            return { x: 0, y: 0, width: 100, height: 20 }
+          },
         },
         FixtureDomElement.prototype
       )
@@ -78,12 +82,13 @@ test('negative text waits avoid layout and rendered-text reads proportional to h
     const panel = element('DIV', body, '', '0')
     const hidden = Array.from({ length: count }, () => element('P', panel, needle))
     const popup = element('DIV', panel, 'Unrelated popup content')
+    const visible = Array.from({ length: visibleCount }, () => element('P', body, 'Unrelated text'))
     popup.getAttribute = (name: string) => (name === 'popover' ? 'manual' : null)
     root.querySelectorAll = () => [popup]
     setChildren(panel, [...hidden, popup])
-    setChildren(body, [panel])
+    setChildren(body, [panel, ...visible])
     setChildren(root, [body])
-    body.innerText = [...hidden, popup].map(node => node.innerText).join('\n')
+    body.innerText = [...hidden, popup, ...visible].map(node => node.innerText).join('\n')
     Object.assign(document, { body, documentElement: root })
 
     const result = runInNewContext(rendered, {
@@ -93,12 +98,13 @@ test('negative text waits avoid layout and rendered-text reads proportional to h
       performance,
     }) as { ok: boolean; reason: string }
     expect(result).toMatchObject({ ok: false, reason: 'text_visible' })
-    return { styleReads, textReads }
+    return { styleReads, textReads, layoutReads }
   }
   const small = probe(16)
   expect(probe(256)).toEqual(small)
   expect(small.styleReads).toBeLessThan(20)
   expect(small.textReads).toBeLessThanOrEqual(3)
+  expect(probe(16, 256).layoutReads).toBe(probe(16, 16).layoutReads)
 })
 
 test('read-only diagnostics use the engine side-effect check and never retry without it', async () => {
@@ -244,6 +250,48 @@ test('forwards CDP timeout and avoids guest-wide termination on abort while trac
   await expect(running).resolves.toBe('done')
   await navigation
   expect(navigated).toBe(true)
+})
+
+test('retains the approval target and executes it with the native evaluation deadline', async () => {
+  const contents = new FakeWebContents()
+  const session = new InspectorSession()
+  session.connect()
+  contents.debugger.isAttached.mockReturnValue(true)
+  contents.debugger.sendCommand.mockImplementation(
+    (method, params) =>
+      new Promise((resolve, reject) => {
+        session.post(method, params, (error, result) => (error ? reject(error) : resolve(result)))
+      })
+  )
+  const evaluator = new BrowserScriptEvaluator(contents as unknown as WebContents)
+  try {
+    const captured = (await evaluator.evaluate(
+      ';(() => ({ ok:false, error:{code:"approval_required"}, approvalTarget:{name:"original"} }))()',
+      { awaitPromise: false, captureDomApproval: true, timeoutMs: 1_000 }
+    )) as Record<string, unknown>
+    const target = takeDomApprovalTarget(captured)
+    expect(target).not.toBeNull()
+    expect(captured).not.toHaveProperty('approvalTarget')
+    try {
+      await evaluator.evaluate('({name:"unrelated"})')
+      await expect(
+        evaluator.evaluate(';(() => __WEWORK_APPROVED_DOM_TARGET__.name)()', {
+          awaitPromise: false,
+          approvedDomTarget: target!,
+          timeoutMs: 1_000,
+        })
+      ).resolves.toBe('original')
+      const replay = contents.debugger.sendCommand.mock.calls.find(
+        ([method, params]) => method === 'Runtime.evaluate' && params.includeCommandLineAPI === true
+      )
+      expect(replay?.[1].timeout).toBeGreaterThan(0)
+      expect(replay?.[1].timeout).toBeLessThanOrEqual(1_000)
+    } finally {
+      target?.release()
+    }
+  } finally {
+    session.disconnect()
+  }
 })
 
 test('embedded_browser_wait.js guarded probe passes V8 throwOnSideEffect read-only check', async () => {

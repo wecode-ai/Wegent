@@ -46,6 +46,8 @@ const BROWSER_AGENT_STATUS_SELECTOR = `${ACTIVE_WORKBENCH_SELECTOR} [data-testid
 const BROWSER_AGENT_RESUME_SELECTOR = `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="workspace-browser-agent-resume-button"]`
 const BROWSER_AGENT_APPROVE_SELECTOR = `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="workspace-browser-agent-approval-approve-button"]`
 const BROWSER_AGENT_REJECT_SELECTOR = `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="workspace-browser-agent-approval-reject-button"]`
+const FLOATING_APPROVAL_SELECTOR = '[data-testid="browser-agent-approval-notice"]'
+const FLOATING_APPROVE_SELECTOR = '[data-testid="browser-agent-approval-approve-button"]'
 const BROWSER_AGENT_CURSOR_SELECTOR =
   '[data-testid="workspace-browser-agent-cursor"][data-visible="true"]'
 const BROWSER_AGENT_TAB_ICON_SELECTOR =
@@ -122,6 +124,7 @@ function fixtureHtml() {
     <button id="agent-delete" type="button">Delete agent record</button>
     <button id="agent-hover" type="button">Hover target</button>
     <textarea id="script-editor" aria-label="Code editor" oninput="this.dataset.edits = Number(this.dataset.edits || 0) + 1"></textarea>
+    <textarea id="background-code-editor" aria-label="Background code editor" oninput="this.dataset.edits = Number(this.dataset.edits || 0) + 1"></textarea>
     <label for="agent-kind">Agent kind</label>
     <select id="agent-kind">
       <option value="general">General</option>
@@ -145,6 +148,25 @@ function fixtureHtml() {
         get() {
           const editor = document.getElementById('script-editor');
           return JSON.stringify({ text: editor.value, edits: Number(editor.dataset.edits || 0) });
+        }
+      });
+      Object.defineProperty(globalThis, '__weworkE2eReplaceBackgroundEditor', {
+        set() {
+          const editor = document.getElementById('background-code-editor');
+          const replacement = editor.cloneNode(true);
+          replacement.value = editor.value;
+          editor.replaceWith(replacement);
+        }
+      });
+      Object.defineProperty(globalThis, '__weworkE2eAnimationProbe', {
+        set() {
+          const target = document.getElementById('agent-result');
+          const started = performance.now();
+          const animation = target.animate([{opacity:0},{opacity:1}], {duration:600,fill:'both'});
+          animation.finished.then(() => {
+            document.body.dataset.animationElapsed = String(performance.now() - started);
+            document.body.dataset.animationFinished = 'true';
+          });
         }
       });
       input.addEventListener('input', () => {
@@ -259,6 +281,10 @@ function visibilityFixtureHtml() {
       </div>
     </div>
     <div id="slot-host"><input id="hidden-slotted" aria-label="Hidden slotted field" /></div>
+    <p style="transform:scale(0)">Scaled zero-layout text</p>
+    <p style="font-size:0;line-height:0">Zero-font text</p>
+    <div style="display:contents">Contents rendered text</div>
+    <div style="width:0;height:0;overflow:visible"><span>Overflow rendered text</span></div>
     <output id="result">unchanged</output>
     <script>
       const result = document.getElementById('result');
@@ -608,6 +634,110 @@ async function verifyEditorApprovalPersistence(bridgeCall, control, label, timeo
   await control.command('waitFor', BROWSER_AGENT_APPROVE_SELECTOR, { visible: false, timeoutMs })
   assert.deepEqual(await readEditor(), { text: latestText, edits: 2 })
   console.log('[browser-approval] Separate pending operations settle independently without retries')
+}
+
+async function verifyHiddenApprovalHandoff(
+  control,
+  identity,
+  label,
+  taskTabId,
+  fixtureUrl,
+  timeoutMs
+) {
+  await control.command('setEmbeddedBrowserWindowValue', 'body', {
+    value: JSON.stringify({ label, key: '__weworkE2eAnimationProbe', value: 'start' }),
+    timeoutMs,
+  })
+  await callBridge(identity, { action: 'inspect' }, label)
+  const finished = await callBridge(
+    identity,
+    {
+      action: 'waitFor',
+      options: { condition: { selectorAttached: 'body[data-animation-finished="true"]' } },
+      timeoutMs: 5_000,
+    },
+    label
+  )
+  assert.equal(finished.ok, true, 'The concealed browser animation did not finish naturally')
+  const elapsed = await callBridge(
+    identity,
+    {
+      action: 'evaluate',
+      expression: 'Number(document.body.dataset.animationElapsed)',
+    },
+    label
+  )
+  assert.ok(elapsed.value >= 550, 'A read-only browser operation completed the animation early')
+
+  await withBrowserMcp(identity, label, async callTool => {
+    const selector = '#background-code-editor'
+    const text = 'approved background fixture'
+    const readEditor = async () =>
+      (
+        await callBridge(
+          identity,
+          {
+            action: 'evaluate',
+            expression: `({text:document.querySelector('${selector}').value,edits:Number(document.querySelector('${selector}').dataset.edits || 0)})`,
+          },
+          label
+        )
+      ).value
+    const pending = await beginBrowserApproval(
+      control,
+      async () => parseToolJson(await callTool('browser_fill', { selector, text })),
+      FLOATING_APPROVE_SELECTOR,
+      timeoutMs
+    )
+    const url = new URL(fixtureUrl)
+    await control.command('waitFor', FLOATING_APPROVAL_SELECTOR, {
+      text: `${url.host}${url.pathname}`,
+      timeoutMs,
+    })
+    assert.deepEqual(await readEditor(), { text: '', edits: 0 })
+    await control.command('click', `[data-testid="${taskTabId}"]`)
+    await control.command(
+      'waitFor',
+      `${BROWSER_AGENT_APPROVE_SELECTOR}[data-approval-id="${pending.approvalId}"]`,
+      { timeoutMs }
+    )
+    await control.command('waitFor', FLOATING_APPROVAL_SELECTOR, { visible: false, timeoutMs })
+    await control.command('click', BROWSER_AGENT_APPROVE_SELECTOR)
+    assert.equal((await pending.result()).ok, true)
+    assert.deepEqual(await readEditor(), { text, edits: 1 })
+
+    const rejected = await beginBrowserApproval(
+      control,
+      async () =>
+        parseToolJson(
+          await callTool('browser_fill_and_inspect', { selector, text: 'rejected fixture' }, true)
+        ),
+      BROWSER_AGENT_REJECT_SELECTOR,
+      timeoutMs
+    )
+    await control.command('click', BROWSER_AGENT_REJECT_SELECTOR)
+    const rejectedResult = await rejected.result()
+    assert.equal(rejectedResult.error?.code, 'approval_rejected')
+    assert.equal(rejectedResult.wait, undefined, 'An unapproved action must stop the combined tool')
+    assert.equal(rejectedResult.inspect, undefined)
+
+    const changed = await beginBrowserApproval(
+      control,
+      async () =>
+        parseToolJson(
+          await callTool('browser_fill', { selector, text: 'unapproved replacement' }, true)
+        ),
+      BROWSER_AGENT_APPROVE_SELECTOR,
+      timeoutMs
+    )
+    await control.command('setEmbeddedBrowserWindowValue', 'body', {
+      value: JSON.stringify({ label, key: '__weworkE2eReplaceBackgroundEditor', value: 'replace' }),
+      timeoutMs,
+    })
+    await control.command('click', BROWSER_AGENT_APPROVE_SELECTOR)
+    assert.equal((await changed.result()).error?.code, 'approval_target_changed')
+    assert.deepEqual(await readEditor(), { text, edits: 1 })
+  })
 }
 
 async function waitForElementCount(control, selector, expected, timeoutMs, message) {
@@ -1332,7 +1462,14 @@ export function createDesktopScenario({
         /(?:^|\s)hidden(?:\s|$)/,
         'Inactive task browser calls made the task surface visible'
       )
-      await control.command('click', `[data-testid="${firstTaskTabTestId}"]`)
+      await verifyHiddenApprovalHandoff(
+        control,
+        bridgeIdentity,
+        browserLabel,
+        firstTaskTabTestId,
+        fixtureUrl,
+        uiTimeoutMs
+      )
       await control.command(
         'waitFor',
         `[data-testid="${firstTaskTabTestId}"][aria-selected="true"]`,
@@ -2457,6 +2594,28 @@ export function createDesktopScenario({
         )
         assert.equal(hiddenTextWait.error?.code, 'wait_timeout')
         assert.equal(hiddenTextWait.condition?.expressionMatched, true)
+        for (const textVisible of [
+          'Scaled zero-layout text',
+          'Zero-font text',
+          'Contents rendered text',
+          'Overflow rendered text',
+        ]) {
+          const hidden =
+            textVisible === 'Scaled zero-layout text' || textVisible === 'Zero-font text'
+          const waited = parseToolJson(
+            await callTool(
+              'browser_wait_for',
+              {
+                condition: { textVisible, expression: 'document.readyState === "complete"' },
+                timeoutMs: hidden ? 500 : 2_000,
+              },
+              hidden
+            )
+          )
+          assert.equal(waited.condition?.expressionMatched, true, textVisible)
+          assert.equal(waited.ok, !hidden, textVisible)
+          if (hidden) assert.equal(waited.error?.code, 'wait_timeout', textVisible)
+        }
         const visibleNames = [
           'Visible field',
           'Visible shadow field',

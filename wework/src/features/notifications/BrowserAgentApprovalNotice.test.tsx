@@ -1,16 +1,15 @@
 import { act, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
-import type {
-  EmbeddedBrowserAgentStateEvent,
-  EmbeddedBrowserCloseRequest,
-} from '@/lib/embedded-browser'
+import type { EmbeddedBrowserAgentStateEvent } from '@/lib/embedded-browser'
 
 const mocks = vi.hoisted(() => {
   let agentStateHandler: ((event: EmbeddedBrowserAgentStateEvent) => void) | null = null
-  let closeHandler: ((event: EmbeddedBrowserCloseRequest) => void) | null = null
   return {
     canUseEmbeddedBrowser: vi.fn(() => true),
+    getEmbeddedBrowserAgentApprovalStates: vi.fn<() => Promise<EmbeddedBrowserAgentStateEvent[]>>(
+      async () => []
+    ),
     listenEmbeddedBrowserAgentState: vi.fn(
       (handler: (event: EmbeddedBrowserAgentStateEvent) => void) => {
         agentStateHandler = handler
@@ -19,29 +18,18 @@ const mocks = vi.hoisted(() => {
         })
       }
     ),
-    listenEmbeddedBrowserCloseRequests: vi.fn(
-      (handler: (event: EmbeddedBrowserCloseRequest) => void) => {
-        closeHandler = handler
-        return Promise.resolve(() => {
-          if (closeHandler === handler) closeHandler = null
-        })
-      }
-    ),
     resolveEmbeddedBrowserAgentApproval: vi.fn(() => Promise.resolve()),
     navigateTo: vi.fn(),
     emitAgentState(event: EmbeddedBrowserAgentStateEvent) {
       agentStateHandler?.(event)
-    },
-    emitClose(event: EmbeddedBrowserCloseRequest) {
-      closeHandler?.(event)
     },
   }
 })
 
 vi.mock('@/lib/embedded-browser', () => ({
   canUseEmbeddedBrowser: mocks.canUseEmbeddedBrowser,
+  getEmbeddedBrowserAgentApprovalStates: mocks.getEmbeddedBrowserAgentApprovalStates,
   listenEmbeddedBrowserAgentState: mocks.listenEmbeddedBrowserAgentState,
-  listenEmbeddedBrowserCloseRequests: mocks.listenEmbeddedBrowserCloseRequests,
   resolveEmbeddedBrowserAgentApproval: mocks.resolveEmbeddedBrowserAgentApproval,
 }))
 
@@ -82,6 +70,7 @@ describe('BrowserAgentApprovalNotice', () => {
     browserAgentApprovalSource.resetForTests()
     vi.clearAllMocks()
     mocks.canUseEmbeddedBrowser.mockReturnValue(true)
+    mocks.getEmbeddedBrowserAgentApprovalStates.mockResolvedValue([])
     mocks.resolveEmbeddedBrowserAgentApproval.mockResolvedValue(undefined)
   })
 
@@ -151,6 +140,60 @@ describe('BrowserAgentApprovalNotice', () => {
     expect(screen.getByTestId('browser-agent-approval-notice')).toBeInTheDocument()
   })
 
+  test('restores an existing approval to a newly attached panel', () => {
+    render(<BrowserAgentApprovalNotice />)
+    const event = makeApprovalEvent()
+    const panelState = vi.fn()
+    act(() => mocks.emitAgentState(event))
+    expect(screen.getByTestId('browser-agent-approval-notice')).toBeInTheDocument()
+    const unsubscribe = browserAgentApprovalSource.subscribeAgentState(event.label, panelState)
+    try {
+      expect(panelState).toHaveBeenLastCalledWith(event)
+      act(() => browserAgentApprovalSource.registerVisibleBrowserLabel(event.label))
+      expect(screen.queryByTestId('browser-agent-approval-notice')).not.toBeInTheDocument()
+      act(() => browserAgentApprovalSource.unregisterVisibleBrowserLabel(event.label))
+      expect(screen.getByTestId('browser-agent-approval-notice')).toHaveAttribute(
+        'data-approval-id',
+        event.approval!.approvalId
+      )
+      act(() =>
+        mocks.emitAgentState(
+          makeApprovalEvent({ status: 'closed', approval: null, errorCode: null })
+        )
+      )
+      expect(panelState).toHaveBeenLastCalledWith(null)
+      expect(screen.queryByTestId('browser-agent-approval-notice')).not.toBeInTheDocument()
+    } finally {
+      unsubscribe()
+    }
+  })
+
+  test('a late host snapshot cannot resurrect a settled approval', async () => {
+    let releaseSnapshot!: (events: EmbeddedBrowserAgentStateEvent[]) => void
+    const snapshot = new Promise<EmbeddedBrowserAgentStateEvent[]>(resolve => {
+      releaseSnapshot = resolve
+    })
+    mocks.getEmbeddedBrowserAgentApprovalStates.mockReturnValueOnce(snapshot)
+    render(<BrowserAgentApprovalNotice />)
+    const event = makeApprovalEvent()
+    try {
+      await act(async () => {
+        await Promise.resolve()
+      })
+      act(() => {
+        mocks.emitAgentState(event)
+        mocks.emitAgentState(makeApprovalEvent({ status: 'idle', approval: null, errorCode: null }))
+      })
+      await act(async () => {
+        releaseSnapshot([event])
+        await snapshot
+      })
+      expect(screen.queryByTestId('browser-agent-approval-notice')).not.toBeInTheDocument()
+    } finally {
+      releaseSnapshot([])
+    }
+  })
+
   test('shows a dismissible expired notice when an unseen approval times out', async () => {
     const user = userEvent.setup()
     render(<BrowserAgentApprovalNotice />)
@@ -169,6 +212,19 @@ describe('BrowserAgentApprovalNotice', () => {
 
     const notice = screen.getByTestId('browser-agent-approval-notice')
     expect(notice).toHaveAttribute('data-notice-kind', 'expired')
+
+    act(() => {
+      mocks.emitAgentState(
+        makeApprovalEvent({ status: 'running', action: 'waitFor', approval: null, errorCode: null })
+      )
+      mocks.emitAgentState(
+        makeApprovalEvent({ status: 'idle', action: 'inspect', approval: null, errorCode: null })
+      )
+    })
+    expect(screen.getByTestId('browser-agent-approval-notice')).toHaveAttribute(
+      'data-notice-kind',
+      'expired'
+    )
 
     await user.click(screen.getByTestId('browser-agent-approval-dismiss-button'))
     expect(screen.queryByTestId('browser-agent-approval-notice')).not.toBeInTheDocument()

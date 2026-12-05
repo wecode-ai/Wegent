@@ -104,6 +104,15 @@ export class BrowserAgentApprovals {
     )
   }
 
+  activeByLabel(): Map<string, BrowserAgentApproval> {
+    const result = new Map<string, BrowserAgentApproval>()
+    const now = Date.now()
+    for (const entry of this.pending.values()) {
+      if (entry.payload.expiresAtUnixMs > now) result.set(entry.label, entry.payload)
+    }
+    return result
+  }
+
   async wait(
     label: string,
     approvalId: string,

@@ -23,7 +23,6 @@
   options.maxNameChars = clampNumber(options.maxNameChars, 20, 500, defaults.maxNameChars)
   options.maxValueChars = clampNumber(options.maxValueChars, 0, 500, defaults.maxValueChars)
   options.viewportMargin = clampNumber(options.viewportMargin, 0, 3000, defaults.viewportMargin)
-  settlePendingFiniteAnimations(document)
 
   const SKIP_SUBTREE_TAGS = new Set([
     'script',

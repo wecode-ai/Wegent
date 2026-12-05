@@ -10,7 +10,9 @@ import {
 } from './embedded-browser-bridge.js'
 import type { EmbeddedBrowserManager } from './embedded-browser-manager.js'
 import { BrowserAgentApprovals } from './browser-agent-approvals.js'
-import { BrowserExpressionError } from './browser-script-evaluator.js'
+import type { WebContents } from 'electron'
+import { FakeWebContents } from '../../test-fixtures/embedded-browser.js'
+import { BrowserExpressionError, BrowserScriptEvaluator } from './browser-script-evaluator.js'
 import { BrowserApprovedUploads } from './browser-approved-uploads.js'
 
 const bridges: EmbeddedBrowserBridge[] = []
@@ -116,7 +118,7 @@ describe('EmbeddedBrowserBridge', () => {
         approvals.wait(label, id, signal)
       )
       browser.evaluate
-        .mockResolvedValueOnce({ ok: false, error: { code: 'approval_required' } })
+        .mockResolvedValueOnce(await capturedDomApproval())
         .mockResolvedValueOnce({ ok: true, effect: { valueChanged: true } })
       const bridge = new EmbeddedBrowserBridge(browser.manager, executorHome)
       bridges.push(bridge)
@@ -174,7 +176,7 @@ describe('EmbeddedBrowserBridge', () => {
     vi.mocked(browser.manager.waitForAgentApproval).mockImplementation((label, id, signal) =>
       approvals.wait(label, id, signal)
     )
-    browser.evaluate.mockResolvedValue({ ok: false, error: { code: 'approval_required' } })
+    browser.evaluate.mockResolvedValue(await capturedDomApproval())
     const bridge = new EmbeddedBrowserBridge(browser.manager, executorHome)
     bridges.push(bridge)
     await bridge.start()
@@ -1629,11 +1631,7 @@ describe('EmbeddedBrowserBridge', () => {
       browser.evaluate.mockReset()
 
       // Total batch timeout cancels a pending approval wait instead of exceeding the budget.
-      browser.evaluate.mockResolvedValueOnce({
-        ok: false,
-        action: 'fill',
-        approval: { required: true, reason: 'submit' },
-      })
+      browser.evaluate.mockResolvedValueOnce(await capturedDomApproval())
       vi.mocked(browser.manager.registerAgentApproval).mockReturnValueOnce({
         approvalId: 'approval-batch-timeout',
         action: 'fill',
@@ -1828,11 +1826,7 @@ describe('EmbeddedBrowserBridge', () => {
 
       // Per-step timeoutMs also cancels a pending approval wait inside a longer batch.
       browser.evaluate.mockReset()
-      browser.evaluate.mockResolvedValueOnce({
-        ok: false,
-        action: 'fill',
-        approval: { required: true, reason: 'submit' },
-      })
+      browser.evaluate.mockResolvedValueOnce(await capturedDomApproval())
       vi.mocked(browser.manager.registerAgentApproval).mockReturnValueOnce({
         approvalId: 'approval-step-timeout',
         action: 'fill',
@@ -2229,6 +2223,12 @@ function fakeBrowser() {
   const clearData = vi.fn(async () => 1)
   const guestIdentity = vi.fn(() => 1)
   const navigationToken = vi.fn(() => 1)
+  const approvalPage = vi.fn(() => ({
+    contentsId: guestIdentity(),
+    url: 'https://example.test/',
+    navigationRevision: 0,
+    title: 'Fixture',
+  }))
   const hideAgentCursor = vi.fn()
   const showAgentCursor = vi.fn(() => 1)
   const waitForAgentCursorArrival = vi.fn(async () => true)
@@ -2237,6 +2237,7 @@ function fakeBrowser() {
     has,
     guestIdentity,
     navigationToken,
+    approvalPage,
     requestOpen,
     state,
     navigate,
@@ -2281,4 +2282,28 @@ function fakeBrowser() {
     stageApprovedUpload,
     waitForAgentCursorArrival,
   }
+}
+
+async function capturedDomApproval() {
+  const contents = new FakeWebContents()
+  contents.debugger.isAttached.mockReturnValue(true)
+  contents.debugger.sendCommand.mockImplementation(async method => {
+    if (method === 'Runtime.evaluate') return { result: { objectId: 'fixture-approval' } }
+    if (method === 'Runtime.callFunctionOn') {
+      return {
+        result: {
+          value: {
+            ok: false,
+            approval: { reason: 'Confirm field' },
+            error: { code: 'approval_required' },
+          },
+        },
+      }
+    }
+    return {}
+  })
+  return new BrowserScriptEvaluator(contents as unknown as WebContents).evaluate('fixture', {
+    awaitPromise: false,
+    captureDomApproval: true,
+  })
 }

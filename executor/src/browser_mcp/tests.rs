@@ -231,8 +231,8 @@ fn approval_error_results_do_not_advise_blind_retries() {
         .pointer("/content/0/text")
         .and_then(Value::as_str)
         .unwrap();
-    assert!(expired_text.contains("Browser full control is currently disabled"));
-    assert!(expired_text.contains("Settings > Browser"));
+    assert!(expired_text.contains("timed out waiting for per-action user confirmation"));
+    assert!(expired_text.contains("follow the native approval flow"));
     assert!(expired_text.contains("Do not retry automatically"));
     assert!(!expired_text.contains("Recovery: Call browser_inspect"));
 
@@ -251,7 +251,7 @@ fn approval_error_results_do_not_advise_blind_retries() {
         .pointer("/content/0/text")
         .and_then(Value::as_str)
         .unwrap();
-    assert!(rejected_text.contains("declined or canceled this sensitive browser action"));
+    assert!(rejected_text.contains("Approval was rejected or cancelled"));
     assert!(rejected_text.contains("Do not retry automatically"));
 }
 

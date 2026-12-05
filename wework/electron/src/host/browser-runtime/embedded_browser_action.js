@@ -5,6 +5,8 @@
   const warnings = []
   const agent = ensureAgentRuntime()
   const action = input.action
+  const approvedTarget =
+    typeof __WEWORK_APPROVED_DOM_TARGET__ === 'undefined' ? null : __WEWORK_APPROVED_DOM_TARGET__
   const deadlineEpochMs =
     typeof input.deadlineEpochMs === 'number' && Number.isFinite(input.deadlineEpochMs)
       ? input.deadlineEpochMs
@@ -27,15 +29,24 @@
 
   try {
     if (isExpired()) return expiredFailure()
-    settlePendingFiniteAnimations(document)
     const target = resolveTarget(input)
-    if (!target.ok) return failure(action, target, startedAt, warnings)
+    if (!target.ok) {
+      return approvedTarget
+        ? approvalTargetChangedFailure()
+        : failure(action, target, startedAt, warnings)
+    }
 
     const requestedElement = target.element
     const textAction = action === 'fill' || action === 'type'
     const edit = textAction ? resolveTextEdit(requestedElement) : null
     if (edit) target.element = edit.input
     const surface = edit?.surface ?? requestedElement
+    if (
+      approvedTarget &&
+      !sameApprovalTarget(approvedTarget, requestedElement, target.element, surface)
+    ) {
+      return approvalTargetChangedFailure()
+    }
     if (!target.summary?.coordinateTarget) {
       const scrollTarget = target.element.isContentEditable ? target.element : surface
       const blocker = elementVisibilityBlocker(scrollTarget, domRect(scrollTarget))
@@ -68,7 +79,9 @@
         warnings,
         target,
         observePage(target.element),
-        preflight
+        preflight,
+        requestedElement,
+        surface
       )
     }
 
@@ -89,6 +102,12 @@
 
     const before = observePage(target.element)
     if (isExpired()) return expiredFailure()
+    if (
+      approvedTarget &&
+      !sameApprovalTarget(approvedTarget, requestedElement, target.element, surface)
+    ) {
+      return approvalTargetChangedFailure()
+    }
 
     const execution = executeAction(action, target.element, input.text || '', edit)
     agent.lastActionAt = performance.now()
@@ -144,6 +163,77 @@
         suggestedNextAction: 'inspect',
       },
     }
+  }
+
+  function approvalTargetChangedFailure() {
+    return failure(
+      action,
+      errorResult(
+        'approval_target_changed',
+        'The approved browser document or target changed.',
+        'inspect'
+      ),
+      startedAt,
+      warnings
+    )
+  }
+
+  function approvalTargetSnapshot(requested, element, surface) {
+    return {
+      document,
+      url: location.href,
+      nodes: [requested, element, surface].map(node => {
+        const doc = domOwnerDocument(node)
+        const candidateForm = node.form || node.closest?.('form')
+        const form = isVisibilityElement(candidateForm) ? candidateForm : null
+        const role = inferRole(node)
+        return {
+          node,
+          document: doc,
+          form,
+          fingerprint: JSON.stringify([
+            doc.location?.href,
+            doc.baseURI,
+            domTagName(node),
+            role,
+            accessibleName(node, role),
+            ...[
+              'id',
+              'name',
+              'type',
+              'href',
+              'target',
+              'contenteditable',
+              'form',
+              'formaction',
+              'formmethod',
+              'formtarget',
+              'formenctype',
+              'value',
+            ].map(name => domAttribute(node, name)),
+            ...['action', 'method', 'target', 'enctype'].map(name => domAttribute(form, name)),
+          ]),
+        }
+      }),
+    }
+  }
+
+  function sameApprovalTarget(expected, requested, element, surface) {
+    const current = approvalTargetSnapshot(requested, element, surface)
+    return (
+      expected.document === current.document &&
+      expected.url === current.url &&
+      current.nodes.every((entry, index) => {
+        const previous = expected.nodes[index]
+        return (
+          entry.node.isConnected &&
+          previous.node === entry.node &&
+          previous.document === entry.document &&
+          previous.form === entry.form &&
+          previous.fingerprint === entry.fingerprint
+        )
+      })
+    )
   }
 
   function ensureAgentRuntime() {
@@ -949,7 +1039,11 @@
           ? Boolean(element.checked)
           : undefined,
       targetSelectedText:
-        element && element.isConnected && 'selectionStart' in element && 'selectionEnd' in element
+        element &&
+        element.isConnected &&
+        inputType(element) !== 'password' &&
+        'selectionStart' in element &&
+        'selectionEnd' in element
           ? String(element.value || '').slice(
               element.selectionStart || 0,
               element.selectionEnd || 0
@@ -1020,12 +1114,23 @@
     }
   }
 
-  function approvalRequired(actionName, risk, start, actionWarnings, target, before, preflight) {
+  function approvalRequired(
+    actionName,
+    risk,
+    start,
+    actionWarnings,
+    target,
+    before,
+    preflight,
+    requested,
+    surface
+  ) {
     const targetSummary = {
       ...(target?.summary || {}),
       ...(preflight?.summary || {}),
     }
     const beforeObservation = before || observePage(target?.element || null)
+    const targetDocument = domOwnerDocument(target.element)
     return {
       ok: false,
       action: actionName,
@@ -1042,6 +1147,8 @@
         risk: risk.risk,
         actionKind: actionName,
         reason: risk.reason,
+        pageUrl: targetDocument.location?.href || location.href,
+        pageTitle: targetDocument.title || '',
         target: {
           role: targetSummary.role,
           name: targetSummary.name,
@@ -1049,6 +1156,9 @@
           ref: targetSummary.ref,
         },
       },
+      ...(input.captureDomApproval
+        ? { approvalTarget: approvalTargetSnapshot(requested, target.element, surface) }
+        : {}),
       error: errorObject('approval_required', risk.reason, 'ask_user_to_confirm'),
     }
   }

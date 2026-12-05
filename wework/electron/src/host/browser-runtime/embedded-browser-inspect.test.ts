@@ -367,7 +367,7 @@ describe('embedded browser inspect runtime', () => {
     expect(hidden.nodes.some(node => node.name === 'Nested target')).toBe(false)
   })
 
-  test('settles stalled finite animations while preserving static hidden elements', async () => {
+  test('inspection observes pending animations without finishing them', async () => {
     const source = await loadBrowserRuntimeScript('embedded_browser_inspect.js')
     const { doc, fakeWindow, makeElement } = createFakeDom()
     const input = makeElement('input', {
@@ -490,10 +490,8 @@ describe('embedded browser inspect runtime', () => {
       ),
       context
     ) as { nodes: Array<{ name: string; actionable: boolean }> }
-    expect(finished).toEqual(['pending-fade-in', 'frozen-timeline-fade-in'])
-    expect(result.nodes).toContainEqual(
-      expect.objectContaining({ name: 'Email or username', actionable: true })
-    )
+    expect(finished).toEqual([])
+    expect(result.nodes.some(node => node.name === 'Email or username')).toBe(false)
     expect(result.nodes.some(node => node.name === 'Static hidden input')).toBe(false)
   })
 })

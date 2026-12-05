@@ -1,7 +1,7 @@
 import {
   canUseEmbeddedBrowser,
+  getEmbeddedBrowserAgentApprovalStates,
   listenEmbeddedBrowserAgentState,
-  listenEmbeddedBrowserCloseRequests,
   resolveEmbeddedBrowserAgentApproval,
   type EmbeddedBrowserAgentApproval,
   type EmbeddedBrowserAgentStateEvent,
@@ -39,6 +39,7 @@ interface ExpiredEntry {
   label: string
   action: string | null
   createdAtUnixMs: number
+  event: EmbeddedBrowserAgentStateEvent
 }
 
 const EMPTY_SNAPSHOT: BrowserAgentApprovalSnapshot = {
@@ -48,15 +49,32 @@ const EMPTY_SNAPSHOT: BrowserAgentApprovalSnapshot = {
 
 export function createBrowserAgentApprovalSource() {
   const listeners = new Set<() => void>()
+  const labelListeners = new Map<
+    string,
+    Set<(event: EmbeddedBrowserAgentStateEvent | null) => void>
+  >()
   const visibleLabelCounts = new Map<string, number>()
   const pendingByLabel = new Map<string, PendingEntry>()
   const expiredByLabel = new Map<string, ExpiredEntry>()
+  const pausedByLabel = new Map<string, EmbeddedBrowserAgentStateEvent>()
   let snapshot: BrowserAgentApprovalSnapshot = EMPTY_SNAPSHOT
   let listening = false
   let generation = 0
   let detachStops: Array<() => void> = []
 
   const isLabelVisible = (label: string) => (visibleLabelCounts.get(label) ?? 0) > 0
+
+  const approvalState = (label: string) => {
+    const pending = pendingByLabel.get(label)
+    return pending && pending.approval.expiresAtUnixMs > Date.now()
+      ? pending.event
+      : (expiredByLabel.get(label)?.event ?? pausedByLabel.get(label) ?? null)
+  }
+
+  const publishLabel = (label: string, fallback: EmbeddedBrowserAgentStateEvent | null = null) => {
+    const event = approvalState(label) ?? fallback
+    for (const listener of labelListeners.get(label) ?? []) listener(event)
+  }
 
   const clearPendingTimer = (entry: PendingEntry | undefined) => {
     if (entry?.timer) clearTimeout(entry.timer)
@@ -72,22 +90,25 @@ export function createBrowserAgentApprovalSource() {
 
   const recomputeSnapshot = () => {
     const now = Date.now()
-    let hiddenPending: PendingEntry[] = []
+    let hiddenPendingCount = 0
+    let latestPending: PendingEntry | null = null
     for (const [label, entry] of pendingByLabel) {
       if (entry.approval.expiresAtUnixMs <= now) {
         clearPendingTimer(entry)
         pendingByLabel.delete(label)
+        publishLabel(label)
         continue
       }
-      if (!isLabelVisible(label)) hiddenPending.push(entry)
+      if (isLabelVisible(label)) continue
+      hiddenPendingCount++
+      if (!latestPending || entry.event.createdAtUnixMs >= latestPending.event.createdAtUnixMs) {
+        latestPending = entry
+      }
     }
 
     let nextNotice: BrowserAgentApprovalNoticeItem | null = null
-    if (hiddenPending.length > 0) {
-      hiddenPending = hiddenPending.sort(
-        (a, b) => b.event.createdAtUnixMs - a.event.createdAtUnixMs
-      )
-      const latest = hiddenPending[0]
+    if (latestPending) {
+      const latest = latestPending
       nextNotice = {
         kind: 'pending',
         id: latest.approval.approvalId,
@@ -114,7 +135,7 @@ export function createBrowserAgentApprovalSource() {
       }
     }
 
-    const nextPendingCount = hiddenPending.length
+    const nextPendingCount = hiddenPendingCount
     const prev = snapshot
     if (
       prev.pendingCount === nextPendingCount &&
@@ -131,11 +152,17 @@ export function createBrowserAgentApprovalSource() {
     for (const listener of listeners) listener()
   }
 
-  const handleAgentState = (event: EmbeddedBrowserAgentStateEvent) => {
+  const handleAgentState = (event: EmbeddedBrowserAgentStateEvent, publish = true) => {
     const label = event.label?.trim()
     if (!label) return
+    if (event.status === 'closed') {
+      handleClose(label, publish)
+      return
+    }
+    if (event.status === 'paused') pausedByLabel.set(label, event)
+    else pausedByLabel.delete(label)
     if (
-      event.status === 'needs_user' &&
+      event.status !== 'paused' &&
       event.approval &&
       event.approval.expiresAtUnixMs > Date.now()
     ) {
@@ -147,47 +174,54 @@ export function createBrowserAgentApprovalSource() {
         const current = pendingByLabel.get(label)
         if (current?.approval.approvalId !== approvalId) return
         removePending(label)
+        publishLabel(label)
         recomputeSnapshot()
       }, remainingMs)
       pendingByLabel.set(label, { event, approval: event.approval, timer })
-      recomputeSnapshot()
+      publishLabel(label)
+      if (publish) recomputeSnapshot()
       return
     }
 
     const hadPending = removePending(label)
     if (event.status === 'needs_user' && event.errorCode === 'approval_expired') {
-      if (!isLabelVisible(label)) {
-        expiredByLabel.set(label, {
-          id: `expired:${label}:${event.createdAtUnixMs}`,
-          label,
-          action: event.action,
-          createdAtUnixMs: event.createdAtUnixMs,
-        })
-      }
-      recomputeSnapshot()
+      expiredByLabel.set(label, {
+        id: `expired:${label}:${event.createdAtUnixMs}`,
+        label,
+        action: event.action,
+        createdAtUnixMs: event.createdAtUnixMs,
+        event,
+      })
+      publishLabel(label)
+      if (publish) recomputeSnapshot()
       return
     }
 
+    const expired = expiredByLabel.get(label)
     const clearedExpired =
-      (event.status === 'running' ||
-        event.status === 'idle' ||
+      ((event.status === 'running' && event.action === expired?.action) ||
         event.status === 'paused' ||
         event.errorCode === 'approval_rejected' ||
         event.errorCode === 'approval_cancelled') &&
       expiredByLabel.delete(label)
-    if (hadPending || clearedExpired) recomputeSnapshot()
+    publishLabel(label, event)
+    if (publish && (hadPending || clearedExpired)) recomputeSnapshot()
   }
 
-  const handleClose = (label: string) => {
+  const handleClose = (label: string, publish = true) => {
     const removedPending = removePending(label)
     const removedExpired = expiredByLabel.delete(label)
-    if (removedPending || removedExpired) recomputeSnapshot()
+    pausedByLabel.delete(label)
+    publishLabel(label)
+    if (publish && (removedPending || removedExpired)) recomputeSnapshot()
   }
 
   const startListening = () => {
     if (listening || !canUseEmbeddedBrowser()) return
     listening = true
     const currentGen = ++generation
+    let observedLabels: Set<string> | null = new Set()
+    const isCurrent = () => listening && generation === currentGen
     const retain = (pending: Promise<() => void> | null | undefined) => {
       if (!pending) return
       void pending
@@ -199,8 +233,38 @@ export function createBrowserAgentApprovalSource() {
           console.error('[Wework] Failed to listen to embedded browser approval events:', error)
         )
     }
-    retain(listenEmbeddedBrowserAgentState(handleAgentState))
-    retain(listenEmbeddedBrowserCloseRequests(event => handleClose(event.label)))
+    const agentEvents = listenEmbeddedBrowserAgentState(event => {
+      if (!isCurrent()) return
+      observedLabels?.add(event.label)
+      handleAgentState(event)
+    })
+    retain(agentEvents)
+    if (agentEvents) {
+      void agentEvents
+        .then(() => (isCurrent() ? getEmbeddedBrowserAgentApprovalStates() : []))
+        .then(events => {
+          if (!isCurrent()) return
+          for (const event of events) {
+            // Live events always take precedence over the asynchronous startup snapshot.
+            if (!observedLabels?.has(event.label)) handleAgentState(event, false)
+          }
+          recomputeSnapshot()
+        })
+        .catch(error =>
+          console.error('[Wework] Failed to restore embedded browser approvals:', error)
+        )
+        .finally(() => {
+          observedLabels = null
+        })
+    }
+  }
+
+  const stopWhenUnobserved = () => {
+    if (listeners.size || labelListeners.size) return
+    const closingGen = generation
+    queueMicrotask(() => {
+      if (!listeners.size && !labelListeners.size && generation === closingGen) stopListening()
+    })
   }
 
   const stopListening = () => {
@@ -213,6 +277,7 @@ export function createBrowserAgentApprovalSource() {
     for (const entry of pendingByLabel.values()) clearPendingTimer(entry)
     pendingByLabel.clear()
     expiredByLabel.clear()
+    pausedByLabel.clear()
     snapshot = EMPTY_SNAPSHOT
   }
 
@@ -223,19 +288,33 @@ export function createBrowserAgentApprovalSource() {
       startListening()
       return () => {
         listeners.delete(listener)
-        if (listeners.size === 0) {
-          const closingGen = generation
-          queueMicrotask(() => {
-            if (listeners.size === 0 && generation === closingGen) stopListening()
-          })
-        }
+        stopWhenUnobserved()
+      }
+    },
+    subscribeAgentState(
+      label: string,
+      listener: (event: EmbeddedBrowserAgentStateEvent | null) => void
+    ) {
+      const normalized = label.trim()
+      let observers = labelListeners.get(normalized)
+      if (!observers) {
+        observers = new Set()
+        labelListeners.set(normalized, observers)
+      }
+      observers.add(listener)
+      startListening()
+      listener(approvalState(normalized))
+      return () => {
+        observers.delete(listener)
+        if (!observers.size && labelListeners.get(normalized) === observers)
+          labelListeners.delete(normalized)
+        stopWhenUnobserved()
       }
     },
     registerVisibleBrowserLabel(label: string) {
       const normalized = label.trim()
       if (!normalized) return
       visibleLabelCounts.set(normalized, (visibleLabelCounts.get(normalized) ?? 0) + 1)
-      expiredByLabel.delete(normalized)
       recomputeSnapshot()
     },
     unregisterVisibleBrowserLabel(label: string) {
@@ -247,7 +326,10 @@ export function createBrowserAgentApprovalSource() {
       recomputeSnapshot()
     },
     dismissExpired(label: string) {
-      if (expiredByLabel.delete(label)) recomputeSnapshot()
+      if (expiredByLabel.delete(label)) {
+        publishLabel(label)
+        recomputeSnapshot()
+      }
     },
     async resolveApproval(label: string, approvalId: string, approved: boolean) {
       try {
@@ -255,6 +337,7 @@ export function createBrowserAgentApprovalSource() {
         const current = pendingByLabel.get(label)
         if (current?.approval.approvalId === approvalId) {
           removePending(label)
+          publishLabel(label)
           recomputeSnapshot()
         }
       } catch (error) {
@@ -263,6 +346,7 @@ export function createBrowserAgentApprovalSource() {
           const current = pendingByLabel.get(label)
           if (current?.approval.approvalId === approvalId) {
             removePending(label)
+            publishLabel(label)
             recomputeSnapshot()
           }
           return
@@ -275,6 +359,7 @@ export function createBrowserAgentApprovalSource() {
     resetForTests() {
       stopListening()
       visibleLabelCounts.clear()
+      labelListeners.clear()
       snapshot = EMPTY_SNAPSHOT
     },
   }

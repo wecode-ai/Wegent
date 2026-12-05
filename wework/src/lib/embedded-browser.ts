@@ -110,7 +110,7 @@ export interface EmbeddedBrowserLocalFilePreviewEvent {
 
 export interface EmbeddedBrowserAgentStateEvent {
   label: string
-  status: 'idle' | 'running' | 'paused' | 'needs_user' | 'error'
+  status: 'idle' | 'running' | 'paused' | 'needs_user' | 'error' | 'closed'
   action: string | null
   target: string | null
   message: string | null
@@ -283,6 +283,10 @@ export async function resolveEmbeddedBrowserAgentApproval(
     approvalId,
     approved,
   })
+}
+
+export function getEmbeddedBrowserAgentApprovalStates(): Promise<EmbeddedBrowserAgentStateEvent[]> {
+  return invokeDesktopHost('browser.agentApprovalStates')
 }
 
 export function listenEmbeddedBrowserDownloads(

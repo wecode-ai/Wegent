@@ -231,6 +231,45 @@ describe('EmbeddedBrowserManager lifecycle', () => {
     }
   })
 
+  test('uses the committed document for approval while a navigation is pending', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'wework-browser-approval-page-'))
+    const manager = new EmbeddedBrowserManager(directory)
+    const contents = new FakeWebContents()
+    const label = 'workspace-browser'
+    const committed = 'https://example.test/committed'
+    const requested = 'https://example.test/pending'
+    const loading = Promise.withResolvers<void>()
+    try {
+      contents.commitUrl(committed)
+      manager.attach(label, contents as unknown as WebContents)
+      await manager.open({
+        label,
+        url: committed,
+        bounds: { x: 0, y: 0, width: 800, height: 600 },
+        visible: true,
+        navigateExisting: true,
+      })
+      contents.loadURL.mockImplementationOnce(() => loading.promise)
+      const navigation = manager.navigate(label, requested)
+      try {
+        await vi.waitFor(() => expect(contents.loadURL).toHaveBeenCalledWith(requested))
+        expect(manager.state(label).url).toBe(requested)
+        expect(manager.approvalPage(label)?.url).toBe(committed)
+        const approval = manager.registerAgentApproval(label, 'fill', {
+          error: { code: 'approval_required' },
+        })!
+        expect(approval.pageUrl).toBe(committed)
+        manager.resolveAgentApproval(label, approval.approvalId, false)
+      } finally {
+        loading.resolve()
+        await navigation
+      }
+    } finally {
+      manager.close(label)
+      await rm(directory, { recursive: true, force: true })
+    }
+  })
+
   test('keeps user takeover resumable while an approval is pending', async () => {
     const directory = await mkdtemp(join(tmpdir(), 'wework-browser-approval-'))
     const events: BrowserHostEvent[] = []
@@ -1254,7 +1293,8 @@ describe('EmbeddedBrowserManager lifecycle', () => {
 
   test('keeps existing browser routes valid after relabeling a browser entry', async () => {
     const directory = await mkdtemp(join(tmpdir(), 'wework-browser-manager-'))
-    const manager = new EmbeddedBrowserManager(directory)
+    const events: BrowserHostEvent[] = []
+    const manager = new EmbeddedBrowserManager(directory, event => events.push(event))
     const contents = new FakeWebContents()
     contents.loadURL.mockImplementation(async url => {
       contents.commitUrl(url)
@@ -1271,8 +1311,18 @@ describe('EmbeddedBrowserManager lifecycle', () => {
     })
     manager.setActiveTab(temporaryLabel, temporaryLabel)
     manager.setActiveTab('workspace-browser', temporaryLabel)
+    manager.setAgentControlPaused(temporaryLabel, true)
 
     manager.relabel(temporaryLabel, taskLabel)
+    expect(
+      events.some(
+        event =>
+          event.type === 'agent-state' &&
+          event.payload.label === temporaryLabel &&
+          event.payload.status === 'closed'
+      )
+    ).toBe(true)
+    expect(manager.agentApprovalStates()).toMatchObject([{ label: taskLabel, status: 'paused' }])
 
     expect(manager.activeLabel(temporaryLabel)).toBe(taskLabel)
     expect(manager.activeLabel('workspace-browser')).toBe(taskLabel)
@@ -1283,6 +1333,11 @@ describe('EmbeddedBrowserManager lifecycle', () => {
 
     contents.close()
     expect(manager.has(taskLabel)).toBe(false)
+    expect(manager.agentApprovalStates()).toEqual([])
+    expect(events.filter(event => event.type === 'agent-state').at(-1)?.payload).toMatchObject({
+      label: taskLabel,
+      status: 'closed',
+    })
     await rm(directory, { recursive: true, force: true })
   })
 

@@ -6,7 +6,6 @@
   const textWhitespace = /[\t\n\f\r ]/
   let bodyText
   const guarded = input.probeMode === 'guarded'
-  if (!guarded) settlePendingFiniteAnimations(document)
   const agent = guarded ? window.__WEWORK_BROWSER_AGENT__ : ensureAgentRuntime()
   if (guarded && (!agent?.waitDocumentId || agent.waitDocumentId !== input.waitState?.documentId)) {
     return { ok: false, kind: 'browser.wait', reason: 'observation_unavailable' }
@@ -367,10 +366,10 @@
     const cache = createAncestorVisibilityCache(new Map())
     const bodyBlocker = findSubtreeVisibilityBlocker(body, cache)
     if (canPruneVisibilitySubtree(body, cache, bodyBlocker)) return false
-    const partition = partitionTextTree(body, cache, text)
+    const layoutCache = { text: new Map(), boxes: new Map() }
+    const partition = partitionTextTree(body, cache, text, layoutCache)
     if (partition.matched) return true
     const { blocked, deferred, mixed, omitted, leafTexts, hasUnblockedText } = partition
-    if (!blocked.size) return true
     if (!hasUnblockedText && text.trim()) return false
 
     // Keep Chromium's rendered text, including its actual whitespace and text
@@ -390,6 +389,7 @@
           blocked: blocked.has(node),
           transform: style.transform,
           locale: style.locale,
+          layoutElement: parent,
           raw: true,
         })
       } else if (domNodeType(node) === 1) {
@@ -399,21 +399,23 @@
           // Hidden fragments are needed only if the visible fragments could
           // contain the requested text.
           parts.push({ node, blocked: true, checkLayout: deferred.has(node) })
+        } else if (domChildElementCount(node) > 0 || domShadowRoot(node)) {
+          pushTextChildren(pending, node)
         } else {
           const value = leafTexts.get(node) ?? domInnerText(node)
           if (!value) continue
           // A complete rendered subtree can establish a match independently of
           // text alignment in an unrelated mixed subtree.
-          if (value.includes(text) && hasTextLayout(node)) return true
-          parts.push({ value, blocked: false })
+          if (value.includes(text) && textHasLayout(node, layoutCache)) return true
+          parts.push({ value, blocked: false, layoutElement: node })
         }
       }
     }
     if (!visiblePartsMayInclude(parts, text)) return false
-    return renderedPartsInclude(rendered, parts, text)
+    return renderedPartsInclude(rendered, parts, text, layoutCache)
   }
 
-  function partitionTextTree(root, cache, text) {
+  function partitionTextTree(root, cache, text, layoutCache) {
     const blocked = new Set()
     const deferred = new Set()
     const mixed = new Set()
@@ -470,7 +472,9 @@
             // spanning multiple nodes.
             const value = domInnerText(node)
             leafTexts.set(node, value)
-            if (value.includes(text) && hasTextLayout(node)) return { matched: true }
+            if (value.includes(text) && textHasLayout(node, layoutCache, style)) {
+              return { matched: true }
+            }
           }
           pushTextChildren(pending, node, blocker ? cache.topLayerSubtrees : null)
           continue
@@ -504,6 +508,50 @@
   function hasTextLayout(element) {
     const rect = domRect(element)
     return rect.width > 0 && rect.height > 0
+  }
+
+  function textHasLayout(element, cache, computed) {
+    if (!element) return false
+    const known = cache.text.get(element)
+    if (known !== undefined) return known
+    const style = computed ?? visibilityStyle(element)
+    const visible =
+      style.visibility !== 'hidden' &&
+      style.visibility !== 'collapse' &&
+      Number.parseFloat(style.fontSize) !== 0 &&
+      textBoxHasLayout(element, cache.boxes, style)
+    cache.text.set(element, visible)
+    return visible
+  }
+
+  function textBoxHasLayout(element, cache, style) {
+    const visited = new Set()
+    let visible = false
+    for (let parent = element; parent && !visited.has(parent); parent = visibilityParent(parent)) {
+      if (cache.has(parent)) {
+        visible = cache.get(parent)
+        break
+      }
+      visited.add(parent)
+      const parentStyle = parent === element ? style : visibilityStyle(parent)
+      if (parentStyle.display === 'contents') continue
+      const rect = domRect(parent)
+      if (rect.width > 0 && rect.height > 0) {
+        visible = true
+        break
+      }
+      // Text can paint outside a zero-sized box when overflow is visible.
+      // A positive layout size collapsed by a transform cannot paint text.
+      if (
+        (rect.width <= 0 && Number(parent.offsetWidth) > 0) ||
+        (rect.height <= 0 && Number(parent.offsetHeight) > 0) ||
+        (rect.width <= 0 && parentStyle.overflowX !== 'visible') ||
+        (rect.height <= 0 && parentStyle.overflowY !== 'visible')
+      )
+        break
+    }
+    for (const parent of visited) cache.set(parent, visible)
+    return visible
   }
 
   function textLayoutReason(element, style = visibilityStyle(element)) {
@@ -555,10 +603,11 @@
     }
   }
 
-  function renderedPartsInclude(rendered, parts, text) {
+  function renderedPartsInclude(rendered, parts, text, layoutCache) {
     let offset = 0
     let visibleStart = 0
     let matched = false
+    let visibleSpans = []
     for (const part of parts) {
       if (part.checkLayout && textLayoutReason(part.node)) continue
       const value = part.node ? domInnerText(part.node) : part.value
@@ -567,16 +616,55 @@
       if (!span) return false
       offset = span.end
       if (part.blocked) {
-        matched ||= rendered.slice(visibleStart, span.start).includes(text)
+        matched ||= renderedLayoutMatch(
+          rendered,
+          text,
+          visibleStart,
+          span.start,
+          visibleSpans,
+          layoutCache
+        )
         visibleStart = offset
+        visibleSpans = []
+      } else if (span.end > span.start) {
+        visibleSpans.push({ start: span.start, end: span.end, element: part.layoutElement })
       }
     }
     // Do not match unaccounted-for text if a node's context changes its
     // contribution to innerText.
     return (
       skipTextWhitespace(rendered, offset) === rendered.length &&
-      (matched || rendered.slice(visibleStart).includes(text))
+      (matched ||
+        renderedLayoutMatch(
+          rendered,
+          text,
+          visibleStart,
+          rendered.length,
+          visibleSpans,
+          layoutCache
+        ))
     )
+  }
+
+  // Layout reads are needed only for the text spans that can establish a match.
+  // Skip failed spans entirely so overlapping candidate matches cannot recheck
+  // the same suppressed fragment repeatedly.
+  function renderedLayoutMatch(rendered, text, from, to, spans, cache) {
+    let start = rendered.indexOf(text, from)
+    let first = 0
+    while (start !== -1 && start + text.length <= to) {
+      const end = start + text.length
+      while (first < spans.length && spans[first].end <= start) first++
+      let next = first
+      while (next < spans.length && spans[next].start < end) {
+        if (!textHasLayout(spans[next].element, cache)) break
+        next++
+      }
+      if (next === spans.length || spans[next].start >= end) return true
+      start = rendered.indexOf(text, spans[next].end)
+      first = next + 1
+    }
+    return false
   }
 
   function visiblePartsMayInclude(parts, text) {

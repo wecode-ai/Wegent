@@ -17,7 +17,12 @@ import {
   type BrowserHistorySearch,
 } from './browser-history-store.js'
 import { BrowserDownloads } from './browser-downloads.js'
-import { BrowserAgentApprovals, type BrowserApprovalDecision } from './browser-agent-approvals.js'
+import {
+  BROWSER_APPROVAL_TIMEOUT_MS,
+  BrowserAgentApprovals,
+  type BrowserAgentApprovalPageContext,
+  type BrowserApprovalDecision,
+} from './browser-agent-approvals.js'
 import type { DownloadTargetPolicy } from './download-target-policy.js'
 import { createNativeContextMenuActions, installContextMenu } from './image-context-actions.js'
 import { isGeneratedLocalFilePreview, prepareLocalFileNavigation } from './local-file-preview.js'
@@ -1197,6 +1202,7 @@ export class EmbeddedBrowserManager {
     this.entries.delete(entry.label)
     entry.label = target
     this.entries.set(target, entry)
+    this.emitAgentApprovalClosed(fromLabel)
     const cursorState = this.agentCursorStates.get(fromLabel)
     if (cursorState) {
       this.agentCursorStates.delete(fromLabel)
@@ -1211,6 +1217,7 @@ export class EmbeddedBrowserManager {
     this.clearAgentCursorHide(fromLabel)
     if (cursorState && !this.agentActive.has(fromLabel)) this.scheduleAgentCursorHide(target)
     if (this.agentActive.delete(fromLabel)) this.agentActive.add(target)
+    if (this.agentControlPaused.has(target)) this.emitAgentState(target, 'paused')
     if (attached && !attached.isDestroyed()) this.resolveAttachmentWaiters(target, attached)
   }
 
@@ -1250,13 +1257,29 @@ export class EmbeddedBrowserManager {
     this.emitAgentState(normalizedLabel, paused ? 'paused' : 'idle')
   }
 
-  registerAgentApproval(label: string, action: string, result: Record<string, unknown>) {
+  approvalPage(label: string): (BrowserTargetPage & { title: string | null }) | null {
+    const entry = this.entries.get(requiredLabel(label))
+    if (!entry || entry.contents.isDestroyed()) return null
+    return { ...targetPage(entry), title: entry.contents.getTitle() || null }
+  }
+
+  registerAgentApproval(
+    label: string,
+    action: string,
+    result: Record<string, unknown>,
+    pageContext?: BrowserAgentApprovalPageContext
+  ) {
     const normalizedLabel = requiredLabel(label)
-    const page = this.entries.has(normalizedLabel) ? this.state(normalizedLabel) : null
-    return this.agentApprovals.register(normalizedLabel, action, result, {
-      pageUrl: page?.url ?? null,
-      pageTitle: page?.title ?? null,
-    })
+    const page = pageContext ? null : this.approvalPage(normalizedLabel)
+    return this.agentApprovals.register(
+      normalizedLabel,
+      action,
+      result,
+      pageContext ?? {
+        pageUrl: page?.url,
+        pageTitle: page?.title,
+      }
+    )
   }
 
   waitForAgentApproval(
@@ -1269,6 +1292,27 @@ export class EmbeddedBrowserManager {
 
   resolveAgentApproval(label: string, approvalId: string, approved: boolean): void {
     this.agentApprovals.resolve(requiredLabel(label), approvalId, approved)
+  }
+
+  agentApprovalStates() {
+    const approvals = this.agentApprovals.activeByLabel()
+    const labels = new Set([...approvals.keys(), ...this.agentControlPaused])
+    return [...labels].map(label => {
+      const paused = this.agentControlPaused.has(label)
+      const approval = paused ? null : (approvals.get(label) ?? null)
+      return {
+        label,
+        status: paused ? 'paused' : 'needs_user',
+        action: approval?.actionKind ?? null,
+        target: null,
+        message: approval?.reason ?? null,
+        errorCode: approval ? 'approval_required' : null,
+        approval,
+        createdAtUnixMs: approval
+          ? approval.expiresAtUnixMs - BROWSER_APPROVAL_TIMEOUT_MS
+          : Date.now(),
+      }
+    })
   }
 
   emitAgentState(
@@ -1303,6 +1347,19 @@ export class EmbeddedBrowserManager {
       message: awaitingApproval ? approval.reason : (detail.message ?? null),
       errorCode: awaitingApproval ? 'approval_required' : (detail.errorCode ?? null),
       approval: approval ?? null,
+      createdAtUnixMs: Date.now(),
+    })
+  }
+
+  private emitAgentApprovalClosed(label: string): void {
+    this.emit('agent-state', {
+      label,
+      status: 'closed',
+      action: null,
+      target: null,
+      message: null,
+      errorCode: null,
+      approval: null,
       createdAtUnixMs: Date.now(),
     })
   }
@@ -1461,6 +1518,7 @@ export class EmbeddedBrowserManager {
     this.agentCursorArrivals.delete(label)
     this.cancelAgentCursorArrivalWaiters(label)
     this.agentApprovals.cancelLabel(label)
+    this.emitAgentApprovalClosed(label)
     this.attachedContents.delete(label)
     this.rejectAttachmentWaiters(
       label,
