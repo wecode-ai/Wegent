@@ -20,17 +20,14 @@ import {
   selectedToolCall,
   selectTool,
 } from '../modules/response-protocol.mjs'
-import {
-  ACTIVE_WORKBENCH_SELECTOR,
-  DEFAULT_MODEL_ID,
-  REMOTE_DOCKER_DEVICE_ID,
-} from '../modules/shared.mjs'
+import { DEFAULT_MODEL_ID, REMOTE_DOCKER_DEVICE_ID } from '../modules/shared.mjs'
 import {
   configureFirstProjectExecutionEnvironment,
   createLocalCollaborationProject,
 } from '../modules/workspace-flows.mjs'
 import { waitForValue } from '../modules/wait.mjs'
 
+const ACTIVE_PROJECT_CONTENT = '[data-workspace-tab-content][aria-hidden="false"]'
 const marker = 'WEWORK_ISSUE_REPLY_REJECTION'
 const questionText = 'Which build should this Issue ship?'
 const refusedText = 'WEWORK_REJECT_THIS_REPLY'
@@ -51,8 +48,8 @@ async function localIssue(control, owner, timeout) {
   const name = `${marker}-local-${process.pid}`
   await ensureExperimentalFeaturesEnabled(control)
   await control.command('clickWhenEnabled', '[data-testid="workspace-tab-select-fixed-board"]')
-  await createLocalCollaborationProject(control, ACTIVE_WORKBENCH_SELECTOR, name)
-  await configureFirstProjectExecutionEnvironment(control, ACTIVE_WORKBENCH_SELECTOR, timeout)
+  await createLocalCollaborationProject(control, ACTIVE_PROJECT_CONTENT, name)
+  await configureFirstProjectExecutionEnvironment(control, ACTIVE_PROJECT_CONTENT, timeout)
   const project = (await rpc('projects.list', {})).find(candidate => candidate.name === name)
   assert.ok(project)
   const model = codexModel(await rpc('runtime.runner.catalog', {}))
