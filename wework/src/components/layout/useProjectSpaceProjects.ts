@@ -27,26 +27,30 @@ function createProjectsStore(
   let snapshot = {
     items: new Map(apis.map(api => [api, initial.get(api) ?? EMPTY_PROJECTS])),
     settled: new Set<ProjectSpaceApi>(),
-    failed: new Set<ProjectSpaceApi>(),
+    failed: new Map<ProjectSpaceApi, object>(),
   }
   const listeners = new Set<() => void>()
   let disconnect: Array<() => void> = []
   const publish = () => {
     const next = new Map<ProjectSpaceApi, CloudProject[]>()
     let settled = new Set<ProjectSpaceApi>()
-    let failed = new Set<ProjectSpaceApi>()
+    let failed = new Map<ProjectSpaceApi, object>()
     for (const [api, resource] of resources) {
-      const { status, data } = resource.getSnapshot()
-      next.set(api, status === 'error' ? EMPTY_PROJECTS : (data ?? EMPTY_PROJECTS))
+      const result = resource.getSnapshot()
+      const { status, data } = result
+      next.set(api, data ?? EMPTY_PROJECTS)
       if (status === 'ready' || status === 'error') settled.add(api)
-      if (status === 'error') failed.add(api)
+      if (status === 'error') failed.set(api, result)
     }
     if (
       snapshot.settled.size === settled.size &&
       [...settled].every(api => snapshot.settled.has(api))
     )
       settled = snapshot.settled
-    if (snapshot.failed.size === failed.size && [...failed].every(api => snapshot.failed.has(api)))
+    if (
+      snapshot.failed.size === failed.size &&
+      [...failed].every(([api, result]) => snapshot.failed.get(api) === result)
+    )
       failed = snapshot.failed
     const items = [...next].every(([api, projects]) => snapshot.items.get(api) === projects)
       ? snapshot.items

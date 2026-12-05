@@ -63,9 +63,9 @@ export function useWorkbenchCloudProjectContext(options: UseWorkbenchCloudProjec
       local: catalogs.local.every(api => projectCatalog.settled.has(api)),
       backend: catalogs.backend.every(api => projectCatalog.settled.has(api)),
     },
-    catalogFailedByStore: {
-      local: catalogs.local.some(api => projectCatalog.failed.has(api)),
-      backend: catalogs.backend.some(api => projectCatalog.failed.has(api)),
+    catalogFailuresByStore: {
+      local: catalogs.local.flatMap(api => projectCatalog.failed.get(api) ?? []),
+      backend: catalogs.backend.flatMap(api => projectCatalog.failed.get(api) ?? []),
     },
     t,
     tabs,
@@ -154,9 +154,10 @@ export function useWorkbenchCloudProjectContext(options: UseWorkbenchCloudProjec
   const contextError = sameTask ? snapshot.contextAvailabilityError : null
   const deferredBinding = currentRuntimeTask && registry.getDeferredAutoJoin(currentRuntimeTask)
   const targetStore = deferredBinding && deferredBinding.projectSpace?.projectStore
+  const { retryFailed } = projectCatalog
   const retryCatalog = useCallback(
-    () => projectCatalog.retryFailed(targetStore ? catalogs[targetStore] : undefined),
-    [catalogs, projectCatalog.retryFailed, targetStore]
+    () => retryFailed(targetStore ? catalogs[targetStore] : undefined),
+    [catalogs, retryFailed, targetStore]
   )
   const retryProjectSpaceContext =
     primaryBindingError && deferredBinding

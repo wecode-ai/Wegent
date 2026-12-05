@@ -70,3 +70,24 @@ test('inactive lists do no IO and reactivation refreshes the current sources', a
   await act(async () => refreshed.resolve({ items: [project('second')] }))
   expect(result.current.byKey.get('local:second')).toEqual(project('second'))
 })
+
+test('keeps the previous listing visible when refreshing fails without treating it as current', async () => {
+  const refresh = Promise.withResolvers<{ items: CloudProject[] }>()
+  const item = project('visible')
+  const api = source(
+    vi
+      .fn()
+      .mockResolvedValueOnce({ items: [item] })
+      .mockReturnValueOnce(refresh.promise)
+  )
+  const { result, rerender } = renderHook(({ active }) => useProjectSpaceProjects(active, [api]), {
+    initialProps: { active: true },
+  })
+  await waitFor(() => expect(result.current.byKey.get('local:visible')).toEqual(item))
+  rerender({ active: false })
+  rerender({ active: true })
+  await act(async () => refresh.reject(new Error('Refresh failed')))
+  expect(result.current.failed.has(api)).toBe(true)
+  expect(result.current.projects).toEqual([item])
+  expect(result.current.byKey.has('local:visible')).toBe(false)
+})

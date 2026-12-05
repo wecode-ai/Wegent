@@ -28,7 +28,9 @@ export interface PendingAutoJoinResolution {
   binding?: PendingTodoBinding | null
   error?: Error
   catalogError?: string
-  abandonedPrimary?: boolean
+  reportedCatalogFailures?: WeakSet<object>
+  observerTaskKey?: string
+  primaryBindingCancelled?: boolean
   parallelTracking: Map<
     string,
     { bind: (binding: PendingTodoBinding) => void; onError: (error: unknown) => void }

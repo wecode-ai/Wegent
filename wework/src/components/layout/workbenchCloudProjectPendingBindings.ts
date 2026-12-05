@@ -40,8 +40,21 @@ function createPendingBindings() {
     else bindingErrors.set(key, message)
     bindingErrorListeners.get(key)?.forEach(listener => listener())
   }
+  const discardDeferredBinding = (key: string, keepObserver: boolean) => {
+    const pending = deferredAutoJoins.get(key)
+    if (!pending) return
+    // An explicitly associated primary pane can still provide the catalog for its peers.
+    if (!keepObserver || pending.observerTaskKey !== key) deferredAutoJoins.delete(key)
+    if (pending.target && runtimeTaskKey(pending.target) === key) {
+      pending.target = null
+      pending.primaryBindingCancelled = true
+    }
+    pending.parallelTracking.delete(key)
+  }
   const publishBound = (update: BoundProjectSpaceContextUpdate) => {
-    setBindingError(runtimeTaskKey(update.task), null)
+    const key = runtimeTaskKey(update.task)
+    discardDeferredBinding(key, true)
+    setBindingError(key, null)
     listeners.forEach(listener => listener(update))
   }
   const operations = new WeakMap<ProjectTaskRuntimeApi, Map<string, Promise<CloudLoopItem>>>()
@@ -50,8 +63,42 @@ function createPendingBindings() {
     if (binding.target && tasks.get(runtimeTaskKey(binding.target)) === binding)
       tasks.delete(runtimeTaskKey(binding.target))
   }
+  const explicitBindings = new Map<string, Promise<CloudLoopItem>>()
+  async function bind(
+    binding: PendingTodoBinding,
+    task: RuntimeTaskAddress,
+    api: ProjectTaskRuntimeApi,
+    title: string
+  ) {
+    let pending = operations.get(api)
+    if (!pending) {
+      pending = new Map()
+      operations.set(api, pending)
+    }
+    const key = JSON.stringify([
+      runtimeTaskKey(task),
+      projectSpaceKey(projectSpaceRef(binding.project)),
+      binding.item?.id,
+    ])
+    const existing = pending.get(key)
+    if (existing) return existing
+    const request = (async () => {
+      const item = binding.item
+        ? (await api.bindTask(binding.item.id, task, title), binding.item)
+        : (await api.trackProjectTask(binding.project.id, task, title, binding.description)).item
+      clear(binding)
+      const update = { task, project: binding.project, item }
+      publishBound(update)
+      return item
+    })()
+    pending.set(key, request)
+    try {
+      return await request
+    } finally {
+      if (pending.get(key) === request) pending.delete(key)
+    }
+  }
   return {
-    publishBound,
     setBindingError,
     getBindingError(key: string | null) {
       return key ? (bindingErrors.get(key) ?? null) : null
@@ -110,14 +157,7 @@ function createPendingBindings() {
       const key = runtimeTaskKey(address)
       setBindingError(key, null)
       tasks.delete(key)
-      const pending = deferredAutoJoins.get(key)
-      if (!pending) return
-      deferredAutoJoins.delete(key)
-      if (pending.target && runtimeTaskKey(pending.target) === key) {
-        pending.target = null
-        pending.abandonedPrimary = true
-      }
-      pending.parallelTracking.delete(key)
+      discardDeferredBinding(key, false)
     },
     has(task: RuntimeTaskAddress) {
       return tasks.has(runtimeTaskKey(task))
@@ -128,38 +168,35 @@ function createPendingBindings() {
         listeners.delete(listener)
       }
     },
-    async bind(
+    bind(
       binding: PendingTodoBinding,
       task: RuntimeTaskAddress,
       api: ProjectTaskRuntimeApi,
       title: string
     ) {
-      let pending = operations.get(api)
-      if (!pending) {
-        pending = new Map()
-        operations.set(api, pending)
-      }
-      const key = JSON.stringify([
-        runtimeTaskKey(task),
-        projectSpaceKey(projectSpaceRef(binding.project)),
-        binding.item?.id,
-      ])
-      const existing = pending.get(key)
-      if (existing) return existing
-      const request = (async () => {
-        const item = binding.item
-          ? (await api.bindTask(binding.item.id, task, title), binding.item)
-          : (await api.trackProjectTask(binding.project.id, task, title, binding.description)).item
-        clear(binding)
-        const update = { task, project: binding.project, item }
-        publishBound(update)
-        return item
-      })()
-      pending.set(key, request)
+      const key = runtimeTaskKey(task)
+      const explicit = explicitBindings.get(key)
+      if (!explicit) return bind(binding, task, api, title)
+      return explicit.then(
+        () => clear(binding),
+        () => {
+          if (tasks.get(key) === binding) return bind(binding, task, api, title)
+        }
+      )
+    },
+    async bindExplicit(
+      binding: PendingTodoBinding,
+      task: RuntimeTaskAddress,
+      api: ProjectTaskRuntimeApi,
+      title: string
+    ) {
+      const key = runtimeTaskKey(task)
+      const request = bind(binding, task, api, title)
+      explicitBindings.set(key, request)
       try {
         return await request
       } finally {
-        if (pending.get(key) === request) pending.delete(key)
+        if (explicitBindings.get(key) === request) explicitBindings.delete(key)
       }
     },
   }
