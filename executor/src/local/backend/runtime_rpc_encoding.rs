@@ -96,7 +96,7 @@ pub(crate) fn serialize_app_ipc_response(
 
     if method == "runtime.tasks.list" {
         let cached = TASK_LIST_ENCODING_CACHE.lock().unwrap().clone();
-        if let Some(cached) = cached.filter(|entry| entry.result == result) {
+        if let Some(cached) = cached.filter(|entry| same_json_result(&entry.result, &result)) {
             return serde_json::to_vec(&WireResponse {
                 header: response,
                 result: &cached.compressed,
@@ -115,6 +115,35 @@ pub(crate) fn serialize_app_ipc_response(
         header: response,
         result,
     })
+}
+
+// Task list projections usually emit objects in the same order. Compare those
+// entries directly instead of hashing every key in large nested event histories.
+fn same_json_result(left: &Value, right: &Value) -> bool {
+    match (left, right) {
+        (Value::Object(left), Value::Object(right)) => {
+            if left.len() != right.len() {
+                return false;
+            }
+            for ((left_key, left_value), (right_key, right_value)) in left.iter().zip(right) {
+                if left_key != right_key {
+                    return left == right;
+                }
+                if !same_json_result(left_value, right_value) {
+                    return false;
+                }
+            }
+            true
+        }
+        (Value::Array(left), Value::Array(right)) => {
+            left.len() == right.len()
+                && left
+                    .iter()
+                    .zip(right)
+                    .all(|(left, right)| same_json_result(left, right))
+        }
+        _ => left == right,
+    }
 }
 
 fn compress_app_ipc_result(
@@ -246,6 +275,19 @@ mod tests {
     use flate2::read::GzDecoder;
 
     use super::*;
+
+    #[test]
+    fn task_list_comparison_matches_json_equality_for_nested_order_changes() {
+        let initial: Value =
+            serde_json::from_str(r#"[{"event":{"id":"a","status":"done"},"rank":1}]"#).unwrap();
+        let reordered: Value =
+            serde_json::from_str(r#"[{"rank":1,"event":{"status":"done","id":"a"}}]"#).unwrap();
+        assert!(same_json_result(&initial, &reordered));
+
+        let mut changed = reordered;
+        changed[0]["event"]["status"] = json!("failed");
+        assert!(!same_json_result(&initial, &changed));
+    }
 
     #[test]
     fn socket_encoding_preserves_the_result_compression_boundary() {

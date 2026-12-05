@@ -12,6 +12,7 @@ import type { RuntimeTranscriptLoader } from '@/types/workbench'
 import { getRuntimeTaskLifecycleKey } from '@/features/workbench/runtimeTaskLifecycle/RuntimeTaskMachine'
 import {
   getRuntimeConversationMessages,
+  getRuntimeConversationMetadata,
   getRuntimeConversationSnapshot,
   isRuntimeConversationArchived,
   runtimeConversationKey,
@@ -484,8 +485,11 @@ export function createWorkbenchPaneSessionSource(
       return bind().commands.setInput(...args)
     },
   }
+  let lastFrame = frame(readPresentedConversation)
+  let lastExternal = external
+  let lastState = state
   let snapshot = createPaneSessionView(
-    frame(readPresentedConversation),
+    lastFrame,
     commands,
     search,
     attachmentCommands
@@ -502,6 +506,43 @@ export function createWorkbenchPaneSessionSource(
   }
   const differs = (previous: readonly unknown[] | undefined, next: readonly unknown[]) =>
     !previous || next.some((value, index) => !Object.is(value, previous[index]))
+  function liveTranscriptUpdate() {
+    const current = target()
+    if (
+      !current ||
+      current.key !== lastFrame.runtimeTaskLoadTarget?.key ||
+      lastExternal !== external ||
+      lastState !== state ||
+      // Goal projection and its seed reconciliation depend on the current transcript.
+      lastFrame.goal ||
+      lastFrame.threadGoal ||
+      lifecycleStore.getTask(lastFrame.lifecycleAddress) !== lastFrame.taskLifecycle
+    ) {
+      return null
+    }
+    const metadata = getRuntimeConversationMetadata(current.address)
+    if (
+      metadata.goal !== lastFrame.threadGoal ||
+      metadata.taskPlan !== lastFrame.taskPlan ||
+      metadata.subagentStatuses !== lastFrame.subagentStatuses
+    ) {
+      return null
+    }
+    const next = readPresentedConversation(current.address)
+    const before = transcriptSnapshot.messages.at(-1)
+    const after = next.messages.at(-1)
+    return (next.messages !== transcriptSnapshot.messages || next.turns !== transcriptSnapshot.turns) &&
+      before &&
+      after &&
+      before.id === after.id &&
+      before.status === after.status &&
+      Boolean(before.content) === Boolean(after.content) &&
+      Boolean(before.blocks?.length) === Boolean(after.blocks?.length) &&
+      next.messages.length === transcriptSnapshot.messages.length &&
+      isTranscriptOnlyStreamingUpdate(transcriptSnapshot, next)
+      ? next
+      : null
+  }
   function publish(streaming = false) {
     if (publishing) {
       publishAgain = true
@@ -511,7 +552,18 @@ export function createWorkbenchPaneSessionSource(
     try {
       do {
         publishAgain = false
+        const streamingTranscript = separateTranscript && streaming ? liveTranscriptUpdate() : null
+        if (streamingTranscript) {
+          transcriptSnapshot = streamingTranscript
+          if (isActive()) diagnostics.updateMessages(streamingTranscript.messages)
+          for (const listener of transcriptListeners) listener()
+          streaming = false
+          continue
+        }
         const current = frame(readPresentedConversation)
+        lastFrame = current
+        lastExternal = external
+        lastState = state
         if (
           current.runtimeTaskLoadTarget &&
           current.threadGoal &&

@@ -8,22 +8,39 @@ function paragraph(value: string): Paragraph {
   return { type: 'paragraph', children: [{ type: 'text', value }] }
 }
 
-function parsePlainProse(source: string): Root | undefined {
+function plainProseLines(source: string): string[] | undefined {
   const text = source.trimEnd()
-  if (/[^ \n]/.test(source.slice(text.length))) return undefined
-  if (plainLine.test(text)) return { type: 'root', children: [paragraph(text)] }
-  if (!text.startsWith('- ')) return undefined
+  if (/[^ \n]/.test(source.slice(text.length))) return
+  if (plainLine.test(text)) return [text]
+  if (!text.startsWith('- ')) return
+
+  const lines = text.split('\n')
+  if (lines.every(line => line === '' || (line.startsWith('- ') && plainLine.test(line.slice(2)))))
+    return lines
+}
+
+export function isPlainMarkdownProse(source: string): boolean {
+  return plainProseLines(source) !== undefined
+}
+
+function parsePlainProse(source: string): Root | undefined {
+  const lines = plainProseLines(source)
+  if (!lines) return undefined
+  if (!lines[0].startsWith('- ')) return { type: 'root', children: [paragraph(lines[0])] }
 
   const items: ListItem[] = []
   let spread = false
-  for (const line of text.split('\n')) {
+  for (const line of lines) {
     if (line === '') {
       spread = true
       continue
     }
-    const item = line.slice(2)
-    if (!line.startsWith('- ') || !plainLine.test(item)) return undefined
-    items.push({ type: 'listItem', spread: false, checked: null, children: [paragraph(item.trimEnd())] })
+    items.push({
+      type: 'listItem',
+      spread: false,
+      checked: null,
+      children: [paragraph(line.slice(2).trimEnd())],
+    })
   }
   const list: List = { type: 'list', ordered: false, start: null, spread, children: items }
   return { type: 'root', children: [list] }

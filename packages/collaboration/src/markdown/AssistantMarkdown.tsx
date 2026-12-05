@@ -7,7 +7,9 @@ import { Fragment, createContext, memo, useContext, useMemo, useState } from 're
 import type { HTMLAttributes, OlHTMLAttributes, ReactNode } from 'react'
 import { Folder, Link2 } from 'lucide-react'
 import {
+  Block,
   Streamdown,
+  type BlockProps,
   defaultRehypePlugins,
   defaultRemarkPlugins,
   type ExtraProps,
@@ -49,7 +51,7 @@ import { getRecognizedLink } from './link-preview'
 import { createTableMarkdownRehypePlugins } from './markdownTableSource'
 import { preprocessCjkEmphasis } from './preprocessCjkEmphasis'
 import { normalizeMathDelimiters, remarkMathDelimiters } from './remarkMathDelimiters'
-import { remarkPlainProse } from './remarkPlainProse'
+import { isPlainMarkdownProse, remarkPlainProse } from './remarkPlainProse'
 import { useBufferedStreamingText } from './useBufferedStreamingText'
 
 const ASSISTANT_MARKDOWN_LINK_CLASS = [
@@ -73,8 +75,22 @@ const STREAMING_DIAGRAM_LANGUAGES = new Map([
   ['weworkstreamingpuml', 'puml'],
 ])
 const MarkdownStreamingContext = createContext(false)
+const MarkdownSourceLinesContext = createContext(false)
 const completeMarkdownSource = (content: string) => [content]
 const markdownPlugins = { math }
+const plainRemarkPlugins = [remarkPlainProse]
+const plainRehypePlugins: NonNullable<StreamdownProps['rehypePlugins']> = []
+
+const AssistantMarkdownBlock = memo(function AssistantMarkdownBlock(props: BlockProps) {
+  // The plain AST has only text, paragraphs, and unordered list elements.
+  // Use the same Block and element components so streaming preserves row identity.
+  const sourceLineAnchors = useContext(MarkdownSourceLinesContext)
+  return !sourceLineAnchors && isPlainMarkdownProse(props.content) ? (
+    <Block {...props} remarkPlugins={plainRemarkPlugins} rehypePlugins={plainRehypePlugins} />
+  ) : (
+    <Block {...props} />
+  )
+})
 // Math nodes can originate in delimiters, raw HTML or a language-math fence.
 const mathSyntax = /[$<\\]|```|~~~/
 
@@ -201,9 +217,9 @@ const AssistantMarkdownContent = memo(function AssistantMarkdownContent({
     if (variant !== 'user')
       plugins.push([remarkAssistantAnnotations, { isStreaming: annotationsStreaming }])
     if (preserveLineBreaks) plugins.push(remarkBreaks)
-    if (!sourceLineAnchors) plugins.push(remarkPlainProse)
+    if (streamdownMode === 'static' && !sourceLineAnchors) plugins.push(remarkPlainProse)
     return plugins
-  }, [variant, annotationsStreaming, preserveLineBreaks, sourceLineAnchors])
+  }, [variant, annotationsStreaming, preserveLineBreaks, sourceLineAnchors, streamdownMode])
   const windowMarkdown = Boolean(services.windowMarkdown) && variant === 'default'
   const [hasStreamed, setHasStreamed] = useState(isStreaming)
   if (isStreaming && !hasStreamed) setHasStreamed(true)
@@ -425,7 +441,7 @@ const AssistantMarkdownContent = memo(function AssistantMarkdownContent({
     [components, remarkPlugins, isStreaming]
   )
 
-  return (
+  const markdownContent = (
     <MarkdownCustomLinkContext.Provider value={renderLink}>
       <MarkdownFileOpenContext.Provider value={onOpenFile}>
         <div
@@ -442,6 +458,7 @@ const AssistantMarkdownContent = memo(function AssistantMarkdownContent({
               <MarkdownStreamingContext.Provider key={key} value={partStreaming}>
                 <Streamdown
                   mode={streamdownMode}
+                  BlockComponent={AssistantMarkdownBlock}
                   parseIncompleteMarkdown={variant === 'default' || isStreaming}
                   plugins={mathSyntax.test(part.content) ? markdownPlugins : undefined}
                   parseMarkdownIntoBlocksFn={
@@ -482,6 +499,11 @@ const AssistantMarkdownContent = memo(function AssistantMarkdownContent({
         </div>
       </MarkdownFileOpenContext.Provider>
     </MarkdownCustomLinkContext.Provider>
+  )
+  return (
+    <MarkdownSourceLinesContext.Provider value={sourceLineAnchors}>
+      {markdownContent}
+    </MarkdownSourceLinesContext.Provider>
   )
 }, areAssistantMarkdownPropsEqual)
 

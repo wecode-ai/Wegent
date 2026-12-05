@@ -1,4 +1,5 @@
 import {
+  applyRuntimeConversationAction,
   cacheRuntimeConversationQueuedMessages,
   cacheRuntimeConversationQueuePaused,
   clearRuntimeConversationCacheForTests,
@@ -345,10 +346,13 @@ afterEach(() => {
   clearRuntimeConversationCacheForTests()
 })
 
-async function renderSession(currentRuntimeTask: RuntimeTaskAddress | null = address) {
+async function renderSession(
+  currentRuntimeTask: RuntimeTaskAddress | null = address,
+  separateTranscript = false
+) {
   const hook = renderHook(
     ({ currentRuntimeTask }) =>
-      useWorkbenchPaneSession({ currentRuntimeTask, debugSnapshotEnabled: false }),
+      useWorkbenchPaneSession({ currentRuntimeTask, debugSnapshotEnabled: false, separateTranscript }),
     {
       initialProps: { currentRuntimeTask },
       wrapper: ({ children }: { children: ReactNode }) =>
@@ -377,6 +381,44 @@ test('retains the pane snapshot for a notification whose visible state is unchan
 
   act(() => notifyRuntimeConversation(runtimeConversationKey(address)))
   expect(result.current).toBe(paused)
+})
+
+test('publishes live text to the transcript without replacing the pane snapshot', async () => {
+  const { result } = await renderSession(address, true)
+  const turnId = 'streaming-turn'
+  const itemId = 'streaming-text'
+  await act(async () => {
+    lifecycleStore.turnStarted(address, turnId)
+    reconcileRuntimeConversationSnapshot(address, [
+      {
+        id: turnId,
+        status: 'streaming',
+        items: [{ id: itemId, type: 'assistant_text', content: 'First' }],
+      },
+    ])
+  })
+  await waitFor(() => expect(result.current.messages.at(-1)?.content).toBe('First'))
+  const pane = result.current
+
+  act(() => {
+    applyRuntimeConversationAction(address, {
+      type: 'assistant_chunk',
+      subtaskId: turnId,
+      itemId,
+      content: 'First and second',
+      contentMode: 'snapshot',
+    })
+  })
+  await waitFor(() =>
+    expect(pane.transcript.getSnapshot().messages.at(-1)?.content).toBe('First and second')
+  )
+  expect(result.current).toBe(pane)
+
+  await act(async () => {
+    applyRuntimeConversationAction(address, { type: 'assistant_done', subtaskId: turnId })
+  })
+  await waitFor(() => expect(result.current.messages.at(-1)?.status).toBe('done'))
+  expect(result.current.messages.at(-1)?.content).toBe('First and second')
 })
 
 function expectDraftPreserved(session: ReturnType<typeof useWorkbenchPaneSession>) {
