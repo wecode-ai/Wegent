@@ -20,7 +20,6 @@ import { isStandInDeviceUnreachable, requiresStandInUpgrade } from '@/lib/stand-
 import { resolveStandInEntry, type StandInEntry } from './standInEntry'
 import {
   activateStandInBinding,
-  cancelStandInActivation,
   completeStandInActivation,
   confirmStoppedProfile,
   hasSavedStandIn,
@@ -31,6 +30,8 @@ import {
 } from './standInLocalInstanceSource'
 import { availableStandInDevices } from './standInDevices'
 import * as accountProfile from './standInAccountProfileObservation'
+import { retireAbandonedAccountActivation } from './standInAccountActivation'
+import * as accountRead from './standInAccountRead'
 import * as readDiagnostics from './standInReadDiagnostics'
 import {
   configuredPrimaryStandInDevice,
@@ -74,7 +75,7 @@ export function createAccountStandInInstanceSource({
     | undefined
   let version = 0
   let readRevision = 0
-  let currentRead: number | undefined
+  let currentRead: accountRead.AccountReadState | undefined
   let activation = 0
   let lifetime = 0
   let refreshPending = false
@@ -108,15 +109,9 @@ export function createAccountStandInInstanceSource({
   ) => {
     const abandoned = abandonedActivation
     if (abandoned?.deviceId !== localDeviceId) return binding
-    if (
-      binding.status === 'activating' &&
-      binding.version === abandoned.binding.version &&
-      sameTarget(binding.target, abandoned.binding.target)
-    ) {
-      binding = await cancelStandInActivation(api!, localDeviceId, binding)
-    }
+    const retired = await retireAbandonedAccountActivation(api!, localDeviceId, binding, abandoned)
     if (abandonedActivation === abandoned) abandonedActivation = undefined
-    return binding
+    return retired
   }
   const profileFor = (target: StandInBindingTarget) =>
     verifiedProfile && sameTarget(verifiedProfile.target, target)
@@ -163,13 +158,7 @@ export function createAccountStandInInstanceSource({
   const sharedStopIntent = (account: PersonalAssistantAccount | undefined, deviceId: string) => {
     return deviceCatalog.stopIntent(account, deviceId)
   }
-  const loadStopAccount = async () => {
-    const cloud = services.personalAssistantAccountApi
-    if (userId === LOCAL_USER.id || !cloud || !observation?.account) return undefined
-    const account = await cloud.get()
-    if (!account) throw new ApiError('Personal assistant account is unavailable', 404)
-    return account
-  }
+  const loadStopAccount = () => accountRead.readStopAccount(services, userId, observation?.account)
   const clearStopIntent = async (
     localDeviceId: string,
     target: StandInBindingTarget,
@@ -191,7 +180,8 @@ export function createAccountStandInInstanceSource({
     if (!owner?.active || !listeners.size || snapshot.busy) return
     const revision = ++readRevision
     const diagnostic = readDiagnostics.beginStandInReadDiagnostic('account', revision)
-    currentRead = revision
+    const readState = accountRead.beginAccountRead(revision, deviceCatalog.localIdentity())
+    currentRead = readState
     refreshPending = false
     const epoch = activation
     const ownerRevision = lifetime
@@ -212,6 +202,7 @@ export function createAccountStandInInstanceSource({
       const identity = await services.getLocalRuntimeSidebarIdentity?.()
       if (!current()) return
       if (!identity || !api) throw new Error('Executor identity is unavailable')
+      readState.identity = { ...identity }
       if (snapshot.localDeviceId && snapshot.localDeviceId !== identity.deviceId) {
         pinnedSelection = undefined
         verifiedProfile = undefined
@@ -265,6 +256,7 @@ export function createAccountStandInInstanceSource({
         return
       }
       diagnostic?.stage('selection', readRevision)
+      readState.selectionStarted = true
       const scope = standInSelectionScope(
         userId,
         configured,
@@ -454,7 +446,7 @@ export function createAccountStandInInstanceSource({
       if (current()) publish({ error: { cause, fallback: 'load_settings_failed' } })
     } finally {
       diagnostic?.finish(readRevision, Boolean(current()))
-      if (currentRead === revision) {
+      if (currentRead === readState) {
         currentRead = undefined
         if (refreshPending && !snapshot.busy) void read(preserveMutationError)
       }
@@ -477,7 +469,12 @@ export function createAccountStandInInstanceSource({
       const previous = profileFor(binding.target!)!
       // A completed save is already verified; adopt it before another user action.
       if (currentRead !== undefined) refreshPending = true
-      readDiagnostics.markStandInReadInvalidation('account', 'profile', readRevision, currentRead)
+      readDiagnostics.markStandInReadInvalidation(
+        'account',
+        'profile',
+        readRevision,
+        currentRead?.revision
+      )
       readRevision++
       verifiedProfile = { target: binding.target!, profile }
       publishBinding({ ...binding, version: ++version })
@@ -901,7 +898,8 @@ export function createAccountStandInInstanceSource({
         deviceCatalog.observe(
           owner.devices,
           snapshot.busy ? undefined : pinnedSelection,
-          snapshot.localDeviceId
+          snapshot.localDeviceId,
+          currentRead?.selectionStarted === false ? (currentRead.identity ?? null) : undefined
         )
       listeners.add(listener)
       if (!releaseSettings) releaseSettings = profileObservation.subscribe()
@@ -910,9 +908,10 @@ export function createAccountStandInInstanceSource({
       )
       const targetId = snapshot.binding?.target?.deviceId
       const stopStateChanged =
-        targetId !== undefined &&
-        sharedStopIntent(previous?.account, targetId)?.requestId !==
-          sharedStopIntent(owner.account, targetId)?.requestId
+        targetId === undefined || currentRead?.selectionStarted === false
+          ? accountProfile.unselectedStopStateChanged(previous?.account, owner.account)
+          : sharedStopIntent(previous?.account, targetId)?.requestId !==
+            sharedStopIntent(owner.account, targetId)?.requestId
       const changed =
         !previous ||
         previous.active !== owner.active ||
@@ -933,7 +932,7 @@ export function createAccountStandInInstanceSource({
           configuredDeviceChanged,
           stopStateChanged,
           readRevision,
-          currentRead
+          currentRead?.revision
         )
         readRevision++
         if (owner.active && !snapshot.busy) void read()

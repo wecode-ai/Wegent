@@ -22,6 +22,21 @@ import {
 import type { DeviceInfo } from '@/types/api'
 import { availableStandInDevices } from './standInDevices'
 import { hasSavedStandIn } from './standInLocalInstanceSource'
+import {
+  getLocalRuntimeSourceIdentity,
+  type LocalRuntimeSidebarIdentity,
+} from '@/lib/local-runtime-sidebar-identity'
+
+function nativeIdentity(device: DeviceInfo) {
+  const identity = getLocalRuntimeSourceIdentity(device)
+  return device.device_type === 'local' &&
+    isUsableDevice(device) &&
+    identity?.provenance === 'local-ipc' &&
+    identity.deviceId === device.device_id &&
+    identity.runtimeInstanceId === device.runtime_instance_id
+    ? identity
+    : undefined
+}
 
 export const isLocalDesktopDeviceId = (deviceId: string) =>
   isLocalWorkbenchDeviceAlias(deviceId) || deviceId.trim().startsWith('electron-')
@@ -118,6 +133,8 @@ function createStopIntentIndex(idsFor: (device: DeviceInfo) => string[]) {
 /** Retain only the current catalog's index; unrelated notifications cannot cancel its target read. */
 export function createStandInDeviceCatalog() {
   let devices: DeviceInfo[] | undefined
+  let nativeOwner: LocalRuntimeSidebarIdentity | undefined
+  let ambiguousNativeOwner = false
   let resolver: ReturnType<typeof createWorkbenchDeviceResolver<DeviceInfo>> | undefined
   let preferred: string | undefined
   const availableIds = new Set<string>()
@@ -158,8 +175,14 @@ export function createStandInDeviceCatalog() {
       device ? identityFor(device).fingerprint : selection.deviceId,
     ] as const
   }
+  const matchesLocalIdentity = (identity: LocalRuntimeSidebarIdentity) =>
+    !ambiguousNativeOwner &&
+    nativeOwner?.deviceId === identity.deviceId &&
+    nativeOwner?.runtimeInstanceId === identity.runtimeInstanceId &&
+    identity.provenance === 'local-ipc'
   return {
     find,
+    localIdentity: () => (ambiguousNativeOwner ? undefined : nativeOwner),
     reachable,
     stopIntent(account: PersonalAssistantAccount | undefined, deviceId: string) {
       return stopIntents.find(account, find(deviceId), deviceId)
@@ -170,18 +193,35 @@ export function createStandInDeviceCatalog() {
       const device = find(deviceId)
       return device ? identityFor(device).ids : [deviceId]
     },
-    observe(next: DeviceInfo[], selection: PinnedSelection | undefined, localDeviceId: string) {
+    observe(
+      next: DeviceInfo[],
+      selection: PinnedSelection | undefined,
+      localDeviceId: string,
+      pendingIdentity?: LocalRuntimeSidebarIdentity | null
+    ) {
       if (devices === next) return false
       const previous =
-        selection?.configuredDevice && localDeviceId
+        pendingIdentity === undefined && selection?.configuredDevice && localDeviceId
           ? targetState(selection, localDeviceId)
           : undefined
       devices = next
       resolver = createWorkbenchDeviceResolver(next)
       preferred = undefined
+      nativeOwner = undefined
+      ambiguousNativeOwner = false
       availableIds.clear()
       let defaultFound = false
       for (const device of next) {
+        const identity = nativeIdentity(device)
+        if (identity) {
+          if (
+            nativeOwner &&
+            (nativeOwner.deviceId !== identity.deviceId ||
+              nativeOwner.runtimeInstanceId !== identity.runtimeInstanceId)
+          )
+            ambiguousNativeOwner = true
+          else nativeOwner = identity
+        }
         if (!(isCloudDevice(device) || isRemoteDevice(device)) || !isUsableDevice(device)) continue
         availableIds.add(device.device_id)
         if (!preferred || (device.is_default && !defaultFound)) preferred = device.device_id
@@ -189,12 +229,16 @@ export function createStandInDeviceCatalog() {
       }
       identities.clear()
       stopIntents.reset()
+      if (pendingIdentity !== undefined)
+        return pendingIdentity === null || !matchesLocalIdentity(pendingIdentity)
       if (!previous || previous[0] !== selection?.deviceId) return true
       const current = targetState(selection!, localDeviceId)
       return previous.some((value, index) => value !== current[index])
     },
     reset() {
       devices = undefined
+      nativeOwner = undefined
+      ambiguousNativeOwner = false
       resolver = undefined
       preferred = undefined
       availableIds.clear()

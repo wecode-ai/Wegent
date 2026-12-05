@@ -54,6 +54,14 @@ interface ProfileOwner {
   selection?: { deviceId: string; configuredDevice?: string }
 }
 
+/** Until selection establishes a target, no changed Stop state can be treated as unrelated. */
+export const unselectedStopStateChanged = (
+  previous: PersonalAssistantAccount | undefined,
+  next: PersonalAssistantAccount | undefined
+) =>
+  previous?.stopIntents !== next?.stopIntents ||
+  previous?.stopIntentGenerations !== next?.stopIntentGenerations
+
 /** Adopt saved profiles only after their account selection has been observed. */
 export function createAccountProfileObservation(
   readOwner: () => ProfileOwner,
