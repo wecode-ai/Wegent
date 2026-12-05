@@ -13,7 +13,36 @@ pub(super) fn accepted_stand_in_result(result: Value) -> Result<Value, AppIpcErr
     Ok(result)
 }
 
+fn issue_work_title<'a>(config: &'a Value, issue: &'a Value) -> &'a str {
+    if config["manual"] == true
+        || config["projectStore"] == super::stand_in_personal_issues::INDEPENDENT
+    {
+        return issue["title"].as_str().unwrap_or("Issue");
+    }
+    config["projectName"]
+        .as_str()
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .or_else(|| config["projectId"].as_str().filter(|id| !id.is_empty()))
+        .unwrap_or("Project")
+}
+
 impl RuntimeWorkRpcHandler {
+    pub(super) async fn stand_in_cloud_project_name(&self, project: &str, name: &Value) -> Value {
+        if name.as_str().is_some_and(|value| !value.trim().is_empty()) {
+            return name.clone();
+        }
+        let Ok(path) =
+            super::stand_in_issue_training::issue_path(&["v1", "cloud-projects", project])
+        else {
+            return Value::Null;
+        };
+        self.runtime_http(reqwest::Method::GET, &path, None)
+            .await
+            .map(|details| details["name"].clone())
+            .unwrap_or(Value::Null)
+    }
+
     pub(super) fn assignment_handled_by_another_role(
         &self,
         config: &Value,
@@ -253,7 +282,8 @@ impl RuntimeWorkRpcHandler {
         let public_conversation = origin["publicConversation"] == true;
         let issue_delegation =
             crate::task_runtime::personal_stand_in::supports_issue_role_delegation(&origin);
-        let mut payload = json!({"taskId":task_id,"title":issue["title"],"message":prompt,"cloudProjectId":config["projectId"],"origin":origin});
+        let title = issue_work_title(config, issue);
+        let mut payload = json!({"taskId":task_id,"title":title,"message":prompt,"cloudProjectId":config["projectId"],"origin":origin});
         if let Some(message) = config["triggerMessage"].as_str() {
             let label = if matches!(config["feedbackReason"].as_str(), Some("following" | "all")) {
                 "feedback"
@@ -418,8 +448,8 @@ impl RuntimeWorkRpcHandler {
             store.enqueue_stand_in_event(user, json!(["assignment",config["projectStore"],config["projectId"],issue["id"],assignment,config["id"]]), json!({
                 "kind":"assignment","roleScoped":true,"roleIds":[config["id"]],
                 "projectId":config["projectId"],"projectStore":config["projectStore"],
-                "issueId":issue["id"],"assignmentId":assignment,"issue":issue,
-                "source":{"providerId":"project","id":config["projectId"],"name":issue["title"]}
+                "issueId":issue["id"],"assignmentId":assignment,"issue":issue,"projectName":config["projectName"],
+                "source":{"providerId":"project","id":config["projectId"],"name":issue_work_title(config, issue)}
             })).map_err(super::stand_in::settings_error)?;
             return Ok(());
         }

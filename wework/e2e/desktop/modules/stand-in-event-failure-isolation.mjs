@@ -166,13 +166,21 @@ export function createEventFailureIsolation({ executorHome, uiTimeoutMs, modelRe
           'The independent source must complete its real native turn'
         )
         assert.ok(modelCalls > 0, 'The independent event must reach the native model')
-        // Restoring the original settings revokes this temporary source. Keep it
-        // active until the result turn has read the exact child's transcript.
+        // Keep the temporary source authorized through the exact child read and result.
         await storyUntil(
-          () => reportedTaskId,
-          id => id === work.taskId,
+          () =>
+            reportedTaskId === work.taskId
+              ? rpc('runtime.tasks.transcript', {
+                  taskId: `stand-in-chat-${userId}-role-${roleId}`,
+                  limit: 100,
+                })
+              : null,
+          transcript =>
+            transcript?.messages?.some(
+              message => message.role === 'assistant' && message.content?.includes(RESULT)
+            ),
           modelResponseTimeoutMs,
-          'The reporting conversation must read the independent result before source revocation'
+          'The role must report the independent source result before its settings are restored'
         )
       } finally {
         database.close()

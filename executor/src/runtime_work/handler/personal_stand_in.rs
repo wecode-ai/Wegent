@@ -452,12 +452,14 @@ impl RuntimeWorkRpcHandler {
                             || role_receives_participating_issues(role)
                     })
                     .map(|role| {
-                        project_role(
+                        let mut config = project_role(
                             &role,
                             role["userId"].as_i64().unwrap_or_default(),
                             &project.id,
                             "local",
-                        )
+                        );
+                        config["projectName"] = json!(project.name);
+                        config
                     })
                     .collect::<Vec<_>>()
             })

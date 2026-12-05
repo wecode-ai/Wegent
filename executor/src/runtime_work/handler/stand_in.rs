@@ -627,6 +627,10 @@ impl RuntimeWorkRpcHandler {
                         participant_ids.contains(&issue.id),
                         Some(IssueIntakeTrigger::Assignment),
                     )
+                    .map(|mut scoped| {
+                        scoped["projectName"] = config["projectName"].clone();
+                        scoped
+                    })
                 })
                 .filter(|config| {
                     self.stand_in_issue_runs_here(config, &issue_value)
@@ -915,6 +919,20 @@ impl RuntimeWorkRpcHandler {
             }) {
                 return Ok(());
             }
+            if config["projectName"]
+                .as_str()
+                .is_some_and(|name| !name.trim().is_empty())
+            {
+                return self.execute_stand_in_task(config, issue, binding).await;
+            }
+            let mut config = config.clone();
+            if let Some(project) = config["projectId"]
+                .as_str()
+                .and_then(|id| store.get_project(id).ok())
+            {
+                config["projectName"] = json!(project.name);
+            }
+            return self.execute_stand_in_task(&config, issue, binding).await;
         }
         self.execute_stand_in_task(config, issue, binding).await
     }

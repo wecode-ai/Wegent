@@ -21,8 +21,8 @@ pub use share_sync::AssistantShareCopyReceipt;
 mod teams;
 pub use connections::{
     connection_memory_scope, issue_training_source, source_collection_namespace, source_namespace,
-    source_provider, stand_in_collection_connection, stand_in_connection, training_memory_scope,
-    training_source_granted,
+    source_provider, source_work_title, stand_in_collection_connection, stand_in_connection,
+    training_memory_scope, training_source_granted,
 };
 pub use teams::{
     stand_in_team, supports_issue_role_delegation, supports_role_delegation, team_scope_id,

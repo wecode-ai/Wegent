@@ -1,5 +1,5 @@
 //! Durable source cursors, message deduplication and role-owned work associations.
-use super::personal_stand_in::{source_collection_namespace, source_namespace};
+use super::personal_stand_in::{source_collection_namespace, source_namespace, source_work_title};
 use super::*;
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
@@ -1005,7 +1005,7 @@ impl LocalTaskStore {
                 .ok_or(TaskRuntimeError::TaskNotFound)?
         } else {
             let id = format!("stand-in-work-{}", Uuid::new_v4());
-            json!({"id":id,"userId":user,"roleId":role,"source":source,"title":message["text"].as_str().unwrap_or("DingTalk message").chars().take(80).collect::<String>(),"taskId":id,"messageCount":0,"status":"pending","createdAt":now()})
+            json!({"id":id,"userId":user,"roleId":role,"source":source,"title":source_work_title(source),"taskId":id,"messageCount":0,"status":"pending","createdAt":now()})
         };
         let mut record = message.clone();
         record["recordId"] = json!(key);
@@ -1130,7 +1130,7 @@ impl LocalTaskStore {
         } else {
             let id = format!("stand-in-work-{}", Uuid::new_v4());
             let message = &messages[0];
-            json!({"id":id,"taskId":id,"userId":user,"roleId":source["roleId"],"source":message["source"],"title":message["text"].as_str().unwrap_or_default().chars().take(80).collect::<String>(),"messageCount":0,"status":"pending","createdAt":now()})
+            json!({"id":id,"taskId":id,"userId":user,"roleId":source["roleId"],"source":message["source"],"title":source_work_title(&message["source"]),"messageCount":0,"status":"pending","createdAt":now()})
         };
         if source["status"] == "sending" || destination["status"] == "sending" {
             return Err(TaskRuntimeError::Invalid(
