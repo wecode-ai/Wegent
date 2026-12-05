@@ -102,7 +102,8 @@ impl RuntimeWorkRpcHandler {
             "/v1/personal-assistant",
             allow_unsupported,
         )
-        .await? else {
+        .await?
+        else {
             return Ok(None);
         };
         match body.get("assistant") {
@@ -120,13 +121,8 @@ impl RuntimeWorkRpcHandler {
         path: &str,
         allow_unsupported: bool,
     ) -> Result<Option<Value>, AppIpcError> {
-        let response = Self::runtime_request_on(
-            connection,
-            reqwest::Method::GET,
-            path,
-            None,
-        )
-        .await?;
+        let response =
+            Self::runtime_request_on(connection, reqwest::Method::GET, path, None).await?;
         if allow_unsupported && matches!(response.status().as_u16(), 404 | 405) {
             return Ok(None);
         }
