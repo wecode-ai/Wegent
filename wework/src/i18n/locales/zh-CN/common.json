@@ -1567,6 +1567,8 @@
     "output_summary_title": "输出内容",
     "output_summary_empty": "暂无输出内容",
     "output_summary_sources": "来源",
+    "output_summary_show_more": "显示其余 {{count}} 项",
+    "output_summary_show_less": "收起",
     "environment_summary_title": "环境",
     "environment_changes": "变更",
     "environment_local": "本地",

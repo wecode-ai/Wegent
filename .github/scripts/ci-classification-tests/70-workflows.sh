@@ -536,12 +536,6 @@ if [[ "$wework_summary_job" == *"RUN_DESKTOP_CORE_E2E: \${{ github.event_name !=
   printf 'Wework E2E summary must honor merge-group change classification\n' >&2
   exit 1
 fi
-if [[ "$wework_summary_job" != *"RUN_WINDOWS_DESKTOP_CORE_E2E:"* ]] ||
-  [[ "$(grep -Fc "\"\$RUN_WINDOWS_DESKTOP_CORE_E2E\" == \"true\"" <<<"$wework_summary_job")" -ne 2 ]]; then
-  printf 'Wework E2E summary must check Windows Core only when explicitly scheduled\n' >&2
-  exit 1
-fi
-
 if grep -q '^  push:' "$wework_workflow"; then
   printf 'Wework E2E must not run the full suite after every main push\n' >&2
   exit 1

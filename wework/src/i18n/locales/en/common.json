@@ -1569,6 +1569,8 @@
     "output_summary_title": "Outputs",
     "output_summary_empty": "No outputs yet",
     "output_summary_sources": "Sources",
+    "output_summary_show_more": "Show {{count}} more",
+    "output_summary_show_less": "Show less",
     "environment_summary_title": "Environment",
     "environment_changes": "Changes",
     "environment_local": "Local",
