@@ -2,7 +2,7 @@ import type { PersonalStandInSettings, StandInIdentity } from '@/api/personalSta
 import type { StandInExecutorApi, StandInProposal } from '@/api/standIn'
 import type { WorkbenchServices } from '@/features/workbench/workbenchServices'
 import { useTranslation } from '@/hooks/useTranslation'
-import type { RuntimeWorkListResponse } from '@/types/api'
+import type { DeviceInfo, RuntimeWorkListResponse } from '@/types/api'
 import type { CollaborationProject } from '@wegent/collaboration'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
 import { dequal } from 'dequal'
@@ -14,6 +14,7 @@ import {
 import { useMemo, useSyncExternalStore } from 'react'
 import { StandInGhostEvidence } from './StandInGhostEvidence'
 import { StandInProposalDiff } from './StandInProposalDiff'
+import { canResumeStandInProposal } from './resolveStandInProposal'
 import {
   hasStandInWorkspaceChange,
   normalizeStandInWorkspace,
@@ -27,6 +28,7 @@ export function StandInProposalCard({
   busy,
   onResolve,
   projects,
+  currentDeviceId,
   result,
   api,
   deviceId,
@@ -38,11 +40,14 @@ export function StandInProposalCard({
   current: PersonalStandInSettings
   busy: boolean
   projects: CollaborationProject[]
+  currentDeviceId?: string
   onResolve(accept: boolean): Promise<void>
   result?: 'accepted' | 'rejected'
   api?: StandInExecutorApi
   deviceId?: string
-  devices?: ReadonlyArray<{ device_id: string; name?: string | null }>
+  devices?: ReadonlyArray<
+    Pick<DeviceInfo, 'device_id'> & Partial<Pick<DeviceInfo, 'name' | 'app_device_id'>>
+  >
   runtimeWork?: RuntimeWorkListResponse | null
   runtimeWorkApi?: WorkbenchServices['runtimeWorkApi']
 }) {
@@ -143,7 +148,10 @@ export function StandInProposalCard({
     const names: Record<string, string> = {}
     for (const device of devices) {
       const label = device.name?.trim()
-      if (label) names[device.device_id] = label
+      if (label) {
+        names[device.device_id] = label
+        if (device.app_device_id) names[device.app_device_id] = label
+      }
     }
     return names
   }, [devices])
@@ -163,7 +171,11 @@ export function StandInProposalCard({
   const account = snapshot.data?.items.find(item => item.id === providerId)?.availability
   const stale =
     proposal.settings.executionDeviceId === current.executionDeviceId &&
-    proposal.settings.version !== current.version
+    proposal.settings.version !== current.version &&
+    !canResumeStandInProposal(proposal, current.executionDeviceId, current.version)
+  const primaryDeviceChanged = Boolean(
+    proposal.targetPrimaryDeviceId && proposal.targetPrimaryDeviceId !== current.executionDeviceId
+  )
   const title = t(
     `standIn.workspace.${result ? `proposal_${result}` : proposal.training ? 'ghost_proposal_title' : 'proposal_title'}`
   )
@@ -199,6 +211,8 @@ export function StandInProposalCard({
                   identity={role}
                   previous={previous}
                   projects={projects}
+                  currentDeviceId={currentDeviceId}
+                  profileDeviceId={current.executionDeviceId}
                   dingTalkAccount={account}
                   deviceId={
                     role.executionDeviceId || proposal.settings.executionDeviceId || deviceId
@@ -218,19 +232,31 @@ export function StandInProposalCard({
                 })}
               </p>
             ))}
-            {primaryChanged && proposal.settings.primary && (
-              <StandInProposalDiff
-                name={t('standIn.workspace.update_primary')}
-                identity={proposal.settings.primary}
-                previous={current.primary}
-                projects={projects}
-                dingTalkAccount={account}
-                deviceId={proposal.settings.executionDeviceId || deviceId}
-                previousDeviceId={current.executionDeviceId || deviceId}
-                deviceProjects={deviceProjects}
-                deviceNamesById={deviceNamesById}
-              />
-            )}
+            {(primaryChanged || primaryDeviceChanged) &&
+              (proposal.settings.primary || primaryDeviceChanged) && (
+                <StandInProposalDiff
+                  name={t('standIn.workspace.update_primary')}
+                  identity={{
+                    ...proposal.settings.primary,
+                    executionDeviceId: proposal.targetPrimaryDeviceId ?? current.executionDeviceId,
+                  }}
+                  previous={{
+                    ...current.primary,
+                    executionDeviceId: current.executionDeviceId,
+                  }}
+                  projects={projects}
+                  currentDeviceId={currentDeviceId}
+                  dingTalkAccount={account}
+                  deviceId={
+                    proposal.targetPrimaryDeviceId ||
+                    proposal.settings.executionDeviceId ||
+                    deviceId
+                  }
+                  previousDeviceId={current.executionDeviceId || deviceId}
+                  deviceProjects={deviceProjects}
+                  deviceNamesById={deviceNamesById}
+                />
+              )}
             {hasWorkspaceChange && (
               <p
                 className="py-2 text-xs text-text-muted"

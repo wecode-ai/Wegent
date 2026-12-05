@@ -192,12 +192,22 @@ function projectProposalDefinitions(
     previous.delete(role.id)
     const existing = definitions.get(role.id)
     if ((old && !existing) || (!old && existing)) continue
-    if (retired.has(role.id) || (old?.name === role.name && old.prompt === role.prompt)) continue
+    const deviceChanged = Boolean(
+      old ? old.executionDeviceId !== role.executionDeviceId : role.executionDeviceId
+    )
+    if (
+      retired.has(role.id) ||
+      (old?.name === role.name && old.prompt === role.prompt && !deviceChanged)
+    )
+      continue
     definitions.set(role.id, {
       roleId: role.id,
       name: existing && old?.name === role.name ? existing.name : role.name,
       prompt: existing && old?.prompt === role.prompt ? existing.prompt : role.prompt,
-      executionDeviceId: existing?.executionDeviceId ?? role.executionDeviceId,
+      executionDeviceId:
+        old && old.executionDeviceId !== role.executionDeviceId
+          ? role.executionDeviceId
+          : (existing?.executionDeviceId ?? role.executionDeviceId),
     })
   }
   for (const id of previous.keys()) definitions.delete(id)
@@ -385,17 +395,42 @@ export function personalAssistantDeviceSettings(
           ),
         }
       },
-      async resolveProposal(userId, deviceId, proposalId, accept, undoVersion) {
+      async resolveProposal(userId, deviceId, proposalId, accept, undoVersion, options) {
         const account = readAccount()
         if (!accept || !account)
-          return executor.resolveProposal(userId, deviceId, proposalId, accept, undoVersion)
+          return executor.resolveProposal(
+            userId,
+            deviceId,
+            proposalId,
+            accept,
+            undoVersion,
+            options
+          )
+        if (options?.skipSettingsSave) {
+          const saved = await executor.resolveProposal(
+            userId,
+            deviceId,
+            proposalId,
+            accept,
+            undoVersion,
+            options
+          )
+          return applyDefinitions(
+            saved,
+            readAccount() ?? account,
+            isKnownDevice,
+            false,
+            bindingDevice
+          )
+        }
         const before = await executor.personalGet(userId, deviceId)
         const saved = await executor.resolveProposal(
           userId,
           deviceId,
           proposalId,
           accept,
-          undoVersion
+          undoVersion,
+          options
         )
         return syncDefinitions(account, saved, projectProposalDefinitions(account, before, saved))
       },

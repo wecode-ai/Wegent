@@ -2126,13 +2126,24 @@ export function createHybridWorkbenchServices(
       async runLearning(userId, deviceId, roleId) {
         return (await standInApiForDevice(deviceId)).runLearning(userId, deviceId, roleId)
       },
-      async resolveProposal(userId, deviceId, proposalId, accept, undoVersion) {
+      async resolveProposal(userId, deviceId, proposalId, accept, undoVersion, options) {
         return (await standInApiForDevice(deviceId)).resolveProposal(
           userId,
           deviceId,
           proposalId,
           accept,
-          undoVersion
+          undoVersion,
+          options
+        )
+      },
+      async proposalTransfer(userId, deviceId, proposalId, action, leaseId, recovery) {
+        return (await standInApiForDevice(deviceId)).proposalTransfer(
+          userId,
+          deviceId,
+          proposalId,
+          action,
+          leaseId,
+          recovery
         )
       },
       async notifyAssignment(projectId, issueId, assignmentId, userId, deviceId) {

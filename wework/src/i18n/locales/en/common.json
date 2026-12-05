@@ -6550,6 +6550,8 @@
       "no_tag_limit": "Any tag",
       "model_options_changed": "Model options updated",
       "role_renamed": "Name: {{before}} → {{after}}",
+      "execution_device_changed": "Execution device: {{before}} → {{after}}",
+      "execution_device_selected": "Execution device: {{after}}",
       "review_pending_changes": "Review pending changes",
       "proposal_create_role": "Add assistant: {{name}}",
       "loading_connections": "Loading available apps…",

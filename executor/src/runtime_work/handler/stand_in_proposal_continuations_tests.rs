@@ -957,3 +957,119 @@ async fn cancelling_journal_owner_projects_over_an_older_link_without_identity_c
         Some(cancelled_owner(&next_owner))
     );
 }
+
+#[tokio::test]
+async fn device_transfer_proposals_align_will_continue_promise_with_execution() {
+    let (_root, handler, primary_identity) = fixture();
+    let store = LocalTaskStore::open(handler.task_store_path.as_ref()).unwrap();
+    let mut initial = store.personal_stand_in(7, "mac").unwrap();
+    initial["roles"] = json!([{
+        "id": "knowledge",
+        "name": "Knowledge",
+        "prompt": "Organize notes",
+        "enabled": true,
+        "executionDeviceId": "mac",
+        "collaboration": {
+            "enabled": false,
+            "allProjects": false,
+            "projects": [],
+            "excludedProjects": [],
+            "tags": []
+        }
+    }]);
+    let saved = store.save_personal_stand_in(7, "mac", initial).unwrap();
+
+    // 1. Primary assistant moving itself must not promise automatic continuation.
+    owner_input(&handler, &primary_identity, "move-primary").await;
+    let primary_move = handler
+        .propose_stand_in_profile(
+            &primary_identity,
+            &json!({
+                "summary": "Move primary to cloud",
+                "settings": saved,
+                "primaryExecutionDeviceId": "cloud-1",
+                "continueCurrentRequest": true,
+            }),
+        )
+        .unwrap();
+    assert_eq!(primary_move["willContinueCurrentRequest"], false);
+    assert!(primary_move["continuation"].is_null());
+
+    // 2. Role assistant moving itself must not promise automatic continuation.
+    let role_task_id = "stand-in-chat-7-role-knowledge".to_string();
+    let mut role_actor = handler.local_task_link(&primary_identity.task_id).unwrap();
+    role_actor.local_task_id = role_task_id.clone();
+    role_actor.runtime_handle["origin"]["standInId"] = json!("knowledge");
+    role_actor.runtime_handle["executionRequest"]["origin"] =
+        role_actor.runtime_handle["origin"].clone();
+    role_actor.runtime_handle[OWNER] = Value::Null;
+    role_actor.runtime_handle["executionRequest"][OWNER] = Value::Null;
+    handler.upsert_local_task(role_actor);
+    let mut role_identity = primary_identity.clone();
+    role_identity.role = Some("knowledge".into());
+    role_identity.task_id = role_task_id;
+    owner_input(&handler, &role_identity, "move-self").await;
+    let mut move_role_settings = saved.clone();
+    move_role_settings["roles"][0]["executionDeviceId"] = json!("cloud-1");
+    let role_move = handler
+        .propose_stand_in_profile(
+            &role_identity,
+            &json!({
+                "summary": "Move knowledge role to cloud",
+                "settings": move_role_settings,
+                "continueCurrentRequest": true,
+            }),
+        )
+        .unwrap();
+    assert_eq!(role_move["willContinueCurrentRequest"], false);
+    assert!(role_move["continuation"].is_null());
+
+    // 3. Primary staying on mac while moving a sub-role keeps automatic continuation
+    //    and delivers it when settled with skip_settings_save=true.
+    let sub_role_move = handler
+        .propose_stand_in_profile(
+            &primary_identity,
+            &json!({
+                "summary": "Move knowledge role to cloud and continue primary request",
+                "settings": move_role_settings,
+                "continueCurrentRequest": true,
+            }),
+        )
+        .unwrap();
+    assert_eq!(sub_role_move["willContinueCurrentRequest"], true);
+    assert!(sub_role_move["continuation"].is_object());
+    store
+        .resolve_stand_in_proposal_with_options(
+            7,
+            "mac",
+            sub_role_move["id"].as_str().unwrap(),
+            true,
+            None,
+            None,
+            wegent_local_task_store::store::ProposalResolveOptions {
+                skip_settings_save: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(
+        store
+            .pending_stand_in_proposal_continuations("mac")
+            .unwrap()
+            .len(),
+        1
+    );
+    let turns_before = handler.turn_scheduler.lock().unwrap().queued_turns.len();
+    handler
+        .flush_stand_in_proposal_continuations()
+        .await
+        .unwrap();
+    assert_eq!(
+        handler.turn_scheduler.lock().unwrap().queued_turns.len(),
+        turns_before + 1
+    );
+    assert!(store
+        .pending_stand_in_proposal_continuations("mac")
+        .unwrap()
+        .is_empty());
+}

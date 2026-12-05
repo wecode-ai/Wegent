@@ -167,9 +167,26 @@ import {
   type PersonalStandInSettings,
   type StandInDelegationRoute,
   type StandInHandlingPolicy,
+  type StandInRole,
   type StandInSourceConnection,
   type StandInTaskPermissions,
 } from './personalStandIn'
+
+export interface StandInProposalTransferLease {
+  leaseId: string
+  claimedAt: number
+  expiresAt: number
+}
+
+export interface StandInProposalTransferRecovery {
+  originalBefore: PersonalStandInSettings
+  expectedDeviceVersions: Record<string, number>
+  movedRoles: Record<string, StandInRole>
+  appliedPrimary: boolean
+  appliedLocalRoleIds: string[]
+  removedLocalRoleIds: string[]
+  primaryBound: boolean
+}
 
 export interface StandInProposal {
   createdAt?: string
@@ -188,9 +205,19 @@ export interface StandInProposal {
     }>
   }
   roleId?: string | null
+  targetPrimaryDeviceId?: string
+  transferLease?: StandInProposalTransferLease | null
+  transferRecovery?: StandInProposalTransferRecovery | null
   settings: PersonalStandInSettings
   status: 'pending' | 'accepted' | 'rejected'
 }
+
+export interface StandInProposalResolveOptions {
+  skipSettingsSave?: boolean
+  leaseId?: string
+}
+
+export type StandInProposalTransferAction = 'claim' | 'checkpoint' | 'release'
 
 export interface StandInGhostRevision {
   id: string
@@ -608,8 +635,17 @@ export interface StandInExecutorApi {
     deviceId: string,
     proposalId: string,
     accept: boolean,
-    undoVersion?: number
+    undoVersion?: number,
+    options?: StandInProposalResolveOptions
   ): Promise<PersonalStandInSettings>
+  proposalTransfer(
+    userId: number,
+    deviceId: string,
+    proposalId: string,
+    action: StandInProposalTransferAction,
+    leaseId: string,
+    recovery?: StandInProposalTransferRecovery
+  ): Promise<StandInProposal>
   notifyAssignment(
     projectId: string,
     issueId: string,
@@ -947,15 +983,35 @@ export function createStandInExecutorApi(
       }
       return report
     },
-    resolveProposal: async (userId, deviceId, proposalId, accept, undoVersion) => {
+    resolveProposal: async (userId, deviceId, proposalId, accept, undoVersion, options) => {
       const saved = await request<PersonalStandInSettings>(
         'runtime.stand_in.proposal.resolve',
-        { userId, proposalId, accept, ...(undoVersion !== undefined ? { undoVersion } : {}) },
+        {
+          userId,
+          proposalId,
+          accept,
+          ...(undoVersion !== undefined ? { undoVersion } : {}),
+          ...(options?.skipSettingsSave ? { skipSettingsSave: true } : {}),
+          ...(options?.leaseId ? { leaseId: options.leaseId } : {}),
+        },
         deviceId
       )
       publishPersonalStandIn(saved)
       return saved
     },
+    proposalTransfer: async (userId, deviceId, proposalId, action, leaseId, recovery) =>
+      request<StandInProposal>(
+        'runtime.stand_in.proposal.resolve',
+        {
+          userId,
+          proposalId,
+          accept: true,
+          transferAction: action,
+          leaseId,
+          ...(recovery ? { recovery } : {}),
+        },
+        deviceId
+      ),
     notifyAssignment: async (projectId, itemId, assignmentId, recipientUserId, deviceId) => {
       await request(
         'runtime.stand_in.assignment',

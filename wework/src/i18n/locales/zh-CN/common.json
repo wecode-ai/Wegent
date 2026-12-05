@@ -6531,6 +6531,8 @@
       "no_tag_limit": "不限标签",
       "model_options_changed": "模型参数已调整",
       "role_renamed": "名称：{{before}} → {{after}}",
+      "execution_device_changed": "执行设备：{{before}} → {{after}}",
+      "execution_device_selected": "执行设备：{{after}}",
       "review_pending_changes": "查看待确认调整",
       "proposal_create_role": "添加助理：{{name}}",
       "loading_connections": "正在加载可连接的应用…",
