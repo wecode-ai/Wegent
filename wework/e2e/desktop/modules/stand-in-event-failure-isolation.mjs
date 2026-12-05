@@ -1,6 +1,5 @@
 import { standInRoleFixture } from './stand-in-role-fixture.mjs'
 import assert from 'node:assert/strict'
-import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { requestExecutor } from './executor-rpc.mjs'
@@ -49,13 +48,12 @@ export function createEventFailureIsolation({ executorHome, uiTimeoutMs, modelRe
     },
     async verify(control, cloud, { taskId }) {
       assert.ok(taskId, 'The suite must establish an existing cloud Issue conversation')
-      const index = JSON.parse(
-        await readFile(join(executorHome, 'runtime-work/index.json'), 'utf8')
-      )
-      const origin = index.tasks[taskId]?.runtime_handle?.origin
+      const rpc = (method, params) => requestExecutor(control, method, params, uiTimeoutMs)
+      const { task } = await rpc('runtime.tasks.get', { taskId })
+      assert.equal(task?.taskId, taskId)
+      const origin = task.runtimeHandle?.origin
       assert.equal(origin?.projectStore, 'cloud')
       const { userId, standInId: roleId, cloudProjectId, loopItemId } = origin
-      const rpc = (method, params) => requestExecutor(control, method, params, uiTimeoutMs)
       const issue = method =>
         fetch(`${cloud.backendUrl}/api/v1/loop-items/${loopItemId}`, {
           method,

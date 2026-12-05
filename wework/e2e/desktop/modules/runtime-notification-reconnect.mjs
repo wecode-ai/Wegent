@@ -1,13 +1,14 @@
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { createServer } from 'node:http'
-import { mkdir, readFile } from 'node:fs/promises'
+import { mkdir } from 'node:fs/promises'
 import { delimiter, join } from 'node:path'
 import { RuntimeEventProxy } from './runtime-event-proxy.mjs'
 import { until } from './plugin-regression-fixture.mjs'
 import { requestExecutor } from './executor-rpc.mjs'
 import { currentExecutorPid } from './executor-restart-readiness.mjs'
 import {
+  readPersistedRuntimeWorkTask,
   waitForBackendRuntimeTerminal,
   waitForCompletedRuntimeTaskThread,
 } from './runtime-task-evidence.mjs'
@@ -292,10 +293,8 @@ export function createRuntimeNotificationReconnect({
         await cloud.waitForDeviceStatus(deviceId, 'offline', cloud.backendLogPath)
         gates.get('offline')()
         // Observe the real Executor's durable terminal fact before reconnecting.
-        const indexPath = join(executorHome, 'runtime-work/index.json')
         await until(
-          async () =>
-            JSON.parse(await readFile(indexPath, 'utf8')).tasks[offline.taskId]?.local_execution,
+          () => readPersistedRuntimeWorkTask(executorHome, offline.taskId)?.local_execution,
           execution => execution?.status === 'done' && execution.turn_status === 'completed',
           'The task did not finish while the Executor was disconnected',
           modelResponseTimeoutMs

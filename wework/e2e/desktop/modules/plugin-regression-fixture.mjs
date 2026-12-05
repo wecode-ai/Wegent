@@ -217,12 +217,11 @@ export async function installFixture(cloud, control, slug, deviceId, timeoutMs, 
   // before asserting that the installed plugin reached the composer projection.
   await control.command('click', testId('new-chat-button'))
   await openComposerPluginPicker(control)
-  await until(
-    () => inventory(control),
-    state => state.composerApps.some(item => item.pluginKey === slug),
-    'Installed fixture is missing from composer',
-    timeoutMs
-  )
+  await control.command('fill', testId('composer-plugin-picker-search'), { value: slug })
+  await control.command('waitFor', testId(`composer-plugin-picker-item-plugin:${slug}`), {
+    visible: true,
+    timeoutMs,
+  })
   await control.command('click', testId('composer-plugin-picker-button'), { visible: true })
   return fixture
 }

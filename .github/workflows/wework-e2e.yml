@@ -1147,7 +1147,7 @@ jobs:
           keytool -help >/dev/null
 
       - name: Restore local harness CLIs
-        if: contains(matrix.segments, 'stand-in-profile')
+        if: contains(matrix.segments, 'stand-in-profile') || contains(format(',{0},', matrix.segments), ',stand-in,')
         id: cloud-local-harness-clis-cache
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
         with:
@@ -1155,11 +1155,11 @@ jobs:
           key: ${{ runner.os }}-node-24-local-harness-clis-v2-${{ hashFiles('.github/claude-code-cli/package.json', '.github/claude-code-cli/package-lock.json') }}
 
       - name: Install local harness CLIs
-        if: contains(matrix.segments, 'stand-in-profile') && steps.cloud-local-harness-clis-cache.outputs.cache-hit != 'true'
+        if: (contains(matrix.segments, 'stand-in-profile') || contains(format(',{0},', matrix.segments), ',stand-in,')) && steps.cloud-local-harness-clis-cache.outputs.cache-hit != 'true'
         run: npm ci --prefix .github/claude-code-cli --strict-allow-scripts
 
       - name: Verify local harness CLIs
-        if: contains(matrix.segments, 'stand-in-profile')
+        if: contains(matrix.segments, 'stand-in-profile') || contains(format(',{0},', matrix.segments), ',stand-in,')
         run: .github/scripts/verify-local-harness-clis.sh
 
       - name: Run Wework desktop Cloud E2E checkpoints

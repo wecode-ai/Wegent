@@ -505,6 +505,7 @@ async function verifyCompletedTurnFork({
   composerSelector,
   control,
   executorHome,
+  readTask = taskId => readPersistedRuntimeWorkTask(executorHome, taskId),
   sourceTaskRowTestId,
   workspacePath,
 }) {
@@ -532,15 +533,14 @@ async function verifyCompletedTurnFork({
     'Forking reused the source task instead of creating an independent task'
   )
   const forkTaskId = forkTaskRowTestId.replace('runtime-local-task-row-', '')
-  const sourceTask = readPersistedRuntimeWorkTask(executorHome, sourceTaskId)
-  const forkTask = readPersistedRuntimeWorkTask(executorHome, forkTaskId)
+  const [sourceTask, forkTask] = await Promise.all([readTask(sourceTaskId), readTask(forkTaskId)])
   assert.equal(
-    sourceTask?.workspace_path,
+    sourceTask?.workspacePath ?? sourceTask?.workspace_path,
     workspacePath,
     'The source task did not use the selected project workspace'
   )
   assert.equal(
-    forkTask?.workspace_path,
+    forkTask?.workspacePath ?? forkTask?.workspace_path,
     workspacePath,
     'The forked task did not inherit the source workspace'
   )

@@ -19,7 +19,10 @@ import {
   flushProcessOutput,
 } from '../process-output.mjs'
 import { processIsAlive } from '../process-lifecycle.mjs'
-import { launchWindowsOwnedApplication } from '../windows-owned-process.mjs'
+import {
+  launchWindowsOwnedApplication,
+  waitForWindowsOwnedApplicationReady,
+} from '../windows-owned-process.mjs'
 import { simulatedDeviceApplicationId } from './simulated-device-identity.mjs'
 import { UPGRADE_DIAGNOSTIC_CHECKPOINTS } from '../upgrade-suite.mjs'
 import { waitForColdPackageStartup } from './cold-package-startup.mjs'
@@ -1685,6 +1688,15 @@ async function main() {
     }
     let activeAppEnvironment = appEnvironment
     let ownedApplicationStartupDeadline = null
+    const waitForApplicationReady = (readiness, timeoutMs, message) =>
+      ownedApplicationStartupDeadline === null
+        ? withTimeout(readiness, timeoutMs, message)
+        : waitForWindowsOwnedApplicationReady(
+            app,
+            readiness,
+            Math.max(0, ownedApplicationStartupDeadline - Date.now()),
+            message
+          )
     const startDesktopAppProcess = async (timeoutMs = DESKTOP_READY_TIMEOUT_MS) => {
       if (withoutCodex) await assertCodexFreeDesktopLaunch(appBinary, activeAppEnvironment)
       const ownsApplication =
@@ -1817,11 +1829,9 @@ async function main() {
       }
       app = await startDesktopAppProcess(WORKBENCH_READY_TIMEOUT_MS)
       if (expectedStartupFailure === undefined) {
-        await withTimeout(
+        await waitForApplicationReady(
           control.awaitReadyAfter(readyCountBeforeRestart),
-          ownedApplicationStartupDeadline === null
-            ? WORKBENCH_READY_TIMEOUT_MS
-            : Math.max(0, ownedApplicationStartupDeadline - Date.now()),
+          WORKBENCH_READY_TIMEOUT_MS,
           'The restarted Wework application did not reconnect to the desktop controller'
         )
       } else {
@@ -1868,11 +1878,9 @@ async function main() {
         ? await waitForColdPackageStartup(readiness, appLogPath, {
             phaseTimeoutMs: DESKTOP_READY_TIMEOUT_MS,
           })
-        : await withTimeout(
+        : await waitForApplicationReady(
             readiness,
-            ownedApplicationStartupDeadline === null
-              ? DESKTOP_READY_TIMEOUT_MS
-              : Math.max(0, ownedApplicationStartupDeadline - Date.now()),
+            DESKTOP_READY_TIMEOUT_MS,
             'Timed out waiting for the real Electron application to connect to the Desktop E2E controller'
           )
     assert.match(
@@ -2108,6 +2116,7 @@ source = ${JSON.stringify(staleBundledMarketplacePath)}`
           codexHome,
           control,
           desktopScenario,
+          executorHome,
           executorLogPath,
           restartDesktopApp,
           setPhase: value => {

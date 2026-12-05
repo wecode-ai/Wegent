@@ -3,6 +3,7 @@ import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
+import { withTimeout } from './modules/wait.mjs'
 
 export function windowsApplicationCommandLine(executable, args) {
   return [executable, ...args]
@@ -12,6 +13,27 @@ export function windowsApplicationCommandLine(executable, args) {
       return `"${argument.replace(/(\\*)"/g, '$1$1\\"').replace(/(\\+)$/g, '$1$1')}"`
     })
     .join(' ')
+}
+
+export async function waitForWindowsOwnedApplicationReady(application, ready, timeoutMs, message) {
+  const exited = Promise.withResolvers()
+  const onExit = (code, signal) => {
+    const hexCode = code === null ? '' : ` (0x${(code >>> 0).toString(16)})`
+    exited.reject(
+      new Error(
+        `Windows desktop application ${application.pid} exited before controller readiness: code=${code}${hexCode}, signal=${signal}`
+      )
+    )
+  }
+  application.once('exit', onExit)
+  if (application.exitCode !== null || application.signalCode !== null) {
+    onExit(application.exitCode, application.signalCode)
+  }
+  try {
+    return await withTimeout(Promise.race([ready, exited.promise]), timeoutMs, message)
+  } finally {
+    application.off('exit', onExit)
+  }
 }
 
 async function applicationHandle(launcher, pidPath, timeoutMs, state) {

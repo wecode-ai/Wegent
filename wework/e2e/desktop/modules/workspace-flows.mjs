@@ -245,12 +245,17 @@ export async function selectProjectRunnerModel(control, timeoutMs) {
   await control.command('clickWhenEnabled', firstDevice, { timeoutMs })
   const modelMenu = `[data-testid="${prefix}-model-menu"]`
   const nativeOption = `${modelMenu} [role="option"][data-value='${identity}']`
+  const openModelMenu = async () => {
+    await control.command('waitFor', model, { enabled: true, timeoutMs })
+    await control.command('scrollIntoView', model, { visible: true })
+    await control.command('setExpanded', model, { value: 'true', timeoutMs, visible: true })
+  }
   const revealNativeOption = async () => {
     await control.command('waitFor', nativeOption, { timeoutMs })
     await control.command('scrollIntoView', nativeOption, { visible: true })
     await control.command('waitFor', nativeOption, { timeoutMs, visible: true })
   }
-  await control.command('setExpanded', model, { value: 'true', timeoutMs, visible: true })
+  await openModelMenu()
   await revealNativeOption()
   await control.command('select', model, { value: identity, timeoutMs })
   await control.command('waitFor', `${model}[data-value='${identity}']`, { timeoutMs })
@@ -261,7 +266,7 @@ export async function selectProjectRunnerModel(control, timeoutMs) {
     timeoutMs,
     true
   )
-  await control.command('setExpanded', model, { value: 'true', timeoutMs, visible: true })
+  await openModelMenu()
   await control.command('waitFor', modelMenu, { timeoutMs, visible: true })
   assert.equal(
     Number(await control.command('getElementCount', `${nativeOption}:not([aria-disabled="true"])`)),
@@ -271,7 +276,7 @@ export async function selectProjectRunnerModel(control, timeoutMs) {
   await control.command('press', model, { key: 'Escape' })
   await control.command('waitFor', `${model}[aria-expanded="false"]`, { timeoutMs })
   await selectAgentEnvironment(control, `${prefix}-environment`, environmentId, timeoutMs)
-  await control.command('setExpanded', model, { value: 'true', timeoutMs, visible: true })
+  await openModelMenu()
   await revealNativeOption()
   await control.command('select', model, { value: 'user_select' })
   await control.command('waitFor', `${model}[data-value="user_select"]`, { timeoutMs })
