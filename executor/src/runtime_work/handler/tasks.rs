@@ -5,7 +5,7 @@
 #[cfg(test)]
 use super::context_compaction::context_compaction_outcome;
 use super::context_compaction::wait_for_context_compaction;
-use super::turns::TurnAdmission;
+use super::turns::{StandInPermissionSource, TurnAdmission};
 use super::*;
 use crate::runtime_work::conversation_sessions::PENDING_ISSUE_START;
 
@@ -15,6 +15,17 @@ mod startup_recovery;
 enum OwnerMessage {
     Direct,
     Interrupt,
+}
+
+enum MessageDispatch {
+    Completed(Value),
+    RecoverFailedSession {
+        link: Option<Box<RuntimeTaskLink>>,
+        payload: Value,
+        input: TaskStartInput,
+        owner_message: Option<OwnerMessage>,
+        local_task_id: String,
+    },
 }
 
 #[derive(Clone, Copy)]
@@ -1003,7 +1014,11 @@ impl RuntimeWorkRpcHandler {
             .schedule_turn(
                 turn,
                 admission,
-                !claude && (owner_stand_in_chat || initial_permissions.is_some()),
+                if !claude && (owner_stand_in_chat || initial_permissions.is_some()) {
+                    StandInPermissionSource::SavedTask
+                } else {
+                    StandInPermissionSource::SourcePolicy
+                },
             )
             .await
         {
@@ -1388,8 +1403,8 @@ impl RuntimeWorkRpcHandler {
     ) -> Result<Value, AppIpcError> {
         // All callers hold the task send gate until acceptance is recorded.
         let question = self.unanswered_async_question_reply(&payload)?;
-        let result = self
-            .dispatch_message_with_activity_checks(
+        let dispatch = super::dispatch::boxed_rpc(|| {
+            self.dispatch_message_with_activity_checks(
                 payload,
                 activity,
                 owner_message,
@@ -1397,9 +1412,33 @@ impl RuntimeWorkRpcHandler {
                 prepared,
                 role_retry_attempt,
             )
-            .await;
-        if let (Some((task_id, key)), Ok(receipt)) = (question, &result) {
-            if receipt["accepted"] == true {
+        })
+        .await?;
+        // Retry startup after the send future has returned. Keeping both large
+        // poll frames on the worker stack can overflow in debug builds.
+        let result = match dispatch {
+            MessageDispatch::Completed(receipt) => receipt,
+            MessageDispatch::RecoverFailedSession {
+                link,
+                payload,
+                input,
+                owner_message,
+                local_task_id,
+            } => self
+                .recover_failed_session_start(link.as_deref(), payload, input, owner_message)
+                .await?
+                .unwrap_or_else(|| {
+                    json!({
+                        "success": false,
+                        "error": "runtime task session is not ready",
+                        "code": "missing_runtime_session",
+                        "taskId": local_task_id,
+                        "runtime": "codex",
+                    })
+                }),
+        };
+        if let Some((task_id, key)) = question {
+            if result["accepted"] == true {
                 self.store.update_task(&task_id, |link| {
                     if !link.runtime_handle["answeredAsyncQuestions"].is_object() {
                         link.runtime_handle["answeredAsyncQuestions"] = json!({});
@@ -1408,7 +1447,7 @@ impl RuntimeWorkRpcHandler {
                 });
             }
         }
-        result
+        Ok(result)
     }
 
     async fn dispatch_message_with_activity_checks(
@@ -1419,7 +1458,7 @@ impl RuntimeWorkRpcHandler {
         from_event: bool,
         prepared: Option<PreparedQuestionReply>,
         role_retry_attempt: Option<u64>,
-    ) -> Result<Value, AppIpcError> {
+    ) -> Result<MessageDispatch, AppIpcError> {
         let requested_task_id = runtime_task_id(&payload)
             .ok_or_else(|| AppIpcError::new("bad_request", "taskId is required"))?;
         let local_task_id = self.canonical_local_task_id(&requested_task_id);
@@ -1450,14 +1489,14 @@ impl RuntimeWorkRpcHandler {
                 cancelled
             };
             if cancelled {
-                return Ok(json!({
+                return Ok(MessageDispatch::Completed(json!({
                     "success": false,
                     "accepted": false,
                     "taskId": local_task_id,
                     "runtime": "codex",
                     "code": "cancelled",
                     "error": "send was cancelled before executor dispatch",
-                }));
+                })));
             }
         }
         self.bind_stand_in_owner_command(&mut payload, activity);
@@ -1483,7 +1522,7 @@ impl RuntimeWorkRpcHandler {
                 && execution_request(&payload).is_some()
             {
                 if let Some(receipt) = self.existing_payload_command(&payload, from_event).await? {
-                    return Ok(receipt);
+                    return Ok(MessageDispatch::Completed(receipt));
                 }
             }
             return Err(AppIpcError::new(
@@ -1505,7 +1544,7 @@ impl RuntimeWorkRpcHandler {
             .is_some_and(|response| response["delivery"] == "async");
         if !async_answer {
             if let Some(receipt) = self.existing_payload_command(&payload, from_event).await? {
-                return Ok(receipt);
+                return Ok(MessageDispatch::Completed(receipt));
             }
         }
         if payload.get("resourceEventKeys").is_some()
@@ -1536,12 +1575,12 @@ impl RuntimeWorkRpcHandler {
                 )
                 .await?;
                 if let Some(receipt) = self.existing_payload_command(&payload, from_event).await? {
-                    return Ok(receipt);
+                    return Ok(MessageDispatch::Completed(receipt));
                 }
                 if self.is_busy_local_task(&local_task_id) {
                     let guided = self.send_guidance(payload.clone()).await?;
                     if guided["code"] != "no_active_turn" {
-                        return Ok(guided);
+                        return Ok(MessageDispatch::Completed(guided));
                     }
                     // Completion can race with delivery; the ordinary send
                     // scheduler accepts the answer after native cleanup.
@@ -1553,19 +1592,21 @@ impl RuntimeWorkRpcHandler {
                     .as_ref()
                     .is_some_and(|link| is_claude_runtime(&link.runtime))
                 {
-                    return Ok(self.respond_to_claude_approval(
+                    return Ok(MessageDispatch::Completed(self.respond_to_claude_approval(
                         &local_task_id,
                         &response,
                         matches!(owner_message, Some(OwnerMessage::Direct)),
-                    ));
+                    )));
                 }
                 if let Some(result) = self
                     .respond_to_child_approval(&local_task_id, &response)
                     .await?
                 {
-                    return Ok(result);
+                    return Ok(MessageDispatch::Completed(result));
                 }
-                return self.send_prepared_question_response(&local_task_id, response, prepared);
+                return self
+                    .send_prepared_question_response(&local_task_id, response, prepared)
+                    .map(MessageDispatch::Completed);
             }
         }
         let payload_execution_request = execution_request(&payload);
@@ -1597,6 +1638,8 @@ impl RuntimeWorkRpcHandler {
             });
         let steer_stand_in = ordinary_input
             && !activity
+            && payload["executionRequest"]["dingtalkInquiryFeedback"].is_null()
+            && payload["executionRequest"]["issueFeedbackId"].is_null()
             && existing_link.as_ref().is_some_and(|link| {
                 match link.runtime_handle["origin"]["type"].as_str() {
                     Some("stand_in_identity") => {
@@ -1631,7 +1674,7 @@ impl RuntimeWorkRpcHandler {
                         ))
             });
         if automatic_stand_in_waiting && !active_stand_in {
-            return Ok(stand_in_waiting_for_user());
+            return Ok(MessageDispatch::Completed(stand_in_waiting_for_user()));
         }
         if was_busy
             && !queue_if_busy
@@ -1639,11 +1682,11 @@ impl RuntimeWorkRpcHandler {
             && !completed_native_turn
             && !replacing_quota_wait
         {
-            return Ok(json!({
+            return Ok(MessageDispatch::Completed(json!({
                 "success": false,
                 "error": "runtime task is already running",
                 "code": "bad_request",
-            }));
+            })));
         }
         if let Some((link, binding)) = existing_link.as_ref().and_then(|link| {
             link.execution_backend
@@ -1659,7 +1702,7 @@ impl RuntimeWorkRpcHandler {
                     self.settle_pending_async_questions_through(&local_task_id, settled_through);
                 }
             }
-            return Ok(receipt);
+            return Ok(MessageDispatch::Completed(receipt));
         }
         let workspace_path = existing_link
             .as_ref()
@@ -1679,14 +1722,14 @@ impl RuntimeWorkRpcHandler {
                     )
                 })?;
         if let Err(error) = restore_result {
-            return Ok(json!({
+            return Ok(MessageDispatch::Completed(json!({
                 "success": false,
                 "accepted": false,
                 "error": error,
                 "code": "worktree_restore_required",
                 "taskId": local_task_id,
                 "workspacePath": workspace_path,
-            }));
+            })));
         }
         let mut request = payload_execution_request
             .ok_or_else(|| AppIpcError::new("bad_request", "executionRequest is required"))?;
@@ -1714,7 +1757,7 @@ impl RuntimeWorkRpcHandler {
         apply_runtime_payload_metadata(&mut request, &payload);
         self.resolve_local_model_reference(&mut request, &local_task_id)?;
         if let Some(receipt) = self.prepare_resource_event_request(&local_task_id, &mut request)? {
-            return Ok(receipt);
+            return Ok(MessageDispatch::Completed(receipt));
         }
         if let Some(link) = existing_link.as_ref() {
             super::mcp_apps::append_model_context(&mut request, link);
@@ -1842,12 +1885,12 @@ impl RuntimeWorkRpcHandler {
                             );
                         }
                     }
-                    return Ok(receipt);
+                    return Ok(MessageDispatch::Completed(receipt));
                 }
             }
         }
         if automatic_stand_in_waiting {
-            return Ok(stand_in_waiting_for_user());
+            return Ok(MessageDispatch::Completed(stand_in_waiting_for_user()));
         }
         if is_claude_runtime(&runtime) {
             ensure_claude_execution_identity(&local_task_id, &mut request);
@@ -1890,14 +1933,15 @@ impl RuntimeWorkRpcHandler {
             };
             let settled_through =
                 settles_async_questions.then(|| self.current_async_question_seq(&local_task_id));
-            self.schedule_turn(turn, admission, false).await?;
+            self.schedule_turn(turn, admission, StandInPermissionSource::SourcePolicy)
+                .await?;
             if let Some(settled_through) = settled_through {
                 self.settle_pending_async_questions_through(&local_task_id, settled_through);
             }
             let queue_position = self
                 .queued_local_task_position(&local_task_id)
                 .map(|position| position + 1);
-            return Ok(json!({
+            return Ok(MessageDispatch::Completed(json!({
                 "success": true,
                 "accepted": true,
                 "deviceId": self.device_id,
@@ -1905,7 +1949,7 @@ impl RuntimeWorkRpcHandler {
                 "runtime": "claude_code",
                 "status": if queue_position.is_some() { "queued" } else { "running" },
                 "queuePosition": queue_position,
-            }));
+            })));
         }
         let retrying_preparation = request
             .extra
@@ -1942,24 +1986,13 @@ impl RuntimeWorkRpcHandler {
             || awaiting_identity_start
             || (start_fresh_native_session && existing_link.is_some());
         if thread_id.is_none() && !can_start_without_thread {
-            if let Some(result) = self
-                .recover_failed_session_start(
-                    existing_link.as_ref(),
-                    payload.clone(),
-                    TaskStartInput::from_message(activity, owner_input),
-                    owner_message,
-                )
-                .await?
-            {
-                return Ok(result);
-            }
-            return Ok(json!({
-                "success": false,
-                "error": "runtime task session is not ready",
-                "code": "missing_runtime_session",
-                "taskId": local_task_id,
-                "runtime": "codex",
-            }));
+            return Ok(MessageDispatch::RecoverFailedSession {
+                link: existing_link.map(Box::new),
+                payload,
+                input: TaskStartInput::from_message(activity, owner_input),
+                owner_message,
+                local_task_id,
+            });
         }
         let link_for_send = existing_link.as_ref().or(recovered_link.as_ref());
         // Only the saved creation request identifies recoverable native threads.
@@ -2003,9 +2036,14 @@ impl RuntimeWorkRpcHandler {
         )?;
         // An owner's answer may start a new turn in an already authorized task.
         // Keep that task's grant without treating the answer as a new owner request.
-        let use_saved_stand_in_permissions = matches!(owner_message, Some(OwnerMessage::Direct))
-            || (matches!(owner_message, Some(OwnerMessage::Interrupt)) && !reply_input)
-            || role_retry_attempt.is_some();
+        let permission_source = match owner_message {
+            Some(OwnerMessage::Direct | OwnerMessage::Interrupt) if !reply_input => {
+                StandInPermissionSource::OwnerTurn
+            }
+            Some(OwnerMessage::Direct) => StandInPermissionSource::SavedTask,
+            _ if role_retry_attempt.is_some() => StandInPermissionSource::SavedTask,
+            _ => StandInPermissionSource::SourcePolicy,
+        };
         let turn = SpawnTurnRequest {
             // A verified retry already restored its origin and advanced only the attempt.
             // Rebinding at admission would replace it with the preceding attempt.
@@ -2024,10 +2062,9 @@ impl RuntimeWorkRpcHandler {
         let settled_through =
             settles_async_questions.then(|| self.current_async_question_seq(&local_task_id));
         if was_busy && !completed_native_turn {
-            self.submit_continuation(turn, use_saved_stand_in_permissions)
-                .await?;
+            self.submit_continuation(turn, permission_source).await?;
         } else {
-            self.schedule_turn(turn, TurnAdmission::Normal, use_saved_stand_in_permissions)
+            self.schedule_turn(turn, TurnAdmission::Normal, permission_source)
                 .await?;
         }
         if let Some(settled_through) = settled_through {
@@ -2037,7 +2074,7 @@ impl RuntimeWorkRpcHandler {
             .queued_local_task_position(&local_task_id)
             .map(|position| position + 1);
 
-        Ok(json!({
+        Ok(MessageDispatch::Completed(json!({
             "success": true,
             "accepted": true,
             "deviceId": self.device_id,
@@ -2045,7 +2082,7 @@ impl RuntimeWorkRpcHandler {
             "runtime": "codex",
             "status": if queue_position.is_some() { "queued" } else { "running" },
             "queuePosition": queue_position,
-        }))
+        })))
     }
 
     pub(super) async fn interrupt_and_send(&self, payload: Value) -> Result<Value, AppIpcError> {
@@ -2381,7 +2418,7 @@ impl RuntimeWorkRpcHandler {
                 initial_thread_goal: None,
             },
             TurnAdmission::Normal,
-            true,
+            StandInPermissionSource::SavedTask,
         )
         .await?;
 

@@ -154,6 +154,8 @@ Full access uses granular approval policy. That policy enables `sandbox_approval
 
 Risky command handling is saved in `modelSelection.options.commandApproval`. The default uses native Codex `auto_review` for risky commands. Automatic execution grants one-time approval for command requests from the Codex risk check. Explicit rules and additional permission requests still follow the native policy.
 
+For shared desktop Codex sessions, the Executor notification router handles command approvals for the main thread, native subagents, and Goal continuations. It binds each reply to the originating Codex process and request.
+
 Ordinary Wework Claude Code conversations run as non-interactive child processes and cannot display or complete Claude CLI approval prompts. On this execution path, the Claude Code `default` setting therefore maps to `bypassPermissions`; explicit `acceptEdits`, `plan`, `auto`, and `bypassPermissions` selections are still passed through unchanged. Interactive local terminals do not use this mapping.
 
 Codex app-server requests from `item/commandExecution/requestApproval`, `item/fileChange/requestApproval`, and `item/permissions/requestApproval` are mapped to Wework `request_user_input` cards. The card preserves the order of `availableDecisions`, displays only decisions actually advertised by the protocol, and returns stable protocol values. The Executor supports one-time `accept`, session-scoped `acceptForSession`, command-rule `acceptWithExecpolicyAmendment`, network-host `applyNetworkPolicyAmendment`, `decline`, and `cancel` responses. Structured rules reuse the amendment carried by the Codex request; missing or mismatched payloads are safely declined instead of deriving broader authority from display text. Permission requests can grant turn or session scope, or enable `strictAutoReview` for the current turn so each subsequent command is reviewed; a denial grants no additional permissions.
@@ -193,6 +195,22 @@ Clicking a skill mention opens its local `SKILL.md` in the right workspace. Befo
 Plugins that the user has not selected are not injected into ordinary conversations automatically. Installing a plugin only makes its skills and apps discoverable to the Codex app-server; activation still depends on Codex app-server plugin state and the user's selection in the conversation.
 
 When the user clicks "Try in chat" from plugin detail or marketplace rows, Wework writes one plugin mention according to the Codex protocol instead of writing both plugin and skill mentions. The trial content is placed into a new chat draft, and related templates are shown above the composer. After the user sends the message, the message bubble still renders `plugin://` mentions as badges so protocol strings are not shown as plain text.
+
+### Bundled Web Search Success Regression
+
+Bundled Web search **protocol integration E2E** reuses the existing `builtin-web-search` desktop checkpoint. After preparing the existing desktop E2E dependencies and application build, run from the repository root:
+
+```bash
+pnpm --filter wework e2e:desktop --segment builtin-web-search
+```
+
+The [scenario](../../../../wework/e2e/desktop/scenarios/builtin-web-search.scenario.mjs) covers configuration inspection, unconfigured-service failure, successful search, and conversation continuation. The [search API fixture](../../../../wework/e2e/desktop/modules/search-api-fixture.mjs) reuses a loopback HTTP route on the existing `DesktopE2EServer` and returns a test response following the SearXNG JSON protocol. This case simulates the search API and model service. Electron, Codex, the production MCP tool, HTTP transport, search-result normalization, model-context delivery, and the desktop UI execute their real flows.
+
+Before the MCP call, the model fixture verifies that the context does not contain the test response's unique snippet or source URL. On the subsequent model request, it reads the actual MCP output, validates the query, provider, retrieval time, and expected result, then generates the assistant response from the returned title, snippet, and URL. The scenario waits for those values and the source link to appear in the assistant's prose and verifies that successful search and the follow-up message retain the original task and Codex thread.
+
+The test reuses the existing checkpoint, HTTP server, and CI shard. It adds no search service process, downloads no search engine or container image, and needs no external service address or credentials. Test configuration uses the default path under the run's isolated HOME; cleanup removes only configuration created by this run. Report actual success from the corresponding execution and CI evidence.
+
+This protocol integration E2E verifies the desktop-to-search-API protocol flow. **Compatibility, authentication, availability, and search quality of a real SearXNG deployment remain unverified.**
 
 ## Backend Marketplace and Upload
 

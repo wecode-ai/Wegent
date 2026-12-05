@@ -17,6 +17,7 @@ import { bindStoppedStandIn, verifyStandInDeviceTurn } from './stand-in-instance
 import { findRuntimeWorkTask } from './runtime-task-evidence.mjs'
 import { until } from './plugin-regression-fixture.mjs'
 import { reloadMainWindow } from './workspace-flows.mjs'
+import { observeStandInReloadNetwork } from './stand-in-reload-network.mjs'
 import { CLOUD_DEVICE_ID, MODEL_API_KEY, weworkDir } from './shared.mjs'
 
 export const PEER_CLOUD_PROMPT = 'PEER_CLIENT_CLOUD_PRIMARY_EXECUTION'
@@ -141,8 +142,10 @@ export function createStandInCloudPeerClient({
           userId: userId,
           operation: 'start',
         })
-        await reloadMainWindow(control)
-        await control.command('waitFor', testId('stand-in-overview'))
+        await observeStandInReloadNetwork(resultDir, uiTimeoutMs, async () => {
+          await reloadMainWindow(control)
+          await control.command('waitFor', testId('stand-in-overview'))
+        })
         assert.equal(await readPrimaryDevice(), localDevice)
         // Both current sha256 and legacy UUID desktop electron-* IDs from another client must fall back
         // cleanly on this client without overwriting the saved cloud setting.
@@ -349,7 +352,10 @@ export function createStandInCloudPeerClient({
           'The cloud primary conversation must have a different native thread from the local primary'
         )
         await reloadMainWindow(control)
-        await control.command('clickWhenEnabled', testId('stand-in-primary-open'))
+        // The shell can reconnect before the shared cloud assistant has been discovered.
+        await control.command('clickWhenEnabled', testId('stand-in-primary-open'), {
+          timeoutMs: CLOUD_ASSISTANT_READY_TIMEOUT_MS,
+        })
         await control.command('waitFor', testId('stand-in-conversation'), {
           text: PEER_CLOUD_COMPLETE,
           timeoutMs: uiTimeoutMs,
@@ -407,7 +413,9 @@ export function createStandInCloudPeerClient({
         // 3. While @primary points to client 1's private localDevice, client 2 (simultaneously signed in)
         // falls back cleanly to CLOUD_DEVICE_ID without overwriting cloud @primary and executes on CLOUD_DEVICE_ID.
         await reloadMainWindow(peerControl)
-        await peerControl.command('clickWhenEnabled', testId('stand-in-primary-open'))
+        await peerControl.command('clickWhenEnabled', testId('stand-in-primary-open'), {
+          timeoutMs: CLOUD_ASSISTANT_READY_TIMEOUT_MS,
+        })
         await peerControl.command('waitFor', testId('stand-in-conversation'), {
           text: PEER_CLOUD_COMPLETE,
           timeoutMs: uiTimeoutMs,

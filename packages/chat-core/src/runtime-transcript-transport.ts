@@ -58,7 +58,12 @@ export async function readRuntimeTranscript<T>(
 }
 
 function decodeBrowserBase64(payload: string): Uint8Array<ArrayBuffer> {
-  return Uint8Array.from(atob(payload), char => char.charCodeAt(0))
+  const binary = atob(payload)
+  const bytes = new Uint8Array(binary.length)
+  for (let index = 0; index < binary.length; index += 1) {
+    bytes[index] = binary.charCodeAt(index)
+  }
+  return bytes
 }
 
 async function decodeBrowserGzip(chunks: Uint8Array<ArrayBuffer>[]): Promise<string> {

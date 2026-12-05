@@ -12,7 +12,7 @@ pub(in crate::runtime_work::handler) fn continuation_operation_id(
 }
 
 impl RuntimeWorkRpcHandler {
-    pub(super) async fn control_execution_payload(
+    pub(in crate::runtime_work::handler) async fn control_execution_payload(
         &self,
         link: &RuntimeTaskLink,
         message: &str,

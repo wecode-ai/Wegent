@@ -31,24 +31,27 @@ pub(super) fn manual_proposal_on(
     Ok(proposal)
 }
 
-fn preserve_owner_choices(before: &Value, draft: &mut Value, accepted: bool) {
-    const OWNER_CHOICES: &[&str] = &[
-        "selfLearningEnabled",
-        "taskPermissions",
-        "reviewModel",
-        "selfLearningModel",
-    ];
-    fn preserve(before: &Value, draft: &mut Value) {
-        if let Some(fields) = draft.as_object_mut() {
-            for key in OWNER_CHOICES {
-                if let Some(value) = before.get(key) {
-                    fields.insert((*key).into(), value.clone());
-                } else {
-                    fields.remove(*key);
-                }
+const OWNER_CHOICES: &[&str] = &[
+    "selfLearningEnabled",
+    "taskPermissions",
+    "routineIssueDelegationRoles",
+    "reviewModel",
+    "selfLearningModel",
+];
+
+fn preserve_identity_owner_choices(before: &Value, draft: &mut Value) {
+    if let Some(fields) = draft.as_object_mut() {
+        for key in OWNER_CHOICES {
+            if let Some(value) = before.get(key) {
+                fields.insert((*key).into(), value.clone());
+            } else {
+                fields.remove(*key);
             }
         }
     }
+}
+
+fn preserve_owner_choices(before: &Value, draft: &mut Value, accepted: bool) {
     if OWNER_CHOICES
         .iter()
         .any(|key| before["primary"].get(key).is_some())
@@ -56,7 +59,7 @@ fn preserve_owner_choices(before: &Value, draft: &mut Value, accepted: bool) {
     {
         draft["primary"] = before["primary"].clone();
     } else if let Some(primary) = draft.get_mut("primary") {
-        preserve(&before["primary"], primary);
+        preserve_identity_owner_choices(&before["primary"], primary);
     }
     let prior_roles: HashMap<_, _> = before["roles"]
         .as_array()
@@ -68,11 +71,101 @@ fn preserve_owner_choices(before: &Value, draft: &mut Value, accepted: bool) {
         let id = role["id"].as_str();
         let previous = id.and_then(|id| prior_roles.get(id).copied());
         let create = accepted && id.is_some() && previous.is_none();
-        preserve(previous.unwrap_or(&Value::Null), role);
+        preserve_identity_owner_choices(previous.unwrap_or(&Value::Null), role);
+        if previous.is_some_and(|before| before["executionDeviceId"] != role["executionDeviceId"]) {
+            if let Some(fields) = role.as_object_mut() {
+                fields.remove("routineIssueDelegationRoles");
+            }
+        }
         if create && role.get("migrationSource").is_none() {
             role["taskPermissions"] = json!({"permissionMode":"full-access"});
         }
     }
+}
+
+pub enum StandInProfileDraft {
+    Edit(Value),
+    EditAndCreate(Value),
+    CreateRole { version: i64, role: Value },
+}
+
+impl StandInProfileDraft {
+    fn settings(self, before: &Value, device: &str) -> Result<Value, TaskRuntimeError> {
+        match self {
+            Self::Edit(mut settings) => {
+                normalize_edit(before, &mut settings)?;
+                if settings["version"] == before["version"]
+                    && settings["executionDeviceId"] == device
+                {
+                    validate_role_additions(before, &settings)?;
+                }
+                Ok(settings)
+            }
+            Self::EditAndCreate(mut settings) => {
+                normalize_edit(before, &mut settings)?;
+                Ok(settings)
+            }
+            Self::CreateRole { version, mut role } => {
+                if before["version"] != version {
+                    return Err(TaskRuntimeError::VersionConflict);
+                }
+                let mut settings = before.clone();
+                let roles = settings["roles"].as_array_mut().ok_or_else(|| {
+                    TaskRuntimeError::Invalid(
+                        "Stored assistant settings require a roles array".into(),
+                    )
+                })?;
+                if roles.iter().any(|existing| existing["id"] == role["id"]) {
+                    return Err(TaskRuntimeError::Invalid(
+                        "The new assistant ID already exists".into(),
+                    ));
+                }
+                super::personal_stand_in::normalize_stand_in_identity(&mut role, true)?;
+                preserve_identity_owner_choices(&Value::Null, &mut role);
+                roles.push(role);
+                Ok(settings)
+            }
+        }
+    }
+}
+
+fn normalize_edit(before: &Value, settings: &mut Value) -> Result<(), TaskRuntimeError> {
+    super::personal_stand_in::migrate_personal_settings(settings)?;
+    preserve_owner_choices(before, settings, false);
+    Ok(())
+}
+
+fn validate_role_additions(before: &Value, after: &Value) -> Result<(), TaskRuntimeError> {
+    let (Some(previous), Some(proposed)) = (before["roles"].as_array(), after["roles"].as_array())
+    else {
+        return Ok(()); // The settings writer validates the required array.
+    };
+    let existing: HashMap<_, _> = previous
+        .iter()
+        .filter_map(|role| Some((role["id"].as_str()?, role)))
+        .collect();
+    let mut retained = proposed
+        .iter()
+        .filter_map(|role| Some((role, *existing.get(role["id"].as_str()?)?)));
+    let retained_count = retained.clone().count();
+    let same_account_fields = |before: &Value, after: &Value| {
+        before.as_object().is_some_and(|fields| {
+            fields
+                .iter()
+                .all(|(key, value)| key == "roles" || after.get(key) == Some(value))
+        })
+    };
+    if retained_count < proposed.len()
+        && (retained_count != previous.len()
+            || !retained.all(|(role, previous)| role == previous)
+            || !same_account_fields(before, after)
+            || !same_account_fields(after, before))
+    {
+        return Err(TaskRuntimeError::Invalid(
+            "A new assistant draft must preserve existing settings. Use newRole and version for creation, or editAndCreate only if the owner requested both changes.".into(),
+        ));
+    }
+    Ok(())
 }
 
 impl LocalTaskStore {
@@ -94,21 +187,36 @@ impl LocalTaskStore {
         summary: &str,
         settings: Value,
     ) -> Result<Value, TaskRuntimeError> {
-        self.propose_stand_in_settings_with_continuation(
-            user, device, role, summary, settings, None,
+        self.propose_stand_in_profile(
+            user,
+            device,
+            role,
+            summary,
+            StandInProfileDraft::Edit(settings),
+            None,
         )
     }
 
     /// Validate a scoped proposal and optional owner continuation without enabling its settings.
-    pub fn propose_stand_in_settings_with_continuation(
+    pub fn propose_stand_in_profile(
         &self,
         user: i64,
         device: &str,
         role: Option<&str>,
         summary: &str,
-        mut settings: Value,
+        draft: StandInProfileDraft,
         continuation: Option<Value>,
     ) -> Result<Value, TaskRuntimeError> {
+        if role.is_some()
+            && matches!(
+                &draft,
+                StandInProfileDraft::CreateRole { .. } | StandInProfileDraft::EditAndCreate(_)
+            )
+        {
+            return Err(TaskRuntimeError::Invalid(
+                "Only the default assistant can propose a new assistant".into(),
+            ));
+        }
         if continuation.as_ref().is_some_and(|owner| {
             owner["userId"] != user
                 || owner["deviceId"] != device
@@ -122,7 +230,6 @@ impl LocalTaskStore {
                 "Invalid proposal owner request".into(),
             ));
         }
-        super::personal_stand_in::migrate_personal_settings(&mut settings)?;
         if summary.trim().is_empty() || summary.len() > 4000 {
             return Err(TaskRuntimeError::Invalid(
                 "proposal summary is required".into(),
@@ -131,7 +238,7 @@ impl LocalTaskStore {
         let mut guard = self.connection()?;
         let connection = guard.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let previous = read_personal(&connection, user, device)?;
-        preserve_owner_choices(&previous, &mut settings, false);
+        let settings = draft.settings(&previous, device)?;
         if let Some(role) = role {
             let other_roles = |settings: &Value| {
                 settings["roles"].as_array().map(|rows| {
@@ -302,12 +409,12 @@ mod tests {
         let previous = store.personal_stand_in(7, "mac").unwrap();
         let owner = json!({"id":"owner-native","revision":1,"taskId":"stand-in-chat-7-primary","userId":7,"deviceId":"mac","roleId":null,"cancelled":false});
         let proposal = store
-            .propose_stand_in_settings_with_continuation(
+            .propose_stand_in_profile(
                 7,
                 "mac",
                 None,
                 "Resume current work",
-                previous.clone(),
+                StandInProfileDraft::Edit(previous.clone()),
                 Some(owner.clone()),
             )
             .unwrap();
@@ -370,6 +477,10 @@ mod tests {
         previous["roles"] = json!([crate::task_runtime::personal_stand_in::empty_role(
             "default", "mac"
         )]);
+        previous["primary"] = json!({
+            "enabled": true, "prompt": "Investigate engineering requests", "preferences": ""
+        });
+        previous["roles"][0]["name"] = json!("Cloud assistant");
         let previous = store.save_personal_stand_in(7, "mac", previous).unwrap();
         let mut settings = previous.clone();
         let mut role = settings["roles"][0].clone();
@@ -379,7 +490,7 @@ mod tests {
         role["collaboration"] = json!({"enabled":true,"allProjects":false,
             "projects":[{"id":"atlas","store":"local"}],"excludedProjects":[],"tags":[],
             "policy":{"automatic":true,"askBeforeAct":true,"immediate":true}});
-        settings["roles"].as_array_mut().unwrap().push(role);
+        settings["roles"].as_array_mut().unwrap().push(role.clone());
         let mut missing_device = settings.clone();
         missing_device
             .as_object_mut()
@@ -389,9 +500,59 @@ mod tests {
             .propose_stand_in_settings(7, "mac", None, "Add Atlas role", missing_device)
             .unwrap_err();
         assert!(error.to_string().contains("settings.executionDeviceId"));
-        let proposal = store
-            .propose_stand_in_settings(7, "mac", None, "Add Atlas role", settings.clone())
+        let mut mixed = settings.clone();
+        mixed["primary"]["prompt"] = json!("Reply to DingTalk mentions");
+        mixed["roles"] = json!([role.clone()]);
+        let error = store
+            .propose_stand_in_settings(7, "mac", None, "Add Atlas role", mixed.clone())
+            .unwrap_err();
+        assert!(error
+            .to_string()
+            .contains("must preserve existing settings"));
+        assert!(store.stand_in_proposal(7, None).unwrap().is_null());
+
+        let combined = store
+            .propose_stand_in_profile(
+                7,
+                "mac",
+                None,
+                "Replace the existing assistant and update the default assistant",
+                StandInProfileDraft::EditAndCreate(mixed),
+                None,
+            )
             .unwrap();
+        assert_eq!(combined["settings"]["roles"].as_array().unwrap().len(), 1);
+        assert_eq!(
+            combined["settings"]["primary"]["prompt"],
+            "Reply to DingTalk mentions"
+        );
+
+        let version = previous["version"].as_i64().unwrap();
+        assert!(matches!(
+            store.propose_stand_in_profile(
+                7,
+                "mac",
+                None,
+                "Add Atlas role",
+                StandInProfileDraft::CreateRole {
+                    version: version - 1,
+                    role: role.clone()
+                },
+                None
+            ),
+            Err(TaskRuntimeError::VersionConflict)
+        ));
+        let proposal = store
+            .propose_stand_in_profile(
+                7,
+                "mac",
+                None,
+                "Add Atlas role",
+                StandInProfileDraft::CreateRole { version, role },
+                None,
+            )
+            .unwrap();
+        assert_eq!(proposal["settings"], settings);
         assert_eq!(store.personal_stand_in(7, "mac").unwrap(), previous);
         let saved = store
             .resolve_stand_in_proposal(7, "mac", proposal["id"].as_str().unwrap(), true, None)
@@ -402,6 +563,8 @@ mod tests {
             saved["roles"][1]["taskPermissions"],
             json!({"permissionMode":"full-access"})
         );
+        assert_eq!(saved["primary"], previous["primary"]);
+        assert_eq!(saved["roles"][0]["name"], previous["roles"][0]["name"]);
         assert_eq!(
             saved["roles"][0]["collaboration"],
             previous["roles"][0]["collaboration"]
@@ -532,6 +695,43 @@ mod tests {
     }
 
     #[test]
+    fn role_proposals_clear_routine_delegation_grants_when_the_device_changes() {
+        let root = tempfile::tempdir().unwrap();
+        let store = LocalTaskStore::open(root.path().join("tasks.sqlite")).unwrap();
+        let mut settings = store.personal_stand_in(7, "mac").unwrap();
+        settings["roles"] = json!([
+            crate::task_runtime::personal_stand_in::empty_role("coordinator", "mac"),
+            crate::task_runtime::personal_stand_in::empty_role("review", "mac")
+        ]);
+        settings["roles"][0]["routineIssueDelegationRoles"] = json!(["review"]);
+        let saved = store.save_personal_stand_in(7, "mac", settings).unwrap();
+        let mut draft = saved.clone();
+        draft["roles"][0]["name"] = json!("Coordinator");
+        let proposal = store
+            .propose_stand_in_settings(7, "mac", None, "Rename role", draft)
+            .unwrap();
+        assert_eq!(
+            proposal["settings"]["roles"][0]["routineIssueDelegationRoles"],
+            json!(["review"])
+        );
+        let mut moved = proposal["settings"].clone();
+        moved["roles"][0]["executionDeviceId"] = json!("peer");
+        let applied = store
+            .resolve_stand_in_proposal(
+                7,
+                "mac",
+                proposal["id"].as_str().unwrap(),
+                true,
+                Some(moved),
+            )
+            .unwrap();
+        assert_eq!(applied["roles"][0]["executionDeviceId"], "peer");
+        assert!(applied["roles"][0]
+            .get("routineIssueDelegationRoles")
+            .is_none());
+    }
+
+    #[test]
     fn role_proposals_cannot_change_primary_preferences() {
         let root = tempfile::tempdir().unwrap();
         let store = LocalTaskStore::open(root.path().join("tasks.sqlite")).unwrap();
@@ -598,6 +798,7 @@ mod tests {
         });
         draft["roles"][0]["modelOptions"] = json!({"reasoningEffort": "high"});
         draft["roles"][0]["taskPermissions"] = json!({"permissionMode": "full-access"});
+        draft["roles"][0]["routineIssueDelegationRoles"] = json!(["review"]);
         draft["roles"][1]["workspace"] = json!({
             "projectKey": "local-worktree-repo",
             "executionMode": "git_worktree",
@@ -628,6 +829,9 @@ mod tests {
             json!({"reasoning": "high"})
         );
         assert!(applied["roles"][0].get("taskPermissions").is_none());
+        assert!(applied["roles"][0]
+            .get("routineIssueDelegationRoles")
+            .is_none());
         assert_eq!(
             applied["roles"][1]["workspace"],
             json!({"projectKey": "local-worktree-repo", "executionMode": "git_worktree", "branch": null})

@@ -1,7 +1,6 @@
-const RUNTIME_ARCHIVE_UNDO_DELAY_MS = 3000
+const RUNTIME_ARCHIVE_UNDO_DELAY_MS = 8_000
 
 interface PendingRuntimeTaskArchive {
-  token: object
   noticeOpen: boolean
   runArchive: () => void
   timerId: number
@@ -41,14 +40,12 @@ export function schedulePendingRuntimeTaskArchive(key: string, runArchive: () =>
   if (existing) {
     window.clearTimeout(existing.timerId)
   }
-  const token = {}
   const pending: PendingRuntimeTaskArchive = {
-    token,
     noticeOpen: true,
     runArchive,
     timerId: window.setTimeout(() => {
       const current = pendingRuntimeTaskArchives.get(key)
-      if (!current || current.token !== token) return
+      if (!current) return
       pendingRuntimeTaskArchives.delete(key)
       notifyPendingRuntimeTaskArchive(key)
       current.runArchive()

@@ -19,6 +19,7 @@ import { useCollaborationTemplateStore } from './templates/context'
 import { bulkIssueStatus } from './platform/bulkIssueStatus'
 import { runnerEnvironmentError } from './execution-environment/runnerEnvironmentError'
 import { BrowserTaskDrafts } from './issue-detail/BrowserTaskDrafts'
+import { issuePriorityLabels } from './issue-detail/issueEditorSupport'
 import { saveProjectBoardViews } from './project-board/saveProjectBoardViews'
 import { RuntimeConfigurationProvider } from './runtime-profile/RuntimeConfigurationProvider'
 import { useMemo } from 'react'
@@ -294,6 +295,7 @@ export function CollaborationApp({
         emptyLabel={options.emptyLabel ?? messages.noIssues}
         issueLabel={messages.issueTitle}
         statusLabel={messages.issueStatus}
+        priorityColumn={{ label: messages.issuePriority, values: issuePriorityLabels(translate) }}
         assignmentsLabel={messages.assignments}
         executionLabel={messages.executionStatus}
         updatedLabel={messages.updatedAt}

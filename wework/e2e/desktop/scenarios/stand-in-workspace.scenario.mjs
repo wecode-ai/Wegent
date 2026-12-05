@@ -477,6 +477,8 @@ export function createDesktopScenario({
         'Denied native review evidence must persist in the transcript'
       )
 
+      assert.ok(!JSON.stringify(audit).includes('SYNTHETIC_SOURCE_PRIVATE_DATA'))
+
       const skillDirectory = join(workspacePath, '.agents', 'skills', 'stand-in-catalog')
       await mkdir(skillDirectory, { recursive: true })
       try {
@@ -484,7 +486,9 @@ export function createDesktopScenario({
           join(skillDirectory, 'SKILL.md'),
           '---\nname: stand-in-catalog\ndescription: Verify the stand-in composer catalog.\n---\nInspect the current task.\n'
         )
-        await control.command('click', '[data-testid="workspace-tab-select-fixed-board"]')
+        await control.command('openWeworkScheme', 'body', {
+          value: `wework://boards/local/${encodeURIComponent(project.id)}`,
+        })
         await openProjectStandIn(control, `${CONTENT} [data-testid="stand-in-open"]`, {
           connect: true,
         })

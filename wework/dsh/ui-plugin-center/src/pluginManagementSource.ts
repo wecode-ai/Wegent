@@ -28,7 +28,10 @@ import {
   subscribePluginMarketplaceCache,
   setPluginMarketplaceCache,
 } from '@/features/plugins/pluginMarketplaceCache'
-import { getKnownLocalExecutorDeviceId } from '@/desktop/localExecutor'
+import {
+  getInitializedBundledPluginMarketplace,
+  getKnownLocalExecutorDeviceId,
+} from '@/desktop/localExecutor'
 import { marketplaceItemCanRetryPluginUpdate } from '@/features/plugins/pluginAutoUpdate'
 import { currentDeviceInstallation } from '@/components/plugins/workspace/marketplaceWorkspaceHelpers'
 import { notifyLocalPluginSkillsChanged } from '@/features/plugins/pluginTrial'
@@ -39,6 +42,10 @@ import { trackPluginEvent as track } from '@/telemetry/businessEvents'
 import { installedPluginTelemetryIdentity } from '@/telemetry/pluginIdentity'
 import { observeOperation } from '@/telemetry/observeOperation'
 import { toInstalledPluginItem } from '@/components/plugins/installedPluginPresentation'
+import {
+  installedPluginPresentationSource,
+  orderPluginsByPresentationSource,
+} from '@/components/plugins/pluginSourcePresentation'
 import type { InstalledPluginItem } from '@/components/plugins/PluginManagementRows'
 import type { PluginOperationNoticeState } from './PluginOperationNotice'
 import {
@@ -193,24 +200,34 @@ export function createPluginManagementSource({
     return translate
   }
   let presentedBase: InstalledPlugin[] | null = null
+  let presentedBundledDeclaration: ReturnType<typeof getInitializedBundledPluginMarketplace> = null
   let presentedInstalled: InstalledPluginItem[] = []
   let overlayRevision = 0
   let presentedRevision = -1
   const getSnapshot = () => {
     if (projection) return projection
     const rawInstalled = inventory?.installedPlugins ?? null
-    if (rawInstalled !== presentedBase || overlayRevision !== presentedRevision) {
+    const bundledDeclaration = getInitializedBundledPluginMarketplace()
+    if (
+      rawInstalled !== presentedBase ||
+      overlayRevision !== presentedRevision ||
+      bundledDeclaration !== presentedBundledDeclaration
+    ) {
       presentedBase = rawInstalled
+      presentedBundledDeclaration = bundledDeclaration
       presentedRevision = overlayRevision
-      presentedInstalled = (rawInstalled ?? []).map(raw => {
-        const baseItem = toInstalledPluginItem(raw)
-        let plugin = raw
-        for (const overlay of overlays.values()) {
-          if (overlay.id !== String(baseItem.id)) continue
-          plugin = { ...plugin, spec: { ...plugin.spec, enabled: overlay.enabled } }
-        }
-        return plugin === raw ? baseItem : toInstalledPluginItem(plugin)
-      })
+      presentedInstalled = orderPluginsByPresentationSource(
+        (rawInstalled ?? []).map(raw => {
+          const baseItem = toInstalledPluginItem(raw)
+          let plugin = raw
+          for (const overlay of overlays.values()) {
+            if (overlay.id !== String(baseItem.id)) continue
+            plugin = { ...plugin, spec: { ...plugin.spec, enabled: overlay.enabled } }
+          }
+          return plugin === raw ? baseItem : toInstalledPluginItem(plugin)
+        }),
+        installedPluginPresentationSource
+      )
     }
     const installedPlugins = presentedInstalled
     projection = {

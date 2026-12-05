@@ -154,6 +154,8 @@ Wework Composer 为本地 Codex 任务提供三种权限模式，并把选择保
 
 高危命令的处理方式保存在任务的 `modelSelection.options.commandApproval`。默认使用 Codex 原生 `auto_review` 审核高危命令。自动执行只会单次批准 Codex 风险检测产生的命令请求，规则限制和额外授权请求仍由原有审批策略处理。
 
+桌面共享 Codex 会话由 Executor 的通知路由统一处理命令审批，覆盖主线程、原生子代理和 Goal 续跑。审批回复绑定到发出请求的 Codex 进程和具体请求。
+
 Wework 的 Claude Code 普通对话通过非交互子进程运行，无法展示或完成 Claude CLI 自带的审批提示。因此，Claude Code 设置中的 `default` 在这条执行路径上会映射为 `bypassPermissions`；用户明确选择的 `acceptEdits`、`plan`、`auto` 或 `bypassPermissions` 仍会原样传递。交互式本地终端不经过这项映射。
 
 Codex app-server 的 `item/commandExecution/requestApproval`、`item/fileChange/requestApproval` 和 `item/permissions/requestApproval` 请求会映射为 Wework 的 `request_user_input` 卡片。卡片保持 `availableDecisions` 的顺序，只展示协议实际提供的决定，并使用稳定协议值回传。Executor 支持单次批准 `accept`、会话批准 `acceptForSession`、命令规则 `acceptWithExecpolicyAmendment`、网络 host 规则 `applyNetworkPolicyAmendment`、拒绝 `decline` 和停止 `cancel`；结构化规则直接使用 Codex 请求携带的 amendment，缺失或不匹配时安全拒绝，不会根据显示文本自行扩大授权。权限请求可以按 turn 或 session scope 授权，也可以在当前 turn 启用 `strictAutoReview`，逐一审查之后的命令；拒绝时不授予任何额外权限。
@@ -193,6 +195,22 @@ Wework 会把当前模型类别写入本地运行时请求。Codex 官方模型�
 未被用户选择的插件不会自动注入普通对话。已安装插件只是让 Codex app-server 能发现其 skill/app；是否启用仍由 Codex app-server 的插件状态和用户在对话中的选择共同决定。
 
 从插件详情或市场列表点击“在对话中试用”时，Wework 会按 Codex 协议写入单条 plugin mention，而不是同时写入 plugin 和 skill 两条 mention。试用内容会进入新对话草稿，相关模板会显示在输入框上方；用户发送后，消息气泡继续把 `plugin://` mention 渲染成 badge，避免把协议字符串作为普通文本展示。
+
+### 内置联网搜索成功链路回归
+
+内置联网搜索的**协议集成 E2E**复用现有 `builtin-web-search` 桌面 checkpoint。完成现有桌面 E2E 的依赖和应用构建准备后，在仓库根目录运行：
+
+```bash
+pnpm --filter wework e2e:desktop --segment builtin-web-search
+```
+
+[场景实现](../../../../wework/e2e/desktop/scenarios/builtin-web-search.scenario.mjs)覆盖配置检查、未配置服务的失败、成功搜索和继续对话四个阶段。[搜索 API fixture](../../../../wework/e2e/desktop/modules/search-api-fixture.mjs)复用现有 `DesktopE2EServer` 的 loopback HTTP 路由，返回符合 SearXNG JSON 协议的测试响应。这个用例模拟搜索 API 和模型服务；Electron、Codex、生产 MCP 工具、HTTP 传输、搜索结果规范化、模型上下文传递及桌面 UI 均执行真实流程。
+
+模型 fixture 在 MCP 调用前确认上下文不含测试响应中的唯一摘要和来源 URL；收到后续模型请求时，读取实际 MCP output，校验查询词、provider、检索时间与预期结果，再从返回的标题、摘要和 URL 生成助手回答。场景等待这些内容和来源链接在助手正文中显示，并检查成功搜索及后续消息继续使用原任务和 Codex thread。
+
+测试沿用既有 checkpoint、HTTP server 和 CI 分片，不新增搜索服务进程、搜索引擎或镜像下载，也不需要外部服务地址或凭据。测试配置写入本次隔离 HOME 的默认配置路径，结束后只清理本次创建的配置。实际通过情况以本次执行和 CI 证据为准。
+
+这条协议集成 E2E 验证桌面到搜索 API 的协议链路；**真实 SearXNG 部署的兼容性、鉴权、可用性和搜索结果质量仍未验证**。
 
 ## Backend 市场与上传
 

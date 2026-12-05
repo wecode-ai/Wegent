@@ -1,9 +1,14 @@
 //! Recipient-owned durable Issue wakeups are independent of human notifications.
-use brz_mysql::{FromMysqlRow, Json, MysqlResult, MysqlTransaction};
+use brz_mysql::{
+    FromMysqlRow, Json, MysqlIsolationLevel, MysqlResult, MysqlTransaction, MysqlTransactionOptions,
+};
 use serde::Deserialize;
 use serde_json::{Value, json};
+use wegent_backend_persistence::mysql_query::MysqlQuery;
 
-use crate::{http_compat::FastApiError, state::AppState};
+use crate::{
+    http_compat::FastApiError, stand_in_comment_events::CommentEventRequest, state::AppState,
+};
 
 #[cfg(test)]
 #[path = "stand_in_issue_events_mention_tests.rs"]
@@ -143,15 +148,23 @@ async fn list_stand_in_issue_events(
             json!([{"loc":["query","after"],"type":"greater_than_equal","msg":"after must be non-negative"}]),
         ));
     }
-    let rows = state
-        .mysql
-        .fetch_all(&events_sql(i64::from(user.id), query.after), ())
+    read_inbox_on(&mut &state.mysql, user.id, query.after)
         .await
         .map_err(|error| {
             tracing::error!(%error, "Stand-in Issue event read failed");
             FastApiError::internal()
-        })?;
-    let result = page(rows, query.after);
+        })
+}
+
+async fn read_inbox_on(
+    query: &mut impl MysqlQuery,
+    user_id: i32,
+    after: i64,
+) -> MysqlResult<Value> {
+    let rows = query
+        .fetch_all(events_sql(i64::from(user_id), after), ())
+        .await?;
+    let result = page(rows, after);
     if let Some(events) = result["events"]
         .as_array()
         .filter(|events| !events.is_empty())
@@ -168,20 +181,108 @@ async fn list_stand_in_issue_events(
                 })
             })
             .collect::<Vec<_>>();
-        tracing::info!(user_id = user.id, after = query.after, cursor = %result["cursor"], events = %json!(identities), "Stand-in Issue event page served");
+        tracing::info!(user_id, after, cursor = %result["cursor"], events = %json!(identities), "Stand-in Issue event page served");
     } else {
-        tracing::debug!(
-            user_id = user.id,
-            after = query.after,
-            "Stand-in Issue event page empty"
-        );
+        tracing::debug!(user_id, after, "Stand-in Issue event page empty");
     }
     Ok(result)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct EventPoll {
+    after: Option<i64>,
+    comments: CommentEventRequest,
+}
+
+async fn poll_on(
+    query: &mut impl MysqlQuery,
+    user_id: i32,
+    body: &EventPoll,
+) -> MysqlResult<Value> {
+    let mut result = if let Some(after) = body.after {
+        read_inbox_on(query, user_id, after).await?
+    } else {
+        json!({})
+    };
+    match crate::stand_in_comment_events::query_on(query, user_id, &body.comments).await {
+        Ok(comments) => result["comments"] = comments,
+        Err(error) if body.after.is_some() => {
+            // A comment read failure must not advance its cursor or discard a
+            // valid page already read from the recipient's durable inbox.
+            tracing::error!(%error, "Issue comment feed failed during inbox poll");
+            #[cfg(test)]
+            eprintln!("Issue comment feed failed during inbox poll: {error}");
+            result["commentsError"] = json!("comment_query_failed");
+        }
+        Err(error) => return Err(error),
+    }
+    Ok(result)
+}
+
+#[brz_http_server::post("/api/v1/stand-in-issue-events")]
+async fn poll_stand_in_issue_events(
+    #[inject(state)] state: &AppState,
+    #[auth] user: crate::auth::SessionUser,
+    body: EventPoll,
+) -> Result<Value, FastApiError> {
+    if body.after.is_some_and(|after| after < 0) {
+        return Err(FastApiError::validation(
+            json!([{"loc":["body","after"],"type":"greater_than_equal","msg":"after must be non-negative"}]),
+        ));
+    }
+    if !body.comments.valid() {
+        return Err(FastApiError::validation(
+            json!([{"loc":["body","comments"],"msg":"Invalid comment event sources or limit","type":"value_error"}]),
+        ));
+    }
+    let result = if body.comments.is_empty() {
+        // The legacy path has exactly one indexed inbox read. Empty comment
+        // requests likewise need no transaction or extra queries.
+        poll_on(&mut &state.mysql, user.id, &body).await
+    } else {
+        state
+            .mysql
+            .with_transaction_options(
+                MysqlTransactionOptions::default()
+                    .with_isolation_level(MysqlIsolationLevel::RepeatableRead),
+                async |mut tx| poll_on(&mut tx, user.id, &body).await,
+            )
+            .await
+    };
+    result.map_err(|error| {
+        tracing::error!(%error, "Stand-in Issue event poll failed");
+        #[cfg(test)]
+        eprintln!("Stand-in Issue event poll failed: {error}");
+        FastApiError::internal()
+    })
+}
+
+#[cfg(test)]
+pub(crate) async fn test_poll(
+    state: &AppState,
+    user: crate::auth::SessionUser,
+    body: Value,
+) -> Result<Value, FastApiError> {
+    poll_stand_in_issue_events(state, user, serde_json::from_value(body).unwrap()).await
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn both_poll_methods_use_the_existing_rust_route() {
+        let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../config/routes.toml");
+        let table =
+            crate::RouteTable::compile(crate::hybrid::load_routes_config(&file).unwrap()).unwrap();
+        assert!(table.matches(&http::Method::GET, "/api/v1/stand-in-issue-events"));
+        assert!(table.matches(&http::Method::POST, "/api/v1/stand-in-issue-events"));
+        assert!(!table.matches(
+            &http::Method::POST,
+            "/api/v1/stand-in-issue-comment-events/query"
+        ));
+    }
 
     #[test]
     fn recipient_and_sequence_are_exact_and_bounded() {

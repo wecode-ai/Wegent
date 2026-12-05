@@ -17,8 +17,15 @@ pub(super) fn mcp_thread_configuration(params: &Value) -> Map<String, Value> {
 pub(super) fn thread_context_configuration(params: &Value) -> Map<String, Value> {
     use sha2::{Digest, Sha256};
     let mut configuration = mcp_thread_configuration(params);
+    configuration.extend(
+        params["config"]
+            .as_object()
+            .into_iter()
+            .flatten()
+            .filter(|(key, _)| key.starts_with("agents."))
+            .map(|(key, value)| (key.clone(), value.clone())),
+    );
     for key in [
-        "agents.enabled",
         "features.multi_agent",
         "features.multi_agent_v2",
         "features.multi_agent_v2.root_agent_usage_hint_text",
@@ -378,6 +385,42 @@ mod tests {
                 None
             );
             loaded["config"][key] = json!(false);
+        }
+    }
+
+    #[test]
+    fn coordinate_role_changes_reload_the_same_native_thread() {
+        let config_key = "agents.reviewer.config_file";
+        let mut params = json!({
+            "threadId": "thread-1",
+            "developerInstructions": "Team roles: reviewer",
+            "config": { (config_key): "/roles/original.toml" },
+        });
+        let loaded = thread_context_configuration(&params);
+        let request = ExecutionRequest::default();
+        for (file, expected) in [
+            (Some("/roles/original.toml"), None),
+            (Some("/roles/updated.toml"), Some("thread-1")),
+            (None, Some("thread-1")),
+        ] {
+            let config = params["config"].as_object_mut().unwrap();
+            if let Some(file) = file {
+                config.insert(config_key.into(), json!(file));
+            } else {
+                config.remove(config_key);
+            }
+            let plan = CodexThreadPlan {
+                start: CodexThreadStart::Request {
+                    operation: "thread/resume",
+                    params: params.clone(),
+                },
+                resume_requested: true,
+                fork_requested: false,
+            };
+            assert_eq!(
+                config_reload_resume_thread_id(&plan, &request, Some(&loaded)),
+                expected
+            );
         }
     }
 

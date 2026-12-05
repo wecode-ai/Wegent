@@ -106,6 +106,27 @@ describe('PermissionModeSelector', () => {
     expect(onCommandApprovalChange).not.toHaveBeenCalled()
   })
 
+  test('reconfirming full access can apply the assistant approval default', async () => {
+    const user = userEvent.setup()
+    const onChange = vi.fn()
+    render(
+      <PermissionModeSelector
+        value="full-access"
+        commandApproval="manual"
+        defaultFullAccessCommandApproval="automatic"
+        onChange={onChange}
+        onCommandApprovalChange={vi.fn()}
+      />
+    )
+
+    await user.click(screen.getByTestId('permission-mode-menu-button'))
+    await user.click(screen.getByTestId('permission-mode-full-access'))
+    expect(screen.getByTestId('command-approval-confirm-option-automatic')).toBeChecked()
+    expect(onChange).not.toHaveBeenCalled()
+    await user.click(screen.getByTestId('full-access-confirm-submit'))
+    expect(onChange).toHaveBeenCalledWith('full-access', 'automatic')
+  })
+
   test('allows changing the approval choice inside the automatic execution confirmation', async () => {
     const user = userEvent.setup()
     const onCommandApprovalChange = vi.fn()

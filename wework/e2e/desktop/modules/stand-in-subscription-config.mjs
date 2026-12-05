@@ -98,7 +98,7 @@ export function createSubscriptionConfigRegression() {
         })
       )
       configPath = join(codexHome, 'config.toml')
-      const config = await readFile(configPath, 'utf8')
+      const config = (await readFile(configPath, 'utf8')).replace(/^chatgpt_base_url = .*\n/m, '')
       await writeFile(
         configPath,
         `openai_base_url = "${control.url}/backend-api/codex"\nchatgpt_base_url = "${bootstrap}"\n${config}`

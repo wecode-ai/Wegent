@@ -4,7 +4,11 @@ import {
   WORKSPACE_ACTIVITY_ROW_CLASS,
   WorkspaceActivityRowContent,
 } from '@/components/chat/WorkspaceActivityRowContent'
-import { standInState } from '@/features/notifications/standInNotifications'
+import {
+  standInIndependentIssueOrigin,
+  standInOrigin,
+  standInState,
+} from '@/features/notifications/standInNotifications'
 import type { RuntimeTaskReminderItem } from '@/features/workbench/runtimeTaskReminders'
 import { useTranslation } from '@/hooks/useTranslation'
 import type { RuntimeTaskAddress } from '@/types/api'
@@ -34,6 +38,11 @@ export function StandInSidebarTaskList({
     tasks?.items.map(item => {
       const work = inboxByTask.get(item.task.taskId)
       const archived = item.task.status === 'archived'
+      const source = standInIndependentIssueOrigin(item)
+        ? t('independentIssues.independent')
+        : standInOrigin(item)
+          ? item.projectName
+          : undefined
       const status = archived
         ? t('workbench.settings_category_archived')
         : work && work.status !== 'sent'
@@ -62,6 +71,7 @@ export function StandInSidebarTaskList({
               }
               title={item.task.title}
               status={status}
+              detail={source}
             />
             <ChevronRight aria-hidden="true" className="size-4 shrink-0 text-text-muted" />
           </Button>

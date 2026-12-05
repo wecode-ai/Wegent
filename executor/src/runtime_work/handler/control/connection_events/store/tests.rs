@@ -16,16 +16,89 @@ fn due_observations_keep_temporary_provider_task_scopes() {
                     json!({"task_id":task,"observation_id":source,"status":"armed"});
             }
         }
+        for (source, user, status, expires) in [
+            ("inquiry", json!(7), "waiting", 101),
+            ("shared", json!(7), "waiting", 101),
+            ("foreign", json!(8), "waiting", 101),
+            ("malformed", json!(true), "waiting", 101),
+            ("expired", json!(7), "waiting", 100),
+            ("closed", json!(7), "closed", 101),
+            ("later", json!(7), "waiting", 101),
+        ] {
+            state["inquiries"][source] = json!({"observation_id":source,"task_id":"inquiry-task","user_id":user,"status":status,"expires_at":expires});
+        }
         Ok(())
     })
     .unwrap();
     assert_eq!(
-        due_local_observations(&path, 100).unwrap(),
+        due_local_observations(&path, 100, |user| user == 7).unwrap(),
+        std::collections::BTreeSet::from([
+            ("inquiry".into(), None),
+            ("shared".into(), None),
+            ("temporary".into(), Some("first".into())),
+            ("temporary".into(), Some("second".into())),
+        ])
+    );
+    assert_eq!(
+        due_local_observations(&path, 100, |_| false).unwrap(),
         std::collections::BTreeSet::from([
             ("shared".into(), None),
             ("temporary".into(), Some("first".into())),
             ("temporary".into(), Some("second".into())),
         ])
+    );
+    assert_eq!(
+        due_local_observations(&path, 100, |_| true).unwrap().len(),
+        5
+    );
+}
+
+#[test]
+fn inquiry_polling_skips_terminal_history_until_expiry() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("events.sqlite");
+    let now = now_ms();
+    update(&path, Scope::All, |state| {
+        for (id, status, expires) in [
+            ("waiting", "waiting", Some(now + 60_000)),
+            ("recovering", "recovered", Some(now + 60_000)),
+            ("receipting", "receipting", Some(now + 60_000)),
+            ("closed", "closed", Some(now + 60_000)),
+            ("expired", "closed", Some(now - 1)),
+            ("missing-expiry", "unknown", None),
+        ] {
+            state["inquiries"][id] = json!({"status":status,"expires_at":expires});
+        }
+        state["inquiries"]["retired"] =
+            json!({"status":"closed","expires_at":now-1,"retired_at":now});
+        state["operations"]["unrelated"] = json!({"status":"armed"});
+        Ok(())
+    })
+    .unwrap();
+    let selected = |maintenance| {
+        read(&path, Scope::InquiryPolling(maintenance), |state| {
+            assert!(state["operations"].as_object().unwrap().is_empty());
+            let mut ids = state["inquiries"]
+                .as_object()
+                .unwrap()
+                .keys()
+                .cloned()
+                .collect::<Vec<_>>();
+            ids.sort_unstable();
+            Ok(ids)
+        })
+        .unwrap()
+    };
+    assert_eq!(selected(false), ["recovering", "waiting"]);
+    assert_eq!(
+        selected(true),
+        [
+            "expired",
+            "missing-expiry",
+            "receipting",
+            "recovering",
+            "waiting"
+        ]
     );
 }
 

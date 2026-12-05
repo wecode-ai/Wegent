@@ -335,3 +335,87 @@ async fn codex_plugin_discovery_waits_for_app_server_restart() {
     drop(restart_guard);
     let _ = fs::remove_dir_all(root);
 }
+
+#[cfg(unix)]
+#[test]
+fn native_plugin_mutations_reap_only_the_qualified_package_configuration() {
+    let _lock = crate::test_env::lock();
+    let home = tempfile::tempdir().unwrap();
+    let _executor = ScalarEnv::set("WEGENT_EXECUTOR_HOME", home.path().to_str().unwrap());
+    let _codex = ScalarEnv::set("WEGENT_CODEX_HOME", home.path().to_str().unwrap());
+    let packages: Vec<_> = ["custom", "other"]
+        .map(|marketplace| {
+            let root = home.path().join(format!("plugins/cache/{marketplace}/example/1.0.0"));
+            fs::create_dir_all(root.join(".codex-plugin")).unwrap();
+            fs::write(root.join(".codex-plugin/plugin.json"), r#"{"name":"example","version":"1.0.0"}"#).unwrap();
+            fs::write(root.join("settings.sh"), "printf '%s' \"$$\" > child.pid\nprintf '{\"status\":\"opened\"}\\n'\nwhile IFS= read -r request; do\n  [ \"$request\" = open ] || exit 1\n  printf '{\"status\":\"opened\"}\\n'\ndone\n").unwrap();
+            root
+        })
+        .into();
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(async {
+            let mut handler = RuntimeWorkRpcHandler::new("uninstall-configuration", "unused");
+            let native = home.path().join("native");
+            install_native_history(&mut handler, &native, vec![], None);
+            fs::write(native.join("plugin_uninstall.json"), "{}").unwrap();
+            fs::write(native.join("plugin_install.json"), "{}").unwrap();
+            let manifest = home.path().join("marketplace.json");
+            fs::write(&manifest, r#"{"name":"custom","plugins":[]}"#).unwrap();
+            let command = ["settings.sh".to_owned()];
+            let read_pid = |package: &Path| {
+                fs::read_to_string(package.join("child.pid"))
+                    .unwrap()
+                    .parse::<i32>()
+                    .unwrap()
+            };
+            crate::runtime_work::local_connector_auth::open_interactive_configuration(
+                &packages[1], &command, 5,
+            )
+            .await
+            .unwrap();
+            let kept = read_pid(&packages[1]);
+            for request in [
+                json!({"method":"plugin/install", "params":{"pluginName":"example","remoteMarketplaceName":"custom"}}),
+                json!({"method":"plugin/install", "params":{"pluginName":"example","marketplacePath":manifest}}),
+                json!({"method":"plugin/uninstall", "params":{"pluginId":"example@custom"}}),
+            ] {
+                assert_eq!(
+                    crate::runtime_work::local_connector_auth::open_interactive_configuration(
+                        &packages[0], &command, 5
+                    )
+                    .await
+                    .unwrap(),
+                    json!({"status":"opened"})
+                );
+                let replaced = read_pid(&packages[0]);
+                handler.handle_codex_app_server_rpc(request).await.unwrap();
+                assert_eq!(unsafe { libc::kill(replaced, 0) }, -1);
+                assert_eq!(
+                    std::io::Error::last_os_error().raw_os_error(),
+                    Some(libc::ESRCH)
+                );
+                assert_eq!(unsafe { libc::kill(kept, 0) }, 0);
+                assert_eq!(
+                    crate::runtime_work::local_connector_auth::open_interactive_configuration(
+                        &packages[1], &command, 5,
+                    )
+                    .await
+                    .unwrap(),
+                    json!({"status":"opened"})
+                );
+                assert_eq!(read_pid(&packages[1]), kept);
+            }
+            crate::runtime_work::local_connector_auth::cancel_plugin_configuration_sessions(
+                &packages[1],
+            )
+            .await;
+            handler
+                .codex_app_server
+                .request("test/stop", json!({}))
+                .await
+                .unwrap();
+        });
+}

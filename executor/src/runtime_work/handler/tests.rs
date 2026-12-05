@@ -602,7 +602,10 @@ async fn cancel_timeout_defers_same_session_until_execution_exits() {
     cancel_rx
         .try_recv()
         .expect("stop request should reach the worker");
-    handler.submit_continuation(first, false).await.unwrap();
+    handler
+        .submit_continuation(first, super::turns::StandInPermissionSource::SourcePolicy)
+        .await
+        .unwrap();
     assert!(handler.is_queued_local_task("task-1"));
     assert!(handler
         .turn_scheduler
@@ -907,7 +910,7 @@ async fn automatic_prune_removes_old_archived_worktree_and_preserves_snapshot() 
 
     let batch = handler
         .worktrees
-        .prune_auto_batch(&handler.store.list_task_summaries(true))
+        .prune_auto_batch(&handler.store.list_task_summaries(true), &handler.store)
         .expect("automatic prune batch should succeed");
 
     assert_eq!(batch.removed.len(), 1);

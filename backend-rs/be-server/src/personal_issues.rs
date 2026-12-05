@@ -914,6 +914,8 @@ struct CommentInput {
     body: String,
     #[serde(default)]
     mentioned_user_ids: Vec<i32>,
+    #[serde(default)]
+    reply_to_comment_id: Option<String>,
 }
 
 #[brz_http_server::get("/api/v1/personal-issues/:issue_id/comments")]
@@ -963,7 +965,6 @@ async fn comment(
     let id = identifier()?;
     let actor = user.0.id;
     let mut recipients = body.mentioned_user_ids;
-    recipients.retain(|id| *id != actor);
     recipients.sort_unstable();
     recipients.dedup();
     let outcome =
@@ -982,13 +983,28 @@ async fn comment(
             let issue = locked_issue_node(tx, issue_id).await?;
             let actor_id = actor.to_string();
             let (sender_type, sender_name) = issue_message_sender(&row, &actor_id, None);
-            let message = issue_message(
+            let mut message = issue_message(
                 &row,
                 &id,
                 (&actor_id, sender_type, &sender_name),
                 body.body.trim(),
                 None,
             );
+            message.metadata["mentions"] = json!(recipients.iter().map(|recipient| json!({
+                "type":"user", "id":recipient.to_string(),
+                "label":row.people.0.get(&recipient.to_string()).cloned().unwrap_or_else(|| format!("#{recipient}"))
+            })).collect::<Vec<_>>());
+            let reply_root: String;
+            if let Some(parent_id) = body.reply_to_comment_id.as_deref() {
+                let parent: Option<(String,)> = tx.fetch_optional(
+                    "SELECT COALESCE(NULLIF(thread_root_message_id,''),message_id) FROM project_chat_messages WHERE message_id=? AND project_id='' AND task_id=? AND status='completed' AND (deleted_at IS NULL OR deleted_at IN ('1970-01-01 00:00:00','1970-01-01 00:00:01'))",
+                    (parent_id, issue_id),
+                ).await?;
+                let Some((root,)) = parent else { return Ok(Err(Admission::Missing)); };
+                reply_root = root;
+                message.reply_to_message_id = parent_id;
+                message.thread_root_message_id = &reply_root;
+            }
             let recipients: Vec<i64> = recipients.iter().copied().map(i64::from).collect();
             let (_, notices) = publish_comment_on(
                 tx,
@@ -1014,42 +1030,48 @@ async fn comment(
     Ok(json!({"id":id}))
 }
 
+struct IssueAssistantIdentity<'a> {
+    name: &'a str,
+    role: &'a str,
+    device: &'a str,
+    task: &'a str,
+    binding: &'a str,
+}
+
 async fn write_comment(
     tx: &mut impl MysqlTransaction,
-    id: &str,
+    message_id: &str,
     issue: &Issue,
     author_id: i32,
     body: &str,
-    assistant_name: Option<&str>,
+    assistant: IssueAssistantIdentity<'_>,
 ) -> brz_mysql::MysqlResult<()> {
-    insert_issue_message(tx, issue, id, author_id, body, assistant_name).await?;
+    let sender_id = author_id.to_string();
+    let (sender_type, sender_name) = issue_message_sender(issue, &sender_id, Some(assistant.name));
+    let mut message = issue_message(
+        issue,
+        message_id,
+        (&sender_id, sender_type, &sender_name),
+        body,
+        Some(assistant.name),
+    );
+    message.metadata["stand_in"] = json!({
+        "user_id":author_id, "role_id":assistant.role,
+        "device_id":assistant.device, "task_id":assistant.task, "binding_id":assistant.binding,
+    });
+    insert_message_on(tx, &message).await?;
+    crate::stand_in_comment_events::enqueue_comment_on(
+        tx,
+        "",
+        &issue.id,
+        message_id,
+        message.sender_type,
+        &message.metadata,
+    )
+    .await?;
     tx.execute(
         format!("UPDATE loop_items SET updated_at={DATABASE_NOW_SQL},version=version+1 WHERE id=?"),
         (issue.id.as_str(),),
-    )
-    .await?;
-    Ok(())
-}
-
-async fn insert_issue_message(
-    tx: &mut impl MysqlTransaction,
-    issue: &Issue,
-    message_id: &str,
-    author_id: i32,
-    content: &str,
-    assistant_name: Option<&str>,
-) -> brz_mysql::MysqlResult<()> {
-    let sender_id = author_id.to_string();
-    let (sender_type, sender_name) = issue_message_sender(issue, &sender_id, assistant_name);
-    insert_message_on(
-        tx,
-        &issue_message(
-            issue,
-            message_id,
-            (&sender_id, sender_type, &sender_name),
-            content,
-            assistant_name,
-        ),
     )
     .await?;
     Ok(())

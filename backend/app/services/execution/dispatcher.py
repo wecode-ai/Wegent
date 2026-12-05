@@ -800,10 +800,29 @@ class ExecutionDispatcher:
         # Lazy import OpenAI SDK for memory optimization
         from openai import AsyncOpenAI
 
+        binding_headers = None
+        if request.is_subscription:
+            from app.core.security import create_access_token
+
+            # Use the same purpose-bound grant as Rust cloud conversation dispatch.
+            binding_token = create_access_token(
+                {
+                    "type": "executor_binding",
+                    "task_id": request.task_id,
+                    "subtask_id": request.subtask_id,
+                    "user_id": request.user_id,
+                },
+                expires_delta=24 * 60,
+            )
+            binding_headers = {
+                "Authorization": f"WegentExecutorBinding {binding_token}"
+            }
+
         # Create OpenAI client pointing to executor-manager
         async with AsyncOpenAI(
             base_url=base_url,
             api_key="dummy",  # Not used by executor_manager but required by client
+            default_headers=binding_headers,
             timeout=300.0,
             max_retries=0,  # Queue submission is not idempotent; never replay it.
         ) as client:

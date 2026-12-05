@@ -344,7 +344,7 @@ fn marketplace_cache_root(home: &Path) -> PathBuf {
 pub(super) async fn check_marketplace_write(
     method: &str,
     params: &Value,
-) -> Result<(), AppIpcError> {
+) -> Result<Option<String>, AppIpcError> {
     check_marketplace_write_at(&crate::agents::wework_codex_home(), method, params).await
 }
 
@@ -352,7 +352,7 @@ async fn check_marketplace_write_at(
     home: &Path,
     method: &str,
     params: &Value,
-) -> Result<(), AppIpcError> {
+) -> Result<Option<String>, AppIpcError> {
     if !matches!(
         method,
         "plugin/install"
@@ -361,31 +361,27 @@ async fn check_marketplace_write_at(
             | "marketplace/upgrade"
             | "config/value/write"
     ) {
-        return Ok(());
+        return Ok(None);
     }
     let mut cleaning = local_connector_auth::MarketplaceRemoval::cleaning_marketplaces(home);
-    if cleaning.is_empty() {
-        return Ok(());
-    }
     let mut install_marketplace = None;
     if method == "plugin/install" {
         if let Some(path) = string_field(params, "marketplacePath") {
-            let name = read_install_marketplace_name(PathBuf::from(path)).await;
-            // A cancelled removal can release its protection during the bounded read.
+            install_marketplace = Some(read_install_marketplace_name(PathBuf::from(path)).await?);
             cleaning = local_connector_auth::MarketplaceRemoval::cleaning_marketplaces(home);
-            if cleaning.is_empty() {
-                return Ok(());
-            }
-            install_marketplace = Some(name?);
+        } else {
+            install_marketplace = string_field(params, "remoteMarketplaceName");
         }
     }
-    if marketplace_write_conflicts(method, params, install_marketplace.as_deref(), &cleaning) {
+    if !cleaning.is_empty()
+        && marketplace_write_conflicts(method, params, install_marketplace.as_deref(), &cleaning)
+    {
         return Err(AppIpcError::new(
             "marketplace_removal_in_progress",
             "The plugin marketplace is being removed",
         ));
     }
-    Ok(())
+    Ok(install_marketplace)
 }
 
 fn marketplace_write_conflicts(
@@ -984,9 +980,15 @@ mod tests {
             release_tx.send(()).unwrap();
             occupied.await.unwrap();
             tokio::time::resume();
-            check_marketplace_write_at(home_path, "plugin/install", &params)
-                .await
-                .unwrap();
+            let healthy = home_path.join("healthy-marketplace.json");
+            fs::write(&healthy, r#"{"name":"other","plugins":[]}"#).unwrap();
+            check_marketplace_write_at(
+                home_path,
+                "plugin/install",
+                &json!({"marketplacePath":healthy}),
+            )
+            .await
+            .unwrap();
         });
     }
 

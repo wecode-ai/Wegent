@@ -164,6 +164,7 @@ async fn build_member(
         system_prompt: &system_prompt,
         mcp_servers: ghost_mcp_servers(&ghost),
         plugins: ghost.plugins.clone(),
+        exclusive_resources: &ghost.exclusive_resources,
         skills: ghost.skills.iter().cloned().map(Value::String).collect(),
         skill_refs: Value::Object(ghost.skill_refs.clone()),
         preload_skills: if ghost.skills.is_empty() {

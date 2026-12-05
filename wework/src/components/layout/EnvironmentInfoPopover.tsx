@@ -30,7 +30,8 @@ import { TaskSupervisorStatusButton } from './TaskSupervisorControl'
 import type { PaneTranscript } from './workbenchPaneConversationPresentation'
 
 const EMPTY_MESSAGES: readonly WorkbenchMessage[] = []
-const readEmptyMessages = () => EMPTY_MESSAGES
+const EMPTY_OUTPUTS = buildConversationOutputs(EMPTY_MESSAGES)
+const readEmptyOutputs = () => EMPTY_OUTPUTS
 const ignoreTranscript = () => () => {}
 const EnvironmentContribution = memo(DshContributionSlotSurface)
 
@@ -150,12 +151,24 @@ export function EnvironmentInfoPopover({
     onOpenChange(next)
     if (next) void onRefresh?.()
   }
-  const visibleMessages = useSyncExternalStore(
+  const readOutputs = useMemo(() => {
+    if (!open) return readEmptyOutputs
+    let lastMessages: readonly WorkbenchMessage[] | undefined
+    let currentOutputs = EMPTY_OUTPUTS
+    return () => {
+      const messages = transcript.getSnapshot().messages
+      if (messages !== lastMessages) {
+        currentOutputs = buildConversationOutputs(messages)
+        lastMessages = messages
+      }
+      return currentOutputs
+    }
+  }, [open, transcript])
+  const outputs = useSyncExternalStore(
     open ? transcript.subscribe : ignoreTranscript,
-    open ? () => transcript.getSnapshot().messages : readEmptyMessages,
-    readEmptyMessages
+    readOutputs,
+    readEmptyOutputs
   )
-  const outputs = useMemo(() => buildConversationOutputs(visibleMessages), [visibleMessages])
   const workspaceIsGitRepository = gitRepositoryContextValue(info, isGitRepository)
   const contribution = useMemo(() => {
     const environmentService: EnvironmentHostService = {
