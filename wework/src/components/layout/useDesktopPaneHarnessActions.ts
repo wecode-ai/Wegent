@@ -28,7 +28,7 @@ import {
 import { type WorkbenchPaneIdentity } from './workbenchPaneIdentity'
 import { useWorkbenchPaneSession } from './useWorkbenchPaneSession'
 import { useWorkbenchPaneEnvironment } from './useWorkbenchPaneEnvironment'
-import type { ModelSelectionConfig, RuntimeTaskAddress } from '@/types/api'
+import type { RuntimeTaskAddress } from '@/types/api'
 import type { LocalHarnessWorkbenchSession } from './localHarnessWorkbench'
 import type { WorkspaceAddMenuItem } from './workspace-panels/WorkspaceAddMenu'
 import type { WorkbenchServices } from '@/features/workbench/workbenchServices'
@@ -37,6 +37,7 @@ import type { DesktopPaneWorkspaceState } from './desktopPaneWorkspaceState'
 import type { DesktopPaneWorkspaceSession } from './desktopPaneWorkspaceSession'
 import type { WorkbenchPaneContextValue } from '@/features/workbench/workbenchContextTypes'
 import type { Dispatch, SetStateAction } from 'react'
+import type { RuntimePaneSendOptions } from './workbenchPaneSessionTypes'
 interface Input {
   captureScope: DesktopPaneWorkspaceSession['captureScope']
   onLocalHarnessSessionStarted: NonNullable<
@@ -409,17 +410,7 @@ export function useDesktopPaneHarnessActions({
     services.runtimeWorkApi,
     t,
   ])
-  const submitWorkbenchInput = async (
-    value?: string,
-    options?: {
-      guideWhenBusy?: boolean
-      interruptWhenBusy?: boolean
-      runtime?: 'codex' | 'claude_code'
-      runtimeExecutablePath?: string
-      runtimePermissionMode?: 'default' | 'acceptEdits' | 'plan' | 'auto' | 'bypassPermissions'
-      modelSelection?: ModelSelectionConfig | null
-    }
-  ) => {
+  const submitWorkbenchInput = async (value?: string, options?: RuntimePaneSendOptions) => {
     if (currentRuntimeTask || activeNewChatLauncher === 'conversation') {
       return submitPaneInput(value, options)
     }

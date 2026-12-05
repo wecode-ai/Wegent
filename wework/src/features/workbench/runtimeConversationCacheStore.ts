@@ -142,6 +142,21 @@ export const hydrationByConversation = new Map<
   { token: symbol; bufferedActions: RuntimePaneMessageAction[] }
 >()
 export const queuedMessagesByConversation = new Map<string, RuntimePaneQueuedMessage[]>()
+export const queuesWithSequenceFollowers = new WeakSet<RuntimePaneQueuedMessage[]>()
+
+function recordSequenceFollowers(messages: RuntimePaneQueuedMessage[]) {
+  if (
+    messages.some(
+      message =>
+        message.sequenceFollower &&
+        !message.runtimeQueued &&
+        (message.status === 'queued' || message.status === 'sending')
+    )
+  ) {
+    queuesWithSequenceFollowers.add(messages)
+  }
+  return messages
+}
 export const queuedMessagesPausedByConversation = new Map<string, boolean>()
 export const interruptedGuidanceIdsByConversation = new Map<string, Set<string>>()
 const pendingStreamingNotifications = new Map<string, () => void>()
@@ -280,8 +295,10 @@ function migrateRuntimeConversation(previousKey: string, nextKey: string): void 
     const messages = isMoreRecent(previous, current)
       ? [...current, ...previous]
       : [...previous, ...current]
-    return [...new Map(messages.map(message => [message.id, message])).values()].sort(
-      (left, right) => left.createdAt.localeCompare(right.createdAt)
+    return recordSequenceFollowers(
+      [...new Map(messages.map(message => [message.id, message])).values()].sort((left, right) =>
+        left.createdAt.localeCompare(right.createdAt)
+      )
     )
   })
   moveEntry(queuedMessagesPausedByConversation, previousKey, nextKey, (_, current) => current)
@@ -444,7 +461,7 @@ export function cacheRuntimeConversationQueuedMessagesByKey(
     scheduleTerminalConversationEviction(key)
   } else {
     cancelTerminalConversationEviction(key)
-    cacheBoundedEntry(queuedMessagesByConversation, key, messages)
+    cacheBoundedEntry(queuedMessagesByConversation, key, recordSequenceFollowers(messages))
   }
   notifyRuntimeConversation(key)
 }

@@ -512,13 +512,12 @@ impl RuntimeTurnScheduler {
                 .contains(&turn.local_task_id)
     }
 
-    pub(super) fn enqueue(&mut self, mut turn: SpawnTurnRequest) -> Option<SpawnTurnRequest> {
+    pub(super) fn enqueue(&mut self, turn: SpawnTurnRequest) -> Option<SpawnTurnRequest> {
         if !self.has_capacity(&turn)
             || self.automatic_waits(&turn)
             || self.has_ready_queued_kind(turn.task_kind())
         {
-            turn.clear_reservation_owner();
-            self.queued_turns.push_back(turn);
+            self.enqueue_queued(turn);
             return None;
         }
         Some(self.enqueue_forced(turn))
@@ -543,6 +542,23 @@ impl RuntimeTurnScheduler {
     pub(super) fn enqueue_queued(&mut self, mut turn: SpawnTurnRequest) {
         turn.clear_reservation_owner();
         self.queued_turns.push_back(turn);
+    }
+
+    pub(super) fn enqueue_queued_first(&mut self, mut turn: SpawnTurnRequest) {
+        turn.clear_reservation_owner();
+        self.queued_turns.push_front(turn);
+    }
+
+    pub(super) fn has_queued_task(&self, task: &str) -> bool {
+        self.queued_turns.local_position(task).is_some()
+    }
+
+    pub(super) fn remove_queued_at(&mut self, position: usize) -> Option<SpawnTurnRequest> {
+        self.queued_turns.remove(position)
+    }
+
+    pub(super) fn retain_queued(&mut self, keep: impl FnMut(&SpawnTurnRequest) -> bool) {
+        self.queued_turns.retain(keep);
     }
 
     pub(super) fn queued_position(&self, local_task_id: &str) -> Option<usize> {
@@ -577,7 +593,7 @@ impl RuntimeTurnScheduler {
         {
             return None;
         }
-        let turn = self.queued_turns.remove(position)?;
+        let turn = self.remove_queued_at(position)?;
         Some(self.enqueue_forced(turn))
     }
 

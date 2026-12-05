@@ -1,3 +1,7 @@
+import type {
+  RuntimeMessageSequenceRequest,
+  RuntimeMessageSequenceResult,
+} from '@/api/runtimeMessageSequence'
 import type { RuntimeTaskArchiveRequest } from '../../../packages/chat-core/src/runtime-management-types'
 import { createRuntimeConversationApi } from '@wegent/chat-core/runtime-conversation-api'
 import { readRuntimeTranscript } from '@wegent/chat-core'
@@ -206,6 +210,11 @@ export function createRuntimeWorkApi(client: HttpClient) {
     compactRuntimeTask(data: RuntimeCompactRequest): Promise<RuntimeSendResponse> {
       void data
       return Promise.reject(new Error('上下文压缩只支持本机 Wework App'))
+    },
+    controlRuntimeMessageSequence(
+      data: RuntimeMessageSequenceRequest
+    ): Promise<RuntimeMessageSequenceResult> {
+      return client.post('/runtime-work/sequence', data)
     },
     setRuntimeGoal(data: RuntimeGoalSetRequest): Promise<RuntimeGoalSetResponse> {
       return client.post('/runtime-work/goal/set', data)

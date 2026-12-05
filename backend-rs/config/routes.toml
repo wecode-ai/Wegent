@@ -1198,6 +1198,10 @@ path = "/api/runtime-work/goal/set"
 methods = ["POST"]
 path = "/api/runtime-work/goal/clear"
 
+[[routes]]
+methods = ["POST"]
+path = "/api/runtime-work/sequence"
+
 # Additional recorded METHOD/path cutovers with a registered Rust handler and passing replay.
 [[routes]]
 methods = ["GET"]

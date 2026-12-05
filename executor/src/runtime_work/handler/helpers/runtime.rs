@@ -222,6 +222,9 @@ fn fork_error_response(code: &str, error: String) -> Value {
 }
 
 fn ensure_claude_execution_identity(local_task_id: &str, request: &mut ExecutionRequest) {
+    if request.bot.is_null() || request.bot.as_array().is_some_and(Vec::is_empty) {
+        request.bot = json!([{"id":0,"shell_type":"ClaudeCode"}]);
+    }
     if request.task_id.trim().is_empty() {
         request.task_id = local_task_id.to_owned();
     }

@@ -32,6 +32,7 @@ impl RuntimeWorkRpcHandler {
         if self.reconcile_worktrees_once().await {
             self.resume_persisted_turns().await;
             self.resume_personal_handoffs().await;
+            self.spawn_message_sequence_restore();
         }
     }
 

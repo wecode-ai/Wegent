@@ -627,6 +627,9 @@ impl RuntimeWorkRpcHandler {
         };
         self.release_settled_native_capacity(task_id, &state);
         self.project_runtime_link_status_now(&link);
+        if state.phase == NativeExecutionPhase::Idle {
+            self.wake_message_sequence(task_id);
+        }
         let turn_id = state.latest_turn_id.clone();
         let event_request = self.request_for_codex_event(task_id, request, turn_id.as_deref());
         emit_response_event(

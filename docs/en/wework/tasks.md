@@ -28,6 +28,18 @@ When a red error notice appears above the task composer, select **Dismiss notice
 | Voice                            | Microphone → record → stop and transcribe → review → send                        | First prepare a model and OS microphone access                                                                             |
 | Queue, guide and pause           | Use the running-task send actions; pause to interrupt the current reply          | Message queues, execution queues and persistent goals are separate                                                         |
 
+<a id="sequential-messages"></a>
+
+### Send messages in order
+
+In a new or existing personal Codex or Claude Code conversation, select the **Send in order** list icon in the composer toolbar. If the composer already has a draft, it becomes the first message. Enter the text, choose Normal, Plan or Goal for each message, and attach files separately. Use the up and down arrows to adjust the order.
+
+Choose **Send message group**. Pending messages appear above the composer. A Normal or Plan message releases the next item after its turn succeeds. A Goal can span several turns. The next item waits until the Goal is complete and its last turn has settled. After a failure or cancellation, the following messages stay queued. Retry the current message, or remove it and resume manually.
+
+Select **Save as quick phrase** and name the group to reuse it. Choose the group from **Quick phrases** in the composer toolbar to review it before sending. Existing single-message phrases still populate the composer directly.
+
+The execution device keeps the queue when you switch conversations. Work resumes when an offline executor returns. If delivery is uncertain after a restart, the queue stops at that message for review.
+
 ### Persistent-goal status and controls
 
 When you send a goal draft with images, a Codex model that supports image input receives them in the goal's first turn.

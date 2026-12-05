@@ -450,6 +450,13 @@ impl RuntimeWorkRpcHandler {
             "runtime.automation_runs.list" => {
                 boxed_rpc(move || async move { self.list_automation_runs(payload).await })
             }
+            "runtime.tasks.sequence.get"
+            | "runtime.tasks.sequence.append"
+            | "runtime.tasks.sequence.change" => {
+                boxed_rpc(
+                    move || async move { self.control_message_sequence(method, payload).await },
+                )
+            }
             "runtime.tasks.goal.get" => {
                 boxed_rpc(move || async move { self.get_task_goal(payload).await })
             }

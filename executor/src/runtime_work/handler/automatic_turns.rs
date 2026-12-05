@@ -336,9 +336,7 @@ impl RuntimeWorkRpcHandler {
             let mut scheduler = self.turn_scheduler.lock().expect("turn scheduler poisoned");
             let previous = scheduler.clone();
             scheduler.release_session(&turn.local_task_id);
-            let mut parked = turn.clone();
-            parked.clear_reservation_owner();
-            scheduler.queued_turns.push_front(parked);
+            scheduler.enqueue_queued_first(turn.clone());
             scheduler.refresh_automatic_waits(&self.store, None);
             let ready = scheduler.take_available();
             (previous, ready, scheduler.queued_turns.snapshot())

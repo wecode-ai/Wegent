@@ -2,6 +2,7 @@ import { useStableEvent } from '@/features/workbench/useStableEvent'
 import type { CloudProject } from '@/api/deliveries'
 import { ActionMenu } from '@/components/common/ActionMenu'
 import type { QuickPhrase } from '@/desktop/appPreferences'
+import type { QuickPhraseGroup } from '@wegent/chat-core/composer-quick-phrases'
 import {
   RUNTIME_COMMAND_APPROVAL_OPTION,
   RUNTIME_PERMISSION_MODE_OPTION,
@@ -128,6 +129,7 @@ interface CompactChatComposerProps {
   showPauseButton?: boolean
   onPause?: () => void
   projectPhrases?: QuickPhrase[]
+  onSelectQuickPhraseGroup?: (group: QuickPhraseGroup) => void
   sendKey?: 'enter' | 'cmd_enter'
   followUpBehavior?: ComposerFollowUpBehavior
 }
@@ -187,6 +189,7 @@ export const CompactChatComposer = forwardRef<ComposerTextareaHandle, CompactCha
       showPauseButton = true,
       onPause,
       projectPhrases,
+      onSelectQuickPhraseGroup,
       sendKey = 'enter',
       followUpBehavior = 'queue',
     },
@@ -471,6 +474,7 @@ export const CompactChatComposer = forwardRef<ComposerTextareaHandle, CompactCha
             disabled={disabled}
             projectPhrases={projectPhrases}
             onSelect={handleQuickPhraseSelect}
+            onSelectGroup={onSelectQuickPhraseGroup}
           />
           <div
             data-testid="compact-input-pill"
