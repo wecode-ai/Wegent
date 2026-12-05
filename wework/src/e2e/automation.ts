@@ -3122,6 +3122,7 @@ async function executeDesktopControlCommand(command: DesktopControlCommand): Pro
     case 'pressWindowKey':
       await invokeDesktopHost('e2e.pressKey', {
         windowLabel: getDesktopWindowLabel(),
+        browserLabel: command.value,
         key: command.key,
         phase: 'press',
       })

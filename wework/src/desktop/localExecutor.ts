@@ -612,6 +612,14 @@ function ensureLocalExecutorConfigured(traceId?: string): Promise<LocalExecutorS
   return ensureLocalExecutorConfiguredPromise
 }
 
+/** Re-push runtime configuration after the Executor restarts in place with the same identity. */
+export function reconfigureLocalExecutor(): Promise<LocalExecutorStatus> {
+  ensureLocalExecutorConfiguredPromise = null
+  initializedLocalExecutorStatus = null
+  ensureLocalExecutorStartedPromise = null
+  return ensureLocalExecutorConfigured()
+}
+
 export function ensureLocalExecutorStarted(): Promise<LocalExecutorStatus> {
   if (initializedLocalExecutorStatus && isExecutorHealthy(initializedLocalExecutorStatus)) {
     return Promise.resolve(initializedLocalExecutorStatus)
