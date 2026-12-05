@@ -161,7 +161,8 @@ export async function assertSharedPluginInventory(control, slug, accept, timeout
 
 export async function assertComposerPluginPickerEntry(control, slug, present, timeoutMs = 10_000) {
   const menu = testId('composer-plugin-picker')
-  const entry = `${menu} ${testId(`composer-plugin-picker-item-plugin:${slug}`)}`
+  const entryId = `composer-plugin-picker-item-plugin:${slug}`
+  const entry = `${menu} ${testId(entryId)}`
   await control.command('fill', `${menu} ${testId('composer-plugin-picker-search')}`, {
     value: slug,
   })
@@ -173,9 +174,14 @@ export async function assertComposerPluginPickerEntry(control, slug, present, ti
       async () => JSON.parse(await control.command('snapshot', menu, { timeoutMs })),
       picker => {
         assert.ok(!picker.testIds.includes('composer-plugin-picker-error'), 'Picker catalog failed')
-        return picker.testIds.includes('composer-plugin-picker-empty')
+        return (
+          !picker.testIds.includes('composer-plugin-picker-loading') &&
+          !picker.testIds.includes(entryId) &&
+          (picker.testIds.includes('composer-plugin-picker-empty') ||
+            picker.testIds.some(id => id.startsWith('composer-plugin-picker-item-')))
+        )
       },
-      `Picker did not settle with no matching installed and enabled plugin for ${slug}`,
+      `Picker did not settle without the exact plugin ${slug}`,
       timeoutMs
     )
     assert.equal(Number(await control.command('getElementCount', entry, { visible: true })), 0)

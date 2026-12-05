@@ -160,6 +160,7 @@ export function PluginPickerMenu({
         ) : appsLoading ? (
           <p
             role="status"
+            data-testid="composer-plugin-picker-loading"
             className={enabledApps.length ? 'sr-only' : 'p-3 text-sm text-text-secondary'}
           >
             {t('workbench.plugins_loading_plugins', '正在加载插件')}

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { readFile, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { ACTIVE_COMPOSER_SELECTOR, ACTIVE_WORKBENCH_SELECTOR, selectE2EModel } from './shared.mjs'
-import { testId } from './plugin-regression-fixture.mjs'
+import { openComposerPluginPicker, testId } from './plugin-regression-fixture.mjs'
 import { assistantMessage, latestModelInputText } from './response-protocol.mjs'
 
 const CONTINUATIONS = [
@@ -155,9 +155,19 @@ export async function verifyConversationQrAuthorization({
     await selectE2EModel(control)
     await control.command('fill', ACTIVE_COMPOSER_SELECTOR, { value: state.prompt })
     const beforeSelection = await readEvents()
-    await control.command('click', testId('composer-plugin-picker-button'))
-    await control.command('fill', testId('composer-plugin-picker-search'), { value: slug })
-    await control.command('click', testId('composer-plugin-picker-item-plugin:' + slug))
+    await openComposerPluginPicker(control)
+    const picker = testId('composer-plugin-picker')
+    await control.command('fill', `${picker} ${testId('composer-plugin-picker-search')}`, {
+      value: slug,
+    })
+    await control.command(
+      'clickWhenEnabled',
+      `${picker} ${testId(`composer-plugin-picker-item-plugin:${slug}`)}`,
+      {
+        visible: true,
+        timeoutMs: 10_000,
+      }
+    )
     await control.command('waitFor', testId('composer-plugin-chip-' + slug))
     await assertNoCard('Selecting a plugin opened authorization before a tool required it')
     await control.command('press', ACTIVE_COMPOSER_SELECTOR, { key: 'Enter' })

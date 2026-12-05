@@ -4,6 +4,7 @@ import assert from 'node:assert/strict'
 import { test, vi } from 'vitest'
 import {
   assertSurfaces,
+  assertComposerPluginPickerEntry,
   installFixture,
   openPlugin,
   requestPluginExecutor,
@@ -127,13 +128,13 @@ test.each(['home', 'marketplace', 'detail'])(
   }
 )
 
-function controlFixture({ present, managerIds }) {
+function controlFixture({ present, managerIds, retained = 'unrelated-retained' }) {
   const calls = []
   const pickerButton = '[data-testid="composer-plugin-picker-button"]'
   const picker = '[data-testid="composer-plugin-picker"]'
   const pickerSearch = `${picker} [data-testid="composer-plugin-picker-search"]`
   const pickerEntryPrefix = `${picker} [data-testid="composer-plugin-picker-item-plugin:`
-  const installed = present ? ['unrelated-retained', plugin.slug] : ['unrelated-retained']
+  const installed = present ? [retained, plugin.slug] : [retained]
   let pickerExpanded = false
   let search = ''
   const visiblePlugins = () => {
@@ -257,12 +258,36 @@ test.each(['installation', 'surfaces', 'enabled state'])(
   }
 )
 
-test('an unrelated retained plugin does not count as the uninstalled target', async () => {
-  const control = controlFixture({ present: false, managerIds: [70] })
+test.each(['unrelated-retained', `${plugin.slug}-retained`])(
+  'retained plugin %s does not count as the uninstalled target',
+  async retained => {
+    const control = controlFixture({ present: false, managerIds: [70], retained })
 
-  await assertSurfaces(control, plugin, false)
+    await assertSurfaces(control, plugin, false)
 
-  assert.ok(control.calls.some(call => call.selector.includes('composer-plugin-picker-search')))
+    assert.ok(control.calls.some(call => call.selector.includes('composer-plugin-picker-search')))
+  }
+)
+
+test('absence waits for the catalog to settle when a retained result is visible', async () => {
+  const retained = `${plugin.slug}-retained`
+  const control = controlFixture({ present: false, managerIds: [70], retained })
+  const command = control.command.bind(control)
+  let pickerSnapshots = 0
+  control.command = async (action, selector, options) => {
+    const result = await command(action, selector, options)
+    if (action === 'snapshot' && selector === '[data-testid="composer-plugin-picker"]') {
+      if (++pickerSnapshots === 1) {
+        const snapshot = JSON.parse(result)
+        snapshot.testIds.push('composer-plugin-picker-loading')
+        return JSON.stringify(snapshot)
+      }
+    }
+    return result
+  }
+  await control.command('click', '[data-testid="composer-plugin-picker-button"]')
+  await assertComposerPluginPickerEntry(control, plugin.slug, false)
+  assert.equal(pickerSnapshots, 2)
 })
 
 test('a target that remains in the manager still fails the uninstall assertion', async () => {
