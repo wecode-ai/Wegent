@@ -48,10 +48,23 @@ async fn continuation_identity_rejects_archived_and_deleted_tasks() {
 
 #[tokio::test]
 async fn continuation_identity_uses_metadata_while_history_workers_are_saturated() {
-    for (runtime, binding, team_id, expected_team) in [
-        ("codex", json!({"id": 42}), 99, json!(42)),
-        ("claude_code", Value::Null, 42, json!(42)),
-        ("codex", Value::Null, 0, Value::Null),
+    for (runtime, binding, request_key, team_id, expected_team) in [
+        (
+            "codex",
+            json!({"id": 42}),
+            "executionRequest",
+            99,
+            json!(42),
+        ),
+        (
+            "claude_code",
+            Value::Null,
+            "executionRequest",
+            42,
+            json!(42),
+        ),
+        ("codex", Value::Null, "execution_request", 42, json!(42)),
+        ("codex", Value::Null, "executionRequest", 0, Value::Null),
     ] {
         let (handler, root) =
             isolated_runtime_work_handler(&format!("identity-{runtime}-{team_id}"));
@@ -63,7 +76,7 @@ async fn continuation_identity_uses_metadata_while_history_workers_are_saturated
             runtime_handle: json!({
                 "origin": origin,
                 "wegentTeam": binding,
-                "executionRequest": {"team_id":team_id,"system_prompt":"private profile"},
+                (request_key): {"team_id":team_id,"system_prompt":"private profile"},
                 "messages": [{"content":"private transcript"}]
             }),
             ..RuntimeTaskLink::default()
