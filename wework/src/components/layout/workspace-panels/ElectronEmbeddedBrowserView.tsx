@@ -1,10 +1,11 @@
-import { useCallback, useState, useSyncExternalStore } from 'react'
+import { useCallback, useContext, useState, useSyncExternalStore } from 'react'
 import { createPortal } from 'react-dom'
 import { useWindowEvent } from '@wegent/collaboration/dom-events'
 import { type EmbeddedBrowserAgentCursorEvent } from '@/lib/embedded-browser'
 import { BrowserAgentCursorIcon } from './BrowserAgentCursorIcon'
 import { createElectronEmbeddedBrowserViewPort } from './electronEmbeddedBrowserViewPort'
 import { createBrowserAgentCursorPort, CURSOR_FADE_MS } from './browserAgentCursorPort'
+import { RightWorkspacePanelOpenContext } from './rightWorkspacePanelContext'
 
 interface BrowserVisualRect {
   x: number
@@ -33,10 +34,11 @@ export function ElectronEmbeddedBrowserView({
   cursorScale = 1,
 }: ElectronEmbeddedBrowserViewProps) {
   const [port] = useState(createElectronEmbeddedBrowserViewPort)
+  const panelOpen = useContext(RightWorkspacePanelOpenContext)
   const cursorOverlayHost = useSyncExternalStore(port.subscribe, port.getSnapshot)
   const bindPlaceholder = (element: HTMLDivElement | null) => {
     if (!element) return
-    return port.bind(element, { active, interactionBlocked, label, transferFromLabel })
+    return port.bind(element, { active, interactionBlocked, label, transferFromLabel, panelOpen })
   }
   useWindowEvent('resize', port.measure)
   useWindowEvent('scroll', port.measure, { capture: true })

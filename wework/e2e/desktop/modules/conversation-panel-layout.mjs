@@ -16,7 +16,7 @@ export async function verifyConversationPanelLayout(control) {
   const environment = headerControl('environment-info-button')
   let wasPinned
   try {
-    await control.command('waitFor', `${shell}[aria-hidden="true"]`)
+    await control.command('waitFor', `${shell}[data-panel-present="false"]`)
     await control.command(
       'waitFor',
       `${selector('environment-info-panel-container')}[data-docked="true"]`
@@ -40,7 +40,7 @@ export async function verifyConversationPanelLayout(control) {
     assert.equal(await control.command('getStyle', spacer, { value: 'width' }), '0px')
     assert.equal(await control.command('getStyle', frame, { value: 'transition-property' }), 'none')
     await control.command('click', toggle)
-    await control.command('waitFor', `${shell}[aria-hidden="true"]`)
+    await control.command('waitFor', `${shell}[data-panel-present="false"]`)
     assert.equal(await control.command('getStyle', spacer, { value: 'width' }), '320px')
     assert.equal(await control.command('getStyle', frame, { value: 'transition-property' }), 'none')
   } finally {

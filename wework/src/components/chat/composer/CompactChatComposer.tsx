@@ -22,7 +22,7 @@ import { ComposerErrorBanner } from '@wegent/collaboration/composer'
 import type { ComposerPermissionControls } from '@wegent/collaboration/controls'
 import { applyQuickPhrase } from '@wegent/collaboration/composer/applyQuickPhrase'
 import { TextField as ControlInput } from '@wegent/collaboration/controls/TextField'
-import { useElementGeometry } from '@wegent/collaboration/dom-events'
+import { readElementSizeRect, useElementGeometry } from '@wegent/collaboration/dom-events'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
 import {
   ArrowUp,
@@ -203,7 +203,7 @@ export const CompactChatComposer = forwardRef<ComposerTextareaHandle, CompactCha
     const fullscreenInputRef = useRef<HTMLElement>(null)
     const [contextSheetOpen, setContextSheetOpen] = useState(false)
     const [fullscreenInputOpen, setFullscreenInputOpen] = useState(false)
-    const geometry = useElementGeometry([textareaRef])
+    const geometry = useElementGeometry([textareaRef], true, readElementSizeRect)
     const [textState, setTextState] = useState({
       external: value,
       hasText: value.trim().length > 0,

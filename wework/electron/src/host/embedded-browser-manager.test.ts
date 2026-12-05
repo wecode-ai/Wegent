@@ -940,6 +940,99 @@ describe('EmbeddedBrowserManager lifecycle', () => {
     await rm(directory, { recursive: true, force: true })
   })
 
+  test('routes panel shortcuts by guest focus independently of active browser aliases', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'wework-browser-manager-'))
+    const events: BrowserHostEvent[] = []
+    const host = new FakeWebContents()
+    const manager = new EmbeddedBrowserManager(
+      directory,
+      event => events.push(event),
+      undefined,
+      undefined,
+      id => (id === host.id ? 'main' : null)
+    )
+    const contents = Object.assign(new FakeWebContents(), {
+      isFocused: vi.fn(() => true),
+      hostWebContents: host,
+    })
+    contents.loadURL.mockImplementation(async url => {
+      contents.commitUrl(url)
+    })
+    const input = {
+      label: 'workspace-browser',
+      url: 'https://example.test/',
+      bounds: { x: 0, y: 0, width: 800, height: 600 },
+      visible: true,
+      navigateExisting: true,
+      rightWorkspacePanel: true,
+    }
+    manager.attach(input.label, contents as unknown as WebContents)
+    try {
+      const state = await manager.open(input)
+      const key = {
+        key: 'B',
+        code: 'KeyB',
+        shift: true,
+        meta: process.platform === 'darwin',
+        control: process.platform !== 'darwin',
+      }
+      expect(
+        emitBeforeInput(contents, { ...key, isAutoRepeat: true }).preventDefault
+      ).toHaveBeenCalledOnce()
+      expect(
+        emitBeforeInput(contents, { ...key, isComposing: true }).preventDefault
+      ).not.toHaveBeenCalled()
+      expect(emitBeforeInput(contents, key).preventDefault).toHaveBeenCalledOnce()
+
+      manager.setActiveTab(input.label, 'workspace-browser-other')
+      expect(manager.state(input.label).visible).toBe(false)
+      expect(emitBeforeInput(contents, key).preventDefault).toHaveBeenCalledOnce()
+      contents.isFocused.mockReturnValue(false)
+      expect(emitBeforeInput(contents, key).preventDefault).not.toHaveBeenCalled()
+      contents.isFocused.mockReturnValue(true)
+      await manager.open({ ...input, rightWorkspacePanel: false })
+      expect(emitBeforeInput(contents, key).preventDefault).not.toHaveBeenCalled()
+      expect(events.filter(event => event.type === 'toggle-panel-request')).toEqual([
+        expect.objectContaining({
+          payload: { label: input.label, nativeLabel: state.nativeLabel },
+        }),
+        expect.objectContaining({
+          payload: { label: input.label, nativeLabel: state.nativeLabel },
+        }),
+      ])
+
+      // Native guests must follow the configured shortcut for their owning window.
+      await manager.open(input)
+      const defaultSidePanelKey = {
+        key: process.platform === 'darwin' ? '∫' : 'b',
+        code: 'KeyB',
+        alt: true,
+        meta: process.platform !== 'win32',
+        control: process.platform === 'win32',
+      }
+      manager.setRightPanelShortcut(
+        'main',
+        process.platform === 'win32' ? 'Control+Alt+B' : 'Alt+Command+B'
+      )
+      manager.setRightPanelShortcut('another-window', null)
+      expect(emitBeforeInput(contents, defaultSidePanelKey).preventDefault).toHaveBeenCalledOnce()
+      manager.setRightPanelShortcut('main', 'Control+Alt+L')
+      expect(emitBeforeInput(contents, defaultSidePanelKey).preventDefault).not.toHaveBeenCalled()
+      const remapped = { key: 'l', code: 'KeyL', alt: true, control: true }
+      expect(emitBeforeInput(contents, remapped).preventDefault).toHaveBeenCalledOnce()
+      manager.setRightPanelShortcut('main', 'Alt+L')
+      expect(
+        emitBeforeInput(contents, { ...remapped, control: false }).preventDefault
+      ).not.toHaveBeenCalled()
+      manager.setRightPanelShortcut('main', null)
+      expect(emitBeforeInput(contents, remapped).preventDefault).not.toHaveBeenCalled()
+      expect(emitBeforeInput(contents, key).preventDefault).toHaveBeenCalledOnce()
+      expect(events.filter(event => event.type === 'toggle-panel-request')).toHaveLength(5)
+    } finally {
+      await rm(directory, { recursive: true, force: true })
+    }
+  })
+
   test('shows the browser context menu and routes its actions', async () => {
     const directory = await mkdtemp(join(tmpdir(), 'wework-browser-manager-'))
     const events: BrowserHostEvent[] = []

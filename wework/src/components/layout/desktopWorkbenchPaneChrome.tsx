@@ -1,3 +1,4 @@
+import type { CSSProperties } from 'react'
 import { SubagentEnvironmentSummary } from '@/components/chat/SubagentConversationPanel'
 import {
   TITLEBAR_ACTIONS_PORTAL_ID,
@@ -13,7 +14,10 @@ import { BackgroundTerminalsSummary } from './BackgroundTerminalsSummary'
 import { ConversationHeaderTitle } from './ConversationHeaderTitle'
 import { DESKTOP_TOP_BAR_BUTTON_CLASS } from './DesktopTopBar'
 import { DesktopWindowControls } from './DesktopWindowControls'
-import { MACOS_COLLAPSED_SIDEBAR_CONTROL_ALIGNMENT_CLASS } from './desktopWorkbenchMainHelpers'
+import {
+  MACOS_COLLAPSED_SIDEBAR_CONTROL_ALIGNMENT_CLASS,
+  RIGHT_PANEL_VAR_TRANSITION_CLASS,
+} from './desktopWorkbenchMainHelpers'
 import { MacOSTitleBarDragRegion } from './MacOSTitleBarDragRegion'
 import type { useDesktopWorkbenchPaneModel } from './useDesktopWorkbenchPaneModel'
 import { EnvironmentInfoPopover } from './EnvironmentInfoPopover'
@@ -72,11 +76,20 @@ export function createDesktopWorkbenchPaneChrome(
     environmentInfoPanelElement,
     environmentInfoDocked,
     environmentInfoOpen,
+    environmentInfoPanelVisible,
     setEnvironmentInfoOpen,
     openSupervisorDialog,
     paneTitleWidth,
+    rightPanelShellWidth,
+    rightPanelInnerWidth,
     rightTitlebarActionsWidth,
     rightPanelTabBarWidth,
+    rightPanelTransitionDisabled,
+    rightPanelPresent,
+    rightPanelSlideOpen,
+    rightPanelSettled,
+    rightPanelTargetPx,
+    rightPanelLayoutExpanded,
     bottomPanelOpen,
     paneSession,
     currentRuntimeUsesCodex,
@@ -94,13 +107,13 @@ export function createDesktopWorkbenchPaneChrome(
   } = model
   const mainHeaderEnvironmentAction = currentRuntimeTask ? (
     <EnvironmentInfoPopover
-      key={environmentInfoDocked ? 'docked' : 'floating'}
+      key={environmentInfoDocked || environmentInfoPanelVisible ? 'docked' : 'floating'}
       info={environmentInfo}
       isGitRepository={conversationSummaryIsGitRepository}
       transcript={paneSession.transcript}
       popoverContainer={environmentInfoPanelElement}
-      docked={environmentInfoDocked}
-      open={environmentInfoOpen}
+      docked={environmentInfoDocked || environmentInfoPanelVisible}
+      open={environmentInfoOpen || environmentInfoPanelVisible}
       onOpenChange={setEnvironmentInfoOpen}
       footer={
         subagentConversations.length > 0 || runningBackgroundTerminals.length > 0 ? (
@@ -157,6 +170,7 @@ export function createDesktopWorkbenchPaneChrome(
   const panelChromeActions = (
     <WorkspacePanelToggles
       rightPanelOpen={rightPanelOpen}
+      showRightPanelExpand={rightPanelOpen && rightPanelSettled}
       rightPanelExpanded={rightPanelExpanded}
       bottomPanelOpen={bottomPanelOpen}
       onToggleRightPanel={toggleRightPanel}
@@ -369,36 +383,69 @@ export function createDesktopWorkbenchPaneChrome(
         {mainHeaderActions}
       </div>
       <div
-        aria-hidden="true"
-        className={cn('shrink-0', 'transition-none')}
-        style={{
-          width: `calc(${rightPanelTabBarWidth} + ${rightTitlebarActionsWidth})`,
-        }}
-      />
-      <div
-        data-testid="titlebar-right-workspace-zone"
+        data-right-panel-motion-host={rightPanelTargetPx ? 'true' : undefined}
         className={cn(
-          'pointer-events-none absolute top-0 z-chrome flex h-full min-w-0 items-center overflow-hidden',
-          background.imagePath && background.inTopBar ? 'bg-transparent' : 'bg-background/95',
-          rightPanelOpen && !rightPanelExpanded ? 'border-l border-border/60' : undefined,
-          'transition-none'
+          rightPanelTargetPx ? 'relative flex h-full shrink-0 items-center' : 'contents',
+          rightPanelTargetPx &&
+            (rightPanelTransitionDisabled || rightPanelLayoutExpanded
+              ? 'transition-none'
+              : RIGHT_PANEL_VAR_TRANSITION_CLASS)
         )}
-        style={{
-          right: rightTitlebarActionsWidth,
-          width: rightPanelTabBarWidth,
-        }}
+        style={
+          rightPanelTargetPx
+            ? ({
+                '--right-panel-w': rightPanelSlideOpen ? `${rightPanelTargetPx}px` : '0px',
+                '--right-panel-p': rightPanelSlideOpen ? '1' : '0',
+              } as CSSProperties)
+            : undefined
+        }
       >
         <div
-          id={TITLEBAR_RIGHT_PANEL_PORTAL_ID}
-          data-testid="titlebar-right-panel"
-          className="pointer-events-none flex h-full min-w-0 flex-1 items-center"
+          aria-hidden="true"
+          className="shrink-0"
+          style={{
+            width: rightPanelTargetPx
+              ? `max(${rightTitlebarActionsWidth}, var(--right-panel-w))`
+              : rightPanelPresent
+                ? `calc(${rightPanelTabBarWidth} + ${rightTitlebarActionsWidth})`
+                : rightTitlebarActionsWidth,
+          }}
         />
+        <div
+          data-testid="titlebar-right-workspace-zone"
+          className={cn(
+            'pointer-events-none absolute right-0 top-0 z-chrome flex h-full min-w-0 items-center overflow-hidden',
+            !rightPanelPresent && 'invisible'
+          )}
+          style={{
+            width:
+              rightPanelTargetPx && rightPanelPresent
+                ? 'var(--right-panel-w)'
+                : rightPanelPresent
+                  ? rightPanelShellWidth
+                  : '0px',
+          }}
+          aria-hidden={!rightPanelOpen}
+          inert={!rightPanelOpen}
+        >
+          <div
+            id={TITLEBAR_RIGHT_PANEL_PORTAL_ID}
+            data-testid="titlebar-right-panel"
+            className={cn(
+              'pointer-events-none flex h-full shrink-0 items-center pr-28 [contain:style]',
+              background.imagePath && background.inTopBar ? 'bg-transparent' : 'bg-background/95',
+              !rightPanelLayoutExpanded && 'border-l border-border/60'
+            )}
+            style={{ width: rightPanelInnerWidth }}
+          />
+        </div>
       </div>
       <div
         id={TITLEBAR_ACTIONS_PORTAL_ID}
         data-testid="titlebar-actions"
         className={cn(
           'electron-titlebar-interactive-region pointer-events-auto absolute top-0 z-chrome flex h-full min-w-[5rem] items-center justify-end gap-1 pr-2',
+          !(background.imagePath && background.inTopBar) && 'bg-background',
           'transition-none'
         )}
         style={{

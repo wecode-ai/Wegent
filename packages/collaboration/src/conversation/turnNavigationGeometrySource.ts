@@ -14,6 +14,7 @@ import {
   getScrollViewportBounds,
   getContentPositionForViewportY,
 } from './conversationViewportScroll'
+import { findLayoutResizingHost, onLayoutResizingSettled } from '../layoutResizing'
 
 /** Anchors, visible markers and pending loads share one committed conversation viewport. */
 export function createTurnNavigationGeometrySource() {
@@ -126,7 +127,25 @@ export function createTurnNavigationGeometrySource() {
       detach = undefined
       return true
     }
-    const mutation = new MutationObserver(() => viewportChanged('mutation'))
+    let cancelSettle: (() => void) | null = null
+    const handleDeferredViewportChange = (reason: string) => {
+      const resizingHost = findLayoutResizingHost(scroller)
+      if (resizingHost) {
+        if (!cancelSettle) {
+          cancelSettle = onLayoutResizingSettled(
+            resizingHost,
+            () => {
+              cancelSettle = null
+              viewportChanged('resize-settle')
+            },
+            { staggerFrame: true }
+          )
+        }
+        return
+      }
+      viewportChanged(reason)
+    }
+    const mutation = new MutationObserver(() => handleDeferredViewportChange('mutation'))
     mutation.observe(content, {
       attributes: true,
       attributeFilter: ['style'],
@@ -136,10 +155,12 @@ export function createTurnNavigationGeometrySource() {
     const resize =
       typeof ResizeObserver === 'undefined'
         ? null
-        : new ResizeObserver(() => viewportChanged('resize-observer'))
+        : new ResizeObserver(() => handleDeferredViewportChange('resize-observer'))
     resize?.observe(content)
     resize?.observe(scroller)
     detach = () => {
+      cancelSettle?.()
+      cancelSettle = null
       mutation.disconnect()
       resize?.disconnect()
     }

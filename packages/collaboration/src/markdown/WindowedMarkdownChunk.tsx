@@ -28,6 +28,7 @@ import {
   isConversationDiagnosticsEnabled,
   recordConversationDiagnostic,
 } from '../conversation/conversationDiagnostics'
+import { findLayoutResizingHost, onLayoutResizingSettled } from '../layoutResizing'
 
 interface ChunkLayout {
   content: string
@@ -285,14 +286,13 @@ export function WindowedMarkdownChunk({
     const chunk = chunkRef.current
     if (!chunk) return
     const root = getChunkRoot(scope, chunkRef.current)
-    return observeMarkdownViewport(root, chunk, fixedDistance, entries => {
-      const entry = entries[0]
-      if (!entry) return
+    let cancelSettle: (() => void) | null = null
+    const evaluateVisibility = (entry?: IntersectionObserverEntry) => {
       const rect = chunk.getBoundingClientRect()
       const viewport = root?.getBoundingClientRect() ?? windowViewport()
       // Entries describe an earlier layout. Recheck before a late callback demotes a visible chunk.
       const near = viewportHasSize(viewport) && isNearViewport(rect, viewport, fixedDistance)
-      if (isConversationDiagnosticsEnabled()) {
+      if (entry && isConversationDiagnosticsEnabled()) {
         recordConversationDiagnostic('markdown-intersection', {
           ...diagnosticDetailsRef.current,
           ...getConversationDiagnosticContext(chunk),
@@ -321,7 +321,31 @@ export function WindowedMarkdownChunk({
         retainPlaceholderLayout(rect)
       }
       setNearViewport(near)
+    }
+    const dispose = observeMarkdownViewport(root, chunk, fixedDistance, entries => {
+      const entry = entries[0]
+      if (!entry) return
+      const resizingHost = findLayoutResizingHost(root ?? chunk)
+      if (resizingHost) {
+        if (!cancelSettle) {
+          cancelSettle = onLayoutResizingSettled(
+            resizingHost,
+            () => {
+              cancelSettle = null
+              evaluateVisibility()
+            },
+            { staggerFrame: true }
+          )
+        }
+        return
+      }
+      evaluateVisibility(entry)
     })
+    return () => {
+      cancelSettle?.()
+      cancelSettle = null
+      dispose()
+    }
   }, [
     chunkIndex,
     effectiveEager,
@@ -336,7 +360,8 @@ export function WindowedMarkdownChunk({
     const chunk = chunkRef.current
     if (!chunk) return
     const root = getChunkRoot(scope, chunkRef.current)
-    const observer = new ResizeObserver(() => {
+    let cancelSettle: (() => void) | null = null
+    const reconcile = () => {
       const rect = chunk.getBoundingClientRect()
       if (currentRef.current.rendered) {
         saveRenderedLayout(rect)
@@ -348,10 +373,31 @@ export function WindowedMarkdownChunk({
         const render = viewportRender(viewport)
         if (render) render()
       }
+    }
+    const observer = new ResizeObserver(() => {
+      const resizingHost = findLayoutResizingHost(root ?? chunk)
+      if (resizingHost) {
+        if (!cancelSettle) {
+          cancelSettle = onLayoutResizingSettled(
+            resizingHost,
+            () => {
+              cancelSettle = null
+              reconcile()
+            },
+            { staggerFrame: true }
+          )
+        }
+        return
+      }
+      reconcile()
     })
     observer.observe(chunk)
     if (root) observer.observe(root)
-    return () => observer.disconnect()
+    return () => {
+      cancelSettle?.()
+      cancelSettle = null
+      observer.disconnect()
+    }
   }, [saveRenderedLayout, scope, viewportRender])
 
   return (

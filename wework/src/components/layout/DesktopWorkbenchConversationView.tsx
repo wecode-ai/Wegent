@@ -136,10 +136,8 @@ export function DesktopWorkbenchConversationView({
     workbenchScrollRef,
     workbenchScrollbarRef,
     conversationSurfaceRef,
-    setEnvironmentInfoPanelRef,
     chatColumnWidth,
     chatColumnMaxWidth,
-    environmentInfoDocked,
     environmentInfoPanelExpanded,
     openSupervisorDialog,
     temporaryChatExpanded,
@@ -220,24 +218,10 @@ export function DesktopWorkbenchConversationView({
       viewportRef={workbenchScrollRef}
       scrollbarRef={workbenchScrollbarRef}
       hasConversation={hasConversation}
+      layoutResizing={chatContentResizing}
       showPageTopBar={showPageTopBar}
       defaultEmbeddedBrowserLabel={defaultEmbeddedBrowserLabel}
-      frameClassName={cn('relative flex h-full min-w-0 flex-none', 'transition-none')}
-      frameStyle={{ maxWidth: chatColumnMaxWidth, width: chatColumnWidth }}
-      overlay={
-        <aside
-          data-testid="environment-info-panel-container"
-          data-docked={environmentInfoDocked}
-          className={cn(
-            'absolute inset-y-0 right-0 z-popover flex w-0 flex-col overflow-hidden',
-            environmentInfoPanelExpanded && 'w-[320px] overflow-visible',
-            showPageTopBar && 'pt-11',
-            'transition-none'
-          )}
-        >
-          <div ref={setEnvironmentInfoPanelRef} className="shrink-0" />
-        </aside>
-      }
+      frameClassName={cn('relative flex h-full min-w-0 flex-1', 'transition-none')}
     >
       <>
         {currentRuntimeTask && (

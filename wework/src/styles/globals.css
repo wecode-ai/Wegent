@@ -8,6 +8,30 @@
 @tailwind components;
 @tailwind utilities;
 
+@property --right-panel-w {
+  syntax: '<length>';
+  inherits: true;
+  initial-value: 0px;
+}
+
+@property --right-panel-p {
+  syntax: '<number>';
+  inherits: true;
+  initial-value: 0;
+}
+
+.right-panel-var-transition {
+  transition:
+    --right-panel-w 400ms cubic-bezier(0.18, 0.95, 0.4, 1),
+    --right-panel-p 400ms cubic-bezier(0.18, 0.95, 0.4, 1);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .right-panel-var-transition {
+    transition: none;
+  }
+}
+
 @layer base {
   /* A transparent native auto outline can mask a focused field's border.
      Disable that outline for pointer input; component/error outlines still win. */

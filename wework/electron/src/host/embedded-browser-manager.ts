@@ -9,6 +9,11 @@ import {
   type BrowserViewportResizeRequest,
   type BrowserViewportSize,
 } from '../shared/browser-viewport.js'
+import {
+  keybindingFromKeyboardEvent,
+  normalizeKeybinding,
+  rightWorkspaceBrowserToggleKey,
+} from '../shared/workbench-shortcut-keys.js'
 import { stat } from 'node:fs/promises'
 import { join } from 'node:path'
 import {
@@ -82,6 +87,7 @@ interface BrowserEntry {
   contents: WebContents
   bounds: BrowserBounds
   visible: boolean
+  rightWorkspacePanel: boolean
   requestedUrl: string | null
   requestedUrlOwner?: symbol
   previewDisplayUrl: string | null
@@ -105,6 +111,7 @@ interface BrowserOpenInput {
   bounds: BrowserBounds
   visible: boolean
   navigateExisting: boolean
+  rightWorkspacePanel?: boolean
   viewportObserver?: { id: string; windowLabel: string }
 }
 
@@ -121,6 +128,7 @@ export interface BrowserHostEvent {
     | 'page-state'
     | 'popup'
     | 'annotation-request'
+    | 'toggle-panel-request'
   payload: Record<string, unknown>
 }
 
@@ -216,6 +224,7 @@ export class EmbeddedBrowserManager {
   private agentCursorSequence = 0
   private eventSequence = 0
   private historyGeneration = 0
+  private readonly rightPanelShortcuts = new Map<string, string>()
 
   constructor(
     dataDirectory: string,
@@ -226,7 +235,8 @@ export class EmbeddedBrowserManager {
     private readonly downloadPolicy?: Pick<
       DownloadTargetPolicy,
       'apply' | 'downloadUrlAs' | 'downloadsFolder'
-    >
+    >,
+    private readonly windowLabelForContentsId: (id: number) => string | null = () => null
   ) {
     this.downloads = new BrowserDownloads(dataDirectory, event =>
       this.emit('download', { ...event })
@@ -515,6 +525,7 @@ export class EmbeddedBrowserManager {
       contents,
       bounds: validBounds(input.bounds),
       visible: input.visible,
+      rightWorkspacePanel: input.rightWorkspacePanel ?? false,
       requestedUrl: validBrowserUrl(input.url),
       previewDisplayUrl: null,
       previewSourceUrl: null,
@@ -530,6 +541,41 @@ export class EmbeddedBrowserManager {
       scripts: new BrowserScriptEvaluator(contents),
     }
     contents.on('before-input-event', (event, input) => {
+      // Keep ordinary typing and Option-only text input in the guest.
+      if (
+        entry.rightWorkspacePanel &&
+        input.type === 'keyDown' &&
+        !input.isComposing &&
+        (input.meta || input.control)
+      ) {
+        const key = keybindingFromKeyboardEvent({
+          key: input.key,
+          code: input.code,
+          metaKey: input.meta,
+          ctrlKey: input.control,
+          altKey: input.alt,
+          shiftKey: input.shift,
+        })
+        const windowLabel = this.windowLabelForContentsId(contents.hostWebContents?.id ?? -1)
+        const configuredShortcut = windowLabel
+          ? this.rightPanelShortcuts.get(windowLabel)
+          : undefined
+        if (
+          (key === rightWorkspaceBrowserToggleKey(process.platform === 'darwin') ||
+            key === configuredShortcut) &&
+          contents.isFocused()
+        ) {
+          event.preventDefault()
+          if (!input.isAutoRepeat) {
+            this.emit('toggle-panel-request', {
+              label: entry.label,
+              nativeLabel: entry.nativeLabel,
+            })
+            contents.hostWebContents?.focus()
+          }
+          return
+        }
+      }
       const isBareF12 =
         input.type === 'keyDown' &&
         (input.key === 'F12' || input.code === 'F12') &&
@@ -652,12 +698,22 @@ export class EmbeddedBrowserManager {
     return this.state(label)
   }
 
+  setRightPanelShortcut(windowLabel: string, key: string | null): void {
+    if (key) this.rightPanelShortcuts.set(windowLabel, normalizeKeybinding(key))
+    else this.rightPanelShortcuts.delete(windowLabel)
+  }
+
+  clearRightPanelShortcutForWindow(windowLabel: string): void {
+    this.rightPanelShortcuts.delete(windowLabel)
+  }
+
   private async openExisting(
     entry: BrowserEntry,
     input: BrowserOpenInput
   ): Promise<BrowserPageState> {
     entry.bounds = validBounds(input.bounds)
     entry.visible = input.visible
+    entry.rightWorkspacePanel = input.rightWorkspacePanel ?? entry.rightWorkspacePanel
     if (input.navigateExisting && entry.contents.getURL() !== input.url) {
       const url = validBrowserUrl(input.url)
       entry.requestedUrl = url
@@ -1651,6 +1707,7 @@ export class EmbeddedBrowserManager {
     this.requestHeaderRules.clear()
     this.closeMany([...this.entries.keys()])
     this.viewportObservers.clear()
+    this.rightPanelShortcuts.clear()
     for (const [label, waiters] of this.attachmentWaiters) {
       for (const waiter of waiters) {
         clearTimeout(waiter.timeout)

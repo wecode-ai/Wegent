@@ -57,16 +57,15 @@ export function createBrowserViewport(model: BrowserSessionModel) {
     const nativeZoomScale = deviceState.isEnabled
       ? 1
       : zoomPercentToScaleFactor(model.state.zoomPercent)
-    if (placement && host) {
+    if (placement && bounds) {
       model.runtime.deviceFitScale = placement.fitScale
-      const hostRect = host.getBoundingClientRect()
       const nextVisualRect = {
-        x: placement.visualRect.x - hostRect.left,
-        y: placement.visualRect.y - hostRect.top,
+        x: placement.visualRect.x - bounds.x,
+        y: placement.visualRect.y - bounds.y,
         width: placement.visualRect.width,
         height: placement.visualRect.height,
-        hostWidth: hostRect.width,
-        hostHeight: hostRect.height,
+        hostWidth: bounds.width,
+        hostHeight: bounds.height,
       }
       model.set('deviceVisualRect', current =>
         current &&

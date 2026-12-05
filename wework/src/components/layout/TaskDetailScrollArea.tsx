@@ -14,6 +14,7 @@ interface TaskDetailScrollAreaProps {
   frameClassName?: string
   frameStyle?: CSSProperties
   hasConversation: boolean
+  layoutResizing?: boolean
   overlay?: ReactNode
   scrollbarRef: RefObject<HTMLDivElement | null>
   showPageTopBar: boolean
@@ -26,6 +27,7 @@ export function TaskDetailScrollArea({
   frameClassName,
   frameStyle,
   hasConversation,
+  layoutResizing = false,
   overlay,
   scrollbarRef,
   showPageTopBar,
@@ -45,6 +47,7 @@ export function TaskDetailScrollArea({
         ref={viewportRef}
         data-testid="desktop-workbench-content"
         data-scroll-origin="top"
+        data-layout-resizing={layoutResizing ? 'true' : undefined}
         tabIndex={hasConversation ? 0 : undefined}
         data-embedded-browser-label={defaultEmbeddedBrowserLabel}
         style={{ overflowX: 'hidden', overflowY: hasConversation ? 'auto' : 'hidden' }}

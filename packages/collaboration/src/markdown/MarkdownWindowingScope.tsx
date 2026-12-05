@@ -1,4 +1,11 @@
-import { createContext, useCallback, useContext, type RefObject } from 'react'
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useLayoutEffect,
+  useRef,
+  type RefObject,
+} from 'react'
 import { flushSync } from 'react-dom'
 import { useDOMEvent, useWindowEvent } from '../dom-events'
 import {
@@ -93,21 +100,48 @@ export function useMarkdownWindowingScope(): MarkdownWindowingScope | null {
 }
 
 export function useMarkdownWindowingViewport(scope: MarkdownWindowingScope) {
+  const settleObserverRef = useRef<MutationObserver | null>(null)
+  useLayoutEffect(
+    () => () => {
+      settleObserverRef.current?.disconnect()
+      settleObserverRef.current = null
+    },
+    []
+  )
+  const flushVisibleMarkdown = useCallback(() => {
+    const startedAt = isConversationDiagnosticsEnabled() ? performance.now() : null
+    const renders = scope.getViewportRenders()
+    if (renders.length > 0) flushSync(() => renders.forEach(render => render()))
+    if (startedAt === null) return
+    const elapsedMs = performance.now() - startedAt
+    if (elapsedMs >= 16)
+      recordConversationDiagnostic('search-scroll-render', {
+        elapsedMs,
+        renderedCount: renders.length,
+      })
+  }, [scope])
   const renderScrolledMarkdown = useCallback(
     (event: Event) => {
-      if (event.target !== scope.scrollElementRef?.current) return
-      const startedAt = isConversationDiagnosticsEnabled() ? performance.now() : null
-      const renders = scope.getViewportRenders()
-      if (renders.length > 0) flushSync(() => renders.forEach(render => render()))
-      if (startedAt === null) return
-      const elapsedMs = performance.now() - startedAt
-      if (elapsedMs >= 16)
-        recordConversationDiagnostic('search-scroll-render', {
-          elapsedMs,
-          renderedCount: renders.length,
+      const scroller = scope.scrollElementRef?.current
+      if (!scroller || event.target !== scroller) return
+      if (scroller.dataset.layoutResizing === 'true') {
+        if (settleObserverRef.current || typeof MutationObserver === 'undefined') return
+        const observer = new MutationObserver(() => {
+          if (scroller.dataset.layoutResizing === 'true') return
+          observer.disconnect()
+          if (settleObserverRef.current === observer) settleObserverRef.current = null
+          flushVisibleMarkdown()
         })
+        settleObserverRef.current = observer
+        observer.observe(scroller, {
+          attributes: true,
+          attributeFilter: ['data-layout-resizing'],
+        })
+        return
+      }
+      flushVisibleMarkdown()
     },
-    [scope]
+    [flushVisibleMarkdown, scope]
   )
   useWindowEvent('scroll', renderScrolledMarkdown, { capture: true, passive: true })
   // The SDK updates drag position before Chromium delivers the native scroll event.

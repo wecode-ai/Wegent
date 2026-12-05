@@ -536,6 +536,14 @@ export interface GeometrySnapshot {
   readonly viewportWidth: number
   readonly viewportHeight: number
 }
+type GeometryRectReader = (element: HTMLElement) => DOMRectReadOnly
+const readElementRect: GeometryRectReader = element => element.getBoundingClientRect()
+
+/** Layout-only consumers do not need notifications for visual translations. */
+export const readElementSizeRect: GeometryRectReader = element => {
+  const { width, height } = element.getBoundingClientRect()
+  return new DOMRect(0, 0, Math.round(width * 64) / 64, Math.round(height * 64) / 64)
+}
 const geometryProperties = [
   'left',
   'top',
@@ -583,7 +591,8 @@ export function useElementWidth<T extends HTMLElement>(enabled = true) {
 
 function observeElementGeometry(
   nodes: readonly (HTMLElement | null)[],
-  publish: (value: GeometrySnapshot) => void
+  publish: (value: GeometrySnapshot) => void,
+  readRect: GeometryRectReader
 ) {
   let active = true
   let frame: number | null = null
@@ -592,7 +601,7 @@ function observeElementGeometry(
     publish({
       elements: nodes.map(node => {
         if (!node) return null
-        const rect = node.getBoundingClientRect()
+        const rect = readRect(node)
         return {
           left: rect.left,
           top: rect.top,
@@ -622,6 +631,7 @@ function observeElementGeometry(
   window.addEventListener('scroll', onScroll, true)
   return {
     nodes,
+    readRect,
     update,
     scheduleUpdate() {
       if (frame !== null) return
@@ -643,7 +653,8 @@ function observeElementGeometry(
 /** Observe committed native bounds; callers derive placement without supplying setup callbacks. */
 export function useElementGeometry(
   targets: readonly RefObject<HTMLElement | null>[],
-  enabled = true
+  enabled = true,
+  readRect: GeometryRectReader = readElementRect
 ) {
   const [geometry, setGeometry] = useState<GeometrySnapshot | null>(null)
   const latest = useRef<GeometrySnapshot | null>(null)
@@ -663,11 +674,12 @@ export function useElementGeometry(
     }
     if (
       !binding.current ||
+      binding.current.readRect !== readRect ||
       binding.current.nodes.length !== nodes.length ||
       binding.current.nodes.some((node, index) => node !== nodes[index])
     ) {
       binding.current?.stop()
-      binding.current = observeElementGeometry(nodes, publish)
+      binding.current = observeElementGeometry(nodes, publish, readRect)
       binding.current.update()
     } else {
       // Repeated commits must not force layout between unrelated DOM writes.
@@ -724,12 +736,44 @@ function observeElementTypography(
     }
     publish(snapshot, fromResize)
   }
+  let resizeSettleObserver: MutationObserver | null = null
+  let resizeSettleFrame: number | null = null
+  const watchResizeSettle = (host: HTMLElement) => {
+    if (resizeSettleObserver || typeof MutationObserver === 'undefined') return
+    const observer = new MutationObserver(() => {
+      if (host.dataset.layoutResizing === 'true') return
+      observer.disconnect()
+      if (resizeSettleObserver === observer) resizeSettleObserver = null
+      if (!active) return
+      // Defer typography reconciliation one frame so it does not stack on virtualizer measurement.
+      if (typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function') {
+        if (resizeSettleFrame !== null) window.cancelAnimationFrame(resizeSettleFrame)
+        resizeSettleFrame = window.requestAnimationFrame(() => {
+          resizeSettleFrame = null
+          if (active && host.dataset.layoutResizing !== 'true') update(false)
+        })
+      } else {
+        update(false)
+      }
+    })
+    resizeSettleObserver = observer
+    observer.observe(host, {
+      attributes: true,
+      attributeFilter: ['data-layout-resizing'],
+    })
+  }
   const resize =
     typeof ResizeObserver === 'undefined'
       ? null
       : new ResizeObserver(entries => {
           const entry = entries[0]
-          if (entry) update(true, Math.max(0, Math.round(entry.contentRect.width)))
+          if (!entry) return
+          const resizingHost = element.closest<HTMLElement>('[data-layout-resizing="true"]')
+          if (resizingHost) {
+            watchResizeSettle(resizingHost)
+            return
+          }
+          update(true, Math.max(0, Math.round(entry.contentRect.width)))
         })
   resize?.observe(element)
   const mutation =
@@ -752,6 +796,11 @@ function observeElementTypography(
     propertyKey: JSON.stringify(propertyNames),
     updateWidth() {
       if (!active) return
+      const resizingHost = element.closest<HTMLElement>('[data-layout-resizing="true"]')
+      if (resizingHost) {
+        watchResizeSettle(resizingHost)
+        return
+      }
       // A shell split only changes geometry. Reuse typography unless a style
       // or font invalidation is pending in the same commit.
       if (
@@ -769,6 +818,12 @@ function observeElementTypography(
     },
     stop() {
       active = false
+      resizeSettleObserver?.disconnect()
+      resizeSettleObserver = null
+      if (resizeSettleFrame !== null && typeof window !== 'undefined') {
+        window.cancelAnimationFrame(resizeSettleFrame)
+        resizeSettleFrame = null
+      }
       resize?.disconnect()
       mutation?.disconnect()
       fonts?.removeEventListener('loadingdone', fontsLoaded)

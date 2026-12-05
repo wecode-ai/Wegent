@@ -320,7 +320,7 @@ export function EnvironmentInfoPopover({
             <div
               data-environment-info-popover
               data-testid="environment-info-popover"
-              className="pointer-events-auto ml-2 mr-5 mt-3 rounded-xl border border-border bg-background p-5 text-text-primary shadow-lg"
+              className="pointer-events-auto mb-14 ml-2 mr-5 mt-3 min-h-0 overflow-y-auto overscroll-contain rounded-xl border border-border bg-background p-5 text-text-primary shadow-lg"
             >
               {content}
             </div>,

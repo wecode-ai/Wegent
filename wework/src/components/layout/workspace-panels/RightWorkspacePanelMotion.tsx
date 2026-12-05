@@ -1,0 +1,199 @@
+import { useCallback, type ReactNode } from 'react'
+import { cn } from '@/lib/utils'
+import {
+  RIGHT_PANEL_FLOW_TRANSITION_CLASS,
+  RIGHT_PANEL_SHELL_TRANSITION_CLASS,
+} from '../desktopWorkbenchMainHelpers'
+import { findPanelSlideTransition, getPanelSlideTransition } from './rightWorkspacePanelGeometry'
+import { RightWorkspacePanelOpenContext } from './rightWorkspacePanelContext'
+
+interface Props {
+  open: boolean
+  slideOpen?: boolean
+  present: boolean
+  settled?: boolean
+  useMotionVar?: boolean
+  expanded: boolean
+  width: string
+  innerWidth?: string
+  closedFlowWidth?: string
+  envFlowRatio?: number
+  transitionDisabled: boolean
+  showWorkbenchBackground: boolean
+  onRevealReady?: () => void
+  onCloseReady?: () => void
+  onEnterComplete?: () => void
+  onExitComplete: () => void
+  children: ReactNode
+}
+
+/** An in-flow clipping shell expands smoothly while keeping its inner panel at fixed width. */
+export function RightWorkspacePanelMotion({
+  open,
+  slideOpen,
+  present,
+  settled = true,
+  useMotionVar = false,
+  expanded,
+  width,
+  innerWidth,
+  closedFlowWidth = '0px',
+  envFlowRatio = 0,
+  transitionDisabled,
+  showWorkbenchBackground,
+  onRevealReady,
+  onCloseReady,
+  onEnterComplete,
+  onExitComplete,
+  children,
+}: Props) {
+  const visualOpen = slideOpen ?? open
+  const awaitingReveal = open && present && !visualOpen && !transitionDisabled
+  const awaitingClose =
+    !open && present && visualOpen && !transitionDisabled && Boolean(onCloseReady)
+  const animateFallbackWidth = !useMotionVar && !transitionDisabled && !expanded && !settled
+  const shellWidth = expanded
+    ? width
+    : !present
+      ? '0px'
+      : useMotionVar
+        ? 'var(--right-panel-w)'
+        : visualOpen
+          ? width
+          : '0px'
+  const contentWidth = expanded ? '100%' : settled && open ? '100%' : (innerWidth ?? width)
+  const envHandoffWidth =
+    !present || expanded || closedFlowWidth === '0px'
+      ? '0px'
+      : useMotionVar
+        ? envFlowRatio > 0
+          ? `calc(${closedFlowWidth} - var(--right-panel-w) * ${envFlowRatio})`
+          : `max(0px, calc(${closedFlowWidth} - var(--right-panel-w)))`
+        : visualOpen
+          ? '0px'
+          : closedFlowWidth
+
+  const bindShell = useCallback(
+    (element: HTMLDivElement | null) => {
+      if (!element || !present) return
+      if (transitionDisabled || expanded) {
+        element.style.willChange = ''
+        if (open && !visualOpen) onRevealReady?.()
+        else if (!open && visualOpen) onCloseReady?.()
+        else if (open) onEnterComplete?.()
+        else onExitComplete()
+        return
+      }
+      if (awaitingReveal || awaitingClose) {
+        element.style.willChange = 'width'
+        let frameA: number | null = null
+        let frameB: number | null = null
+        const triggerMotion = () => {
+          frameA = null
+          frameB = null
+          if (awaitingReveal) onRevealReady?.()
+          else onCloseReady?.()
+        }
+        if (typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function') {
+          if (useMotionVar) {
+            frameA = window.requestAnimationFrame(triggerMotion)
+          } else {
+            frameA = window.requestAnimationFrame(() => {
+              frameA = null
+              frameB = window.requestAnimationFrame(triggerMotion)
+            })
+          }
+        } else {
+          triggerMotion()
+        }
+        return () => {
+          if (frameA !== null) window.cancelAnimationFrame(frameA)
+          if (frameB !== null) window.cancelAnimationFrame(frameB)
+        }
+      }
+      let current = true
+      const followTransition = async () => {
+        const readTransition = () =>
+          findPanelSlideTransition(element) ??
+          (element.firstElementChild instanceof HTMLElement
+            ? getPanelSlideTransition(element.firstElementChild)
+            : undefined)
+        let transition = readTransition()
+        if (transition) element.style.willChange = 'width'
+        while (transition) {
+          await transition.finished.catch(() => undefined)
+          if (!current) return
+          transition = readTransition()
+        }
+        element.style.willChange = ''
+        if (!current) return
+        if (open) onEnterComplete?.()
+        else onExitComplete()
+      }
+      void followTransition()
+      return () => {
+        current = false
+      }
+    },
+    [
+      awaitingClose,
+      awaitingReveal,
+      expanded,
+      onCloseReady,
+      onEnterComplete,
+      onExitComplete,
+      onRevealReady,
+      open,
+      present,
+      transitionDisabled,
+      useMotionVar,
+      visualOpen,
+    ]
+  )
+
+  return (
+    <>
+      <div
+        aria-hidden="true"
+        data-testid="right-workspace-panel-spacer"
+        className={cn(
+          'shrink-0',
+          animateFallbackWidth && !awaitingReveal && !awaitingClose
+            ? RIGHT_PANEL_FLOW_TRANSITION_CLASS
+            : 'transition-none'
+        )}
+        style={{ width: envHandoffWidth }}
+      />
+      <div
+        ref={bindShell}
+        id="right-workspace-panel-shell"
+        data-testid="right-workspace-panel-shell"
+        data-panel-present={present}
+        className={cn(
+          'z-popover flex h-full min-h-0 min-w-0 shrink-0 overflow-hidden',
+          expanded ? 'absolute inset-y-0 right-0' : 'relative',
+          animateFallbackWidth && !awaitingReveal && !awaitingClose
+            ? RIGHT_PANEL_SHELL_TRANSITION_CLASS
+            : 'transition-none',
+          !present && 'invisible pointer-events-none',
+          present && open ? 'pointer-events-auto' : 'pointer-events-none',
+          showWorkbenchBackground && !expanded ? 'bg-background/20' : 'bg-background',
+          present && !expanded && 'border-l border-border/60'
+        )}
+        style={{ width: shellWidth }}
+        aria-hidden={!open}
+        inert={!open}
+      >
+        <div
+          data-testid="right-workspace-panel-motion"
+          className="flex h-full min-w-0 shrink-0 overflow-hidden [contain:style]"
+          style={{ width: contentWidth }}
+        >
+          <RightWorkspacePanelOpenContext.Provider value={visualOpen}>
+            {children}
+          </RightWorkspacePanelOpenContext.Provider>
+        </div>
+      </div>
+    </>
+  )
+}

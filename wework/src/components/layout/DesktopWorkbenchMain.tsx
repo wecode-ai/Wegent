@@ -248,6 +248,14 @@ export const DesktopWorkbenchMain = memo(function DesktopWorkbenchMain(
     },
     [openRuntimeTask]
   )
+  const focusLayoutPane = props.splitGroups?.focusPane
+  const focusBrowserPane = useCallback(
+    (paneId: string, pane: WorkbenchPaneIdentity) => {
+      focusLayoutPane?.(paneId)
+      focusPane(pane)
+    },
+    [focusLayoutPane, focusPane]
+  )
   const renderWorkbenchPane = useCallback(
     (pane: WorkbenchPaneIdentity) => (
       <DesktopWorkbenchPane
@@ -260,6 +268,7 @@ export const DesktopWorkbenchMain = memo(function DesktopWorkbenchMain(
         workspaceSessionApi={services?.workspaceSessionApi}
         environmentInfoVisibilityByPane={environmentInfoVisibilityByPane}
         onSidebarCollapsedChange={props.onSidebarCollapsedChange}
+        onFocusPane={focusBrowserPane}
         onEnvironmentInfoVisibilityChange={updateEnvironmentInfoVisibility}
         onPaneResourceRetained={setPaneResourceRetained}
         pendingBrowserOpenRequest={pendingBrowserOpenRequests[getWorkbenchPaneKey(pane)] ?? null}
@@ -283,6 +292,7 @@ export const DesktopWorkbenchMain = memo(function DesktopWorkbenchMain(
       props.sidebarResizing,
       props.presentation,
       props.onSidebarCollapsedChange,
+      focusBrowserPane,
       services?.workspaceSessionApi,
       environmentInfoVisibilityByPane,
       updateEnvironmentInfoVisibility,

@@ -33,7 +33,6 @@ interface Input {
   paneActive: boolean
   paneVisible: boolean
   paneId: string
-  splitMode: boolean
   environmentInfoPinned: boolean
   environmentInfoOverlayOpen: boolean
   currentRuntimeTask: RuntimeTaskAddress | null
@@ -60,7 +59,6 @@ export function useDesktopPaneLayout({
   paneActive,
   paneVisible,
   paneId,
-  splitMode,
   environmentInfoPinned,
   environmentInfoOverlayOpen,
   currentRuntimeTask,
@@ -111,12 +109,50 @@ export function useDesktopPaneLayout({
   const [environmentInfoPanelElement, setEnvironmentInfoPanelRef] = useState<HTMLElement | null>(
     null
   )
+  const [rightPanelMotion, setRightPanelMotion] = useState(() => ({
+    open: rightPanelOpen,
+    retained: rightPanelOpen,
+    slideOpen: rightPanelOpen,
+    settled: true,
+  }))
+  const finishRightPanelReveal = useCallback(() => {
+    setRightPanelMotion(current =>
+      current.open && !current.slideOpen ? { ...current, slideOpen: true } : current
+    )
+  }, [])
+  const finishRightPanelClosePrep = useCallback(() => {
+    setRightPanelMotion(current =>
+      !current.open && current.slideOpen ? { ...current, slideOpen: false } : current
+    )
+  }, [])
+  const finishRightPanelEnter = useCallback(() => {
+    setRightPanelMotion(current =>
+      current.open && current.slideOpen && !current.settled
+        ? { ...current, settled: true }
+        : current
+    )
+  }, [])
+  const finishRightPanelExit = useCallback(() => {
+    setRightPanelMotion(current =>
+      !current.open && !current.slideOpen && (current.retained || !current.settled)
+        ? { ...current, retained: false, settled: true }
+        : current
+    )
+  }, [])
   const closeRightPanel = () => {
     setRightPanelExpanded(false)
     setRightPanelOpen(false)
+    setRightPanelMotion({ open: false, retained: false, slideOpen: false, settled: true })
   }
   const compactRightPanelOpen =
     rightPanelView === 'subagents' || isRightWorkspaceExtensionTab(rightPanelView)
+  const [lastOpenCompactPanel, setLastOpenCompactPanel] = useState(compactRightPanelOpen)
+  if (rightPanelOpen && lastOpenCompactPanel !== compactRightPanelOpen) {
+    setLastOpenCompactPanel(compactRightPanelOpen)
+  }
+  const effectiveCompactRightPanel = rightPanelOpen
+    ? compactRightPanelOpen
+    : rightPanelMotion.retained && lastOpenCompactPanel
   const {
     width: rightSplitChatWidth,
     resizing: rightSplitResizing,
@@ -124,52 +160,14 @@ export function useDesktopPaneLayout({
   } = useResizableRightSplitChat({
     containerRef: workbenchMainRef,
     onCollapse: closeRightPanel,
-    defaultPanelWidth: compactRightPanelOpen
+    defaultPanelWidth: effectiveCompactRightPanel
       ? RIGHT_WORKSPACE_COMPACT_PANEL_DEFAULT_WIDTH
       : undefined,
   })
-  const rightPanelTransitionDisabled = splitMode || rightSplitResizing
-  const chatColumnWidth = rightPanelOpen && !rightPanelExpanded ? rightSplitChatWidth : '100%'
-  const chatColumnMaxWidth =
-    rightPanelOpen && !rightPanelExpanded ? `calc(100% - ${RIGHT_SPLIT_PANEL_MIN_WIDTH}px)` : '100%'
-  const availableChatColumnWidth = rightPanelOpen ? rightSplitChatWidth : workbenchContentWidth
-  const environmentInfoDocked =
-    Boolean(currentRuntimeTask) &&
-    availableChatColumnWidth - DOCKED_ENVIRONMENT_INFO_WIDTH >=
-      MIN_CHAT_COLUMN_WIDTH_FOR_DOCKED_ENVIRONMENT_INFO
-  const environmentInfoOpen = environmentInfoDocked
-    ? environmentInfoPinned
-    : environmentInfoOverlayOpen
-  const environmentInfoPanelExpanded = environmentInfoDocked && environmentInfoOpen
-  const setEnvironmentInfoOpen = useCallback(
-    (open: boolean) => {
-      if (environmentInfoDocked) {
-        onEnvironmentInfoVisibilityChange(paneId, { pinned: open })
-        return
-      }
-      onEnvironmentInfoVisibilityChange(paneId, { overlayOpen: open })
-    },
-    [environmentInfoDocked, onEnvironmentInfoVisibilityChange, paneId]
-  )
-  const openSupervisorDialog = useCallback(() => {
-    setSupervisorDialogTaskKey(supervisorDialogScopeKey)
-    if (!environmentInfoDocked) {
-      onEnvironmentInfoVisibilityChange(paneId, { overlayOpen: false })
-    }
-  }, [
-    environmentInfoDocked,
-    onEnvironmentInfoVisibilityChange,
-    paneId,
-    setSupervisorDialogTaskKey,
-    supervisorDialogScopeKey,
-  ])
-  const paneTitleWidth = rightPanelOpen ? chatColumnWidth : '100%'
-  const rightPanelWidth = rightPanelExpanded ? '100%' : `calc(100% - ${rightSplitChatWidth}px)`
-  const rightPanelShellWidth = rightPanelOpen ? rightPanelWidth : '0px'
-  const rightTitlebarActionsWidth = rightPanelOpen ? '7rem' : '5rem'
-  const rightPanelTabBarWidth = rightPanelOpen
-    ? `calc(${rightPanelWidth} - ${rightTitlebarActionsWidth})`
-    : '0px'
+  const [lastOpenPanelExpanded, setLastOpenPanelExpanded] = useState(rightPanelExpanded)
+  if (rightPanelOpen && lastOpenPanelExpanded !== rightPanelExpanded) {
+    setLastOpenPanelExpanded(rightPanelExpanded)
+  }
   const temporaryChatAvailable = !activeLocalHarnessSession
   const canBrowseFiles = Boolean(
     workspaceProject ||
@@ -211,10 +209,133 @@ export function useDesktopPaneLayout({
     (!workItemContextAvailable && rightPanelView === 'work-item')
       ? 'launcher'
       : rightPanelView
+  const environmentInfoDockActive =
+    Boolean(currentRuntimeTask) &&
+    workbenchContentWidth - DOCKED_ENVIRONMENT_INFO_WIDTH >=
+      MIN_CHAT_COLUMN_WIDTH_FOR_DOCKED_ENVIRONMENT_INFO
+  const environmentInfoDockOpen = environmentInfoDockActive && environmentInfoPinned
+  const rightPanelTransitionDisabled =
+    rightSplitResizing ||
+    !paneVisible ||
+    !workbenchVisible ||
+    (rightPanelOpen ? rightPanelExpanded : lastOpenPanelExpanded)
+  const prefersReducedMotion =
+    typeof window !== 'undefined' &&
+    Boolean(window.matchMedia?.('(prefers-reduced-motion: reduce)').matches)
+  const rightPanelInstant = rightPanelTransitionDisabled || prefersReducedMotion
+  if (rightPanelMotion.open !== rightPanelOpen) {
+    if (rightPanelOpen) {
+      setRightPanelMotion({
+        open: true,
+        retained: true,
+        slideOpen: rightPanelMotion.retained || rightPanelInstant,
+        settled: rightPanelInstant,
+      })
+    } else {
+      setRightPanelMotion({
+        open: false,
+        retained: rightPanelInstant ? false : rightPanelMotion.retained,
+        // Align the close clock to the next vsync after Commit 1 prepares docked chrome and deferral.
+        slideOpen: !rightPanelInstant && rightPanelMotion.settled && rightPanelMotion.slideOpen,
+        settled: rightPanelInstant || !rightPanelMotion.retained,
+      })
+    }
+  } else if (
+    rightPanelInstant &&
+    (!rightPanelMotion.settled || rightPanelMotion.slideOpen !== rightPanelOpen)
+  ) {
+    setRightPanelMotion({
+      open: rightPanelOpen,
+      retained: rightPanelOpen,
+      slideOpen: rightPanelOpen,
+      settled: true,
+    })
+  }
+  const rightPanelPresent = rightPanelOpen || rightPanelMotion.retained
+  const rightPanelSlideOpen = rightPanelInstant ? rightPanelOpen : rightPanelMotion.slideOpen
+  const rightPanelSettled = rightPanelInstant || rightPanelMotion.settled
+  const rightPanelLayoutExpanded =
+    rightPanelPresent && (rightPanelOpen ? rightPanelExpanded : lastOpenPanelExpanded)
+  const rightPanelMotionActive =
+    rightPanelPresent &&
+    !rightPanelSettled &&
+    !rightPanelTransitionDisabled &&
+    !rightPanelLayoutExpanded
+  const rightPanelTargetPx =
+    workbenchContentWidth > 0 && !rightPanelLayoutExpanded
+      ? Math.max(
+          RIGHT_SPLIT_PANEL_MIN_WIDTH,
+          Math.round(workbenchContentWidth - rightSplitChatWidth)
+        )
+      : null
+  const chatColumnWidth =
+    rightPanelPresent && !rightPanelLayoutExpanded && !rightPanelTargetPx
+      ? rightSplitChatWidth
+      : '100%'
+  const chatColumnMaxWidth =
+    rightPanelPresent && !rightPanelLayoutExpanded && !rightPanelTargetPx
+      ? `calc(100% - ${RIGHT_SPLIT_PANEL_MIN_WIDTH}px)`
+      : '100%'
+  const availableChatColumnWidth = rightPanelPresent ? rightSplitChatWidth : workbenchContentWidth
+  const environmentInfoDocked =
+    Boolean(currentRuntimeTask) &&
+    availableChatColumnWidth - DOCKED_ENVIRONMENT_INFO_WIDTH >=
+      MIN_CHAT_COLUMN_WIDTH_FOR_DOCKED_ENVIRONMENT_INFO
+  const environmentInfoOpen = environmentInfoDocked
+    ? environmentInfoPinned
+    : environmentInfoOverlayOpen
+  const environmentInfoPanelExpanded = environmentInfoDocked && environmentInfoOpen
+  const environmentInfoPanelVisible =
+    environmentInfoPanelExpanded ||
+    (environmentInfoDockOpen && rightPanelMotionActive && !rightPanelLayoutExpanded)
+  const dockedEnvFlowPx =
+    !environmentInfoPanelExpanded && !rightPanelLayoutExpanded && environmentInfoDockOpen
+      ? DOCKED_ENVIRONMENT_INFO_WIDTH
+      : 0
+  const rightPanelClosedFlowWidth = dockedEnvFlowPx > 0 ? `${dockedEnvFlowPx}px` : '0px'
+  const rightPanelEnvFlowRatio =
+    dockedEnvFlowPx > 0 && rightPanelTargetPx && rightPanelTargetPx > dockedEnvFlowPx
+      ? dockedEnvFlowPx / rightPanelTargetPx
+      : 0
+  const rightPanelEnvSlideRatio = rightPanelEnvFlowRatio > 0 ? 1 - rightPanelEnvFlowRatio : 0
+  const setEnvironmentInfoOpen = useCallback(
+    (open: boolean) => {
+      if (environmentInfoDocked) {
+        onEnvironmentInfoVisibilityChange(paneId, { pinned: open })
+        return
+      }
+      onEnvironmentInfoVisibilityChange(paneId, { overlayOpen: open })
+    },
+    [environmentInfoDocked, onEnvironmentInfoVisibilityChange, paneId]
+  )
+  const openSupervisorDialog = useCallback(() => {
+    setSupervisorDialogTaskKey(supervisorDialogScopeKey)
+    if (!environmentInfoDocked) {
+      onEnvironmentInfoVisibilityChange(paneId, { overlayOpen: false })
+    }
+  }, [
+    environmentInfoDocked,
+    onEnvironmentInfoVisibilityChange,
+    paneId,
+    setSupervisorDialogTaskKey,
+    supervisorDialogScopeKey,
+  ])
+  const paneTitleWidth = rightPanelPresent ? chatColumnWidth : '100%'
+  const rightPanelWidth = rightPanelLayoutExpanded
+    ? '100%'
+    : `max(${RIGHT_SPLIT_PANEL_MIN_WIDTH}px, calc(100% - ${rightSplitChatWidth}px))`
+  const rightPanelShellWidth = rightPanelWidth
+  const rightPanelInnerWidth = rightPanelLayoutExpanded
+    ? '100%'
+    : rightPanelTargetPx
+      ? `${rightPanelTargetPx}px`
+      : rightPanelWidth
+  const rightTitlebarActionsWidth = rightPanelOpen && rightPanelSettled ? '7rem' : '5rem'
+  const rightPanelTabBarWidth = `calc(${rightPanelWidth} - 7rem)`
   const temporaryChatExpanded =
     temporaryChatAvailable && rightPanelExpanded && rightPanelView.startsWith('chat:')
-  const shouldRenderRightPanel = rightPanelOpen || effectiveRightPanelTabs.length > 0
-  const chatContentResizing = sidebarResizing || rightSplitResizing
+  const shouldRenderRightPanel = rightPanelPresent || effectiveRightPanelTabs.length > 0
+  const chatContentResizing = sidebarResizing || rightSplitResizing || rightPanelMotionActive
   return {
     rightWorkspacePanelRef,
     isDesktop,
@@ -226,15 +347,32 @@ export function useDesktopPaneLayout({
     setEnvironmentInfoPanelRef,
     handleRightSplitResizeStart,
     rightPanelTransitionDisabled,
+    rightPanelPresent,
+    rightPanelSlideOpen,
+    rightPanelSettled,
+    rightPanelMotionActive,
+    rightPanelTargetPx,
+    rightPanelLayoutExpanded,
+    rightPanelClosedFlowWidth,
+    rightPanelEnvFlowRatio,
+    rightPanelEnvSlideRatio,
+    finishRightPanelReveal,
+    finishRightPanelClosePrep,
+    finishRightPanelEnter,
+    finishRightPanelExit,
     chatColumnWidth,
     chatColumnMaxWidth,
     environmentInfoDocked,
+    environmentInfoDockActive,
+    environmentInfoDockOpen,
     environmentInfoOpen,
     environmentInfoPanelExpanded,
+    environmentInfoPanelVisible,
     setEnvironmentInfoOpen,
     openSupervisorDialog,
     paneTitleWidth,
     rightPanelShellWidth,
+    rightPanelInnerWidth,
     rightTitlebarActionsWidth,
     rightPanelTabBarWidth,
     temporaryChatAvailable,

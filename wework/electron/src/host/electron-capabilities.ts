@@ -24,6 +24,7 @@ import {
   powerMonitor,
   protocol,
   shell,
+  webContents,
   type WebContents,
   type FileFilter,
   type MessageBoxOptions,
@@ -651,6 +652,7 @@ export function createElectronCapabilityRouter(
       bounds: browserBoundsParam(params),
       visible: booleanParam(params, 'visible') ?? true,
       navigateExisting: booleanParam(params, 'navigateExisting') ?? true,
+      rightWorkspacePanel: booleanParam(params, 'rightWorkspacePanel'),
       ...(observer && {
         viewportObserver: {
           id: stringParam(observer, 'id'),
@@ -661,6 +663,12 @@ export function createElectronCapabilityRouter(
   })
   router.register('browser.openExternal', params =>
     openInExternalBrowser(stringParam(params, 'url'))
+  )
+  router.register('browser.setRightPanelShortcut', params =>
+    browser.setRightPanelShortcut(
+      stringParam(params, 'windowLabel'),
+      nullableStringParam(params, 'key') ?? null
+    )
   )
   registerBrowserAnnotationCapabilities(router, desktopServices.browserAnnotations)
   router.register('browser.setBounds', params =>
@@ -1029,9 +1037,19 @@ export function createElectronCapabilityRouter(
     if (!['press', 'down', 'up'].includes(phase)) {
       throw new HostCapabilityError('e2e_invalid_key_phase', 'Unsupported verification key phase')
     }
-    const contents = e2eHost.captureTarget(label)
-    if (!contents) {
+    const windowContents = e2eHost.captureTarget(label)
+    if (!windowContents) {
       throw new HostCapabilityError('e2e_view_unavailable', 'Verification view is unavailable')
+    }
+    const browserLabel = optionalStringParam(params, 'browserLabel')
+    let contents = windowContents
+    if (browserLabel) {
+      const guestId = browser.guestIdentity(browserLabel)
+      const guest = guestId === null ? null : webContents.fromId(guestId)
+      if (!guest || guest.hostWebContents?.id !== windowContents.id) {
+        throw new HostCapabilityError('e2e_view_unavailable', 'Verification browser is unavailable')
+      }
+      contents = guest
     }
     return sendE2EKey(
       contents,

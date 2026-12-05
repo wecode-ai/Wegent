@@ -9,11 +9,17 @@ import { navigateTo } from '@/lib/navigation'
 import { TOGGLE_MODEL_SELECTOR_COMMAND } from '@/lib/keybindings'
 
 function getDesktopViewportRightBoundary(anchor: HTMLElement | null | undefined): number {
-  const shell = document.getElementById('right-workspace-panel-shell')
-  if (shell && shell.getAttribute('aria-hidden') !== 'true') {
+  const pane = anchor?.closest('[data-active-workbench-pane]')
+  const shell =
+    pane?.querySelector<HTMLElement>('#right-workspace-panel-shell') ??
+    document.getElementById('right-workspace-panel-shell')
+  if (shell?.dataset.panelPresent === 'true') {
     const rect = shell.getBoundingClientRect()
     if (rect.width > 0 && !anchor?.closest('#right-workspace-panel-shell')) {
-      return Math.round(rect.left)
+      const motion = shell.querySelector<HTMLElement>(
+        '[data-testid="right-workspace-panel-motion"]'
+      )
+      return Math.round(Math.min(rect.right, motion?.getBoundingClientRect().left ?? rect.left))
     }
   }
   return window.innerWidth

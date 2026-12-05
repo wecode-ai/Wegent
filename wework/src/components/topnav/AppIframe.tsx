@@ -1,4 +1,5 @@
 import { ElectronEmbeddedBrowserView } from '@/components/layout/workspace-panels/ElectronEmbeddedBrowserView'
+import { readRightWorkspacePanelLayoutRect } from '@/components/layout/workspace-panels/rightWorkspacePanelGeometry'
 import { isDesktopRuntime, isElectronRuntime } from '@/lib/runtime-environment'
 import { useElementGeometry } from '@wegent/collaboration/dom-events'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
@@ -53,7 +54,7 @@ export function AppIframe({
     },
     [source]
   )
-  const geometry = useElementGeometry([hostRef], native)
+  const geometry = useElementGeometry([hostRef], native, readRightWorkspacePanelLayoutRect)
   const viewport = geometry?.elements[0]
   const bounds = useMemo(
     () =>

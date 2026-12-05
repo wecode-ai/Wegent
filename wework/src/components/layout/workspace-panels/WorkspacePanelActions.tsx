@@ -363,6 +363,7 @@ export const WorkspaceTargetActions = memo(function WorkspaceTargetActions({
 
 interface WorkspacePanelTogglesProps {
   rightPanelOpen: boolean
+  showRightPanelExpand?: boolean
   rightPanelExpanded: boolean
   bottomPanelOpen: boolean
   onToggleRightPanel: () => void
@@ -372,6 +373,7 @@ interface WorkspacePanelTogglesProps {
 
 export const WorkspacePanelToggles = memo(function WorkspacePanelToggles({
   rightPanelOpen,
+  showRightPanelExpand = rightPanelOpen,
   rightPanelExpanded,
   bottomPanelOpen,
   onToggleRightPanel,
@@ -387,7 +389,7 @@ export const WorkspacePanelToggles = memo(function WorkspacePanelToggles({
 
   return (
     <>
-      {rightPanelOpen && (
+      {showRightPanelExpand && (
         <TitlebarTooltip label={rightPanelExpandedTitle} align="end">
           <ControlButton
             variant="unstyled"

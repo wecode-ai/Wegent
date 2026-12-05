@@ -1036,13 +1036,16 @@ function embeddedBrowserRoutePartition(partition: string | null): string | null 
 
 function registerDshWindowLabel(contents: WebContents, label: string): void {
   dshWindowLabels.set(contents.id, label)
-  const clearViewportObservers = () => embeddedBrowser?.clearViewportObserversForWindow(label)
+  const clearWindowBrowserState = () => {
+    embeddedBrowser?.clearViewportObserversForWindow(label)
+    embeddedBrowser?.clearRightPanelShortcutForWindow(label)
+  }
   contents.on('did-start-navigation', (_event, _url, isInPlace, isMainFrame) => {
-    if (isMainFrame && !isInPlace) clearViewportObservers()
+    if (isMainFrame && !isInPlace) clearWindowBrowserState()
   })
-  contents.on('render-process-gone', clearViewportObservers)
+  contents.on('render-process-gone', clearWindowBrowserState)
   contents.once('destroyed', () => {
-    clearViewportObservers()
+    clearWindowBrowserState()
     dshWindowLabels.delete(contents.id)
   })
 }
@@ -2807,7 +2810,8 @@ async function configureDesktopRuntime(): Promise<void> {
       desktopHostEvents.publish('browser.event', { ...event })
     },
     openSchemeInMainWindow,
-    desktopDownloadPolicy
+    desktopDownloadPolicy,
+    contentsId => dshWindowLabels.get(contentsId) ?? null
   )
   browserAnnotations = new BrowserAnnotationController({
     browser: embeddedBrowser,
