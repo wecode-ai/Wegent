@@ -4058,6 +4058,7 @@ class LoopItemService:
                     for project_id in ordinary_by_project
                     if project_id
                 ],
+                active_assignments=assignments,
             )
             for project_id, project_items in ordinary_by_project.items():
                 for view in self.response_values_many(
