@@ -25,8 +25,8 @@ pub use connections::{
     training_source_granted,
 };
 pub use teams::{
-    routine_issue_delegation_allowed, stand_in_team, supports_role_delegation,
-    supports_routine_issue_delegation, team_scope_id, RoutineIssueOperation, StandInTeam,
+    stand_in_team, supports_issue_role_delegation, supports_role_delegation, team_scope_id,
+    StandInTeam,
 };
 
 pub const DINGTALK_PROVIDER: &str = "@wegent/dsh-connection-dingtalk/dingtalk";
@@ -503,7 +503,6 @@ pub(super) fn validate_role(role: &Value) -> Result<(), TaskRuntimeError> {
     }
     validate_learning_model(role)?;
     validate_task_permissions(role)?;
-    teams::validate_routine_issue_delegations(role)?;
     validate_connections(role)?;
     super::stand_in::validate_execution_settings(role)
 }
@@ -1168,7 +1167,6 @@ impl LocalTaskStore {
             }
             validate_learning_model(primary)?;
             validate_task_permissions(primary)?;
-            teams::validate_routine_issue_delegations(primary)?;
             validate_connections(primary)?;
             super::stand_in::validate_execution_settings(primary)?;
         }
@@ -1216,18 +1214,13 @@ impl LocalTaskStore {
             if let (None, Some(before)) = (role.get("teamRef"), before) {
                 role["teamRef"] = before["teamRef"].clone();
             }
-            if before.is_none() && role["migrationSource"].is_string() {
-                if role.get("taskPermissions").is_some() {
-                    return Err(TaskRuntimeError::Invalid(
-                        "A portable Stand-in import cannot carry task permissions".into(),
-                    ));
-                }
-                if role.get("routineIssueDelegationRoles").is_some() {
-                    return Err(TaskRuntimeError::Invalid(
-                        "A portable Stand-in import cannot carry routine Issue delegation grants"
-                            .into(),
-                    ));
-                }
+            if before.is_none()
+                && role["migrationSource"].is_string()
+                && role.get("taskPermissions").is_some()
+            {
+                return Err(TaskRuntimeError::Invalid(
+                    "A portable Stand-in import cannot carry task permissions".into(),
+                ));
             }
             let version = before
                 .and_then(|before| before["version"].as_i64())

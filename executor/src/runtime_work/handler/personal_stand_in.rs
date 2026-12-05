@@ -795,7 +795,6 @@ impl RuntimeWorkRpcHandler {
                     .and_then(Value::as_object_mut)
                     .ok_or_else(invalid)?;
                 role.remove("taskPermissions");
-                role.remove("routineIssueDelegationRoles");
                 if let Some(definition) = payload.get("portableTeam") {
                     self.verify_local_stand_in_owner(user)?;
                     role.remove("teamRef");

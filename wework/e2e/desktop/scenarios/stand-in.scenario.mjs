@@ -31,6 +31,7 @@ import {
   assistantMessage,
   codexRequestKind,
   createSse,
+  delegatedTaskResultEvents,
   mcpToolRequestEvents,
   modelMessageText,
   readRequestBody,
@@ -138,6 +139,15 @@ export async function createDesktopScenario({
       if (request.method !== 'POST' || !['/responses', '/v1/responses'].includes(url.pathname))
         return false
       const body = await readRequestBody(request)
+      const resultEvents = delegatedTaskResultEvents(body)
+      if (resultEvents) {
+        const resultId = `stand-in-result-${Date.now()}`
+        response.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8' })
+        response.end(
+          createSse([responseCreated(resultId), ...resultEvents, responseCompleted(resultId)])
+        )
+        return true
+      }
       const text = JSON.stringify(body)
       const id = `stand-in-${Date.now()}`
       const kind = codexRequestKind(body)

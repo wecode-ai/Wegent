@@ -28,7 +28,6 @@ import { StandInConnectionSettings } from './StandInConnectionSettings'
 import { StandInDeviceSelect } from './StandInDeviceSelect'
 import { StandInSelfLearningSetting } from './StandInSelfLearningSetting'
 import { StandInTaskPermissionSettings } from './StandInTaskPermissionSettings'
-import { StandInRoutineIssueDelegationSettings } from './StandInRoutineIssueDelegationSettings'
 import {
   StandInSettingsActions,
   StandInSettingsEntry,
@@ -143,7 +142,6 @@ function StandInPrimaryProfileEditor({
       collaboration: primary.collaboration ?? defaultCollaboration,
       calendar: primary.calendar,
       connections: primary.connections ?? [],
-      routineIssueDelegationRoles: primary.routineIssueDelegationRoles ?? [],
       prompt: separatePrompt ? primary.prompt : '',
       preferences: separatePrompt
         ? primary.preferences
@@ -156,9 +154,6 @@ function StandInPrimaryProfileEditor({
   if (!dequal(baseline, original)) {
     setBaseline(original)
     if (dequal(draft, baseline)) setDraft(original)
-    else if (dequal(draft.routineIssueDelegationRoles, baseline.routineIssueDelegationRoles)) {
-      setDraft({ ...draft, routineIssueDelegationRoles: original.routineIssueDelegationRoles })
-    }
   }
   const [view, setView] = useState<
     'main' | 'connections' | 'advanced' | StandInSettingsShortcut['id']
@@ -566,15 +561,6 @@ function StandInPrimaryProfileEditor({
             value={draft.taskPermissions}
             disabled={blocked}
             onChange={taskPermissions => setDraft(current => ({ ...current, taskPermissions }))}
-          />
-          <StandInRoutineIssueDelegationSettings
-            sourceId="@primary"
-            roles={settings.roles}
-            value={draft.routineIssueDelegationRoles}
-            disabled={blocked}
-            onChange={routineIssueDelegationRoles =>
-              setDraft(current => ({ ...current, routineIssueDelegationRoles }))
-            }
           />
           <p className="text-xs text-text-secondary">
             {t('standIn.workspace.execution_device_help')}

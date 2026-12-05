@@ -83,7 +83,6 @@ export async function saveStandInRoleDevice(
     ].filter(device => device !== targetDevice),
   }
   delete transferred.taskPermissions
-  delete transferred.routineIssueDelegationRoles
   const copying = input.definitionChange?.copyTeam
   if (copying && !current.portableTeam) {
     throw Object.assign(new Error('The source Executor cannot export the referenced Team'), {

@@ -2,7 +2,7 @@
 use super::stand_in::settings_error;
 use super::stand_in_role_delegation::{
     actor_role_directory, denied, owned_role_task, retryable_role_dispatch, role_attempt,
-    role_intent_matches_link, role_request_is_retry, routine_issue_data,
+    role_intent_matches_link, role_request_is_retry,
 };
 use super::*;
 use crate::protocol::StandInTaskPermissions;
@@ -15,7 +15,6 @@ pub(super) struct RoleAttemptInput<'a> {
     pub retrying: bool,
     pub role_directory: &'a Value,
     pub evidence: &'a Value,
-    pub routine_issue_data: Option<String>,
 }
 
 pub(super) struct PreparedRoleAttempt<'a> {
@@ -27,9 +26,7 @@ pub(super) struct PreparedRoleAttempt<'a> {
 impl RoleAttemptInput<'_> {
     pub fn prepare<'a>(self, intent: &'a Value, role: &mut Value) -> PreparedRoleAttempt<'a> {
         let mut args = Cow::Borrowed(intent);
-        if let Some(data) = self.routine_issue_data {
-            args.to_mut()["message"] = json!(data);
-        } else if self
+        if self
             .evidence
             .as_array()
             .is_some_and(|rows| !rows.is_empty())
@@ -52,9 +49,7 @@ impl RoleAttemptInput<'_> {
             delegation["followupRequestId"] = json!(followup);
             delegation["retrying"] = json!(self.retrying);
         }
-        let permissions = if intent["roleDelegation"]["routineIssueOperation"].is_string()
-            || intent["roleId"] == "@primary"
-        {
+        let permissions = if intent["roleId"] == "@primary" {
             StandInTaskPermissions::default()
         } else {
             StandInTaskPermissions::from_role(role)
@@ -304,21 +299,12 @@ impl RuntimeWorkRpcHandler {
         let intent = &request["intent"];
         let user = request["userId"].as_i64().ok_or_else(denied)?;
         let attempt = request["attempt"].as_u64().unwrap_or(0);
-        let routine = intent["roleDelegation"]["routineIssueOperation"].is_string();
-        let current_issue = if routine {
-            Some(
-                self.validate_routine_issue_target(
-                    store,
-                    actor,
-                    settings,
-                    intent["roleId"].as_str().ok_or_else(denied)?,
-                    user,
-                )
-                .await?,
-            )
-        } else {
-            None
-        };
+        if crate::task_runtime::personal_stand_in::supports_issue_role_delegation(
+            &actor.runtime_handle["origin"],
+        ) {
+            self.validate_issue_delegation_context(store, actor, settings, user)
+                .await?;
+        }
         let Some(mut role) = stand_in_identities(settings).into_iter().find(|role| {
             role["id"] == intent["roleId"]
                 && role["enabled"] == true
@@ -346,7 +332,6 @@ impl RuntimeWorkRpcHandler {
             role_directory: &actor.runtime_handle["executionRequest"]["standInDelegation"]
                 ["roleDirectory"],
             evidence,
-            routine_issue_data: current_issue.as_ref().map(routine_issue_data),
         }
         .prepare(intent, &mut role);
         let response = prepared.start(self, id, &role, None).await?;

@@ -203,7 +203,7 @@ impl RuntimeWorkRpcHandler {
             &[("links", collected_links.len().to_string())],
         );
         let stage_started_at = Instant::now();
-        let links = if pending_only {
+        let mut links = if pending_only {
             if prefer_cached {
                 collected_links
             } else {
@@ -212,6 +212,7 @@ impl RuntimeWorkRpcHandler {
         } else {
             self.visible_links_for_projects(collected_links, project_index)
         };
+        self.apply_owner_issue_permissions_to_links(&mut links);
         log_runtime_work_list_diagnostic(
             "project_filter_applied",
             started_at,

@@ -553,35 +553,37 @@ async fn stand_in_review_has_only_generic_read_tools_and_other_schedules_have_no
 }
 
 #[test]
-fn routine_issue_tool_surface_excludes_arbitrary_execution_and_private_tools() {
+fn issue_delegation_tool_surface_exposes_role_delegation_and_issue_tools() {
     let request: ExecutionRequest = serde_json::from_value(json!({"task_id":"issue-chat","origin":{"type":"issue_dispatch","initiatedBy":"stand_in","publicConversation":true,"userId":7,"deviceId":"mac","standInId":"default","runtimeTaskId":"issue-chat","projectStore":"local","cloudProjectId":"project","loopItemId":"issue"}})).unwrap();
     let mut context = SpaceMcpRequestContext::new(None, None, None);
     context.stand_in = stand_in_identity(&request);
     assert!(context.stand_in.is_some());
-    context.stand_in_routine_issue = true;
+    context.stand_in_role_delegation = true;
     let catalog = tools(&context);
     let names = catalog
         .iter()
         .map(|tool| tool["name"].as_str().unwrap())
         .collect::<std::collections::HashSet<_>>();
-    assert_eq!(
-        names,
-        std::collections::HashSet::from([
-            "list_delegate_roles",
-            "list_role_tasks",
-            "delegate_routine_issue",
-            "read_task",
-            "follow_issue"
-        ])
-    );
-    let delegate = catalog
-        .iter()
-        .find(|tool| tool["name"] == "delegate_routine_issue")
-        .unwrap();
-    assert_eq!(delegate["inputSchema"]["additionalProperties"], false);
-    assert!(delegate["inputSchema"]["properties"]
-        .get("message")
-        .is_none());
+    for expected in [
+        "list_delegate_roles",
+        "list_role_tasks",
+        "delegate_role_task",
+        "read_task",
+        "follow_issue",
+    ] {
+        assert!(names.contains(expected), "missing {expected} in {names:?}");
+    }
+    for forbidden in [
+        "delegate_routine_issue",
+        "propose_profile",
+        "remember",
+        "list_tasks",
+    ] {
+        assert!(
+            !names.contains(forbidden),
+            "unexpected {forbidden} in {names:?}"
+        );
+    }
 }
 
 #[test]

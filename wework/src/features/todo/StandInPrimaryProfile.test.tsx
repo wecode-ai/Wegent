@@ -442,28 +442,6 @@ test('defaults confirmed assistant full access to automatic command execution', 
   })
 })
 
-test('an unrelated edit cannot restore a revoked routine specialist grant', async () => {
-  const user = userEvent.setup()
-  const { settings, refresh, save } = openPrimaryProfile(undefined, undefined, undefined, true)
-  refresh({
-    ...settings,
-    version: 2,
-    primary: { ...settings.primary!, routineIssueDelegationRoles: ['default'] },
-  })
-  await user.click(screen.getByTestId('stand-in-self-learning-toggle'))
-  refresh({
-    ...settings,
-    version: 3,
-    primary: { ...settings.primary!, routineIssueDelegationRoles: [] },
-  })
-  await user.click(screen.getByTestId('stand-in-primary-execution-toggle'))
-  expect(screen.getByTestId('stand-in-routine-delegate-default')).toHaveAttribute(
-    'aria-checked',
-    'false'
-  )
-  expect(save()?.routineIssueDelegationRoles ?? []).toEqual([])
-})
-
 test('turning on learning alone preserves the existing Ghost and private preferences', () => {
   const { save } = openPrimaryProfile()
   fireEvent.click(screen.getByTestId('stand-in-self-learning-toggle'))
