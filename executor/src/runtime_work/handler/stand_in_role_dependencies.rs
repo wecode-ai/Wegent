@@ -69,10 +69,33 @@ impl PreparedRoleAttempt<'_> {
         id: &str,
         role: &Value,
         owner_request: Option<&RuntimeTaskLink>,
+        existing_task: Option<&RuntimeTaskLink>,
     ) -> Result<Value, AppIpcError> {
+        let args = self.args.as_ref();
+        if role["id"] == "@primary" && args["followupRequestId"].is_string() {
+            // Resume the validated task with its accepted model and workspace.
+            let task = existing_task.ok_or_else(denied)?;
+            let attempt = self.delegation["attempt"].as_u64().unwrap_or(0);
+            let request = super::stand_in_tasks::resume_saved_stand_in_request(
+                task,
+                &args["message"],
+                self.delegation,
+            );
+            return handler
+                .send_prepared_role_attempt(
+                    args,
+                    json!({
+                        "taskId":id,"message":args["message"],"executionRequest":request,
+                        "commandId":super::stand_in_tasks::role_attempt_command(id, attempt),
+                        "automaticStandIn":true
+                    }),
+                    attempt,
+                )
+                .await;
+        }
         handler
             .start_delegated_task(
-                self.args.as_ref(),
+                args,
                 id,
                 role,
                 self.delegation,
@@ -334,7 +357,7 @@ impl RuntimeWorkRpcHandler {
             evidence,
         }
         .prepare(intent, &mut role);
-        let response = prepared.start(self, id, &role, None).await?;
+        let response = prepared.start(self, id, &role, None, link.as_ref()).await?;
         if response["accepted"] == true {
             Ok(())
         } else {

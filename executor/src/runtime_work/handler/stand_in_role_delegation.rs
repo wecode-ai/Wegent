@@ -402,7 +402,13 @@ impl RuntimeWorkRpcHandler {
         }
         .prepare(intent, &mut role);
         let result = prepared
-            .start(self, &id, &role, identity_conversation.then_some(&actor))
+            .start(
+                self,
+                &id,
+                &role,
+                identity_conversation.then_some(&actor),
+                None,
+            )
             .await;
         match &result {
             Ok(result) if result["accepted"] == true => {

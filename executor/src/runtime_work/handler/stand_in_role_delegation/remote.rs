@@ -209,30 +209,7 @@ impl RuntimeWorkRpcHandler {
         .prepare(intent, &mut role);
         prepared.delegation["sourceDeviceId"] = intent["sourceDevice"].clone();
         prepared.delegation["sourceRoute"] = intent["sourceRoute"].clone();
-        if primary_task && intent["followupRequestId"].is_string() {
-            let link = link.as_ref().ok_or_else(denied)?;
-            let mut request = link.runtime_handle["executionRequest"].clone();
-            request["prompt"] = prepared.args["message"].clone();
-            request["standInDelegation"] = prepared.delegation;
-            let result = self
-                .send_prepared_role_attempt(
-                    intent,
-                    json!({
-                        "taskId":id, "message":prepared.args["message"], "executionRequest":request,
-                        "commandId":super::super::stand_in_tasks::role_attempt_command(id, attempt),
-                        "automaticStandIn":true
-                    }),
-                    attempt,
-                )
-                .await?;
-            store
-                .record_stand_in_role_task_address(id, user, attempt, target)
-                .map_err(settings_error)?;
-            return Ok(
-                json!({"accepted":true,"taskId":id,"deviceId":target,"status":result["status"],"attempt":attempt}),
-            );
-        }
-        let result = prepared.start(self, id, &role, None).await?;
+        let result = prepared.start(self, id, &role, None, link.as_ref()).await?;
         if result["accepted"] == true {
             store
                 .record_stand_in_role_task_address(id, user, attempt, target)
