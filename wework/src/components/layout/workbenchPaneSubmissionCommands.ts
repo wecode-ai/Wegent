@@ -7,6 +7,10 @@ import i18n from '@/i18n'
 import { isRuntimeTaskBusyError } from '@/features/workbench/runtimePaneStatus'
 import { runtimeTaskLifecycleTransitionChanged } from '@/features/workbench/runtimeTaskLifecycle'
 
+import type {
+  RuntimeTaskLaunchBatch,
+  SendCurrentInputOptions,
+} from '@/features/workbench/workbenchContextTypes'
 import { resolveAutomaticModel } from '@/features/workbench/runtimeModelSelection'
 import { toSelectionConfig } from '@/features/workbench/workbenchModelSelection'
 import { getRuntimeTaskChatScopeKey } from '@/features/workbench/workbenchProviderHelpers'
@@ -547,31 +551,63 @@ export function createPaneSubmissionCommands(sessionOwner: PaneCommandContext) {
       draftMessage.admit()
       clearSubmittedInput()
       resetAttachments()
+      const parallelModels = options.onParallelTasksReady ? (options.parallelModels ?? []) : []
+      const launchBatch: RuntimeTaskLaunchBatch | undefined = parallelModels.length
+        ? { attachmentsByDevice: new Map() }
+        : undefined
+      const launchOptions: SendCurrentInputOptions = {
+        launchBatch,
+        forceNewTask: true,
+        attachments: messageAttachments,
+        preserveAttachments: true,
+        optimisticUserMessage: optimisticMessage,
+        codeCommentContexts,
+        initialGoal: pendingInitialGoal,
+        additionalContext: resolvedAdditionalContext,
+        cloudProjectId: options.cloudProjectId,
+        origin: options.origin,
+        initialSupervisor: options.initialSupervisor,
+        ...(options.runtime ? { runtime: options.runtime } : {}),
+        ...(options.runtimeExecutablePath
+          ? { runtimeExecutablePath: options.runtimeExecutablePath }
+          : {}),
+        ...(options.runtimePermissionMode
+          ? { runtimePermissionMode: options.runtimePermissionMode }
+          : {}),
+        ...(options.wegentTeamId ? { wegentTeamId: options.wegentTeamId } : {}),
+        ...resolveSubmissionModelSelection(),
+      }
+      const launchParallelModel = async ({ label, selection }: (typeof parallelModels)[number]) => {
+        let error = ''
+        try {
+          const address = await sendCurrentInput(messageInput, {
+            ...launchOptions,
+            openInMainPane: false,
+            modelSelection: selection,
+            optimisticUserMessage: {
+              ...optimisticMessage,
+              id: `runtime-local-pane-${crypto.randomUUID()}`,
+            },
+            onError: message => {
+              error = message
+            },
+          })
+          if (isRuntimeTaskAddress(address)) return { address }
+        } catch (cause) {
+          error = cause instanceof Error ? cause.message : ''
+        }
+        return { error: `${label} · ${error || i18n.t('workbench.project_chat_send_failed')}` }
+      }
+      let parallelLaunches: ReturnType<typeof launchParallelModel>[] = []
       let sent: boolean | RuntimeTaskAddress
+      let primaryError = ''
       try {
-        sent = await sendCurrentInput(messageInput, {
-          forceNewTask: true,
-          attachments: messageAttachments,
-          preserveAttachments: true,
-          optimisticUserMessage: optimisticMessage,
-          codeCommentContexts,
-          initialGoal: pendingInitialGoal,
-          additionalContext: resolvedAdditionalContext,
-          cloudProjectId: options.cloudProjectId,
-          origin: options.origin,
-          initialSupervisor: options.initialSupervisor,
-          ...(options.runtime ? { runtime: options.runtime } : {}),
-          ...(options.runtimeExecutablePath
-            ? { runtimeExecutablePath: options.runtimeExecutablePath }
-            : {}),
-          ...(options.runtimePermissionMode
-            ? { runtimePermissionMode: options.runtimePermissionMode }
-            : {}),
-          ...(options.wegentTeamId ? { wegentTeamId: options.wegentTeamId } : {}),
-          ...resolveSubmissionModelSelection(),
+        const primaryLaunch = sendCurrentInput(messageInput, {
+          ...launchOptions,
           onError: nextError => {
             reportedError = true
-            setErrorForScope(errorScopeKey, nextError)
+            if (launchBatch) primaryError = nextError
+            else setErrorForScope(errorScopeKey, nextError)
           },
           onRuntimeTaskOptimisticOpen: (address, context) => {
             errorScopeKey = getRuntimeTaskChatScopeKey(address)
@@ -609,14 +645,42 @@ export function createPaneSubmissionCommands(sessionOwner: PaneCommandContext) {
             submissionScopeKey = inputScopeKey
           },
         })
+        parallelLaunches = parallelModels.map(launchParallelModel)
+        sent = await primaryLaunch
       } catch (error) {
-        draftMessage.remove()
-        restoreSubmittedInput(submissionScopeKey, visibleSubmittedInput)
-        restoreAttachments(submissionScopeKey, currentAttachments)
-        if (!reportedError) {
-          reportScopeError(errorScopeKey, error)
+        if (!parallelLaunches.length) {
+          draftMessage.remove()
+          restoreSubmittedInput(submissionScopeKey, visibleSubmittedInput)
+          restoreAttachments(submissionScopeKey, currentAttachments)
+          if (!reportedError) reportScopeError(errorScopeKey, error)
+          throw error
         }
-        throw error
+        primaryError =
+          error instanceof Error ? error.message : i18n.t('workbench.project_chat_send_failed')
+        sent = false
+      }
+      if (parallelLaunches.length) {
+        const outcomes = await Promise.all(parallelLaunches)
+        const addresses = [
+          ...(isRuntimeTaskAddress(sent) ? [sent] : []),
+          ...outcomes.flatMap(outcome => (outcome.address ? [outcome.address] : [])),
+        ]
+        if (addresses[0]) {
+          options.onParallelTasksReady?.(addresses)
+          launchBatch?.reconcile?.(addresses[0])
+        }
+        const errors = outcomes.flatMap(outcome => (outcome.error ? [outcome.error] : []))
+        if (primaryError) errors.unshift(primaryError)
+        if (!sent && addresses.length) {
+          errors.unshift(i18n.t('workbench.parallel_primary_failed'))
+          draftMessage.remove()
+          clearCodeCommentsAfterCommit('send_success', codeCommentContexts)
+        }
+        if (errors.length) {
+          const scope = addresses[0] ? getRuntimeTaskChatScopeKey(addresses[0]) : errorScopeKey
+          setErrorForScope(scope, errors.join('\n'))
+        }
+        if (!sent && addresses.length) return true
       }
       if (sent) {
         if (!isRuntimeTaskAddress(sent)) {

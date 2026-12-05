@@ -52,6 +52,29 @@ export function createWorkbenchLayout(paneKey: string): WorkbenchLayoutState {
   }
 }
 
+export function replaceWorkbenchPaneWithTasks(
+  state: WorkbenchLayoutState,
+  targetPaneId: string,
+  paneKeys: readonly string[]
+): WorkbenchLayoutState {
+  const [first, ...rest] = paneKeys
+  if (!first) return state
+  const replace = (node: WorkbenchLayoutNode): WorkbenchLayoutNode => {
+    if (node.type === 'split') return { ...node, children: node.children.map(replace) }
+    if (node.id !== targetPaneId) return node
+    const pane = { ...node, paneKey: first }
+    if (!rest.length) return pane
+    return {
+      id: createLayoutId('split'),
+      type: 'split',
+      orientation: 'horizontal',
+      children: [pane, ...rest.map(createPane)],
+      sizes: paneKeys.map(() => 100 / paneKeys.length),
+    }
+  }
+  return { ...state, root: replace(state.root) }
+}
+
 export function collectWorkbenchPaneKeys(node: WorkbenchLayoutNode): string[] {
   if (node.type === 'pane') return node.paneKey ? [node.paneKey] : []
   return node.children.flatMap(collectWorkbenchPaneKeys)

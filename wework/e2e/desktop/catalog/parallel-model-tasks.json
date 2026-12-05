@@ -1,0 +1,30 @@
+{
+  "resourceBudget": "local",
+  "order": 129600,
+  "scenario": "./scenarios/parallel-model-tasks.scenario.mjs",
+  "scenarioOnly": true,
+  "ci": {
+    "core": {
+      "order": 78600,
+      "shard": 4,
+      "position": 17600
+    }
+  },
+  "paths": [
+    "wework/src/components/layout/DesktopSidebar.tsx",
+    "wework/src/components/layout/DesktopSidebarTaskRow.tsx",
+    "wework/e2e/desktop/scenarios/parallel-model-tasks.scenario.mjs",
+    "wework/src/components/layout/DesktopWorkbenchConversationView.tsx",
+    "wework/src/components/layout/DesktopWorkbenchMain.tsx",
+    "wework/src/components/layout/WorkbenchParallelModelPicker.tsx",
+    "wework/src/components/layout/useWorkbenchParallelModels.tsx",
+    "wework/src/components/layout/useWorkbenchSplitGroups.ts",
+    "wework/src/components/layout/workbenchPaneIdentity.ts",
+    "wework/src/components/layout/workbenchPaneStack.tsx",
+    "wework/src/components/layout/workbenchPaneSubmissionCommands.ts",
+    "wework/src/components/layout/workbenchSplitGroups.ts",
+    "wework/src/components/layout/workbenchSplitLayout.ts",
+    "wework/src/features/workbench/useWorkbenchRuntimeMessaging.ts",
+    "wework/src/features/workbench/workbenchContextTypes.ts"
+  ]
+}

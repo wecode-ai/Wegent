@@ -28,6 +28,7 @@ type PaneSubmitOptions = Pick<
   | 'runtimeExecutablePath'
   | 'runtimePermissionMode'
   | 'modelSelection'
+  | 'parallelModels'
   | 'wegentTeamId'
   | 'standaloneAttachments'
   | 'draftAttachmentSourceId'
@@ -35,6 +36,7 @@ type PaneSubmitOptions = Pick<
 interface Input {
   workbenchVisible: boolean
   onRuntimeTaskCreated: (paneKey: string, address: RuntimeTaskAddress) => void | (() => void)
+  onParallelTasksReady?: (paneKey: string, addresses: readonly RuntimeTaskAddress[]) => void
   paneActive: boolean
   paneVisible: boolean
   t: TFunction<'common'>
@@ -51,6 +53,7 @@ interface Input {
 export function useDesktopPaneConversationActions({
   workbenchVisible,
   onRuntimeTaskCreated,
+  onParallelTasksReady,
   paneActive,
   paneVisible,
   t,
@@ -95,6 +98,9 @@ export function useDesktopPaneConversationActions({
       try {
         const accepted = await sendPaneInput(value, {
           ...options,
+          onParallelTasksReady: onParallelTasksReady
+            ? addresses => onParallelTasksReady(sourcePaneKey, addresses)
+            : undefined,
           draftEditVersion,
           additionalContext: cloudSubmission.additionalContext,
           cloudProjectId: cloudSubmission.cloudProjectId,
@@ -130,6 +136,7 @@ export function useDesktopPaneConversationActions({
       prepareSubmission,
       sendPaneInput,
       onRuntimeTaskCreated,
+      onParallelTasksReady,
       setPendingSupervisorConfig,
       remindOnUse,
     ]

@@ -447,6 +447,7 @@ export function useDesktopPaneHarnessActions({
       runtimeExecutablePath?: string
       runtimePermissionMode?: 'default' | 'acceptEdits' | 'plan' | 'auto' | 'bypassPermissions'
       modelSelection?: ModelSelectionConfig | null
+      parallelModels?: NonNullable<Parameters<Input['submitPaneInput']>[1]>['parallelModels']
     }
   ) => {
     const scope = captureScope()

@@ -6,6 +6,14 @@ sidebar_position: 19
 
 <!-- ui-source: dsh/ui-core-settings/src/ModelSettingsPage.tsx -->
 
+<a id="parallel-models"></a>
+
+## Run multiple models in split view
+
+In a new regular task in Wework desktop, select the primary model in the composer, then open **Parallel models** and check additional available Codex models. Sending gives each model the same first message and attachments, opens a separate task per model, and places them side by side. Follow up in any pane. The sidebar shows each grouped task’s model so you can select and archive tasks individually.
+
+Each task uses the selected execution target and workspace mode. Tasks in a shared directory use the same directory. In new-worktree mode, each task gets its own worktree.
+
 <a id="model-controls"></a>
 
 ## Individual model controls

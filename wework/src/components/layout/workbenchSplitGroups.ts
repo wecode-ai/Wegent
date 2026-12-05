@@ -9,6 +9,7 @@ import {
   parsePersistedWorkbenchLayout,
   placeWorkbenchTask,
   pruneWorkbenchLayout,
+  replaceWorkbenchPaneWithTasks,
   splitWorkbenchPane,
   updateWorkbenchSplitSizes,
   type WorkbenchLayoutState,
@@ -349,6 +350,49 @@ export function placeActiveWorkbenchTask(
     layout: placeWorkbenchTask(group.layout, paneKey, targetPaneId, position),
   }))
   return normalizeGroup(next, groupId, fallbackPaneKey)
+}
+
+export function groupLaunchedWorkbenchTasks(
+  state: WorkbenchSplitGroupsState,
+  paneKeys: readonly string[],
+  sourcePaneKey: string
+): WorkbenchSplitGroupsState {
+  const [first] = paneKeys
+  if (!first) return state
+  const activeLayout = getActiveWorkbenchLayout(state)
+  const activePane = findWorkbenchPane(activeLayout.root, activeLayout.focusedPaneId)
+  const active = activeGroup(state)
+  const targetKey = activePane?.paneKey === sourcePaneKey ? sourcePaneKey : first
+  for (const group of state.groups) {
+    const pane = collectWorkbenchPanes(group.layout.root).find(
+      node => node.paneKey === first || (group === active && node.paneKey === targetKey)
+    )
+    if (!pane) continue
+    if (paneKeys.length === 1 && pane.paneKey === first) return state
+    return normalizeGroup(
+      updateGroup(state, group.id, current => ({
+        ...current,
+        layout: replaceWorkbenchPaneWithTasks(current.layout, pane.id, paneKeys),
+      })),
+      group.id,
+      first
+    )
+  }
+
+  const activate = activePane?.paneKey === first || activePane?.paneKey === sourcePaneKey
+  if (paneKeys.length === 1) return activate ? activateWorkbenchPane(state, first) : state
+  const base = createWorkbenchLayout(first)
+  const next: WorkbenchSplitGroup = {
+    id: createGroupId(),
+    displayNumber: nextDisplayNumber(state.groups),
+    draft: false,
+    layout: replaceWorkbenchPaneWithTasks(base, base.focusedPaneId, paneKeys),
+  }
+  return {
+    ...state,
+    groups: [...state.groups, next],
+    activeView: activate ? { type: 'group', groupId: next.id } : state.activeView,
+  }
 }
 
 export function updateActiveWorkbenchSplitSizes(

@@ -1419,4 +1419,56 @@ describe('blank pane scope isolation', () => {
     expect(blankPane.result.current.goalDraftActive).toBe(true)
     expect(blankPane.result.current.getInput()).toBe('Ship goal while model prepares')
   })
+
+  test('keeps a successful parallel task when the primary launch throws during preparation', async () => {
+    const scope = 'blank:8'
+    const launched = { ...address, taskId: 'parallel-task', threadId: 'parallel-thread' }
+    const onParallelTasksReady = vi.fn()
+    let resolveParallel!: (result: RuntimeTaskAddress) => void
+    mocks.context.sendCurrentInput = vi.fn((_text, options) => {
+      if (options.openInMainPane === false) {
+        return new Promise<RuntimeTaskAddress>(resolve => {
+          resolveParallel = resolve
+        })
+      }
+      return Promise.reject(new Error('Primary model preparation failed'))
+    })
+    const pane = renderHook(
+      () => useWorkbenchPaneSession({ currentRuntimeTask: null, scopeKey: scope }),
+      {
+        wrapper: ({ children }: { children: ReactNode }) =>
+          createElement(RuntimeTaskLifecycleProvider, { store: lifecycleStore, children }),
+      }
+    )
+    act(() => pane.result.current.setInput('Compare models'))
+
+    let submission!: Promise<boolean>
+    act(() => {
+      submission = pane.result.current.send(undefined, {
+        parallelModels: [
+          {
+            label: 'Second model',
+            selection: { modelName: 'model-b', modelType: 'runtime', options: {} },
+          },
+        ],
+        onParallelTasksReady,
+      })
+    })
+    expect(pane.result.current.getInput()).toBe('')
+    expect(pane.result.current.messages).toEqual([
+      expect.objectContaining({ content: 'Compare models', status: 'pending' }),
+    ])
+
+    await act(async () => {
+      resolveParallel(launched)
+      expect(await submission).toBe(true)
+    })
+    expect(onParallelTasksReady).toHaveBeenCalledExactlyOnceWith([launched])
+    expect(pane.result.current.getInput()).toBe('')
+    expect(pane.result.current.messages).toEqual([])
+    expect(mocks.setError).toHaveBeenCalledWith(
+      getRuntimeTaskChatScopeKey(launched),
+      expect.stringContaining('Primary model preparation failed')
+    )
+  })
 })

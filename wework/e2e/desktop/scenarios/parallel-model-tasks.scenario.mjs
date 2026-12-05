@@ -1,0 +1,208 @@
+import assert from 'node:assert/strict'
+import { testId, until } from '../modules/plugin-regression-fixture.mjs'
+import {
+  assistantMessage,
+  createSse,
+  latestModelInputText,
+  readRawRequestBody,
+  responseCompleted,
+  responseCreated,
+} from '../modules/response-protocol.mjs'
+import {
+  findRuntimeWorkTask,
+  waitForCompletedRuntimeTaskThread,
+} from '../modules/runtime-task-evidence.mjs'
+import { waitForWorkbenchDebugState } from '../modules/workspace-flows.mjs'
+import { DEFAULT_MODEL_ID, selectE2EModel } from '../modules/shared.mjs'
+
+const SECOND_MODEL_ID = 'gpt-6.1-sol'
+const FIRST_PROMPT = 'Compare models in parallel for the desktop test.'
+const SECOND_FOLLOW_UP = 'Continue only the second model task.'
+const FIRST_FOLLOW_UP = 'Continue the first model task after archiving the second.'
+const PROMPTS = [FIRST_PROMPT, SECOND_FOLLOW_UP, FIRST_FOLLOW_UP]
+const MODEL_RESPONSE_TIMEOUT_MS = 30_000
+
+const split = testId('workbench-split-layout')
+const paneHost = '[data-workbench-pane-host^="runtime:"]'
+const composer = testId('chat-message-input')
+const sendButton = testId('send-message-button')
+const assistant = testId('message-assistant')
+
+const completion = (prompt, model) => `${prompt} Answer from ${model}.`
+const taskRow = taskId => testId(`runtime-local-task-row-${taskId}`)
+
+export function createDesktopScenario({ captureScreenshot, uiTimeoutMs }) {
+  const requestsByPrompt = new Map()
+
+  async function submit(control, scope, prompt) {
+    await control.command('fill', `${scope} ${composer}`, { value: prompt })
+    await control.command('clickWhenEnabled', `${scope} ${sendButton}`, { timeoutMs: uiTimeoutMs })
+  }
+
+  async function waitForReply(control, scope, prompt, model) {
+    await control.command('waitFor', `${scope} ${assistant}`, {
+      text: completion(prompt, model),
+      visible: true,
+      timeoutMs: MODEL_RESPONSE_TIMEOUT_MS,
+    })
+  }
+
+  return {
+    async handleHttp(request, response, url) {
+      if (request.method !== 'POST' || !['/responses', '/v1/responses'].includes(url.pathname)) {
+        return false
+      }
+      const body = JSON.parse(await readRawRequestBody(request))
+      const prompt = PROMPTS.find(value => latestModelInputText(body).includes(value))
+      if (!prompt) return false
+
+      const requests = requestsByPrompt.get(prompt) ?? []
+      requests.push(body.model)
+      requestsByPrompt.set(prompt, requests)
+
+      const id = `parallel-model-${PROMPTS.indexOf(prompt)}-${requests.length}`
+      const message = assistantMessage(completion(prompt, body.model))
+      response.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8' })
+      response.end(createSse([responseCreated(id), message, responseCompleted(id, [message.item])]))
+      return true
+    },
+
+    async verify(control) {
+      await control.command('clickWhenEnabled', testId('workspace-tab-select-fixed-task'), {
+        timeoutMs: uiTimeoutMs,
+      })
+      await control.command(
+        'waitFor',
+        `${testId('workspace-tab-select-fixed-task')}[aria-selected="true"]`,
+        {
+          timeoutMs: uiTimeoutMs,
+        }
+      )
+      await control.command('clickWhenEnabled', testId('new-chat-button'), {
+        timeoutMs: uiTimeoutMs,
+      })
+      await selectE2EModel(control)
+      await control.command('clickWhenEnabled', testId('permission-mode-menu-button'), {
+        timeoutMs: uiTimeoutMs,
+      })
+      await control.command('clickWhenEnabled', testId('permission-mode-read-only'), {
+        timeoutMs: uiTimeoutMs,
+      })
+
+      const picker = testId('workbench-parallel-models')
+      const alternateModel = testId(`workbench-parallel-model-${SECOND_MODEL_ID}`)
+      await control.command('clickWhenEnabled', picker, { timeoutMs: uiTimeoutMs })
+      await control.command('waitFor', `${alternateModel}[aria-checked="false"]`, {
+        visible: true,
+        timeoutMs: uiTimeoutMs,
+      })
+      await captureScreenshot(control, 'parallel-models-01-picker.png', 'body')
+      await control.command('clickWhenEnabled', alternateModel, { timeoutMs: uiTimeoutMs })
+      await control.command('waitFor', `${alternateModel}[aria-checked="true"]`, {
+        visible: true,
+        timeoutMs: uiTimeoutMs,
+      })
+      await captureScreenshot(control, 'parallel-models-02-selection.png', 'body')
+      await control.command('press', alternateModel, { key: 'Escape' })
+      await control.command('waitFor', alternateModel, {
+        visible: false,
+        timeoutMs: uiTimeoutMs,
+      })
+
+      // A single submission creates two task panes with separate persisted Codex threads.
+      await submit(control, 'body', FIRST_PROMPT)
+      const started = await waitForWorkbenchDebugState(
+        control,
+        snapshot => Boolean(snapshot.workbench?.currentRuntimeTask?.taskId),
+        'The primary model task did not become active after sending',
+        MODEL_RESPONSE_TIMEOUT_MS
+      )
+      const { taskId: leftId, deviceId } = started.workbench.currentRuntimeTask
+      const primaryHost = `[data-workbench-pane-host="runtime:${deviceId}:${leftId}"]`
+      const left = `${split} ${primaryHost}`
+      const right = `${split} ${paneHost}:not(${primaryHost})`
+      await Promise.all([
+        waitForReply(control, left, FIRST_PROMPT, DEFAULT_MODEL_ID),
+        waitForReply(control, right, FIRST_PROMPT, SECOND_MODEL_ID),
+      ])
+      assert.equal(Number(await control.command('getElementCount', `${split} ${paneHost}`)), 2)
+      assert.deepEqual(
+        requestsByPrompt.get(FIRST_PROMPT)?.toSorted(),
+        [DEFAULT_MODEL_ID, SECOND_MODEL_ID].toSorted()
+      )
+      const rightKey = await control.command('getAttribute', right, {
+        value: 'data-workbench-pane-host',
+      })
+      const [, rightDeviceId, rightId] = rightKey.split(':')
+      assert.ok(leftId && rightId && leftId !== rightId)
+      for (const [taskId, modelLabel] of [
+        [leftId, 'Luna'],
+        [rightId, '6.1 Sol'],
+      ]) {
+        await control.command('waitFor', testId(`runtime-local-task-split-model-${taskId}`), {
+          text: modelLabel,
+          visible: true,
+          timeoutMs: uiTimeoutMs,
+        })
+      }
+      const [leftThread, rightThread] = await Promise.all(
+        [leftId, rightId].map(taskId =>
+          waitForCompletedRuntimeTaskThread(control, taskId, MODEL_RESPONSE_TIMEOUT_MS)
+        )
+      )
+      assert.notEqual(leftThread, rightThread)
+      const readRuntimeWork = async () =>
+        JSON.parse(await control.command('getLocalRuntimeWork', 'body'))
+      const work = await readRuntimeWork()
+      for (const taskId of [leftId, rightId]) {
+        assert.equal(
+          findRuntimeWorkTask(work, taskId)?.modelSelection?.options?.permissionMode,
+          'read-only',
+          `Task ${taskId} did not retain the selected read-only permission`
+        )
+      }
+      await captureScreenshot(control, 'parallel-models-03-independent-panes.png', 'body')
+
+      await submit(control, right, SECOND_FOLLOW_UP)
+      await waitForReply(control, right, SECOND_FOLLOW_UP, SECOND_MODEL_ID)
+      assert.deepEqual(requestsByPrompt.get(SECOND_FOLLOW_UP), [SECOND_MODEL_ID])
+      assert.ok(!(await control.command('getText', left)).includes(SECOND_FOLLOW_UP))
+      assert.equal(
+        await waitForCompletedRuntimeTaskThread(control, rightId, MODEL_RESPONSE_TIMEOUT_MS),
+        rightThread
+      )
+      await captureScreenshot(control, 'parallel-models-04-independent-follow-up.png', 'body')
+
+      await control.command('hover', taskRow(rightId))
+      await control.command('clickWhenEnabled', testId(`runtime-local-task-archive-${rightId}`), {
+        timeoutMs: uiTimeoutMs,
+      })
+      await control.command('waitFor', taskRow(rightId), { visible: false, timeoutMs: uiTimeoutMs })
+      await until(
+        readRuntimeWork,
+        inventory => !findRuntimeWorkTask(inventory, rightId),
+        `The owning executor did not archive task ${rightId}`,
+        uiTimeoutMs
+      )
+      const archivedPane = `[data-workbench-pane-host="runtime:${rightDeviceId}:${rightId}"]`
+      await control.command('waitFor', archivedPane, { visible: false, timeoutMs: uiTimeoutMs })
+      await control.command('clickWhenEnabled', taskRow(leftId), { timeoutMs: uiTimeoutMs })
+      const survivingPane = `[data-workbench-pane-host$=":${leftId}"]`
+      await submit(control, survivingPane, FIRST_FOLLOW_UP)
+      await waitForReply(control, survivingPane, FIRST_FOLLOW_UP, DEFAULT_MODEL_ID)
+      assert.deepEqual(requestsByPrompt.get(FIRST_FOLLOW_UP), [DEFAULT_MODEL_ID])
+      assert.equal(
+        await waitForCompletedRuntimeTaskThread(control, leftId, MODEL_RESPONSE_TIMEOUT_MS),
+        leftThread
+      )
+      await captureScreenshot(control, 'parallel-models-05-other-task-survives-archive.png', 'body')
+
+      await control.command('navigate', 'body', { value: '/settings/archived-conversations' })
+      const archivedSuffix = `${rightDeviceId}-${rightId}`.replace(/[^a-zA-Z0-9_-]/g, '-')
+      await control.command('waitFor', testId(`archived-unarchive-button-${archivedSuffix}`), {
+        visible: true,
+        timeoutMs: uiTimeoutMs,
+      })
+    },
+  }
+}

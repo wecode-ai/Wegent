@@ -38,6 +38,8 @@ export interface RuntimePaneSendOptions {
   runtimeExecutablePath?: string
   runtimePermissionMode?: 'default' | 'acceptEdits' | 'plan' | 'auto' | 'bypassPermissions'
   modelSelection?: ModelSelectionConfig | null
+  parallelModels?: readonly { label: string; selection: ModelSelectionConfig }[]
+  onParallelTasksReady?: (addresses: readonly RuntimeTaskAddress[]) => void
   additionalContext?: RuntimeAdditionalContext
   cloudProjectId?: string
   origin?: RuntimeTaskCreateRequest['origin']

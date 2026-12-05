@@ -1,3 +1,8 @@
+import {
+  findModelForSelection,
+  modelSelectionFromRuntimeHandle,
+} from '@wegent/chat-core/runtime-model-selection'
+import type { UnifiedModel } from '@/types/api'
 import { isRuntimeTaskExecutionRunning } from '@/features/workbench/runtimeTaskLifecycle/projection'
 import { connectionEventSubscriptions } from '@/lib/runtime-connection-events'
 import { preferredEventSubscription } from '@/lib/sidebar-event-state'
@@ -161,6 +166,7 @@ export const RuntimeTaskRow = memo(function RuntimeTaskRow({
   priorityLayout = false,
   statusInIndent = false,
   splitGroup,
+  modelsByName,
 }: {
   nowMs?: number
   workspace: RuntimeDeviceWorkspace
@@ -190,6 +196,7 @@ export const RuntimeTaskRow = memo(function RuntimeTaskRow({
   priorityLayout?: boolean
   statusInIndent?: boolean
   splitGroup?: WorkbenchSplitGroupMembership
+  modelsByName?: ReadonlyMap<string, UnifiedModel[]>
 }) {
   const { t } = useTranslation('common')
   const experimentalFeaturesEnabled = useExperimentalFeaturesEnabled()
@@ -226,6 +233,13 @@ export const RuntimeTaskRow = memo(function RuntimeTaskRow({
         number: splitGroup.displayNumber,
       })
     : null
+  const selection = splitGroup
+    ? (task.modelSelection ?? modelSelectionFromRuntimeHandle(task.runtimeHandle))
+    : null
+  const catalogModel = selection
+    ? findModelForSelection(modelsByName?.get(selection.modelName) ?? [], selection)
+    : null
+  const splitModelLabel = catalogModel?.displayName || catalogModel?.modelId || selection?.modelName
   const taskAddress = useMemo(() => getRuntimeTaskAddress(workspace, task), [workspace, task])
   const runArchive = useCallback(
     async (options?: ArchiveRuntimeTaskOptions) => {
@@ -492,6 +506,15 @@ export const RuntimeTaskRow = memo(function RuntimeTaskRow({
             }}
             className="flex h-full min-h-0 min-w-0 flex-1 items-center rounded-lg bg-transparent p-0 text-left text-inherit disabled:opacity-100"
           >
+            {splitModelLabel && (
+              <span
+                data-testid={`runtime-local-task-split-model-${task.taskId}`}
+                title={splitModelLabel}
+                className="mr-1.5 max-w-[50%] shrink-0 truncate text-xs text-text-secondary"
+              >
+                {splitModelLabel}
+              </span>
+            )}
             {priorityLayout ? (
               <span className="flex min-w-0 flex-1 flex-col justify-center gap-0.5">
                 <SidebarTaskTitle

@@ -112,6 +112,7 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
   const conversationActions = useDesktopPaneConversationActions({
     workbenchVisible: props.workbenchVisible,
     onRuntimeTaskCreated: props.onRuntimeTaskCreated,
+    onParallelTasksReady: props.onParallelTasksReady,
     paneActive: paneContext.paneActive,
     paneVisible: paneContext.paneVisible,
     t: paneContext.t,
@@ -971,6 +972,7 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
     popoutComposerPlaceholder,
     selectTaskSuggestion,
     projectSpaceContext,
+    canLaunchParallelTasks: Boolean(props.onParallelTasksReady),
     pauseCurrentResponse,
     compactCurrentContext,
     setCurrentGoal,

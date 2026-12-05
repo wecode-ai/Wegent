@@ -78,6 +78,7 @@ import type {
   RuntimePaneGuidanceResult,
   RuntimeTaskModelSelectionControls,
   SendCurrentInputOptions,
+  RuntimeAttachmentTransport,
 } from './workbenchContextTypes'
 import { DEVICE_STATUS_LABELS, normalizeGuidanceError } from './workbenchProviderHelpers'
 import type { WorkbenchAction } from './workbenchReducer'
@@ -161,11 +162,6 @@ function trackLaunchFailure(
   failureStage: ConversationLaunchFailureStage
 ): void {
   trackBusinessEvent('conversation_launch_failed', { ...launch, failure_stage: failureStage })
-}
-
-interface RuntimeAttachmentTransport {
-  attachmentIds: number[]
-  attachments: Attachment[]
 }
 
 function runtimeCreateMessage(intent: PreparedRuntimeTaskIntent): string {
@@ -1091,6 +1087,7 @@ export function useWorkbenchRuntimeMessaging({
       options: Pick<
         SendCurrentInputOptions,
         | 'clientUserMessageId'
+        | 'launchBatch'
         | 'optimisticUserMessage'
         | 'initialGoal'
         | 'initialSupervisor'
@@ -1581,13 +1578,18 @@ export function useWorkbenchRuntimeMessaging({
         : undefined
       let launchStage: 'attachments' | 'dispatch' = 'attachments'
       const createResponsePromise = (async () => {
-        const prepared = await prepareRuntimeAttachmentsForDevice(
-          optimisticDeviceId,
-          state.devices,
-          intent.attachmentIds,
-          intent.attachments,
-          services.attachmentApi?.uploadLocalAttachmentToCloud
-        )
+        const prepareAttachments = () =>
+          prepareRuntimeAttachmentsForDevice(
+            optimisticDeviceId,
+            state.devices,
+            intent.attachmentIds,
+            intent.attachments,
+            services.attachmentApi?.uploadLocalAttachmentToCloud
+          )
+        const cache = options.launchBatch?.attachmentsByDevice
+        const preparation = cache?.get(optimisticDeviceId) ?? prepareAttachments()
+        cache?.set(optimisticDeviceId, preparation)
+        const prepared = await preparation
         createRequest.attachmentIds = prepared.attachmentIds
         createRequest.attachments = prepared.attachments
         const worktreeCreationDelayMs = Number(
@@ -1783,19 +1785,26 @@ export function useWorkbenchRuntimeMessaging({
         } else {
           lifecycleStore.sendAccepted(address)
         }
-        if (!options?.ephemeral) {
-          void notifyMainRuntimeWorkChanged(
-            { deviceId: address.deviceId, taskId: address.taskId },
-            workspaceTabId
-          ).catch(error => {
+        const notifyCreated = ({ deviceId, taskId }: RuntimeTaskAddress) => {
+          void notifyMainRuntimeWorkChanged({ deviceId, taskId }, workspaceTabId).catch(error => {
             console.warn('[Wework] Failed to notify main window about runtime task creation', {
-              deviceId: address.deviceId,
-              taskId: address.taskId,
+              deviceId,
+              taskId,
               error,
             })
           })
         }
-        if (options?.refreshWorkListsOnResolve !== false) {
+        if (options.launchBatch) {
+          options.launchBatch.reconcile ??= created => {
+            notifyCreated(created)
+            void refreshWorkLists().catch(error => {
+              console.warn('[Wework] Failed to refresh created runtime tasks', { error })
+            })
+          }
+        } else if (!options.ephemeral) {
+          notifyCreated(address)
+        }
+        if (!options.launchBatch && options.refreshWorkListsOnResolve !== false) {
           try {
             await refreshWorkLists()
           } catch (error) {
@@ -1961,6 +1970,8 @@ export function useWorkbenchRuntimeMessaging({
         prepared.activeDeviceId,
         {
           entryPoint: 'composer',
+          openInMainPane: options?.openInMainPane,
+          launchBatch: options?.launchBatch,
           launchStartedAt,
           hasSelectedAttachments: hasAttachments,
           initialGoal: options?.initialGoal,
