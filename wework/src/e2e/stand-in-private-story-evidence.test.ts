@@ -14,7 +14,13 @@ test('private fixture evidence retains exact completion scope without exposing e
     await mkdir(join(home, 'data'))
     const database = new DatabaseSync(join(home, 'data', 'tasks.sqlite'))
     try {
-      database.exec(`CREATE TABLE runtime_work_tasks (
+      database.exec(`CREATE TABLE runtime_work_import (
+        version INTEGER PRIMARY KEY,
+        collection_metadata BLOB NOT NULL,
+        generation INTEGER NOT NULL DEFAULT 0
+      ) STRICT;
+      INSERT INTO runtime_work_import (version, collection_metadata) VALUES (1, X'7B7D');
+      CREATE TABLE runtime_work_tasks (
         task_id TEXT PRIMARY KEY,
         metadata BLOB NOT NULL,
         has_messages INTEGER NOT NULL DEFAULT 0
