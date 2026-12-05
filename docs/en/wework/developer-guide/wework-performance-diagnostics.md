@@ -74,11 +74,15 @@ When `/wework/executor/v1/rpc` and `/wework/electron-host/v1/invoke` slow down t
 
 Concurrent task reads in the hybrid workbench share an in-flight local device discovery when their device routes are missing. Once discovery settles, a later route miss can still read live state. The `idle-executor-requests` desktop E2E checks that 30 concurrent reads send one `runtime.worktrees.capabilities` request and retain their individual task results.
 
-### macOS Executor CPU Gate
+### macOS Renderer and Executor CPU Gates
+
+`node wework/scripts/profile-renderer.mjs --check` measures process CPU while idle, during one task, and during ten concurrent tasks. The Renderer limits are 1.5%, 7.5%, and 10%. The Executor limits for the same phases are 1.5%, 5%, and 10%.
+
+Bound Issue refresh permits at most six SQLite statements for status projection. The gate also limits the whole refresh to 15 completed statements on the Executor’s local Issue store, counted by RPC request ID across readiness checks, state projection, and listing. Transaction control and SQLite statements in the Codex process are outside this count.
 
 `node wework/scripts/profile-renderer.mjs --check --executor-only` runs an isolated performance scenario with a built desktop app and Executor. Set `WEWORK_E2E_APP_BIN`, `WEWORK_E2E_EXECUTOR_BIN`, and `WEWORK_E2E_CODEX_BIN` to compare two Executor binaries on the same machine.
 
-The scenario seeds 156 conversations with history and issues 48 bundled-plugin sync requests while a real Codex turn is running. Every request must return `deferred`, and Executor process CPU time for the batch must stay below 250 milliseconds. The scenario then sends 12 task-list requests and verifies that the initial response exceeds 1 MiB to exercise local IPC gzip. The reports `executor-plugin-sync-performance.json` and `executor-task-list-performance.json` record CPU time and elapsed time. macOS CI runs `--check` and `--check --executor-only` separately against the same build so the renderer gate retains its lightweight task inventory.
+The scenario seeds 156 conversations with history and issues 48 bundled-plugin sync requests while a real Codex turn is running. Every request must return `deferred`, and Executor process CPU time for the batch must stay below 125 milliseconds. The scenario then sends 12 task-list requests and verifies that the initial response exceeds 1 MiB to exercise local IPC gzip. Executor process CPU time for the 12 requests must stay below 195 milliseconds. The reports `executor-plugin-sync-performance.json` and `executor-task-list-performance.json` record CPU time, elapsed time, and the local Issue SQLite statement count for each batch. macOS CI runs `--check` and `--check --executor-only` separately against the same build so the renderer gate retains its lightweight task inventory.
 
 ## Diagnosing Runtime Task Creation
 

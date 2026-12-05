@@ -897,17 +897,37 @@ pub(crate) fn search_result_item(
     })
 }
 
-pub(crate) fn local_task_json(mut link: RuntimeTaskLink) -> Value {
-    let (workspace_kind, worktree_id) = link.workspace_location();
-    if let Some(state) = crate::runtime_work::lifecycle::native_execution_state(&link) {
-        crate::runtime_work::lifecycle::project_native_execution(&mut link, &state);
-    }
+pub(crate) fn local_task_json(link: RuntimeTaskLink) -> Value {
+    let location = link.workspace_location();
+    local_task_json_with_location(link, location)
+}
+
+fn local_task_json_with_location(
+    mut link: RuntimeTaskLink,
+    (workspace_kind, worktree_id): (&'static str, Option<String>),
+) -> Value {
     let native_state = crate::runtime_work::lifecycle::native_execution_state(&link);
-    let runtime_handle = runtime_handle_with_thread_id(&link);
+    if let Some(state) = &native_state {
+        crate::runtime_work::lifecycle::project_native_execution(&mut link, state);
+    }
+    let supervisor_completion_pending = link.supervisor_completion_pending();
+    let queue_position = link
+        .runtime_handle
+        .get("queuePosition")
+        .and_then(Value::as_u64);
+    let permissions = super::stand_in_task_permissions::task_permissions(&link);
+    let fields = runtime_handle_list_summary_fields(&link.runtime_handle);
+    let mut runtime_handle = match std::mem::take(&mut link.runtime_handle) {
+        Value::Object(handle) => handle,
+        _ => Map::new(),
+    };
+    runtime_handle.retain(|key, _| !runtime_handle_list_payload_key(key));
+    apply_runtime_handle_list_summary_fields(&mut runtime_handle, fields);
+    apply_runtime_handle_identity(&mut runtime_handle, &link, permissions);
     let mut task = Map::new();
     task.insert(
         "supervisorCompletionPending".to_owned(),
-        Value::Bool(link.supervisor_completion_pending()),
+        Value::Bool(supervisor_completion_pending),
     );
     task.insert(
         "modelSelection".to_owned(),
@@ -938,11 +958,7 @@ pub(crate) fn local_task_json(mut link: RuntimeTaskLink) -> Value {
     if let Some(revision) = link.snapshot_revision {
         task.insert("snapshotRevision".to_owned(), json!(revision));
     }
-    if let Some(queue_position) = link
-        .runtime_handle
-        .get("queuePosition")
-        .and_then(Value::as_u64)
-    {
+    if let Some(queue_position) = queue_position {
         task.insert("queuePosition".to_owned(), json!(queue_position));
     }
     task.insert("running".to_owned(), Value::Bool(link.running));
@@ -1106,9 +1122,22 @@ fn runtime_task_address(link: &RuntimeTaskLink, device_id: &str) -> Value {
 
 fn runtime_handle_with_thread_id(link: &RuntimeTaskLink) -> Map<String, Value> {
     let mut runtime_handle = runtime_handle_list_summary_map(&link.runtime_handle);
-    use super::stand_in_task_permissions::{task_permissions, TASK_PERMISSIONS};
+    apply_runtime_handle_identity(
+        &mut runtime_handle,
+        link,
+        super::stand_in_task_permissions::task_permissions(link),
+    );
+    runtime_handle
+}
+
+fn apply_runtime_handle_identity(
+    runtime_handle: &mut Map<String, Value>,
+    link: &RuntimeTaskLink,
+    permissions: Option<crate::protocol::StandInTaskPermissions>,
+) {
+    use super::stand_in_task_permissions::TASK_PERMISSIONS;
     runtime_handle.remove(TASK_PERMISSIONS);
-    if let Some(permissions) = task_permissions(link) {
+    if let Some(permissions) = permissions {
         runtime_handle.insert(TASK_PERMISSIONS.to_owned(), json!(permissions));
     }
     runtime_handle.remove("modelProviderRouting");
@@ -1122,7 +1151,6 @@ fn runtime_handle_with_thread_id(link: &RuntimeTaskLink) -> Map<String, Value> {
             .map(|thread_id| Value::String(thread_id.clone()))
             .unwrap_or(Value::Null),
     );
-    runtime_handle
 }
 
 pub(crate) fn runtime_handle_list_summary_map(runtime_handle: &Value) -> Map<String, Value> {
@@ -1136,27 +1164,41 @@ pub(crate) fn runtime_handle_list_summary_map(runtime_handle: &Value) -> Map<Str
                 .collect()
         })
         .unwrap_or_default();
+    apply_runtime_handle_list_summary_fields(
+        &mut summary,
+        runtime_handle_list_summary_fields(runtime_handle),
+    );
+    summary
+}
+
+struct RuntimeHandleListSummaryFields {
+    fields: Map<String, Value>,
+    replace_user_source: bool,
+}
+
+fn runtime_handle_list_summary_fields(runtime_handle: &Value) -> RuntimeHandleListSummaryFields {
+    let mut fields = Map::new();
+    let presentations = runtime_handle["userMessagePresentations"].as_array();
     if let Some(state) = runtime_handle.get("personalPipeline") {
         let count = state["members"]
             .as_array()
             .map(|members| members.len() as u64)
             .or_else(|| state["count"].as_u64());
-        summary.insert(
+        fields.insert(
             "personalPipeline".into(),
             json!({
                 "root":state["root"], "stage":state["stage"], "phase":state["phase"], "count":count
             }),
         );
     }
-    if let Some(presentations) = runtime_handle["userMessagePresentations"].as_array() {
-        summary.remove("latestUserMessageSource");
+    if let Some(presentations) = presentations {
         if let Some(turn) = runtime_handle["lastTurnId"].as_str() {
             if let Some(source) = presentations.iter().rev().find_map(|presentation| {
                 (presentation["turnId"] == turn)
                     .then(|| presentation["source"]["source"].as_str())
                     .flatten()
             }) {
-                summary.insert(
+                fields.insert(
                     "latestUserMessageSource".into(),
                     json!({"source":source,"turnId":turn}),
                 );
@@ -1164,7 +1206,7 @@ pub(crate) fn runtime_handle_list_summary_map(runtime_handle: &Value) -> Map<Str
         }
     }
     if let Some(transcript) = runtime_handle["cloudTranscript"].as_object() {
-        summary.insert(
+        fields.insert(
             "cloudTranscript".into(),
             Value::Object(
                 transcript
@@ -1175,7 +1217,20 @@ pub(crate) fn runtime_handle_list_summary_map(runtime_handle: &Value) -> Map<Str
             ),
         );
     }
-    summary
+    RuntimeHandleListSummaryFields {
+        fields,
+        replace_user_source: presentations.is_some(),
+    }
+}
+
+fn apply_runtime_handle_list_summary_fields(
+    summary: &mut Map<String, Value>,
+    fields: RuntimeHandleListSummaryFields,
+) {
+    if fields.replace_user_source {
+        summary.remove("latestUserMessageSource");
+    }
+    summary.extend(fields.fields);
 }
 
 fn runtime_handle_list_payload_key(key: &str) -> bool {

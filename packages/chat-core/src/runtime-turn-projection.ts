@@ -11,6 +11,10 @@ import type {
 } from "./runtime-conversation";
 
 type UserItem = Extract<RuntimeConversationItem, { type: "user_message" }>;
+type BlockItem = Extract<RuntimeConversationItem, { type: "block" }>;
+type DisplayBlock = Extract<RuntimeAssistantDisplayItem, { type: "block" }>;
+
+const displayBlocks = new WeakMap<BlockItem, DisplayBlock>();
 
 const userProjections = new WeakMap<
   UserItem,
@@ -125,10 +129,6 @@ function projectTurn(
   let text: string[] = [];
   let firstTextAt: string | undefined;
 
-  function appendBlock(block: ProcessingBlock, id: string) {
-    blocks.push(block);
-    displayItems.push({ id, type: "block" });
-  }
   let followsGuidance = false;
   let assistantAnchor = "assistant";
   let hasUser = false;
@@ -202,7 +202,8 @@ function projectTurn(
       }
       if (followsGuidance && turn.id !== null) {
         const block = projectedGuidanceBlock(item.message, turn.id);
-        appendBlock(block, block.id);
+        blocks.push(block);
+        displayItems.push({ id: block.id, type: "block" });
       }
       continue;
     }
@@ -215,7 +216,14 @@ function projectTurn(
         !hierarchy.nonSubagentParentIds.has(item.block.parentToolUseId)
       )
         continue;
-      appendBlock(hierarchy?.blocksById.get(item.block.id) ?? item.block, item.id);
+      blocks.push(hierarchy?.blocksById.get(item.block.id) ?? item.block);
+      // Content deltas reuse the canonical block items from earlier snapshots.
+      let display = displayBlocks.get(item);
+      if (!display) {
+        display = { id: item.id, type: "block" };
+        displayBlocks.set(item, display);
+      }
+      displayItems.push(display);
     } else {
       if (text.length === 0) firstTextAt = item.createdAt;
       text.push(item.content);

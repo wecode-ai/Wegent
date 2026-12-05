@@ -26,8 +26,12 @@ import {
   type PaneSessionState,
   type PaneSessionStateActions,
 } from './workbenchPaneSessionState'
-import { createPaneSessionFrame, type PaneSessionExternal } from './workbenchPaneSessionFrame'
-import { createPaneSessionView } from './workbenchPaneSessionView'
+import {
+  createPaneSessionFrame,
+  type PaneSessionExternal,
+  type PaneTranscriptReader,
+} from './workbenchPaneSessionFrame'
+import { createPaneSessionView, isSamePaneSessionView } from './workbenchPaneSessionView'
 import {
   deferHiddenConversationText,
   isTranscriptOnlyStreamingUpdate,
@@ -141,9 +145,18 @@ export function createWorkbenchPaneSessionSource(
     const candidate = current ?? retained
     return candidate && !isRuntimeConversationArchived(candidate.address) ? candidate : null
   }
+  let transcriptReader:
+    | {
+        controller: AbortController
+        read: PaneSessionExternal['workbench']['loadRuntimeTranscriptForPane']
+        port: PaneTranscriptReader
+      }
+    | undefined
   const readPort = () => {
     const controller = readerController
     const read = external.workbench.loadRuntimeTranscriptForPane
+    if (transcriptReader?.controller === controller && transcriptReader.read === read)
+      return transcriptReader.port
     const isCurrent = () =>
       isActive() && readerController === controller && !controller.signal.aborted
     const readTranscript: RuntimeTranscriptLoader = (address, options = {}) => {
@@ -154,7 +167,9 @@ export function createWorkbenchPaneSessionSource(
       if (signal.aborted) return Promise.reject(cancelledRuntimeRead())
       return abortableRuntimeRead(read(address, { ...options, signal }), signal)
     }
-    return { read: readTranscript, isCurrent }
+    const port = { read: readTranscript, isCurrent }
+    transcriptReader = { controller, read, port }
+    return port
   }
   const frame = (readConversation = getRuntimeConversationSnapshot) =>
     createPaneSessionFrame(external, state, readPort(), readConversation)
@@ -548,10 +563,15 @@ export function createWorkbenchPaneSessionSource(
           }
         }
         transcriptSnapshot = nextTranscript
-        if (!transcriptOnly)
-          snapshot = createPaneSessionView(current, commands, search, attachmentCommands)
+        let paneChanged = false
+        if (!transcriptOnly) {
+          const next = createPaneSessionView(current, commands, search, attachmentCommands)
+          // A lifecycle notification can arrive after the same state was published with the transcript.
+          paneChanged = transcriptChanged || !isSamePaneSessionView(snapshot, next)
+          if (paneChanged) snapshot = next
+        }
         if (isActive()) diagnostics.observe(current)
-        if (!transcriptOnly) for (const listener of listeners) listener()
+        if (paneChanged) for (const listener of listeners) listener()
         if (transcriptChanged) for (const listener of transcriptListeners) listener()
         streaming = false
       } while (publishAgain)

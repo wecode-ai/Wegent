@@ -126,10 +126,12 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
     runtimeWorkApi: paneContext.runtimeWorkApi,
   })
 
-  const initialBrowserWorkspaceState = createInitialBrowserWorkspaceState({
-    initialWorkspaceState: props.initialWorkspaceState,
-    defaultEmbeddedBrowserLabel: paneContext.defaultEmbeddedBrowserLabel,
-  })
+  const [initialBrowserWorkspaceState] = useState(() =>
+    createInitialBrowserWorkspaceState({
+      initialWorkspaceState: props.initialWorkspaceState,
+      defaultEmbeddedBrowserLabel: paneContext.defaultEmbeddedBrowserLabel,
+    })
+  )
   const browserTransferSourceLabels = useMemo(
     () =>
       Object.fromEntries(
@@ -407,9 +409,10 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
   }, [panelSession.resources.activeBottomPanelContextRef])
 
   const paneMessages = paneContext.paneSession.messages
-  const pendingRequestUserInputCandidate = pendingRequestUserInputPayload(
-    paneMessages,
-    paneContext.paneSession.answeredRequestUserInputIds
+  const answeredRequestUserInputIds = paneContext.paneSession.answeredRequestUserInputIds
+  const pendingRequestUserInputCandidate = useMemo(
+    () => pendingRequestUserInputPayload(paneMessages, answeredRequestUserInputIds),
+    [paneMessages, answeredRequestUserInputIds]
   )
   const pendingRequestExpired = useDeadlineExpired(
     pendingRequestUserInputCandidate?.expiresAtUnixMs
@@ -419,25 +422,23 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
   const interactionViewOwner = useId()
   const registerInteractionView = interactions?.registerView
   const pendingRequestUserInputKey = requestUserInputPayloadKey(pendingRequestUserInput)
-  const viewedInteraction = interactions?.pending
-    .filter(
-      item =>
-        pendingRequestUserInputKey !== null &&
-        item.task.address.deviceId === paneContext.currentRuntimeTask?.deviceId &&
-        item.task.address.taskId === paneContext.currentRuntimeTask?.taskId &&
-        (requestUserInputPayloadKey(item.payload) === pendingRequestUserInputKey ||
-          (pendingRequestUserInput &&
-            !pendingRequestUserInput.interactionScope &&
-            (item.payload.requestId ??
-              item.payload.request_id ??
-              item.payload.itemId ??
-              item.payload.item_id) ===
-              (pendingRequestUserInput.requestId ??
-                pendingRequestUserInput.request_id ??
-                pendingRequestUserInput.itemId ??
-                pendingRequestUserInput.item_id)))
-    )
-    .at(-1)
+  const viewedInteraction = interactions?.pending.findLast(
+    item =>
+      pendingRequestUserInputKey !== null &&
+      item.task.address.deviceId === paneContext.currentRuntimeTask?.deviceId &&
+      item.task.address.taskId === paneContext.currentRuntimeTask?.taskId &&
+      (requestUserInputPayloadKey(item.payload) === pendingRequestUserInputKey ||
+        (pendingRequestUserInput &&
+          !pendingRequestUserInput.interactionScope &&
+          (item.payload.requestId ??
+            item.payload.request_id ??
+            item.payload.itemId ??
+            item.payload.item_id) ===
+            (pendingRequestUserInput.requestId ??
+              pendingRequestUserInput.request_id ??
+              pendingRequestUserInput.itemId ??
+              pendingRequestUserInput.item_id)))
+  )
   const selectedAssistantPlanContent = findSelectedAssistantPlanContent(
     paneMessages,
     panelSnapshot.selectedAssistantPlan

@@ -580,11 +580,12 @@ function areAssistantMarkdownPropsEqual(
 }
 
 function prepareAssistantMarkdownContent(content: string, isStreaming = false): string {
-  const normalizedContent = content.replace(CODEX_PLAN_TAG_PATTERN, '')
+  const normalizedContent = content.includes('<') ? content.replace(CODEX_PLAN_TAG_PATTERN, '') : content
   return isStreaming ? markUnclosedDiagramFence(normalizedContent) : normalizedContent
 }
 
 function markUnclosedDiagramFence(content: string): string {
+  if (!content.includes('```') && !content.includes('~~~')) return content
   const lines = content.split('\n')
   let openingFence: {
     character: '`' | '~'

@@ -94,22 +94,26 @@ export function getStoppedElapsedDuration(
   return durationMs >= 1000 ? formatCompactDuration(durationMs) : null;
 }
 
+const processingStartTimes = new WeakMap<ProcessingBlock[], number>();
+
 export function getProcessingSummaryStartMs(
   message: WorkbenchMessage,
   blocks: ProcessingBlock[],
   isStreaming: boolean,
 ): number | undefined {
-  const turnStartedAt = getTurnStartMs(message.createdAt);
-  const blockStartTimes = blocks
-    .map((block) => block.createdAt)
-    .filter((createdAt): createdAt is number => Number.isFinite(createdAt));
-  const earliestBlockStart =
-    blockStartTimes.length > 0 ? Math.min(...blockStartTimes) : undefined;
-
-  if (blocks.length > 0) return earliestBlockStart ?? turnStartedAt;
-  if (!isStreaming) return turnStartedAt;
-
-  return undefined;
+  let earliestBlockStart = processingStartTimes.get(blocks);
+  if (earliestBlockStart === undefined) {
+    earliestBlockStart = Infinity;
+    for (const block of blocks) {
+      if (Number.isFinite(block.createdAt))
+        earliestBlockStart = Math.min(earliestBlockStart, block.createdAt);
+    }
+    if (blocks.length) processingStartTimes.set(blocks, earliestBlockStart);
+  }
+  if (earliestBlockStart !== Infinity) return earliestBlockStart;
+  return blocks.length > 0 || !isStreaming
+    ? getTurnStartMs(message.createdAt)
+    : undefined;
 }
 
 export function isCancelledAssistantMessage(
@@ -243,6 +247,7 @@ export function hasSameAssistantRenderInputs(
       previous.runtimeDisplayItems.length === nextItems.length &&
       previous.runtimeDisplayItems.every((item, index) => {
         const candidate = nextItems[index];
+        if (item === candidate) return true;
         return (
           item.id === candidate.id &&
           (item.type === "assistant_text"
@@ -389,6 +394,17 @@ export function getAssistantSearchRegions(message: WorkbenchMessage) {
             : [],
         ),
   );
+}
+
+export function getLastAssistantTextItemId(
+  items: WorkbenchMessage["runtimeDisplayItems"],
+): string | undefined {
+  if (!items) return undefined;
+  for (let index = items.length - 1; index >= 0; index -= 1) {
+    const item = items[index];
+    if (item.type === "assistant_text") return item.id;
+  }
+  return undefined;
 }
 
 export function getMessageDisplayStateKey(

@@ -72,11 +72,15 @@ Cargo target 按组件和 worktree 隔离，编译缓存通过 sccache 共享。
 
 混合工作台的并发任务读取在设备路由未命中时共享一次进行中的本地设备发现。发现结束后，下一次路由未命中仍可读取实时状态。`idle-executor-requests` 桌面 E2E 检查 30 个并发读取只发出一次 `runtime.worktrees.capabilities`，并验证各任务仍返回自己的查询结果。
 
-### macOS Executor CPU 门禁
+### macOS Renderer 和 Executor CPU 门禁
+
+`node wework/scripts/profile-renderer.mjs --check` 记录空闲、单任务和十任务并发场景的进程 CPU。Renderer 上限分别为 1.5%、7.5%、10%，同场景 Executor 上限分别为 1.5%、5%、10%。
+
+绑定 Issue 刷新的状态投影最多执行 6 条 SQLite 语句。门禁按 RPC 请求 ID 统计整次刷新在 Executor 本地 Issue 存储执行的语句，合计最多 15 条，覆盖存储就绪检查、状态投影和列表查询。事务控制语句不计入。Codex 子进程使用的数据库独立于这个计数。
 
 `node wework/scripts/profile-renderer.mjs --check --executor-only` 使用已构建的桌面应用和 Executor 运行隔离的性能场景。可用 `WEWORK_E2E_APP_BIN`、`WEWORK_E2E_EXECUTOR_BIN` 和 `WEWORK_E2E_CODEX_BIN` 指定二进制，在同一台机器上对比两个 Executor 版本。
 
-场景保留 156 个有历史记录的会话，并在真实 Codex 回合运行期间发出 48 次内置插件同步请求。每次都必须返回 `deferred`，这批请求的 Executor 进程 CPU 时间必须低于 250 毫秒。随后发出 12 次任务列表请求，并验证初始响应超过 1 MiB，覆盖本地 IPC 的 gzip 路径。结果分别写入 `executor-plugin-sync-performance.json` 和 `executor-task-list-performance.json`，同时记录 CPU 时间和耗时。macOS CI 用同一构建产物分别运行 `--check` 和 `--check --executor-only`，因此 Renderer 门禁继续使用原有的轻量任务列表。
+场景保留 156 个有历史记录的会话，并在真实 Codex 回合运行期间发出 48 次内置插件同步请求。每次都必须返回 `deferred`，这批请求的 Executor 进程 CPU 时间必须低于 125 毫秒。随后发出 12 次任务列表请求，并验证初始响应超过 1 MiB，覆盖本地 IPC 的 gzip 路径。12 次请求的 Executor 进程 CPU 时间必须低于 195 毫秒。结果分别写入 `executor-plugin-sync-performance.json` 和 `executor-task-list-performance.json`，同时记录 CPU 时间、耗时和每批请求的本地 Issue SQLite 语句数。macOS CI 用同一构建产物分别运行 `--check` 和 `--check --executor-only`，因此 Renderer 门禁继续使用原有的轻量任务列表。
 
 ## Runtime 任务创建诊断
 

@@ -1,5 +1,6 @@
 import type { PaneSessionExternal, PaneSessionFrame } from './workbenchPaneSessionFrame'
 import type { PaneCommands } from './workbenchPaneCommandContext'
+import { equalExcept } from './workbenchPaneConversationPresentation'
 import type { createRuntimeConversationSearchSource } from './runtimeConversationSearchSource'
 export function createPaneSessionView(
   frame: PaneSessionFrame,
@@ -168,4 +169,14 @@ export function createPaneSessionView(
     resumeCurrentGoal,
     clearCurrentGoal,
   }
+}
+
+type PaneSessionView = ReturnType<typeof createPaneSessionView>
+
+export function isSamePaneSessionView(previous: PaneSessionView, next: PaneSessionView) {
+  return (
+    equalExcept(previous, next, 'status') &&
+    equalExcept(previous.status, next.status, 'taskExecution') &&
+    equalExcept(previous.status.taskExecution, next.status.taskExecution)
+  )
 }

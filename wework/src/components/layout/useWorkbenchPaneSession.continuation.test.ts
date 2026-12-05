@@ -6,7 +6,9 @@ import {
   getRuntimeConversationQueuedMessages,
   reconcileRuntimeConversationSnapshot,
   replaceRuntimeConversationSnapshot,
+  runtimeConversationKey,
 } from '@/features/workbench/runtimeConversationCache'
+import { notifyRuntimeConversation } from '@/features/workbench/runtimeConversationCacheStore'
 import { resetRuntimeConversationQueueControllersForTests } from '@/features/workbench/runtimeConversationQueueController'
 import {
   RuntimeTaskLifecycleProvider,
@@ -361,6 +363,21 @@ async function renderSession(currentRuntimeTask: RuntimeTaskAddress | null = add
   act(() => hook.result.current.addCodeComment(codeComment))
   return hook
 }
+
+test('retains the pane snapshot for a notification whose visible state is unchanged', async () => {
+  const { result } = await renderSession()
+  const previous = result.current
+  act(() => notifyRuntimeConversation(runtimeConversationKey(address)))
+  expect(result.current).toBe(previous)
+
+  act(() => cacheRuntimeConversationQueuePaused(address, true))
+  const paused = result.current
+  expect(paused.queuedMessagesPaused).toBe(true)
+  expect(paused).not.toBe(previous)
+
+  act(() => notifyRuntimeConversation(runtimeConversationKey(address)))
+  expect(result.current).toBe(paused)
+})
 
 function expectDraftPreserved(session: ReturnType<typeof useWorkbenchPaneSession>) {
   expect(session.getInput()).toBe(draft)

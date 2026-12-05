@@ -3082,6 +3082,7 @@ dependencies = [
  "sha2",
  "tempfile",
  "thiserror 2.0.18",
+ "tokio",
  "url",
  "uuid",
  "wegent-automation",

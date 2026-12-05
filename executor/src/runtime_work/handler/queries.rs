@@ -261,9 +261,13 @@ impl RuntimeWorkRpcHandler {
         tokio::spawn(async move {
             let started_at = Instant::now();
             // The bootstrap event triggers the authoritative list read; only warm the provider here.
-            handler
-                .read_codex_catalog(false, Some(CODEX_THREAD_LIST_MAX_ITEMS))
-                .await;
+            handler.ensure_notification_router().await;
+            if let Err(error) = handler.codex_app_server.ensure_started().await {
+                log_executor_event(
+                    "runtime work cached list provider startup failed",
+                    &[("error", error)],
+                );
+            }
             log_executor_event(
                 "runtime work cached list reconciliation finished",
                 &[("elapsed_ms", elapsed_ms(started_at))],

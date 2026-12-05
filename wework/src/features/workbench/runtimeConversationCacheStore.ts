@@ -406,13 +406,16 @@ export function notifyRuntimeConversation(
   })
 }
 
+const terminalTranscriptStatuses = new Set(['done', 'completed', 'failed', 'cancelled'])
+
 export function cacheRuntimeConversationTurns(key: string, turns: RuntimeConversationTurn[]): void {
   if (archivedConversationKeys.has(key)) return
   if (turns.length === 0) transcriptAuthorityByConversation.delete(key)
   const authority = transcriptAuthorityByConversation.get(key)
-  for (const turn of turns) {
-    if (turn.id && !['done', 'completed', 'failed', 'cancelled'].includes(turn.status))
-      authority?.turns.delete(turn.id)
+  if (authority?.turns.size) {
+    for (const { id, status } of turns) {
+      if (id && !terminalTranscriptStatuses.has(status)) authority.turns.delete(id)
+    }
   }
   projectedMessagesByConversation.delete(key)
   cacheBoundedEntry(turnsByConversation, key, turns, evictedKey => {

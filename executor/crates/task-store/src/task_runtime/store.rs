@@ -24,6 +24,7 @@ pub mod execution_workspace;
 mod human_requests;
 #[cfg(test)]
 mod sqlite_budget;
+pub mod sqlite_request_profile;
 mod stand_in_dispatches;
 mod stand_in_issue_follow;
 mod stand_in_role_requests;
@@ -230,10 +231,25 @@ impl LocalTaskStorePool {
 }
 
 fn store_is_current(connection: &Connection) -> Result<bool, rusqlite::Error> {
-    Ok(schema_is_current(connection)?
-        && default_work_item_project_is_current(connection)?
-        && stand_in_history_index::schema_is_current(connection)?
-        && schema::runtime_query_indexes_are_current(connection)?)
+    use std::sync::LazyLock;
+
+    // A fresh database has no project table until the base migration runs.
+    if !schema_is_current(connection)? {
+        return Ok(false);
+    }
+    static CURRENT_SQL: LazyLock<String> = LazyLock::new(|| {
+        format!(
+            "SELECT ({}) AND ({}) AND ({}) AND ({})",
+            schema::DEFAULT_WORK_ITEM_PROJECT_IS_CURRENT_SQL,
+            stand_in_history_index::SCHEMA_IS_CURRENT_SQL,
+            schema::RUNTIME_QUERY_INDEXES_ARE_CURRENT_SQL,
+            issue_comment_feed::SCHEMA_IS_CURRENT_SQL,
+        )
+    });
+    connection.prepare_cached(&CURRENT_SQL)?.query_row(
+        params![DEFAULT_WORK_ITEM_PROJECT_ID, DEFAULT_WORK_ITEM_PROJECT_KEY],
+        |row| row.get(0),
+    )
 }
 
 impl LocalTaskStore {
@@ -262,7 +278,8 @@ impl LocalTaskStore {
             std::fs::create_dir_all(parent)
                 .map_err(|error| TaskRuntimeError::Invalid(error.to_string()))?;
         }
-        let connection = trace("task_store.sqlite_open", || Connection::open(&path))?;
+        let mut connection = trace("task_store.sqlite_open", || Connection::open(&path))?;
+        sqlite_request_profile::attach_profile(&mut connection);
         connection.busy_timeout(Duration::from_secs(5))?;
         connection.pragma_update(None, "foreign_keys", "ON")?;
         // Current stores can be read while another connection owns the writer slot.
@@ -506,7 +523,7 @@ use record_rows::map_comment;
 use record_rows::map_execution;
 use record_rows::move_runtime_comment_task_to_in_progress;
 use schema::unused_project_key;
-use schema::{default_work_item_project_is_current, migrate, schema_is_current};
+use schema::{migrate, schema_is_current};
 use validation::validate_chat_agent_runtime;
 use validation::validate_mcp_servers;
 use validation::validate_name;

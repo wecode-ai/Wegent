@@ -565,16 +565,23 @@ export function createConversationScrollState(
     const changed = !previous || previous.key !== currentScrollKey
     const loaded = previous?.count === 0 && messages.length > 0
     const resumed = previous?.suspended && !autoScrollSuspended
-    const previousTail = previous?.messages.at(-1)
-    const previousTailIndex = messages.findIndex(message => message.id === previousTail?.id)
-    const latestGuidance = messages.find(message => message.id === guidance)
+    const guidanceChanged = guidance !== null && guidance !== previous?.guidance
+    const firstUserAfterHistory = user !== null && previous?.user === null
+    const previousTail =
+      guidanceChanged || firstUserAfterHistory ? previous?.messages.at(-1) : undefined
+    const previousTailIndex = previousTail
+      ? messages.findIndex(message => message.id === previousTail.id)
+      : -1
+    const guidanceIndex = guidanceChanged
+      ? messages.findIndex(message => message.id === guidance)
+      : -1
+    const latestGuidance = messages[guidanceIndex]
     // Guidance can split and replace the tail message. In that case its creation
     // time distinguishes a new instruction from an older hydrated instruction.
     const newGuidance =
-      guidance !== null &&
-      guidance !== previous?.guidance &&
+      guidanceChanged &&
       (previousTailIndex >= 0
-        ? messages.findIndex(message => message.id === guidance) > previousTailIndex
+        ? guidanceIndex > previousTailIndex
         : previousTail &&
           latestGuidance &&
           Date.parse(latestGuidance.createdAt) > Date.parse(previousTail.createdAt))

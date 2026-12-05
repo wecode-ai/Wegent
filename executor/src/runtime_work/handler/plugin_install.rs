@@ -38,30 +38,8 @@ struct LocalPluginRequestContext {
 
 impl RuntimeWorkRpcHandler {
     pub(super) async fn sync_bundled_plugin(&self, payload: Value) -> Result<Value, AppIpcError> {
-        let target = resolve_local_plugin_install_target(&payload)
+        let target = resolve_local_plugin_install_target(&payload, true)
             .map_err(|error| AppIpcError::new("invalid_bundled_plugin", error))?;
-        let manifest_path = string_field(&payload, "marketplacePath").unwrap_or_default();
-        let catalog = read_json_file(Path::new(&manifest_path), "bundled marketplace")
-            .map_err(|error| AppIpcError::new("invalid_bundled_plugin", error))?;
-        let name = string_field(&payload, "pluginName").unwrap_or_default();
-        if !catalog
-            .get("plugins")
-            .and_then(Value::as_array)
-            .is_some_and(|plugins| {
-                plugins.iter().any(|plugin| {
-                    plugin.get("name").and_then(Value::as_str) == Some(name.as_str())
-                        && plugin
-                            .pointer("/policy/installation")
-                            .and_then(Value::as_str)
-                            == Some("INSTALLED_BY_DEFAULT")
-                })
-            })
-        {
-            return Err(AppIpcError::new(
-                "invalid_bundled_plugin",
-                "Plugin is not installed by default",
-            ));
-        }
         self.sync_bundled_plugin_target(target).await
     }
 
@@ -160,7 +138,7 @@ impl RuntimeWorkRpcHandler {
     }
 
     pub(super) async fn install_local_plugin(&self, payload: Value) -> Result<Value, AppIpcError> {
-        let target = resolve_local_plugin_install_target(&payload)
+        let target = resolve_local_plugin_install_target(&payload, false)
             .map_err(|error| AppIpcError::new("invalid_local_plugin_install", error))?;
         let _configuration = self.bundled_plugin_marketplace_reconciliation.lock().await;
         let plugin_key = target.plugin_key.clone();
@@ -259,6 +237,7 @@ impl RuntimeWorkRpcHandler {
 
 fn resolve_local_plugin_install_target(
     payload: &Value,
+    require_default_installation: bool,
 ) -> Result<LocalPluginInstallTarget, String> {
     let context = resolve_local_plugin_request_context(payload)?;
     let plugin_name = context.plugin_name;
@@ -304,6 +283,23 @@ fn resolve_local_plugin_install_target(
         .filter(|value| !value.is_empty())
         .ok_or_else(|| "plugin manifest version is required".to_owned())?;
     validate_path_segment(plugin_version, "plugin version")?;
+
+    if require_default_installation
+        && !marketplace
+            .get("plugins")
+            .and_then(Value::as_array)
+            .is_some_and(|plugins| {
+                plugins.iter().any(|plugin| {
+                    plugin.get("name").and_then(Value::as_str) == Some(plugin_name.as_str())
+                        && plugin
+                            .pointer("/policy/installation")
+                            .and_then(Value::as_str)
+                            == Some("INSTALLED_BY_DEFAULT")
+                })
+            })
+    {
+        return Err("Plugin is not installed by default".to_owned());
+    }
 
     let cache_root = codex_home
         .join("plugins/cache")

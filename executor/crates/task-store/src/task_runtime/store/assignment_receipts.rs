@@ -25,7 +25,7 @@ impl LocalTaskStore {
 
     pub fn pending_assignment_receipts(&self) -> Result<Vec<(String, Value)>, TaskRuntimeError> {
         let connection = self.connection()?;
-        let mut statement = connection.prepare(
+        let mut statement = connection.prepare_cached(
             "SELECT id,metadata FROM loop_items WHERE resource_type='assignment_receipt'",
         )?;
         let rows = statement.query_map([], |row| {

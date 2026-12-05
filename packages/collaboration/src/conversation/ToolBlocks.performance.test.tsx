@@ -164,7 +164,7 @@ describe('processing clock render isolation', () => {
 
       expect(container.textContent).toContain('The workspace is ready for review')
       if (interleaved) expect(container.textContent).toContain('Earlier response')
-      expect(collectReferences).toHaveBeenCalledTimes(1)
+      expect(collectReferences).not.toHaveBeenCalled()
       expect(classify).not.toHaveBeenCalled()
       expect(container.querySelector('[data-tool-detail-toggle]')).toBe(detail)
 

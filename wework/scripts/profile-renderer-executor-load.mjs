@@ -1,14 +1,19 @@
 import assert from 'node:assert/strict'
-import { createHash } from 'node:crypto'
-import { mkdir, writeFile } from 'node:fs/promises'
+import { createHash, randomUUID } from 'node:crypto'
+import { createReadStream } from 'node:fs'
+import { mkdir, stat, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
+import { text } from 'node:stream/consumers'
 import { requestExecutor } from '../e2e/desktop/modules/executor-rpc.mjs'
 import { writeDiagnosticFile } from './ai-verify-devtools.mjs'
 import { cpuSnapshot } from './profile-renderer-cpu.mjs'
+import { summarizeTaskStoreSqlite } from './profile-renderer-bound-refresh.mjs'
 
 // Match the populated inventory and the burst of deferred retries in the macOS sample.
 export const pluginHistoryTaskCount = 156
-export const pluginSyncExecutorCpuBudgetMs = 250
+export const pluginSyncExecutorCpuBudgetMs = 125
+// Half of the 390 ms recorded by the passing macOS gate in run 47269959817.
+export const taskListExecutorCpuBudgetMs = 195
 const pluginSyncRequests = 48
 const taskListRequests = 12
 const minimumTaskListBytes = 1024 * 1024
@@ -66,21 +71,26 @@ export async function measureDeferredPluginSync({ control, resultDir, executorPi
     JSON.stringify({ name: pluginName, version: '1.0.0' })
   )
   const origin = await control.command('getLocationOrigin', 'body')
-  const sync = () =>
+  const requestIds = []
+  const sync = requestId =>
     requestExecutor(
       control,
       'runtime.codex.plugin.sync_bundled',
       { pluginName, marketplacePath },
       timeoutMs,
-      { origin }
+      { origin, requestId }
     )
   const checkDeferred = result => {
     assert.deepEqual(result, { status: 'deferred', updated: false })
   }
   checkDeferred(await sync())
+  const executorLog = join(resultDir, 'executor.log')
+  const { size: start } = await stat(executorLog)
   const before = await cpuSnapshot([], executorPid)
   for (let requests = 0; requests < pluginSyncRequests; requests += 4) {
-    const results = await Promise.all(Array.from({ length: 4 }, sync))
+    const batch = Array.from({ length: 4 }, () => `desktop-e2e-plugin-sync-${randomUUID()}`)
+    requestIds.push(...batch)
+    const results = await Promise.all(batch.map(sync))
     results.forEach(checkDeferred)
   }
   const after = await cpuSnapshot([], executorPid)
@@ -90,6 +100,10 @@ export async function measureDeferredPluginSync({ control, resultDir, executorPi
     cpuMs: executorCpuMs(before, after),
     wallMs: after.time - before.time,
     budgetMs: pluginSyncExecutorCpuBudgetMs,
+    taskStoreSqliteStatements: summarizeTaskStoreSqlite(
+      await text(createReadStream(executorLog, { start })),
+      requestIds
+    ),
   }
   await writeDiagnosticFile(join(resultDir, 'executor-plugin-sync-performance.json'), measurement)
   console.log('[executor-plugin-sync-profile]', JSON.stringify(measurement))
@@ -98,7 +112,8 @@ export async function measureDeferredPluginSync({ control, resultDir, executorPi
 
 export async function measureLargeTaskLists({ control, resultDir, executorPid, timeoutMs }) {
   const origin = await control.command('getLocationOrigin', 'body')
-  const list = () => requestExecutor(control, 'runtime.tasks.list', {}, timeoutMs, { origin })
+  const list = requestId =>
+    requestExecutor(control, 'runtime.tasks.list', {}, timeoutMs, { origin, requestId })
   const initial = await list()
   assert.equal(initial.success, true, 'The seeded task inventory could not be loaded')
   const taskCount = result =>
@@ -110,9 +125,14 @@ export async function measureLargeTaskLists({ control, resultDir, executorPid, t
     decodedBytes > minimumTaskListBytes,
     'The task inventory missed the app IPC gzip threshold'
   )
+  const executorLog = join(resultDir, 'executor.log')
+  const { size: start } = await stat(executorLog)
+  const requestIds = []
   const before = await cpuSnapshot([], executorPid)
   for (let requests = 0; requests < taskListRequests; requests += 3) {
-    const results = await Promise.all(Array.from({ length: 3 }, list))
+    const batch = Array.from({ length: 3 }, () => `desktop-e2e-task-list-${randomUUID()}`)
+    requestIds.push(...batch)
+    const results = await Promise.all(batch.map(list))
     for (const result of results) {
       assert.equal(result.success, true, 'The Executor did not return the inventory')
       assert.equal(
@@ -130,6 +150,11 @@ export async function measureLargeTaskLists({ control, resultDir, executorPid, t
     decodedBytes,
     cpuMs: executorCpuMs(before, after),
     wallMs: after.time - before.time,
+    budgetMs: taskListExecutorCpuBudgetMs,
+    taskStoreSqliteStatements: summarizeTaskStoreSqlite(
+      await text(createReadStream(executorLog, { start })),
+      requestIds
+    ),
   }
   await writeDiagnosticFile(join(resultDir, 'executor-task-list-performance.json'), measurement)
   console.log('[executor-task-list-profile]', JSON.stringify(measurement))

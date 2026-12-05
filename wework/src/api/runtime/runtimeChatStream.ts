@@ -27,15 +27,17 @@ export const E2E_RUNTIME_EVENT_DISPATCHERS_KEY = '__WEWORK_E2E_RUNTIME_EVENT_DIS
 export const E2E_RUNTIME_EVENT_LISTENERS_KEY = '__WEWORK_E2E_RUNTIME_EVENT_LISTENERS__'
 
 export function createRuntimeChatStream(deps: RuntimeChatStreamDeps) {
-  const subscriptions = new Map<
-    number,
-    {
-      handlers: ChatStreamHandlers
-      state: ReturnType<typeof createResponseApiStreamState>
-      eventCount: number
-      textDeltaCount: number
-    }
-  >()
+  let subscriptions: Array<
+    [
+      number,
+      {
+        handlers: ChatStreamHandlers
+        state: ReturnType<typeof createResponseApiStreamState>
+        eventCount: number
+        textDeltaCount: number
+      },
+    ]
+  > = []
   let nativeCleanup: (() => void) | null = null
   let nativeSubscribePromise: Promise<void> | null = null
   let batchDeadline = 0
@@ -70,7 +72,9 @@ export function createRuntimeChatStream(deps: RuntimeChatStreamDeps) {
         deviceId: stringField(asRecord(event.payload), 'deviceId') ?? null,
       })
     }
-    const subscriptionEntries = Array.from(subscriptions)
+    // A handler can subscribe or unsubscribe during delivery. Preserve the
+    // listeners that were present when this event started.
+    const subscriptionEntries = subscriptions
     const debugEnabled = isRuntimeChatStreamDebugEnabled()
     if (debugEnabled) logRuntimeChatStreamNativeEvent(event, subscriptionEntries)
     if (
@@ -306,12 +310,13 @@ export function createRuntimeChatStream(deps: RuntimeChatStreamDeps) {
       flushPendingStreamEvent()
       const subscriptionId = nextRuntimeChatStreamSubscriptionId++
       let released = false
-      subscriptions.set(subscriptionId, {
+      const subscription = {
         handlers,
         state: createResponseApiStreamState(),
         eventCount: 0,
         textDeltaCount: 0,
-      })
+      }
+      subscriptions = [...subscriptions, [subscriptionId, subscription]]
       activeRuntimeChatStreamSubscriptions += 1
       logRuntimeChatStreamSubscription('subscribed', subscriptionId, {
         activeSubscriptions: activeRuntimeChatStreamSubscriptions,
@@ -324,14 +329,13 @@ export function createRuntimeChatStream(deps: RuntimeChatStreamDeps) {
         if (released) return
         released = true
         flushPendingStreamEvent()
-        const subscription = subscriptions.get(subscriptionId)
-        subscriptions.delete(subscriptionId)
+        subscriptions = subscriptions.filter(([id]) => id !== subscriptionId)
         activeRuntimeChatStreamSubscriptions = Math.max(0, activeRuntimeChatStreamSubscriptions - 1)
         logRuntimeChatStreamSubscription('unsubscribed', subscriptionId, {
           activeSubscriptions: activeRuntimeChatStreamSubscriptions,
-          eventCount: subscription?.eventCount ?? 0,
-          textDeltaCount: subscription?.textDeltaCount ?? 0,
-          ...streamScopeDebug(subscription?.handlers.scope),
+          eventCount: subscription.eventCount,
+          textDeltaCount: subscription.textDeltaCount,
+          ...streamScopeDebug(subscription.handlers.scope),
         })
       }
     },
@@ -446,17 +450,13 @@ function sameRuntimeTextDeltaIdentity(
   currentData: Record<string, unknown>,
   nextData: Record<string, unknown>
 ): boolean {
-  return [
-    [currentData.itemId ?? currentData.item_id, nextData.itemId ?? nextData.item_id],
-    [
-      currentData.outputIndex ?? currentData.output_index,
-      nextData.outputIndex ?? nextData.output_index,
-    ],
-    [
-      currentData.contentIndex ?? currentData.content_index,
-      nextData.contentIndex ?? nextData.content_index,
-    ],
-  ].every(([currentValue, nextValue]) => currentValue === nextValue)
+  return (
+    (currentData.itemId ?? currentData.item_id) === (nextData.itemId ?? nextData.item_id) &&
+    (currentData.outputIndex ?? currentData.output_index) ===
+      (nextData.outputIndex ?? nextData.output_index) &&
+    (currentData.contentIndex ?? currentData.content_index) ===
+      (nextData.contentIndex ?? nextData.content_index)
+  )
 }
 
 function isRuntimeBlockContentDeltaEvent(event: LocalExecutorEvent): boolean {

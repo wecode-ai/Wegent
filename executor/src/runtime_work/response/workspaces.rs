@@ -3,12 +3,13 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use super::super::util::{
-    infer_workspace_kind, normalize_workspace_path, now_ms, path_is_within, workspace_group_path,
-    workspace_label,
+    infer_workspace_kind, is_codex_chat_workspace, normalize_workspace_path, now_ms,
+    path_is_within, workspace_group_path, workspace_kind_and_worktree_id, workspace_label,
+    workspace_task_path,
 };
 use super::{
-    apply_workspace_git_info, compare_runtime_task_links, git_workspace_info, local_task_json,
-    RuntimeTaskLink, RuntimeWorkspaceLink,
+    apply_workspace_git_info, compare_runtime_task_links, git_workspace_info,
+    local_task_json_with_location, RuntimeTaskLink, RuntimeWorkspaceLink,
 };
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -60,7 +61,7 @@ fn task_group(
         }
         return WorkspaceGroupKey::Directory(path.to_owned());
     }
-    if link.workspace_kind() == "chat" {
+    if is_codex_chat_workspace(&link.workspace_path) {
         return WorkspaceGroupKey::Directory(normalize_workspace_path(&link.workspace_path));
     }
     // Unbound local tasks may be grouped by a unique local root. A remote
@@ -107,26 +108,39 @@ pub(crate) fn workspace_response(
     }
 
     let mut git_by_path = HashMap::new();
+    let mut group_paths = HashMap::new();
+    let mut execution_paths = HashMap::<String, HashMap<String, String>>::new();
+    let mut locations = HashMap::new();
     for mut link in links {
         let git = git_by_path
             .entry(link.workspace_path.clone())
             .or_insert_with_key(|path| git_workspace_info(path));
         link.git_info = apply_workspace_git_info(link.git_info.take(), git);
-        let path = link
-            .group_workspace_path
-            .clone()
-            .unwrap_or_else(|| workspace_group_path(&link.workspace_path));
+        let path = link.group_workspace_path.clone().unwrap_or_else(|| {
+            group_paths
+                .entry(link.workspace_path.clone())
+                .or_insert_with_key(|path| workspace_group_path(path))
+                .clone()
+        });
         let key = task_group(&link, &path, &groups);
         let group_path = groups
             .get(&key)
             .and_then(|(workspace, _)| workspace.as_ref())
             .map(|workspace| workspace.workspace_path.clone())
             .unwrap_or(path);
-        link.workspace_path = if link.preserve_execution_path {
-            link.execution_workspace_path("")
+        let execution_group_path = if link.preserve_execution_path {
+            ""
         } else {
-            link.execution_workspace_path(&group_path)
+            &group_path
         };
+        link.workspace_path = link.execution_workspace_path(|path| {
+            execution_paths
+                .entry(path.to_owned())
+                .or_default()
+                .entry(execution_group_path.to_owned())
+                .or_insert_with_key(|group| workspace_task_path(path, group))
+                .clone()
+        });
         groups
             .entry(key)
             .or_insert_with(|| (None, Vec::new()))
@@ -181,8 +195,18 @@ pub(crate) fn workspace_response(
                 "label": label,
                 "workspaceSource": workspace_source,
             });
-            workspace_json["tasks"] =
-                Value::Array(tasks.into_iter().map(local_task_json).collect());
+            workspace_json["tasks"] = Value::Array(
+                tasks
+                    .into_iter()
+                    .map(|link| {
+                        let location = locations
+                            .entry(link.workspace_path.clone())
+                            .or_insert_with_key(|path| workspace_kind_and_worktree_id(path));
+                        let location = link.project_workspace_location(location.clone());
+                        local_task_json_with_location(link, location)
+                    })
+                    .collect(),
+            );
             workspace_json["updatedAt"] = json!(updated_at);
             if let Some(workspace) = workspace.as_ref() {
                 if let Some(project_key) = project_key {

@@ -3,10 +3,11 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use std::io::Write;
+use std::sync::{Arc, Mutex};
 
 use base64::{engine::general_purpose::STANDARD as BASE64_STANDARD, Engine as _};
 use flate2::{write::GzEncoder, Compression};
-use serde_json::{json, Value};
+use serde_json::{json, value::RawValue, Value};
 
 use crate::logging::{format_executor_log, write_executor_error_line, write_executor_log_line};
 
@@ -15,6 +16,14 @@ const APP_IPC_COMPRESSION_THRESHOLD_BYTES: usize = 1024 * 1024;
 const RUNTIME_RPC_MAX_ENCODED_BYTES: usize = 980_000;
 const APP_IPC_MAX_ENCODED_BYTES: usize = 15 * 1024 * 1024;
 const RUNTIME_RPC_COMPRESSED_ENCODING: &str = "gzip+base64+json";
+const TASK_LIST_ENCODING_CACHE_MAX_BYTES: usize = 4 * 1024 * 1024;
+
+static TASK_LIST_ENCODING_CACHE: Mutex<Option<Arc<TaskListEncoding>>> = Mutex::new(None);
+
+struct TaskListEncoding {
+    raw: Box<RawValue>,
+    compressed: Arc<RawValue>,
+}
 
 pub(super) fn encode_runtime_rpc_response(method: &str, response: Value) -> Value {
     encode_json_response(
@@ -82,25 +91,53 @@ pub(crate) fn serialize_app_ipc_response(
     struct WireResponse<'a> {
         #[serde(flatten)]
         header: &'a Value,
-        result: &'a serde_json::value::RawValue,
+        result: &'a RawValue,
     }
 
     let raw = serde_json::value::to_raw_value(&result)?;
+    let compressed;
     let result = if raw.get().len() > APP_IPC_COMPRESSION_THRESHOLD_BYTES {
-        serde_json::value::to_raw_value(&compressed_response(
-            "app IPC",
-            method,
-            raw.get().as_bytes(),
-            APP_IPC_MAX_ENCODED_BYTES,
-            "app_ipc",
-        ))?
+        compressed = compress_app_ipc_result(method, raw)?;
+        compressed.as_ref()
     } else {
-        raw
+        raw.as_ref()
     };
     serde_json::to_vec(&WireResponse {
         header: response,
-        result: &result,
+        result,
     })
+}
+
+fn compress_app_ipc_result(method: &str, raw: Box<RawValue>) -> serde_json::Result<Arc<RawValue>> {
+    let cacheable =
+        method == "runtime.tasks.list" && raw.get().len() <= TASK_LIST_ENCODING_CACHE_MAX_BYTES;
+    if cacheable {
+        let cached = TASK_LIST_ENCODING_CACHE.lock().unwrap().clone();
+        if let Some(cached) = cached.filter(|cached| cached.raw.get() == raw.get()) {
+            return Ok(Arc::clone(&cached.compressed));
+        }
+    }
+
+    let envelope = compressed_response(
+        "app IPC",
+        method,
+        raw.get().as_bytes(),
+        APP_IPC_MAX_ENCODED_BYTES,
+        "app_ipc",
+    );
+    let encoded: Arc<RawValue> = serde_json::value::to_raw_value(&envelope)?.into();
+
+    // The request still builds its current result. Only reuse the encoding of
+    // identical result bytes, with each request's header serialized separately.
+    if cacheable && envelope.get("__runtimeRpcEncoding").is_some() {
+        let entry = Arc::new(TaskListEncoding {
+            raw,
+            compressed: Arc::clone(&encoded),
+        });
+        let previous = TASK_LIST_ENCODING_CACHE.lock().unwrap().replace(entry);
+        drop(previous);
+    }
+    Ok(encoded)
 }
 
 fn compressed_response(
@@ -206,16 +243,27 @@ mod tests {
 
     #[test]
     fn socket_encoding_preserves_the_result_compression_boundary() {
-        // Two JSON quotes also count towards the payload threshold.
+        // Two JSON quotes also count towards the payload threshold. Repeated
+        // results keep their request IDs, and equal-length changes stay fresh.
         let method = "runtime.tasks.list";
-        for length in [
-            APP_IPC_COMPRESSION_THRESHOLD_BYTES - 2,
-            APP_IPC_COMPRESSION_THRESHOLD_BYTES - 1,
-        ] {
-            let result = Value::String("a".repeat(length));
+        let limit = APP_IPC_COMPRESSION_THRESHOLD_BYTES - 2;
+        for (index, (length, content)) in [
+            (limit, "a"),
+            (limit + 1, "a"),
+            (limit + 1, "a"),
+            (limit + 1, "b"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let result = Value::String(content.repeat(length));
             let expected = encode_app_ipc_response(method, result.clone());
-            let mut response =
-                json!({ "id": "quoted\"id", "type": "response", "ok": true, "result": result });
+            let mut response = json!({
+                "id": format!("quoted\"id-{index}"),
+                "type": "response",
+                "ok": true,
+                "result": result,
+            });
             let bytes = serialize_app_ipc_response(method, &mut response).unwrap();
             response["result"] = expected;
             assert_eq!(serde_json::from_slice::<Value>(&bytes).unwrap(), response);

@@ -50,6 +50,7 @@ import {
   measureLargeTaskLists,
   pluginHistoryTaskCount,
   pluginSyncExecutorCpuBudgetMs,
+  taskListExecutorCpuBudgetMs,
 } from './profile-renderer-executor-load.mjs'
 
 const prompt = 'WEWORK_CPU_BENCHMARK_SINGLE_TASK'
@@ -82,13 +83,16 @@ const concurrentClockTask = '05'
 const measuredReasoningTasks = new Set(['01', '02', '03'])
 const measuredReasoningPieces = 25
 const limits = {
-  idleCpuPercent: 3,
-  singleTaskCpuPercent: 15,
-  tenTaskCpuPercent: 20,
-  executorIdleCpuPercent: 3,
-  executorSingleTaskCpuPercent: 10,
-  executorTenTaskCpuPercent: 20,
+  idleCpuPercent: 1.5,
+  singleTaskCpuPercent: 7.5,
+  tenTaskCpuPercent: 10,
+  executorIdleCpuPercent: 1.5,
+  executorSingleTaskCpuPercent: 5,
+  executorTenTaskCpuPercent: 10,
   boundRefreshSqliteVmSteps: 1024,
+  boundRefreshBatchSqliteVmSteps: 12_288,
+  boundRefreshSqliteStatements: 6,
+  boundRefreshTaskStoreSqliteStatements: 15,
   maxTurnUpdateLongTaskMs: 100,
   peakObservedJsHeapBytes: 200_000_000,
 }
@@ -457,7 +461,8 @@ async function measureConcurrentTasks({
   capturePendingExecutor,
 }) {
   const origin = await control.command('getLocationOrigin', 'body')
-  const rpc = (method, params) => requestExecutor(control, method, params, uiTimeoutMs, { origin })
+  const rpc = (method, params, requestId) =>
+    requestExecutor(control, method, params, uiTimeoutMs, { origin, requestId })
   const catalog = await rpc('runtime.runner.catalog', {})
   const model = catalog.models.find(entry => entry.runtime === 'codex' && entry.is_default)
   assert.ok(model, 'The concurrent profile requires the isolated Codex model')
@@ -929,10 +934,24 @@ export function createDesktopScenario({
           assert.ok(executorPid, 'The isolated executor did not report its PID')
           const load = { control, resultDir, executorPid, timeoutMs: uiTimeoutMs }
           const pluginSync = await measureDeferredPluginSync(load)
-          await measureLargeTaskLists(load)
+          const taskList = await measureLargeTaskLists(load)
+          assert.equal(
+            pluginSync.taskStoreSqliteStatements.total,
+            0,
+            'Deferred plugin sync must not execute statements on the local Issue store'
+          )
+          assert.equal(
+            taskList.taskStoreSqliteStatements.total,
+            0,
+            'The ordinary task inventory must not execute statements on the local Issue store'
+          )
           assert.ok(
             pluginSync.cpuMs < pluginSyncExecutorCpuBudgetMs,
             `Executor deferred plugin sync exceeded CPU budget: ${pluginSync.cpuMs} ms (limit ${pluginSyncExecutorCpuBudgetMs} ms)`
+          )
+          assert.ok(
+            taskList.cpuMs < taskListExecutorCpuBudgetMs,
+            `Executor large task lists exceeded CPU budget: ${taskList.cpuMs} ms (limit ${taskListExecutorCpuBudgetMs} ms)`
           )
         } finally {
           releaseWarmup.resolve()
@@ -1316,7 +1335,16 @@ export function createDesktopScenario({
           singleTaskCpuPercent: cpuPercent(start, end),
           tenTaskCpuPercent: Math.max(...Object.values(concurrentCpuPercent)),
           boundRefreshSqliteVmSteps: Math.max(
-            ...boundRefresh.refreshes.map(refresh => refresh.maxSqliteVmSteps)
+            ...boundRefresh.refreshes.map(refresh => refresh.maxSqliteVmSteps ?? 0)
+          ),
+          boundRefreshBatchSqliteVmSteps: Math.max(
+            ...boundRefresh.refreshes.map(refresh => refresh.batchSqliteVmSteps ?? 0)
+          ),
+          boundRefreshSqliteStatements: Math.max(
+            ...boundRefresh.refreshes.map(refresh => refresh.sqliteStatements)
+          ),
+          boundRefreshTaskStoreSqliteStatements: Math.max(
+            ...boundRefresh.refreshes.map(refresh => refresh.taskStoreSqliteStatements)
           ),
           executorIdleCpuPercent: cpuPercent(idleStart, idleEnd, 'executorSeconds'),
           executorSingleTaskCpuPercent: cpuPercent(start, end, 'executorSeconds'),
@@ -1332,7 +1360,12 @@ export function createDesktopScenario({
           foregroundWindow.after,
         ].every(state => state.activity === 'foreground')
         const exceededLimits = Object.entries(limits)
-          .filter(([metric, limit]) => !(measurements[metric] < limit))
+          .filter(([metric, limit]) =>
+            metric === 'boundRefreshSqliteStatements' ||
+            metric === 'boundRefreshTaskStoreSqliteStatements'
+              ? !(measurements[metric] <= limit)
+              : !(measurements[metric] < limit)
+          )
           .map(([metric, limit]) => ({ metric, measured: measurements[metric], limit }))
         const report = {
           measurements,
@@ -1467,6 +1500,7 @@ async function main() {
       WEWORK_RENDERER_PROFILE_CAPTURE: String(args.includes('--capture')),
       WEWORK_RENDERER_PROFILE_THREAD_TIMING: String(args.includes('--thread-timing')),
       WEWORK_PROFILE_BOUND_TASK_REFRESH: '1',
+      WEWORK_PROFILE_TASK_STORE_SQLITE: '1',
       WEWORK_RENDERER_PROFILE_CHECK: String(args.includes('--check')),
       WEWORK_EXECUTOR_PROFILE_ONLY: String(args.includes('--executor-only')),
       WEWORK_RENDERER_PROFILE_HISTORY: String(args.includes('--history')),

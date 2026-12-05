@@ -476,7 +476,10 @@ impl AppIpcServer {
                 };
 
                 match request_from_message(&message) {
-                    Ok((method, params)) => match self.dispatch(&method, params).await {
+                    Ok((method, params)) => match self
+                        .dispatch_with_sqlite_profile(request_id.as_deref(), &method, params)
+                        .await
+                    {
                         Ok(result) => {
                             response_message(request_id.as_deref().unwrap_or_default(), result)
                         }
@@ -496,6 +499,37 @@ impl AppIpcServer {
         };
 
         Some(response)
+    }
+
+    async fn dispatch_with_sqlite_profile(
+        &self,
+        request_id: Option<&str>,
+        method: &str,
+        params: Value,
+    ) -> Result<Value, AppIpcError> {
+        use wegent_local_task_store::store::sqlite_request_profile::{
+            profile_sqlite_request, sqlite_request_profile_enabled,
+        };
+
+        let dispatch = self.dispatch(method, params);
+        if !matches!(
+            method,
+            "todos.list" | "runtime.tasks.list" | "runtime.codex.plugin.sync_bundled"
+        ) || !sqlite_request_profile_enabled()
+        {
+            return dispatch.await;
+        }
+        let (result, statements) =
+            profile_sqlite_request(request_id.unwrap_or_default().to_owned(), dispatch).await;
+        crate::logging::log_executor_event(
+            "app IPC local Issue SQLite profile",
+            &[
+                ("request_id", request_id.unwrap_or_default().to_owned()),
+                ("method", method.to_owned()),
+                ("sqlite_statements", statements.to_string()),
+            ],
+        );
+        result
     }
 
     pub async fn dispatch(&self, method: &str, mut params: Value) -> Result<Value, AppIpcError> {

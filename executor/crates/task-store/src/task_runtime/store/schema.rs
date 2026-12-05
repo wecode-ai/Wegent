@@ -309,18 +309,10 @@ pub(super) fn migrate(connection: &Connection) -> Result<(), TaskRuntimeError> {
     Ok(())
 }
 
-pub(super) fn runtime_query_indexes_are_current(
-    connection: &Connection,
-) -> Result<bool, rusqlite::Error> {
-    let sql = "SELECT count(*) = 7 FROM sqlite_master WHERE type = 'index'
+pub(super) const RUNTIME_QUERY_INDEXES_ARE_CURRENT_SQL: &str = "SELECT count(*) = 7 FROM sqlite_master WHERE type = 'index'
          AND name IN ('ix_loop_items_bound_runtime_task', 'ix_loop_items_unfinished_arrangement_user',
                       'ix_coordination_assignment_attempt', 'ix_stand_in_role_request_root', 'ix_stand_in_role_request_parent',
                       'ix_loop_items_git_sent_event', 'ix_issue_feedback_owner')";
-    let indexes_current: bool = connection
-        .prepare_cached(sql)?
-        .query_row([], |row| row.get(0))?;
-    Ok(indexes_current && issue_comment_feed::schema_is_current(connection)?)
-}
 
 fn ensure_runtime_query_indexes(connection: &Connection) -> Result<(), rusqlite::Error> {
     connection.execute_batch(
@@ -390,20 +382,18 @@ pub(super) fn ensure_default_work_item_project(
     Ok(())
 }
 
-pub(super) fn default_work_item_project_is_current(
-    connection: &Connection,
-) -> Result<bool, rusqlite::Error> {
-    connection
-        .prepare_cached(
-            "SELECT EXISTS(
+pub(super) const DEFAULT_WORK_ITEM_PROJECT_IS_CURRENT_SQL: &str = "SELECT EXISTS(
             SELECT 1 FROM loop_items
             WHERE id = ?1 AND resource_type = 'project'
               AND project_key = ?2
               AND status = 'active'
               AND deleted_at IS NULL
               AND json_extract(metadata, '$.system_kind') = 'default_work_items'
-         )",
-        )?
+         )";
+
+fn default_work_item_project_is_current(connection: &Connection) -> Result<bool, rusqlite::Error> {
+    connection
+        .prepare_cached(DEFAULT_WORK_ITEM_PROJECT_IS_CURRENT_SQL)?
         .query_row(
             params![DEFAULT_WORK_ITEM_PROJECT_ID, DEFAULT_WORK_ITEM_PROJECT_KEY],
             |row| row.get::<_, bool>(0),
