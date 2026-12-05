@@ -211,7 +211,7 @@ const _: () = {
                                                 &dependencies.app, &snapshot, &data,
                                             ).await;
                                         }
-                                        return Ok(Reply::payload(json!({"success":true})));
+                                        return Ok(Reply::payload(serde_json::json!({"success":true})));
                                     }
                                     runtime_event(
                                         data,

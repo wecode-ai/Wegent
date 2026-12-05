@@ -23,12 +23,12 @@ pub(super) struct PreparedRoleAttempt<'a> {
     pub delegation: Value,
 }
 
-pub(super) struct RoleAttemptAdmission<'a, 'guard> {
+pub(super) struct RoleAttemptAdmission<'a, 'lock, 'guard> {
     pub(super) store: &'a LocalTaskStore,
     pub(super) intent: &'a Value,
     pub(super) settings_version: &'a Value,
-    pub(super) processing: &'a tokio::sync::Mutex<()>,
-    pub(super) guard: &'guard mut Option<tokio::sync::MutexGuard<'a, ()>>,
+    pub(super) processing: &'lock tokio::sync::Mutex<()>,
+    pub(super) guard: &'guard mut Option<tokio::sync::MutexGuard<'lock, ()>>,
 }
 
 impl RoleAttemptInput<'_> {
@@ -69,7 +69,7 @@ impl PreparedRoleAttempt<'_> {
         role: &Value,
         owner_request: Option<&RuntimeTaskLink>,
         authority: AssistantPermissionAuthority,
-        admission: RoleAttemptAdmission<'_, '_>,
+        admission: RoleAttemptAdmission<'_, '_, '_>,
     ) -> Result<Value, AppIpcError> {
         let RoleAttemptAdmission {
             store,
@@ -461,7 +461,7 @@ impl RuntimeWorkRpcHandler {
         actor: &RuntimeTaskLink,
         settings: &Value,
         evidence: &Value,
-        admission: RoleAttemptAdmission<'_, '_>,
+        admission: RoleAttemptAdmission<'_, '_, '_>,
     ) -> Result<(), AppIpcError> {
         let intent = &request["intent"];
         let user = request["userId"].as_i64().ok_or_else(denied)?;
