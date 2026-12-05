@@ -169,7 +169,17 @@ async function selectOpenCodeModel(control, providerId, timeoutMs, capture, scop
   )
 }
 
-async function verifyLocalAssistant(control, providerId, timeoutMs, capture) {
+async function verifyLocalAssistant(control, providerId, timeoutMs, capture, previousTask) {
+  const switching =
+    previousTask &&
+    (previousTask.runtime !== 'acp' ||
+      previousTask.modelSelection?.options?.providerInstanceId !== providerId)
+  if (switching) {
+    const send = `${STORY_CHAT} ${testId('send-message-button')}`
+    await control.command('waitFor', `${send}:disabled`)
+    await control.command('clickWhenEnabled', testId('stand-in-conversation-new-session'))
+    await control.command('clickWhenEnabled', testId('stand-in-conversation-confirm-new-session'))
+  }
   const editor = `${STORY_CHAT} ${testId('chat-message-input')}[contenteditable="true"]`
   await control.command('fill', editor, { value: ASSISTANT_PROMPT })
   await control.command('clickWhenEnabled', `${STORY_CHAT} ${testId('send-message-button')}`)
@@ -186,6 +196,23 @@ async function verifyLocalAssistant(control, providerId, timeoutMs, capture) {
     },
     timeoutMs
   )
+  if (switching) {
+    assert.notEqual(
+      address.conversationTaskId,
+      previousTask.taskId,
+      'Changing execution tools must keep the original assistant conversation separate'
+    )
+    const { task: historicalTask } = await requestExecutor(
+      control,
+      'runtime.tasks.get',
+      { taskId: previousTask.taskId },
+      timeoutMs
+    )
+    assert.equal(historicalTask?.taskId, previousTask.taskId)
+    assert.equal(historicalTask.runtime, previousTask.runtime)
+    assert.equal(historicalTask.runtimeHandle.threadId, previousTask.runtimeHandle.threadId)
+    assert.equal(historicalTask.runtimeHandle.standInIdentityHistorical, true)
+  }
   const { task } = await requestExecutor(
     control,
     'runtime.tasks.get',
@@ -342,6 +369,18 @@ export async function verifyOpenCodeAssistant(control, timeoutMs, capture) {
   assert.equal(provider.available, true, 'The assistant fixture needs a running OpenCode instance')
   await control.command('dispatchLocalModelSettingsChangedThenMacrotask', 'body')
   await openStoryPrimary(control, timeoutMs)
+  const { conversationTaskId } = await requestExecutor(
+    control,
+    'runtime.stand_in.conversation',
+    { userId: STORY_USER, resolveOnly: true },
+    timeoutMs
+  )
+  const { task: previousTask } = await requestExecutor(
+    control,
+    'runtime.tasks.get',
+    { taskId: conversationTaskId, resolveIdentityConversation: true },
+    timeoutMs
+  )
   await openStandInSettings(control)
   await control.command('clickWhenEnabled', testId('stand-in-primary-execution-toggle'))
   await selectOpenCodeModel(
@@ -353,7 +392,16 @@ export async function verifyOpenCodeAssistant(control, timeoutMs, capture) {
   )
   await control.command('clickWhenEnabled', testId('stand-in-primary-save'))
   await control.command('waitFor', testId('stand-in-primary-profile'), { visible: false })
-  await verifyLocalAssistant(control, provider.id, timeoutMs, capture)
+  const profile = await requestExecutor(
+    control,
+    'runtime.stand_in.personal.get',
+    { userId: STORY_USER },
+    timeoutMs
+  )
+  assert.equal(profile.primary.model.runtime, 'acp')
+  assert.equal(profile.primary.model.provider, provider.id)
+  assert.equal(profile.primary.model.model_id, MODEL)
+  await verifyLocalAssistant(control, provider.id, timeoutMs, capture, previousTask)
   return { providerId: provider.id, model: MODEL }
 }
 

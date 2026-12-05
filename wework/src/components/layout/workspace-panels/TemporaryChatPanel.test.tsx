@@ -2038,7 +2038,7 @@ describe('TemporaryChatPanel', () => {
     expect(screen.queryByTestId('goal-draft-pill')).not.toBeInTheDocument()
   })
 
-  it('replaces the bound assistant conversation after a confirmed ACP tool switch', async () => {
+  it.each(['picker', 'profile'] as const)('confirmed ACP switch via %s', async source => {
     const user = userEvent.setup({ skipHover: true })
     const i18n = createInstance()
     await i18n.init({
@@ -2047,8 +2047,13 @@ describe('TemporaryChatPanel', () => {
       defaultNS: 'common',
       interpolation: { escapeValue: false },
     })
-    const previous = { ...address, runtime: 'acp', taskId: 'existing-assistant-task' }
-    const replacement = { ...previous, taskId: 'replacement-assistant-task' }
+    const previous = {
+      ...address,
+      runtime: source === 'profile' ? 'codex' : 'acp',
+      ...(source === 'profile' ? { threadId: 'primary-codex-thread' } : {}),
+      taskId: 'existing-assistant-task',
+    }
+    const replacement = { ...previous, runtime: 'acp', taskId: 'replacement-assistant-task' }
     const model = (id: string): UnifiedModel => ({
       name: id,
       type: 'runtime',
@@ -2056,7 +2061,15 @@ describe('TemporaryChatPanel', () => {
       runtime: { family: 'acp' },
       config: { providerInstanceId: id, nativeModelId: 'native' },
     })
-    const original = model('original-acp')
+    const original: UnifiedModel =
+      source === 'profile'
+        ? {
+            name: 'codex-model',
+            type: 'runtime',
+            provider: 'local',
+            runtime: { family: 'codex' },
+          }
+        : model('original-acp')
     const selected = model('replacement-acp')
     const onAddressChange = vi.fn()
     mocks.realComposer = true
@@ -2065,16 +2078,19 @@ describe('TemporaryChatPanel', () => {
     mocks.activeModelSelection = {
       modelName: original.name,
       modelType: 'runtime',
-      options: { providerInstanceId: original.name },
+      options: source === 'profile' ? {} : { providerInstanceId: original.name },
     }
     mocks.createTask.mockResolvedValueOnce(false).mockResolvedValueOnce(replacement)
     function Conversation() {
-      const [current, setCurrent] = useState<UnifiedModel | null>(original)
+      const [current, setCurrent] = useState<UnifiedModel | null>(
+        source === 'profile' ? selected : original
+      )
       return (
         <I18nextProvider i18n={i18n}>
           <TemporaryChatPanel
             nativeConversation
             allowExecutionToolSwitch
+            showModelSelector={source === 'picker'}
             currentProject={null}
             source={null}
             instanceId="acp-identity-switch"
@@ -2096,11 +2112,18 @@ describe('TemporaryChatPanel', () => {
       )
     }
     render(<Conversation />)
-    await user.click(screen.getByTestId('model-selector-button'))
-    const advanced = screen.queryByTestId('model-advanced-toggle')
-    if (advanced) await user.click(advanced)
-    await user.click(await screen.findByTestId(`model-option-${selected.name}`))
-    await user.click(screen.getByTestId('model-switch-warning-confirm-button'))
+    if (source === 'profile') {
+      expect(screen.queryByTestId('model-selector-button')).not.toBeInTheDocument()
+      expect(screen.getByTestId('send-message-button')).toBeDisabled()
+      await user.click(await screen.findByTestId('stand-in-conversation-new-session'))
+      await user.click(screen.getByTestId('stand-in-conversation-confirm-new-session'))
+    } else {
+      await user.click(screen.getByTestId('model-selector-button'))
+      const advanced = screen.queryByTestId('model-advanced-toggle')
+      if (advanced) await user.click(advanced)
+      await user.click(await screen.findByTestId(`model-option-${selected.name}`))
+      await user.click(screen.getByTestId('model-switch-warning-confirm-button'))
+    }
     await user.click(screen.getByTestId('send-message-button'))
     await waitFor(() => expect(mocks.createTask).toHaveBeenCalledOnce())
     expect(screen.getByTestId('chat-message-input')).toHaveTextContent(

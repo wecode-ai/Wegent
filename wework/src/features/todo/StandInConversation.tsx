@@ -383,7 +383,7 @@ export function StandInConversation({
         isAssistantView
         markReadWhenActive
         nativeConversation
-        allowExecutionToolSwitch={showModelSelector}
+        allowExecutionToolSwitch={scope === 'collaboration' || (!scope && !roleId)}
         runtimeContext={
           definition ? { assistantPrompt: definition.ghost.spec.systemPrompt } : undefined
         }

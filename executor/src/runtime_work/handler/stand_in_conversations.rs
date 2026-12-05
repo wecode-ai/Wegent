@@ -584,14 +584,26 @@ impl RuntimeWorkRpcHandler {
         }
         let options = &payload["options"];
         let requested = conversation_runner_model(&options["runnerModel"])?;
-        let requested_provider = requested
-            .as_ref()
-            .and_then(|model| string_field(model, "provider_instance_id"))
-            .or_else(|| string_field(&options["modelOptions"], "providerInstanceId"));
+        let explicit_provider = string_field(&options["modelOptions"], "providerInstanceId");
+        // Only the direct primary conversation can replace its binding from a saved profile.
+        let profile_model =
+            (!activity && role_id.is_none() && scope.is_null() && options["modelId"].is_null())
+                .then_some(&personal["primary"]["model"]);
         let requested_runtime = requested
             .as_ref()
             .and_then(|model| model["runtime"].as_str())
-            .or_else(|| requested_provider.as_ref().map(|_| "acp"));
+            .or_else(|| explicit_provider.as_ref().map(|_| "acp"))
+            .or_else(|| profile_model.and_then(|model| model["runtime"].as_str()));
+        let requested_provider = requested
+            .as_ref()
+            .and_then(|model| string_field(model, "provider_instance_id"))
+            .or(explicit_provider)
+            .or_else(|| {
+                profile_model.and_then(|model| {
+                    string_field(model, "provider_instance_id")
+                        .or_else(|| string_field(model, "provider"))
+                })
+            });
         let mut replace_identity = false;
         if let Some(existing) = self.store.get_task_summary(&task_id) {
             let switching_harness = requested_runtime.is_some_and(|runtime| {
@@ -661,7 +673,7 @@ impl RuntimeWorkRpcHandler {
             && config["model"].is_null()
             && config["taskModelName"].is_null()
             && payload["options"]["runnerModel"].is_object();
-        let (config, native_catalog) = self.conversation_model(config, &payload["options"]).await?;
+        let (config, native_catalog) = self.conversation_model(config, options).await?;
         let client_user_message_id = conversation_client_message_id(&payload);
         let mut prepared=self.prepare_stand_in_execution_from_catalog(json!({"taskId":task_id,"title":title,"message":message,"origin":origin,"attachments":payload["options"]["attachments"],"clientUserMessageId":client_user_message_id,"choosePrimaryRuntime":choose_primary_runtime}),&config,false,native_catalog).await?;
         if let Some(source) = payload["options"].get("source") {
