@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { spawn } from 'node:child_process'
+import { execFile, spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { appendFileSync, writeFileSync } from 'node:fs'
 import { lstat, mkdir, mkdtemp, readFile, realpath, writeFile } from 'node:fs/promises'
@@ -7,6 +7,7 @@ import { isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { createInterface } from 'node:readline'
 import { setTimeout as delay } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
+import { promisify } from 'node:util'
 
 import { stopProcessGroup } from '../process-lifecycle.mjs'
 
@@ -210,6 +211,46 @@ async function waitForRollout(path) {
   throw new Error('Native rollout was not persisted before process restart')
 }
 
+async function verifyScopedNativeLogout(binary, home, env) {
+  await mkdir(home, { mode: 0o700 })
+  const config = {
+    cli_auth_credentials_store: 'file',
+    mcp_oauth_credentials_store: 'file',
+  }
+  const credentials = Object.fromEntries(
+    ['selected-mcp', 'unrelated-mcp'].map(server => {
+      const url = `https://${randomUUID()}.invalid/mcp`
+      config[`mcp_servers.${server}.url`] = url
+      return [
+        `${server}|fixture`,
+        {
+          server_name: server,
+          server_url: url,
+          client_id: 'synthetic-client',
+          access_token: 'synthetic-credential',
+          expires_at: null,
+          refresh_token: null,
+          scopes: [],
+        },
+      ]
+    })
+  )
+  const file = join(home, '.credentials.json')
+  await writeFile(file, JSON.stringify(credentials), { mode: 0o600 })
+  const args = Object.entries(config).flatMap(([key, value]) => [
+    '-c',
+    `${key}=${JSON.stringify(value)}`,
+  ])
+  await promisify(execFile)(binary, [...args, 'mcp', 'logout', 'selected-mcp'], {
+    cwd: home,
+    env: { ...env, HOME: home, USERPROFILE: home, CODEX_HOME: home, CODEX_SQLITE_HOME: home },
+    timeout: TIMEOUT_MS,
+  })
+  assert.deepEqual(JSON.parse(await readFile(file, 'utf8')), {
+    'unrelated-mcp|fixture': credentials['unrelated-mcp|fixture'],
+  })
+}
+
 // Called by the CI-covered workbench-mode checkpoint, using its real native binary.
 export async function verifyNativeMcpEnvironment({ fixture, resultDir }) {
   const workspaceSuffix = relative(resolve(resultDir), resolve(fixture.workspace))
@@ -238,6 +279,7 @@ export async function verifyNativeMcpEnvironment({ fixture, resultDir }) {
     TMP: root,
     TEMP: root,
   })
+  await verifyScopedNativeLogout(fixture.codexBinary, join(root, 'logout-home'), env)
   const config = {
     cli_auth_credentials_store: 'file',
     mcp_oauth_credentials_store: 'file',
@@ -338,6 +380,7 @@ export async function verifyNativeMcpEnvironment({ fixture, resultDir }) {
       thread: started.thread.id,
       start,
       resume,
+      scopedNativeLogout: true,
       personalAuthentication: false,
     }
     await writeFile(join(root, 'evidence.json'), `${JSON.stringify(evidence, null, 2)}\n`, {

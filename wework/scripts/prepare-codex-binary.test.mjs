@@ -1,6 +1,16 @@
 // @vitest-environment node
 
-import { cp, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises'
+import {
+  cp,
+  mkdir,
+  mkdtemp,
+  readFile,
+  rename,
+  rm,
+  stat,
+  symlink,
+  writeFile,
+} from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { basename, join, resolve } from 'node:path'
 import { execFile } from 'node:child_process'
@@ -10,6 +20,7 @@ import { afterEach, describe, expect, test, vi } from 'vitest'
 import {
   codexTarballName,
   downloadWithRetry,
+  prepareCodexPathEntrypoint,
   resolveCodexLegalSources,
 } from './prepare-codex-binary.mjs'
 
@@ -26,6 +37,29 @@ afterEach(async () => {
     temporaryDirectories.splice(0).map(directory => rm(directory, { recursive: true, force: true }))
   )
 })
+
+test.skipIf(process.platform === 'win32')(
+  'forwards arguments to the bundled Codex after relocation',
+  async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'wework-codex-entrypoint-'))
+    temporaryDirectories.push(directory)
+    const source = join(directory, 'source package')
+    const binary = join(source, 'bin', 'codex')
+    await mkdir(join(source, 'bin'), { recursive: true })
+    await writeFile(binary, '#!/bin/sh\nprintf "%s\\n" "$@"\n', { mode: 0o755 })
+
+    await Promise.all([
+      prepareCodexPathEntrypoint(source, 'bin/codex'),
+      prepareCodexPathEntrypoint(source, 'bin/codex'),
+    ])
+    const destination = join(directory, 'staged package')
+    await rename(source, destination)
+    const launcher = join(destination, 'codex-path', 'codex')
+    expect((await stat(launcher)).mode & 0o777).toBe(0o755)
+    const { stdout } = await promisify(execFile)(launcher, ['mcp', 'logout', 'name with spaces'])
+    expect(stdout).toBe('mcp\nlogout\nname with spaces\n')
+  }
+)
 
 test('direct execution through a directory link still runs the native preparation command', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'wework-codex-main-'))

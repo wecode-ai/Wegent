@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { createHash } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { createWriteStream } from 'node:fs'
 import { chmod, cp, mkdir, realpath, rename, rm, stat, symlink, writeFile } from 'node:fs/promises'
 import { basename, dirname, join, resolve } from 'node:path'
@@ -237,6 +237,29 @@ async function ensureExtractedTarget(tarballPath, targetRoot, binaryPath, codeMo
   }
 }
 
+export async function prepareCodexPathEntrypoint(targetRoot, binaryRelativePath) {
+  const binaryPath = join(targetRoot, binaryRelativePath)
+  const windows = basename(binaryPath) === 'codex.exe'
+  const directory = join(dirname(binaryPath), '..', 'codex-path')
+  const entrypoint = join(directory, windows ? 'codex.cmd' : 'codex')
+  if (await pathExists(entrypoint)) return
+
+  // A small launcher stays relative through packaging and component staging.
+  // The native binary retains the same signature for Keychain access.
+  const launcher = windows
+    ? '@"%~dp0..\\bin\\codex.exe" %*\r\n@exit /b %errorlevel%\r\n'
+    : '#!/bin/sh\nexec "${0%/*}/../bin/codex" "$@"\n'
+  await mkdir(directory, { recursive: true })
+  const temporary = join(dirname(targetRoot), `.codex-${randomUUID()}`)
+  try {
+    await writeFile(temporary, launcher, { flag: 'wx', mode: 0o755 })
+    if (!windows) await chmod(temporary, 0o755)
+    await rename(temporary, entrypoint)
+  } finally {
+    await rm(temporary, { force: true })
+  }
+}
+
 async function exposeTarget(targetRoot, outputTargetRoot) {
   await rm(outputTargetRoot, { recursive: true, force: true })
   await mkdir(dirname(outputTargetRoot), { recursive: true })
@@ -347,6 +370,7 @@ async function prepareTarget(target, entry) {
   await ensureTarballIntegrity(tarballPath, entry, target)
 
   await ensureExtractedTarget(tarballPath, targetRoot, binaryPath, codeModeHostPath)
+  await prepareCodexPathEntrypoint(targetRoot, entry.binaryPath)
   await exposeTarget(targetRoot, outputTargetRoot)
   await writeFile(
     join(outputTargetRoot, 'WEGENT_CODEX_BINARY.json'),

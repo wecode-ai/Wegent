@@ -4,8 +4,11 @@ import {
   createSse,
   handleEmptyReplyPrediction,
   readRequestBody,
+  responseCompleted,
+  responseCreated,
   streamingTextEvents,
 } from '../modules/response-protocol.mjs'
+import { shellCommandResponse } from '../modules/shell-command-response.mjs'
 import {
   ACTIVE_COMPOSER_SELECTOR,
   ACTIVE_SEND_BUTTON_SELECTOR,
@@ -80,6 +83,10 @@ export function createDesktopScenario({
   const followupPrompt = 'Reply with the test code from my previous message, prefixed with CHECK-.'
   const initial = `FIRST-${code}`
   const continuation = `CHECK-${code}`
+  const shellPrompt = `Verify the Wework task shell ${code}`
+  const shellCall = `bundled-codex-${code}`
+  const shellOutput = `WEWORK_BUNDLED_CODEX_RESOLVED_${code}`
+  const shellAnswer = `Bundled Codex verified ${code}`
   const live = realModel
     ? createLiveModelCompatibility({ workspacePath, codexHome, resultDir, uiTimeoutMs, code })
     : null
@@ -110,6 +117,34 @@ export function createDesktopScenario({
       const body = await readRequestBody(request)
       if (handleEmptyReplyPrediction(body, response)) return true
       const input = JSON.stringify(body.input)
+      if (input?.includes(shellPrompt)) {
+        const result = body.input.find(
+          item => item.call_id === shellCall && item.type?.endsWith('_call_output')
+        )
+        let events
+        if (result) {
+          assert.ok(
+            JSON.stringify(result.output).includes(shellOutput),
+            'Task shell did not resolve the bundled Codex'
+          )
+          const reply = streamingTextEvents(`${shellCall}-done`, shellAnswer, 'final_answer')
+          events = [...reply.start, ...reply.finish]
+        } else {
+          const command = [
+            'codex_bin_dir="${CODEX_BINARY_PATH%/*}"',
+            'test -n "$CODEX_HOME"',
+            'test "$(command -v codex)" -ef "${codex_bin_dir%/*}/codex-path/codex"',
+            `printf '%s\\n' '${shellOutput}'`,
+          ].join(' && ')
+          const call = shellCommandResponse(body, shellCall, command, workspacePath, {
+            login: true,
+          })
+          events = [responseCreated(shellCall), ...call, responseCompleted(shellCall)]
+        }
+        response.writeHead(200, { 'content-type': 'text/event-stream' })
+        response.end(createSse(events))
+        return true
+      }
       if (!input?.includes(firstPrompt) && !input?.includes(followupPrompt)) return false
       assert.ok(input.includes(firstPrompt), 'The model did not receive the original test code')
       const text = input.includes(followupPrompt) ? continuation : initial
@@ -163,6 +198,9 @@ export function createDesktopScenario({
         Number(await control.command('getElementCount', ASSISTANT, { visible: true })),
         2
       )
+      if (process.platform !== 'win32') {
+        await send(shellPrompt, shellAnswer)
+      }
     },
   }
 }
