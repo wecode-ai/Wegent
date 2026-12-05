@@ -71,22 +71,51 @@ async function completedNativeResult(rpc, taskId, text, userId, timeoutMs) {
   }
 }
 
-async function assertAppliedSandbox(path, { taskId, threadId }, profile, reviewer) {
+async function assertAppliedSandbox(path, { taskId, threadId, turnId }, profile, reviewer) {
   const lines = (await readFile(path, 'utf8')).split('\n')
-  const applied = lines.find(
+  const turn = `Task ${taskId} turn ${turnId}`
+  const nativeStart = lines.findIndex(
     line =>
-      line.includes('codex source sandbox applied ') &&
-      line.includes(` task_id=${taskId} `) &&
+      line.includes('codex native turn boundary received method=turn/started ') &&
+      line.includes(` thread_id=${threadId} `) &&
+      `${line} `.includes(` turn_id=${turnId} `)
+  )
+  assert.ok(nativeStart >= 0, `${turn} must start on thread ${threadId}`)
+  assert.ok(
+    lines.some(
+      line =>
+        line.includes(`runtime native turn boundary applying local_task_id=${taskId} `) &&
+        line.includes(` method=turn/started turn_id=${turnId} `)
+    ),
+    `${turn} must be bound to its runtime task`
+  )
+
+  // The sandbox is logged during thread setup, before the native turn ID is available.
+  const preceding = lines.slice(0, nativeStart)
+  const previousTurnEnd = preceding.findLastIndex(
+    line =>
+      line.includes('codex native turn boundary received method=turn/completed ') &&
       line.includes(` thread_id=${threadId} `)
   )
-  assert.ok(
-    applied?.includes(String.raw`\"id\":\"${profile}\"`),
-    `Task ${taskId} must use ${profile}`
+  const policies = preceding.slice(previousTurnEnd + 1).filter(
+    line =>
+      line.includes('codex source sandbox applied ') && line.includes(` thread_id=${threadId} `)
   )
-  assert.ok(
-    applied?.includes(String.raw`reviewer="\"${reviewer}\""`),
-    `Task ${taskId} must use reviewer ${reviewer}`
-  )
+  assert.ok(policies.length, `${turn} must log its applied sandbox policy`)
+  for (const applied of policies) {
+    assert.ok(
+      applied.includes(` task_id=${taskId} `) || applied.includes(' task_id= thread_id='),
+      `${turn} sandbox policy must belong to its runtime task`
+    )
+    assert.ok(
+      applied.includes(String.raw`\"id\":\"${profile}\"`),
+      `${turn} must use ${profile}`
+    )
+    assert.ok(
+      applied.includes(String.raw`reviewer="\"${reviewer}\""`),
+      `${turn} must use reviewer ${reviewer}`
+    )
+  }
 }
 
 function nativeProbe(body, call, command) {
@@ -345,7 +374,7 @@ export function createReciprocalDelegation(cloudResult, parentResult) {
         assert.equal(origin.roleDelegation.root, worker.origin.roleDelegation.root)
         assert.equal(origin.askBeforeAct, true)
         assert.equal(taskPermissions, undefined, 'Nested requests must not inherit account grants')
-        await assertAppliedSandbox(localLogPath, { taskId, threadId }, 'wework-source-read', 'user')
+        await assertAppliedSandbox(localLogPath, { taskId, threadId, turnId }, 'wework-source-read', 'user')
         desktopBranches.push({
           taskId,
           turnId,

@@ -53,6 +53,7 @@ const REMOTE_CREATED = 'WEWORK_CONTROL_REMOTE_CREATED_E2E'
 const REMOTE_FOLLOW_UP = 'WEWORK_CONTROL_REMOTE_FOLLOW_UP_E2E'
 const REMOTE_UI_FOLLOW_UP = 'WEWORK_CONTROL_REMOTE_UI_FOLLOW_UP_E2E'
 const TEAM_TURN = 'WEWORK_CONTROL_TEAM_TURN'
+const TEAM_PUBLIC_UPSTREAM_MODEL = 'desktop-e2e-public-upstream-model'
 const SCOPED_CREATED = 'WEWORK_CONTROL_SCOPED_CREATED_E2E'
 const SCOPED_FOLLOW_UP = 'WEWORK_CONTROL_SCOPED_FOLLOW_UP_E2E'
 const CLOUD_TITLE = '发个评论帮我@control-e2e CONTROL_CLOUD_E2E'
@@ -172,7 +173,12 @@ export function createDesktopScenario({ uiTimeoutMs, modelResponseTimeoutMs }) {
       '[data-testid="project-work-menu"] [data-testid^="project-option-"]:not([data-testid^="project-option-detail-"])',
       { text: project.name, timeoutMs: uiTimeoutMs }
     )
-    await selectE2EModel(control, CLOUD_PUBLIC_MODEL_NAME, CLOUD_PUBLIC_MODEL_LABEL, panel)
+    await selectE2EModel(
+      control,
+      CLOUD_PUBLIC_MODEL_NAME,
+      [CLOUD_PUBLIC_MODEL_LABEL, TEAM_PUBLIC_UPSTREAM_MODEL],
+      panel
+    )
     await control.command('clickWhenEnabled', `${panel} [data-testid="send-message-button"]`, {
       timeoutMs: uiTimeoutMs,
     })
@@ -231,6 +237,7 @@ export function createDesktopScenario({ uiTimeoutMs, modelResponseTimeoutMs }) {
       assert.equal(normalize(task.workspacePath), normalize(address.workspacePath))
       assert.equal(task.runtimeHandle.wegentTeam?.id, team.id)
       assert.equal(task.runtimeHandle.modelSelection?.modelName, CLOUD_PUBLIC_MODEL_NAME)
+      assert.equal(task.runtimeHandle.modelSelection?.modelType, 'public')
       const selected = JSON.parse(await control.command('getWorkbenchDebugSnapshot', 'body'))
         .workbench.currentRuntimeTask
       assert.equal(selected.deviceId, deviceId)
@@ -751,6 +758,7 @@ export function createDesktopScenario({ uiTimeoutMs, modelResponseTimeoutMs }) {
             ...input.matchAll(/WEWORK_CONTROL_TEAM_TURN_(?:LOCAL|REMOTE)_(?:INITIAL|FOLLOW_UP)/g),
           ].at(-1)?.[0]
           assert.ok(turn, 'The Team native request must contain its latest user message')
+          assert.equal(body.model, TEAM_PUBLIC_UPSTREAM_MODEL, `${turn} used another model route`)
           teamTurnRequests.set(turn, (teamTurnRequests.get(turn) ?? 0) + 1)
           events = [assistantMessage(turn + '_DONE'), responseCompleted(id)]
         } else if (serialized.includes(SCOPED_FOLLOW_UP)) {
