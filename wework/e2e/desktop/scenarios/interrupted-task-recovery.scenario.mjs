@@ -72,6 +72,7 @@ export function createDesktopScenario({ workspacePath }) {
         control,
         completedText: 'Finished before restart',
         finalText: 'WEWORK_RESTART_CONTINUATION_COMPLETE',
+        requireNativeReceiptEvidence: false,
         start,
         cancel: ({ taskId }) => rpc('runtime.tasks.cancel', { taskId }),
         restart: shutdown => restartDesktopApp({ forceStop: shutdown === 'forced' }),

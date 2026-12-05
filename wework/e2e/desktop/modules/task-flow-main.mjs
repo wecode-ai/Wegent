@@ -2073,6 +2073,7 @@ source = ${JSON.stringify(staleBundledMarketplacePath)}`
           codexHome,
           control,
           desktopScenario,
+          electronUserDataDirectory,
           executorLogPath,
           restartDesktopApp,
           setPhase: value => {

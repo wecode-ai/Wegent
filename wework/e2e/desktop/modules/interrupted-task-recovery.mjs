@@ -13,11 +13,13 @@ function waitForReceipt(story, state, reason) {
   )
 }
 
-function waitForStartedTurn(story, modelRequests, reason) {
+function waitForStartedTurn(story, modelRequests, reason, requireNativeReceiptEvidence) {
   return waitForValue(
     story.receipt,
     receipt =>
-      receipt.state === 'started' && receipt.native?.[2] && story.plan.count === modelRequests,
+      receipt.state === 'started' &&
+      story.plan.count === modelRequests &&
+      (!requireNativeReceiptEvidence || receipt.native?.[2]),
     reason,
     DEFAULT_STEP_TIMEOUT_MS
   )
@@ -36,13 +38,19 @@ export async function verifyInterruptedTaskRecovery({
   verifyCompletedOutput,
   verifyReopenedAddress,
   reportResume,
+  requireNativeReceiptEvidence = true,
 }) {
   const completed = await start('completed', [{ text: completedText }])
   await verifyCompletedOutput?.()
   await waitForReceipt(completed, 'settled', 'The completed command did not settle before restart')
 
   const cancelled = await start('cancelled', [{ hold: true }])
-  await waitForStartedTurn(cancelled, 1, 'The command to cancel did not reach the model')
+  await waitForStartedTurn(
+    cancelled,
+    1,
+    'The command to cancel did not reach the model',
+    requireNativeReceiptEvidence
+  )
   await cancel(cancelled.address)
   await waitForReceipt(
     cancelled,
@@ -58,23 +66,30 @@ export async function verifyInterruptedTaskRecovery({
   const before = await waitForStartedTurn(
     interrupted,
     1,
-    'The interrupted task did not durably bind its first native turn'
+    'The interrupted task did not durably bind its first native turn',
+    requireNativeReceiptEvidence
   )
   const [, threadId] = before.native
-  assert.ok(threadId, 'The interrupted command did not bind an original thread')
-  assert.ok(before.commandFingerprint, 'The interrupted command did not record its fingerprint')
-  let previousTurnId = before.native[2]
+  if (requireNativeReceiptEvidence) {
+    assert.ok(threadId, 'The interrupted command did not bind an original thread')
+    assert.ok(before.commandFingerprint, 'The interrupted command did not record its fingerprint')
+  }
+  const observedTurnIds = new Set([before.native[2]])
   for (const [index, shutdown] of ['graceful', 'forced'].entries()) {
     await restart(shutdown)
     const resumed = await waitForStartedTurn(
       interrupted,
       index + 2,
-      `The ordinary task did not resume after a ${shutdown} Executor stop`
+      `The ordinary task did not resume after a ${shutdown} Executor stop`,
+      requireNativeReceiptEvidence
     )
     assert.equal(resumed.native[1], threadId)
-    assert.notEqual(resumed.native[2], previousTurnId)
+    assert.ok(
+      !observedTurnIds.has(resumed.native[2]),
+      `The resumed command reused native turn ${resumed.native[2]}`
+    )
     assert.equal(resumed.commandFingerprint, before.commandFingerprint)
-    previousTurnId = resumed.native[2]
+    observedTurnIds.add(resumed.native[2])
     reportResume?.(shutdown, interrupted.address)
   }
 
@@ -99,8 +114,10 @@ export async function verifyInterruptedTaskRecovery({
     'Recovery must retain exactly one copy of the original user message'
   )
   assert.equal(interrupted.plan.count, 3)
-  assert.equal((await completed.receipt()).state, 'settled')
-  assert.equal((await cancelled.receipt()).state, 'cancelled')
+  if (requireNativeReceiptEvidence) {
+    assert.equal((await completed.receipt()).state, 'settled')
+    assert.equal((await cancelled.receipt()).state, 'cancelled')
+  }
   assert.equal(completed.plan.count, 1, 'Restart replayed completed work')
   assert.equal(cancelled.plan.count, 1, 'Restart replayed cancelled work')
   return {

@@ -1,3 +1,7 @@
+import {
+  verifyCapacityBlockedQueueActions,
+  verifyRuntimeQueuePriority,
+} from './runtime-queue-controls.mjs'
 import { assertProjectRunningStatus } from './workspace-flows.mjs'
 import { sep } from 'node:path'
 import { openBottomWorkspaceTerminal } from './conversation-layout.mjs'
@@ -536,35 +540,37 @@ async function verifyCapacityBlockedFollowUps(context, task) {
   const count = scenarioRequestCount(control, scenario)
   const cancelPrompt = 'Cancel this cloud follow-up while the device is full'
   const forcePrompt = 'Run this follow-up on the occupied cloud device'
-  const queue = '[data-testid="conversation-queue-panel"]'
-  const submit = async prompt => {
-    await sendPrompt(control, composerSelector, prompt)
-    await control.command('waitFor', queue, { text: prompt, timeoutMs: DEFAULT_STEP_TIMEOUT_MS })
-  }
-  await submit(cancelPrompt)
-  await control.command('clickWhenEnabled', '[data-testid^="queue-cancel-button-"]')
-  await control.command('waitFor', queue, { visible: false, timeoutMs: DEFAULT_STEP_TIMEOUT_MS })
-  assert.equal(
-    scenarioRequestCount(control, scenario),
-    count,
-    'The cancelled follow-up reached the model'
-  )
-  await submit(forcePrompt)
-  control.holdScenarioResponse(scenario)
   try {
-    await control.command('clickWhenEnabled', '[data-testid^="queue-force-start-button-"]')
-    await control.awaitScenarioRequestCount(scenario, count + 1, WORKBENCH_READY_TIMEOUT_MS)
-    await control.command('waitFor', queue, { visible: false, timeoutMs: DEFAULT_STEP_TIMEOUT_MS })
-    await control.command('waitFor', '[data-testid="message-user"]', {
-      text: forcePrompt,
-      timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
-    })
-    const active = await waitForCurrentTask(
+    await verifyCapacityBlockedQueueActions({
       control,
-      task.taskId,
-      'Forced follow-up switched cloud tasks'
-    )
-    assert.equal(active.deviceId, context.deviceId)
+      cancelPrompt,
+      forcePrompt,
+      timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+      submit: prompt => sendPrompt(control, composerSelector, prompt),
+      async verifyCancelled(queue) {
+        await control.command('waitFor', queue, { visible: false, timeoutMs: DEFAULT_STEP_TIMEOUT_MS })
+        assert.equal(
+          scenarioRequestCount(control, scenario),
+          count,
+          'The cancelled follow-up reached the model'
+        )
+      },
+      beforeForce: () => control.holdScenarioResponse(scenario),
+      async verifyStarted(queue) {
+        await control.awaitScenarioRequestCount(scenario, count + 1, WORKBENCH_READY_TIMEOUT_MS)
+        await control.command('waitFor', queue, { visible: false, timeoutMs: DEFAULT_STEP_TIMEOUT_MS })
+        await control.command('waitFor', '[data-testid="message-user"]', {
+          text: forcePrompt,
+          timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+        })
+        const active = await waitForCurrentTask(
+          control,
+          task.taskId,
+          'Forced follow-up switched cloud tasks'
+        )
+        assert.equal(active.deviceId, context.deviceId)
+      },
+    })
   } finally {
     control.releaseScenarioResponse(scenario)
   }
@@ -585,29 +591,24 @@ async function verifyCloudQueuePriority(context, waitingTask) {
       waitForModel: false,
       waitForCompletion: false,
     })
-    const button = (action, id) => `[data-testid="runtime-local-task-${action}-${id}"]`
-    const position = (task, text) =>
-      control.command('waitFor', button('queue-position', task.taskId), {
-        text,
-        timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
-      })
-    await position(waitingTask, '1')
-    await position(priority, '2')
-    await control.command('hover', `[data-testid="${priority.rowTestId}"]`)
-    await control.command('clickWhenEnabled', button('queue-up', priority.taskId))
-    await position(priority, '1')
-    await position(waitingTask, '2')
-    await control.command('hover', `[data-testid="${priority.rowTestId}"]`)
-    await control.command('clickWhenEnabled', button('force-start', priority.taskId))
-    await control.awaitScenarioRequestCount(
-      WORKTREE_RESTART_SCENARIO,
-      1,
-      WORKBENCH_READY_TIMEOUT_MS
-    )
-    await control.command('waitFor', button('running', priority.taskId), {
+    await verifyRuntimeQueuePriority({
+      control,
+      waiting: waitingTask,
+      priority,
       timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+      positionTimeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+      observeForceStart: () =>
+        control.awaitScenarioRequestCount(
+          WORKTREE_RESTART_SCENARIO,
+          1,
+          WORKBENCH_READY_TIMEOUT_MS
+        ),
     })
-    await position(waitingTask, '1')
+    await control.command(
+      'waitFor',
+      `[data-testid="runtime-local-task-queue-position-${waitingTask.taskId}"]`,
+      { text: '1', timeoutMs: DEFAULT_STEP_TIMEOUT_MS }
+    )
     await assertProjectRunningStatus(control, context.projectUiId, {
       expanded: true,
       timeoutMs: DEFAULT_STEP_TIMEOUT_MS,

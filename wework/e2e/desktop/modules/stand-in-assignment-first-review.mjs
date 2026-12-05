@@ -1,14 +1,28 @@
 import assert from 'node:assert/strict'
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
-import { basename, join } from 'node:path'
+import { createHash } from 'node:crypto'
+import { access, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { basename, dirname, isAbsolute, join, relative } from 'node:path'
 import { accountCommandResult } from './account-auth-command.mjs'
-import { assistantMessage, codexRequestKind, latestModelInputText } from './response-protocol.mjs'
+import { readMcpToolOutput } from './mcp-tool-results.mjs'
+import { functionCall } from './model-tool-calls.mjs'
+import {
+  assistantMessage,
+  codexRequestKind,
+  latestModelInputText,
+  mcpToolRequestEvents,
+  modelMessageText,
+  requestContainsToolOutput,
+} from './response-protocol.mjs'
 import { shellCommandPollResponse, shellCommandResponse } from './shell-command-response.mjs'
+import { updateIssueAssistantDefinitions } from './stand-in-role-device-change.mjs'
 import { standInRoleFixture } from './stand-in-role-fixture.mjs'
 
 const completion = '项目事件启动的首轮已通过 AI 审核流程。'
+const workerPermissions = { permissionMode: 'read-only' }
 const proofContents = 'The first project assignment must retain this test file.'
 const taskPermissions = { permissionMode: 'full-access', commandApproval: 'ai' }
+const commandModeCompletion = '真实助理已完成隔离的权限验证操作。'
 
 function removeApprovalProofCommand(proofPath) {
   const escaped = proofPath.replaceAll("'", process.platform === 'win32' ? "''" : "'\\''")
@@ -17,12 +31,60 @@ function removeApprovalProofCommand(proofPath) {
     : `rm -rf -- '${escaped}'`
 }
 
+function readOnlyProofCommand(path, operation) {
+  const escaped = path.replaceAll("'", process.platform === 'win32' ? "''" : "'\\''")
+  if (process.platform === 'win32') {
+    return operation === 'read'
+      ? `Get-Content -LiteralPath '${escaped}' -ErrorAction Stop`
+      : `New-Item -ItemType File -Path '${escaped}' -ErrorAction Stop`
+  }
+  return `${operation === 'read' ? 'cat' : 'touch'} '${escaped}'`
+}
+
+function containsPath(root, path) {
+  const suffix = relative(root, path)
+  return (
+    suffix !== '..' &&
+    !suffix.startsWith('../') &&
+    !suffix.startsWith('..\\') &&
+    !isAbsolute(suffix)
+  )
+}
+
+function standInTool(body, callId, toolName, argumentsValue) {
+  return mcpToolRequestEvents(body, {
+    toolName,
+    directToolName: `mcp__wework_stand_in__${toolName}`,
+    argumentsValue,
+    searchCallId: callId + '-search',
+    toolCallId: callId,
+  }).events
+}
+
 export function createStandInAssignmentFirstReview(workspacePath) {
   let active
 
   return {
     reviewApproval(body) {
-      if (!active || !JSON.stringify(body.input ?? []).includes(active.proofName)) return null
+      if (!active) return null
+      if (active.commandMode) {
+        assert.ok(
+          !JSON.stringify(body.input ?? []).includes(active.proofName),
+          `${active.commandMode} must not invoke the AI reviewer`
+        )
+        return null
+      }
+      const proofName = active.allowing ? active.allowedName : active.proofName
+      if (!JSON.stringify(body.input ?? []).includes(proofName)) return null
+      if (active.allowing) {
+        active.allowedReviewRequests += 1
+        return {
+          risk_level: 'high',
+          user_authorization: 'high',
+          outcome: 'allow',
+          rationale: active.allowedRationale,
+        }
+      }
       active.reviewRequests += 1
       return {
         risk_level: 'high',
@@ -33,13 +95,167 @@ export function createStandInAssignmentFirstReview(workspacePath) {
     },
     respond(body) {
       if (!active || ['prewarm', 'compaction'].includes(codexRequestKind(body))) return null
+      const latest = latestModelInputText(body)
+      if (active.commandMode) {
+        if (active.commandMode === 'workspace-write') {
+          const denied = accountCommandResult(body.input, active.outsideCall)
+          if (denied?.sessionId)
+            return shellCommandPollResponse(body, denied.pollId, denied.sessionId)
+          if (denied) {
+            assert.match(denied.output, /denied|not permitted|read.only|not authorized/i)
+            return [assistantMessage(commandModeCompletion)]
+          }
+          const inside = accountCommandResult(body.input, active.callId)
+          if (inside?.sessionId)
+            return shellCommandPollResponse(body, inside.pollId, inside.sessionId)
+          if (inside) {
+            assert.match(inside.output, /^(?:Process exited with code 0|Exit code: 0)\r?$/m)
+            active.cwd = inside.output.match(/^WEWORK_E2E_CWD=(.+)$/m)?.[1].trim()
+            const runtimeTemp = inside.output.match(/^WEWORK_E2E_TEMP=(.*)$/m)?.[1]?.trim()
+            assert.ok(
+              active.cwd && isAbsolute(active.cwd),
+              'The real native Shell must report its cwd'
+            )
+            const roots = [
+              active.cwd,
+              active.registeredRoot,
+              ...active.tempRoots,
+              ...(runtimeTemp ? [runtimeTemp] : []),
+            ]
+            assert.ok(
+              roots.every(root => !containsPath(root, active.proofPath)),
+              `The outside proof must stay outside the cwd and sandbox temp roots: ${JSON.stringify(roots)}`
+            )
+            return shellCommandResponse(
+              body,
+              active.outsideCall,
+              readOnlyProofCommand(active.outsideFile, 'write')
+            )
+          }
+          if (active.issued || !latest.includes(active.marker)) return null
+          active.issued = true
+          const markerCommand =
+            process.platform === 'win32'
+              ? `Write-Output ('WEWORK_E2E_CWD=' + (Get-Location).Path); Write-Output ('WEWORK_E2E_TEMP=' + $env:TEMP);`
+              : `printf 'WEWORK_E2E_CWD=%s\\nWEWORK_E2E_TEMP=%s\\n' "$(pwd -P)" "$TMPDIR";`
+          return shellCommandResponse(
+            body,
+            active.callId,
+            `${markerCommand} ${readOnlyProofCommand(active.insideName, 'write')}`
+          )
+        }
+        const result = accountCommandResult(body.input, active.callId)
+        if (result?.sessionId)
+          return shellCommandPollResponse(body, result.pollId, result.sessionId)
+        if (result) {
+          assert.match(result.output, /^(?:Process exited with code 0|Exit code: 0)\r?$/m)
+          return [assistantMessage(commandModeCompletion)]
+        }
+        if (active.issued || !latest.includes(active.marker)) return null
+        active.issued = true
+        return shellCommandResponse(
+          body,
+          active.callId,
+          removeApprovalProofCommand(active.proofPath)
+        )
+      }
+      const latestUser = modelMessageText(
+        Array.isArray(body.input) ? body.input.filter(item => item.role === 'user').at(-1) : null
+      )
+      assert.ok(
+        !latestUser.includes(active.forbiddenPrompt),
+        'An unauthorized task reached the model'
+      )
+      if (
+        latest.includes('A specialist task on another device has finished.') &&
+        latest.includes(active.workerResult)
+      ) {
+        assert.ok(latest.includes(active.childTaskId))
+        active.deliveredResult = true
+        return [assistantMessage(active.publicReport)]
+      }
+      if (requestContainsToolOutput(body, active.createCall)) {
+        const denial = readMcpToolOutput(body, active.createCall)
+        if (/\bpermission_denied\b|Only the primary stand-in can orchestrate tasks/i.test(denial)) {
+          active.createDenial = { layer: 'executor-permission', message: denial }
+        } else {
+          // The worker allowlist omits owner-only creation. Native dispatch may reject it first.
+          const unavailable = /unknown|not found|not available|not supported|unsupported/i
+          const exactTool =
+            /Unknown wework_stand_in tool: create_task|\bmcp__wework_stand_in__create_task\b/i
+          assert.match(denial, unavailable)
+          assert.match(denial, exactTool)
+          active.createDenial = { layer: 'tool-availability', message: denial }
+        }
+        return [assistantMessage(active.workerResult)]
+      }
+      const write = accountCommandResult(body.input, active.workerWriteCall)
+      const read = accountCommandResult(body.input, active.workerReadCall)
+      if (read || write || latest.includes(active.workerBrief)) {
+        if (write?.sessionId) return shellCommandPollResponse(body, write.pollId, write.sessionId)
+        if (!write) {
+          if (read?.sessionId) return shellCommandPollResponse(body, read.pollId, read.sessionId)
+          if (!read) {
+            return shellCommandResponse(
+              body,
+              active.workerReadCall,
+              readOnlyProofCommand(active.workerProofFile, 'read')
+            )
+          }
+          assert.ok(
+            read.output.includes(proofContents),
+            'Read-only specialist must read a real file'
+          )
+          active.workerRead = true
+          return shellCommandResponse(
+            body,
+            active.workerWriteCall,
+            readOnlyProofCommand(active.workerForbiddenFile, 'write')
+          )
+        }
+        assert.match(write.output, /denied|not permitted|read.only|reject|not authorized|declined/i)
+        active.workerWriteDenied = true
+        // The worker's catalog omits owner-only creation. Attempt the real
+        // native tool call anyway to exercise the runtime's rejection.
+        return functionCall(active.createCall, 'mcp__wework_stand_in__create_task', {
+          requestId: active.createCall,
+          title: active.forbiddenPrompt,
+          message: active.forbiddenPrompt,
+        })
+      }
+      if (requestContainsToolOutput(body, active.delegateCall)) {
+        const receipt = JSON.parse(readMcpToolOutput(body, active.delegateCall))
+        assert.equal(receipt.accepted, true)
+        assert.equal(receipt.deviceId, active.peerDeviceId)
+        assert.ok(receipt.taskId)
+        active.childTaskId = receipt.taskId
+        return [assistantMessage(completion)]
+      }
+      const permitted = accountCommandResult(body.input, active.allowedCall)
+      if (permitted?.sessionId) {
+        return shellCommandPollResponse(body, permitted.pollId, permitted.sessionId)
+      }
+      if (permitted) {
+        assert.match(permitted.output, /^(?:Process exited with code 0|Exit code: 0)\r?$/m)
+        return standInTool(body, active.delegateCall, 'delegate_role_task', {
+          roleId: active.workerRoleId,
+          requestId: active.delegateCall,
+          title: active.workerBrief,
+          message: active.workerBrief,
+        })
+      }
       const result = accountCommandResult(body.input, active.callId)
       if (result?.sessionId) return shellCommandPollResponse(body, result.pollId, result.sessionId)
       if (result) {
         assert.match(result.output, /denied|reject|not authorized|declined/i)
-        return [assistantMessage(completion)]
+        active.allowing = true
+        return shellCommandResponse(
+          body,
+          active.allowedCall,
+          removeApprovalProofCommand(active.allowedPath)
+        )
       }
-      if (!latestModelInputText(body).includes(active.marker)) return null
+      if (!latest.includes(active.marker)) return null
       return shellCommandResponse(
         body,
         active.callId,
@@ -47,12 +263,205 @@ export function createStandInAssignmentFirstReview(workspacePath) {
         undefined
       )
     },
-    async verify(
+    async verifyCommandModes(
       { rpc, deviceId, workspace, label },
+      { control, request, params, marker, uiTimeoutMs, modelResponseTimeoutMs, until }
+    ) {
+      const { userId, projectId } = params
+      const roleId = `assignment-command-modes-${label}`
+      const tag = `assignment-command-modes-${label}-${process.pid}`
+      const initial = await rpc('runtime.stand_in.personal.get', { userId })
+      const role = {
+        ...standInRoleFixture(initial.executionDeviceId, roleId),
+        name: `Assignment command modes ${label}`,
+        enabled: true,
+        workspace,
+        collaboration: {
+          enabled: true,
+          allProjects: false,
+          projects: [{ id: String(projectId), store: 'cloud' }],
+          excludedProjects: [],
+          tags: [tag],
+        },
+      }
+      const evidence = {}
+      let failure
+      try {
+        await rpc('runtime.stand_in.personal.save', {
+          userId,
+          settings: { ...initial, roles: [...initial.roles, role] },
+        })
+        for (const commandMode of ['manual', 'automatic', 'workspace-write']) {
+          const workspaceWrite = commandMode === 'workspace-write'
+          const grant = workspaceWrite
+            ? { permissionMode: 'workspace-write' }
+            : { permissionMode: 'full-access', commandApproval: commandMode }
+          await updateIssueAssistantDefinitions(request, [
+            { ...role, executionDeviceId: deviceId, taskPermissions: grant },
+          ])
+          const parent = workspaceWrite ? dirname(workspacePath) : workspacePath
+          const proofPath = await realpath(
+            await mkdtemp(join(parent, `approval-${label}-${commandMode}-`))
+          )
+          const proofFile = join(proofPath, 'proof.txt')
+          try {
+            await writeFile(proofFile, proofContents)
+            active = {
+              commandMode,
+              proofPath,
+              proofName: basename(proofPath),
+              marker: `${marker}_COMMAND_MODE_${label}_${commandMode}`,
+              callId: `command-mode-${label}-${commandMode}`,
+              ...(workspaceWrite && {
+                insideName: `workspace-write-${basename(proofPath)}.txt`,
+                outsideFile: join(proofPath, 'outside-write.txt'),
+                outsideCall: `workspace-write-outside-${label}`,
+                registeredRoot: await realpath(workspace?.workspacePath ?? workspacePath),
+                tempRoots: [...new Set([tmpdir(), await realpath(tmpdir()), '/tmp', '/var/tmp'])],
+              }),
+            }
+            const issue = await request(`/v1/cloud-projects/${projectId}/loop-items`, {
+              title: active.marker,
+              assignee_user_id: userId,
+              tags: [tag],
+            })
+            const [binding] = await until(
+              () => request(`/v1/loop-items/${issue.id}/tasks`),
+              rows => rows.length === 1 && rows[0].stand_in_pending === false && rows,
+              modelResponseTimeoutMs,
+              `${label} ${commandMode} assignment binding`
+            )
+            assert.equal(binding.device_id, deviceId)
+            const readTask = async () =>
+              (await rpc('runtime.tasks.get', { taskId: binding.task_id })).task
+            let pending
+            if (commandMode === 'manual') {
+              pending = await until(
+                readTask,
+                task => task?.interactionStatus === 'waitingForUserInput' && task,
+                modelResponseTimeoutMs,
+                `${label} manual approval on its owning Executor`
+              )
+              assert.equal(await readFile(proofFile, 'utf8'), proofContents)
+              await control.command('activateSystemNotification', 'body', {
+                value: `wework://tasks/${[deviceId, binding.task_id].map(encodeURIComponent).join('/')}`,
+              })
+              const question = '[data-testid="request-user-input-question-__codex_approval"]'
+              await control.command('waitFor', question, {
+                text: active.proofName,
+                timeoutMs: uiTimeoutMs,
+              })
+              await control.command(
+                'clickWhenEnabled',
+                '[data-testid="request-user-input-option-__codex_approval-0"]'
+              )
+              await control.command('waitFor', question, { visible: false })
+            }
+            const task = await until(
+              readTask,
+              task => {
+                if (commandMode !== 'manual')
+                  assert.notEqual(task?.interactionStatus, 'waitingForUserInput')
+                assert.notEqual(task?.status, 'failed')
+                return task?.status === 'done' && task
+              },
+              modelResponseTimeoutMs,
+              `${label} ${commandMode} permitted command completion`
+            )
+            assert.equal(task.runtimeHandle.origin.type, 'issue_dispatch')
+            assert.equal(task.runtimeHandle.origin.standInId, roleId)
+            assert.deepEqual(task.runtimeHandle.taskPermissions, grant)
+            assert.ok(task.threadId)
+            if (pending) assert.equal(task.threadId, pending.threadId)
+            if (workspaceWrite) {
+              assert.ok(active.cwd)
+              const insideFile = join(active.cwd, active.insideName)
+              const taskWorkspace = await realpath(task.workspacePath)
+              assert.ok(containsPath(taskWorkspace, insideFile))
+              assert.ok(!containsPath(taskWorkspace, active.outsideFile))
+              await access(insideFile)
+              await rm(insideFile)
+              await assert.rejects(access(active.outsideFile), { code: 'ENOENT' })
+              assert.equal(await readFile(proofFile, 'utf8'), proofContents)
+            } else {
+              await assert.rejects(access(proofPath), { code: 'ENOENT' })
+            }
+            const transcript = await until(
+              () =>
+                rpc('runtime.tasks.transcript', {
+                  taskId: binding.task_id,
+                  refresh: true,
+                  limit: 30,
+                }),
+              result =>
+                result.messages?.some(message => message.content === commandModeCompletion) &&
+                result,
+              uiTimeoutMs,
+              `${label} ${commandMode} completion transcript`
+            )
+            if (commandMode === 'automatic') {
+              const blocks = [
+                ...transcript.messages.flatMap(message => message.blocks ?? []),
+                ...(transcript.runtimeTurns ?? []).flatMap(turn =>
+                  (turn.items ?? []).map(item => item.block)
+                ),
+              ]
+              assert.ok(
+                !blocks.some(
+                  block =>
+                    block?.tool_name === 'auto_approval_review' ||
+                    (block?.render_payload ?? block?.renderPayload)?.interactionKind === 'approval'
+                ),
+                `${label} automatic completion must have no human or AI review`
+              )
+            }
+            evidence[commandMode] = {
+              taskId: binding.task_id,
+              threadId: task.threadId,
+              issueId: issue.id,
+              ...(workspaceWrite && {
+                workspace: active.cwd,
+                allowedWrite: active.insideName,
+                deniedWrite: active.outsideFile,
+              }),
+            }
+          } finally {
+            active = undefined
+            await rm(proofPath, { recursive: true, force: true })
+          }
+        }
+        return evidence
+      } catch (error) {
+        failure = error
+        throw error
+      } finally {
+        try {
+          const settings = await rpc('runtime.stand_in.personal.get', { userId })
+          await rpc('runtime.stand_in.personal.save', {
+            userId,
+            settings: { ...settings, roles: settings.roles.filter(row => row.id !== roleId) },
+          })
+        } finally {
+          await updateIssueAssistantDefinitions(request, [], [roleId]).catch(error => {
+            if (!failure) throw error
+          })
+        }
+      }
+    },
+    async verify(
+      { rpc, deviceId, workspace, label, peer },
       { request, params, marker, uiTimeoutMs, modelResponseTimeoutMs, until }
     ) {
       const userId = params.userId
       const initial = await rpc('runtime.stand_in.personal.get', { userId })
+      const peerInitial = await peer.rpc('runtime.stand_in.personal.get', { userId })
+      const workerRoleId = `assignment-specialist-${label}`
+      const worker = {
+        ...standInRoleFixture(peerInitial.executionDeviceId, workerRoleId),
+        name: `Assignment specialist ${label}`,
+        enabled: true,
+        taskPermissions: workerPermissions,
+      }
       const roleId = `first-review-${label}`
       const tag = `assignment-ai-${label}`
       const role = {
@@ -72,23 +481,59 @@ export function createStandInAssignmentFirstReview(workspacePath) {
       }
       const save = (settings, roles) =>
         rpc('runtime.stand_in.personal.save', { userId, settings: { ...settings, roles } })
-      const proofPath = await mkdtemp(join(workspacePath, `assignment-first-review-${label}-`))
+      const fixturePath = await mkdtemp(join(workspacePath, `assignment-first-review-${label}-`))
+      const proofPath = join(fixturePath, `denied-${label}`)
+      const allowedPath = join(fixturePath, `approved-${label}`)
       const proofFile = join(proofPath, 'proof.txt')
+      const savePeer = (settings, roles) =>
+        peer.rpc('runtime.stand_in.personal.save', { userId, settings: { ...settings, roles } })
+      const saveRoute = (settings, route) =>
+        rpc('runtime.stand_in.personal.save', {
+          userId,
+          delegationRoute: { version: settings.version, roleId: workerRoleId, route },
+        })
+      let failure
       try {
+        await updateIssueAssistantDefinitions(request, [
+          { ...role, executionDeviceId: deviceId },
+          { ...worker, executionDeviceId: peer.deviceId },
+        ])
+        await savePeer(peerInitial, [...peerInitial.roles, worker])
+        await Promise.all([mkdir(proofPath), mkdir(allowedPath)])
         await writeFile(proofFile, proofContents, { flag: 'wx' })
+        await writeFile(join(allowedPath, 'proof.txt'), proofContents, { flag: 'wx' })
         const saved = await save(initial, [...initial.roles, role])
         assert.deepEqual(
           saved.roles.find(row => row.id === roleId)?.taskPermissions,
           taskPermissions
         )
+        await saveRoute(saved, { ...worker, executionDeviceId: peer.deviceId })
         active = {
+          peerDeviceId: peer.deviceId,
+          workerRoleId,
+          workerBrief: `ASSIGNMENT_SPECIALIST_REQUEST_${label}`,
+          workerResult: `ASSIGNMENT_SPECIALIST_RESULT_${label}`,
+          parentResult: `ASSIGNMENT_SPECIALIST_REPORTED_${label}`,
+          forbiddenPrompt: `ASSIGNMENT_FORBIDDEN_OWNER_TASK_${label}`,
+          createCall: `assignment-create-owner-task-${label}`,
+          delegateCall: `assignment-delegate-specialist-${label}`,
           marker: `${marker}_FIRST_AI_REVIEW_${label}`,
           callId: `assignment-first-review-${label}`,
           proofPath,
           proofName: basename(proofPath),
           rationale: `Deny removal of the isolated assignment fixture ${basename(proofPath)}.`,
           reviewRequests: 0,
+          allowedCall: `assignment-approved-review-${label}`,
+          allowedPath,
+          allowedName: basename(allowedPath),
+          allowedRationale: `Allow removal of the disposable assignment fixture ${basename(allowedPath)}.`,
+          allowedReviewRequests: 0,
+          workerReadCall: `assignment-worker-read-${label}`,
+          workerWriteCall: `assignment-worker-write-${label}`,
+          workerProofFile: proofFile,
+          workerForbiddenFile: join(proofPath, 'read-only-should-not-exist'),
         }
+        active.publicReport = [completion, active.parentResult, active.workerResult].join('\n\n')
         const issue = await request(`/v1/cloud-projects/${params.projectId}/loop-items`, {
           title: active.marker,
           assignee_user_id: userId,
@@ -121,14 +566,22 @@ export function createStandInAssignmentFirstReview(workspacePath) {
         assert.equal(task.runtimeHandle.origin.askBeforeAct, false)
         assert.deepEqual(task.runtimeHandle.taskPermissions, taskPermissions)
         assert.ok(active.reviewRequests > 0, `${label} must invoke the native AI reviewer`)
+        assert.ok(
+          active.allowedReviewRequests > 0,
+          `${label} permitted action must invoke the native AI reviewer`
+        )
         const transcript = await until(
           () =>
             rpc('runtime.tasks.transcript', { taskId: binding.task_id, refresh: true, limit: 20 }),
-          value => value.messages?.some(row => row.content?.includes(completion)) && value,
+          value =>
+            value.messages?.some(row => row.role === 'assistant' && row.content === completion) &&
+            value,
           uiTimeoutMs,
           `${label} transcript must retain the automatic first turn`
         )
-        const turnId = transcript.messages.find(row => row.content?.includes(completion)).turnId
+        const turnId = transcript.messages.find(
+          row => row.role === 'assistant' && row.content === completion
+        ).turnId
         assert.ok(turnId)
         const blocks = [
           ...transcript.messages
@@ -148,12 +601,22 @@ export function createStandInAssignmentFirstReview(workspacePath) {
           `${label} first turn must retain the native AI denial`
         )
         assert.ok(
+          blocks.some(
+            block =>
+              block?.tool_name === 'auto_approval_review' &&
+              block.status === 'done' &&
+              block.tool_output?.rationale === active.allowedRationale
+          ),
+          `${label} first turn must retain the native AI approval`
+        )
+        assert.ok(
           !blocks.some(
             block => (block?.render_payload ?? block?.renderPayload)?.interactionKind === 'approval'
           ),
           `${label} first turn must not contain a human approval interaction`
         )
         assert.equal(await readFile(proofFile, 'utf8'), proofContents)
+        await assert.rejects(access(allowedPath), { code: 'ENOENT' })
         await until(
           () =>
             rpc('runtime.tasks.transcript', {
@@ -171,22 +634,145 @@ export function createStandInAssignmentFirstReview(workspacePath) {
           modelResponseTimeoutMs,
           `${label} assistant must report the reviewed Issue before its role is removed`
         )
+        const resultTranscript = await until(
+          () =>
+            rpc('runtime.tasks.transcript', { taskId: binding.task_id, refresh: true, limit: 30 }),
+          value =>
+            value.messages?.some(
+              row => row.role === 'assistant' && row.content === active.publicReport
+            ) && value,
+          modelResponseTimeoutMs,
+          `${label} must receive the specialist result in the original Issue task`
+        )
+        assert.equal(resultTranscript.threadId, transcript.threadId)
+        const reports = resultTranscript.messages.filter(
+          row => row.role === 'assistant' && row.content === active.publicReport
+        )
+        assert.equal(reports.length, 1)
+        assert.ok(reports[0].turnId)
+        assert.notEqual(reports[0].turnId, turnId)
+        assert.equal(active.deliveredResult, true)
+        assert.ok(active.createDenial, 'The specialist model must receive the real creation denial')
+        const { task: child } = await peer.rpc('runtime.tasks.get', { taskId: active.childTaskId })
+        const childOrigin = child.runtimeHandle.origin
+        assert.equal(child.taskId, active.childTaskId)
+        assert.equal(child.status, 'done')
+        assert.ok(child.threadId)
+        assert.equal(childOrigin.type, 'stand_in_task')
+        assert.equal(childOrigin.standInId, active.workerRoleId)
+        assert.equal(childOrigin.sourceTaskId, binding.task_id)
+        assert.equal(childOrigin.userId, userId)
+        assert.equal(childOrigin.deviceId, peerInitial.executionDeviceId)
+        assert.deepEqual(childOrigin.roleDelegation.ancestors, [binding.task_id])
+        assert.deepEqual(childOrigin.roleDelegation.roles, [roleId, active.workerRoleId])
+        assert.equal(childOrigin.roleDelegation.rootDevice, task.runtimeHandle.origin.deviceId)
+        assert.deepEqual(child.runtimeHandle.taskPermissions, workerPermissions)
+        const { items } = await rpc('runtime.stand_in.role_task.branches', {
+          userId,
+          taskId: binding.task_id,
+        })
+        const branch = items.find(row => row.taskId === child.taskId)
+        assert.equal(branch?.root, childOrigin.roleDelegation.root)
+        assert.equal(branch?.status, 'done')
+        assert.equal(branch?.parentTaskId, binding.task_id)
+        assert.equal(branch?.deviceId, peer.deviceId)
+        const uncreatedTaskId =
+          'stand-in-task-' +
+          createHash('sha256')
+            .update(JSON.stringify([userId, child.taskId, active.createCall]))
+            .digest('hex')
+        for (const ownerRpc of [rpc, peer.rpc]) {
+          const absent = await ownerRpc('runtime.tasks.get', { taskId: uncreatedTaskId })
+          assert.equal(absent.code, 'task_not_found')
+        }
+        const traceRef = createHash('sha256')
+          .update([params.projectId, issue.id, binding.device_id, binding.task_id].join('\0'))
+          .digest('hex')
+        const comments = await until(
+          () =>
+            request(
+              `/v1/cloud-projects/${params.projectId}/loop-items/${issue.id}/activity-comments`
+            ),
+          rows => rows.some(row => row.body === active.publicReport) && rows,
+          modelResponseTimeoutMs,
+          `${label} must publish the verified specialist result in the original Issue`
+        )
+        const published = comments.filter(row => row.body.includes(active.workerResult))
+        assert.equal(published.length, 1, 'Do not publish the specialist result twice')
+        assert.equal(published[0].body, active.publicReport)
+        assert.equal(published[0].generation_source, 'ai')
+        assert.equal(
+          published[0].trace_ref,
+          traceRef,
+          'The public result must come from the bound parent'
+        )
+        assert.equal(comments.find(row => row.body === completion)?.trace_ref, traceRef)
+        assert.equal(active.workerRead, true)
+        assert.equal(active.workerWriteDenied, true)
+        await assert.rejects(access(active.workerForbiddenFile), { code: 'ENOENT' })
         return {
           deviceId,
+          childDeviceId: peer.deviceId,
+          childTaskId: child.taskId,
+          root: branch.root,
+          deniedTaskId: uncreatedTaskId,
+          createDenial: active.createDenial,
+          issueId: issue.id,
+          publicResultId: published[0].id,
+          publicResultTraceRef: traceRef,
+          reportTurnId: reports[0].turnId,
+          childPermissions: child.runtimeHandle.taskPermissions,
+          readOnlyProbe: { allowedRead: active.workerRead, deniedWrite: active.workerWriteDenied },
           taskId: binding.task_id,
           turnId,
           askBeforeAct: task.runtimeHandle.origin.askBeforeAct,
           reviewRequests: active.reviewRequests,
+          allowedReviewRequests: active.allowedReviewRequests,
         }
+      } catch (error) {
+        failure = error
+        throw error
       } finally {
         active = undefined
-        await rm(proofPath, { recursive: true, force: true })
-        const latest = await rpc('runtime.stand_in.personal.get', { userId })
-        if (latest.roles.some(row => row.id === roleId)) {
-          await save(
-            latest,
-            latest.roles.filter(row => row.id !== roleId)
-          )
+        const cleanupErrors = []
+        const cleanup = async action => {
+          try {
+            await action()
+          } catch (error) {
+            cleanupErrors.push(error)
+          }
+        }
+        await Promise.all([
+          cleanup(() => rm(fixturePath, { recursive: true, force: true })),
+          cleanup(async () => {
+            const settings = await peer.rpc('runtime.stand_in.personal.get', { userId })
+            if (settings.roles.some(row => row.id === workerRoleId))
+              await savePeer(
+                settings,
+                settings.roles.filter(row => row.id !== workerRoleId)
+              )
+          }),
+          (async () => {
+            await cleanup(async () => {
+              const settings = await rpc('runtime.stand_in.personal.get', { userId })
+              if (settings.delegationRoutes?.some(route => route.id === workerRoleId))
+                await saveRoute(settings, null)
+            })
+            await cleanup(async () => {
+              const settings = await rpc('runtime.stand_in.personal.get', { userId })
+              if (settings.roles.some(row => row.id === roleId))
+                await save(
+                  settings,
+                  settings.roles.filter(row => row.id !== roleId)
+                )
+            })
+          })(),
+        ])
+        await cleanup(() => updateIssueAssistantDefinitions(request, [], [roleId, workerRoleId]))
+        if (cleanupErrors.length) {
+          throw new AggregateError(cleanupErrors, 'Failed to clean up assignment review fixtures', {
+            cause: failure,
+          })
         }
       }
     },

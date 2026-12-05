@@ -737,12 +737,26 @@ export function createDesktopScenario({
         assert.equal(agentRequests, requestsBeforeArchive, 'The archived assignment ran again')
         assignmentDelivery = { local, cloud }
         assignmentFirstReviews = {
-          local: await assignmentFirstReview.verify(localExecutor, context),
-          cloud: await assignmentFirstReview.verify(cloudExecutor, context),
+          local: await assignmentFirstReview.verify(
+            { ...localExecutor, peer: cloudExecutor },
+            context
+          ),
+          cloud: await assignmentFirstReview.verify(
+            { ...cloudExecutor, peer: localExecutor },
+            context
+          ),
         }
         await writeFile(
           join(resultDir, 'stand-in-assignment-first-review-evidence.json'),
           JSON.stringify(assignmentFirstReviews, null, 2)
+        )
+        const commandModes = {
+          local: await assignmentFirstReview.verifyCommandModes(localExecutor, { ...context, control }),
+          cloud: await assignmentFirstReview.verifyCommandModes(cloudExecutor, { ...context, control }),
+        }
+        await writeFile(
+          join(resultDir, 'stand-in-assignment-command-modes-evidence.json'),
+          JSON.stringify(commandModes, null, 2)
         )
         await actionConfirmation.verify({
           control,

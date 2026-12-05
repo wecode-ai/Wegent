@@ -558,7 +558,8 @@ export async function createDesktopScenario({
       const executionCardId = await readIssueExecutionCardId(
         control,
         scoped,
-        `[data-testid="${taskSummaryTestId}"]`
+        `[data-testid="${taskSummaryTestId}"]`,
+        uiTimeoutMs
       )
       await verifyQueuedIssueReplies(control, scoped, {
         activityId: executionCardId,

@@ -50,10 +50,18 @@ export async function submitProjectConversation(
   const existingRows = new Set(JSON.parse(await control.command('snapshot', 'body')).testIds)
   control.setScenario(scenario)
   const targetCount = (control.scenarioRequests.get(scenario)?.length ?? 0) + expectedRequests
-  const [request] = await Promise.all([
-    control.awaitScenarioRequestCount(scenario, targetCount, modelTimeoutMs),
-    sendPrompt(control, composerSelector, prompt),
-  ])
+  const waitForModel = () => control.awaitScenarioRequestCount(scenario, targetCount, modelTimeoutMs)
+  let request
+  if (scenario === 'cloud_initial') {
+    await sendPrompt(control, composerSelector, prompt)
+    request = await waitForModel()
+  } else {
+    const [modelRequest] = await Promise.all([
+      waitForModel(),
+      sendPrompt(control, composerSelector, prompt),
+    ])
+    request = modelRequest
+  }
   const isNewTaskRow = id => id.startsWith(TASK_ROW_PREFIX) && !existingRows.has(id)
   const taskRowTestId = taskTitle
     ? await waitForTaskRowByText(control, taskTitle)

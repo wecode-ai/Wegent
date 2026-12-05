@@ -17,6 +17,7 @@
   },
   "order": 143000,
   "cloudOnly": true,
+  "paths": ["wework/e2e/desktop/modules/runtime-queue-controls.mjs"],
   "ci": {
     "cloud": {
       "order": 9000,

@@ -1,3 +1,7 @@
+import {
+  verifyCapacityBlockedQueueActions,
+  verifyRuntimeQueuePriority,
+} from '../modules/runtime-queue-controls.mjs'
 import { createConcurrencyExecutionVerification } from '../modules/runtime-concurrency-execution.mjs'
 import { createGoalConcurrencyVerification } from '../modules/runtime-goal-concurrency.mjs'
 import { createBoardRefreshVerification } from '../modules/board-refresh-isolation.mjs'
@@ -13,6 +17,8 @@ import { waitForCompletedRuntimeTaskThread } from '../modules/runtime-task-evide
 import { createSingleRootLocalProject, selectE2EModel } from '../modules/shared.mjs'
 import { assertProjectRunningStatus, waitForWorkbenchDebugState } from '../modules/workspace-flows.mjs'
 import { handleEmptyReplyPrediction } from '../modules/response-protocol.mjs'
+
+export { assertQueuePosition } from '../modules/runtime-queue-controls.mjs'
 
 const ACTIVE_WORKBENCH_SELECTOR =
   '[data-testid="desktop-workbench-main"][data-active-workbench-pane="true"]'
@@ -145,20 +151,6 @@ async function waitForSnapshot(control, predicate, message, timeoutMs) {
     await new Promise(resolve => setTimeout(resolve, 100))
   }
   throw new Error(`${message}; last testIds=${JSON.stringify(lastSnapshot?.testIds ?? [])}`)
-}
-
-export async function assertQueuePosition(control, selector, expected, visible, message) {
-  // Observe the expected position before a later sidebar render can replace it.
-  const text = await control.command('waitFor', selector, {
-    ...(visible ? { visible: true } : {}),
-    text: expected,
-  })
-  const positions = text.split('\n').filter(Boolean)
-  assert.ok(positions.length > 0, message ?? `No queue position found for ${selector}`)
-  assert.ok(
-    positions.includes(expected),
-    message ?? `Expected a queue position of ${expected}, received ${text}`
-  )
 }
 
 async function prepareScreenshot(control, hoverSelector = '[data-testid="new-chat-button"]') {
@@ -487,92 +479,51 @@ export function createDesktopScenario({
         [PROMPTS.first],
         'Queued tasks reached the model before a slot opened'
       )
-      await assertQueuePosition(
+      await verifyRuntimeQueuePriority({
         control,
-        `${sidebarSelector} [data-testid="runtime-local-task-queue-position-${second.taskId}"]`,
-        '1',
-        sidebarVisible
-      )
-      await assertQueuePosition(
-        control,
-        `${sidebarSelector} [data-testid="runtime-local-task-queue-position-${third.taskId}"]`,
-        '2',
-        sidebarVisible
-      )
-      await prepareScreenshot(control)
-      await assertQueuePosition(
-        control,
-        `${sidebarSelector} [data-testid="runtime-local-task-queue-position-${second.taskId}"]`,
-        '1',
-        sidebarVisible,
-        'The first queue position was lost after work-list refreshes settled'
-      )
-      await assertQueuePosition(
-        control,
-        `${sidebarSelector} [data-testid="runtime-local-task-queue-position-${third.taskId}"]`,
-        '2',
-        sidebarVisible,
-        'The second queue position was lost after work-list refreshes settled'
-      )
-      await captureScreenshot(control, 'runtime-queue-02-two-tasks-queued.png', 'body')
-
-      await control.command('hover', `${sidebarSelector} [data-testid="${third.rowTestId}"]`)
-      await control.command(
-        'click',
-        `${sidebarSelector} [data-testid="runtime-local-task-queue-up-${third.taskId}"]`,
-        { visible: sidebarVisible }
-      )
-      await control.command(
-        'waitFor',
-        `${sidebarSelector} [data-testid="runtime-local-task-queue-position-${third.taskId}"]`,
-        {
-          text: '1',
-          timeoutMs: uiTimeoutMs,
-          visible: sidebarVisible,
-        }
-      )
-      await assertQueuePosition(
-        control,
-        `${sidebarSelector} [data-testid="runtime-local-task-queue-position-${second.taskId}"]`,
-        '2',
-        sidebarVisible
-      )
-      await prepareScreenshot(control)
-      await assertQueuePosition(
-        control,
-        `${sidebarSelector} [data-testid="runtime-local-task-queue-position-${third.taskId}"]`,
-        '1',
-        sidebarVisible,
-        'The reordered first position was lost after work-list refreshes settled'
-      )
-      await assertQueuePosition(
-        control,
-        `${sidebarSelector} [data-testid="runtime-local-task-queue-position-${second.taskId}"]`,
-        '2',
-        sidebarVisible,
-        'The reordered second position was lost after work-list refreshes settled'
-      )
-      await captureScreenshot(control, 'runtime-queue-03-reordered.png', 'body')
-
-      await control.command('hover', `${sidebarSelector} [data-testid="${third.rowTestId}"]`)
-      await control.command(
-        'click',
-        `${sidebarSelector} [data-testid="runtime-local-task-force-start-${third.taskId}"]`,
-        { visible: sidebarVisible }
-      )
-      await waitForRequestCount(requests, 2, uiTimeoutMs)
-      assert.deepEqual(
-        requests,
-        [PROMPTS.first, PROMPTS.third],
-        'Force start did not bypass the concurrency limit for the selected queued task'
-      )
-      await control.command(
-        'waitFor',
-        `${sidebarSelector} [data-testid="runtime-local-task-running-${third.taskId}"]`,
-        {
-          timeoutMs: uiTimeoutMs,
-        }
-      )
+        waiting: second,
+        priority: third,
+        selectorPrefix: `${sidebarSelector} `,
+        visible: sidebarVisible,
+        timeoutMs: uiTimeoutMs,
+        queueAction: 'click',
+        async verifyInitialPositions(position) {
+          await prepareScreenshot(control)
+          await position(
+            second,
+            '1',
+            'The first queue position was lost after work-list refreshes settled'
+          )
+          await position(
+            third,
+            '2',
+            'The second queue position was lost after work-list refreshes settled'
+          )
+          await captureScreenshot(control, 'runtime-queue-02-two-tasks-queued.png', 'body')
+        },
+        async verifyReorderedPositions(position) {
+          await prepareScreenshot(control)
+          await position(
+            third,
+            '1',
+            'The reordered first position was lost after work-list refreshes settled'
+          )
+          await position(
+            second,
+            '2',
+            'The reordered second position was lost after work-list refreshes settled'
+          )
+          await captureScreenshot(control, 'runtime-queue-03-reordered.png', 'body')
+        },
+        async observeForceStart() {
+          await waitForRequestCount(requests, 2, uiTimeoutMs)
+          assert.deepEqual(
+            requests,
+            [PROMPTS.first, PROMPTS.third],
+            'Force start did not bypass the concurrency limit for the selected queued task'
+          )
+        },
+      })
       await assertProjectRunningStatus(control, createdProjectId, {
         expanded: true,
         timeoutMs: uiTimeoutMs,
@@ -642,77 +593,81 @@ export function createDesktopScenario({
       await control.command('waitFor', COMPOSER_SELECTOR, { timeoutMs: uiTimeoutMs })
       await prepareScreenshot(control)
       await captureScreenshot(control, 'runtime-queue-follow-up-00-capacity-full.png', 'body')
-      await control.command('fill', COMPOSER_SELECTOR, { value: PROMPTS.followUpCancel })
-      await control.command('press', COMPOSER_SELECTOR, { key: 'Enter' })
-      await control.command('waitFor', '[data-testid="conversation-queue-panel"]', {
-        text: PROMPTS.followUpCancel,
-        timeoutMs: uiTimeoutMs,
-      })
-      await prepareScreenshot(control)
-      await captureScreenshot(control, 'runtime-queue-follow-up-01-queued.png', 'body')
-      const queuedFollowUpMessages = await control.command(
-        'getText',
-        `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="message-user"]`
-      )
-      assert.equal(
-        queuedFollowUpMessages.includes(PROMPTS.followUpCancel),
-        false,
-        'The queued follow-up was rendered as an already-sent conversation message'
-      )
-      await control.command('click', '[data-testid^="queue-cancel-button-"]')
-      await waitForSnapshot(
+      await verifyCapacityBlockedQueueActions({
         control,
-        snapshot => !snapshot.testIds.includes('conversation-queue-panel'),
-        'Cancelling the native queued follow-up did not clear the composer queue',
-        uiTimeoutMs
-      )
-      assert.equal(requests.length, 4, 'Cancelling the queued follow-up reached the model')
-      await prepareScreenshot(control)
-      await captureScreenshot(control, 'runtime-queue-follow-up-02-cancelled.png', 'body')
-
-      await control.command('fill', COMPOSER_SELECTOR, { value: PROMPTS.followUpForce })
-      await control.command('press', COMPOSER_SELECTOR, { key: 'Enter' })
-      await control.command('waitFor', '[data-testid="conversation-queue-panel"]', {
-        text: PROMPTS.followUpForce,
+        cancelPrompt: PROMPTS.followUpCancel,
+        forcePrompt: PROMPTS.followUpForce,
         timeoutMs: uiTimeoutMs,
+        queueAction: 'click',
+        async submit(prompt) {
+          await control.command('fill', COMPOSER_SELECTOR, { value: prompt })
+          await control.command('press', COMPOSER_SELECTOR, { key: 'Enter' })
+        },
+        async beforeCancel() {
+          await prepareScreenshot(control)
+          await captureScreenshot(control, 'runtime-queue-follow-up-01-queued.png', 'body')
+          const queuedFollowUpMessages = await control.command(
+            'getText',
+            `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="message-user"]`
+          )
+          assert.equal(
+            queuedFollowUpMessages.includes(PROMPTS.followUpCancel),
+            false,
+            'The queued follow-up was rendered as an already-sent conversation message'
+          )
+        },
+        async verifyCancelled() {
+          await waitForSnapshot(
+            control,
+            snapshot => !snapshot.testIds.includes('conversation-queue-panel'),
+            'Cancelling the native queued follow-up did not clear the composer queue',
+            uiTimeoutMs
+          )
+          assert.equal(requests.length, 4, 'Cancelling the queued follow-up reached the model')
+          await prepareScreenshot(control)
+          await captureScreenshot(control, 'runtime-queue-follow-up-02-cancelled.png', 'body')
+        },
+        async beforeForce() {
+          await prepareScreenshot(control)
+          await captureScreenshot(control, 'runtime-queue-follow-up-03-ready-to-force.png', 'body')
+        },
+        async verifyStarted() {
+          await waitForRequestCount(requests, 5, uiTimeoutMs)
+          assert.equal(
+            requests[4],
+            PROMPTS.followUpForce,
+            'Forcing the queued follow-up did not bypass the concurrency limit'
+          )
+          await waitForSnapshot(
+            control,
+            snapshot => !snapshot.testIds.includes('conversation-queue-panel'),
+            'Force starting the native queued follow-up did not clear the composer queue',
+            uiTimeoutMs
+          )
+          const startedFollowUpMessages = await control.command(
+            'getText',
+            `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="message-user"]`
+          )
+          assert.equal(
+            startedFollowUpMessages.includes(PROMPTS.followUpForce),
+            true,
+            'The queued follow-up was not rendered after its turn started'
+          )
+          await prepareScreenshot(control)
+          await captureScreenshot(control, 'runtime-queue-follow-up-04-force-started.png', 'body')
+          releases.get(PROMPTS.followUpForce)?.()
+          await control.command(
+            'waitFor',
+            `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="message-assistant"]`,
+            {
+              text: `${PROMPTS.followUpForce}_COMPLETE`,
+              timeoutMs: uiTimeoutMs,
+            }
+          )
+          await prepareScreenshot(control)
+          await captureScreenshot(control, 'runtime-queue-follow-up-05-completed.png', 'body')
+        },
       })
-      await prepareScreenshot(control)
-      await captureScreenshot(control, 'runtime-queue-follow-up-03-ready-to-force.png', 'body')
-      await control.command('click', '[data-testid^="queue-force-start-button-"]')
-      await waitForRequestCount(requests, 5, uiTimeoutMs)
-      assert.equal(
-        requests[4],
-        PROMPTS.followUpForce,
-        'Forcing the queued follow-up did not bypass the concurrency limit'
-      )
-      await waitForSnapshot(
-        control,
-        snapshot => !snapshot.testIds.includes('conversation-queue-panel'),
-        'Force starting the native queued follow-up did not clear the composer queue',
-        uiTimeoutMs
-      )
-      const startedFollowUpMessages = await control.command(
-        'getText',
-        `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="message-user"]`
-      )
-      assert.equal(
-        startedFollowUpMessages.includes(PROMPTS.followUpForce),
-        true,
-        'The queued follow-up was not rendered after its turn started'
-      )
-      await prepareScreenshot(control)
-      await captureScreenshot(control, 'runtime-queue-follow-up-04-force-started.png', 'body')
-      releases.get(PROMPTS.followUpForce)?.()
-      await control.command(
-        'waitFor',
-        `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="message-assistant"]`,
-        {
-          text: `${PROMPTS.followUpForce}_COMPLETE`,
-          timeoutMs: uiTimeoutMs,
-        }
-      )
-      await prepareScreenshot(control)
-      await captureScreenshot(control, 'runtime-queue-follow-up-05-completed.png', 'body')
 
       const fifth = await sendNewTask(
         control,

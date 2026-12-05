@@ -3,6 +3,7 @@
   "order": 148000,
   "scenario": "./scenarios/runtime-task-queue.scenario.mjs",
   "scenarioOnly": true,
+  "paths": ["wework/e2e/desktop/modules/runtime-queue-controls.mjs"],
   "ci": {
     "core": {
       "order": 97000,

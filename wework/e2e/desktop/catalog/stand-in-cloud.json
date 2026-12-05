@@ -24,7 +24,8 @@
     "wework/e2e/desktop/modules/stand-in-assignment-first-review.mjs",
     "wework/e2e/desktop/modules/stand-in-archived-notification.mjs",
     "wework/e2e/desktop/modules/stand-in-cloud-action-confirmation.mjs",
-    "wework/e2e/desktop/modules/remote-control-auth.mjs"
+    "wework/e2e/desktop/modules/remote-control-auth.mjs",
+    "wework/e2e/desktop/modules/stand-in-write-approval.mjs"
   ],
   "ci": {
     "cloud": {

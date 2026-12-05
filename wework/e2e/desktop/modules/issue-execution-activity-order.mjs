@@ -28,9 +28,10 @@ export async function verifyExecutionActivityOrder(control, scope, phase, timeou
   )
 }
 
-export async function readIssueExecutionCardId(control, scoped, childSelector) {
+export async function readIssueExecutionCardId(control, scoped, childSelector, timeoutMs) {
   const prefix = 'cloud-task-activity-card-'
   const card = scoped(`[data-testid^="${prefix}"]:has(${childSelector})`)
+  if (timeoutMs !== undefined) await control.command('waitFor', card, { timeoutMs })
   const testId = await control.command('getAttribute', card, { value: 'data-testid' })
   assert.ok(testId?.startsWith(prefix), `Expected an execution card containing ${childSelector}`)
   return testId.slice(prefix.length)
@@ -177,6 +178,11 @@ export async function verifyQueuedIssueReplies(
       'The second reply started before the first was released'
     )
     await observe.beforeFirstRelease?.()
+    assert.deepEqual(
+      turns(),
+      [first.prompt],
+      'The second reply reached the model before the first was released'
+    )
   } finally {
     model.releaseFirst()
   }
