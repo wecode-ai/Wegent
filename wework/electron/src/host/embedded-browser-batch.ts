@@ -101,6 +101,12 @@ interface BatchStepRecord {
   result: unknown
 }
 
+// Internal context for the terminal agent-state event; it is not tool output.
+export const BATCH_FAILED_STEP = Symbol('batchFailedStep')
+export interface EmbeddedBrowserBatchResult extends Record<string, unknown> {
+  [BATCH_FAILED_STEP]?: { index: number; action: string; label: string }
+}
+
 function clampNumber(value: unknown, minimum: number, maximum: number, fallback: number): number {
   const numeric = Number(value)
   if (!Number.isFinite(numeric)) return fallback
@@ -127,7 +133,7 @@ function buildBatchResponse(
   steps: BatchStepRecord[],
   startedAt: number,
   extra: Record<string, unknown> = {}
-): Record<string, unknown> {
+): EmbeddedBrowserBatchResult {
   return {
     ok,
     kind: 'browser.batch',
@@ -521,13 +527,15 @@ export async function runEmbeddedBrowserBatch(
         }
         results.push({ index, action, ok: stepOk, result: stepResult })
         if (!stepOk) {
-          return buildBatchResponse(false, index, rawSteps.length, results, startedAt, {
+          const response = buildBatchResponse(false, index, rawSteps.length, results, startedAt, {
             error: stepObject?.error ?? {
               code: 'batch_step_failed',
               message: `Batch step ${index} (${action}) failed.`,
               recoverable: true,
             },
           })
+          response[BATCH_FAILED_STEP] = { index, action, label: targetLabel }
+          return response
         }
         if (host.isMutatingAction(action)) hadMutation = true
         lastAction = action

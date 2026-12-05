@@ -139,7 +139,10 @@ function fixtureHtml() {
     <div id="agent-menu-slot"></div>
     <output id="agent-menu-status" role="status">menu-idle</output>
     <output id="agent-result" role="status">idle</output>
+    <label id="review-selection-label" for="review-selection">Submit selection</label>
+    <input id="review-selection" type="checkbox" />
     <script>
+      globalThis.$_ = 'page library value';
       const input = document.getElementById('agent-name');
       const result = document.getElementById('agent-result');
       const menuSlot = document.getElementById('agent-menu-slot');
@@ -156,6 +159,12 @@ function fixtureHtml() {
           const replacement = editor.cloneNode(true);
           replacement.value = editor.value;
           editor.replaceWith(replacement);
+        }
+      });
+      Object.defineProperty(globalThis, '__weworkE2eRefreshReviewSelection', {
+        set() {
+          const input = document.getElementById('review-selection');
+          input.replaceWith(input.cloneNode(true));
         }
       });
       Object.defineProperty(globalThis, '__weworkE2eAnimationProbe', {
@@ -247,9 +256,12 @@ function visibilityFixtureHtml() {
 <html>
   <head>
     <meta charset="utf-8" /><title>Browser visibility fixture</title>
-    <style>iframe { display:block; width:240px; height:50px; border:0; }</style>
+    <style>
+      iframe { display:block; width:240px; height:50px; border:0; }
+      .formatted-text::first-letter { text-transform: uppercase; }
+    </style>
   </head>
-  <body>
+  <body data-hidden-edits="0">
     <div style="opacity:0"><input id="hidden-first-match" class="visibility-match" aria-label="Hidden first match" /><p>Browser ready text</p></div>
     <div style="display:contents;opacity:0">
       <form>
@@ -285,10 +297,16 @@ function visibilityFixtureHtml() {
     <p style="font-size:0;line-height:0">Zero-font text</p>
     <div style="display:contents">Contents rendered text</div>
     <div style="width:0;height:0;overflow:visible"><span>Overflow rendered text</span></div>
+    <p class="formatted-text">format<strong>ted match</strong></p>
+    <p class="formatted-text">ß<strong>tail</strong></p>
+    <p class="formatted-text" style="opacity:0">hid<strong>den formatted</strong></p>
     <output id="result">unchanged</output>
     <script>
       const result = document.getElementById('result');
-      const reportHiddenChange = () => { result.textContent = 'hidden field was changed'; };
+      let hiddenEdits = 0;
+      const reportHiddenChange = () => {
+        document.body.dataset.hiddenEdits = String(++hiddenEdits);
+      };
       document.getElementById('visible-field').addEventListener('input', event => {
         result.textContent = 'visible field: ' + event.target.value;
         document.getElementById('visible-wait-text').style.opacity = '1';
@@ -695,6 +713,14 @@ async function verifyHiddenApprovalHandoff(
       timeoutMs,
     })
     assert.deepEqual(await readEditor(), { text: '', edits: 0 })
+    await control.command('click', '[data-testid="browser-agent-approval-settings-button"]')
+    await control.command('waitFor', '[data-testid="browser-settings-page"]', { timeoutMs })
+    assert.equal(
+      pending.completed(),
+      false,
+      'Opening settings must not decide the pending operation'
+    )
+    await control.command('click', '[data-testid="settings-back-button"]')
     await control.command('click', `[data-testid="${taskTabId}"]`)
     await control.command(
       'waitFor',
@@ -702,7 +728,10 @@ async function verifyHiddenApprovalHandoff(
       { timeoutMs }
     )
     await control.command('waitFor', FLOATING_APPROVAL_SELECTOR, { visible: false, timeoutMs })
-    await control.command('click', BROWSER_AGENT_APPROVE_SELECTOR)
+    await control.command(
+      'click',
+      `${BROWSER_AGENT_APPROVE_SELECTOR}[data-approval-id="${pending.approvalId}"]`
+    )
     assert.equal((await pending.result()).ok, true)
     assert.deepEqual(await readEditor(), { text, edits: 1 })
 
@@ -712,10 +741,13 @@ async function verifyHiddenApprovalHandoff(
         parseToolJson(
           await callTool('browser_fill_and_inspect', { selector, text: 'rejected fixture' }, true)
         ),
-      BROWSER_AGENT_REJECT_SELECTOR,
+      `${BROWSER_AGENT_REJECT_SELECTOR}:not([data-approval-id="${pending.approvalId}"])`,
       timeoutMs
     )
-    await control.command('click', BROWSER_AGENT_REJECT_SELECTOR)
+    await control.command(
+      'click',
+      `${BROWSER_AGENT_REJECT_SELECTOR}[data-approval-id="${rejected.approvalId}"]`
+    )
     const rejectedResult = await rejected.result()
     assert.equal(rejectedResult.error?.code, 'approval_rejected')
     assert.equal(rejectedResult.wait, undefined, 'An unapproved action must stop the combined tool')
@@ -727,16 +759,44 @@ async function verifyHiddenApprovalHandoff(
         parseToolJson(
           await callTool('browser_fill', { selector, text: 'unapproved replacement' }, true)
         ),
-      BROWSER_AGENT_APPROVE_SELECTOR,
+      `${BROWSER_AGENT_APPROVE_SELECTOR}:not([data-approval-id="${rejected.approvalId}"])`,
       timeoutMs
     )
     await control.command('setEmbeddedBrowserWindowValue', 'body', {
       value: JSON.stringify({ label, key: '__weworkE2eReplaceBackgroundEditor', value: 'replace' }),
       timeoutMs,
     })
-    await control.command('click', BROWSER_AGENT_APPROVE_SELECTOR)
+    await control.command(
+      'click',
+      `${BROWSER_AGENT_APPROVE_SELECTOR}[data-approval-id="${changed.approvalId}"]`
+    )
     assert.equal((await changed.result()).error?.code, 'approval_target_changed')
     assert.deepEqual(await readEditor(), { text, edits: 1 })
+
+    const selection = await beginBrowserApproval(
+      control,
+      async () =>
+        parseToolJson(
+          await callTool('browser_click', { selector: '#review-selection-label' }, true)
+        ),
+      `${BROWSER_AGENT_APPROVE_SELECTOR}:not([data-approval-id="${changed.approvalId}"])`,
+      timeoutMs
+    )
+    await control.command('setEmbeddedBrowserWindowValue', 'body', {
+      value: JSON.stringify({ label, key: '__weworkE2eRefreshReviewSelection', value: 'refresh' }),
+      timeoutMs,
+    })
+    await control.command(
+      'click',
+      `${BROWSER_AGENT_APPROVE_SELECTOR}[data-approval-id="${selection.approvalId}"]`
+    )
+    assert.equal((await selection.result()).error?.code, 'approval_target_changed')
+    const checked = await callBridge(
+      identity,
+      { action: 'evaluate', expression: 'document.querySelector("#review-selection").checked' },
+      label
+    )
+    assert.equal(checked.value, false)
   })
 }
 
@@ -2599,9 +2659,14 @@ export function createDesktopScenario({
           'Zero-font text',
           'Contents rendered text',
           'Overflow rendered text',
+          'Formatted match',
+          'SStail',
+          'Hidden formatted',
         ]) {
           const hidden =
-            textVisible === 'Scaled zero-layout text' || textVisible === 'Zero-font text'
+            textVisible === 'Scaled zero-layout text' ||
+            textVisible === 'Zero-font text' ||
+            textVisible === 'Hidden formatted'
           const waited = parseToolJson(
             await callTool(
               'browser_wait_for',
@@ -2709,7 +2774,11 @@ export function createDesktopScenario({
         assert.equal(hiddenWait.condition?.expressionMatched, true)
         const renderedVisibilityState = await callTool('browser_inspect')
         assert.ok(renderedVisibilityState.includes('visible field: Matched visible'))
-        assert.ok(!renderedVisibilityState.includes('hidden field was changed'))
+        const hiddenEdits = await bridgeCall({
+          action: 'evaluate',
+          expression: 'document.body.getAttribute("data-hidden-edits")',
+        })
+        assert.equal(hiddenEdits.value, '0')
       })
 
       // file:// local file support: the bridge renders a local HTML page, and

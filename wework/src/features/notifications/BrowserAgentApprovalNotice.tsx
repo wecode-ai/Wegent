@@ -9,7 +9,7 @@ import {
 import { navigateTo } from '@/lib/navigation'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
 import { CircleAlert, Globe2, Settings, ShieldAlert, X } from 'lucide-react'
-import { useState, useSyncExternalStore } from 'react'
+import { memo, useState, useSyncExternalStore } from 'react'
 import { createPortal } from 'react-dom'
 import {
   browserAgentApprovalSource,
@@ -18,18 +18,49 @@ import {
 
 const BROWSER_SETTINGS_PATH = '/settings/browser'
 
-export function BrowserAgentApprovalNotice() {
+export const BrowserAgentApprovalNotice = memo(function BrowserAgentApprovalNotice() {
+  const { t } = useTranslation('common')
   const snapshot = useSyncExternalStore(
     browserAgentApprovalSource.subscribe,
     browserAgentApprovalSource.getSnapshot,
     browserAgentApprovalSource.getSnapshot
   )
   const item = snapshot.activeNotice
-  if (!item) return null
-  return <BrowserAgentApprovalNoticeCard key={item.id} item={item} />
-}
+  const title =
+    item?.kind === 'pending'
+      ? t('workbench.browser_agent_approval_required', {
+          action: formatBrowserAgentActionLabel(t, item.approval.actionKind),
+        })
+      : item
+        ? t('workbench.browser_agent_approval_expired_title')
+        : ''
+  const reason =
+    item?.kind === 'pending'
+      ? (formatBrowserAgentApprovalReason(t, item.approval, item.event.message) ?? '')
+      : item
+        ? t('workbench.browser_agent_approval_expired_hint')
+        : ''
+  return (
+    <>
+      <span className="sr-only" role="status">
+        {item ? `${title}. ${reason}` : ''}
+      </span>
+      {item ? (
+        <BrowserAgentApprovalNoticeCard key={item.id} item={item} title={title} reason={reason} />
+      ) : null}
+    </>
+  )
+})
 
-function BrowserAgentApprovalNoticeCard({ item }: { item: BrowserAgentApprovalNoticeItem }) {
+function BrowserAgentApprovalNoticeCard({
+  item,
+  title,
+  reason,
+}: {
+  item: BrowserAgentApprovalNoticeItem
+  title: string
+  reason: string
+}) {
   const { t } = useTranslation('common')
   const [submitting, setSubmitting] = useState<'approve' | 'reject' | null>(null)
   const [errorMessage, setErrorMessage] = useState<string | null>(null)
@@ -39,13 +70,11 @@ function BrowserAgentApprovalNoticeCard({ item }: { item: BrowserAgentApprovalNo
   }
 
   if (item.kind === 'expired') {
-    const title = t('workbench.browser_agent_approval_expired_title')
     return createPortal(
       <aside
         data-testid="browser-agent-approval-notice"
         data-notice-kind="expired"
         data-embedded-browser-occlusion
-        role="status"
         aria-label={title}
         className="fixed right-4 top-24 z-popover w-96 max-w-[calc(100vw-2rem)] rounded-xl border border-border bg-background p-4 text-text-primary shadow-lg"
       >
@@ -56,9 +85,7 @@ function BrowserAgentApprovalNoticeCard({ item }: { item: BrowserAgentApprovalNo
           />
           <div className="min-w-0 flex-1">
             <p className="text-sm font-medium text-text-primary">{title}</p>
-            <p className="mt-1 text-sm text-text-secondary">
-              {t('workbench.browser_agent_approval_expired_hint')}
-            </p>
+            <p className="mt-1 text-sm text-text-secondary">{reason}</p>
           </div>
           <ControlButton
             variant="unstyled"
@@ -93,10 +120,7 @@ function BrowserAgentApprovalNoticeCard({ item }: { item: BrowserAgentApprovalNo
     )
   }
 
-  const { approval, event } = item
-  const actionLabel = formatBrowserAgentActionLabel(t, approval.actionKind)
-  const title = t('workbench.browser_agent_approval_required', { action: actionLabel })
-  const reason = formatBrowserAgentApprovalReason(t, approval, event.message)
+  const { approval } = item
   const page = formatBrowserAgentApprovalPage(approval)
   const targetName = formatBrowserAgentApprovalTarget(approval.target)
 
@@ -124,9 +148,6 @@ function BrowserAgentApprovalNoticeCard({ item }: { item: BrowserAgentApprovalNo
       aria-describedby="browser-agent-approval-desc"
       className="fixed right-4 top-24 z-popover w-96 max-w-[calc(100vw-2rem)] rounded-xl border border-border bg-background p-4 text-text-primary shadow-lg"
     >
-      <span className="sr-only" role="status">
-        {title}. {reason}
-      </span>
       <div className="flex items-start gap-2.5">
         <ShieldAlert
           className="mt-0.5 h-4 w-4 shrink-0 text-warning wework:text-amber-600"

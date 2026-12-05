@@ -41,10 +41,10 @@
     const edit = textAction ? resolveTextEdit(requestedElement) : null
     if (edit) target.element = edit.input
     const surface = edit?.surface ?? requestedElement
-    if (
-      approvedTarget &&
-      !sameApprovalTarget(approvedTarget, requestedElement, target.element, surface)
-    ) {
+    const approvedTargetIsCurrent = () =>
+      !approvedTarget ||
+      sameApprovalTarget(approvedTarget, requestedElement, target.element, surface)
+    if (!approvedTargetIsCurrent()) {
       return approvalTargetChangedFailure()
     }
     if (!target.summary?.coordinateTarget) {
@@ -70,6 +70,10 @@
     let risk = classifyActionRisk(action, target.element, input.text || '', preflight.summary)
     if (target.element !== requestedElement && risk.risk !== 'high') {
       risk = classifyActionRisk(action, requestedElement, input.text || '', preflight.summary)
+    }
+    if (action === 'click' && !input.options?.riskApproved && risk.risk !== 'high') {
+      const control = labelControlFor(activationLabelFor(target.element))
+      if (control) risk = classifyActionRisk(action, control, '', preflight.summary)
     }
     if (risk.risk === 'high' && !input.options?.riskApproved) {
       return approvalRequired(
@@ -102,14 +106,17 @@
 
     const before = observePage(target.element)
     if (isExpired()) return expiredFailure()
-    if (
-      approvedTarget &&
-      !sameApprovalTarget(approvedTarget, requestedElement, target.element, surface)
-    ) {
+    if (!approvedTargetIsCurrent()) {
       return approvalTargetChangedFailure()
     }
 
-    const execution = executeAction(action, target.element, input.text || '', edit)
+    const execution = executeAction(
+      action,
+      target.element,
+      input.text || '',
+      edit,
+      approvedTargetIsCurrent
+    )
     agent.lastActionAt = performance.now()
     warnings.push(...execution.warnings)
     if (!execution.ok) return failure(action, execution, startedAt, warnings, target, before)
@@ -166,55 +173,94 @@
   }
 
   function approvalTargetChangedFailure() {
-    return failure(
-      action,
-      errorResult(
+    return failure(action, approvalTargetChangedResult(), startedAt, warnings)
+  }
+
+  function approvalTargetChangedResult() {
+    return {
+      ok: false,
+      error: errorObject(
         'approval_target_changed',
         'The approved browser document or target changed.',
         'inspect'
       ),
-      startedAt,
-      warnings
-    )
+      warnings: [],
+    }
+  }
+
+  function activationLabelFor(element) {
+    const label = element.closest?.('label')
+    return label?.namespaceURI === 'http://www.w3.org/1999/xhtml' ? label : null
+  }
+
+  function labelControlFor(label) {
+    if (!label) return null
+    return nativeDomGetter(window.HTMLLabelElement.prototype, 'control')(label)
+  }
+
+  function approvalFormFor(node) {
+    const interfaceName = {
+      button: 'HTMLButtonElement',
+      fieldset: 'HTMLFieldSetElement',
+      input: 'HTMLInputElement',
+      label: 'HTMLLabelElement',
+      object: 'HTMLObjectElement',
+      output: 'HTMLOutputElement',
+      select: 'HTMLSelectElement',
+      textarea: 'HTMLTextAreaElement',
+    }[domTagName(node)]
+    const prototype = interfaceName && window[interfaceName]?.prototype
+    const getter = prototype && Object.getOwnPropertyDescriptor(prototype, 'form')?.get
+    const candidate =
+      getter && node.namespaceURI === 'http://www.w3.org/1999/xhtml'
+        ? getter.call(node)
+        : node.closest?.('form')
+    return isVisibilityElement(candidate) ? candidate : null
   }
 
   function approvalTargetSnapshot(requested, element, surface) {
+    const label = action === 'click' ? activationLabelFor(element) : null
+    const control = labelControlFor(label)
     return {
       document,
       url: location.href,
-      nodes: [requested, element, surface].map(node => {
-        const doc = domOwnerDocument(node)
-        const candidateForm = node.form || node.closest?.('form')
-        const form = isVisibilityElement(candidateForm) ? candidateForm : null
-        const role = inferRole(node)
-        return {
-          node,
-          document: doc,
-          form,
-          fingerprint: JSON.stringify([
-            doc.location?.href,
-            doc.baseURI,
-            domTagName(node),
-            role,
-            accessibleName(node, role),
-            ...[
-              'id',
-              'name',
-              'type',
-              'href',
-              'target',
-              'contenteditable',
-              'form',
-              'formaction',
-              'formmethod',
-              'formtarget',
-              'formenctype',
-              'value',
-            ].map(name => domAttribute(node, name)),
-            ...['action', 'method', 'target', 'enctype'].map(name => domAttribute(form, name)),
-          ]),
+      label,
+      control,
+      nodes: Array.from(new Set([requested, element, surface, label, control].filter(Boolean))).map(
+        node => {
+          const doc = domOwnerDocument(node)
+          const form = approvalFormFor(node)
+          const role = inferRole(node)
+          return {
+            node,
+            document: doc,
+            form,
+            fingerprint: JSON.stringify([
+              doc.location?.href,
+              doc.baseURI,
+              domTagName(node),
+              role,
+              accessibleName(node, role),
+              ...[
+                'id',
+                'name',
+                'type',
+                'href',
+                'target',
+                'contenteditable',
+                'for',
+                'form',
+                'formaction',
+                'formmethod',
+                'formtarget',
+                'formenctype',
+                'value',
+              ].map(name => domAttribute(node, name)),
+              ...['action', 'method', 'target', 'enctype'].map(name => domAttribute(form, name)),
+            ]),
+          }
         }
-      }),
+      ),
     }
   }
 
@@ -223,6 +269,9 @@
     return (
       expected.document === current.document &&
       expected.url === current.url &&
+      expected.label === current.label &&
+      expected.control === current.control &&
+      expected.nodes.length === current.nodes.length &&
       current.nodes.every((entry, index) => {
         const previous = expected.nodes[index]
         return (
@@ -580,9 +629,10 @@
     }
   }
 
-  function executeAction(actionName, element, text, edit) {
+  function executeAction(actionName, element, text, edit, approvedTargetIsCurrent) {
     if (actionName === 'click') {
       element.focus?.({ preventScroll: true })
+      if (!approvedTargetIsCurrent()) return approvalTargetChangedResult()
       const rect = rectFor(element)
       const clientX = rect.x + rect.width / 2
       const clientY = rect.y + rect.height / 2
@@ -643,6 +693,8 @@
         )
       }
       element.dispatchEvent(new MouseEventCtor('mouseup', mouseInit))
+      // Focus and pointer listeners can synchronously change the target.
+      if (!approvedTargetIsCurrent()) return approvalTargetChangedResult()
       if (typeof element.click === 'function') {
         element.click()
       } else {
@@ -706,7 +758,7 @@
     }
 
     if (actionName === 'setChecked') {
-      return setChecked(element, input.options || {})
+      return setChecked(element, input.options || {}, approvedTargetIsCurrent)
     }
 
     if (actionName === 'scrollIntoView') {
@@ -726,8 +778,8 @@
 
     const fill = actionName === 'fill'
     const written = edit
-      ? writeEditorText(element, String(text), fill)
-      : writeText(element, text, fill)
+      ? writeEditorText(element, String(text), fill, approvedTargetIsCurrent)
+      : writeText(element, text, fill, approvedTargetIsCurrent)
     return {
       ok: written.ok,
       error: written.error,
@@ -821,10 +873,11 @@
     }
   }
 
-  function setChecked(element, options) {
+  function setChecked(element, options, approvedTargetIsCurrent) {
     const desired = options.checked !== undefined ? Boolean(options.checked) : true
     if (element.checked !== desired) {
       element.focus?.({ preventScroll: true })
+      if (!approvedTargetIsCurrent()) return approvalTargetChangedResult()
       element.click()
     }
     if (element.checked !== desired) {
@@ -916,7 +969,7 @@
       : null
   }
 
-  function writeEditorText(element, text, replace) {
+  function writeEditorText(element, text, replace, approvedTargetIsCurrent) {
     const doc = domOwnerDocument(element)
     const view = doc.defaultView
     const rejected = {
@@ -927,6 +980,7 @@
     // A background guest can have an active element without matching :focus.
     const isActive = () => element.getRootNode().activeElement === element
     element.focus()
+    if (!approvedTargetIsCurrent()) return approvalTargetChangedResult()
     if (!isActive()) return rejected
 
     if (replace) {
@@ -939,6 +993,7 @@
       }
     }
 
+    if (!approvedTargetIsCurrent()) return approvalTargetChangedResult()
     if (!isActive()) return rejected
     if (!text && !replace) return { ok: true, warnings: [] }
 
@@ -956,6 +1011,7 @@
       return { ok: true, warnings: [] }
     }
 
+    if (!approvedTargetIsCurrent()) return approvalTargetChangedResult()
     if (!element.isContentEditable || !isActive()) return rejected
     const inserted = text ? doc.execCommand('insertText', false, text) : doc.execCommand('delete')
     return inserted ? { ok: true, warnings: [] } : rejected
@@ -969,8 +1025,9 @@
     return handled
   }
 
-  function writeText(element, text, replace) {
+  function writeText(element, text, replace, approvedTargetIsCurrent) {
     element.focus()
+    if (!approvedTargetIsCurrent()) return approvalTargetChangedResult()
     const oldValue = String(element.value || '')
     const nextValue = replace ? String(text) : `${oldValue}${text}`
     setNativeValue(element, nextValue)

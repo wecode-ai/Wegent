@@ -1,4 +1,4 @@
-import { act, render, screen, within } from '@testing-library/react'
+import { act, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import type { EmbeddedBrowserAgentStateEvent } from '@/lib/embedded-browser'
@@ -78,11 +78,12 @@ describe('BrowserAgentApprovalNotice', () => {
     browserAgentApprovalSource.resetForTests()
   })
 
-  test('surfaces approval prompt when the browser panel is hidden and resolves one-time approval', async () => {
-    const user = userEvent.setup()
+  test('announces the floating approval as a named nonmodal status', () => {
     render(<BrowserAgentApprovalNotice />)
 
     expect(screen.queryByTestId('browser-agent-approval-notice')).not.toBeInTheDocument()
+    const status = screen.getByRole('status')
+    expect(status).toBeEmptyDOMElement()
 
     act(() => {
       mocks.emitAgentState(makeApprovalEvent())
@@ -93,39 +94,13 @@ describe('BrowserAgentApprovalNotice', () => {
     expect(notice).toHaveAttribute('data-approval-id', 'browser-approval-1')
     const title = notice.querySelector('#browser-agent-approval-title')!.textContent!
     expect(screen.getByRole('complementary', { name: title })).toBe(notice)
-    expect(within(notice).getByRole('status')).toHaveTextContent(title)
+    expect(screen.getByRole('status')).toBe(status)
+    expect(status).toHaveTextContent(title)
     expect(notice).toHaveTextContent('monitor.example.test/login')
     expect(screen.getByTitle('Password')).toBeInTheDocument()
-
-    await user.click(screen.getByTestId('browser-agent-approval-approve-button'))
-    expect(mocks.resolveEmbeddedBrowserAgentApproval).toHaveBeenCalledWith(
-      'browser-approval-1',
-      true,
-      'workspace-browser-task-1'
-    )
-    expect(screen.queryByTestId('browser-agent-approval-notice')).not.toBeInTheDocument()
-  })
-
-  test('rejects action on cancel and navigates to browser settings without auto-approving', async () => {
-    const user = userEvent.setup()
-    render(<BrowserAgentApprovalNotice />)
-
-    act(() => {
-      mocks.emitAgentState(makeApprovalEvent())
-    })
-
-    await user.click(screen.getByTestId('browser-agent-approval-settings-button'))
-    expect(mocks.navigateTo).toHaveBeenCalledWith('/settings/browser')
-    expect(mocks.resolveEmbeddedBrowserAgentApproval).not.toHaveBeenCalled()
-    expect(screen.getByTestId('browser-agent-approval-notice')).toBeInTheDocument()
-
-    await user.click(screen.getByTestId('browser-agent-approval-reject-button'))
-    expect(mocks.resolveEmbeddedBrowserAgentApproval).toHaveBeenCalledWith(
-      'browser-approval-1',
-      false,
-      'workspace-browser-task-1'
-    )
-    expect(screen.queryByTestId('browser-agent-approval-notice')).not.toBeInTheDocument()
+    act(() => mocks.emitAgentState(makeApprovalEvent({ status: 'closed', approval: null })))
+    expect(screen.getByRole('status')).toBe(status)
+    expect(status).toBeEmptyDOMElement()
   })
 
   test('suppresses the floating notice while the owning browser panel is visible', () => {

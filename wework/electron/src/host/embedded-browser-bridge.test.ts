@@ -179,6 +179,68 @@ describe('EmbeddedBrowserBridge', () => {
     }
   )
 
+  test('reports the expired batch step so a direct retry can clear its notice', async () => {
+    const executorHome = await mkdtemp(join(tmpdir(), 'wework-browser-batch-expiry-'))
+    const browser = fakeBrowser()
+    const approvals = new BrowserAgentApprovals(() => undefined)
+    vi.mocked(browser.manager.registerAgentApproval).mockImplementation((label, action, result) =>
+      approvals.register(label, action, result)
+    )
+    // The approval decision comes from the host; exercise the result without
+    // waiting for the wall-clock approval timeout and batch budget.
+    vi.mocked(browser.manager.waitForAgentApproval).mockImplementationOnce(async () => 'expired')
+    browser.evaluate
+      .mockResolvedValueOnce({ ok: true })
+      .mockResolvedValueOnce(await capturedDomApproval())
+      .mockResolvedValueOnce({ ok: true })
+    const bridge = new EmbeddedBrowserBridge(browser.manager, executorHome)
+    bridges.push(bridge)
+    try {
+      await bridge.start()
+      const env = bridge.environment()
+      const post = (body: Record<string, unknown>) =>
+        fetch(env.WEWORK_EMBEDDED_BROWSER_BRIDGE_URL + '/browser', {
+          method: 'POST',
+          headers: {
+            authorization: 'Bearer ' + env.WEWORK_EMBEDDED_BROWSER_BRIDGE_TOKEN,
+            'content-type': 'application/json',
+          },
+          body: JSON.stringify(body),
+        }).then(response => response.json())
+      const operation = { action: 'fill', target: '#editor' }
+      await expect(
+        post({
+          action: 'batch',
+          steps: [{ action: 'inspect' }, { action: 'fill', selector: '#editor', text: 'fixture' }],
+        })
+      ).resolves.toMatchObject({
+        ok: true,
+        data: { completedSteps: 1, error: { code: 'approval_expired' } },
+      })
+      expect(browser.manager.emitAgentState).toHaveBeenLastCalledWith(
+        'workspace-browser',
+        'needs_user',
+        expect.objectContaining({ ...operation, errorCode: 'approval_expired' })
+      )
+      vi.mocked(browser.manager.emitAgentState).mockClear()
+      await expect(
+        post({ action: 'fill', selector: '#editor', text: 'fixture' })
+      ).resolves.toMatchObject({
+        ok: true,
+        data: { ok: true },
+      })
+      expect(browser.manager.emitAgentState).toHaveBeenCalledWith(
+        'workspace-browser',
+        'running',
+        expect.objectContaining({ startedOperation: operation })
+      )
+    } finally {
+      approvals.cancelLabel('workspace-browser')
+      await bridge.stop()
+      await rm(executorHome, { recursive: true, force: true })
+    }
+  })
+
   test('cancels pending authorization when the original HTTP request disconnects', async () => {
     const executorHome = await mkdtemp(join(tmpdir(), 'wework-browser-bridge-'))
     const browser = fakeBrowser()

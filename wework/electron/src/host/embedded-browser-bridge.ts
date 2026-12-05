@@ -29,7 +29,11 @@ import {
   type ApprovedUploadFile,
   type ApprovedUploadSnapshot,
 } from './browser-approved-uploads.js'
-import { runEmbeddedBrowserBatch } from './embedded-browser-batch.js'
+import {
+  BATCH_FAILED_STEP,
+  runEmbeddedBrowserBatch,
+  type EmbeddedBrowserBatchResult,
+} from './embedded-browser-batch.js'
 import { loadBrowserRuntimeScript } from './browser-runtime-scripts.js'
 import { BrowserMutationLeaseManager } from './embedded-browser-mutation-lease.js'
 
@@ -276,9 +280,18 @@ export class EmbeddedBrowserBridge {
         const errorCode = typeof error?.code === 'string' ? error.code : null
         const nextStatus = object?.ok === false ? 'needs_user' : 'idle'
         if (nextStatus !== 'idle' || remaining === 0) {
-          this.browser.emitAgentState(label, nextStatus, {
-            action,
-            target,
+          const failedStep =
+            action === 'batch' && errorCode === 'approval_expired'
+              ? (object as EmbeddedBrowserBatchResult | null)?.[BATCH_FAILED_STEP]
+              : undefined
+          const failedRequest = failedStep ? request.steps?.[failedStep.index] : undefined
+          const resultLabel = failedStep?.label ?? label
+          if (resultLabel !== label && remaining === 0) {
+            this.browser.emitAgentState(label, 'idle', { action, target })
+          }
+          this.browser.emitAgentState(resultLabel, nextStatus, {
+            action: failedStep?.action ?? action,
+            target: failedRequest ? actionTarget(failedRequest) : target,
             message: typeof error?.message === 'string' ? error.message : null,
             errorCode,
           })

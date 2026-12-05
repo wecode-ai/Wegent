@@ -671,6 +671,7 @@
     const wanted = text.replace(/[\t\n\f\r ]+/g, '')
     if (!wanted) return true
     const fragments = []
+    let hasContextualText = false
     for (const part of parts) {
       if (part.blocked) continue
       const value = part.value.replace(/[\t\n\f\r ]+/g, '')
@@ -678,11 +679,19 @@
       // Capitalization can be resolved only against Chromium's actual
       // rendered characters. Keep those cases on the exact alignment path.
       if (part.raw && part.transform.includes('capitalize')) return true
+      // Pseudo-elements such as ::first-letter can transform raw text even
+      // when the parent has no text-transform. This is only a prefilter:
+      // the final match still uses Chromium's exact rendered string and layout.
+      hasContextualText ||= part.raw === true
       fragments.push(value)
     }
     // Any successful exact match must also appear in the visible text with
     // collapsible whitespace and suppressed contributions removed.
-    return fragments.join('').includes(wanted)
+    const visible = fragments.join('')
+    return (
+      visible.includes(wanted) ||
+      (hasContextualText && visible.toUpperCase().includes(wanted.toUpperCase()))
+    )
   }
 
   function renderedTextValue(value, transform, locale) {
@@ -692,7 +701,6 @@
   }
 
   function renderedPartSpan(rendered, offset, part, value) {
-    const transform = part.transform || ''
     const first = value.search(/[^\t\n\f\r ]/)
     if (first < 0) {
       if (!part.raw && rendered.startsWith(value, offset)) {
@@ -711,17 +719,27 @@
       return { start: nativeStart, end: nativeStart + value.length }
     }
     const start = first === 0 ? contentStart : offset
-    for (let index = 0; index < value.length; index++) {
-      if (textWhitespace.test(value[index])) continue
+    // V8's read-only evaluator rejects the string iterator used by for-of.
+    for (let index = 0; index < value.length; ) {
+      const character = String.fromCodePoint(value.codePointAt(index))
+      index += character.length
+      if (textWhitespace.test(character)) continue
       offset = skipTextWhitespace(rendered, offset)
-      const actual = rendered[offset++]
-      if (
-        value[index] !== actual &&
-        (!actual ||
-          !transform.includes('capitalize') ||
-          textCase(value[index], true, part.locale) !== textCase(actual, true, part.locale))
-      ) {
-        return null
+      if (rendered.startsWith(character, offset)) {
+        offset += character.length
+        continue
+      }
+      if (!part.raw || offset >= rendered.length) return null
+      const upper = textCase(character, true, part.locale)
+      const lower = textCase(character, false, part.locale)
+      if (rendered.startsWith(upper, offset)) {
+        offset += upper.length
+      } else if (rendered.startsWith(lower, offset)) {
+        offset += lower.length
+      } else {
+        const actual = String.fromCodePoint(rendered.codePointAt(offset))
+        if (textCase(actual, true, part.locale) !== upper) return null
+        offset += actual.length
       }
     }
     if (part.blocked && textWhitespace.test(value[value.length - 1])) {

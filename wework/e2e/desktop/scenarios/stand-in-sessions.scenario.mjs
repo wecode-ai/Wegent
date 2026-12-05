@@ -144,14 +144,26 @@ export function createDesktopScenario({
     await rm(join(oldPlugin, SKILL_REVISION_FILE))
     const browserSkill = join(oldPlugin, 'skills', 'browser', 'SKILL.md')
     await writeFile(browserSkill, `${await readFile(browserSkill, 'utf8')}\n${OLD_SKILL_SAMPLE}\n`)
-    const result = await requestExecutor(
-      control,
-      'runtime.codex.plugin.sync_bundled',
-      {
-        pluginName: 'wework-runtime',
-        marketplacePath: manifest,
+    // A completed conversation can still have an independent native reply
+    // prediction running. The idle-only synchronization defers without writing.
+    const result = await storyUntil(
+      () =>
+        requestExecutor(
+          control,
+          'runtime.codex.plugin.sync_bundled',
+          { pluginName: 'wework-runtime', marketplacePath: manifest },
+          uiTimeoutMs
+        ),
+      value => {
+        if (value.status === 'deferred') {
+          assert.equal(value.updated, false)
+          return false
+        }
+        assert.equal(value.status, 'ready')
+        return true
       },
-      uiTimeoutMs
+      uiTimeoutMs,
+      'The legacy runtime fixture was not synchronized after native turns settled'
     )
     assert.deepEqual(result, { status: 'ready', updated: true })
   }

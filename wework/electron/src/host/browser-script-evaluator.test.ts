@@ -19,7 +19,7 @@ test('negative text waits avoid layout and rendered-text reads proportional to h
   const rendered = script.replace('__WEWORK_WAIT_INPUT__', () =>
     JSON.stringify({ waitId: 'negative-text', options: { condition: { textVisible: needle } } })
   )
-  const probe = (count: number, visibleCount = 0) => {
+  const probe = (count: number, visibleCount = 0, compositeVisible = false) => {
     let styleReads = 0
     let textReads = 0
     let layoutReads = 0
@@ -82,7 +82,18 @@ test('negative text waits avoid layout and rendered-text reads proportional to h
     const panel = element('DIV', body, '', '0')
     const hidden = Array.from({ length: count }, () => element('P', panel, needle))
     const popup = element('DIV', panel, 'Unrelated popup content')
-    const visible = Array.from({ length: visibleCount }, () => element('P', body, 'Unrelated text'))
+    const visible = Array.from({ length: visibleCount }, () => {
+      if (!compositeVisible) return element('P', body, 'Unrelated text')
+      const paragraph = element('P', body, 'Unrelated ')
+      const emphasis = element('STRONG', paragraph, 'text')
+      Object.assign(paragraph, {
+        children: [emphasis],
+        childNodes: [paragraph.firstChild, emphasis],
+        innerText: 'Unrelated text',
+        textContent: 'Unrelated text',
+      })
+      return paragraph
+    })
     popup.getAttribute = (name: string) => (name === 'popover' ? 'manual' : null)
     root.querySelectorAll = () => [popup]
     setChildren(panel, [...hidden, popup])
@@ -105,6 +116,9 @@ test('negative text waits avoid layout and rendered-text reads proportional to h
   expect(small.styleReads).toBeLessThan(20)
   expect(small.textReads).toBeLessThanOrEqual(3)
   expect(probe(16, 256).layoutReads).toBe(probe(16, 16).layoutReads)
+  const composed = probe(16, 256, true)
+  expect(composed.textReads).toBe(probe(16, 256).textReads)
+  expect(composed.layoutReads).toBe(probe(16, 16, true).layoutReads)
 })
 
 test('read-only diagnostics use the engine side-effect check and never retry without it', async () => {
@@ -256,15 +270,36 @@ test('retains the approval target and executes it with the native evaluation dea
   const contents = new FakeWebContents()
   const session = new InspectorSession()
   session.connect()
+  let cancelRestoredTarget: (() => void) | undefined
   contents.debugger.isAttached.mockReturnValue(true)
   contents.debugger.sendCommand.mockImplementation(
     (method, params) =>
       new Promise((resolve, reject) => {
-        session.post(method, params, (error, result) => (error ? reject(error) : resolve(result)))
+        session.post(method, params, (error, result) => {
+          if (error) {
+            reject(error)
+            return
+          }
+          if (
+            method === 'Runtime.callFunctionOn' &&
+            params.returnByValue === false &&
+            result?.result?.objectId &&
+            cancelRestoredTarget
+          ) {
+            const cancel = cancelRestoredTarget
+            cancelRestoredTarget = undefined
+            cancel()
+          }
+          resolve(result)
+        })
       })
   )
   const evaluator = new BrowserScriptEvaluator(contents as unknown as WebContents)
+  const previousConsoleVariable = Object.getOwnPropertyDescriptor(globalThis, '$_')
+  Object.defineProperty(globalThis, '$_', { value: 'page library value', configurable: true })
   try {
+    const before = await contents.debugger.sendCommand('Runtime.globalLexicalScopeNames', {})
+    const existingBindings = new Set<string>(before.names)
     const captured = (await evaluator.evaluate(
       ';(() => ({ ok:false, error:{code:"approval_required"}, approvalTarget:{name:"original"} }))()',
       { awaitPromise: false, captureDomApproval: true, timeoutMs: 1_000 }
@@ -282,14 +317,45 @@ test('retains the approval target and executes it with the native evaluation dea
         })
       ).resolves.toBe('original')
       const replay = contents.debugger.sendCommand.mock.calls.find(
-        ([method, params]) => method === 'Runtime.evaluate' && params.includeCommandLineAPI === true
+        ([method, params]) =>
+          method === 'Runtime.evaluate' &&
+          params.expression.includes('__WEWORK_APPROVED_DOM_TARGET__')
       )
       expect(replay?.[1].timeout).toBeGreaterThan(0)
       expect(replay?.[1].timeout).toBeLessThanOrEqual(1_000)
+      expect(await evaluator.evaluate('$_')).toBe('page library value')
     } finally {
       target?.release()
     }
+    const capturedAgain = (await evaluator.evaluate(
+      '(() => ({ok:false,error:{code:"approval_required"},approvalTarget:{name:"next"}}))()',
+      { awaitPromise: false, captureDomApproval: true, timeoutMs: 1_000 }
+    )) as Record<string, unknown>
+    const cancelled = takeDomApprovalTarget(capturedAgain)!
+    const controller = new AbortController()
+    cancelRestoredTarget = () => {
+      controller.abort()
+      cancelled.release()
+    }
+    try {
+      await expect(
+        evaluator.evaluate('(() => __WEWORK_APPROVED_DOM_TARGET__.name)()', {
+          awaitPromise: false,
+          approvedDomTarget: cancelled,
+          timeoutMs: 1_000,
+          signal: controller.signal,
+        })
+      ).rejects.toThrow('Browser operation cancelled')
+      const { names } = await contents.debugger.sendCommand('Runtime.globalLexicalScopeNames', {})
+      const bindings = names.filter((name: string) => !existingBindings.has(name))
+      expect(bindings).toHaveLength(1)
+      expect(await evaluator.evaluate(`${bindings[0]} === null`)).toBe(true)
+    } finally {
+      cancelled.release()
+    }
   } finally {
+    if (previousConsoleVariable) Object.defineProperty(globalThis, '$_', previousConsoleVariable)
+    else Reflect.deleteProperty(globalThis, '$_')
     session.disconnect()
   }
 })
