@@ -648,6 +648,18 @@ export function createDesktopScenario({
       await openStoryPrimary(control)
       await bundledRuntime(control)
       await readRuntimeSkillInConversation(control, editor, 'after', current.threadId)
+      // The skill checks add turns, so navigate to the now-virtualized follow-up.
+      const previews = `${CHAT} [data-testid="message-turn-navigation-preview"]`
+      await control.command('waitFor', previews, { text: FOLLOWUP, timeoutMs: uiTimeoutMs })
+      const followupIndex = await control.command('getAttribute', previews, {
+        text: FOLLOWUP,
+        value: 'data-turn-index',
+      })
+      assert.match(followupIndex, /^\d+$/)
+      await control.command(
+        'clickWhenEnabled',
+        `${CHAT} [data-testid="message-turn-navigation-marker"][data-turn-index="${followupIndex}"]`
+      )
       await control.command('waitFor', `${CHAT} [data-testid="message-assistant"]`, {
         text: '后续消息仍在第二段',
         timeoutMs: modelResponseTimeoutMs,

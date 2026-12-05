@@ -688,10 +688,31 @@
     // Any successful exact match must also appear in the visible text with
     // collapsible whitespace and suppressed contributions removed.
     const visible = fragments.join('')
-    return (
-      visible.includes(wanted) ||
-      (hasContextualText && visible.toUpperCase().includes(wanted.toUpperCase()))
+    if (visible.includes(wanted)) return true
+    if (!hasContextualText) return false
+    const upper = visible.toUpperCase()
+    const wantedUpper = wanted.toUpperCase()
+    if (upper.includes(wantedUpper)) return true
+    // Dotted I and its combining dot may change during locale casing. Keep
+    // other accents in the prefilter so unrelated hidden text stays cheap.
+    const withoutDot = value => value.replace(/İ/g, 'I').replace(/\u0307/g, '')
+    if (
+      (/[İ\u0307]/.test(upper) || /[İ\u0307]/.test(wantedUpper)) &&
+      withoutDot(upper).includes(withoutDot(wantedUpper))
     )
+      return true
+    // Other locale-specific casing can make the approximate comparison
+    // inconclusive; only these raw fragments need exact rendered alignment.
+    return parts.some(part => {
+      if (part.blocked || !part.raw || !part.locale || !/[^\x00-\x7f]/.test(part.value))
+        return false
+      const fold = value => withoutDot(value.toUpperCase())
+      const value = fold(part.value)
+      return (
+        fold(textCase(part.value, true, part.locale)) !== value ||
+        fold(textCase(part.value, false, part.locale)) !== value
+      )
+    })
   }
 
   function renderedTextValue(value, transform, locale) {

@@ -36,6 +36,7 @@ import {
 } from './embedded-browser-batch.js'
 import { loadBrowserRuntimeScript } from './browser-runtime-scripts.js'
 import { BrowserMutationLeaseManager } from './embedded-browser-mutation-lease.js'
+import { BROWSER_OPERATION_DEADLINE, withTimeout } from './browser-operation-timeout.js'
 
 const RUNTIME_FILE = 'embedded-browser-bridge.json'
 const DEFAULT_LABEL = 'workspace-browser'
@@ -318,7 +319,8 @@ export class EmbeddedBrowserBridge {
     baseLabel: string,
     label: string,
     request: BrowserBridgeRequest,
-    signal: AbortSignal
+    signal: AbortSignal,
+    deadline?: number
   ): Promise<unknown> {
     const mutating = isMutatingAction(request.action)
     if (mutating && (await this.readFullControlEnabled(signal, request.timeoutMs))) {
@@ -362,10 +364,17 @@ export class EmbeddedBrowserBridge {
         )
       }
       const source = response.approval as { pageUrl?: string; pageTitle?: string } | undefined
-      const approval = this.browser.registerAgentApproval(label, request.action, response, {
-        pageUrl: pendingTarget?.kind === 'dom' ? source?.pageUrl : page?.url,
-        pageTitle: pendingTarget?.kind === 'dom' ? source?.pageTitle : page?.title,
-      })
+      if (signal.aborted) throw new Error('Browser operation cancelled')
+      const approval = this.browser.registerAgentApproval(
+        label,
+        request.action,
+        response,
+        {
+          pageUrl: pendingTarget?.kind === 'dom' ? source?.pageUrl : page?.url,
+          pageTitle: pendingTarget?.kind === 'dom' ? source?.pageTitle : page?.title,
+        },
+        deadline
+      )
       if (!approval) return result
       const decision = this.browser.waitForAgentApproval(label, approval.approvalId, signal)
       this.browser.emitAgentState(label, 'needs_user', {
@@ -373,8 +382,12 @@ export class EmbeddedBrowserBridge {
         errorCode: 'approval_required',
       })
       const outcome = await decision
+      if (outcome === 'approved' && signal.reason === BROWSER_OPERATION_DEADLINE) {
+        throw new Error('Browser operation deadline elapsed after approval')
+      }
       if (outcome !== 'approved' || signal.aborted) {
-        const code = signal.aborted ? 'cancelled' : outcome
+        const code =
+          signal.aborted && signal.reason !== BROWSER_OPERATION_DEADLINE ? 'cancelled' : outcome
         return {
           ...response,
           approval: null,
@@ -384,6 +397,10 @@ export class EmbeddedBrowserBridge {
             recoverable: false,
           },
         }
+      }
+      const remaining = deadline === undefined ? undefined : Math.ceil(deadline - performance.now())
+      if (remaining !== undefined && remaining <= 0) {
+        throw new Error('Browser operation deadline elapsed after approval')
       }
       if (this.browser.isAgentControlPaused(label)) return agentControlPausedResult(request.action)
       if (
@@ -402,7 +419,11 @@ export class EmbeddedBrowserBridge {
       return await this.dispatchAction(
         baseLabel,
         label,
-        { ...request, options: { ...request.options, riskApproved: true } },
+        {
+          ...request,
+          ...(remaining !== undefined ? { timeoutMs: remaining } : {}),
+          options: { ...request.options, riskApproved: true },
+        },
         signal,
         true,
         pendingTarget
@@ -942,13 +963,14 @@ export class EmbeddedBrowserBridge {
         isAgentControlPaused: targetLabel => this.browser.isAgentControlPaused(targetLabel),
         withBrowserSession: (targetLabel, operation) =>
           this.withBrowserSession(targetLabel, operation),
-        dispatchWithApproval: (targetBase, targetLabel, stepRequest, stepSignal) =>
-          this.dispatchWithApproval(
-            targetBase,
-            targetLabel,
-            stepRequest as BrowserBridgeRequest,
-            stepSignal
-          ),
+        dispatchWithApproval: (targetBase, targetLabel, stepRequest, stepSignal, deadline) => {
+          const request = stepRequest as BrowserBridgeRequest
+          this.browser.emitAgentStepStarted(targetLabel, {
+            action: request.action,
+            target: actionTarget(request),
+          })
+          return this.dispatchWithApproval(targetBase, targetLabel, request, stepSignal, deadline)
+        },
         waitForSettle: (targetLabel, timeoutMs, quietMs, stepSignal) =>
           this.waitForBatchSettle(targetLabel, timeoutMs, quietMs, stepSignal),
         dispatchInspect: (
@@ -1944,30 +1966,6 @@ async function waitFor(
     })
   }
   throw new Error('Timed out waiting for embedded browser')
-}
-
-function withTimeout<T>(
-  promise: Promise<T>,
-  timeoutMs: number,
-  message: string,
-  signal?: AbortSignal
-): Promise<T> {
-  let timer: NodeJS.Timeout | undefined
-  let abort: (() => void) | undefined
-  return Promise.race([
-    promise,
-    new Promise<never>((_resolve, reject) => {
-      timer = setTimeout(() => reject(new Error(message)), timeoutMs)
-      if (signal) {
-        abort = () => reject(new Error('Browser operation cancelled'))
-        signal.addEventListener('abort', abort, { once: true })
-        if (signal.aborted) abort()
-      }
-    }),
-  ]).finally(() => {
-    if (timer) clearTimeout(timer)
-    if (abort) signal?.removeEventListener('abort', abort)
-  })
 }
 
 function errorMessage(error: unknown): string {

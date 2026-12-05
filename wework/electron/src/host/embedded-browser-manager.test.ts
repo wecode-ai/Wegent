@@ -212,6 +212,33 @@ describe('EmbeddedBrowserManager lifecycle', () => {
     }
   })
 
+  test('emits a batch retry start only for the expired operation', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'wework-browser-approval-retry-'))
+    const events: BrowserHostEvent[] = []
+    const manager = new EmbeddedBrowserManager(directory, event => events.push(event))
+    const label = 'workspace-browser'
+    const operation = { action: 'fill', target: '#editor' }
+    try {
+      manager.emitAgentState(label, 'needs_user', { ...operation, errorCode: 'approval_expired' })
+      manager.emitAgentState(label, 'running', { action: 'batch', target: null })
+      const count = events.length
+      manager.emitAgentStepStarted(label, { action: 'inspect', target: '#editor' })
+      manager.emitAgentStepStarted(label, { action: 'fill', target: '#other' })
+      expect(events).toHaveLength(count)
+      manager.emitAgentStepStarted(label, operation)
+      expect(events.at(-1)?.payload).toMatchObject({
+        label,
+        status: 'running',
+        startedOperation: operation,
+      })
+      expect(events).toHaveLength(count + 1)
+      manager.emitAgentStepStarted(label, operation)
+      expect(events).toHaveLength(count + 1)
+    } finally {
+      await rm(directory, { recursive: true, force: true })
+    }
+  })
+
   test('does not display or consume expired browser approvals', async () => {
     const directory = await mkdtemp(join(tmpdir(), 'wework-browser-approval-'))
     const events: BrowserHostEvent[] = []

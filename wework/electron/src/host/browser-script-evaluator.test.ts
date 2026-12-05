@@ -1,7 +1,7 @@
 import { Session as InspectorSession } from 'node:inspector'
 import { runInNewContext } from 'node:vm'
 import type { WebContents } from 'electron'
-import { expect, test } from 'vitest'
+import { expect, test, vi } from 'vitest'
 import { FakeWebContents } from '../../test-fixtures/embedded-browser.js'
 import {
   FixtureDomElement,
@@ -15,11 +15,16 @@ import { loadBrowserRuntimeScript } from './browser-runtime-scripts.js'
 
 test('negative text waits avoid layout and rendered-text reads proportional to hidden siblings', async () => {
   const script = await loadBrowserRuntimeScript('embedded_browser_wait.js')
-  const needle = 'Hidden needle text'
-  const rendered = script.replace('__WEWORK_WAIT_INPUT__', () =>
-    JSON.stringify({ waitId: 'negative-text', options: { condition: { textVisible: needle } } })
-  )
-  const probe = (count: number, visibleCount = 0, compositeVisible = false) => {
+  const probe = (
+    count: number,
+    visibleCount = 0,
+    compositeVisible = false,
+    needle = 'Hidden needle text',
+    visiblePrefix = 'Unrelated '
+  ) => {
+    const rendered = script.replace('__WEWORK_WAIT_INPUT__', () =>
+      JSON.stringify({ waitId: 'negative-text', options: { condition: { textVisible: needle } } })
+    )
     let styleReads = 0
     let textReads = 0
     let layoutReads = 0
@@ -83,14 +88,14 @@ test('negative text waits avoid layout and rendered-text reads proportional to h
     const hidden = Array.from({ length: count }, () => element('P', panel, needle))
     const popup = element('DIV', panel, 'Unrelated popup content')
     const visible = Array.from({ length: visibleCount }, () => {
-      if (!compositeVisible) return element('P', body, 'Unrelated text')
-      const paragraph = element('P', body, 'Unrelated ')
+      if (!compositeVisible) return element('P', body, `${visiblePrefix}text`)
+      const paragraph = element('P', body, visiblePrefix)
       const emphasis = element('STRONG', paragraph, 'text')
       Object.assign(paragraph, {
         children: [emphasis],
         childNodes: [paragraph.firstChild, emphasis],
-        innerText: 'Unrelated text',
-        textContent: 'Unrelated text',
+        innerText: `${visiblePrefix}text`,
+        textContent: `${visiblePrefix}text`,
       })
       return paragraph
     })
@@ -113,6 +118,9 @@ test('negative text waits avoid layout and rendered-text reads proportional to h
   }
   const small = probe(16)
   expect(probe(256)).toEqual(small)
+  expect(probe(256, 1, true, 'Cafe text', 'Café ')).toEqual(
+    probe(16, 1, true, 'Cafe text', 'Café ')
+  )
   expect(small.styleReads).toBeLessThan(20)
   expect(small.textReads).toBeLessThanOrEqual(3)
   expect(probe(16, 256).layoutReads).toBe(probe(16, 16).layoutReads)
@@ -282,8 +290,7 @@ test('retains the approval target and executes it with the native evaluation dea
           }
           if (
             method === 'Runtime.callFunctionOn' &&
-            params.returnByValue === false &&
-            result?.result?.objectId &&
+            result?.result?.value === true &&
             cancelRestoredTarget
           ) {
             const cancel = cancelRestoredTarget
@@ -349,7 +356,7 @@ test('retains the approval target and executes it with the native evaluation dea
       const { names } = await contents.debugger.sendCommand('Runtime.globalLexicalScopeNames', {})
       const bindings = names.filter((name: string) => !existingBindings.has(name))
       expect(bindings).toHaveLength(1)
-      expect(await evaluator.evaluate(`${bindings[0]} === null`)).toBe(true)
+      expect(await evaluator.evaluate(`${bindings[0]}.target === null`)).toBe(true)
     } finally {
       cancelled.release()
     }
@@ -359,6 +366,92 @@ test('retains the approval target and executes it with the native evaluation dea
     session.disconnect()
   }
 })
+
+test.each(['restore', 'cleanup'] as const)(
+  'releases approved action tracking when the debugger %s reply stalls',
+  async stalled => {
+    const contents = new FakeWebContents()
+    const session = new InspectorSession()
+    session.connect()
+    contents.debugger.isAttached.mockReturnValue(true)
+    const controller = new AbortController()
+    let heldReply: (() => void) | undefined
+    let markHeld!: () => void
+    const held = new Promise<void>(resolve => {
+      markHeld = resolve
+    })
+    const marker = '__weworkEvaluatorDeadlineTest'
+    contents.debugger.sendCommand.mockImplementation(
+      (method, params) =>
+        new Promise((resolve, reject) => {
+          session.post(method, params, (error, result) => {
+            if (error) return reject(error)
+            const restored = method === 'Runtime.callFunctionOn' && result?.result?.value === true
+            if (!heldReply && stalled === 'cleanup' && restored) controller.abort()
+            const cleanup =
+              method === 'Runtime.evaluate' &&
+              params.expression.startsWith('if (typeof __weworkApproval_')
+            if (!heldReply && (stalled === 'restore' ? restored : cleanup)) {
+              heldReply = () => resolve(result)
+              markHeld()
+              return
+            }
+            resolve(result)
+          })
+        })
+    )
+    const evaluator = new BrowserScriptEvaluator(contents as unknown as WebContents)
+    const capture = async (name: string) =>
+      takeDomApprovalTarget(
+        (await evaluator.evaluate(
+          `({ok:false,error:{code:'approval_required'},approvalTarget:{name:${JSON.stringify(name)}}})`,
+          { awaitPromise: false, captureDomApproval: true, timeoutMs: 1_000 }
+        )) as Record<string, unknown>
+      )!
+    const expression = `globalThis.${marker} = __WEWORK_APPROVED_DOM_TARGET__.name`
+    const first = await capture('first')
+    try {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] })
+      const rejected = expect(
+        evaluator.evaluate(expression, {
+          awaitPromise: false,
+          approvedDomTarget: first,
+          timeoutMs: 100,
+          signal: controller.signal,
+        })
+      ).rejects.toThrow(stalled === 'restore' ? 'Timed out' : 'Browser operation cancelled')
+      await held
+      await vi.advanceTimersByTimeAsync(101)
+      await rejected
+      await expect(evaluator.afterActions(async () => 'ready')).resolves.toBe('ready')
+      expect(Reflect.get(globalThis, marker)).toBeUndefined()
+      first.release()
+      vi.useRealTimers()
+
+      const next = await capture('next')
+      try {
+        await expect(
+          evaluator.evaluate(expression, {
+            awaitPromise: false,
+            approvedDomTarget: next,
+            timeoutMs: 1_000,
+          })
+        ).resolves.toBe('next')
+        heldReply?.()
+        await Promise.resolve()
+        expect(Reflect.get(globalThis, marker)).toBe('next')
+      } finally {
+        next.release()
+      }
+    } finally {
+      heldReply?.()
+      first.release()
+      vi.useRealTimers()
+      Reflect.deleteProperty(globalThis, marker)
+      session.disconnect()
+    }
+  }
+)
 
 test('embedded_browser_wait.js guarded probe passes V8 throwOnSideEffect read-only check', async () => {
   // Node's C++ performance.now() is not Blink-whitelisted; replace only the clock call.

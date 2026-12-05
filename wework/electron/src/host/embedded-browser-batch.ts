@@ -1,4 +1,5 @@
 import { setTimeout as delay } from 'node:timers/promises'
+import { BROWSER_OPERATION_DEADLINE } from './browser-operation-timeout.js'
 
 export interface EmbeddedBrowserBatchStepRequest {
   action: string
@@ -33,7 +34,8 @@ export interface EmbeddedBrowserBatchHost {
     baseLabel: string,
     label: string,
     request: EmbeddedBrowserBatchStepRequest,
-    signal: AbortSignal
+    signal: AbortSignal,
+    deadline: number
   ): Promise<unknown>
   waitForSettle?(
     label: string,
@@ -263,7 +265,7 @@ export async function runEmbeddedBrowserBatch(
   }
   const batchTimer = setTimeout(() => {
     timedOut = true
-    batchController.abort()
+    batchController.abort(BROWSER_OPERATION_DEADLINE)
   }, batchBudgetMs)
   const results: BatchStepRecord[] = []
   const recordStepTimeout = (index: number, action: string, detail: string) => {
@@ -347,10 +349,10 @@ export async function runEmbeddedBrowserBatch(
           targetWaitMs > 0 ? Math.min(stepDeadline, stepStartedAt + targetWaitMs) : 0
         let stepTimedOut = false
         const stepController = hasExplicitStepTimeout ? new AbortController() : null
-        const onBatchAbortStep = () => stepController?.abort()
+        const onBatchAbortStep = () => stepController?.abort(batchController.signal.reason)
         if (stepController) {
           if (batchController.signal.aborted) {
-            stepController.abort()
+            onBatchAbortStep()
           } else {
             batchController.signal.addEventListener('abort', onBatchAbortStep, { once: true })
           }
@@ -358,7 +360,7 @@ export async function runEmbeddedBrowserBatch(
         const stepTimer = stepController
           ? setTimeout(() => {
               stepTimedOut = true
-              stepController.abort()
+              stepController.abort(BROWSER_OPERATION_DEADLINE)
             }, stepBudgetMs)
           : null
         const stepSignal = stepController ? stepController.signal : batchController.signal
@@ -431,7 +433,8 @@ export async function runEmbeddedBrowserBatch(
                 baseLabel,
                 targetLabel,
                 stepRequest,
-                stepSignal
+                stepSignal,
+                stepDeadline
               )
             } catch (error) {
               if (signal.aborted) throw error
@@ -460,23 +463,24 @@ export async function runEmbeddedBrowserBatch(
                 error: failureError,
               })
             }
-            if (isBatchTimedOut() && !signal.aborted) {
+            if (signal.aborted) throw new Error('Browser operation cancelled')
+            stepObject =
+              stepResult && typeof stepResult === 'object' && !Array.isArray(stepResult)
+                ? (stepResult as Record<string, unknown>)
+                : null
+            const code = stepErrorCode(stepObject)
+            if (isBatchTimedOut() && code !== 'approval_expired') {
               return recordStepTimeout(
                 index,
                 action,
                 `Embedded browser batch exceeded its ${batchBudgetMs}ms execution budget during step ${index} (${action}); the step may already have taken effect.`
               )
             }
-            if ((stepTimedOut || remainingStepMs() <= 0) && !signal.aborted) {
+            if ((stepTimedOut || remainingStepMs() <= 0) && code !== 'approval_expired') {
               return buildStepTimeoutFailure()
             }
-            stepObject =
-              stepResult && typeof stepResult === 'object' && !Array.isArray(stepResult)
-                ? (stepResult as Record<string, unknown>)
-                : null
             stepOk = stepObject?.ok !== false
             if (stepOk) break
-            const code = stepErrorCode(stepObject)
             const retryWindowLeft = Math.floor(
               Math.min(retryDeadline, stepDeadline) - performance.now()
             )

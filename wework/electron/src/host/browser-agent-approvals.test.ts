@@ -32,20 +32,34 @@ describe('BrowserAgentApprovals', () => {
     }
   )
 
-  test('expires a pending operation without a second tool invocation', async () => {
-    vi.useFakeTimers()
-    const changed = vi.fn()
-    const approvals = new BrowserAgentApprovals(changed)
-    const approval = approvals.register('browser', 'fill', {
-      error: { code: 'approval_required' },
-    })!
-    const result = approvals.wait('browser', approval.approvalId, new AbortController().signal)
-    await vi.advanceTimersByTimeAsync(BROWSER_APPROVAL_TIMEOUT_MS)
-    await expect(result).resolves.toBe('expired')
-    expect(approvals.latest('browser')).toBeNull()
-    expect(changed).toHaveBeenCalledWith('browser')
-    expect(vi.getTimerCount()).toBe(0)
-  })
+  test.each([undefined, 100])(
+    'expires a pending operation within its deadline (%s)',
+    async budget => {
+      vi.useFakeTimers({ toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout'] })
+      const changed = vi.fn()
+      const approvals = new BrowserAgentApprovals(changed)
+      const createdAt = Date.now()
+      const approval = approvals.register(
+        'browser',
+        'fill',
+        { error: { code: 'approval_required' } },
+        undefined,
+        budget === undefined ? undefined : performance.now() + budget
+      )!
+      const timeoutMs = budget ?? BROWSER_APPROVAL_TIMEOUT_MS
+      expect(approval.expiresAtUnixMs).toBe(createdAt + timeoutMs)
+      expect(approvals.activeByLabel().get('browser')).toEqual({
+        approval,
+        createdAtUnixMs: createdAt,
+      })
+      const result = approvals.wait('browser', approval.approvalId, new AbortController().signal)
+      await vi.advanceTimersByTimeAsync(timeoutMs)
+      await expect(result).resolves.toBe('expired')
+      expect(approvals.latest('browser')).toBeNull()
+      expect(changed).toHaveBeenCalledWith('browser')
+      expect(vi.getTimerCount()).toBe(0)
+    }
+  )
 
   test('cancels and clears the original approval when its request disconnects', async () => {
     vi.useFakeTimers()

@@ -41,9 +41,20 @@
     const edit = textAction ? resolveTextEdit(requestedElement) : null
     if (edit) target.element = edit.input
     const surface = edit?.surface ?? requestedElement
-    const approvedTargetIsCurrent = () =>
-      !approvedTarget ||
-      sameApprovalTarget(approvedTarget, requestedElement, target.element, surface)
+    let selection
+    const approvedTargetIsCurrent = () => {
+      if (!approvedTarget) return true
+      if (action === 'select' && domTagName(target.element) === 'select') {
+        selection = resolveSelection(target.element, input.options || {}, input.text)
+      }
+      return sameApprovalTarget(
+        approvedTarget,
+        requestedElement,
+        target.element,
+        surface,
+        selection
+      )
+    }
     if (!approvedTargetIsCurrent()) {
       return approvalTargetChangedFailure()
     }
@@ -115,7 +126,8 @@
       target.element,
       input.text || '',
       edit,
-      approvedTargetIsCurrent
+      approvedTargetIsCurrent,
+      selection
     )
     agent.lastActionAt = performance.now()
     warnings.push(...execution.warnings)
@@ -190,7 +202,12 @@
 
   function activationLabelFor(element) {
     const label = element.closest?.('label')
-    return label?.namespaceURI === 'http://www.w3.org/1999/xhtml' ? label : null
+    if (label?.namespaceURI !== 'http://www.w3.org/1999/xhtml') return null
+    // Native label activation ignores interactive descendants and their children.
+    const interactive = element.closest?.(
+      'a[href], audio[controls], button, details, embed, iframe, img[usemap], input:not([type="hidden" i]), select, textarea, video[controls]'
+    )
+    return interactive && label.contains(interactive) ? null : label
   }
 
   function labelControlFor(label) {
@@ -218,7 +235,7 @@
     return isVisibilityElement(candidate) ? candidate : null
   }
 
-  function approvalTargetSnapshot(requested, element, surface) {
+  function approvalTargetSnapshot(requested, element, surface, selection) {
     const label = action === 'click' ? activationLabelFor(element) : null
     const control = labelControlFor(label)
     return {
@@ -226,6 +243,12 @@
       url: location.href,
       label,
       control,
+      selection:
+        action === 'select' && domTagName(element) === 'select'
+          ? selectionSnapshot(
+              selection ?? resolveSelection(element, input.options || {}, input.text)
+            )
+          : null,
       nodes: Array.from(new Set([requested, element, surface, label, control].filter(Boolean))).map(
         node => {
           const doc = domOwnerDocument(node)
@@ -264,13 +287,14 @@
     }
   }
 
-  function sameApprovalTarget(expected, requested, element, surface) {
-    const current = approvalTargetSnapshot(requested, element, surface)
+  function sameApprovalTarget(expected, requested, element, surface, selection) {
+    const current = approvalTargetSnapshot(requested, element, surface, selection)
     return (
       expected.document === current.document &&
       expected.url === current.url &&
       expected.label === current.label &&
       expected.control === current.control &&
+      sameSelection(expected.selection, current.selection) &&
       expected.nodes.length === current.nodes.length &&
       current.nodes.every((entry, index) => {
         const previous = expected.nodes[index]
@@ -629,7 +653,7 @@
     }
   }
 
-  function executeAction(actionName, element, text, edit, approvedTargetIsCurrent) {
+  function executeAction(actionName, element, text, edit, approvedTargetIsCurrent, selection) {
     if (actionName === 'click') {
       element.focus?.({ preventScroll: true })
       if (!approvedTargetIsCurrent()) return approvalTargetChangedResult()
@@ -754,7 +778,10 @@
     }
 
     if (actionName === 'select') {
-      return selectOption(element, input.options || {}, text)
+      return selectOption(
+        element,
+        selection ?? resolveSelection(element, input.options || {}, text)
+      )
     }
 
     if (actionName === 'setChecked') {
@@ -821,7 +848,7 @@
     }
   }
 
-  function selectOption(element, options, fallbackText) {
+  function resolveSelection(element, options, fallbackText) {
     const rawValues = Array.isArray(options.values)
       ? options.values
       : options.value !== undefined
@@ -830,8 +857,64 @@
           ? [fallbackText]
           : []
     const by = options.by || 'value'
-    const values = rawValues.map(value => String(value))
-    if (values.length === 0) {
+    const values = new Set(rawValues.map(value => String(value)))
+    const available = element.options || []
+    const multiple = element.multiple
+    const selected = []
+    if (by === 'index') {
+      for (const value of values) {
+        const index = Number(value)
+        if (
+          Number.isSafeInteger(index) &&
+          index >= 0 &&
+          index < available.length &&
+          String(index) === value
+        ) {
+          selected.push(available[index])
+        }
+      }
+      selected.sort((a, b) => a.index - b.index)
+      if (!multiple && selected.length > 1) selected.length = 1
+    } else {
+      for (const option of available) {
+        const candidate =
+          by === 'label'
+            ? normalizeWhitespace(option.label || option.textContent)
+            : String(option.value)
+        if (values.has(candidate)) {
+          selected.push(option)
+          if (!multiple) break
+        }
+      }
+    }
+    return { available, selected, multiple, hasValues: values.size > 0 }
+  }
+
+  function selectionSnapshot({ multiple, selected }) {
+    return {
+      multiple,
+      options: selected.map(node => ({ node, value: node.value, label: node.label })),
+    }
+  }
+
+  function sameSelection(expected, current) {
+    if (!expected || !current) return expected === current
+    return (
+      expected.multiple === current.multiple &&
+      expected.options.length === current.options.length &&
+      current.options.every((option, index) => {
+        const previous = expected.options[index]
+        return (
+          option.node === previous.node &&
+          option.value === previous.value &&
+          option.label === previous.label
+        )
+      })
+    )
+  }
+
+  function selectOption(element, { available, selected, hasValues }) {
+    if (!hasValues) {
       return {
         ok: false,
         error: errorObject(
@@ -842,19 +925,7 @@
         warnings: [],
       }
     }
-    const matched = []
-    for (const option of Array.from(element.options || [])) {
-      const candidate =
-        by === 'label'
-          ? normalizeWhitespace(option.label || option.textContent)
-          : by === 'index'
-            ? String(option.index)
-            : String(option.value)
-      const selected = values.includes(candidate)
-      option.selected = element.multiple ? selected : selected && matched.length === 0
-      if (selected) matched.push(candidate)
-    }
-    if (matched.length === 0) {
+    if (selected.length === 0) {
       return {
         ok: false,
         error: errorObject(
@@ -865,6 +936,8 @@
         warnings: [],
       }
     }
+    const matched = new Set(selected)
+    for (const option of available) option.selected = matched.has(option)
     element.dispatchEvent(new Event('input', { bubbles: true }))
     element.dispatchEvent(new Event('change', { bubbles: true }))
     return {

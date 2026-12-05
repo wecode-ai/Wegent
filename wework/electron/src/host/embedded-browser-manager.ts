@@ -18,7 +18,6 @@ import {
 } from './browser-history-store.js'
 import { BrowserDownloads } from './browser-downloads.js'
 import {
-  BROWSER_APPROVAL_TIMEOUT_MS,
   BrowserAgentApprovals,
   type BrowserAgentApprovalPageContext,
   type BrowserApprovalDecision,
@@ -196,6 +195,10 @@ export class EmbeddedBrowserManager {
   readonly downloads: BrowserDownloads
   private readonly agentControlPaused = new Set<string>()
   private readonly agentActive = new Set<string>()
+  private readonly expiredAgentOperations = new Map<
+    string,
+    { action: string; target: string | null }
+  >()
   private readonly agentApprovals = new BrowserAgentApprovals(label =>
     this.emitAgentState(label, 'idle')
   )
@@ -1267,7 +1270,8 @@ export class EmbeddedBrowserManager {
     label: string,
     action: string,
     result: Record<string, unknown>,
-    pageContext?: BrowserAgentApprovalPageContext
+    pageContext?: BrowserAgentApprovalPageContext,
+    operationDeadline?: number
   ) {
     const normalizedLabel = requiredLabel(label)
     const page = pageContext ? null : this.approvalPage(normalizedLabel)
@@ -1278,7 +1282,8 @@ export class EmbeddedBrowserManager {
       pageContext ?? {
         pageUrl: page?.url,
         pageTitle: page?.title,
-      }
+      },
+      operationDeadline
     )
   }
 
@@ -1299,7 +1304,8 @@ export class EmbeddedBrowserManager {
     const labels = new Set([...approvals.keys(), ...this.agentControlPaused])
     return [...labels].map(label => {
       const paused = this.agentControlPaused.has(label)
-      const approval = paused ? null : (approvals.get(label) ?? null)
+      const pending = paused ? undefined : approvals.get(label)
+      const approval = pending?.approval ?? null
       return {
         label,
         status: paused ? 'paused' : 'needs_user',
@@ -1308,10 +1314,18 @@ export class EmbeddedBrowserManager {
         message: approval?.reason ?? null,
         errorCode: approval ? 'approval_required' : null,
         approval,
-        createdAtUnixMs: approval
-          ? approval.expiresAtUnixMs - BROWSER_APPROVAL_TIMEOUT_MS
-          : Date.now(),
+        createdAtUnixMs: pending?.createdAtUnixMs ?? Date.now(),
       }
+    })
+  }
+
+  emitAgentStepStarted(label: string, operation: { action: string; target: string | null }): void {
+    const expired = this.expiredAgentOperations.get(label)
+    if (expired?.action !== operation.action || expired.target !== operation.target) return
+    // Only an actual retry needs another notification during a batch.
+    this.emitAgentState(label, this.agentActive.has(label) ? 'running' : 'idle', {
+      ...operation,
+      startedOperation: operation,
     })
   }
 
@@ -1328,6 +1342,21 @@ export class EmbeddedBrowserManager {
   ): void {
     const normalizedLabel = requiredLabel(label)
     if (this.agentControlPaused.has(normalizedLabel)) status = 'paused'
+    const expired = this.expiredAgentOperations.get(normalizedLabel)
+    if (
+      status === 'paused' ||
+      (expired &&
+        detail.startedOperation?.action === expired.action &&
+        detail.startedOperation.target === expired.target)
+    ) {
+      this.expiredAgentOperations.delete(normalizedLabel)
+    }
+    if (status === 'needs_user' && detail.errorCode === 'approval_expired' && detail.action) {
+      this.expiredAgentOperations.set(normalizedLabel, {
+        action: detail.action,
+        target: detail.target ?? null,
+      })
+    }
     const approval = status === 'paused' ? null : this.agentApprovals.latest(normalizedLabel)
     const awaitingApproval =
       approval &&
@@ -1354,6 +1383,7 @@ export class EmbeddedBrowserManager {
   }
 
   private emitAgentApprovalClosed(label: string): void {
+    this.expiredAgentOperations.delete(label)
     this.emit('agent-state', {
       label,
       status: 'closed',

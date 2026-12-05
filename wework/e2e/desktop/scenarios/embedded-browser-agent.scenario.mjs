@@ -139,8 +139,12 @@ function fixtureHtml() {
     <div id="agent-menu-slot"></div>
     <output id="agent-menu-status" role="status">menu-idle</output>
     <output id="agent-result" role="status">idle</output>
-    <label id="review-selection-label" for="review-selection">Submit selection</label>
+    <label id="review-selection-label" for="review-selection">Submit selection <a id="review-help" href="#review-help" onclick="event.preventDefault(); this.dataset.opened = 'true'">Help</a></label>
     <input id="review-selection" type="checkbox" />
+    <select id="review-option" aria-label="Verification method" onchange="this.dataset.changes = Number(this.dataset.changes || 0) + 1">
+      <option value="email">Email</option>
+      <option value="app">Authenticator app</option>
+    </select>
     <script>
       globalThis.$_ = 'page library value';
       const input = document.getElementById('agent-name');
@@ -165,6 +169,14 @@ function fixtureHtml() {
         set() {
           const input = document.getElementById('review-selection');
           input.replaceWith(input.cloneNode(true));
+        }
+      });
+      Object.defineProperty(globalThis, '__weworkE2eRefreshReviewOptions', {
+        set() {
+          const select = document.getElementById('review-option');
+          const selected = select.value;
+          select.prepend(select.lastElementChild);
+          select.value = selected;
         }
       });
       Object.defineProperty(globalThis, '__weworkE2eAnimationProbe', {
@@ -299,6 +311,7 @@ function visibilityFixtureHtml() {
     <div style="width:0;height:0;overflow:visible"><span>Overflow rendered text</span></div>
     <p class="formatted-text">format<strong>ted match</strong></p>
     <p class="formatted-text">ß<strong>tail</strong></p>
+    <p class="formatted-text" lang="tr">i<strong>stanbul</strong></p>
     <p class="formatted-text" style="opacity:0">hid<strong>den formatted</strong></p>
     <output id="result">unchanged</output>
     <script>
@@ -728,6 +741,7 @@ async function verifyHiddenApprovalHandoff(
       { timeoutMs }
     )
     await control.command('waitFor', FLOATING_APPROVAL_SELECTOR, { visible: false, timeoutMs })
+    assert.deepEqual(await readEditor(), { text: '', edits: 0 })
     await control.command(
       'click',
       `${BROWSER_AGENT_APPROVE_SELECTOR}[data-approval-id="${pending.approvalId}"]`
@@ -797,6 +811,98 @@ async function verifyHiddenApprovalHandoff(
       label
     )
     assert.equal(checked.value, false)
+    await control.command('waitFor', BROWSER_AGENT_APPROVE_SELECTOR, { visible: false, timeoutMs })
+
+    const help = parseToolJson(
+      await callTool('browser_batch', {
+        steps: [{ action: 'click', selector: '#review-help' }],
+        timeoutMs: 3_000,
+      })
+    )
+    assert.equal(help.ok, true)
+    const helpState = await callBridge(
+      identity,
+      {
+        action: 'evaluate',
+        expression:
+          '({opened: document.querySelector("#review-help").dataset.opened, checked:document.querySelector("#review-selection").checked})',
+      },
+      label
+    )
+    assert.deepEqual(helpState.value, { opened: 'true', checked: false })
+
+    const readSelection = async () =>
+      (
+        await callBridge(
+          identity,
+          {
+            action: 'evaluate',
+            expression:
+              '({value:document.querySelector("#review-option").value,changes:Number(document.querySelector("#review-option").dataset.changes || 0)})',
+          },
+          label
+        )
+      ).value
+    for (const refresh of [false, true]) {
+      const optionApproval = await beginBrowserApproval(
+        control,
+        async () =>
+          parseToolJson(
+            await callTool(
+              'browser_select_option',
+              { selector: '#review-option', by: 'index', values: [refresh ? '0' : '1'] },
+              refresh
+            )
+          ),
+        BROWSER_AGENT_APPROVE_SELECTOR,
+        timeoutMs
+      )
+      if (refresh) {
+        await control.command('setEmbeddedBrowserWindowValue', 'body', {
+          value: JSON.stringify({
+            label,
+            key: '__weworkE2eRefreshReviewOptions',
+            value: 'refresh',
+          }),
+          timeoutMs,
+        })
+        assert.deepEqual(await readSelection(), { value: 'app', changes: 1 })
+      }
+      await control.command(
+        'click',
+        `${BROWSER_AGENT_APPROVE_SELECTOR}[data-approval-id="${optionApproval.approvalId}"]`
+      )
+      const result = await optionApproval.result()
+      if (refresh) assert.equal(result.error?.code, 'approval_target_changed')
+      else assert.equal(result.ok, true)
+      assert.deepEqual(await readSelection(), { value: 'app', changes: 1 })
+      await control.command('waitFor', BROWSER_AGENT_APPROVE_SELECTOR, {
+        visible: false,
+        timeoutMs,
+      })
+    }
+
+    const batchSteps = [{ action: 'fill', selector, text: 'approved batch fixture' }]
+    const expired = parseToolJson(
+      await callTool('browser_batch', { steps: batchSteps, timeoutMs: 2_000 }, true)
+    )
+    assert.equal(expired.error?.code, 'approval_expired')
+    const settingsButton = `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="workspace-browser-agent-settings-button"]`
+    await control.command('waitFor', settingsButton, { timeoutMs })
+    assert.deepEqual(await readEditor(), { text, edits: 1 })
+    const retried = await beginBrowserApproval(
+      control,
+      async () => parseToolJson(await callTool('browser_batch', { steps: batchSteps })),
+      BROWSER_AGENT_APPROVE_SELECTOR,
+      timeoutMs
+    )
+    await control.command(
+      'click',
+      `${BROWSER_AGENT_APPROVE_SELECTOR}[data-approval-id="${retried.approvalId}"]`
+    )
+    assert.equal((await retried.result()).ok, true)
+    await control.command('waitFor', settingsButton, { visible: false, timeoutMs })
+    assert.deepEqual(await readEditor(), { text: 'approved batch fixture', edits: 2 })
   })
 }
 
@@ -2413,6 +2519,13 @@ export function createDesktopScenario({
         }
       })
 
+      // The dynamic menu leaves the page scrolled away from the form.
+      const restoredForm = await bridgeCall({
+        action: 'scrollIntoView',
+        selector: '#agent-name',
+        timeoutMs: 5_000,
+      })
+      assert.equal(restoredForm.ok, true, JSON.stringify(restoredForm))
       const initialInspect = await bridgeCall({
         action: 'inspect',
         options: { interactiveOnly: false, includeTextBlocks: true, maxNodes: 80 },
@@ -2661,6 +2774,7 @@ export function createDesktopScenario({
           'Overflow rendered text',
           'Formatted match',
           'SStail',
+          'İstanbul',
           'Hidden formatted',
         ]) {
           const hidden =

@@ -6,6 +6,16 @@ import {
   type DebuggerSession,
 } from './debugger-session.js'
 import { approvalTargetChanged } from './browser-approved-targets.js'
+import { withTimeout } from './browser-operation-timeout.js'
+
+const EVALUATION_TIMEOUT_MESSAGE = 'Timed out waiting for embedded browser evaluation'
+
+function remainingEvaluationMs(deadline: number, signal?: AbortSignal): number | undefined {
+  if (signal?.aborted) throw new Error('Browser operation cancelled')
+  const remaining = Math.ceil(deadline - performance.now())
+  if (remaining <= 0) throw new Error(EVALUATION_TIMEOUT_MESSAGE)
+  return Number.isFinite(remaining) ? remaining : undefined
+}
 
 export interface BrowserScriptEvaluationOptions {
   awaitPromise?: boolean
@@ -64,6 +74,7 @@ export class BrowserExpressionError extends Error {
 export class BrowserScriptEvaluator {
   private readonly actions = new Set<Promise<void>>()
   private approvalSlot?: string
+  private approvalSequence = 0
   private approvedTail: Promise<void> = Promise.resolve()
 
   constructor(private readonly contents: WebContents) {}
@@ -82,6 +93,7 @@ export class BrowserScriptEvaluator {
       options.timeoutMs > 0
         ? Math.ceil(options.timeoutMs)
         : undefined
+    const deadline = timeoutMs === undefined ? Infinity : performance.now() + timeoutMs
     let complete: (() => void) | undefined
     const action = !awaitPromise
       ? new Promise<void>(resolve => {
@@ -133,14 +145,20 @@ export class BrowserScriptEvaluator {
       if (capture && result.objectId) {
         const handle = new BrowserDomApprovalTarget(this.contents, lease, result.objectId)
         try {
-          const exposed = await target.sendCommand('Runtime.callFunctionOn', {
-            objectId: result.objectId,
-            functionDeclaration:
-              'function () { const { approvalTarget, ...response } = this; return response }',
-            returnByValue: true,
-            awaitPromise: false,
-            userGesture: false,
-          })
+          const remaining = remainingEvaluationMs(deadline, options.signal)
+          const exposed = await withTimeout(
+            target.sendCommand('Runtime.callFunctionOn', {
+              objectId: result.objectId,
+              functionDeclaration:
+                'function () { const { approvalTarget, ...response } = this; return response }',
+              returnByValue: true,
+              awaitPromise: false,
+              userGesture: false,
+            }),
+            remaining,
+            EVALUATION_TIMEOUT_MESSAGE,
+            options.signal
+          )
           if (
             exposed.exceptionDetails ||
             exposed.result?.value?.error?.code !== 'approval_required'
@@ -188,73 +206,79 @@ export class BrowserScriptEvaluator {
     const deadline = timeoutMs === undefined ? Infinity : performance.now() + timeoutMs
     const preceding = this.approvedTail
     let release!: () => void
-    this.approvedTail = new Promise<void>(resolve => {
+    const gate = new Promise<void>(resolve => {
       release = resolve
     })
-    await preceding
+    this.approvedTail = preceding.then(() => gate)
     const slot = (this.approvalSlot ??= `__weworkApproval_${randomUUID().replaceAll('-', '')}`)
+    const sequence = ++this.approvalSequence
     const nonce = JSON.stringify(randomUUID())
-    let envelopeId: string | undefined
+    let restoreStarted = false
     let consumed = false
-    const remainingTimeout = () => {
-      if (signal?.aborted) throw new Error('Browser operation cancelled')
-      const remaining = Math.ceil(deadline - performance.now())
-      if (remaining <= 0) throw new Error('Timed out waiting for embedded browser evaluation')
-      return Number.isFinite(remaining) ? { timeout: remaining } : {}
-    }
+    const remainingTimeout = () => remainingEvaluationMs(deadline, signal)
     const restoreTarget = async () => {
-      remainingTimeout()
+      const timeout = remainingTimeout()
       approved.assertCurrent(this.contents)
-      const response = await target
-        .sendCommand('Runtime.callFunctionOn', {
-          objectId: approved.objectId,
-          functionDeclaration: `function () { 'use strict'; if (typeof ${slot} === 'undefined') return null; ${slot} = { nonce: ${nonce}, target: this.approvalTarget }; return ${slot} }`,
-          returnByValue: false,
-          awaitPromise: false,
-          userGesture: false,
-        })
-        .catch(() => {
-          throw approvalTargetChanged('The approved browser target could not be restored.')
-        })
+      restoreStarted = true
+      const response = await withTimeout(
+        target
+          .sendCommand('Runtime.callFunctionOn', {
+            objectId: approved.objectId,
+            functionDeclaration: `function () { 'use strict'; if (typeof ${slot} === 'undefined') return null; if (${slot}.sequence >= ${sequence}) return false; ${slot} = { sequence: ${sequence}, nonce: ${nonce}, target: this.approvalTarget }; return true }`,
+            returnByValue: true,
+            awaitPromise: false,
+            userGesture: false,
+          })
+          .catch(() => {
+            throw approvalTargetChanged('The approved browser target could not be restored.')
+          }),
+        timeout,
+        EVALUATION_TIMEOUT_MESSAGE,
+        signal
+      )
       if (response.exceptionDetails) {
         throw approvalTargetChanged('The approved browser target could not be restored.')
       }
-      if (response.result?.subtype === 'null') return undefined
-      const objectId = response.result?.objectId
-      if (typeof objectId !== 'string') {
+      if (response.result?.subtype === 'null') return false
+      if (response.result?.value !== true) {
         throw approvalTargetChanged('The approved browser target could not be restored.')
       }
-      return objectId
+      return true
     }
     try {
+      await withTimeout(preceding, remainingTimeout(), EVALUATION_TIMEOUT_MESSAGE, signal)
       // A debugger-created lexical binding has no page global property and is
       // reused for this document. Keep the actual mutation in Runtime.evaluate:
       // callFunctionOn itself has no native execution timeout.
-      envelopeId = await restoreTarget()
-      if (!envelopeId) {
-        const initialized = await target.sendCommand('Runtime.evaluate', {
-          expression: `let ${slot} = null; true`,
-          returnByValue: true,
-          awaitPromise: false,
-          userGesture: false,
-          ...remainingTimeout(),
-        })
+      if (!(await restoreTarget())) {
+        const timeout = remainingTimeout()
+        const initialized = await withTimeout(
+          target.sendCommand('Runtime.evaluate', {
+            expression: `let ${slot} = { sequence: 0, target: null }; true`,
+            returnByValue: true,
+            awaitPromise: false,
+            userGesture: false,
+            ...(timeout !== undefined ? { timeout } : {}),
+          }),
+          timeout,
+          EVALUATION_TIMEOUT_MESSAGE,
+          signal
+        )
         if (initialized.exceptionDetails || initialized.result?.value !== true) {
           throw approvalTargetChanged('The approved browser target could not be restored.')
         }
-        envelopeId = await restoreTarget()
-      }
-      if (!envelopeId) {
-        throw approvalTargetChanged('The approved browser target could not be restored.')
+        if (!(await restoreTarget())) {
+          throw approvalTargetChanged('The approved browser target could not be restored.')
+        }
       }
       const timeout = remainingTimeout()
       approved.assertCurrent(this.contents)
       const evaluated = await target.sendCommand('Runtime.evaluate', {
-        expression: `(() => { 'use strict'; const envelope = typeof ${slot} === 'undefined' ? null : ${slot}; if (!envelope || envelope.nonce !== ${nonce} || !envelope.target) return { approvalReplayUnavailable: true }; ${slot} = null; const __WEWORK_APPROVED_DOM_TARGET__ = envelope.target; return (${expression}) })()`,
+        expression: `(() => { 'use strict'; const envelope = typeof ${slot} === 'undefined' ? null : ${slot}; if (!envelope || envelope.sequence !== ${sequence} || envelope.nonce !== ${nonce} || !envelope.target) return { approvalReplayUnavailable: true }; const __WEWORK_APPROVED_DOM_TARGET__ = envelope.target; envelope.target = null; return (${expression}) })()`,
         returnByValue: true,
         awaitPromise: false,
         userGesture: true,
-        ...timeout,
+        ...(timeout !== undefined ? { timeout } : {}),
       })
       if (evaluated.result?.value?.approvalReplayUnavailable === true) {
         throw approvalTargetChanged('The approved browser target could not be restored.')
@@ -262,25 +286,30 @@ export class BrowserScriptEvaluator {
       consumed = !evaluated.exceptionDetails
       return evaluated
     } finally {
-      if (envelopeId) {
-        // Keep the envelope independently retained until cleanup. The caller
-        // may release the original approval as soon as its deadline expires.
-        if (!consumed) {
-          await target
-            .sendCommand('Runtime.callFunctionOn', {
-              objectId: envelopeId,
-              functionDeclaration: `function () { 'use strict'; if (typeof ${slot} !== 'undefined' && ${slot} === this) ${slot} = null }`,
+      try {
+        if (restoreStarted && !consumed) {
+          // Leave the sequence in the slot after cleanup so delayed restores
+          // cannot replace a newer target. Cleanup itself has a bounded wait.
+          const timeout = Number.isFinite(deadline)
+            ? Math.max(1, Math.ceil(deadline - performance.now()))
+            : 1_000
+          await withTimeout(
+            target.sendCommand('Runtime.evaluate', {
+              expression: `if (typeof ${slot} !== 'undefined' && ${slot}.sequence <= ${sequence}) ${slot} = { sequence: ${sequence}, target: null }; true`,
               returnByValue: true,
               awaitPromise: false,
               userGesture: false,
-            })
-            .catch(() => undefined)
+              timeout,
+            }),
+            timeout,
+            EVALUATION_TIMEOUT_MESSAGE
+          )
         }
-        void target
-          .sendCommand('Runtime.releaseObject', { objectId: envelopeId })
-          .catch(() => undefined)
+      } catch {
+        // The document or debugger may have closed during cleanup.
+      } finally {
+        release()
       }
-      release()
     }
   }
 
