@@ -10,7 +10,7 @@ import {
   installTurnUpdateProbe,
   isForegroundPresentation,
 } from './profile-renderer.mjs'
-import { createRendererPhaseGcTraces } from './renderer-phase-gc-traces.mjs'
+import { createRendererIdleGcTrace } from './renderer-idle-gc-trace.mjs'
 import { concurrentPercent, parseCpuCounters, peakTenSecondCpu } from './profile-renderer-cpu.mjs'
 import {
   archiveRendererAssets,
@@ -70,7 +70,7 @@ test.each(['start', 'finish', 'finish-response', 'export'])(
       }
       return {}
     }
-    const traces = createRendererPhaseGcTraces({
+    const traces = createRendererIdleGcTrace({
       client: async ({ after }) => ({
         events: events.slice(after),
         lost: 0,
@@ -89,21 +89,21 @@ test.each(['start', 'finish', 'finish-response', 'export'])(
         return formatRendererThreadTiming(trace, [10])
       },
     })
-    await traces.start('idle')
+    await traces.start()
     await traces.stop()
-    expect(traces.results.idle).toEqual({
+    expect(traces.result).toEqual({
       unavailable: true,
       stage: failure.startsWith('finish') ? 'finish' : failure,
     })
     await traces.cleanup()
     expect(recording).toBe(false)
     expect(openStreams.size).toBe(0)
-    await traces.start('single-task')
+    await traces.start()
     expect(recording).toBe(true)
     await traces.stop()
     expect(recording).toBe(false)
     expect(openStreams.size).toBe(0)
-    expect(traces.results['single-task'].unavailable).toBeUndefined()
+    expect(traces.result.unavailable).toBeUndefined()
   }
 )
 

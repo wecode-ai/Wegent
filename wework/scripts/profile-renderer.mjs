@@ -48,7 +48,7 @@ import {
 
 import { measureBoundRefresh, seedIssueHistory } from './profile-renderer-bound-refresh.mjs'
 import { concurrentPercent, cpuPercent, cpuSnapshot } from './profile-renderer-cpu.mjs'
-import { createRendererPhaseGcTraces } from './renderer-phase-gc-traces.mjs'
+import { createRendererIdleGcTrace } from './renderer-idle-gc-trace.mjs'
 import {
   executorHistoryHandle,
   measureDeferredPluginSync,
@@ -539,7 +539,6 @@ async function measureConcurrentTasks({
   finishConcurrent,
   streamMilestones,
   capturePendingExecutor,
-  gcTraces,
 }) {
   const origin = await control.command('getLocationOrigin', 'body')
   const rpc = (method, params) => requestExecutor(control, method, params, uiTimeoutMs, { origin })
@@ -626,7 +625,6 @@ async function measureConcurrentTasks({
     'pane-activity'
   )
   assert.ok([...concurrentResponses.values()].every(response => !response.destroyed))
-  await gcTraces?.start('concurrent-conversation')
   const foregroundBefore = await windowState()
   const foregroundStartMetrics = await readRendererMetrics?.()
   await mark('concurrent-conversation-start')
@@ -658,13 +656,11 @@ async function measureConcurrentTasks({
   const foregroundAfter = await windowState()
   await mark('concurrent-conversation-end')
   const foregroundEndMetrics = await readRendererMetrics?.()
-  await gcTraces?.stop()
   await control.command(
     'clickWhenEnabled',
     '[data-testid="workspace-tab-select-pending-interactions"]'
   )
   await control.command('waitFor', pendingIssueSelector, { timeoutMs: uiTimeoutMs })
-  await gcTraces?.start('concurrent-pending')
   const pendingStartMetrics = await readRendererMetrics?.()
   assert.ok(
     [...concurrentResponses.values()].every(response => !response.writableEnded),
@@ -710,7 +706,6 @@ async function measureConcurrentTasks({
   pendingSamples.push(await sampleCpu())
   await mark('concurrent-pending-end')
   const pendingEndMetrics = await readRendererMetrics?.()
-  await gcTraces?.stop()
   await pendingExecutorSample
   return {
     boundRefresh: { databaseIssueCount, refreshes },
@@ -1068,7 +1063,7 @@ export function createDesktopScenario({
         return result.value
       }
       const mark = phase =>
-        (capture || enforceBudgets) &&
+        (capture || (enforceBudgets && phase.startsWith('idle-'))) &&
         evaluate(`{
           performance.mark(${JSON.stringify(`wework-profile:${phase}`)});
           globalThis[Symbol.for('wework:component-render-diagnostics')]?.phase(${JSON.stringify(phase)});
@@ -1177,8 +1172,8 @@ export function createDesktopScenario({
       const readRendererMetrics = enforceBudgets
         ? () => readRendererCpuDiagnostics(command)
         : undefined
-      const gcTraces = enforceBudgets
-        ? createRendererPhaseGcTraces({
+      const idleGcTrace = enforceBudgets
+        ? createRendererIdleGcTrace({
             client,
             command,
             target,
@@ -1277,7 +1272,6 @@ export function createDesktopScenario({
         if (enforceBudgets) {
           await command('Performance.enable', { timeDomain: 'timeTicks' })
           performanceMetricsEnabled = true
-          markSingleTask = mark
         }
         const executorPid = await currentExecutorPid(control)
         assert.ok(executorPid, 'The isolated executor did not report its PID')
@@ -1292,7 +1286,7 @@ export function createDesktopScenario({
           if (!(await rendererNativeSample.ready))
             console.warn('[renderer-profile] Renderer native sample was not ready')
         }
-        await gcTraces?.start('idle')
+        await idleGcTrace?.start()
         let idleStart
         let idleStartMetrics
         let idleEnd
@@ -1309,11 +1303,11 @@ export function createDesktopScenario({
           await mark('idle-end')
           idleEndMetrics = await readRendererMetrics?.()
         } finally {
-          await gcTraces?.stop()
+          await idleGcTrace?.stop()
+          await idleGcTrace?.cleanup()
         }
         const idleMaintenanceEnd = await readStartupMaintenance(control, readCatalogActivity)
         if (measureProcesses) await sampleProcesses('idle')
-        await gcTraces?.start('single-task')
         assert.ok(
           await evaluate("PerformanceObserver.supportedEntryTypes.includes('longtask')"),
           'The renderer does not support long-task timing'
@@ -1396,7 +1390,6 @@ export function createDesktopScenario({
           `window.__weworkProfileTurnUpdates.stop(${JSON.stringify(taskId)})`
         )
         probingTurnUpdates = false
-        await gcTraces?.stop()
         assert.ok(
           turnUpdates.some(update => update.status === 'started'),
           'The profiled task did not receive a started runtime.turn.updated snapshot'
@@ -1431,7 +1424,6 @@ export function createDesktopScenario({
           finishConcurrent,
           streamMilestones,
           capturePendingExecutor,
-          gcTraces,
         })
         concurrentCpuEvidence = concurrentCpuSamples
         await sampleHeap('ten-tasks')
@@ -1484,12 +1476,7 @@ export function createDesktopScenario({
           idleWindow: {
             start: { ...idleStart, ...idleStartMetrics },
             end: { ...idleEnd, ...idleEndMetrics },
-            gcTrace: gcTraces?.results.idle,
-          },
-          gcTraces: {
-            singleTask: gcTraces?.results['single-task'],
-            concurrentConversation: gcTraces?.results['concurrent-conversation'],
-            concurrentPending: gcTraces?.results['concurrent-pending'],
+            gcTrace: idleGcTrace?.result,
           },
           singleTaskWindow: {
             start: { ...start, ...singleTaskStartMetrics },
@@ -1535,8 +1522,8 @@ export function createDesktopScenario({
         throw error
       } finally {
         try {
-          await gcTraces?.stop()
-          await gcTraces?.cleanup()
+          await idleGcTrace?.stop()
+          await idleGcTrace?.cleanup()
           if (performanceMetricsEnabled) {
             try {
               await command('Performance.disable')

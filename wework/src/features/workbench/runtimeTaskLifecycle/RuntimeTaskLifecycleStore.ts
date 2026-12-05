@@ -28,10 +28,6 @@ import {
   summarizeRuntimeTaskExecution,
 } from './projection'
 import { RuntimeTaskMachine, getRuntimeTaskLifecycleKey } from './RuntimeTaskMachine'
-import {
-  registerRuntimeLifecycleSubscriber,
-  RuntimeLifecycleNotificationDiagnostics,
-} from './runtimeLifecycleNotificationDiagnostics'
 import type {
   RuntimeTaskLifecycleEvent,
   RuntimeTaskLifecycleSnapshot,
@@ -148,19 +144,16 @@ export class RuntimeTaskLifecycleStore {
   }
 
   subscribe = (listener: Listener): (() => void) => {
-    registerRuntimeLifecycleSubscriber(listener)
     this.listeners.add(listener)
     return () => this.listeners.delete(listener)
   }
 
   subscribeTaskChanges = (listener: TaskChangesListener): (() => void) => {
-    registerRuntimeLifecycleSubscriber(listener)
     this.taskChangesListeners.add(listener)
     return () => this.taskChangesListeners.delete(listener)
   }
 
   subscribeTask(address: RuntimeTaskAddress, notify: Listener): () => void {
-    registerRuntimeLifecycleSubscriber(notify)
     const key = this.taskSubscriptionKey(address)
     const entry = { address, key, notify }
     this.addTaskListener(entry)
@@ -1065,54 +1058,29 @@ export class RuntimeTaskLifecycleStore {
     this.persistRunningKeys()
     this.persistDeferredCompletionKeys()
     const persistedAt = measure ? performance.now() : 0
-    const diagnostics = measure ? new RuntimeLifecycleNotificationDiagnostics(startedAt) : null
-    const reindexStartedAt = measure ? performance.now() : 0
     const migratedListeners = this.reindexTaskListeners()
-    const reindexedAt = measure ? performance.now() : 0
-    this.listeners.forEach(listener =>
-      diagnostics ? diagnostics.notify('global', listener, undefined) : listener()
-    )
+    this.listeners.forEach(listener => listener())
     if (changedKeys.size)
-      this.taskChangesListeners.forEach(listener =>
-        diagnostics
-          ? diagnostics.notify(
-              'taskChanges',
-              listener,
-              undefined,
-              changedKeys,
-              previousTasks,
-              tasks
-            )
-          : listener(changedKeys, previousTasks, tasks)
-      )
+      this.taskChangesListeners.forEach(listener => listener(changedKeys, previousTasks, tasks))
     for (const key of changedKeys) {
-      this.taskListeners
-        .get(key)
-        ?.forEach(entry =>
-          diagnostics ? diagnostics.notify('keyed', entry.notify, entry) : entry.notify()
-        )
+      this.taskListeners.get(key)?.forEach(entry => entry.notify())
     }
     for (const entry of migratedListeners) {
-      if (!changedKeys.has(entry.key) && this.taskListeners.get(entry.key)?.has(entry)) {
-        if (diagnostics) diagnostics.notify('migrated', entry.notify, entry)
-        else entry.notify()
-      }
+      if (!changedKeys.has(entry.key) && this.taskListeners.get(entry.key)?.has(entry))
+        entry.notify()
     }
     if (measure) {
       const durationMs = performance.now() - startedAt
       if (durationMs >= 16) {
-        diagnostics?.log(
-          {
-            startedAt,
-            durationMs,
-            projectionMs: projectedAt - startedAt,
-            persistenceMs: persistedAt - projectedAt,
-            notificationMs: durationMs - (persistedAt - startedAt),
-            taskCount: tasks.size,
-            changedTaskCount: changedKeys.size,
-          },
-          reindexedAt - reindexStartedAt
-        )
+        logRuntimeTaskCreateStage('runtime-slow-lifecycle-publication', {
+          startedAt,
+          durationMs,
+          projectionMs: projectedAt - startedAt,
+          persistenceMs: persistedAt - projectedAt,
+          notificationMs: durationMs - (persistedAt - startedAt),
+          taskCount: tasks.size,
+          changedTaskCount: changedKeys.size,
+        })
       }
     }
   }

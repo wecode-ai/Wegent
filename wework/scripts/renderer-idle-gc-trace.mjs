@@ -5,10 +5,8 @@ import {
   waitForCompletedPerformanceTrace,
 } from './ai-verify-devtools.mjs'
 
-const phases = new Set(['idle', 'single-task', 'concurrent-conversation', 'concurrent-pending'])
-
-export function createRendererPhaseGcTraces({ client, command, target, pids, formatTrace }) {
-  const results = {}
+export function createRendererIdleGcTrace({ client, command, target, pids, formatTrace }) {
+  let result
   let active
   // A lost protocol response does not prove that native tracing stopped.
   let cleanupNeeded = false
@@ -38,13 +36,14 @@ export function createRendererPhaseGcTraces({ client, command, target, pids, for
   }
 
   return {
-    results,
+    get result() {
+      return result
+    },
     cleanup,
-    async start(phase) {
-      assert.ok(phases.has(phase), 'Unknown renderer GC measurement phase')
+    async start() {
       assert.equal(active, undefined, 'The preceding renderer GC phase must finish first')
       if (cleanupNeeded) {
-        results[phase] = { unavailable: true, stage: 'preceding-trace-unfinished' }
+        result = { unavailable: true, stage: 'preceding-trace-unfinished' }
         return
       }
       const startedAt = performance.now()
@@ -53,34 +52,27 @@ export function createRendererPhaseGcTraces({ client, command, target, pids, for
         cleanupAfter = after
         cleanupNeeded = true
         await command('Tracing.start', {
-          categories: [
-            'v8',
-            'disabled-by-default-v8.gc',
-            'blink.user_timing',
-            ...(phase === 'single-task'
-              ? ['devtools.timeline', 'disabled-by-default-devtools.timeline']
-              : []),
-          ].join(','),
+          categories: 'v8,blink.user_timing',
           transferMode: 'ReturnAsStream',
         })
-        active = { phase, after, setupMs: performance.now() - startedAt }
+        active = { after, setupMs: performance.now() - startedAt }
       } catch (error) {
-        results[phase] = { unavailable: true, stage: 'start' }
-        console.warn('[renderer-profile] Phase GC trace could not start:', phase, error.name)
+        result = { unavailable: true, stage: 'start' }
+        console.warn('[renderer-profile] Idle GC trace could not start:', error.name)
         await cleanup()
       }
     },
     async stop() {
       if (!active) return
-      const { phase, after, setupMs } = active
+      const { after, setupMs } = active
       active = undefined
       const startedAt = performance.now()
       try {
         await command('Tracing.end')
         cleanupNeeded = false
       } catch (error) {
-        results[phase] = { unavailable: true, stage: 'finish' }
-        console.warn('[renderer-profile] Phase GC trace could not finish:', phase, error.name)
+        result = { unavailable: true, stage: 'finish' }
+        console.warn('[renderer-profile] Idle GC trace could not finish:', error.name)
         return
       }
       try {
@@ -90,7 +82,7 @@ export function createRendererPhaseGcTraces({ client, command, target, pids, for
           target,
           { after }
         )
-        results[phase] = {
+        result = {
           ...formatTrace(trace, pids),
           traceDataLoss,
           lostEvents: lost,
@@ -98,8 +90,8 @@ export function createRendererPhaseGcTraces({ client, command, target, pids, for
           exportMs: performance.now() - startedAt,
         }
       } catch (error) {
-        results[phase] = { unavailable: true, stage: 'export' }
-        console.warn('[renderer-profile] Phase GC trace could not export:', phase, error.name)
+        result = { unavailable: true, stage: 'export' }
+        console.warn('[renderer-profile] Idle GC trace could not export:', error.name)
       }
     },
   }
