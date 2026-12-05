@@ -463,10 +463,12 @@ may reveal on hover/focus but must remain keyboard accessible.
   navigation rows. They use a `48px` minimum height so the title and `12px–14px`
   source metadata remain readable.
 - Hover and active states use subtle neutral surface changes, not colored fills.
-- Running-task indicators use the same neutral `16px` spinner and respect
-  reduced motion.
-  An active goal is distinguished by a small centered dot; do not replace the
-  neutral status with a larger or saturated target glyph.
+- Trailing task status icons use a neutral `16px` footprint. Running tasks
+  show a four-dot chase, active goals add a pulsing center dot, and event
+  waiting uses three fixed points with a clockwise chase. The indicators share
+  a 24-frame cycle and pause offscreen, in a hidden window, or with reduced
+  motion enabled. Keep the queue position readable beside the queue glyph
+  and reserve emphasis for statuses that need user attention.
 - Keep the sidebar base surface stable when the application window gains or
   loses focus. Window focus must not darken the task or work-items sidebar.
 - Sortable sidebar rows must keep the sortable container separate from the

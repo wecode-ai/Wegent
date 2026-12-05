@@ -6,24 +6,16 @@ import { cn } from '@/lib/utils'
 const FRAME_COUNT = 24
 const FRAME_INTERVAL_MS = Math.round(1400 / FRAME_COUNT)
 const CYCLE_DURATION_MS = FRAME_INTERVAL_MS * FRAME_COUNT
-const DOT_COUNT = 4
 const MIN_OPACITY = 0.21
 const MAX_OPACITY = 1
-const ANIMATION_NAME = 'wework-stepped-dot-opacity'
-
-type OpacityTuple = readonly [string, string, string, string]
-type DotTuple = readonly [HTMLElement, HTMLElement, HTMLElement, HTMLElement]
-interface Spinner {
-  element: HTMLElement
-  dots: DotTuple
-}
+const ANIMATION_NAME = 'wework-stepped-dot-frames'
 
 function smoothstep(edge: number): number {
   return edge * edge * (3 - 2 * edge)
 }
 
 /**
- * Asymmetric comet envelope matching a smooth 4-dot clockwise chase:
+ * Asymmetric envelope for a clockwise chase:
  * - [0.00, 0.24): fast ease-in-out rise to peak
  * - [0.24, 0.30): brief hold near peak
  * - [0.30, 0.84): slow smooth trailing decay
@@ -37,33 +29,77 @@ function sampleCometEnvelope(progress: number): number {
   return 0
 }
 
-const FRAME_TABLE: readonly OpacityTuple[] = Array.from({ length: FRAME_COUNT }, (_, frame) => {
-  const baseProgress = frame / FRAME_COUNT
-  const opacities = Array.from({ length: DOT_COUNT }, (_, dotIndex) => {
-    const intensity = sampleCometEnvelope(baseProgress - dotIndex * 0.25)
-    return (MIN_OPACITY + (MAX_OPACITY - MIN_OPACITY) * intensity).toFixed(2)
-  })
-  return [opacities[0], opacities[1], opacities[2], opacities[3]] as const
-})
-
-// Repeated positions in linear() hold each exact table value for one frame.
-const DOT_TIMING_FUNCTIONS = Array.from({ length: DOT_COUNT }, (_, dot) => {
-  const stops = FRAME_TABLE.map(
-    (opacities, frame) =>
-      `${opacities[dot]} ${(frame / FRAME_COUNT) * 100}% ${((frame + 1) / FRAME_COUNT) * 100}%`
-  )
-  return `linear(${stops.join(', ')})`
-})
 const DOT_CENTERS = [
   [4.8, 4.8],
   [11.2, 4.8],
   [11.2, 11.2],
   [4.8, 11.2],
 ] as const
+const WAITING_DOT_CENTERS = [
+  [8, 3.4],
+  [12, 10.3],
+  [4, 10.3],
+] as const
 const DOT_RADIUS = 1.95
+const GOAL_PULSE = [1, 0.94, 0.7, 0.55, 0.7, 0.94, 1]
+const ICON_SIZE = 16
+const RASTER_SCALE = 2
 
-const mountedSpinners = new Map<HTMLElement, Spinner>()
-const visibleSpinners = new Map<HTMLElement, Spinner>()
+function createDotWave(centers: readonly (readonly [number, number])[]) {
+  return centers.map(([x, y], dotIndex) => {
+    const samples = Array.from({ length: FRAME_COUNT }, (_, frame) => {
+      const intensity = sampleCometEnvelope(frame / FRAME_COUNT - dotIndex / centers.length)
+      return (MIN_OPACITY + (MAX_OPACITY - MIN_OPACITY) * intensity).toFixed(2)
+    })
+    return { x, y, radius: DOT_RADIUS, samples }
+  })
+}
+
+const RUNNING_DOTS = createDotWave(DOT_CENTERS)
+const WAITING_DOTS = createDotWave(WAITING_DOT_CENTERS)
+const GOAL_DOTS = [
+  ...RUNNING_DOTS,
+  {
+    x: 8,
+    y: 8,
+    radius: 2,
+    samples: Array.from({ length: FRAME_COUNT }, (_, frame) => {
+      const position = (frame / FRAME_COUNT) * (GOAL_PULSE.length - 1)
+      const index = Math.floor(position)
+      const start = GOAL_PULSE[index]
+      return (start + (GOAL_PULSE[index + 1] - start) * (position - index)).toFixed(2)
+    }),
+  },
+]
+const frameMasks = new Map<typeof RUNNING_DOTS, string>()
+
+function getFrameMask(dots: typeof RUNNING_DOTS): string | undefined {
+  if (typeof CanvasRenderingContext2D === 'undefined') return undefined
+  const cached = frameMasks.get(dots)
+  if (cached) return cached
+
+  // Share one alpha mask per variant. The compositor advances the strip as a single layer.
+  const canvas = document.createElement('canvas')
+  canvas.width = ICON_SIZE * RASTER_SCALE * FRAME_COUNT
+  canvas.height = ICON_SIZE * RASTER_SCALE
+  const context = canvas.getContext('2d')
+  if (!context) return undefined
+  context.scale(RASTER_SCALE, RASTER_SCALE)
+  for (let frame = 0; frame < FRAME_COUNT; frame++) {
+    for (const { x, y, radius, samples } of dots) {
+      context.globalAlpha = Number(samples[frame])
+      context.beginPath()
+      context.arc(frame * ICON_SIZE + x, y, radius, 0, 2 * Math.PI)
+      context.fill()
+    }
+  }
+  const mask = `url(${canvas.toDataURL()})`
+  frameMasks.set(dots, mask)
+  return mask
+}
+
+const mountedSpinners = new Map<HTMLElement, HTMLElement>()
+const visibleSpinners = new Map<HTMLElement, HTMLElement>()
 let pausedPhase = 0
 let startedAt: number | null = null
 let lastTimelineTime = 0
@@ -89,34 +125,30 @@ function readPhase(time: number): number {
   return (pausedPhase + (startedAt === null ? 0 : time - startedAt)) % CYCLE_DURATION_MS
 }
 
-function readOwnedAnimations(spinner: Spinner): Animation[] {
-  // CSS still supplies the initial frame in non-animating DOM environments.
-  if (typeof spinner.element.getAnimations !== 'function') return []
-  return spinner.element.getAnimations({ subtree: true }).filter(animation => {
+function readFrameAnimation(spinner: HTMLElement): Animation | undefined {
+  return spinner.getAnimations?.({ subtree: true }).find(animation => {
     const target = (animation.effect as KeyframeEffect | null)?.target
     return (
       (animation as CSSAnimation).animationName === ANIMATION_NAME &&
-      spinner.dots.some(dot => dot === target)
+      target?.parentElement === spinner
     )
   })
 }
 
-function syncSpinner(spinner: Spinner, time: number, running: boolean) {
-  spinner.element.dataset.animationRunning = String(running)
-  const currentPhase = readPhase(time)
-  const phase = running
-    ? currentPhase
-    : Math.floor(currentPhase / FRAME_INTERVAL_MS) * FRAME_INTERVAL_MS
-  for (const animation of readOwnedAnimations(spinner)) {
-    if (running) {
-      animation.currentTime = phase
-      animation.play()
-      // All instances use the same document timeline, including later mounts.
-      animation.startTime = time - phase
-    } else {
-      animation.pause()
-      animation.currentTime = phase
-    }
+function syncSpinner(spinner: HTMLElement, time: number, running: boolean) {
+  spinner.dataset.animationRunning = String(running)
+  const animation = readFrameAnimation(spinner)
+  if (!animation) return
+
+  const phase = readPhase(time)
+  if (running) {
+    animation.currentTime = phase
+    animation.play()
+    // All instances use the same document timeline, including later mounts.
+    animation.startTime = time - phase
+  } else {
+    animation.pause()
+    animation.currentTime = Math.floor(phase / FRAME_INTERVAL_MS) * FRAME_INTERVAL_MS
   }
 }
 
@@ -179,16 +211,9 @@ function detachGlobalListenersIfUnused() {
   intersectionObserver = null
 }
 
-function readSpinner(element: HTMLElement): Spinner | null {
-  const owner = element.querySelector<HTMLElement>('[data-stepped-dot-spinner]')
-  const dots = owner?.querySelectorAll<HTMLElement>('[data-stepped-dot]')
-  if (!owner || dots?.length !== DOT_COUNT) return null
-  return { element: owner, dots: [dots[0], dots[1], dots[2], dots[3]] }
-}
-
 function attachSteppedDotSpinner(element: HTMLSpanElement | null) {
   if (!element) return
-  const spinner = readSpinner(element)
+  const spinner = element.querySelector<HTMLElement>('[data-stepped-dot-spinner]')
   if (!spinner) return
 
   mountedSpinners.set(element, spinner)
@@ -207,8 +232,8 @@ function attachSteppedDotSpinner(element: HTMLSpanElement | null) {
 
   return () => {
     observer?.unobserve(element)
-    spinner.element.dataset.animationRunning = 'false'
-    for (const animation of readOwnedAnimations(spinner)) animation.pause()
+    spinner.dataset.animationRunning = 'false'
+    readFrameAnimation(spinner)?.pause()
     mountedSpinners.delete(element)
     visibleSpinners.delete(element)
     syncClock()
@@ -216,18 +241,24 @@ function attachSteppedDotSpinner(element: HTMLSpanElement | null) {
   }
 }
 
-type SteppedDotSpinnerProps = Omit<ComponentPropsWithoutRef<'span'>, 'children'>
+type SteppedDotSpinnerProps = Omit<ComponentPropsWithoutRef<'span'>, 'children'> & {
+  waiting?: boolean
+  goalCenterTestId?: string
+}
 
 /**
- * Native opacity animations preserve the shared 24-frame comet wave without
+ * Native animations preserve the shared 24-frame clock without
  * renderer JavaScript callbacks or style writes for individual frames.
  */
 export function SteppedDotSpinner({
   className,
+  waiting = false,
+  goalCenterTestId,
   'aria-hidden': ariaHidden = true,
   ...props
 }: SteppedDotSpinnerProps) {
-  const initialOpacities = FRAME_TABLE[0]
+  const dots = waiting ? WAITING_DOTS : goalCenterTestId ? GOAL_DOTS : RUNNING_DOTS
+  const maskImage = getFrameMask(dots)
   return (
     <span
       ref={attachSteppedDotSpinner}
@@ -238,21 +269,34 @@ export function SteppedDotSpinner({
       aria-hidden={ariaHidden}
       {...props}
     >
-      <span className="wework-stepped-dot-spinner" data-stepped-dot-spinner aria-hidden="true">
-        {/* Clockwise order: top-left, top-right, bottom-right, bottom-left */}
-        {DOT_CENTERS.map(([x, y], index) => (
+      <span
+        className="wework-stepped-dot-spinner"
+        data-stepped-dot-spinner
+        data-frame-mask-ready={maskImage ? '' : undefined}
+        aria-hidden="true"
+      >
+        <span
+          className="wework-stepped-dot-spinner-frames"
+          data-stepped-dot-frames
+          style={{
+            maskImage,
+            width: `${FRAME_COUNT * 100}%`,
+            animationDuration: `${CYCLE_DURATION_MS}ms`,
+            animationTimingFunction: `steps(${FRAME_COUNT}, end)`,
+          }}
+        />
+        {dots.map(({ x, y, radius, samples }, index) => (
           <span
             key={index}
             className="wework-stepped-dot-spinner-dot"
-            data-stepped-dot={index}
+            data-stepped-dot={index < RUNNING_DOTS.length ? index : undefined}
+            data-testid={index === RUNNING_DOTS.length ? goalCenterTestId : undefined}
             style={{
-              left: `${((x - DOT_RADIUS) / 16) * 100}%`,
-              top: `${((y - DOT_RADIUS) / 16) * 100}%`,
-              width: `${((DOT_RADIUS * 2) / 16) * 100}%`,
-              height: `${((DOT_RADIUS * 2) / 16) * 100}%`,
-              opacity: initialOpacities[index],
-              animationDuration: `${CYCLE_DURATION_MS}ms`,
-              animationTimingFunction: DOT_TIMING_FUNCTIONS[index],
+              left: `${((x - radius) / ICON_SIZE) * 100}%`,
+              top: `${((y - radius) / ICON_SIZE) * 100}%`,
+              width: `${((radius * 2) / ICON_SIZE) * 100}%`,
+              height: `${((radius * 2) / ICON_SIZE) * 100}%`,
+              opacity: samples[0],
             }}
           />
         ))}
