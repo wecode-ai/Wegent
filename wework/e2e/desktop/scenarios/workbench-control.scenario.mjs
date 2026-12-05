@@ -10,6 +10,7 @@ import { readMcpToolOutput } from '../modules/mcp-tool-results.mjs'
 import { modelRequestTexts } from '../modules/model-tool-output.mjs'
 import { TransportFaultProxy } from '../modules/transport-fault-proxy.mjs'
 import { waitForScenarioProgress } from '../modules/scenario-progress.mjs'
+import { waitForValue } from '../modules/wait.mjs'
 import { createWorkbenchControlCollaboration } from '../modules/workbench-control-collaboration.mjs'
 import {
   findRuntimeWorkTask,
@@ -29,8 +30,10 @@ import {
 import {
   CLOUD_DEVICE_ID,
   REMOTE_DOCKER_DEVICE_ID,
+  CLOUD_PUBLIC_MODEL_LABEL,
   CLOUD_PUBLIC_MODEL_NAME,
   CLOUD_PUBLIC_MODEL_OPTIONS,
+  createSingleRootLocalProject,
   selectE2EModel,
 } from '../modules/shared.mjs'
 
@@ -123,43 +126,73 @@ export function createDesktopScenario({ uiTimeoutMs, modelResponseTimeoutMs }) {
   const progress = new EventEmitter()
   const request = async (path, body) => {
     const response = await fetch(`${cloud.backendUrl}${path}`, {
-      method: 'POST',
+      method: body === undefined ? 'GET' : 'POST',
       headers: {
         Authorization: `Bearer ${cloud.authToken}`,
         'Content-Type': 'application/json',
       },
-      body: JSON.stringify(body),
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
       signal: AbortSignal.timeout(uiTimeoutMs),
     })
     assert.ok(response.ok, `${path}: ${response.status} ${await response.clone().text()}`)
     return response.json()
   }
   const observed = []
-  async function verifyTeamFollowup(control, { deviceId, materializeDeviceId, rpc, label }, team) {
+  async function verifyTeamFollowup(control, { deviceId, project, rpc, label }, team) {
     const initial = `${TEAM_TURN}_${label}_INITIAL`
     const followUp = `${TEAM_TURN}_${label}_FOLLOW_UP`
-    const { payload, runtimeHandle } = await request('/api/runtime-work/materialize', {
-      schemaVersion: 3,
-      wegentTeamId: team.id,
-      deviceId: materializeDeviceId,
-      workspacePath: cloudEnvironment.workspacePath,
-      runtime: 'codex',
-      message: initial,
-      modelId: CLOUD_PUBLIC_MODEL_NAME,
-      modelType: 'public',
-      modelOptions: CLOUD_PUBLIC_MODEL_OPTIONS,
-      modelSelection: {
-        modelName: CLOUD_PUBLIC_MODEL_NAME,
-        modelType: 'public',
-        options: CLOUD_PUBLIC_MODEL_OPTIONS,
+    const resource = { kind: 'agent', id: team.id }
+    const issue = await request('/api/v1/loop-items', {
+      issue: {
+        title: initial,
+        description: '',
+        status: 'pending',
+        priority: 'medium',
+        assignee_id: null,
+        participants: [],
+        resource_participants: [resource],
+        assignee_resource: resource,
+        archived: false,
+        due_at: null,
       },
     })
-    assert.equal(runtimeHandle?.wegentTeam?.id, team.id)
-    const created = await rpc('runtime.tasks.create', { ...payload, runtimeHandle })
-    assert.equal(created.accepted, true, created.error)
-    const { taskId } = created
+    await control.command('openWeworkScheme', 'body', {
+      value: `wework://personal-issues/${encodeURIComponent(issue.id)}`,
+    })
+    const detail = '[data-testid="independent-issue-dialog"][role="region"]'
+    await control.command('clickWhenEnabled', `${detail} [data-testid="cloud-todo-create-task"]`, {
+      timeoutMs: uiTimeoutMs,
+    })
+    const panel = '[data-testid="work-item-new-task-chat-panel"]'
+    await control.command('clickWhenEnabled', `${panel} [data-testid="project-work-button"]`, {
+      timeoutMs: uiTimeoutMs,
+    })
+    await control.command(
+      'clickWhenEnabled',
+      '[data-testid="project-work-menu"] [data-testid^="project-option-"]:not([data-testid^="project-option-detail-"])',
+      { text: project.name, timeoutMs: uiTimeoutMs }
+    )
+    await selectE2EModel(control, CLOUD_PUBLIC_MODEL_NAME, CLOUD_PUBLIC_MODEL_LABEL, panel)
+    await control.command('clickWhenEnabled', `${panel} [data-testid="send-message-button"]`, {
+      timeoutMs: uiTimeoutMs,
+    })
+    await control.command(
+      'waitFor',
+      '[data-testid="ai-chat-modal"] [data-testid="message-assistant"]',
+      {
+        text: initial + '_DONE',
+        timeoutMs: modelResponseTimeoutMs,
+      }
+    )
+    const [binding] = await waitForValue(
+      () => request(`/api/v1/loop-items/${issue.id}/tasks`),
+      rows => rows.length === 1 && Boolean(rows[0].task_id),
+      `${label} Issue composer must bind the one created Team task`,
+      uiTimeoutMs
+    )
+    const taskId = binding.task_id
     assert.ok(taskId)
-    const address = { deviceId, taskId, workspacePath: payload.workspacePath }
+    const address = { deviceId, taskId, workspacePath: project.workspace_path }
     const readTask = async () => {
       const snapshot = await rpc('runtime.tasks.get', { taskId, address })
       if (snapshot.code === 'task_not_found') return undefined
@@ -171,8 +204,19 @@ export function createDesktopScenario({ uiTimeoutMs, modelResponseTimeoutMs }) {
     const waitForThread = () =>
       waitForCompletedOwnerTaskThread(readTask, taskId, modelResponseTimeoutMs)
     const threadId = await waitForThread()
-    await control.command('clickWhenEnabled', `[data-testid="runtime-local-task-row-${taskId}"]`, {
+    await control.command('clickWhenEnabled', '[data-testid="ai-chat-modal-close"]', {
       timeoutMs: uiTimeoutMs,
+    })
+    // Project tasks may be hidden in a collapsed sidebar group. Reopen the exact
+    // Issue binding and use its real workbench action to open the conversation.
+    await control.command(
+      'clickWhenEnabled',
+      `${detail} [data-testid="cloud-todo-open-task-conversation-${binding.id}"]`,
+      { timeoutMs: uiTimeoutMs, visible: true }
+    )
+    await control.command('clickWhenEnabled', '[data-testid="ai-chat-open-runtime-task"]', {
+      timeoutMs: uiTimeoutMs,
+      visible: true,
     })
     const waitForReply = marker =>
       control.command('waitFor', `${WORKBENCH} [data-testid="message-assistant"]`, {
@@ -200,6 +244,11 @@ export function createDesktopScenario({ uiTimeoutMs, modelResponseTimeoutMs }) {
     await waitForReply(followUp)
     await waitForThread()
     assert.notEqual(await assertTask(), initialTurn, label + ': follow-up must start a new turn')
+    const bindings = await request(`/api/v1/loop-items/${issue.id}/tasks`)
+    assert.deepEqual(
+      bindings.map(row => row.task_id),
+      [taskId]
+    )
     assert.equal(teamTurnRequests.get(initial), 1, label + ': Team creation must run once')
     assert.equal(teamTurnRequests.get(followUp), 1, label + ': Team follow-up must run once')
   }
@@ -948,15 +997,11 @@ export function createDesktopScenario({ uiTimeoutMs, modelResponseTimeoutMs }) {
         1,
         'Desktop follow-up must send one original-task turn'
       )
-      const registeredLocal = devices.find(
-        device => device.device_type === 'app' && device.app_device_id === sourceDeviceId
-      )
+      const remoteDevice = devices.find(device => device.device_id === REMOTE_DOCKER_DEVICE_ID)
       assert.ok(
-        registeredLocal?.device_id,
-        'Local Team fixture requires the registered owner device'
+        remoteDevice && remoteDevice.device_type !== 'app',
+        'Team follow-up must use non-App Socket RPC'
       )
-      const remoteDevice = devices.find(device => device.device_id === CLOUD_DEVICE_ID)
-      assert.equal(remoteDevice?.device_type, 'cloud', 'Team follow-up must use non-App Socket RPC')
       const teamBot = await request('/api/bots', {
         name: `Control native Team bot ${process.pid}`,
         shell_name: 'Codex',
@@ -967,13 +1012,21 @@ export function createDesktopScenario({ uiTimeoutMs, modelResponseTimeoutMs }) {
         namespace: 'default',
         collaboration_model: 'pipeline',
         bots: [{ bot_id: teamBot.id }],
+        bind_mode: ['task'],
+        requires_workspace: false,
+        is_active: true,
       })
       assert.ok(team.id, 'The Team follow-up fixture must be a real Backend Team')
+      const localProject = {
+        name: `Control Team Local ${process.pid}`,
+        workspace_path: workspacePath,
+      }
+      await createSingleRootLocalProject(control, workspacePath, localProject.name, uiTimeoutMs)
       await verifyTeamFollowup(
         control,
         {
           deviceId: sourceDeviceId,
-          materializeDeviceId: registeredLocal.device_id,
+          project: localProject,
           rpc: (method, params) => requestExecutor(control, method, params, uiTimeoutMs),
           label: 'LOCAL',
         },
@@ -987,9 +1040,9 @@ export function createDesktopScenario({ uiTimeoutMs, modelResponseTimeoutMs }) {
         verifyTeamFollowup(
           control,
           {
-            deviceId: CLOUD_DEVICE_ID,
-            materializeDeviceId: CLOUD_DEVICE_ID,
-            rpc: (method, params) => request(method, params, CLOUD_DEVICE_ID),
+            deviceId: REMOTE_DOCKER_DEVICE_ID,
+            project: remoteProject,
+            rpc: (method, params) => request(method, params, REMOTE_DOCKER_DEVICE_ID),
             label: 'REMOTE',
           },
           team
