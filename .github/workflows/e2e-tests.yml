@@ -1,4 +1,5 @@
 name: E2E Tests
+run-name: ${{ github.event_name == 'pull_request' && format('E2E Tests · PR #{0} · {1}', github.event.pull_request.number, github.event.action) || '' }}
 
 on:
   pull_request:

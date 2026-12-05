@@ -7,6 +7,7 @@ if [[ "${1:-}" == --check-producer ]]; then
   check_producer=true
   : "${ACTIONS_ARTIFACT_WORKFLOW:?source workflow is required}"
   : "${ACTIONS_ARTIFACT_JOB:?producer job is required}"
+  : "${ACTIONS_ARTIFACT_PUBLISH_STEP:?producer publish step is required}"
 else
   artifact_name="${1:?artifact name is required}"
   destination="${2:?destination directory is required}"
@@ -68,8 +69,16 @@ producer_state_for() {
 const fs = require("node:fs")
 const payload = JSON.parse(fs.readFileSync(0, "utf8"))
 if (!Array.isArray(payload.jobs)) throw new Error("Invalid workflow jobs response")
-const job = payload.jobs.find(job => job.name === process.argv[1])
+const [jobName, publishName] = process.argv.slice(1)
+const job = payload.jobs.find(job => job.name === jobName)
 if (!job) console.log("absent")
+else if (publishName) {
+  const steps = job.steps ?? []
+  const publishIndex = steps.findIndex(step => step.name === publishName)
+  const failed = steps.slice(0, publishIndex + 1).find(step =>
+    step.status === "completed" && ["failure", "timed_out", "startup_failure"].includes(step.conclusion))
+  console.log(steps[publishIndex]?.conclusion === "success" ? "success" : failed?.conclusion ?? "pending")
+}
 else if (job.conclusion) console.log(job.conclusion)
 else {
   const steps = job.steps ?? []
@@ -80,10 +89,11 @@ else {
   // GitHub can publish terminal steps before updating the enclosing job status.
   console.log(failed?.conclusion || (finished ? "steps_completed" : job.status))
 }
-' "$source_job" <<<"$jobs_json"
+' "$source_job" "${ACTIONS_ARTIFACT_PUBLISH_STEP:-}" <<<"$jobs_json"
 }
 
 source_branch=""
+source_earliest=""
 if [[ -n "$source_workflow" || -n "$source_job" ]]; then
   run_json="$(request_json "$api_url/repos/$repository/actions/runs/$run_id")"
   source_branch="$(node -e '
@@ -97,6 +107,14 @@ if (typeof run.head_branch !== "string" || run.head_branch === "")
 console.log(run.head_branch)
 ' "$source_head_sha" "$source_event" <<<"$run_json")"
   source_branch="$(python3 -c 'import sys; import urllib.parse; print(urllib.parse.quote(sys.argv[1], safe=""))' "$source_branch")"
+  if [[ "$check_producer" == true ]]; then
+    # Both workflows are opened by the same event. An older run of the same
+    # action on this SHA can belong to a previous delivery.
+    source_earliest="$(node -e '
+const run = JSON.parse(require("node:fs").readFileSync(0, "utf8"))
+console.log(new Date(Date.parse(run.created_at) - 60000).toISOString())
+' <<<"$run_json")"
+  fi
 fi
 
 deadline=$((SECONDS + wait_seconds))
@@ -113,14 +131,16 @@ while [[ -z "$artifact_id" ]]; do
       "$api_url/repos/$repository/actions/workflows/$source_workflow/runs?branch=$source_branch&event=$source_event&per_page=100")"
     source_run="$(node -e '
 const fs = require("node:fs")
-const [sha, event] = process.argv.slice(1)
+const [sha, event, title, earliest] = process.argv.slice(1)
 const payload = JSON.parse(fs.readFileSync(0, "utf8"))
 if (!Array.isArray(payload.workflow_runs)) throw new Error("Invalid workflow run response")
 const runs = payload.workflow_runs
   .filter(run => run.head_sha === sha && run.event === event)
+  .filter(run => !title || run.display_title === title)
+  .filter(run => !earliest || run.created_at >= earliest)
   .sort((left, right) => right.id - left.id)
 for (const run of runs) console.log(run.id, run.status)
-' "$source_head_sha" "$source_event" <<<"$runs_json")"
+' "$source_head_sha" "$source_event" "${ACTIONS_ARTIFACT_RUN_TITLE:-}" "$source_earliest" <<<"$runs_json")"
     run_id=""
     while read -r candidate_id candidate_status; do
       [[ -n "$candidate_id" ]] || continue

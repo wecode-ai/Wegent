@@ -45,6 +45,7 @@ runs:
         GITHUB_TOKEN: ${{ github.token }}
         RUNTIME_ARTIFACTS: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository }}
         TRACK_RUNTIME_PRODUCERS: ${{ (github.event_name == 'pull_request' && github.event.action != 'labeled') || github.event_name == 'merge_group' }}
+        RUNTIME_PRODUCER_RUN_TITLE: ${{ github.event_name == 'pull_request' && format('E2E Tests · PR #{0} · {1}', github.event.pull_request.number, github.event.action) || '' }}
         RUNTIME_HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
         # Allow the producer's 25-minute deadline plus runner queue time.
         # The 35-minute consumer deadline leaves time for setup and archiving.
@@ -56,7 +57,7 @@ runs:
       run: |
         mkdir -p .ci-artifacts
         restore_runtime() {
-          local component="$1" artifact="$2" binary="$3" image="$4" image_path="$5" producer="$6"
+          local component="$1" artifact="$2" binary="$3" image="$4" image_path="$5" producer="$6" publish_step="$7"
           if [[ "$RUNTIME_ARTIFACTS" == "true" ]]; then
             ACTIONS_ARTIFACT_WORKFLOW=e2e-tests.yml \
               ACTIONS_ARTIFACT_HEAD_SHA="$RUNTIME_HEAD_SHA" \
@@ -65,13 +66,15 @@ runs:
                 "$artifact" "$component" "$binary" "$image" ".ci-artifacts/$binary"
           else
             if [[ "${TRACK_RUNTIME_PRODUCERS:-false}" != true ]]; then producer=""; fi
-            OCI_RUNTIME_PRODUCER_JOB="$producer" \
+            OCI_RUNTIME_PRODUCER_JOB="$producer" OCI_RUNTIME_PRODUCER_STEP="$publish_step" \
               .github/scripts/restore-oci-runtime-binary.sh \
                 "$image" "$image_path" ".ci-artifacts/$binary"
           fi
         }
-        executor=(executor executor-e2e-binary wegent-executor "$EXECUTOR_IMAGE" /app/executor 'Prepare Executor E2E Runtime')
-        backend=(backend-rs backend-rs-e2e-runtime wegent-backend-rs "$BACKEND_RS_IMAGE" /app/wegent-backend-rs 'Build Backend Rust E2E Runtime')
+        executor=(executor executor-e2e-binary wegent-executor "$EXECUTOR_IMAGE" /app/executor
+          'Prepare Executor E2E Runtime' 'Build and publish Executor E2E image')
+        backend=(backend-rs backend-rs-e2e-runtime wegent-backend-rs "$BACKEND_RS_IMAGE" /app/wegent-backend-rs
+          'Build Backend Rust E2E Runtime' 'Publish content-addressed Backend Rust E2E image')
 
         package_desktop() {
           unset GITHUB_TOKEN

@@ -57,6 +57,8 @@ while true; do
     ACTIONS_ARTIFACT_WORKFLOW=e2e-tests.yml \
       ACTIONS_ARTIFACT_HEAD_SHA="${RUNTIME_HEAD_SHA:?source SHA is required}" \
       ACTIONS_ARTIFACT_JOB="$producer_job" \
+      ACTIONS_ARTIFACT_PUBLISH_STEP="${OCI_RUNTIME_PRODUCER_STEP:?producer publish step is required}" \
+      ACTIONS_ARTIFACT_RUN_TITLE="${RUNTIME_PRODUCER_RUN_TITLE:-}" \
       "$script_dir/download-actions-artifact.sh" --check-producer || probe_status=$?
     if ((probe_status == 42)); then exit 1; fi
     next_producer_check=$((SECONDS + 15))

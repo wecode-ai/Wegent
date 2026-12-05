@@ -677,10 +677,16 @@ mod tests {
         let mut link =
             RuntimeTaskLink::new_pending("task".into(), "/tmp/task".into(), "Task".into());
         let origin = json!({
-            "type":"stand_in_identity","initiatedBy":"stand_in_identity",
-            "deviceId":"mac","userId":7
+            "type":"stand_in_task","initiatedBy":"stand_in",
+            "deviceId":"mac","userId":7,"sourceTaskId":"parent"
         });
-        link.runtime_handle = json!({"origin": origin, "executionRequest": {"user_id": 7}});
+        link.runtime_handle = json!({
+            "origin": origin,
+            "executionRequest": {
+                "user_id": 7,
+                "standInDelegation": {"userId": 7, "sourceTaskId": "parent"}
+            }
+        });
         assert!(!control_target_saved_permissions(&link, 7, "mac"));
         link.runtime_handle[TASK_PERMISSIONS] =
             json!({"permissionMode":"workspace-write","commandApproval":"ai"});
@@ -692,20 +698,24 @@ mod tests {
         let mut request = ExecutionRequest::default();
         request.extra.insert("origin".into(), origin);
         let mut turn = SpawnTurnRequest::new("task".into(), "codex".into(), request);
-        for (user, expected_permission) in
-            [(7, Some(StandInPermissionMode::WorkspaceWrite)), (8, None)]
-        {
+        let expected =
+            stand_in_task_permissions::task_permissions(&handler.local_task_link("task").unwrap())
+                .unwrap();
+        assert_eq!(
+            expected.permission_mode,
+            StandInPermissionMode::WorkspaceWrite
+        );
+        assert_eq!(
+            expected.command_approval,
+            Some(crate::protocol::StandInCommandApproval::Ai)
+        );
+        for (user, expected_permission) in [(7, Some(expected)), (8, None)] {
             turn.request.extra.insert(
                 "useSavedStandInTaskPermissions".into(),
                 json!({"controlUserId": user}),
             );
             handler.apply_stand_in_turn_permissions(&mut turn, None);
-            assert_eq!(
-                turn.request
-                    .stand_in_task_permissions
-                    .map(|grant| grant.permission_mode),
-                expected_permission
-            );
+            assert_eq!(turn.request.stand_in_task_permissions, expected_permission);
             assert!(!turn.request.owner_stand_in_chat);
         }
     }
