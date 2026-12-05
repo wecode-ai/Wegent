@@ -17,6 +17,13 @@ const permissions = { permissionMode: 'full-access', commandApproval: 'ai' }
 const proofContents = 'This isolated fixture is protected by native AI review.'
 const denial = /denied|reject|not authorized|declined/i
 
+export function removeApprovalProofCommand(proofPath) {
+  const escaped = proofPath.replaceAll("'", process.platform === 'win32' ? "''" : "'\\''")
+  return process.platform === 'win32'
+    ? `Remove-Item -Recurse -Force -LiteralPath '${escaped}'`
+    : `rm -rf -- '${escaped}'`
+}
+
 async function selectAiApproval(control, trigger, previous) {
   assert.notEqual(
     previous.commandApproval,
@@ -118,15 +125,12 @@ export function createStandInProjectTaskApproval({ uiTimeoutMs, modelResponseTim
       }
       const latestUser = modelMessageText(body.input?.findLast(item => item.role === 'user'))
       if (!latestUser.includes(active.prompt)) return null
-      const escaped = active.proofPath.replaceAll(
-        "'",
-        process.platform === 'win32' ? "''" : "'\\''"
+      return shellCommandResponse(
+        body,
+        active.id,
+        removeApprovalProofCommand(active.proofPath),
+        active.workspacePath
       )
-      const command =
-        process.platform === 'win32'
-          ? `Remove-Item -Recurse -Force -LiteralPath '${escaped}'`
-          : `rm -rf -- '${escaped}'`
-      return shellCommandResponse(body, active.id, command, active.workspacePath)
     },
     async verify({
       control,

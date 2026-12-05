@@ -78,7 +78,7 @@ export function createDesktopScenario({
   let assignmentDelivery
   let assignmentApprovals
   let assignmentFirstReviews
-  const assignmentFirstReview = createStandInAssignmentFirstReview()
+  const assignmentFirstReview = createStandInAssignmentFirstReview(workspacePath)
   const projectTaskApproval = createStandInProjectTaskApproval({
     uiTimeoutMs,
     modelResponseTimeoutMs,
