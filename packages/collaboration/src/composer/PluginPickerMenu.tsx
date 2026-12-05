@@ -21,6 +21,7 @@ export interface PluginPickerMenuProps {
   translate: CollaborationTranslate
   disabled?: boolean
   iconOnly?: boolean
+  emptyLabel?: string
   onListLocalApps?: () => Promise<LocalDeviceApp[]>
   appsStore: ComposerCatalogStore<LocalDeviceApp>
   catalogEvents?: ComposerCatalogEvents
@@ -62,6 +63,7 @@ export function PluginPickerMenu({
   translate: t,
   disabled = false,
   iconOnly = false,
+  emptyLabel,
   onListLocalApps,
   appsStore,
   catalogEvents = EMPTY_EVENTS,
@@ -116,12 +118,13 @@ export function PluginPickerMenu({
       testId="composer-plugin-picker-button"
       menuTestId="composer-plugin-picker"
       searchTestId="composer-plugin-picker-search"
+      emptyTestId="composer-plugin-picker-empty"
       accessibleLabel={t('workbench.composer_plugins', '插件')}
       searchPlaceholder={t('workbench.composer_plugin_search', '搜索插件')}
-      emptyLabel={t(
-        'workbench.composer_no_available_plugins',
-        '当前账号没有已安装且启用的匹配插件。'
-      )}
+      emptyLabel={
+        emptyLabel ??
+        t('workbench.composer_no_available_plugins', '当前账号没有已安装且启用的匹配插件。')
+      }
       className={iconOnly ? composerIconActionDensity + ' justify-center' : undefined}
       triggerContent={
         iconOnly ? (
@@ -154,8 +157,11 @@ export function PluginPickerMenu({
               {t('workbench.retry')}
             </ControlButton>
           </div>
-        ) : appsLoading && !enabledApps.length ? (
-          <p role="status" className="p-3 text-sm text-text-secondary">
+        ) : appsLoading ? (
+          <p
+            role="status"
+            className={enabledApps.length ? 'sr-only' : 'p-3 text-sm text-text-secondary'}
+          >
             {t('workbench.plugins_loading_plugins', '正在加载插件')}
           </p>
         ) : undefined

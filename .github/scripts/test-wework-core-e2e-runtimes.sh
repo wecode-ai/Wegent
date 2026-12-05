@@ -27,6 +27,18 @@ ruby -ryaml -e '
   permissions = consumer.fetch("permissions", consumer_workflow.fetch("permissions"))
   raise "Desktop runtime downloads need read-only Actions access" unless permissions.fetch("actions") == "read"
   raise "Desktop runtime consumers must not gain write permissions" if permissions.values.include?("write")
+  manual_runtime_job = "prepare-manual-linux-runtimes"
+  manual_runtime = consumer_workflow.fetch("jobs").fetch(manual_runtime_job)
+  raise "Manual Linux runtime production needs both components" unless manual_runtime.dig("strategy", "matrix", "component").sort == %w[backend-rs executor]
+  raise "The desktop package must wait for manual runtime production" unless consumer.fetch("needs").include?(manual_runtime_job)
+  [["workflow_dispatch", false, true], ["workflow_dispatch", true, false],
+   ["pull_request", false, false], ["merge_group", false, false], ["schedule", false, false]].each do |event, macos_only, expected|
+    condition = manual_runtime.fetch("if").gsub(/\$\{\{|\}\}/, "")
+      .gsub("github.event_name", event.inspect)
+      .gsub("inputs.macos_codex_native_catalog_only", macos_only.inspect)
+      .gsub("needs.changes.outputs.wework_desktop_e2e", "\"true\"")
+    raise "wrong manual runtime production for #{event}/#{macos_only}" unless eval(condition) == expected
+  end
   warmup = YAML.safe_load(File.read(ARGV[3]))
   runtime_steps = [
     producer.fetch("steps").find { |s| s["name"] == "Resolve Backend Rust E2E runtime" },

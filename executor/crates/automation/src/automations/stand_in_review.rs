@@ -54,11 +54,11 @@ pub fn weekly_review(
         "schedule":{"type":"cron","expression":format!("{minute} {hour} * * 1")},
         "timezone":timezone,"enabled":true,"conversationMode":"independent",
         "notificationPolicy":"all_runs",
-        "taskRequest":{"schemaVersion":2,"runtime":"codex","deviceId":device,
+        "taskRequest":{"schemaVersion":2,"deviceId":device,
             "title":title,"message":prompt,
             "standInOwner":{"userId":user,"roleId":"@primary"},
             "standInCalendar":{"template":WEEKLY_REVIEW_TEMPLATE}},
-        "taskPayload":{"runtime":"codex"}
+        "taskPayload":{}
     }))
     .map_err(|error| error.to_string())?;
     value.created_at = Utc::now();

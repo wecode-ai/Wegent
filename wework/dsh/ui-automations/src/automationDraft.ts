@@ -1,6 +1,9 @@
 import { normalizeRuntimeWorkspacePath, runtimeProjectWorkKey } from '@/lib/runtime-project'
 import { getDeviceTimezone } from '@/lib/timezone'
-import { selectedModelExecutionFields } from '@/features/workbench/runtimeModelSelection'
+import {
+  inferRuntimeName,
+  selectedModelExecutionFields,
+} from '@/features/workbench/runtimeModelSelection'
 import type { RuntimeTaskWorkspaceBinding } from '@/lib/runtime-task-workspace-binding'
 import type {
   ModelOptions,
@@ -50,6 +53,7 @@ export interface AutomationDraft {
   continuationAddress: RuntimeTaskAddress | null
   goalEnabled: boolean
   notificationPolicy: AutomationNotificationPolicy
+  runtime?: RuntimeTaskCreateRequest['runtime']
   modelId: string
   modelType: string
   modelOptions: ModelOptions
@@ -197,6 +201,7 @@ export function buildAutomationTaskOptions(
               taskId: task.taskId,
               threadId: task.threadId,
               workspacePath: task.workspacePath || workspace.workspacePath,
+              runtime: task.runtime,
               runtimeHandle: task.runtimeHandle,
             },
             pinned: task.pinned === true,
@@ -217,6 +222,7 @@ export function buildAutomationTaskOptions(
             taskId: task.taskId,
             threadId: task.threadId,
             workspacePath: task.workspacePath || workspace.workspacePath,
+            runtime: task.runtime,
             runtimeHandle: task.runtimeHandle,
           },
           pinned: task.pinned === true,
@@ -280,12 +286,13 @@ export function emptyAutomationDraft(
 export function automationModelFields(
   selectedModel: UnifiedModel | null,
   selectedModelOptions: ModelOptions = {}
-): Pick<AutomationDraft, 'modelId' | 'modelType' | 'modelOptions'> {
+): Pick<AutomationDraft, 'runtime' | 'modelId' | 'modelType' | 'modelOptions'> {
   if (!selectedModel) {
-    return { modelId: '', modelType: '', modelOptions: {} }
+    return { runtime: undefined, modelId: '', modelType: '', modelOptions: {} }
   }
   const execution = selectedModelExecutionFields(selectedModel, selectedModelOptions)
   return {
+    runtime: inferRuntimeName(selectedModel),
     modelId: execution.modelId ?? '',
     modelType: execution.modelType ?? '',
     modelOptions: execution.modelOptions ?? {},
@@ -362,6 +369,8 @@ export function automationDraftFromAutomation(automation: Automation): Automatio
   draft.goalEnabled = initialGoal !== null
   draft.notificationPolicy = automation.notificationPolicy ?? 'all_runs'
   draft.scheduleType = automation.schedule.type
+  // Old automations without an explicit runtime were persisted as Codex tasks.
+  draft.runtime = typeof payload.runtime === 'string' ? payload.runtime : 'codex'
   draft.modelId = String(payload.modelId ?? '')
   draft.modelType = String(payload.modelType ?? '')
   draft.modelOptions = { ...modelOptions }
@@ -472,7 +481,9 @@ function runtimeGoalCreateInput(value: unknown): RuntimeGoalCreateInput | null {
   }
 }
 
-function continuationAddressFromAutomation(automation: Automation): RuntimeTaskAddress | null {
+export function continuationAddressFromAutomation(
+  automation: Automation
+): RuntimeTaskAddress | null {
   const payload = automation.continuationPayload
   if (!payload || typeof payload !== 'object') return null
   const addressValue = payload.address
@@ -487,9 +498,12 @@ function continuationAddressFromAutomation(automation: Automation): RuntimeTaskA
   if (!deviceId || !taskId) return null
   const threadId = address.threadId ?? address.thread_id
   const workspacePath = address.workspacePath ?? address.workspace_path
+  const runtime =
+    address.runtime ?? automation.taskRequest?.runtime ?? automation.taskPayload?.runtime
   return {
     deviceId,
     taskId,
+    ...(typeof runtime === 'string' ? { runtime } : {}),
     threadId: threadId == null ? null : String(threadId),
     workspacePath: workspacePath == null ? null : String(workspacePath),
   }

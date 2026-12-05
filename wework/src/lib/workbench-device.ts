@@ -131,9 +131,20 @@ export function isWorkbenchDeviceOnline(device: DeviceInfo | null) {
 
 export function getWorkbenchDeviceDisplayName(
   device: DeviceInfo | null,
-  deviceId: string | null | undefined
+  deviceId: string | null | undefined,
+  currentDeviceLabel?: string
 ) {
+  if (currentDeviceLabel && isSyntheticLocalDeviceName(device)) {
+    const registeredName = device?.runtime_routes?.find(
+      route => route.device_type === 'app' && route.name?.trim()
+    )?.name
+    return registeredName?.trim() || currentDeviceLabel
+  }
   return device?.name || deviceId || ''
+}
+
+function isSyntheticLocalDeviceName(device: DeviceInfo | null): boolean {
+  return device?.id === 0 && device.device_type === 'local' && device.name === 'Local Executor'
 }
 
 export function workbenchDeviceMatchesId(device: DeviceInfo, deviceId: string): boolean {
@@ -182,6 +193,23 @@ export function getRuntimeWorkDeviceNamesById(
   for (const workspace of workspaces) {
     const name = workspace.deviceName?.trim()
     if (name) names[workspace.deviceId] = name
+  }
+  return names
+}
+
+export function getIssueExecutionDeviceNames(
+  devices: readonly DeviceInfo[],
+  runtimeWork: RuntimeWorkListResponse | null | undefined,
+  currentDeviceLabel: string
+): Readonly<Record<string, string>> {
+  const names = { ...getRuntimeWorkDeviceNamesById(runtimeWork) }
+  for (const device of devices) {
+    const name = getWorkbenchDeviceDisplayName(device, null, currentDeviceLabel)
+    if (!name) continue
+    const syntheticLocalName = isSyntheticLocalDeviceName(device)
+    for (const id of getWorkbenchDeviceIds(device)) {
+      if (!names[id] || (syntheticLocalName && names[id] === device.name)) names[id] = name
+    }
   }
   return names
 }

@@ -688,6 +688,8 @@ describe('Wework collaboration workspace API', () => {
       ...createLocalDetailServices(),
       localProjectChatAgentApi: {
         list: vi.fn(async () => []),
+        listAvailableRuntimes: vi.fn().mockResolvedValue(['codex']),
+        listEnvironments: vi.fn().mockResolvedValue([{ runtimes: ['codex'] }]),
         ensureDefault: vi.fn(async (_projectId: string, input: Record<string, unknown>) => ({
           id: 'LA-default',
           projectId: 'default-work-items',
@@ -1192,6 +1194,23 @@ describe('Wework collaboration workspace API', () => {
         backendTaskId: null,
         linkedAt: '2026-10-20T00:00:00Z',
       }
+      const lifecycle = new RuntimeTaskLifecycleStore()
+      if (status === 'active') {
+        lifecycle.syncRuntimeWork(
+          runtimeWork(
+            [
+              runtimeTask({
+                taskId: binding.taskId,
+                status: 'running',
+                running: true,
+                interactionStatus: 'waitingForUserInput',
+              }),
+              runtimeTask({ taskId: 'unrelated-task', status: 'running', running: true }),
+            ],
+            binding.deviceId
+          )
+        )
+      }
       const pendingRead = deferred<{ success: boolean; code?: string }>()
       const listBindings = vi
         .fn()
@@ -1229,6 +1248,7 @@ describe('Wework collaboration workspace API', () => {
             issueId: issue.id,
           },
           project: project as never,
+          runtimeTaskLifecycle: lifecycle.getSnapshot(),
           runtimePort: { bindTask: vi.fn(), unbindTask: vi.fn() },
           services: {
             standInApi: {
@@ -1250,7 +1270,7 @@ describe('Wework collaboration workspace API', () => {
           issue,
           allIssues: [issue],
           assignments: [],
-          taskBindings: [],
+          taskBindings: status === 'active' ? [binding] : [],
           onChange: vi.fn(),
           onClose: vi.fn(),
           onCreateTask: vi.fn(),
@@ -1264,6 +1284,11 @@ describe('Wework collaboration workspace API', () => {
         }
       const editor = detail().props.children(vi.fn())
       expect(editor.props.existingTaskSource?.port.bindTask).toBeTypeOf('function')
+      if (status === 'active') {
+        expect(editor.props.taskExecutionStates).toEqual({
+          [binding.id]: { status: 'running', waitingForUserInput: true },
+        })
+      }
       if (status === 'activity') {
         expect(editor.props.onOpenRuntimeTask).toBeTypeOf('function')
         await act(async () => {
@@ -1985,6 +2010,8 @@ describe('Wework collaboration workspace API', () => {
       ...createLocalDetailServices(),
       localProjectChatAgentApi: {
         list: vi.fn(async () => []),
+        listAvailableRuntimes: vi.fn().mockResolvedValue(['codex']),
+        listEnvironments: vi.fn().mockResolvedValue([{ runtimes: ['codex'] }]),
         ensureDefault,
         create: vi.fn(),
         update: vi.fn(),
@@ -2013,6 +2040,37 @@ describe('Wework collaboration workspace API', () => {
       expect.any(Error)
     )
     warning.mockRestore()
+  })
+
+  it('advertises the installed runtimes only on the matching local environment', async () => {
+    const details = createLocalDetailServices()
+    const listInventory = vi
+      .fn()
+      .mockResolvedValue([{ device_key: 'local-device', runtimes: ['acp'] }])
+    const api = createLocalWorkspaceApi(createLocalDeliveryApi(), 1, 'admin', null, {
+      ...details,
+      deviceApi: {
+        ...details.deviceApi,
+        listDevices: vi.fn().mockResolvedValue([
+          { id: 7, device_id: 'local-device', device_type: 'local', status: 'online' },
+          { id: 8, device_id: 'other-device', device_type: 'app', status: 'online' },
+          { id: 9, device_id: 'remote-device', device_type: 'remote', status: 'online' },
+        ]),
+      },
+      localProjectChatAgentApi: createLocalProjectChatAgentApi(
+        vi.fn(),
+        1,
+        undefined,
+        undefined,
+        listInventory
+      ),
+    })!
+
+    await expect(api.projects.listExecutionEnvironments!('local-project')).resolves.toMatchObject([
+      { device_key: 'local-device', coding_tools: ['acp'] },
+      { device_key: 'other-device', coding_tools: [] },
+    ])
+    expect(listInventory).toHaveBeenCalledExactlyOnceWith(undefined)
   })
 
   it('initializes the latest persisted local environment when the rendered version is stale', async () => {
@@ -2566,6 +2624,8 @@ describe('Wework collaboration workspace API', () => {
       ...createLocalDetailServices(),
       localProjectChatAgentApi: {
         list: vi.fn().mockRejectedValue(new Error('list unavailable')),
+        listAvailableRuntimes: vi.fn().mockResolvedValue(['codex']),
+        listEnvironments: vi.fn().mockResolvedValue([{ runtimes: ['codex'] }]),
         ensureDefault: vi.fn().mockRejectedValue(new Error('agent unavailable')),
         create: vi.fn(),
       },
@@ -2607,6 +2667,8 @@ describe('Wework collaboration workspace API', () => {
       ...createLocalDetailServices(),
       localProjectChatAgentApi: {
         list: vi.fn().mockResolvedValue([]),
+        listAvailableRuntimes: vi.fn().mockResolvedValue(['acp']),
+        listEnvironments: vi.fn().mockResolvedValue([{ runtimes: ['acp'] }]),
         ensureDefault,
         create: vi.fn(),
       },
@@ -2619,13 +2681,16 @@ describe('Wework collaboration workspace API', () => {
       id: 'LA-default',
       name: 'current-device-agent',
       displayName: '当前设备智能体',
-      runtime: 'codex',
+      runtime: 'acp',
       status: 'active',
       version: 1,
     })
 
     await expect(Promise.all([resources, workspaceAgents])).resolves.toHaveLength(2)
-    expect(ensureDefault).toHaveBeenCalledOnce()
+    expect(ensureDefault).toHaveBeenCalledExactlyOnceWith(
+      DEFAULT_WORK_ITEM_PROJECT_ID,
+      expect.objectContaining({ runtime: 'acp' })
+    )
   })
 
   it.each(['current-device-agent'])(
@@ -2684,6 +2749,7 @@ describe('Wework collaboration workspace API', () => {
       ...createLocalDetailServices(),
       localProjectChatAgentApi: {
         list: vi.fn().mockResolvedValue([defaultAgent]),
+        listEnvironments: vi.fn().mockResolvedValue([]),
         ensureDefault: vi.fn(),
         create: vi.fn(),
         archive,
@@ -2724,6 +2790,8 @@ describe('Wework collaboration workspace API', () => {
       ...createLocalDetailServices(),
       localProjectChatAgentApi: {
         list: vi.fn().mockResolvedValue([localAgent]),
+        listAvailableRuntimes: vi.fn().mockResolvedValue(['codex']),
+        listEnvironments: vi.fn().mockResolvedValue([{ runtimes: ['codex'] }]),
         ensureDefault: vi.fn(async () => defaultAgent),
         create: vi.fn(),
       },

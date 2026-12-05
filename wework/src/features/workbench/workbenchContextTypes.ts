@@ -142,13 +142,16 @@ export interface CreateTemporaryRuntimeTaskOptions {
   onRuntimeTaskOptimisticOpen?: SendCurrentInputOptions['onRuntimeTaskOptimisticOpen']
 }
 
+export type ProjectRuntimeTaskDraft = Omit<RuntimeTaskCreateRequest, 'runtime'> &
+  Partial<Pick<RuntimeTaskCreateRequest, 'runtime'>>
+
 export interface CreateProjectRuntimeTaskOptions {
   wegentTeamId?: number
   project?: ProjectWithTasks | null
   /** Select a project workspace without mutating the global workbench
    * selection, for embedded project-space composers. */
   deviceWorkspaceId?: number | null
-  taskRequest?: RuntimeTaskCreateRequest | null
+  taskRequest?: ProjectRuntimeTaskDraft | null
   /** Override the globally selected project execution strategy. Pass null to
    * bind the task to the selected project's main workspace. */
   workspaceExecution?: RuntimeTaskCreateRequest['execution'] | null
@@ -209,6 +212,7 @@ export interface RuntimePaneGuidanceResult {
 }
 
 export interface RuntimeTaskModelSelectionControls {
+  fixedModelName?: string
   /** Whether the conversation's persisted selection has been loaded, even when it has none. */
   selectionResolved: boolean
   /** Whether the resolved selection can be used to send, i.e. its model is available. */

@@ -527,7 +527,9 @@ impl RuntimeWorkRpcHandler {
             StandInPermissionSource::SavedTask => Some(Value::Bool(true)),
             StandInPermissionSource::OwnerTurn => Some(json!("owner-turn")),
         };
-        if let Some(persisted) = persisted {
+        if let Some(persisted) =
+            persisted.filter(|_| !turn.request.extra.contains_key("resource_event_keys"))
+        {
             turn.request
                 .extra
                 .insert(USE_SAVED_STAND_IN_PERMISSIONS.into(), persisted);
@@ -619,7 +621,7 @@ impl RuntimeWorkRpcHandler {
                     } else {
                         scheduler.take_available()
                     };
-                    (previous, starting, scheduler.queued_turns.clone())
+                    (previous, starting, scheduler.queued_turns.snapshot())
                 };
                 self.commit_reserved_turns(previous, remaining, &starting)
                     .await?;
@@ -757,7 +759,10 @@ impl RuntimeWorkRpcHandler {
                 || !scheduler.has_capacity(&turn)
                 || scheduler.has_ready_queued_kind(turn.task_kind())
             {
-                return Err(AppIpcError::new("runtime_schedule_capacity", "Scheduled work cannot enter a delayed queue; retry when execution capacity is available"));
+                return Err(AppIpcError::new(
+                    "runtime_schedule_capacity",
+                    "Scheduled work cannot enter a delayed queue; retry when execution capacity is available",
+                ));
             }
         }
         let journaled_goal = self.turn_runs_active_goal(&turn);
@@ -871,7 +876,7 @@ impl RuntimeWorkRpcHandler {
                     "automaticInput": automatic_input,
                 })
             });
-            let queued_turns = scheduler.queued_turns.clone();
+            let queued_turns = scheduler.queued_turns.snapshot();
             (previous, turn_to_start, queued_turns, admission_diagnostics)
         };
         if let Some(diagnostics) = admission_diagnostics.as_mut() {
@@ -1278,16 +1283,14 @@ impl RuntimeWorkRpcHandler {
         status: Option<&str>,
     ) {
         let mut changed = false;
-        self.store.update_task(local_task_id, |link| {
-            let next_status = status.map(ToOwned::to_owned);
-            if link.interaction_status == next_status {
-                return;
+        let updated = self.store.update_task_metadata(local_task_id, |link| {
+            changed = link.interaction_status.as_deref() != status;
+            if changed {
+                link.interaction_status = status.map(ToOwned::to_owned);
+                link.updated_at = now_ms().max(link.updated_at);
             }
-            link.interaction_status = next_status;
-            link.updated_at = now_ms().max(link.updated_at);
-            changed = true;
         });
-        if changed {
+        if updated.is_some() && changed {
             emit_runtime_work_changed(&self.event_tx, &self.device_id, local_task_id);
         }
     }
@@ -1547,6 +1550,36 @@ impl RuntimeWorkRpcHandler {
         &self,
         mut turn: SpawnTurnRequest,
     ) -> Result<(), AppIpcError> {
+        if (is_claude_runtime(&turn.runtime) || turn.runtime == "acp")
+            && self.store.read_loaded_task(&turn.local_task_id, |link| {
+                super::super::stand_in_task_permissions::task_permission_state(link).1
+            }) == Some(true)
+        {
+            let cancelled = self
+                .preparing_turns
+                .lock()
+                .expect("preparing turn map lock should not be poisoned")
+                .remove(&turn.local_task_id)
+                .is_some_and(|preparation| preparation.cancellation_requested);
+            if cancelled {
+                self.mark_deferred_worktree_cancelled(&turn.local_task_id);
+                self.finish_prepared_command(&turn, command_journal::CommandState::Cancelled)
+                    .await;
+                return Ok(());
+            }
+            let error = if turn.runtime == "acp" {
+                super::acp_turns::unsupported_acp_policy()
+            } else {
+                AppIpcError::new(
+                    "unsupported_execution_policy",
+                    "Protected Claude Code requires an existing workspace without project setup",
+                )
+            };
+            self.mark_deferred_worktree_failed(&turn, &error);
+            self.finish_prepared_command(&turn, command_journal::CommandState::Failed)
+                .await;
+            return Err(error);
+        }
         let preparation = async {
             self.prepare_project_environment(&mut turn).await?;
             self.prepare_deferred_worktree(&mut turn).await?;
@@ -1854,22 +1887,28 @@ impl RuntimeWorkRpcHandler {
         {
             turn.request.runtime_auth_token = None;
         }
-        if let Err(error) = self
+        let restored_bot_grants = match self
             .validate_stand_in_lifecycle(&turn.request, &turn.local_task_id)
             .and_then(|()| self.restore_personal_bot_grants(&turn.local_task_id, &mut turn.request))
         {
-            let _ =
-                self.with_reservation_owner(&turn.local_task_id, turn.reservation_owner(), || {
-                    self.retain_failed_runtime_task(&turn.local_task_id, &error);
+            Ok(restored) => restored,
+            Err(error) => {
+                let _ = self.with_reservation_owner(
+                    &turn.local_task_id,
+                    turn.reservation_owner(),
+                    || {
+                        self.retain_failed_runtime_task(&turn.local_task_id, &error);
+                    },
+                );
+                let handler = self.clone();
+                tokio::spawn(async move {
+                    handler
+                        .finish_prepared_command(&turn, command_journal::CommandState::Failed)
+                        .await;
                 });
-            let handler = self.clone();
-            tokio::spawn(async move {
-                handler
-                    .finish_prepared_command(&turn, command_journal::CommandState::Failed)
-                    .await;
-            });
-            return None;
-        }
+                return None;
+            }
+        };
         if self.automatic_input_waits(&turn) {
             let handler = self.clone();
             tokio::spawn(async move {
@@ -1896,52 +1935,82 @@ impl RuntimeWorkRpcHandler {
         let resource_event_turn = turn.request.extra.contains_key("resource_event_keys");
         let use_saved_stand_in_permissions =
             permission_source != StandInPermissionSource::SourcePolicy && !resource_event_turn;
-        let (saved_permissions, private_chat) = {
-            let (saved, private, issue, issue_origin) = self
-                .store
-                .read_task(&turn.local_task_id, |link| {
-                    let origin = &link.runtime_handle["origin"];
-                    let issue = !resource_event_turn
-                        && super::super::conversation_sessions::is_stand_in_issue_origin(origin);
-                    let saved = (issue || use_saved_stand_in_permissions)
-                        .then(|| super::stand_in_task_permissions::task_permissions(link))
-                        .flatten();
-                    let issue_origin = issue
-                        .then(|| self.owned_issue_origin(link).cloned())
-                        .flatten();
-                    (
-                        saved,
-                        use_saved_stand_in_permissions
-                            && super::super::util::runtime_origin(&link.runtime_handle)
-                                .is_some_and(super::super::util::private_stand_in_chat),
-                        issue,
-                        issue_origin,
+        let claude = is_claude_runtime(&turn.runtime);
+        let task_state = self.store.read_task(&turn.local_task_id, |link| {
+            let handle = &link.runtime_handle;
+            let origin = &handle["origin"];
+            let issue = !resource_event_turn
+                && super::super::conversation_sessions::is_stand_in_issue_origin(origin);
+            let issue_origin = issue
+                .then(|| self.owned_issue_origin(link).cloned())
+                .flatten();
+            let identity = origin["userId"].as_i64().filter(|user| {
+                origin["type"] == "stand_in_identity"
+                    && origin["conversationScope"].is_null()
+                    && origin["deviceId"] == self.device_id
+                    && turn.request.extra.get("origin") == Some(origin)
+                    && handle["executionRequest"]["user_id"] == *user
+            });
+            (
+                if issue || use_saved_stand_in_permissions || claude {
+                    super::super::stand_in_task_permissions::task_permission_state(link)
+                } else {
+                    Default::default()
+                },
+                use_saved_stand_in_permissions
+                    && super::super::util::runtime_origin(handle)
+                        .is_some_and(super::super::util::private_stand_in_chat),
+                issue,
+                issue_origin,
+                identity.map(|user| (user, origin["standInId"].as_str().map(str::to_owned))),
+                claude
+                    .then(|| {
+                        super::super::stand_in_task_permissions::task_permission_revision(link)
+                    })
+                    .flatten(),
+            )
+        });
+        let has_task_link = task_state.is_some();
+        let (
+            permission_state,
+            private_chat,
+            issue,
+            issue_origin,
+            saved_private_identity,
+            permission_revision,
+        ) = task_state.unwrap_or_default();
+        let (stored_permissions, policy_required) = permission_state;
+        turn.request.stand_in_task_permissions = if issue {
+            match issue_origin.and_then(|origin| {
+                self.resolve_issue_permissions(&turn.local_task_id, &origin, stored_permissions)
+            }) {
+                Some(resolved) => resolved.grant,
+                None => stored_permissions.filter(|permissions| {
+                    matches!(
+                        permissions.permission_mode,
+                        crate::protocol::StandInPermissionMode::ReadOnly
+                            | crate::protocol::StandInPermissionMode::WorkspaceWrite
                     )
-                })
-                .unwrap_or_default();
-            let permissions = if issue {
-                match issue_origin.and_then(|origin| {
-                    self.resolve_issue_permissions(&turn.local_task_id, &origin, saved)
-                }) {
-                    Some(resolved) => resolved.grant,
-                    None => saved.filter(|permissions| {
-                        matches!(
-                            permissions.permission_mode,
-                            crate::protocol::StandInPermissionMode::ReadOnly
-                                | crate::protocol::StandInPermissionMode::WorkspaceWrite
-                        )
-                    }),
-                }
-            } else if use_saved_stand_in_permissions {
-                saved
-            } else {
-                None
-            };
-            (permissions, private)
+                }),
+            }
+        } else {
+            stored_permissions.filter(|_| use_saved_stand_in_permissions)
         };
-        turn.request.stand_in_task_permissions = saved_permissions;
-        turn.request.owner_stand_in_chat = private_chat
-            && is_codex_runtime(&turn.runtime)
+        if claude
+            && policy_required
+            && !super::claude_turns::supports_protected_turn(&turn.request, permission_revision)
+        {
+            self.fail_local_task_execution_start(
+                &turn.local_task_id,
+                &AppIpcError::new(
+                    "unsupported_execution_policy",
+                    "Claude Code cannot enforce the execution policy required for this delegated task",
+                ),
+                turn.reservation_owner(),
+            );
+            return None;
+        }
+        let direct_private_owner = private_chat
             && !super::automatic_turns::is_automatic_input(&turn.request)
             && !turn.request.extra.contains_key("standInSchedule")
             && turn
@@ -1954,24 +2023,15 @@ impl RuntimeWorkRpcHandler {
                 .extra
                 .get("origin")
                 .is_some_and(super::super::util::private_stand_in_chat);
-        turn.request.stand_in_private_conversation = self
-            .local_task_link(&turn.local_task_id)
-            .is_some_and(|link| {
-                let origin = &link.runtime_handle["origin"];
-                let submitted = turn.request.extra.get("origin");
-                origin["type"] == "stand_in_identity"
-                    && origin["conversationScope"].is_null()
-                    && origin["deviceId"] == self.device_id
-                    && submitted == Some(origin)
-                    && origin["userId"].as_i64().is_some_and(|user| {
-                        link.runtime_handle["executionRequest"]["user_id"] == user
-                            && self.matches_identity_conversation(
-                                user,
-                                origin["standInId"].as_str(),
-                                &Value::Null,
-                                &turn.local_task_id,
-                            )
-                    })
+        turn.request.owner_stand_in_chat = direct_private_owner && is_codex_runtime(&turn.runtime);
+        turn.request.stand_in_private_conversation =
+            saved_private_identity.is_some_and(|(user, role)| {
+                self.matches_identity_conversation(
+                    user,
+                    role.as_deref(),
+                    &Value::Null,
+                    &turn.local_task_id,
+                )
             });
         if turn.request.extra.get("standInAutomatic") != Some(&Value::Bool(true))
             && turn.request.extra.contains_key("standInSourceBindings")
@@ -2075,29 +2135,70 @@ impl RuntimeWorkRpcHandler {
                     &mut turn.request,
                 )
             });
+        // The source request must qualify before the host injects its own context.
+        let portable_input = is_codex_runtime(&turn.runtime)
+            .then(|| super::transcript_sync::codex_portable_candidate_input(&turn.request))
+            .flatten();
         crate::runtime_work::api_context::inject_current_session(
             &mut turn.request,
             &self.device_id,
             &turn.local_task_id,
         );
-        if is_claude_runtime(&turn.runtime) {
-            let delivered_policy = match execution_context {
-                Ok(policy) => policy,
-                Err(message) => {
-                    self.fail_local_task_execution_start(
-                        &turn.local_task_id,
-                        &AppIpcError::new("invalid_execution_context", message),
-                        turn.reservation_owner(),
-                    );
-                    return None;
+        if turn.runtime == "acp" {
+            let task = turn.local_task_id.clone();
+            let owner = turn.reservation_owner();
+            let shell = execution_context
+                .map_err(|message| AppIpcError::new("invalid_execution_context", message))
+                .and_then(|_| {
+                    self.prepare_acp_shell(
+                        turn,
+                        restore_startup,
+                        direct_private_owner,
+                        restored_bot_grants,
+                    )
+                });
+            return match shell {
+                Ok(shell) => Some(shell),
+                Err(error) => {
+                    self.fail_local_task_execution_start(&task, &error, owner);
+                    None
                 }
             };
-            return self.prepare_claude_shell(
-                turn.local_task_id,
-                turn.request,
-                restore_startup,
-                delivered_policy,
-            );
+        }
+        match turn.runtime.as_str() {
+            name if is_codex_runtime(name) => {}
+            name if is_claude_runtime(name) => {
+                let delivered_policy = match execution_context {
+                    Ok(policy) => policy,
+                    Err(message) => {
+                        self.fail_local_task_execution_start(
+                            &turn.local_task_id,
+                            &AppIpcError::new("invalid_execution_context", message),
+                            turn.reservation_owner(),
+                        );
+                        return None;
+                    }
+                };
+                return self.prepare_claude_shell(
+                    turn.local_task_id,
+                    turn.request,
+                    restore_startup,
+                    has_task_link,
+                    permission_revision,
+                    delivered_policy,
+                );
+            }
+            name => {
+                self.fail_local_task_execution_start(
+                    &turn.local_task_id,
+                    &AppIpcError::new(
+                        "unsupported_runtime",
+                        format!("unsupported runtime: {name}"),
+                    ),
+                    turn.reservation_owner(),
+                );
+                return None;
+            }
         }
         let delivered_policy = execution_context.as_ref().ok().and_then(Clone::clone);
         let witness = crate::task_runtime::mcp::begin_stand_in_turn_witness(&mut turn.request);
@@ -2511,17 +2612,14 @@ impl RuntimeWorkRpcHandler {
                         let event_goal = handler
                             .event_goal_admission(&turn_local_task_id, &request)
                             .await?;
-                        if let Some(thread) =
-                            direct_thread_id.as_deref().or(resume_thread_id.as_deref())
-                        {
-                            handler
-                                .append_connection_event_context(
-                                    &turn_local_task_id,
-                                    thread,
-                                    &mut request,
-                                )
-                                .await;
-                        }
+                        let input_delivery = handler
+                            .prepare_codex_turn_input_delivery(
+                                &turn_local_task_id,
+                                &mut request,
+                                direct_thread_id.as_deref().or(resume_thread_id.as_deref()),
+                                portable_input,
+                            )
+                            .await?;
                         let resume_goal_only =
                             request.extra.get(RESUME_GOAL_ONLY_MARKER) == Some(&Value::Bool(true));
                         let gateway_credentials = handler
@@ -2538,6 +2636,7 @@ impl RuntimeWorkRpcHandler {
                                     gateway_credentials,
                                     input_admission: handler
                                         .automatic_input_admission(&turn_local_task_id, &request),
+                                    input_delivery,
                                     event_goal,
                                     recover_usage_limits: true,
                                     quota_resume: quota_recovery::wait(&recovery_turn)
@@ -2912,7 +3011,7 @@ impl RuntimeWorkRpcHandler {
                     .remove(&key)
                     .map(|delivery| (key, delivery))
             });
-            (previous, scheduler.queued_turns.clone(), delivery)
+            (previous, scheduler.queued_turns.snapshot(), delivery)
         };
         if let Err(error) = self
             .persist_turn_queue(remaining_turns, Some(&previous), &[])
@@ -3041,7 +3140,7 @@ impl RuntimeWorkRpcHandler {
             } else {
                 scheduler.finish(local_task_id)
             };
-            let remaining_turns = scheduler.queued_turns.clone();
+            let remaining_turns = scheduler.queued_turns.snapshot();
             (previous, turns, remaining_turns)
         };
         if let Err(error) = self
@@ -3091,7 +3190,7 @@ impl RuntimeWorkRpcHandler {
             let previous = scheduler.clone();
             scheduler.refresh_automatic_waits(&self.store, None);
             let turns = scheduler.update_limits(settings.clone());
-            let remaining_turns = (!turns.is_empty()).then(|| scheduler.queued_turns.clone());
+            let remaining_turns = (!turns.is_empty()).then(|| scheduler.queued_turns.snapshot());
             (previous, turns, remaining_turns)
         };
         if let Some(remaining_turns) = remaining_turns {
@@ -3151,7 +3250,7 @@ impl RuntimeWorkRpcHandler {
             if turns.is_empty() {
                 return Ok(false);
             }
-            (previous, turns, scheduler.queued_turns.clone())
+            (previous, turns, scheduler.queued_turns.snapshot())
         };
         self.commit_reserved_turns(previous, remaining, &turns)
             .await?;
@@ -3609,6 +3708,67 @@ mod tests {
             "codex".to_owned(),
             ExecutionRequest::default(),
         )
+    }
+
+    #[tokio::test]
+    async fn claude_delegation_requires_policy_enforcement_even_without_a_valid_grant() {
+        let root = tempfile::tempdir().unwrap();
+        let mut handler = RuntimeWorkRpcHandler::new("device", "unused");
+        handler.store = RuntimeWorkStore::new(root.path().join("runtime.json"));
+        handler.task_store_path = Arc::new(root.path().join("tasks.sqlite"));
+        for (task_id, grant, use_grant) in [
+            ("owner", Some(json!({"permissionMode":"read-only"})), true),
+            (
+                "unattended",
+                Some(json!({"permissionMode":"read-only"})),
+                false,
+            ),
+            ("invalid", Some(json!({"permissionMode":"invalid"})), true),
+            ("legacy", None, false),
+            (
+                "corrupt-provenance",
+                Some(json!({"permissionMode":"full-access"})),
+                true,
+            ),
+        ] {
+            let mut link = RuntimeTaskLink::new_pending_with_runtime(
+                task_id.into(),
+                "".into(),
+                task_id.into(),
+                "claude_code",
+            );
+            link.runtime_handle = json!({
+                "origin": {
+                    "type":"stand_in_task", "initiatedBy":"stand_in", "deviceId":"device",
+                    "userId":7, "sourceTaskId":"parent"
+                },
+                "executionRequest": {
+                    "user_id":7,
+                    "standInDelegation":{"userId":7,"sourceTaskId":"parent","askBeforeAct":true}
+                },
+            });
+            if let Some(grant) = grant {
+                link.runtime_handle["taskPermissions"] = grant;
+            }
+            if task_id == "corrupt-provenance" {
+                link.runtime_handle["executionRequest"] = json!({"user_id":7});
+            }
+            handler.store.upsert_task(link);
+            let mut request = ExecutionRequest::default();
+            if use_grant {
+                request
+                    .extra
+                    .insert(USE_SAVED_STAND_IN_PERMISSIONS.into(), Value::Bool(true));
+            }
+            let turn = SpawnTurnRequest::new(task_id.into(), "claude_code".into(), request);
+            assert!(handler.prepare_session_shell(turn, None).is_none());
+            let task = handler.store.get_task(task_id).unwrap();
+            assert_eq!(task.status, "failed");
+            assert_eq!(
+                task.runtime_handle["lastErrorCode"],
+                "unsupported_execution_policy"
+            );
+        }
     }
 
     #[tokio::test]

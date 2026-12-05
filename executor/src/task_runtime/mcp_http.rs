@@ -52,9 +52,21 @@ fn control_context_idle_ttl() -> Duration {
 }
 
 mod contexts;
+mod execution_stdio;
+mod hosted_commands;
+mod issue_execution;
 #[cfg(test)]
 use contexts::register_context;
 use contexts::{register_context_with_lifetime, ContextLifetime};
+pub(crate) use hosted_commands::{
+    register_hosted_command_execution, run_stdio as run_hosted_command_mcp_stdio,
+    HostedCommandCallback, HostedCommandExecution, HostedCommandRequest,
+    STDIO_MODE as HOSTED_COMMAND_STDIO_MODE,
+};
+pub(crate) use issue_execution::{
+    register_issue_execution, run_stdio as run_issue_mcp_stdio, IssueMcpExecution,
+    STDIO_MODE as ISSUE_MCP_STDIO_MODE,
+};
 
 #[derive(Debug, Clone)]
 pub(crate) struct SpaceMcpEndpoint {
@@ -151,6 +163,8 @@ struct SpaceMcpHttpState {
     token: String,
     sessions: std::sync::Arc<Mutex<HashMap<String, McpSession>>>,
     contexts: std::sync::Arc<StdMutex<HashMap<String, RegisteredContext>>>,
+    issue_executions: issue_execution::Registry,
+    hosted_commands: hosted_commands::Registry,
     collaboration_dispatcher: std::sync::Arc<StdMutex<Option<CloudCollaborationRoundDispatcher>>>,
     event_sender: std::sync::Arc<StdMutex<Option<tokio::sync::broadcast::Sender<Value>>>>,
 }
@@ -160,6 +174,8 @@ static SPACE_MCP_START_LOCK: Mutex<()> = Mutex::const_new(());
 struct RunningSpaceMcpEndpoint {
     endpoint: SpaceMcpEndpoint,
     contexts: std::sync::Arc<StdMutex<HashMap<String, RegisteredContext>>>,
+    issue_executions: issue_execution::Registry,
+    hosted_commands: hosted_commands::Registry,
     shutdown_tx: Option<oneshot::Sender<()>>,
     server_task: Option<thread::JoinHandle<()>>,
 }
@@ -229,17 +245,28 @@ pub(crate) async fn ensure_space_mcp_http_endpoint() -> Result<SpaceMcpEndpoint,
         token: local_mcp_token().to_owned(),
     };
     let contexts = std::sync::Arc::new(StdMutex::new(HashMap::new()));
+    let issue_executions = issue_execution::Registry::default();
+    let hosted_commands = hosted_commands::Registry::default();
     let state = SpaceMcpHttpState {
         runtime,
         token: endpoint.token.clone(),
         sessions: std::sync::Arc::new(Mutex::new(HashMap::new())),
         contexts: contexts.clone(),
+        issue_executions: issue_executions.clone(),
+        hosted_commands: hosted_commands.clone(),
         collaboration_dispatcher: collaboration_dispatcher_registry().clone(),
         event_sender: event_sender_registry().clone(),
     };
     let app = Router::new()
         .route("/health", get(health))
         .route("/mcp", post(handle_mcp).delete(delete_mcp_session))
+        .route(issue_execution::PATH, post(issue_execution::handle))
+        .route(
+            hosted_commands::PATH,
+            post(hosted_commands::handle).layer(axum::extract::DefaultBodyLimit::max(
+                hosted_commands::MAX_BODY_BYTES,
+            )),
+        )
         .route(
             "/notifications/mcp",
             post(handle_notifications_mcp).delete(delete_notifications_session),
@@ -295,6 +322,8 @@ pub(crate) async fn ensure_space_mcp_http_endpoint() -> Result<SpaceMcpEndpoint,
     let running = RunningSpaceMcpEndpoint {
         endpoint: endpoint.clone(),
         contexts,
+        issue_executions,
+        hosted_commands,
         shutdown_tx: Some(shutdown_tx),
         server_task: Some(server_task),
     };
@@ -857,6 +886,8 @@ mod tests {
                 token: "test".to_owned(),
             },
             contexts: std::sync::Arc::new(StdMutex::new(HashMap::new())),
+            issue_executions: issue_execution::Registry::default(),
+            hosted_commands: hosted_commands::Registry::default(),
             shutdown_tx: Some(shutdown_tx),
             server_task: Some(server_task),
         }

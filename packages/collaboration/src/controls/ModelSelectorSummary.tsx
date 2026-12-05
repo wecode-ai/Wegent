@@ -76,27 +76,34 @@ export function ModelSelectorSummary({
         type="button"
         data-testid="model-advanced-toggle"
         onClick={onOpenModels}
-        className="my-1 flex w-full min-w-0 flex-col items-center gap-1 rounded-lg px-2 py-1 hover:bg-muted focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring"
+        className="my-1 flex w-full min-w-0 items-center justify-between gap-2 rounded-lg px-2 py-1 text-start hover:bg-muted focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring"
       >
-        {hasSelection && (
-          <span
-            data-testid="model-selection-mode"
-            className="max-w-full rounded-md bg-muted px-2 py-0.5 text-xs font-medium text-text-secondary [overflow-wrap:anywhere]"
-          >
-            {presetLabel ?? t('workbench.model_fixed', '固定模型')}
-          </span>
-        )}
-        <span className="flex max-w-full items-center gap-1 text-base font-medium text-text-primary">
-          <span
-            data-testid="model-simple-name"
-            className="min-w-0 text-balance [overflow-wrap:anywhere]"
-          >
-            {modelName}
-          </span>
-          {reasoningLabel && (
-            <span className="shrink-0 whitespace-nowrap text-text-secondary">{reasoningLabel}</span>
+        <span className="flex min-w-0 flex-col items-start gap-1">
+          {hasSelection && (
+            <span
+              data-testid="model-selection-mode"
+              className="max-w-full rounded-md bg-muted px-2 py-0.5 text-xs font-medium text-text-secondary [overflow-wrap:anywhere]"
+            >
+              {presetLabel ?? t('workbench.model_fixed', '固定模型')}
+            </span>
           )}
-          <ChevronRight className="h-4 w-4 shrink-0 text-text-muted" />
+          <span className="flex max-w-full items-center gap-1 text-base font-medium text-text-primary">
+            <span
+              data-testid="model-simple-name"
+              className="min-w-0 text-balance [overflow-wrap:anywhere]"
+            >
+              {modelName}
+            </span>
+            {reasoningLabel && (
+              <span className="shrink-0 whitespace-nowrap text-text-secondary">
+                {reasoningLabel}
+              </span>
+            )}
+          </span>
+        </span>
+        <span className="flex shrink-0 items-center gap-1 text-sm text-text-secondary">
+          {t('workbench.model_list', 'Model list')}
+          <ChevronRight className="h-4 w-4 shrink-0" aria-hidden="true" />
         </span>
       </ControlButton>
     </div>

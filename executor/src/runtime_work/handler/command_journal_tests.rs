@@ -266,3 +266,21 @@ fn cancelled_commands_cannot_be_resurrected_by_stale_queue_or_goal_records() {
         CommandState::Cancelled
     );
 }
+
+#[test]
+fn shell_command_recovery_requires_a_terminal_receipt() {
+    assert!(shell_terminal_outcome(&json!({"status":"not_committed"})).is_none());
+    assert!(shell_terminal_outcome(&json!({"status":"completed"})).is_none());
+    let outcome = shell_terminal_outcome(&json!({"status":"completed","text":"handoff"}));
+    assert!(
+        matches!(outcome, Some(ExecutionOutcome::Completed { content }) if content == "handoff")
+    );
+    assert!(matches!(
+        shell_terminal_outcome(&json!({"status":"failed","text":""})),
+        Some(ExecutionOutcome::Failed { .. })
+    ));
+    assert!(matches!(
+        shell_terminal_outcome(&json!({"status":"cancelled","text":""})),
+        Some(ExecutionOutcome::Cancelled { .. })
+    ));
+}

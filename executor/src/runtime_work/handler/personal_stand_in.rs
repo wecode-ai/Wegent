@@ -493,56 +493,6 @@ impl RuntimeWorkRpcHandler {
         configs
     }
 
-    pub(super) async fn prepare_coordination_text_request(
-        &self,
-        selected_model: Option<&Value>,
-        prompt: String,
-        schema: Value,
-        task: String,
-    ) -> Result<ExecutionRequest, AppIpcError> {
-        let catalog = self.runner_catalog().await?;
-        let model = selected_model
-            .filter(|model| model["runtime"] == "codex")
-            .cloned()
-            .or_else(|| {
-                catalog["models"]
-                    .as_array()
-                    .and_then(|models| {
-                        models.iter().find(|model| {
-                            model["runtime"] == "codex" && model["is_default"] == true
-                        })
-                    })
-                    .cloned()
-            })
-            .ok_or_else(|| {
-                AppIpcError::new(
-                    "stand_in_grouping_failed",
-                    "Choose an available Codex model for message grouping",
-                )
-            })?;
-        let mut payload = json!({"taskId":task,"message":prompt,"runnerPolicy":{"runtime":"codex","execution_policy":{"mode":"fixed","environment_id":self.device_id},"model_policy":{"mode":"user_select"}},"runnerSelection":{"model":model}});
-        crate::task_runtime::runner_routing::resolve_pending(
-            &mut payload,
-            Some(&catalog),
-            &self.device_id,
-        )
-        .map_err(settings_error)?;
-        self.materialize_runner_cloud_models(&mut payload).await?;
-        let mut request = execution_request(&payload).ok_or_else(|| {
-            AppIpcError::new(
-                "stand_in_grouping_failed",
-                "Cannot prepare message grouping",
-            )
-        })?;
-        request.ephemeral = true;
-        request.extra.insert("enable_tools".into(), json!(false));
-        request
-            .extra
-            .insert("runtime_permission_profile".into(), json!(":read-only"));
-        request.extra.insert("output_schema".into(), schema);
-        self.apply_backend_connection(&mut request);
-        Ok(request)
-    }
     pub(super) async fn stand_in_share_definition(
         &self,
         payload: Value,
@@ -797,6 +747,7 @@ impl RuntimeWorkRpcHandler {
                     .and_then(Value::as_object_mut)
                     .ok_or_else(invalid)?;
                 role.remove("taskPermissions");
+                role.remove("protectedOpenCodeModel");
                 if let Some(definition) = payload.get("portableTeam") {
                     self.verify_local_stand_in_owner(user)?;
                     role.remove("teamRef");
@@ -843,6 +794,8 @@ impl RuntimeWorkRpcHandler {
             self.prepare_connection_boundaries(&mut settings, &previous)
                 .await?;
             let connection = self.backend_connection_snapshot()?;
+            let workspace_owner =
+                connection.as_ref().and_then(|c| c.authenticated_user_id) == Some(user);
             let saved = store
                 .save_verified_personal_settings(
                     user,

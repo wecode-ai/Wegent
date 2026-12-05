@@ -39,9 +39,10 @@ use crate::device_commands::{
 };
 use crate::http_compat::FastApiError;
 use crate::runtime_rpc::{self, CallFailure, RuntimeRpcError};
+use crate::runtime_work_transcript_access::resolve_owned_project_transcript;
 use crate::{
     NormalizedAddress, ProjectScope, RuntimeRequestServices, SearchRequest, TranscriptRequest,
-    remote_control_is_enabled, resolve_project_transcript, transcript_payload,
+    remote_control_is_enabled, transcript_payload,
 };
 
 /// `DEFAULT_IPC_TIMEOUT_SECONDS`.
@@ -483,7 +484,7 @@ async fn project_transcript_payload(
         let Some((project_id, issue_id)) = request.project_session.as_ref() else {
             return Err(CallFailure::Internal);
         };
-        let resolved = resolve_project_transcript(
+        let resolved = resolve_owned_project_transcript(
             app.mysql,
             user_id,
             &request.device_id,
@@ -503,7 +504,7 @@ async fn project_transcript_payload(
     let Some(scope) = request.project_session.as_ref() else {
         return Err(CallFailure::Internal);
     };
-    let resolved = resolve_project_transcript(
+    let resolved = resolve_owned_project_transcript(
         app.mysql,
         user_id,
         &request.device_id,

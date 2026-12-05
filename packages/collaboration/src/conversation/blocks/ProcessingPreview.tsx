@@ -7,7 +7,7 @@ import { AssistantThinkingIndicator } from '../AssistantThinkingIndicator'
 import type { countProcessingActivityKinds } from './ProcessingActivity'
 import { ContextCompactionIndicator, ToolActivityGroup } from './ProcessingActivity'
 import { SubagentActivityGroup } from './SubagentBlockItem'
-import { ToolBlockItem } from './ToolBlockItem'
+import { ToolBlockItem, type ToolApprovalDisplayState } from './ToolBlockItem'
 import type { FileEditDurationsByBlock } from './ToolFileChanges'
 import { type ToolActivityLabels } from './processingDisplayTypes'
 import { getProcessingDetailStateKey } from './processingExpansionState'
@@ -140,6 +140,7 @@ function ToolActivityStats({
 
 export function LiveProcessingPreview({
   rows,
+  toolApprovals,
   showThinking,
   thinkingContent,
   onOpenWorkspaceFile,
@@ -149,6 +150,7 @@ export function LiveProcessingPreview({
   onOpenSubagent,
 }: {
   rows: ProcessingDisplayRow[]
+  toolApprovals?: ReadonlyMap<string, ToolApprovalDisplayState>
   showThinking: boolean
   thinkingContent?: string
   onOpenWorkspaceFile?: (path: string) => void
@@ -200,6 +202,7 @@ export function LiveProcessingPreview({
           <LiveProcessingPreviewRow
             key={row.id}
             block={row.block}
+            approvalState={toolApprovals?.get(row.block.id)}
             onOpenWorkspaceFile={onOpenWorkspaceFile}
             fileEditDurations={row.block.type === 'file_changes' ? fileEditDurations : undefined}
             onExpandedChange={updateExpandedRow}
@@ -214,6 +217,7 @@ export function LiveProcessingPreview({
       ),
     [
       rows,
+      toolApprovals,
       onOpenWorkspaceFile,
       fileEditDurations,
       detailStateScopeKey,
@@ -249,6 +253,7 @@ export function LiveProcessingPreview({
 
 const LiveProcessingPreviewRow = memo(function LiveProcessingPreviewRow({
   block,
+  approvalState,
   fileEditDurations,
   onOpenWorkspaceFile,
   onExpandedChange,
@@ -256,6 +261,7 @@ const LiveProcessingPreviewRow = memo(function LiveProcessingPreviewRow({
   onOpenSubagent,
 }: {
   block: ProcessingBlock
+  approvalState?: ToolApprovalDisplayState
   fileEditDurations?: FileEditDurationsByBlock
   onOpenWorkspaceFile?: (path: string) => void
   onExpandedChange: (rowId: string, expanded: boolean) => void
@@ -279,6 +285,7 @@ const LiveProcessingPreviewRow = memo(function LiveProcessingPreviewRow({
   return (
     <ToolBlockItem
       block={block}
+      approvalState={approvalState}
       compact={isTool}
       fileEditDurations={fileEditDurations}
       onOpenWorkspaceFile={isTool ? onOpenWorkspaceFile : undefined}

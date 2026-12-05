@@ -163,7 +163,10 @@ export function IssueDetailMainView({ model }: { model: IssueDetailModel }) {
                     : 'fixed inset-0 z-modal bg-black/35 px-6 pb-6 pt-[6vh] backdrop-blur-sm'
           )}
           onMouseDown={event => {
-            if (!workspacePanel && !embedded && event.currentTarget === event.target) onClose()
+            if (!workspacePanel && !embedded && event.currentTarget === event.target) {
+              event.preventDefault()
+              onClose()
+            }
           }}
         />
       }
@@ -209,7 +212,12 @@ export function IssueDetailMainView({ model }: { model: IssueDetailModel }) {
             enabled={workspacePanel && Boolean(item)}
             issueId={item?.id ?? ''}
             title={title}
-            status={statusValue}
+            status={
+              <>
+                <span>{t('todo.issue_status', '事项状态')}</span>
+                {statusValue}
+              </>
+            }
             scrollRef={detailScrollRef}
             titleRef={titleRef}
           >

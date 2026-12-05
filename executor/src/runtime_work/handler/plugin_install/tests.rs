@@ -196,6 +196,12 @@ async fn bundled_sync_waits_for_native_marketplace_configuration_transaction() {
         let pid =
             open_configuration_fixture(&target.cache_root, &root.path().join("configuration.pid"))
                 .await;
+        handler
+            .turn_scheduler
+            .lock()
+            .unwrap()
+            .active_task_ids
+            .insert("busy".into(), RuntimeTaskKind::Personal.into());
         drop(transaction);
         assert_eq!(
             syncing.await.unwrap(),
@@ -330,6 +336,128 @@ fn assert_configuration_reaped(pid: i32) {
         std::io::Error::last_os_error().raw_os_error(),
         Some(libc::ESRCH)
     );
+}
+
+#[tokio::test]
+#[allow(clippy::await_holding_lock)] // Keep the test Executor and Codex homes isolated through plugin sync.
+async fn bundled_plugin_batch_keeps_busy_protection_and_installs_every_valid_default() {
+    let _lock = crate::test_env::lock();
+    let root = tempfile::tempdir().unwrap();
+    let home = root.path().join("codex");
+    let _home = ScalarEnv::set("WEGENT_EXECUTOR_HOME", root.path().to_str().unwrap());
+    let _codex = ScalarEnv::set("WEGENT_CODEX_HOME", home.to_str().unwrap());
+    let market_root = root.path().join("wework-personal");
+    let marketplace_path = market_root.join(".agents/plugins/marketplace.json");
+    fs::create_dir_all(marketplace_path.parent().unwrap()).unwrap();
+    let plugins = ["first", "second", "optional"].map(|name| {
+        let source = market_root.join("plugins").join(name);
+        write_plugin_fixture(&source, name);
+        fs::write(source.join(".codex-plugin/plugin.json"), json!({"name":name,"version":"1.0.0"}).to_string()).unwrap();
+        json!({
+            "name": name,
+            "policy": { "installation": if name == "optional" { "AVAILABLE" } else { "INSTALLED_BY_DEFAULT" } },
+            "source": {"source":"local","path": format!("./plugins/{name}")}
+        })
+    });
+    fs::write(
+        &marketplace_path,
+        json!({"name":"wework-personal","plugins":plugins}).to_string(),
+    )
+    .unwrap();
+    let handler = RuntimeWorkRpcHandler::new("bundled-plugin-batch-test", "/bin/false");
+    let request =
+        json!({"marketplacePath":marketplace_path,"pluginNames":["first","second","optional"]});
+    handler
+        .turn_scheduler
+        .lock()
+        .unwrap()
+        .active_task_ids
+        .insert("busy".into(), RuntimeTaskKind::Personal.into());
+    let busy = handler.sync_bundled_plugin(request.clone()).await.unwrap();
+    assert_eq!(
+        busy.as_array()
+            .unwrap()
+            .iter()
+            .filter(|row| row["status"] == "deferred")
+            .count(),
+        2
+    );
+    assert!(!home.join("config.toml").exists());
+    assert!(!home.join("plugins/cache/.wework-bundled-staging").exists());
+    handler
+        .turn_scheduler
+        .lock()
+        .unwrap()
+        .active_task_ids
+        .remove("busy");
+    let applied = handler.sync_bundled_plugin(request).await.unwrap();
+    assert_eq!(
+        applied
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|row| row["updated"] == true)
+            .count(),
+        2
+    );
+    for name in ["first", "second"] {
+        assert!(plugin_config_enabled(&home, &format!("{name}@wework-personal")).unwrap());
+    }
+    assert!(!plugin_config_enabled(&home, "optional@wework-personal").unwrap());
+}
+
+#[tokio::test]
+async fn bundled_staging_leaves_turn_admission_and_codex_state_available() {
+    let root = tempfile::tempdir().unwrap();
+    let source = root.path().join("source");
+    let home = root.path().join("codex");
+    let marketplace = home.join("plugins/cache/wework-personal");
+    write_plugin_fixture(&source, "new");
+    let target = LocalPluginInstallTarget {
+        plugin_key: "example@wework-personal".to_owned(),
+        source_root: source,
+        cache_root: marketplace.join("example/1.0.0"),
+        codex_home: home,
+    };
+    let publication =
+        crate::local::personal_marketplace_lock::acquire_personal_marketplace_lock(&marketplace)
+            .unwrap();
+    let handler = RuntimeWorkRpcHandler::new("bundled-plugin-staging-test", "/bin/false");
+    let syncing = handler.sync_changed_bundled_plugin_target(target.clone());
+    tokio::pin!(syncing);
+    tokio::select! {
+        biased;
+        result = &mut syncing => panic!("Staging passed a held marketplace lock: {result:?}"),
+        () = async {
+            tokio::time::timeout(Duration::from_secs(5), async {
+                while handler.bundled_plugin_marketplace_reconciliation.try_lock().is_ok() {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .expect("Bundled synchronization never started");
+        } => {}
+    }
+    assert!(handler.turn_queue_operation.try_lock().is_ok());
+    tokio::time::timeout(
+        Duration::from_secs(2),
+        handler.codex_app_server.restart_if_idle(),
+    )
+    .await
+    .expect("Staging blocked Codex state access")
+    .unwrap();
+    handler
+        .turn_scheduler
+        .lock()
+        .unwrap()
+        .active_task_ids
+        .insert("busy".into(), RuntimeTaskKind::Personal.into());
+    drop(publication);
+    assert_eq!(
+        syncing.await.unwrap(),
+        json!({"status":"deferred","updated":false})
+    );
+    assert!(!target.cache_root.exists());
 }
 
 #[tokio::test]

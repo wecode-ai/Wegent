@@ -93,6 +93,7 @@ from app.services.project_chat.workspace_binding import (
     read_agent_workspace_binding,
     write_workspace_binding,
 )
+from app.services.project_coordination_source import record_project_change
 
 logger = logging.getLogger(__name__)
 
@@ -207,7 +208,7 @@ def bot_runtime(row: ProjectChatAgent) -> str:
 
     metadata = row.metadata_json if isinstance(row.metadata_json, dict) else {}
     runtime = metadata.get(BOT_RUNTIME_KEY)
-    if runtime not in {"codex", "claude_code", "wegent", "external"}:
+    if runtime not in {"codex", "claude_code", "acp", "wegent", "external"}:
         raise ValueError(f"Project chat agent '{row.id}' has no valid runtime")
     return runtime
 
@@ -286,7 +287,7 @@ def compiled_bot_config(
     """Compile a project Agent binding into its current execution contract.
 
     A project binding stores only the referenced Team identity. Solo Teams backed
-    by a native Codex or ClaudeCode Shell execute on the Project Runtime, while
+    by a native execution tool Shell execute on the Project Runtime, while
     every other Team keeps the managed Wegent execution path.
     """
 
@@ -358,10 +359,9 @@ def compiled_bot_config(
     if shell is None:
         return config
     shell_type = Shell.model_validate(shell.json).spec.shellType
-    native_runtime = {
-        "Codex": "codex",
-        "ClaudeCode": "claude_code",
-    }.get(shell_type)
+    from app.services.project_agent_teams import SHELL_TO_RUNTIME
+
+    native_runtime = SHELL_TO_RUNTIME.get(shell_type)
     if native_runtime is None:
         return config
 
@@ -1207,6 +1207,14 @@ class ProjectChatService:
                 )
                 item.version += 1
                 self._queue_loop_item_change(db, item)
+                db.flush()
+                record_project_change(
+                    db,
+                    request.project_id,
+                    "chat_comment",
+                    row.message_id,
+                    issue_id=item.id,
+                )
         if commit:
             self._commit(db)
         else:
@@ -3152,13 +3160,9 @@ class ProjectChatService:
                 ),
                 "runtime_address": view.runtime_address if runtime_shared else None,
                 "trace_state": (
-                    "available"
-                    if runtime_shared and view.runtime_address is not None
-                    else (
-                        "restricted"
-                        if view.trace_ref is not None
-                        else "history-unavailable"
-                    )
+                    "restricted"
+                    if view.trace_ref is not None
+                    else "history-unavailable"
                 ),
             }
         )

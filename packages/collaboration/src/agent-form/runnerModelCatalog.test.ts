@@ -2,12 +2,20 @@ import { describe, expect, it } from 'vitest'
 import { localCodexModelSource } from '@wegent/chat-core/runtime-model-catalog'
 import type { UnifiedModel } from '@wegent/chat-core/models'
 import { runnerModelKey, type RunnerModel } from './runnerRouting'
-import { runnerModelCatalog } from './runnerModelCatalog'
+import {
+  conversationRunnerModels,
+  runnerModelCatalog,
+  runnerModelDisplayName,
+} from './runnerModelCatalog'
+import { findModelForSelection } from '@wegent/chat-core/runtime-model-selection'
+import { selectedModelExecutionFields } from '../controls/runtimeModelSelection'
+import { modelMessages } from '../controls/modelMessages'
 import {
   getSelectedModelDisplayLabel,
   getControlsForModel,
   getDefaultModelOptions,
   groupModelsByFamily,
+  isModelPickerDefault,
   isSameModelSelection,
   modelSelectionKey,
 } from '../controls/model-ui'
@@ -23,6 +31,109 @@ const native: RunnerModel = {
 }
 
 describe('runner model picker catalog', () => {
+  it('shows a qualifying ACP instance label only once in the selected model', () => {
+    const [model] = conversationRunnerModels([
+      {
+        ...native,
+        runtime: 'acp',
+        provider: 'acp-opencode',
+        provider_instance_id: 'acp-opencode',
+        account_label: 'OpenCode',
+        label: 'OpenCode/Example Model',
+      },
+    ])
+
+    expect(model.displayName).toBe('Example Model')
+    expect(getSelectedModelDisplayLabel(model, {})).toBe('OpenCode · Example Model')
+    expect(selectedModelExecutionFields(model, {}).modelOptions?.providerInstanceId).toBe(
+      'acp-opencode'
+    )
+  })
+
+  it('uses the shared reasoning control and preserves every native Antigravity model ID', () => {
+    const ids = ['low', 'medium', 'high', 'xhigh']
+    const nativeModels: RunnerModel[] = ids.map((effort, order) => ({
+      ...native,
+      runtime: 'acp',
+      provider: 'antigravity',
+      provider_instance_id: 'antigravity',
+      account_label: 'Antigravity',
+      model_id: `hydrogen-${effort}`,
+      local_model_id: `hydrogen-${effort}`,
+      label: `Hydrogen (${effort})`,
+      is_default: effort === 'high',
+      provider_model_aliases: effort === 'high' ? ['hydrogen'] : undefined,
+      model_family: { id: 'hydrogen', label: 'Hydrogen', effort: { id: effort, label: effort, order } },
+    }))
+    const catalog = conversationRunnerModels(nativeModels)
+    expect(catalog).toHaveLength(1)
+    const [model] = catalog
+    expect(model.displayName).toBe('Hydrogen')
+    const reasoning = getControlsForModel(model).find(control => control.id === 'reasoning')
+    expect(reasoning?.defaultValue).toBe('high')
+    expect(reasoning?.options.map(option => option.value)).toEqual(ids)
+    for (const effort of ids) {
+      const fields = selectedModelExecutionFields(model, { reasoning: effort })
+      const restored = findModelForSelection(catalog, {
+        modelName: fields.modelId!,
+        modelType: fields.modelType!,
+        options: fields.modelOptions!,
+      })
+      expect(fields.modelOptions?.nativeModelId).toBe(`hydrogen-${effort}`)
+      expect(isSameModelSelection(restored, model)).toBe(true)
+      expect(selectedModelExecutionFields(restored, {}).modelOptions?.nativeModelId).toBe(
+        `hydrogen-${effort}`
+      )
+    }
+    const legacy = findModelForSelection(catalog, {
+      modelName: 'acp:["antigravity","hydrogen"]',
+      modelType: 'runtime',
+      options: { providerInstanceId: 'antigravity', nativeModelId: 'hydrogen' },
+    })
+    expect(selectedModelExecutionFields(legacy, getDefaultModelOptions(legacy)).modelOptions)
+      .toMatchObject({ nativeModelId: 'hydrogen' })
+    expect(runnerModelCatalog(nativeModels, []).map(entry => entry.identity.model_id))
+      .toEqual(nativeModels.map(entry => entry.model_id))
+  })
+
+  it('localizes a known ACP effort while preserving provider labels without a shared translation', () => {
+    const family = {
+      id: 'hydrogen',
+      label: 'Hydrogen',
+      effort: { id: 'low', label: 'Low', order: 0 },
+    }
+    const model: RunnerModel = {
+      ...native,
+      runtime: 'acp',
+      provider: 'antigravity',
+      account_label: 'Antigravity',
+      model_id: 'hydrogen-low',
+      label: 'Hydrogen (Low)',
+      model_family: family,
+    }
+    const translate = (key: string, fallback: string) =>
+      modelMessages['zh-CN'][key] ?? fallback
+
+    expect(runnerModelDisplayName(model, translate)).toBe('Hydrogen 轻度')
+    expect(runnerModelDisplayName(model)).toBe('Hydrogen (Low)')
+    expect(runnerModelDisplayName({ ...model, model_family: undefined }, translate)).toBe(
+      'Hydrogen (Low)'
+    )
+    expect(
+      runnerModelDisplayName(
+        {
+          ...model,
+          label: 'Hydrogen (Balanced Plus)',
+          model_family: {
+            ...family,
+            effort: { id: 'balanced-plus', label: 'Balanced Plus', order: 1 },
+          },
+        },
+        translate
+      )
+    ).toBe('Hydrogen (Balanced Plus)')
+  })
+
   it.each(['openai', 'custom'])('preserves the shared Codex speed control for %s', provider => {
     const [entry] = runnerModelCatalog([{ ...native, provider }], [], 'codex')
 
@@ -172,6 +283,30 @@ describe('runner model picker catalog', () => {
     expect(modelSelectionKey(entries[1].model)).not.toBe(modelSelectionKey(entries[2].model))
     expect(runnerModelKey(entries[1].identity)).not.toBe(runnerModelKey(entries[2].identity))
     expect(isSameModelSelection(entries[0].model, entries[1].model)).toBe(false)
+  })
+
+  it('keeps matching native model IDs on different ACP instances routable', () => {
+    const entries = runnerModelCatalog(
+      ['antigravity', 'local-agent'].map((instance, index) => ({
+        ...native,
+        runtime: 'acp',
+        provider: instance,
+        provider_instance_id: instance,
+        is_default: index === 0,
+      })),
+      []
+    )
+    expect(entries.map(entry => entry.model.config?.nativeModelId)).toEqual([
+      native.model_id,
+      native.model_id,
+    ])
+    expect(entries.map(entry => isModelPickerDefault(entry.model))).toEqual([true, false])
+    expect(entries.map(entry => entry.identity.provider)).toEqual([
+      'antigravity',
+      'local-agent',
+    ])
+    expect(modelSelectionKey(entries[0].model)).not.toBe(modelSelectionKey(entries[1].model))
+    expect(runnerModelKey(entries[0].identity)).not.toBe(runnerModelKey(entries[1].identity))
   })
 
   it.each(['codex', 'claude_code'] as const)(

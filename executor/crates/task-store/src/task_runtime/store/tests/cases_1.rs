@@ -57,6 +57,17 @@ fn chat_agent_crud_and_task_assignment_create_execution() {
     let (directory, store, project) = chat_agent_store();
     let _ = directory;
     let agent = make_local_agent(&store, &project.id, "auto");
+    let agent = store
+        .update_chat_agent(
+            &project.id,
+            &agent.id,
+            serde_json::from_value(json!({
+                "version": agent.version,
+                "display_name": "Updated local assistant",
+            }))
+            .unwrap(),
+        )
+        .unwrap();
     let listed = store.list_chat_agents(&project.id).unwrap();
     assert_eq!(listed.len(), 1);
     assert_eq!(listed[0].name, "Local Bot");
@@ -110,6 +121,10 @@ fn chat_agent_crud_and_task_assignment_create_execution() {
         Some(agent.id.as_str())
     );
     assert_eq!(updated.status.as_deref(), Some("in_progress"));
+    assert_eq!(
+        updated.metadata["assignment_history"][0]["to_name"],
+        "Updated local assistant"
+    );
 
     let executions = store
         .list_executions(&project.id, None, None, false)
@@ -137,7 +152,18 @@ fn chat_agent_crud_and_task_assignment_create_execution() {
 fn task_create_atomically_dispatches_to_agent() {
     let (directory, store, project) = chat_agent_store();
     let _ = directory;
-    let agent = make_local_agent(&store, &project.id, "auto");
+    let agent = store
+        .create_chat_agent(
+            &project.id,
+            serde_json::from_value(json!({
+                "name": "agent-mx7yi32k-58ix9s",
+                "display_name": "OpenCode workspace agent",
+                "runtime": "acp",
+                "execution_device_id": "local-device",
+            }))
+            .unwrap(),
+        )
+        .unwrap();
 
     let task = store
         .create_task(
@@ -164,6 +190,10 @@ fn task_create_atomically_dispatches_to_agent() {
     assert_eq!(
         task.metadata["assignment_history"][0]["to_id"],
         agent.id.as_str()
+    );
+    assert_eq!(
+        task.metadata["assignment_history"][0]["to_name"],
+        "OpenCode workspace agent"
     );
     let executions = store
         .list_executions(&project.id, None, None, false)

@@ -39,8 +39,12 @@ impl RuntimeWorkRpcHandler {
             return Ok(None);
         };
         let task = runtime_task_id(payload)
-            .map(|id| self.canonical_local_task_id(&id))
             .ok_or_else(|| AppIpcError::new("bad_request", "taskId is required"))?;
+        self.require_device_task_address(
+            &task,
+            runtime_session_id_from_payload(payload).as_deref(),
+        )?;
+        let task = self.canonical_local_task_id(&task);
         if response["delivery"] == "async" {
             self.unanswered_async_question_reply(payload)?;
             return self

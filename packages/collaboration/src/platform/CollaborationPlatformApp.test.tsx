@@ -3973,6 +3973,38 @@ describe('CollaborationPlatformApp real component flow', () => {
     )
   })
 
+  it.each([
+    ['collaboration-workspace-project-create', 'collaboration-workspace-starter-create-project'],
+    ['collaboration-workspace-starter-create-project', 'collaboration-workspace-project-create'],
+  ])('restores focus to the project creation button used to open it (%s)', async (triggerId, otherId) => {
+    const { api } = createApi({
+      initialWorkspaces: [{ ...workspace, project_count: 0 }],
+      initialProjects: [],
+      initialIssues: [],
+    })
+    await render(
+      <PlatformHarness api={api} start={{ ...initialLocation, workspaceId: workspace.id }} />
+    )
+
+    const trigger = byTestId(triggerId)
+    const other = byTestId(otherId)
+    other.focus()
+    expect(document.activeElement).toBe(other)
+
+    // Activating a button need not move document.activeElement before its click handler.
+    await click(trigger)
+    const name = portalByTestId('collaboration-project-name-input')
+    expect(document.activeElement).toBe(name)
+    await act(async () => {
+      name.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    })
+    await flush()
+    expect(
+      document.body.querySelector('[data-testid="collaboration-project-create-dialog"]')
+    ).toBeNull()
+    expect(document.activeElement).toBe(trigger)
+  })
+
   it('uses the unified project creation menu when the local workspace is empty', async () => {
     const { api } = createApi({
       initialWorkspaces: [localWorkspace],

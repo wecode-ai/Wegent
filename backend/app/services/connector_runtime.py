@@ -375,14 +375,8 @@ class ConnectorRuntimeService:
         # Administrators testing a catalog app are not necessarily inside its
         # visibility rules, so the admin endpoint opts out of this gate. Every
         # user-facing call keeps it.
-        if enforce_visibility:
-            visible_ids = {
-                item.id for item in ConnectorAppService.list_visible_apps(db, user)
-            }
-            if app.id not in visible_ids:
-                raise HTTPException(
-                    status.HTTP_404_NOT_FOUND, "Connector app not found"
-                )
+        if enforce_visibility and not ConnectorAppService.is_visible_to_user(app, user):
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "Connector app not found")
         allowlist = set(app.tool_allowlist or [])
         if allowlist and upstream_name not in allowlist:
             raise HTTPException(status.HTTP_403_FORBIDDEN, "Connector tool is disabled")

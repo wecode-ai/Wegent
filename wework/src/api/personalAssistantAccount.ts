@@ -1,3 +1,4 @@
+import { runnerModelIdentity, type RunnerModelIdentity } from '@wegent/collaboration'
 import type { HttpClient } from './http'
 import type { PersonalStandInSettings } from './personalStandIn'
 
@@ -19,7 +20,10 @@ export interface PersonalAssistantDefinition {
     spec: { collaborationModel: string; members: AssistantTeamMember[] }
   }
   bot: {
-    spec?: { execution_policy?: { mode: string; environment_id?: string } }
+    spec?: {
+      execution_policy?: { mode: string; environment_id?: string }
+      model_policy?: { mode: string; model?: RunnerModelIdentity }
+    }
     metadata: ResourceRef & { displayName?: string }
   }
   ghost: { spec: { systemPrompt: string } }
@@ -79,23 +83,47 @@ export function assistantDefinitionName(definition: PersonalAssistantDefinition)
   return definition.team?.metadata.displayName ?? definition.bot.metadata.displayName
 }
 
+export interface AssistantDefinitionInput {
+  roleId: string
+  name: string
+  prompt: string
+  executionDeviceId?: string
+  model?: RunnerModelIdentity | null
+}
+
+export function assistantNativeModel(model: RunnerModelIdentity | null | undefined) {
+  if (!model || model.source === 'cloud' || model.cloud_model) return
+  return runnerModelIdentity({ ...model, source: 'native' })
+}
+
+function initializationModel(
+  identity: Pick<NonNullable<PersonalStandInSettings['primary']>, 'model' | 'teamRef'> | undefined,
+  device?: string
+) {
+  const model = device && !identity?.teamRef ? assistantNativeModel(identity?.model) : undefined
+  return model ? { model } : {}
+}
+
 export function assistantDefinitionInputs(
   name: string,
   settings?: PersonalStandInSettings,
   defaultDevice?: string
-) {
+): AssistantDefinitionInput[] {
+  const primaryDevice = settings?.executionDeviceId ?? defaultDevice
   return [
     {
       roleId: '@primary',
       name,
       prompt: settings?.primary?.prompt ?? '',
-      executionDeviceId: settings?.executionDeviceId ?? defaultDevice,
+      executionDeviceId: primaryDevice,
+      ...initializationModel(settings?.primary, primaryDevice),
     },
     ...(settings?.roles ?? []).map(role => ({
       executionDeviceId: role.executionDeviceId,
       roleId: role.id,
       name: role.name,
       prompt: role.prompt,
+      ...initializationModel(role, role.executionDeviceId),
     })),
   ]
 }
@@ -145,9 +173,7 @@ export function createPersonalAssistantAccountApi(client: HttpClient) {
     },
     async updateDefinitions(
       revision: string,
-      definitions: Array<
-        ReturnType<typeof assistantDefinitionInputs>[number] & { executionDeviceId?: string }
-      >,
+      definitions: AssistantDefinitionInput[],
       retireRoleId?: string
     ) {
       const mutationId = ++nextMutationId

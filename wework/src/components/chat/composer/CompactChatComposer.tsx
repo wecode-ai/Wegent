@@ -5,6 +5,7 @@ import type { QuickPhrase } from '@/desktop/appPreferences'
 import {
   RUNTIME_COMMAND_APPROVAL_OPTION,
   RUNTIME_PERMISSION_MODE_OPTION,
+  restrictedRuntimePermissionModes,
   runtimeCommandApprovalMode,
   runtimePermissionMode,
 } from '@/features/workbench/runtimePermissionMode'
@@ -212,6 +213,7 @@ export const CompactChatComposer = forwardRef<ComposerTextareaHandle, CompactCha
       setTextState({ external: value, hasText: value.trim().length > 0 })
     const hasText = textState.hasText
     const [phraseError, setPhraseError] = useState<string | null>(null)
+    const supportedPermissionModes = restrictedRuntimePermissionModes(selectedModel ?? activeModel)
     const selectedPermissionControls: ComposerPermissionControls | null | undefined =
       permissionControls === undefined && onSelectModelOption
         ? {
@@ -705,6 +707,14 @@ export const CompactChatComposer = forwardRef<ComposerTextareaHandle, CompactCha
                   </span>
                   <PermissionModeSelector
                     {...selectedPermissionControls}
+                    supportedModes={
+                      supportedPermissionModes ?? selectedPermissionControls.supportedModes
+                    }
+                    onCommandApprovalChange={
+                      supportedPermissionModes
+                        ? undefined
+                        : selectedPermissionControls.onCommandApprovalChange
+                    }
                     disabled={disabled || selectedPermissionControls.disabled}
                   />
                 </div>
@@ -718,7 +728,7 @@ export const CompactChatComposer = forwardRef<ComposerTextareaHandle, CompactCha
             className="fixed inset-0 z-modal flex h-dvh flex-col bg-background px-5 pb-[max(18px,env(safe-area-inset-bottom))] pt-[max(18px,env(safe-area-inset-top))] text-text-primary"
           >
             <div className="mb-2 flex min-w-0 justify-end">
-              {renderModelSelector(fullscreenModelSelectorControl)}
+              {modelSelectorOverride ?? renderModelSelector(fullscreenModelSelectorControl)}
             </div>
             <div className="relative min-h-0 flex-1">
               <ControlButton
@@ -733,7 +743,11 @@ export const CompactChatComposer = forwardRef<ComposerTextareaHandle, CompactCha
               </ControlButton>
               <ComposerTextarea
                 ref={fullscreenComposerRef}
-                onOpenModelSelector={fullscreenModelSelectorControl.requestOpen}
+                onOpenModelSelector={
+                  modelSelectorOverride === undefined
+                    ? fullscreenModelSelectorControl.requestOpen
+                    : undefined
+                }
                 modelSelectorOpen={fullscreenModelSelectorControl.open}
                 testId="fullscreen-message-input"
                 textareaRef={fullscreenInputRef}

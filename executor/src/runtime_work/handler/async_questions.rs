@@ -1,5 +1,6 @@
 //! Persist async questions at the native notification publication boundary.
 use super::*;
+use crate::runtime_work::store::issue_publications::{self, HUMAN_REQUESTS};
 use std::sync::OnceLock;
 
 static ISSUE_QUESTION_PUBLICATIONS: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
@@ -245,13 +246,14 @@ impl RuntimeWorkRpcHandler {
         ) else {
             return;
         };
+        let connection = self.backend_connection_snapshot().ok().flatten();
         let mut changed = false;
-        {
+        let committed = {
             let _guard = self
                 .stand_in_lifecycle_gate
                 .lock()
                 .expect("turn lifecycle gate poisoned");
-            self.store.update_task(task_id, |link| {
+            self.store.try_update_task(task_id, |link| {
                 if !question_belongs_to_current_turn(
                     link,
                     thread.as_deref(),
@@ -261,70 +263,85 @@ impl RuntimeWorkRpcHandler {
                     return;
                 }
                 record_pending_async_question(link, thread.as_deref(), turn.as_deref(), &payload);
-                if link.interaction_status.as_deref() == Some(INTERACTION_AWAITING_USER_REPLY) {
-                    return;
+                if link.interaction_status.as_deref() != Some(INTERACTION_AWAITING_USER_REPLY) {
+                    link.interaction_status = Some(INTERACTION_AWAITING_USER_REPLY.to_owned());
+                    link.updated_at = now_ms().max(link.updated_at);
+                    changed = true;
                 }
-                link.interaction_status = Some(INTERACTION_AWAITING_USER_REPLY.to_owned());
-                link.updated_at = now_ms().max(link.updated_at);
-                changed = true;
-            });
+                let origin = &link.runtime_handle["origin"];
+                let Some((project, issue)) = origin["cloudProjectId"]
+                    .as_str().zip(origin["loopItemId"].as_str()) else { return; };
+                let Some(item) = payload["itemId"].as_str() else { return; };
+                let question = payload["questions"].as_array().into_iter().flatten()
+                    .filter_map(|question| question["question"].as_str()).collect::<Vec<_>>()
+                    .join("\n\n");
+                let mut report = json!({"project_id":project,"issue_id":issue,"project_store":origin["projectStore"],"runtime_device_id":self.device_id,"runtime_task_id":task_id,"item_id":item,"question":question,"questions":payload["questions"]});
+                if origin["projectStore"] != "local" {
+                    let backend = origin["backendUrl"].as_str().or_else(|| {
+                        connection.as_ref().map(|connection| connection.backend_url.as_str())
+                    });
+                    let owner = origin["userId"].as_i64().filter(|id| *id > 0).or_else(|| {
+                        connection.as_ref().and_then(|connection| connection.authenticated_user_id)
+                    });
+                    report["backendUrl"] = json!(backend.map(|url| url.trim_end_matches('/')));
+                    report["userId"] = json!(owner);
+                }
+                issue_publications::update(
+                    &mut link.runtime_handle, HUMAN_REQUESTS, item, Some(report), true,
+                );
+            })
+        };
+        match committed {
+            Ok(Some(_)) => {
+                if changed {
+                    emit_runtime_work_changed(&self.event_tx, &self.device_id, task_id);
+                }
+                self.sync_issue_human_requests(task_id);
+            }
+            Ok(None) => {}
+            Err(error) => log_executor_event(
+                "Issue question persistence failed",
+                &[
+                    ("task_id", task_id.to_owned()),
+                    ("error", error.to_string()),
+                ],
+            ),
         }
-        if changed {
-            emit_runtime_work_changed(&self.event_tx, &self.device_id, task_id);
-        }
-        if let Some(link) = self.local_task_link(task_id).filter(|link| {
-            question_belongs_to_current_turn(
-                link,
-                thread.as_deref(),
-                turn.as_deref(),
-                message.process_generation(),
-            )
-        }) {
-            let origin = &link.runtime_handle["origin"];
-            let Some((project, issue)) = origin["cloudProjectId"]
-                .as_str()
-                .zip(origin["loopItemId"].as_str())
-            else {
-                return;
-            };
-            let Some(item) = payload["itemId"].as_str() else {
-                return;
-            };
-            let question = payload["questions"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(|question| question["question"].as_str())
-                .collect::<Vec<_>>()
-                .join("\n\n");
-            let report = json!({"project_id":project,"issue_id":issue,"project_store":origin["projectStore"],"runtime_device_id":self.device_id,"runtime_task_id":task_id,"item_id":item,"question":question,"questions":payload["questions"]});
-            self.store.update_task(task_id, |link| {
-                if !link.runtime_handle["issueHumanRequestOutbox"].is_object() {
-                    link.runtime_handle["issueHumanRequestOutbox"] = json!({});
+    }
+
+    pub(super) fn flush_issue_publications(&self) {
+        match self.store.pending_issue_publications() {
+            Ok(tasks) => {
+                for task in tasks {
+                    self.sync_public_issue_replies(&task);
+                    self.sync_issue_human_requests(&task);
                 }
-                if link.runtime_handle["issueHumanRequestOutbox"]
-                    .get(item)
-                    .is_none()
-                {
-                    link.runtime_handle["issueHumanRequestOutbox"][item] = report;
-                }
-            });
-            self.sync_issue_human_requests(task_id);
+            }
+            Err(error) => log_executor_event(
+                "Issue publication queue read failed",
+                &[("error", error.to_string())],
+            ),
         }
     }
 
     pub(super) fn sync_issue_human_requests(&self, task_id: &str) {
-        let Some(link) = self.local_task_link(task_id) else {
-            return;
-        };
-        let reports = link.runtime_handle["issueHumanRequestOutbox"]
-            .as_object()
-            .cloned()
+        let reports = self
+            .store
+            .read_task(task_id, |link| {
+                if !issue_publications::has_pending(link, HUMAN_REQUESTS) {
+                    return Vec::new();
+                }
+                link.runtime_handle[HUMAN_REQUESTS]
+                    .as_object()
+                    .into_iter()
+                    .flatten()
+                    .filter(|(_, report)| report.get("error").is_none())
+                    .take(8)
+                    .map(|(item, report)| (item.clone(), report.clone()))
+                    .collect()
+            })
             .unwrap_or_default();
         for (item, report) in reports {
-            if report.get("error").is_some() {
-                continue;
-            }
             let handler = self.clone();
             let task = task_id.to_owned();
             let Ok(runtime) = tokio::runtime::Handle::try_current() else {
@@ -346,12 +363,24 @@ impl RuntimeWorkRpcHandler {
                         store.report_issue_human_request(crate::task_runtime::IssueHumanRequestScope { project_id: report["project_id"].as_str().unwrap_or_default(), issue_id: report["issue_id"].as_str().unwrap_or_default() },&handler.device_id,&task,&item,report["question"].as_str().unwrap_or_default(),report["questions"].as_array().map(Vec::as_slice).unwrap_or_default()).map_err(|error| error.to_string())?;
                     } else {
                         let connection = handler.backend_connection_snapshot().map_err(|error| error.message)?.ok_or("Backend connection is unavailable")?;
+                        if report["backendUrl"].as_str() != Some(connection.backend_url.trim_end_matches('/')) {
+                            return Err("Question Backend identity changed".into());
+                        }
+                        let owner = Self::connected_runtime_user(&connection).await.map_err(|error| error.message)?;
+                        if report["userId"].as_i64() != Some(owner) {
+                            return Err("Question account scope changed".into());
+                        }
                         let mut url = url::Url::parse(&format!("{}/api/v1/loop-items/", connection.backend_url.trim_end_matches('/'))).map_err(|error| error.to_string())?;
                         url.path_segments_mut().map_err(|_| "Invalid Backend URL")?.pop_if_empty().push(report["issue_id"].as_str().unwrap_or_default()).push("human-requests");
                         let response = crate::agents::backend_url::backend_http_client()?.post(url).bearer_auth(&connection.auth_token).json(&json!({"runtime_device_id":handler.device_id,"runtime_task_id":task,"item_id":item,"question":report["question"],"questions":report["questions"]})).send().await.map_err(|error| error.to_string())?;
                         if !response.status().is_success() {
                             if is_permanent_question_rejection(response.status()) {
-                                handler.store.update_task(&task,|link| { link.runtime_handle["issueHumanRequestOutbox"][&item]["error"] = json!(format!("Question publication rejected: {}",response.status())); });
+                                handler.store.try_update_task(&task, |link| {
+                                    if let Some(mut current) = link.runtime_handle[HUMAN_REQUESTS].get(&item).cloned() {
+                                        current["error"] = json!(format!("Question publication rejected: {}",response.status()));
+                                        issue_publications::update(&mut link.runtime_handle, HUMAN_REQUESTS, &item, Some(current), false);
+                                    }
+                                }).map_err(|error| error.to_string())?;
                             }
                             return Err(format!("Question publication rejected: {}",response.status()));
                         }
@@ -359,7 +388,13 @@ impl RuntimeWorkRpcHandler {
                     Ok(())
                 }.await;
                 match result {
-                    Ok(()) => { handler.store.update_task(&task,|link| { if let Some(outbox) = link.runtime_handle["issueHumanRequestOutbox"].as_object_mut() { outbox.remove(&item); } }); },
+                    Ok(()) => {
+                        if let Err(error) = handler.store.try_update_task(&task, |link| {
+                            issue_publications::update(&mut link.runtime_handle, HUMAN_REQUESTS, &item, None, false);
+                        }) {
+                            log_executor_event("Issue question receipt persistence failed", &[("task_id",task),("question_id",item),("error",error.to_string())]);
+                        }
+                    },
                     Err(error) => { log_executor_event("Issue question publication failed",&[("task_id",task),("question_id",item),("error",error)]); },
                 }
                 ISSUE_QUESTION_PUBLICATIONS.get_or_init(Default::default).lock().expect("Issue question publication lock").remove(&key);

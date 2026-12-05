@@ -6,6 +6,8 @@ fn task() -> ComposerCatalogScope {
         task_id: Some("side-task".to_owned()),
         workspace_path: Some("/side-workspace".to_owned()),
         project_plugin_ids: vec!["project-tool@local".to_owned()],
+        runtime: Some("codex".to_owned()),
+        native_commands: Vec::new(),
     }
 }
 
@@ -14,6 +16,120 @@ fn empty_store() -> Value {
 }
 
 const TEST_INSTALLED_TIMEOUT: Duration = Duration::from_secs(1);
+
+#[tokio::test]
+async fn composer_catalog_uses_the_bound_runtime_and_native_acp_commands() {
+    let (events, _) = broadcast::channel(1);
+    let handler = RuntimeWorkRpcHandler::with_event_sender_deferred_startup_recovery(
+        "device",
+        "/bin/false",
+        events,
+        None,
+        None,
+    );
+    handler.store.upsert_task(RuntimeTaskLink {
+        local_task_id: "acp-catalog".to_owned(),
+        runtime: "acp".to_owned(),
+        workspace_path: "/bound-workspace".to_owned(),
+        runtime_handle: json!({"executorSession": {"availableCommands": [
+            {"name": "review", "description": "Review changes"},
+            {"name": "invalid command"}
+        ]}}),
+        ..RuntimeTaskLink::default()
+    });
+    let full_reads = handler.store.full_task_read_count();
+    let scope = handler
+        .composer_catalog_scope(&json!({"taskId":"acp-catalog", "runtime":"codex"}))
+        .unwrap();
+    assert_eq!(handler.store.full_task_read_count(), full_reads);
+    let snapshot = read_catalog_snapshot(
+        &scope,
+        false,
+        |_, _| -> std::future::Ready<Result<Value, AppIpcError>> {
+            panic!("ACP must not launch Codex")
+        },
+        ready(Ok(empty_store())),
+        TEST_INSTALLED_TIMEOUT,
+    )
+    .await
+    .unwrap();
+    assert_eq!(snapshot["runtime"], "acp");
+    assert_eq!(snapshot["localSkills"], json!([]));
+    assert_eq!(
+        snapshot["nativeCommands"],
+        json!([{"name": "review", "description": "Review changes"}])
+    );
+}
+
+#[tokio::test]
+async fn composer_catalog_reads_claude_workspace_skills_without_codex() {
+    let workspace = tempfile::tempdir().unwrap();
+    let skill = workspace.path().join(".claude/skills/claude-test-only");
+    std::fs::create_dir_all(&skill).unwrap();
+    std::fs::write(
+        skill.join("SKILL.md"),
+        "---\nname: claude-test-only\ndescription: Native Claude skill\n---\n",
+    )
+    .unwrap();
+    for runtime in [None, Some("claude_code")] {
+        let scope = workspace_catalog_scope(&json!({
+            "scope": "workspace", "workspacePath": workspace.path(), "runtime": runtime,
+        }))
+        .unwrap();
+        let result = read_catalog_snapshot(
+            &scope,
+            false,
+            |_, _| -> std::future::Ready<Result<Value, AppIpcError>> {
+                panic!("Claude and unbound workspaces must not launch Codex")
+            },
+            ready(Ok(empty_store())),
+            TEST_INSTALLED_TIMEOUT,
+        )
+        .await
+        .unwrap();
+        let skill = result["localSkills"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|skill| skill["name"] == "claude-test-only");
+        assert_eq!(skill.and_then(|skill| skill["source"].as_str()), runtime);
+        assert_eq!(result["marketplaces"], json!([]));
+    }
+}
+
+#[test]
+fn claude_plugin_catalog_requires_an_enabled_native_registration() {
+    use wegent_plugin_packages::local::capabilities::enabled_claude_plugin_keys;
+
+    let config = tempfile::tempdir().unwrap();
+    let package = config.path().join("bundle");
+    std::fs::create_dir_all(package.join(".claude-plugin")).unwrap();
+    std::fs::write(package.join(".claude-plugin/plugin.json"), "{}").unwrap();
+    std::fs::create_dir_all(config.path().join("plugins")).unwrap();
+    std::fs::write(
+        config.path().join("plugins/installed_plugins.json"),
+        json!({"version":2, "plugins": {
+            "installed@wegent": [{"scope":"user", "installPath": package}],
+            "disabled@wegent": [{"scope":"user", "installPath": package}],
+        }})
+        .to_string(),
+    )
+    .unwrap();
+    std::fs::write(
+        config.path().join("settings.json"),
+        json!({"enabledPlugins": {
+            "installed@wegent": true,
+            "disabled@wegent": false,
+            "missing@wegent": true,
+        }})
+        .to_string(),
+    )
+    .unwrap();
+    assert_eq!(
+        enabled_claude_plugin_keys(config.path(), None).unwrap(),
+        ["installed@wegent"]
+    );
+}
 
 #[tokio::test]
 async fn composer_catalog_reads_installed_membership_without_discovering_global_apps() {

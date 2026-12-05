@@ -5,6 +5,7 @@ from sqlalchemy import event, inspect, select
 from app.models.delivery import CloudProject, LoopNode
 from app.models.resource_member import ResourceMember
 from app.schemas.base_role import BaseRole
+from app.services.cloud_projects.access import require_cloud_project_role
 from app.services.cloud_projects.responses import list_project_responses
 from app.services.collaboration_permissions import collaboration_permission_service
 from app.services.workspaces.responses import list_workspace_responses
@@ -24,7 +25,7 @@ def test_cp01_no_new_database_columns_or_pending_migration(test_db):
         LoopNode.__table__.columns.keys()
     )
     scripts = ScriptDirectory.from_config(Config("alembic.ini"))
-    assert scripts.get_heads() == ["d91c4a7e2b50"]
+    assert scripts.get_heads() == ["e2f6c951a40b"]
 
 
 def test_cp01_new_project_preserves_v1_containment(test_db, scope):
@@ -41,6 +42,36 @@ def test_cp01_new_project_preserves_v1_containment(test_db, scope):
     )
     assert int(parent.entity_id) == project.workspace_id == int(scope["space"]["id"])
     assert parent.role == "Owner"
+
+
+def test_cp01_project_role_reuses_the_authorized_project_row(test_db, scope, test_user):
+    project_id = scope["project"]["id"]
+    user_id = test_user.id
+    test_db.expunge_all()
+    connection = test_db.connection()
+    statements = []
+
+    def capture(_connection, _cursor, sql, *_args):
+        statements.append(" ".join(sql.lower().split()))
+
+    event.listen(connection, "before_cursor_execute", capture)
+    try:
+        access = require_cloud_project_role(test_db, project_id, user_id)
+    finally:
+        event.remove(connection, "before_cursor_execute", capture)
+
+    assert access.project.id == str(project_id)
+    assert access.role == BaseRole.Maintainer
+    assert access.sources == (
+        {
+            "type": "workspace",
+            "role": "Maintainer",
+            "workspace_id": str(scope["space"]["id"]),
+        },
+        {"type": "direct", "role": "Maintainer"},
+    )
+    assert sum(" as authority" in statement for statement in statements) == 1
+    assert not any("where loop_items.id = ?" in statement for statement in statements)
 
 
 def test_cp01_cp05_legacy_writer_is_readable_without_data_rewrite(test_db, scope):
@@ -139,6 +170,15 @@ def test_cp01_ambiguous_parent_relationships_fail_closed(test_db, scope):
     assert not collaboration_permission_service.check(
         test_db, project.created_by_user_id, "read", project.id
     ).allowed
+
+
+def test_cp01_padded_project_id_preserves_direct_access(test_client, test_db, scope):
+    invite(test_client, scope, "Developer", project=True)
+    decision = collaboration_permission_service.check(
+        test_db, scope["user"].id, "read", f'0{scope["project"]["id"]}'
+    )
+    assert decision.allowed and decision.role == BaseRole.Developer
+    assert decision.sources == ({"type": "direct", "role": "Developer"},)
 
 
 def test_cp07_new_viewer_remains_visible_to_v1_space_queries(

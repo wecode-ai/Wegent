@@ -25,6 +25,10 @@ impl RuntimeWorkRpcHandler {
             .local_task_link(&task_id)
             .filter(super::super::conversation_sessions::is_identity_conversation)
         {
+            self.require_device_task_address(
+                &task_id,
+                runtime_session_id_from_payload(&payload).as_deref(),
+            )?;
             return self.search_conversation_sessions(payload, &link).await;
         }
         self.search_thread_transcript(payload).await
@@ -36,6 +40,8 @@ impl RuntimeWorkRpcHandler {
     ) -> Result<Value, AppIpcError> {
         let task_id = runtime_task_id(&payload)
             .ok_or_else(|| AppIpcError::new("bad_request", "taskId is required"))?;
+        let requested_session_id = runtime_session_id_from_payload(&payload);
+        self.require_device_task_address(&task_id, requested_session_id.as_deref())?;
         let query = string_field(&payload, "query").unwrap_or_default();
         let limit = integer_field(&payload, "limit")
             .and_then(|value| usize::try_from(value).ok())
@@ -54,7 +60,6 @@ impl RuntimeWorkRpcHandler {
                 .unwrap_or(link)
         });
         let linked_session_id = link.as_ref().and_then(runtime_session_id_from_link);
-        let requested_session_id = runtime_session_id_from_payload(&payload);
         let direct_thread_override = requested_session_id
             .as_deref()
             .zip(linked_session_id.as_deref())

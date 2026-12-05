@@ -246,17 +246,21 @@ export function IssueLinkedTasks({
                     ? translate('todo.assistant_task_pending', '等待助理处理')
                     : selected
                       ? translate('todo.current_conversation', '当前会话')
-                      : translate('todo.expand_conversation', '点击展开会话')}
+                      : state?.waitingForUserInput && onOpenTaskConversation
+                        ? translate('todo.open_conversation_to_reply', '打开会话回复')
+                        : translate('todo.expand_conversation', '点击展开会话')}
                 </span>
               </span>
               {state ? (
                 <span
                   className="task-detail-flat-task-status"
-                  data-status={state.status}
+                  data-status={state.waitingForUserInput ? 'waiting_user_input' : state.status}
                   data-testid={`cloud-todo-task-status-${task.id}`}
                 >
                   <span className="task-detail-flat-task-status-dot" aria-hidden="true" />
-                  {taskExecutionStatusLabel(state.status, translate)}
+                  {state.waitingForUserInput
+                    ? translate('todo.execution_waiting_user_input', '等待人工回复')
+                    : taskExecutionStatusLabel(state.status, translate)}
                 </span>
               ) : null}
               {!pending && <ChevronRight className="h-4 w-4 shrink-0 text-text-muted" />}

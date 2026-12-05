@@ -5,6 +5,7 @@
 use super::*;
 use crate::runtime_work::automations::AutomationRunStatus;
 use crate::runtime_work::util::infer_worktree_id;
+use crate::task_runtime::TaskRuntimeError;
 
 static LAST_RUNTIME_STATUS_OBSERVATION: AtomicU64 = AtomicU64::new(0);
 
@@ -28,6 +29,7 @@ fn next_runtime_status_observation() -> i64 {
 const LOCAL_ISSUE_PULL_INTERVAL: Duration = Duration::from_secs(1);
 const LOCAL_ISSUE_LEASE_SECONDS: u64 = 300;
 const LOCAL_ISSUE_HEARTBEAT_TICKS: u64 = 30;
+const LOCAL_BINDING_RECHECK_MS: i64 = 30_000;
 
 impl RuntimeWorkRpcHandler {
     pub(super) fn start_local_issue_scheduler(&self) {
@@ -50,17 +52,19 @@ impl RuntimeWorkRpcHandler {
             loop {
                 interval.tick().await;
                 ticks = ticks.wrapping_add(1);
-                if ticks.is_multiple_of(LOCAL_ISSUE_HEARTBEAT_TICKS) {
+                let heartbeat = ticks.is_multiple_of(LOCAL_ISSUE_HEARTBEAT_TICKS);
+                if heartbeat || !handler.store.uses_legacy_storage() {
+                    handler.reconcile_bound_task_statuses().await;
+                }
+                if heartbeat {
+                    let background = handler.clone();
+                    tokio::spawn(async move {
+                        background
+                            .reconcile_bound_task_statuses_with_external_probe(true)
+                            .await;
+                    });
                     handler.heartbeat_local_issue_executions();
-                    for link in handler.local_task_links(false) {
-                        handler.sync_public_issue_replies(&link.local_task_id);
-                        if link.runtime_handle["issueHumanRequestOutbox"]
-                            .as_object()
-                            .is_some_and(|outbox| !outbox.is_empty())
-                        {
-                            handler.sync_issue_human_requests(&link.local_task_id);
-                        }
-                    }
+                    handler.flush_issue_publications();
                 }
                 handler.reconcile_local_project_coordination().await;
                 handler.drain_local_issue_queue().await;
@@ -341,56 +345,183 @@ impl RuntimeWorkRpcHandler {
         }))
     }
 
+    pub(super) async fn reconcile_new_task_binding(&self, device_id: &str, task_id: &str) {
+        if device_id != self.device_id {
+            return;
+        }
+        let observed_at = next_runtime_status_observation();
+        let Ok((status, _)) = self.observe_bound_task_status(task_id, true).await else {
+            return;
+        };
+        if let Some(status) = status {
+            self.project_bound_task_status(task_id, status, observed_at);
+        }
+    }
+
+    async fn observe_bound_task_status(
+        &self,
+        task_id: &str,
+        probe_external: bool,
+    ) -> std::io::Result<(Option<&'static str>, bool)> {
+        let snapshot = self.store.read_binding_task(task_id, |link| {
+            let private =
+                super::super::util::is_private_discussion(&runtime_event_request_from_link(link));
+            let link = link.with_runtime_handle(json!({
+                "origin": link.runtime_handle["origin"],
+                "personalPipeline": link.runtime_handle["personalPipeline"],
+                "queuePosition": link.runtime_handle["queuePosition"],
+            }));
+            (link, private)
+        })?;
+        Ok(match snapshot {
+            Some((mut link, private)) if self.is_reconcilable_binding(&link, task_id) => {
+                // Completion can be durable before the process releases its scheduler slot.
+                let settled = matches!(
+                    link.status.as_str(),
+                    "done" | "completed" | "succeeded" | "failed" | "cancelled"
+                );
+                apply_local_execution_state(
+                    &mut link,
+                    !settled && self.is_active_local_task(task_id),
+                    self.queued_local_task_position(task_id),
+                );
+                (
+                    self.visible_issue_execution_status(
+                        task_id,
+                        Self::runtime_link_status(&link),
+                        || private,
+                    ),
+                    false,
+                )
+            }
+            // Externally imported Codex threads may have no owned session row yet.
+            None if uuid::Uuid::parse_str(task_id).is_ok()
+                && !self.store.has_loaded_tombstone(task_id) =>
+            {
+                let status = if probe_external && self.codex_app_server.binary_available().await {
+                    self.codex_app_server
+                        .request(
+                            "thread/read",
+                            json!({"threadId":task_id,"includeTurns":false}),
+                        )
+                        .await
+                        .ok()
+                        .and_then(|result| {
+                            let thread = result.get("thread")?.as_object()?;
+                            (thread.get("id")?.as_str()? == task_id)
+                                .then(|| self.link_from_thread(&result["thread"], None))
+                        })
+                        .filter(|link| self.is_reconcilable_binding(link, task_id))
+                        .and_then(|link| self.runtime_link_issue_execution_status(&link))
+                } else {
+                    None
+                };
+                (status, true)
+            }
+            _ => (None, false),
+        })
+    }
+
+    fn is_reconcilable_binding(&self, link: &RuntimeTaskLink, task_id: &str) -> bool {
+        link.local_task_id == task_id
+            && link.status != "archived"
+            && !link.ephemeral
+            && !self.store.has_loaded_tombstone(task_id)
+            && !link
+                .thread_id
+                .as_deref()
+                .is_some_and(|id| self.store.has_loaded_tombstone(id))
+            && (link.runtime_handle["origin"]["type"] != "stand_in_coordinator"
+                || link.interaction_status.is_some())
+    }
+
     pub(crate) async fn reconcile_bound_task_statuses(&self) {
+        self.reconcile_bound_task_statuses_with_external_probe(false)
+            .await;
+    }
+
+    async fn reconcile_bound_task_statuses_with_external_probe(&self, probe_external: bool) {
         if !self.task_store_path.exists() {
             return;
         }
-        let store = self.issue_store_pool.open(&self.task_store_path);
-        let (store, bound_ids) = match store.and_then(|store| {
-            let ids = store.bound_runtime_task_ids(&self.device_id)?;
-            Ok((store, ids))
-        }) {
-            Ok(result) => result,
-            Err(error) => {
-                log_executor_event(
-                    "runtime task Issue status reconciliation unavailable",
-                    &[("error", error.to_string())],
-                );
-                return;
-            }
-        };
-        if bound_ids.is_empty() {
-            return;
-        }
-        let (links, _) = self
-            .collect_links_catalog(false, Some(CODEX_THREAD_LIST_MAX_ITEMS), |link| {
-                bound_ids.contains(&link.local_task_id)
-            })
-            .await;
-        let observations = links
-            .iter()
-            .filter_map(|link| {
-                self.runtime_link_issue_execution_status(link)
-                    .map(|status| {
-                        (
-                            link.local_task_id.as_str(),
-                            status,
-                            next_runtime_status_observation(),
-                        )
-                    })
-            })
-            .collect::<Vec<_>>();
-        match store.project_bound_task_statuses(&self.device_id, &observations) {
-            Ok(0) => {}
-            Ok(changed) => log_executor_event(
-                "runtime task Issue statuses reconciled",
-                &[("changed", changed.to_string())],
-            ),
-            Err(error) => log_executor_event(
-                "runtime task Issue status reconciliation failed",
+        let result = self.drain_bound_task_statuses(probe_external).await;
+        if let Err(error) = result {
+            log_executor_event(
+                "runtime task Issue status reconciliation unavailable",
                 &[("error", error.to_string())],
-            ),
+            );
         }
+    }
+
+    async fn drain_bound_task_statuses(
+        &self,
+        probe_external: bool,
+    ) -> Result<(), TaskRuntimeError> {
+        let _guard = if probe_external {
+            None
+        } else {
+            let Ok(guard) = self.local_binding_reconciliation_gate.try_lock() else {
+                return Ok(());
+            };
+            Some(guard)
+        };
+        let store = LocalTaskStore::open(self.task_store_path.as_ref())?;
+        if !probe_external {
+            store.seed_binding_reconciliation(&self.device_id, self.store.uses_legacy_storage())?;
+        }
+        for (task_id, revision) in
+            store.due_binding_reconciliation(&self.device_id, now_ms(), probe_external)?
+        {
+            let observed_at = next_runtime_status_observation();
+            let mut retry = None;
+            if store.has_reconcilable_binding(&self.device_id, &task_id)? {
+                let observation = self.observe_bound_task_status(&task_id, probe_external);
+                let observation = if probe_external {
+                    tokio::time::timeout(Duration::from_secs(3), observation)
+                        .await
+                        .unwrap_or(Ok((None, true)))
+                } else {
+                    observation.await
+                };
+                let Ok((status, external)) = observation else {
+                    log_executor_event(
+                        "runtime task Issue status observation deferred",
+                        &[("local_task_id", task_id.clone())],
+                    );
+                    store.finish_binding_reconciliation(
+                        &self.device_id,
+                        &task_id,
+                        &revision,
+                        Some((
+                            now_ms().saturating_add(LOCAL_BINDING_RECHECK_MS),
+                            probe_external,
+                        )),
+                    )?;
+                    continue;
+                };
+                if external {
+                    let delay = if probe_external {
+                        LOCAL_BINDING_RECHECK_MS
+                    } else {
+                        0
+                    };
+                    retry = Some((now_ms().saturating_add(delay), true));
+                }
+                if let Some(status) = status {
+                    if !self.project_bound_task_status_in(
+                        &store,
+                        &task_id,
+                        status,
+                        observed_at,
+                        Some(&revision),
+                    ) {
+                        retry = Some((now_ms().saturating_add(LOCAL_BINDING_RECHECK_MS), external));
+                    }
+                }
+            }
+            store.finish_binding_reconciliation(&self.device_id, &task_id, &revision, retry)?;
+        }
+        Ok(())
     }
 
     pub(super) fn project_bound_task_status(
@@ -415,7 +546,13 @@ impl RuntimeWorkRpcHandler {
                 return;
             }
         };
-        self.project_bound_task_status_in(&store, local_task_id, execution_status, observed_at_ms);
+        self.project_bound_task_status_in(
+            &store,
+            local_task_id,
+            execution_status,
+            observed_at_ms,
+            None,
+        );
     }
 
     fn project_bound_task_status_in(
@@ -424,13 +561,20 @@ impl RuntimeWorkRpcHandler {
         local_task_id: &str,
         execution_status: &str,
         observed_at_ms: i64,
-    ) {
-        match store.project_bound_task_status(
+        revision: Option<&[u8]>,
+    ) -> bool {
+        if !self.store.public_runtime_addresses(&[Some(local_task_id)]) {
+            return false;
+        }
+        let result = store.project_bound_task_status_if_current(
             &self.device_id,
             local_task_id,
             execution_status,
             observed_at_ms,
-        ) {
+            revision,
+        );
+        let success = result.is_ok();
+        match result {
             Ok(0) => {}
             Ok(changed) => log_executor_event(
                 "runtime task Issue status projected",
@@ -451,6 +595,7 @@ impl RuntimeWorkRpcHandler {
                 ],
             ),
         }
+        success
     }
 
     pub(super) fn project_runtime_link_status(&self, link: &RuntimeTaskLink) {
@@ -461,6 +606,23 @@ impl RuntimeWorkRpcHandler {
         self.project_runtime_link_status_at(link, next_runtime_status_observation());
     }
 
+    pub(super) fn project_persisted_task_status_now(&self, task_id: &str) {
+        if let Some((native, status, private)) = self.store.read_task(task_id, |link| {
+            (
+                crate::runtime_work::lifecycle::native_execution_state(link),
+                Self::runtime_link_status(link),
+                super::super::util::is_private_discussion(&runtime_event_request_from_link(link)),
+            )
+        }) {
+            if let Some(native) = native {
+                self.release_settled_native_capacity(task_id, &native);
+            }
+            if let Some(status) = self.visible_issue_execution_status(task_id, status, || private) {
+                self.project_bound_task_status(task_id, status, next_runtime_status_observation());
+            }
+        }
+    }
+
     fn project_runtime_link_status_at(&self, link: &RuntimeTaskLink, observed_at_ms: i64) {
         if let Some(status) = self.runtime_link_issue_execution_status(link) {
             self.project_bound_task_status(&link.local_task_id, status, observed_at_ms);
@@ -468,23 +630,33 @@ impl RuntimeWorkRpcHandler {
     }
 
     fn runtime_link_issue_execution_status(&self, link: &RuntimeTaskLink) -> Option<&'static str> {
-        let queued_private = (!link.running
-            && matches!(link.status.as_str(), "queued" | "pending"))
-        .then(|| {
-            self.turn_scheduler
-                .lock()
-                .expect("runtime turn scheduler poisoned")
-                .queued_turns
-                .iter()
-                .find(|turn| turn.local_task_id == link.local_task_id)
-                .map(|turn| super::super::util::is_private_discussion(&turn.request))
-        })
-        .flatten();
-        if queued_private.unwrap_or_else(|| {
-            super::super::util::is_private_discussion(&runtime_event_request_from_link(link))
-        }) {
-            return None;
-        }
+        self.visible_issue_execution_status(
+            &link.local_task_id,
+            Self::runtime_link_status(link),
+            || super::super::util::is_private_discussion(&runtime_event_request_from_link(link)),
+        )
+    }
+
+    fn visible_issue_execution_status(
+        &self,
+        task_id: &str,
+        status: Option<&'static str>,
+        private: impl FnOnce() -> bool,
+    ) -> Option<&'static str> {
+        let status = status?;
+        let queued_private = (status == "queued")
+            .then(|| {
+                self.turn_scheduler
+                    .lock()
+                    .expect("runtime turn scheduler poisoned")
+                    .queued_turns
+                    .first_private(task_id)
+            })
+            .flatten();
+        (!queued_private.unwrap_or_else(private)).then_some(status)
+    }
+
+    fn runtime_link_status(link: &RuntimeTaskLink) -> Option<&'static str> {
         if link.status == "archived" {
             Some("archived")
         } else if link.running || link.status == "running" {

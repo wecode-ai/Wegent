@@ -36,8 +36,86 @@ pub trait PlatformTurn: Send + Sync {
     ) -> BoxFuture<'_, Result<(), String>>;
 }
 
+pub struct CodexRuntimeReadiness {
+    pub binary_available: bool,
+    pub account_usage_ready: bool,
+}
+
 pub trait RuntimeWorkHandler: Send + Sync {
     fn handle_runtime_rpc<'a>(&'a self, data: Value) -> BoxFuture<'a, Result<Value, AppIpcError>>;
+
+    fn runtime_event_addresses_are_public(&self, _addresses: &[Option<&str>]) -> bool {
+        true
+    }
+
+    fn create_personal_scoped_task(
+        &self,
+        _payload: Value,
+    ) -> BoxFuture<'_, Result<Value, AppIpcError>> {
+        Box::pin(async {
+            Err(AppIpcError::new(
+                "permission_denied",
+                "Scoped personal tasks are unavailable",
+            ))
+        })
+    }
+
+    fn codex_runtime_readiness(&self) -> BoxFuture<'_, Option<CodexRuntimeReadiness>> {
+        Box::pin(async { None })
+    }
+
+    fn respond_personal_scoped_approval(&self, _payload: Value) -> Result<Value, AppIpcError> {
+        Err(AppIpcError::new(
+            "permission_denied",
+            "Scoped personal approvals are unavailable",
+        ))
+    }
+
+    fn send_personal_scoped(&self, _payload: Value) -> BoxFuture<'_, Result<Value, AppIpcError>> {
+        Box::pin(async {
+            Err(AppIpcError::new(
+                "permission_denied",
+                "Scoped continuation unavailable",
+            ))
+        })
+    }
+
+    fn sync_account_scope(&self, _payload: Value) -> Result<Value, AppIpcError> {
+        Err(AppIpcError::new(
+            "permission_denied",
+            "Scoped account unavailable",
+        ))
+    }
+
+    fn capture_portable_send_scope(&self, _payload: &Value) -> Option<String> {
+        None
+    }
+
+    fn capture_native_restore_scope(&self, _payload: &Value) -> Option<String> {
+        None
+    }
+
+    fn restore_native_account_archive(
+        &self,
+        _payload: Value,
+        _generation: String,
+    ) -> BoxFuture<'_, Result<Value, AppIpcError>> {
+        Box::pin(async {
+            Err(AppIpcError::new(
+                "permission_denied",
+                "Scoped native restore is unavailable",
+            ))
+        })
+    }
+
+    fn clear_sync_account_scope(&self) {}
+
+    fn scoped_portable_feed(&self, _payload: Value) -> Result<Value, AppIpcError> {
+        Err(AppIpcError::new(
+            "permission_denied",
+            "Scoped conversation history is unavailable",
+        ))
+    }
 
     fn running_platform_task_ids(&self, _scope: &str) -> Vec<String> {
         Vec::new()
@@ -109,6 +187,14 @@ pub trait RuntimeWorkHandler: Send + Sync {
     }
 
     fn reconcile_bound_task_statuses<'a>(&'a self) -> BoxFuture<'a, ()> {
+        Box::pin(async {})
+    }
+
+    fn reconcile_new_task_binding<'a>(
+        &'a self,
+        _device_id: &'a str,
+        _task_id: &'a str,
+    ) -> BoxFuture<'a, ()> {
         Box::pin(async {})
     }
 

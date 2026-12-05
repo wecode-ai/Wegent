@@ -112,6 +112,7 @@ export interface CloudTodoBoardTaskBinding {
   task_id: string
   task_title: string | null
   running: boolean
+  canReadNativeHistory?: boolean
   changeRequestTarget?: TaskChangeRequestTarget | null
   modelSelection?: ModelSelectionConfig | null
   executionContext?: {
@@ -142,6 +143,7 @@ interface CloudTodoBoardCardProps {
   onMarkRead?: (item: CloudLoopItem) => void
   onLoadRuntimeGoal?: BoardRuntimeGoalLoader
   onOpenRuntimeTask?: (address: RuntimeTaskAddress) => Promise<void> | void
+  projectChatClient?: UseBoardRuntimeConversationsOptions['projectChatClient']
   getRuntimeTranscript?: UseBoardRuntimeConversationsOptions['getRuntimeTranscript']
   display: BoardCardDisplaySettings
   agentNames?: Record<string, string>
@@ -181,6 +183,7 @@ export function CloudTodoBoardCard({
   onMarkRead,
   onLoadRuntimeGoal,
   onOpenRuntimeTask,
+  projectChatClient,
   getRuntimeTranscript,
   display,
   agentNames,
@@ -200,6 +203,8 @@ export function CloudTodoBoardCard({
   const hasActiveTask = isLoopItemExecutionActive(item)
   const taskBindingsByConversation = new Map<string, CloudTodoBoardTaskBinding>()
   for (const binding of taskBindings) {
+    if (item.can_view_detail === false) break
+    if (projectStore === 'backend' && binding.canReadNativeHistory !== true) continue
     const key = runtimeConversationKey({
       deviceId: binding.device_id,
       taskId: binding.task_id,
@@ -221,6 +226,7 @@ export function CloudTodoBoardCard({
       task: binding.runtimeTask,
     })),
     enabled: hasActiveTask || item.status === 'in_review',
+    projectChatClient,
     getRuntimeTranscript,
   }
   const runningTaskBindings = conversationTaskBindings.filter(binding => binding.running)
@@ -441,6 +447,7 @@ function RuntimeTaskProgressSummary({
   )
   const turns = useBoardRuntimeConversations({
     ...conversationOptions,
+    observeProgress: active,
     observedAddress: compact ? taskAddress : null,
     onTurns: recordTurns,
   })

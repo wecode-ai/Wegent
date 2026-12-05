@@ -126,6 +126,22 @@ fn collect_skills() -> Vec<SkillEntry> {
     deduplicate_and_sort(skills)
 }
 
+pub fn list_claude_skills(config: &Path, workspace: Option<&Path>) -> Vec<Value> {
+    let mut skills = scan_skill_dir(&config.join("skills"), "claude_code", "user", 1);
+    if let Some(workspace) = workspace {
+        skills.extend(scan_skill_dir(
+            &workspace.join(".claude/skills"),
+            "claude_code",
+            "workspace",
+            0,
+        ));
+    }
+    deduplicate_and_sort(skills)
+        .iter()
+        .map(SkillEntry::to_json)
+        .collect()
+}
+
 fn deduplicate_and_sort(skills: Vec<SkillEntry>) -> Vec<SkillEntry> {
     let mut deduped: HashMap<String, SkillEntry> = HashMap::new();
     for skill in skills {

@@ -1,4 +1,4 @@
-import type { DeviceInfo, RuntimeWorkListResponse } from '@/types/api'
+import type { DeviceInfo, RuntimeWorkListResponse, UnifiedModel } from '@/types/api'
 import type { Automation, AutomationMutation } from '@/types/automation'
 import { act, fireEvent, render, screen, within } from '@testing-library/react'
 import { beforeEach, describe, expect, test, vi } from 'vitest'
@@ -43,7 +43,7 @@ const workbenchMock = {
   services: { automationApi },
   projectChat: {
     models: [],
-    selectedModel: null,
+    selectedModel: null as UnifiedModel | null,
     selectedModelOptions: {},
   },
   cloudWorkStatus: null,
@@ -94,6 +94,7 @@ describe('AutomationsPage', () => {
     workbenchMock.state.runtimeWork = null
     workbenchMock.state.standaloneDeviceId = null
     workbenchMock.state.standaloneWorkspacePath = null
+    workbenchMock.projectChat.selectedModel = null
   })
 
   test('protects arrangement drafts when creating, selecting or closing details', async () => {
@@ -294,6 +295,12 @@ describe('AutomationsPage', () => {
     ]
     workbenchMock.state.standaloneDeviceId = deviceId
     workbenchMock.state.standaloneWorkspacePath = workspacePath
+    workbenchMock.projectChat.selectedModel = {
+      type: 'runtime',
+      name: 'opencode-model',
+      runtime: { family: 'acp' },
+      config: { providerInstanceId: 'opencode', nativeModelId: 'model-x' },
+    }
     automationApi.listAutomations.mockResolvedValue({ items: [] })
     automationApi.createAutomation.mockResolvedValue({ automation })
 
@@ -327,6 +334,11 @@ describe('AutomationsPage', () => {
         taskRequest: expect.objectContaining({
           runtimeProjectKey: 'inherited',
           deviceWorkspaceId: 19,
+          runtime: 'acp',
+          modelOptions: expect.objectContaining({
+            providerInstanceId: 'opencode',
+            nativeModelId: 'model-x',
+          }),
         }),
       })
     )

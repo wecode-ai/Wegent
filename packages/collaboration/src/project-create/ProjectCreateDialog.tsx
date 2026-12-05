@@ -473,6 +473,7 @@ export function ProjectCreateDialog(props: ProjectCreateDialogProps) {
   ) : null
 
   return renderModal({
+    returnFocus: props.returnFocus,
     title: discardTarget
       ? discardTarget === 'project'
         ? labels.discardProjectTitle

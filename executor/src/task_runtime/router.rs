@@ -986,12 +986,18 @@ impl TaskRuntime {
     pub fn list_executions(
         &self,
         project_id: &str,
+        issue_id: Option<&str>,
         agent_id: Option<&str>,
         status: Option<&str>,
         include_terminal: bool,
     ) -> Result<Vec<LocalExecution>, TaskRuntimeError> {
-        self.local_store
-            .list_executions(project_id, agent_id, status, include_terminal)
+        self.local_store.list_executions_with_issue(
+            project_id,
+            issue_id,
+            agent_id,
+            status,
+            include_terminal,
+        )
     }
 
     pub fn execution_by_runtime_task_id(

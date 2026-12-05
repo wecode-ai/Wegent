@@ -22,13 +22,20 @@ export function composerAppsFromRuntimeSnapshot(
   deviceId: string,
   translate: (key: string) => string
 ): LocalDeviceApp[] {
+  const codex = snapshot.runtime === undefined || snapshot.runtime === 'codex'
+  const claude = snapshot.runtime === 'claude_code' || snapshot.runtime === 'claude'
+  if (!codex && (!claude || !snapshot.runtimePluginIds?.length)) return []
+  const nativeKeys = new Set(snapshot.runtimePluginIds)
+  const store = codex
+    ? snapshot.store.plugins
+    : snapshot.store.plugins.filter(plugin =>
+        nativeKeys.has(`${plugin.name}@${plugin.marketplace}`)
+      )
   const local = mergeLocalInstalledWithStorePackages(
     preferWeworkPersonalInstalled(
       mergeInstalledPluginSummaries(snapshot.marketplaces, [], translate)
     ),
-    snapshot.store.plugins.map(plugin =>
-      toWegentStoreInstalledPlugin(plugin, snapshot.store.storePath, translate)
-    )
+    store.map(plugin => toWegentStoreInstalledPlugin(plugin, snapshot.store.storePath, translate))
   )
   return buildComposerPluginInventory({
     deviceId,

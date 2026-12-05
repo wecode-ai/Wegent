@@ -15,7 +15,13 @@ use crate::{
 /// Preserve the task/Bot binding before cancellation can discard process output.
 #[derive(Clone)]
 pub(super) struct SessionRecorder {
-    request: Arc<Mutex<Option<ExecutionRequest>>>,
+    target: Arc<Mutex<Option<SessionTarget>>>,
+}
+
+#[derive(Clone)]
+enum SessionTarget {
+    Ordinary(Box<ExecutionRequest>),
+    Protected(Arc<Mutex<Option<String>>>),
 }
 
 impl SessionRecorder {
@@ -27,14 +33,22 @@ impl SessionRecorder {
                 ..ExecutionRequest::default()
             });
         Self {
-            request: Arc::new(Mutex::new(request)),
+            target: Arc::new(Mutex::new(
+                request.map(Box::new).map(SessionTarget::Ordinary),
+            )),
+        }
+    }
+
+    pub(super) fn protected(observed: Arc<Mutex<Option<String>>>) -> Self {
+        Self {
+            target: Arc::new(Mutex::new(Some(SessionTarget::Protected(observed)))),
         }
     }
 
     /// Retries have independent reader lifetimes within the same execution.
     pub(super) fn for_reader(&self) -> Self {
         Self {
-            request: Arc::new(Mutex::new(self.request.lock().unwrap().clone())),
+            target: Arc::new(Mutex::new(self.target.lock().unwrap().clone())),
         }
     }
 
@@ -55,13 +69,22 @@ impl SessionRecorder {
         };
         // Cancellation takes this same lock before releasing the parent task.
         // An old reader can never finish a write after its parent has stopped.
-        if let Some(request) = self.request.lock().unwrap().as_ref() {
-            agent_session::save_session_id(request, id);
+        match self.target.lock().unwrap().as_ref() {
+            Some(SessionTarget::Ordinary(request)) => agent_session::save_session_id(request, id),
+            Some(SessionTarget::Protected(observed))
+                if super::protected_claude::valid_session(id) =>
+            {
+                observed
+                    .lock()
+                    .unwrap()
+                    .get_or_insert_with(|| id.to_owned());
+            }
+            _ => {}
         }
     }
 
     fn stop(&self) {
-        let _ = self.request.lock().unwrap().take();
+        let _ = self.target.lock().unwrap().take();
     }
 }
 

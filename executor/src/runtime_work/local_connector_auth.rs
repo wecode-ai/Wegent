@@ -44,9 +44,10 @@ use resolution::resolve_request;
 mod connection_tools;
 mod diagnostics;
 mod dingtalk_account_auth;
-pub(crate) use connection_tools::{
-    connection_auth_target, run_connection_tool, run_declared_plugin_tool,
-};
+#[cfg(test)]
+pub(crate) use connection_tools::run_connection_tool;
+pub(in crate::runtime_work) use connection_tools::run_connection_tool_with_installation;
+pub(crate) use connection_tools::{connection_auth_target, run_declared_plugin_tool};
 mod github_cli;
 pub(crate) mod gitlab_cli;
 mod logout;

@@ -409,9 +409,11 @@ export interface RequestUserInputPayload {
   message?: string;
   approvalKind?: string;
   approval_kind?: string;
-  /** Arguments supplied by the native MCP tool approval, bound to this request. */
+  /** Arguments supplied by the native tool approval, bound to this request. */
   toolArguments?: Record<string, unknown>;
   toolTitle?: string;
+  /** ACP tool-call kind supplied by the provider. */
+  toolKind?: string;
   /** Tool identity correlated by the host with the current native MCP call. */
   toolName?: string;
   /** Exact current native call correlated with this approval. */

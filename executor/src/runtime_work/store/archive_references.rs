@@ -44,6 +44,16 @@ impl RuntimeWorkStore {
         let index = self.index.lock().map_err(|_| poisoned())?;
         // The usual startup reader tolerates an unreadable file. Collection needs
         // positive evidence from both the on-disk index and unpublished live links.
+        if self.persistence_unavailable {
+            return Err(io::Error::other("Runtime work persistence is unavailable"));
+        }
+        if let Some(sqlite) = self.sqlite.as_ref() {
+            let state = sqlite.lock().map_err(|_| poisoned())?;
+            let (_, persisted) = state.database.read_index()?;
+            exclude_index_references(&mut candidates, serde_json::to_value(persisted)?)?;
+            exclude_index_references(&mut candidates, serde_json::to_value(&*index)?)?;
+            return collect(&candidates);
+        }
         match fs::read(self.index_path()) {
             Ok(bytes) => {
                 let value: Value = serde_json::from_slice(&bytes)?;

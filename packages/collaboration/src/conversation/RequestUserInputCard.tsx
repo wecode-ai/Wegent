@@ -1,7 +1,8 @@
 import { useCallback, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { FormEvent, KeyboardEvent, ReactNode } from 'react'
+import { CollapsiblePanel, CollapsibleRoot, CollapsibleTrigger } from '../controls/Collapsible'
 import { Button as ControlButton } from '../markdown/Button'
-import { ChevronDown, CornerDownLeft, MessageCircleQuestion, Pencil } from 'lucide-react'
+import { ChevronDown, CornerDownLeft, MessageCircleQuestion, Pencil, Shield } from 'lucide-react'
 import { useConversationTranslation } from './ConversationTranslation'
 import { isImeEnterEvent } from '@wegent/chat-core/ime'
 import { activityClassNames as cn } from '../issue-detail/activityClassNames'
@@ -55,6 +56,7 @@ export interface RequestUserInputCardProps {
   onSubmit?: (response: RequestUserInputResponse) => boolean | void | Promise<boolean | void>
   onSkip?: () => boolean | void | Promise<boolean | void>
   onIgnore?: () => void
+  onPauseResponse?: () => Promise<void>
   onCollapse?: () => void
   additionalActions?: ReactNode
   onOpenAuthorizationUrl?: (url: string) => void | boolean | Promise<unknown>
@@ -86,6 +88,7 @@ function RequestUserInputForm({
   onSubmit,
   onSkip,
   onIgnore,
+  onPauseResponse,
   onCollapse,
   additionalActions,
   error,
@@ -110,8 +113,26 @@ function RequestUserInputForm({
     () => normalizeQuestions(localizeApprovalQuestions(payload, t)),
     [payload, t]
   )
+  const interactionKind = payload.interactionKind ?? payload.interaction_kind
+  const directApproval = isDirectApproval(interactionKind, questions)
+  const approvalArguments = useMemo(() => {
+    const { serverName, toolTitle, toolArguments } = payload
+    if (
+      (payload.interactionKind ?? payload.interaction_kind) !== 'mcp_form' ||
+      serverName ||
+      !toolTitle ||
+      !toolArguments ||
+      questions.length !== 1 ||
+      questions[0].id !== '__mcp_approval' ||
+      payload.questions?.[0]?.question?.trim() !== toolTitle.trim()
+    )
+      return undefined
+
+    const formatted = JSON.stringify(toolArguments, null, 2)
+    return formatted === '{}' ? undefined : formatted
+  }, [payload, questions])
   const isCommandApproval =
-    (payload.interactionKind ?? payload.interaction_kind) === 'approval' &&
+    interactionKind === 'approval' &&
     (payload.approvalKind ?? payload.approval_kind ?? 'command') === 'command'
   const isImplementationPlanRequest = isImplementationPlanQuestions(questions)
   const optionOnly =
@@ -119,10 +140,9 @@ function RequestUserInputForm({
     questions.length === 1 &&
     questions[0].options.length > 0 &&
     !questions[0].allowCustom
-  const [localAnswers, setLocalAnswers] = useState<Record<string, string>>(() => ({
-    ...initialAnswers(questions),
-    ...draftOptionAnswers,
-  }))
+  const [localAnswers, setLocalAnswers] = useState<Record<string, string>>(() =>
+    directApproval ? {} : { ...initialAnswers(questions), ...draftOptionAnswers }
+  )
   const [customAnswers, setCustomAnswers] = useState<Record<string, string>>({})
   const [customModes, setCustomModes] = useState<Record<string, boolean>>(() =>
     Object.fromEntries(
@@ -241,17 +261,19 @@ function RequestUserInputForm({
     }
   }
   // Newly arriving questions receive their defaults without resetting drafts.
-  const selectedAnswers = {
-    ...initialAnswers(questions),
-    ...localAnswers,
-    ...Object.fromEntries(
-      questions.flatMap(question =>
-        (customModes[question.id] ?? Boolean(draftAnswers?.[question.id]))
-          ? [[question.id, customAnswers[question.id] ?? draftAnswers?.[question.id] ?? '']]
-          : []
-      )
-    ),
-  }
+  const selectedAnswers = directApproval
+    ? {}
+    : {
+        ...initialAnswers(questions),
+        ...localAnswers,
+        ...Object.fromEntries(
+          questions.flatMap(question =>
+            (customModes[question.id] ?? Boolean(draftAnswers?.[question.id]))
+              ? [[question.id, customAnswers[question.id] ?? draftAnswers?.[question.id] ?? '']]
+              : []
+          )
+        ),
+      }
   const setSelectedAnswers = (
     update: Record<string, string> | ((current: Record<string, string>) => Record<string, string>)
   ) => {
@@ -267,7 +289,24 @@ function RequestUserInputForm({
   const [skippedQuestionIds, setSkippedQuestionIds] = useState<string | null>(null)
   const skipped = skippedQuestionIds === questionIds
   const [submissionError, setSubmissionError] = useState<string | null>(null)
-  const isDisabled = disabled || submitted
+  const [pausingResponse, setPausingResponse] = useState(false)
+  const isDisabled = disabled || submitted || pausingResponse
+
+  const pauseResponse = async () => {
+    if (isDisabled || requestUserInputExpired(payload) || submitInFlightRef.current) return
+
+    submitInFlightRef.current = true
+    setPausingResponse(true)
+    setSubmissionError(null)
+    try {
+      await onPauseResponse?.()
+    } catch (cause) {
+      setSubmissionError(cause instanceof Error ? cause.message : String(cause))
+    } finally {
+      setPausingResponse(false)
+      submitInFlightRef.current = false
+    }
+  }
 
   const submitAnswers = async (answers: RequestUserInputResponse['answers']): Promise<boolean> => {
     if (isDisabled || requestUserInputExpired(payload) || submitInFlightRef.current || !onSubmit)
@@ -297,7 +336,8 @@ function RequestUserInputForm({
     answersOverride?: Record<string, string>,
     activeQuestionIdOverride?: string | null
   ): Promise<boolean> => {
-    if (questions.length === 0 || !ready) return Promise.resolve(false)
+    if (questions.length === 0 || !ready || (directApproval && !answersOverride))
+      return Promise.resolve(false)
     const answers = responseAnswers(
       questions,
       answersOverride ?? selectedAnswers,
@@ -310,10 +350,15 @@ function RequestUserInputForm({
     return submitAnswers(answers)
   }
 
-  const interactionKind = payload.interactionKind ?? payload.interaction_kind
   const isMcpForm = interactionKind === 'mcp_form'
+  const ignoreLabel = onCollapse
+    ? 'request_user_input.collapse'
+    : isMcpForm && directApproval
+      ? 'request_user_input.cancel_approval'
+      : 'request_user_input.ignore'
   const canSkip =
     allowSkip &&
+    !directApproval &&
     !['approval', 'mcp_form', 'mcp_url'].includes(interactionKind ?? '') &&
     !isImplementationPlanRequest
   const canIgnore = Boolean(onCollapse) || (isMcpForm ? Boolean(onSubmit) : Boolean(onIgnore))
@@ -352,6 +397,10 @@ function RequestUserInputForm({
     option: RequestUserInputOption
   ) => {
     if (isDisabled || !onSubmit) return
+    if (directApproval) {
+      if (option.value) void handleSubmit({ [question.id]: option.value }, question.id)
+      return
+    }
     const nextAnswers = {
       ...selectedAnswers,
       [question.id]: option.value ?? '',
@@ -386,8 +435,7 @@ function RequestUserInputForm({
     }
 
     const target = event.target as HTMLElement | null
-    if (target?.closest('[contenteditable]')) return
-    if (target?.tagName === 'BUTTON') return
+    if (target?.closest('[contenteditable], button, summary')) return
 
     event.preventDefault()
     event.stopPropagation()
@@ -397,6 +445,18 @@ function RequestUserInputForm({
   const actionControls = (
     <>
       {additionalActions}
+      {directApproval && onPauseResponse && !isAsyncRequestUserInputPayload(payload) && (
+        <ControlButton
+          variant="unstyled"
+          type="button"
+          data-testid="request-user-input-pause-response"
+          disabled={isDisabled}
+          onClick={() => void pauseResponse()}
+          className="inline-flex min-h-11 shrink-0 items-center justify-center rounded-lg px-2 text-sm font-medium text-text-secondary hover:bg-muted hover:text-text-primary disabled:opacity-50 md:min-h-8"
+        >
+          {t('request_user_input.stop_response')}
+        </ControlButton>
+      )}
       {canSkip && (
         <ControlButton
           variant="unstyled"
@@ -418,7 +478,7 @@ function RequestUserInputForm({
           onClick={handleIgnore}
           className="inline-flex h-11 min-w-[44px] shrink-0 items-center gap-1.5 rounded-lg px-2 text-sm font-medium text-text-muted hover:bg-muted hover:text-text-primary disabled:cursor-not-allowed disabled:opacity-60 md:h-8"
         >
-          {t(onCollapse ? 'request_user_input.collapse' : 'request_user_input.ignore')}
+          {t(ignoreLabel)}
           <kbd className="rounded border border-border/70 bg-background px-1.5 py-0.5 text-xs font-medium text-text-secondary">
             ESC
           </kbd>
@@ -429,9 +489,13 @@ function RequestUserInputForm({
         size="sm"
         type="button"
         data-testid="request-user-input-submit-button"
-        disabled={isDisabled || !ready || questions.length === 0 || !onSubmit}
+        hidden={directApproval}
+        disabled={directApproval || isDisabled || !ready || questions.length === 0 || !onSubmit}
         onClick={() => void handleSubmit()}
-        className="inline-flex h-11 min-w-[68px] shrink-0 items-center justify-center gap-1.5 rounded-lg bg-text-primary px-3 text-sm font-medium text-background shadow-sm hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-60 md:h-8"
+        className={cn(
+          directApproval ? 'hidden' : 'inline-flex',
+          'h-11 min-w-[68px] shrink-0 items-center justify-center gap-1.5 rounded-lg bg-text-primary px-3 text-sm font-medium text-background shadow-sm hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-60 md:h-8'
+        )}
       >
         {t('request_user_input.submit')}
         <span className="flex h-5 w-5 items-center justify-center rounded-md bg-white/15">
@@ -504,6 +568,22 @@ function RequestUserInputForm({
                 >
                   {isCommandApproval ? highlightRm(question.question) : question.question}
                 </div>
+                {approvalArguments && (
+                  <CollapsibleRoot className="mb-2 text-sm text-text-secondary">
+                    <CollapsibleTrigger
+                      type="button"
+                      data-testid="request-user-input-approval-details"
+                      className="w-fit cursor-pointer py-1"
+                    >
+                      {t('request_user_input.approval_tool_details')}
+                    </CollapsibleTrigger>
+                    <CollapsiblePanel>
+                      <pre className="scrollbar-soft mt-1 max-h-28 overflow-auto whitespace-pre-wrap break-words rounded-md bg-muted/70 p-2 text-xs">
+                        {approvalArguments}
+                      </pre>
+                    </CollapsiblePanel>
+                  </CollapsibleRoot>
+                )}
                 {question.options.length > 0 ? (
                   <div className={cn('flex', compact ? 'flex-wrap gap-2' : 'flex-col gap-1')}>
                     {question.options.map((option, index) => {
@@ -666,14 +746,24 @@ export function RequestUserInputSummary({ payload }: { payload: RequestUserInput
   }
   if (rows.length === 0) return null
 
+  const directApproval = isDirectApproval(
+    payload.interactionKind ?? payload.interaction_kind,
+    questions
+  )
+  const SummaryIcon = directApproval ? Shield : MessageCircleQuestion
+
   return (
     <div
       data-testid="request-user-input-summary"
       className="min-w-0 overflow-x-hidden text-sm leading-6 text-text-secondary"
     >
       <div className="mb-1.5 inline-flex max-w-full items-center gap-1.5 text-text-muted">
-        <MessageCircleQuestion className="h-4 w-4 shrink-0" strokeWidth={1.7} aria-hidden="true" />
-        <span>{t('request_user_input.asked_count', { count: rows.length })}</span>
+        <SummaryIcon className="h-4 w-4 shrink-0" strokeWidth={1.7} aria-hidden="true" />
+        <span>
+          {directApproval
+            ? t('request_user_input.approval_history')
+            : t('request_user_input.asked_count', { count: rows.length })}
+        </span>
         <ChevronDown className="h-3.5 w-3.5 shrink-0" strokeWidth={2} aria-hidden="true" />
       </div>
       <div className="ml-5 flex min-w-0 flex-col gap-1.5">
@@ -694,6 +784,18 @@ export function RequestUserInputSummary({ payload }: { payload: RequestUserInput
         ))}
       </div>
     </div>
+  )
+}
+
+function isDirectApproval(
+  interactionKind: RequestUserInputPayload['interactionKind'],
+  questions: ReturnType<typeof normalizeQuestions>
+) {
+  return (
+    interactionKind === 'approval' ||
+    (questions.length === 1 &&
+      (questions[0].id === '__mcp_approval' ||
+        questions[0].id.startsWith('mcp_tool_call_approval_')))
   )
 }
 
@@ -754,9 +856,11 @@ function localizeApprovalQuestions(
     payload.questions?.length === 1 &&
     question?.id === '__mcp_approval'
   ) {
+    const approval = nativeToolApprovalText(payload, question)
     return [
       {
-        ...nativeToolApprovalText(payload, question),
+        ...approval,
+        question: acpFileApprovalQuestion(payload, t) ?? approval.question,
         options: question.options?.map(option => {
           if (option.label !== 'Allow' && option.label !== 'Decline') return option
           const allow = option.label === 'Allow'
@@ -800,6 +904,30 @@ function localizeApprovalQuestions(
       }),
     },
   ]
+}
+
+function acpFileApprovalQuestion(
+  { toolKind, toolArguments }: RequestUserInputPayload,
+  t: ReturnType<typeof useConversationTranslation>['t']
+) {
+  const locations = toolArguments?.locations
+  if (!Array.isArray(locations) || locations.length !== 1) return undefined
+  const path: unknown = locations[0]?.path
+  if (typeof path !== 'string') return undefined
+  const name = path.slice(Math.max(path.lastIndexOf('/'), path.lastIndexOf('\\')) + 1)
+  if (!name) return undefined
+  switch (toolKind) {
+    case 'edit':
+      return t('request_user_input.approval_file_edit', { name })
+    case 'read':
+      return t('request_user_input.approval_file_read', { name })
+    case 'delete':
+      return t('request_user_input.approval_file_delete', { name })
+    case 'move':
+      return t('request_user_input.approval_file_move', { name })
+    default:
+      return undefined
+  }
 }
 
 function localizeApprovalOption(

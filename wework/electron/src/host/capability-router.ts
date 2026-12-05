@@ -258,6 +258,11 @@ export const HOST_CAPABILITIES = [
   'window.showPopout',
   'window.showMain',
   'window.toggleMaximize',
+  'weworkSync.accountScope',
+  'weworkSync.createPersonalTask',
+  'weworkSync.respondToPersonalApproval',
+  'weworkSync.sendPersonalMessage',
+  'weworkSync.readPortableFeed',
   'weworkSync.request',
 ] as const
 

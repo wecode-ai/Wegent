@@ -4,6 +4,7 @@ use std::collections::HashSet;
 use brz_http_server::StatusCode;
 use brz_mysql::{FromMysqlRow, Json, MysqlRow, MysqlTransaction};
 use serde_json::{Value, json};
+use wegent_backend_persistence::project_coordination_source::{SourceKind, record_batch};
 
 use crate::{auth::SessionUser, http_compat::FastApiError, state::AppState};
 
@@ -90,6 +91,7 @@ async fn import_local_project(
         metadata["local_project_import"] = json!({"source":body.source,"sha256":digest,"actor":user.0.id,"complete":true});
         let next_number = body.issues.iter().map(|issue| issue.sequence_number).max().unwrap_or(0) + 1;
         tx.execute("UPDATE loop_items SET name=?,description=?,metadata=?,next_item_number=?,version=version+1,updated_at=UTC_TIMESTAMP(6) WHERE id=?", (body.name.as_str(), body.rewrite(project_id, &body.description), Json(metadata), next_number, project_id)).await?;
+        record_imported_keys(tx, project_id, &body).await?;
         Ok(true)
     }).await.map_err(storage)?;
     if !imported {
@@ -101,6 +103,31 @@ async fn import_local_project(
     Ok(
         json!({"project_id":project_id,"source":body.source,"sha256":digest,"issues":body.issues.len(),"comments":body.comments.len(),"attachments":body.attachments.len()}),
     )
+}
+
+async fn record_imported_keys(
+    tx: &mut impl MysqlTransaction,
+    project: &str,
+    body: &Import,
+) -> brz_mysql::MysqlResult<()> {
+    let keys = body
+        .issues
+        .iter()
+        .map(|issue| {
+            let id = mapped_id(project, "issue", &issue.id);
+            json!([SourceKind::Issue.as_str(), id, id, 0])
+        })
+        .chain(body.comments.iter().map(|comment| {
+            json!([
+                SourceKind::ChatComment.as_str(),
+                mapped_id(project, "comment", &comment.id),
+                mapped_id(project, "issue", &comment.issue_id),
+                0
+            ])
+        }))
+        .collect::<Vec<_>>();
+    let count = keys.len() as i64;
+    record_batch(tx, project, &Value::Array(keys).to_string(), count).await
 }
 
 async fn insert_issues<T: MysqlTransaction>(

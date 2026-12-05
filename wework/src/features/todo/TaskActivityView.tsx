@@ -247,6 +247,7 @@ function TaskActivityContent(props: TaskActivityViewProps) {
               task={task}
               assignedAgent={assignedAgent}
               canApprove={canApproveCurrentRun}
+              approvalTarget={props.approvalTarget}
               running={sending}
               translate={activityTranslate}
               copyText={copyTextToClipboard}
@@ -387,7 +388,8 @@ function TaskActivityContent(props: TaskActivityViewProps) {
               if (
                 issueTimeline &&
                 role === 'manager' &&
-                card.root.metadata.activity_type !== 'manager_status_comment'
+                card.root.metadata.activity_type !== 'manager_status_comment' &&
+                typeof card.root.metadata.public_execution_reply !== 'string'
               ) {
                 const address = messageRuntimeAddress(card.root)
                 const binding = address

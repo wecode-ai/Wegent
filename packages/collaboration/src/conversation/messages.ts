@@ -6,6 +6,11 @@ export const conversationMessages: Record<
 > = {
   "zh-CN": {
     "conversation.connection_event_received": "已收到连接事件，继续处理",
+    "conversation.tool_activity.approval_pending": "等待审批",
+    "conversation.tool_activity.approval_declined": "操作已拒绝",
+    "conversation.tool_activity.approval_expired": "审批已超时",
+    "conversation.tool_activity.approval_cancelled": "审批已取消",
+    "conversation.tool_activity.approval_summary": "工具活动",
     "conversation.tool_activity.command_done": "运行 {{name}}",
     "conversation.tool_activity.command_running": "正在运行 {{name}}",
     "conversation.tool_activity.command_error": "运行失败 {{name}}",
@@ -38,7 +43,7 @@ export const conversationMessages: Record<
       "操作未执行：AI 审核未通过或未完成",
     "conversation.tool_activity.review_running": "AI 正在审核操作…",
     "conversation.request_user_input.expires_in":
-      "请在 {{time}} 内回复，超时后需重新发起。",
+      "剩余时间 {{time}}，超时后需重新发起。",
     "conversation.request_user_input.expired":
       "请求已超时，未确认操作。请在对话中要求重新发起。",
     "conversation.request_user_input.cancelled": "请求已取消，未确认操作。",
@@ -204,6 +209,11 @@ export const conversationMessages: Record<
     "conversation.request_user_input.approval_decline_description":
       "拒绝本次请求，并让 Codex 继续。",
     "conversation.request_user_input.approval_decline_tool_description": "拒绝本次工具调用。",
+    "conversation.request_user_input.approval_tool_details": "查看操作详情",
+    "conversation.request_user_input.approval_file_edit": "编辑文件 {{name}}",
+    "conversation.request_user_input.approval_file_read": "读取文件 {{name}}",
+    "conversation.request_user_input.approval_file_delete": "删除文件 {{name}}",
+    "conversation.request_user_input.approval_file_move": "移动文件 {{name}}",
     "conversation.request_user_input.approval_deny_network_host":
       "始终拒绝 {{host}}",
     "conversation.request_user_input.approval_deny_network_host_description":
@@ -214,11 +224,14 @@ export const conversationMessages: Record<
       "Codex 请求访问当前权限边界之外的资源。",
     "conversation.request_user_input.approval_permissions":
       "是否授予请求的权限？\n{{detail}}",
+    "conversation.request_user_input.approval_history": "操作授权",
     "conversation.request_user_input.approval_title": "需要审批",
     "conversation.request_user_input.asked_count": "已询问 {{count}} 个问题",
     "conversation.request_user_input.custom_placeholder": "输入你的回答",
     "conversation.request_user_input.collapse": "收起",
     "conversation.request_user_input.ignore": "取消",
+    "conversation.request_user_input.stop_response": "停止回复",
+    "conversation.request_user_input.cancel_approval": "仅取消审批",
     "conversation.request_user_input.submit": "提交",
     "conversation.request_user_input.skip": "跳过",
     "conversation.request_user_input.skipped_reply": "已跳过 · 回复问题",
@@ -373,6 +386,11 @@ export const conversationMessages: Record<
     "conversation.tool_activity.create_done": "Created {{name}}",
     "conversation.tool_activity.create_running": "Creating {{name}}",
     "conversation.tool_activity.create_error": "Could not create {{name}}",
+    "conversation.tool_activity.approval_pending": "Waiting for approval",
+    "conversation.tool_activity.approval_declined": "Operation denied",
+    "conversation.tool_activity.approval_expired": "Approval expired",
+    "conversation.tool_activity.approval_cancelled": "Approval cancelled",
+    "conversation.tool_activity.approval_summary": "Tool activity",
     "conversation.tool_activity.edit_done": "Edited {{name}}",
     "conversation.tool_activity.edit_running": "Editing {{name}}",
     "conversation.tool_activity.edit_error": "Could not edit {{name}}",
@@ -399,7 +417,7 @@ export const conversationMessages: Record<
       "Not executed: AI review denied or incomplete",
     "conversation.tool_activity.review_running": "AI is reviewing the action…",
     "conversation.request_user_input.expires_in":
-      "Reply within {{time}}. After expiry, request a new confirmation.",
+      "Time remaining {{time}}. After expiry, request a new confirmation.",
     "conversation.request_user_input.expired":
       "This request expired without confirmation. Ask in the conversation to start it again.",
     "conversation.request_user_input.cancelled":
@@ -581,6 +599,11 @@ export const conversationMessages: Record<
     "conversation.request_user_input.approval_decline_description":
       "Deny this request and let Codex continue.",
     "conversation.request_user_input.approval_decline_tool_description": "Deny this tool call.",
+    "conversation.request_user_input.approval_tool_details": "View operation details",
+    "conversation.request_user_input.approval_file_edit": "Edit file {{name}}",
+    "conversation.request_user_input.approval_file_read": "Read file {{name}}",
+    "conversation.request_user_input.approval_file_delete": "Delete file {{name}}",
+    "conversation.request_user_input.approval_file_move": "Move file {{name}}",
     "conversation.request_user_input.approval_deny_network_host":
       "Always deny {{host}}",
     "conversation.request_user_input.approval_deny_network_host_description":
@@ -591,12 +614,15 @@ export const conversationMessages: Record<
       "Codex requested access outside the current permission boundary.",
     "conversation.request_user_input.approval_permissions":
       "Grant the requested permissions?\n{{detail}}",
+    "conversation.request_user_input.approval_history": "Operation approval",
     "conversation.request_user_input.approval_title": "Approval required",
     "conversation.request_user_input.asked_count":
       "Asked {{count}} question(s)",
     "conversation.request_user_input.custom_placeholder": "Type your answer",
     "conversation.request_user_input.collapse": "Collapse",
     "conversation.request_user_input.ignore": "Cancel",
+    "conversation.request_user_input.stop_response": "Stop response",
+    "conversation.request_user_input.cancel_approval": "Cancel approval only",
     "conversation.request_user_input.submit": "Submit",
     "conversation.request_user_input.skip": "Skip",
     "conversation.request_user_input.skipped_reply":

@@ -58,7 +58,12 @@ test('runs providers with injected read capabilities without an Executor or mode
             dependencies: {
               mail: {
                 kind: 'codexPlugin',
-                source: { marketplaceId: 'company', pluginId: 'mail@company' },
+                source: {
+                  marketplaceId: 'company',
+                  pluginId: 'mail@company',
+                  providerId: 'unregistered',
+                  alias: 'wrong',
+                },
                 version: '^1.0.0',
               },
             },
@@ -145,6 +150,7 @@ test('runs providers with injected read capabilities without an Executor or mode
         marketplaceId: 'company',
         pluginId: 'mail@company',
         version: '^1.0.0',
+        mcpRead: true,
         readTools: [],
         cliReadTools: null,
       },

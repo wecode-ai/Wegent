@@ -59,3 +59,32 @@ fn snapshot_preserves_alias_precedence_ambiguity_and_owner_boundaries() {
         "unknown aliases are cached too"
     );
 }
+
+#[test]
+fn account_binding_checks_use_the_same_owned_route_precedence_as_dispatch() {
+    let devices = vec![
+        device(1, "app", "app", "shared"),
+        device(2, "local", "local", "shared"),
+        device(3, "app-a", "app", "ambiguous"),
+        device(4, "app-b", "app", "ambiguous"),
+        device(5, "cloud", "cloud", "shared"),
+    ];
+    for binding in [
+        " app-record-1 ",
+        "app-record-2",
+        "app-record-999",
+        "local",
+        "shared",
+        "ambiguous",
+        " unknown ",
+        "",
+    ] {
+        assert_eq!(
+            binding_routes(&devices, &BTreeSet::from([binding]))
+                .and_then(|mut routes| routes.remove(binding)),
+            crate::resolve_device_for_binding(&devices, binding.trim())
+                .map(device_connection_route_id),
+            "binding {binding}"
+        );
+    }
+}

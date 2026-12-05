@@ -30,6 +30,7 @@ from app.services.project_chat.runtime_binding import (
     collaboration_manager_task_id,
     resumed_manager_task_id,
 )
+from app.services.project_coordination_source import record_project_change
 
 
 def project_collaboration_manager_activity(
@@ -130,6 +131,8 @@ def project_collaboration_manager_activity(
         user_id=dispatch.assigner_user_id,
         manager=manager,
     )
+    db.flush()
+    record_project_change(db, item.cloud_project_id, "issue", item.id, issue_id=item.id)
     db.commit()
     publish_loop_item_changed(
         db, item=item, reason="collaboration_manager_resume", actor_user_id=user_id

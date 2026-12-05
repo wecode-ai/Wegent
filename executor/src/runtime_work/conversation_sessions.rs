@@ -164,6 +164,52 @@ mod tests {
     }
 
     #[test]
+    fn closed_catalog_threads_follow_rotations_and_rebuild_on_both_storage_backends() {
+        for sqlite in [false, true] {
+            let root = tempfile::tempdir().unwrap();
+            let index = root.path().join("runtime.json");
+            let db = root.path().join("runtime.sqlite");
+            let open = || RuntimeWorkStore::open_device(index.clone(), &db, sqlite);
+            let store = open();
+            let first = conversation();
+            store.upsert_task(first.clone());
+            assert_eq!(
+                store
+                    .loaded_public_catalog_thread("first")
+                    .unwrap()
+                    .unwrap()
+                    .local_task_id,
+                first.local_task_id
+            );
+            store
+                .update_task_without_snapshot(&first.local_task_id, |task| {
+                    assert!(bind_thread(task, "second", 200));
+                })
+                .unwrap();
+            assert!(store.loaded_public_catalog_thread("first").is_none());
+            let mut duplicate = conversation();
+            duplicate.local_task_id = "other-catalog-owner".into();
+            assert!(bind_thread(&mut duplicate, "third", 300));
+            store.upsert_task(duplicate.clone());
+            drop(store);
+
+            let reopened = open();
+            assert!(reopened.loaded_public_catalog_thread("first").is_none());
+            assert!(reopened
+                .loaded_public_catalog_thread("third")
+                .unwrap()
+                .is_some());
+            reopened.delete_task(&first.local_task_id).unwrap();
+            assert!(reopened.loaded_public_catalog_thread("first").is_none());
+            reopened.delete_task(&duplicate.local_task_id).unwrap();
+            assert!(reopened
+                .loaded_public_catalog_thread("first")
+                .unwrap()
+                .is_none());
+        }
+    }
+
+    #[test]
     fn conversation_sessions_do_not_move_pending_approvals_or_modify_ordinary_tasks() {
         let mut link = conversation();
         link.interaction_status = Some("waitingForUserInput".into());

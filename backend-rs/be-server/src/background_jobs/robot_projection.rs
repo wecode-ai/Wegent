@@ -14,6 +14,8 @@ use super::{
     },
     model::{COLUMNS, Execution, terminal},
 };
+use wegent_backend_persistence::project_coordination_source::record_issue_change;
+
 use crate::AppState;
 
 #[derive(FromMysqlRow)]
@@ -183,6 +185,7 @@ pub(super) async fn terminal_on(
     if notify && let Some(notice) = notify_on(tx, app, row, status, detail).await? {
         effects.notices.push(notice);
     }
+    record_issue_change(tx, Some(&row.cloud_project_id), Some(&row.loop_item_id)).await?;
     Ok(effects)
 }
 
@@ -227,6 +230,7 @@ pub(super) async fn requeued_on(
     if !row.automation_run_id.is_empty() {
         tx.execute("UPDATE loop_items SET status='queued',version=version+1,updated_at=UTC_TIMESTAMP(6) WHERE id=? AND resource_type='automation_run' AND status NOT IN ('succeeded','failed','cancelled')",(row.automation_run_id.as_str(),)).await?;
     }
+    record_issue_change(tx, Some(&row.cloud_project_id), Some(&row.loop_item_id)).await?;
     Ok(output)
 }
 

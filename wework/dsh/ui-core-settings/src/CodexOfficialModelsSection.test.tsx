@@ -185,6 +185,7 @@ test('duplicate save clicks issue one write and preserve the explicit idle resta
   })
   expect(mocks.restart).toHaveBeenCalledExactlyOnceWith('runtime.codex.app_server.restart', {
     ifIdle: true,
+    catalogModelId: 'model-a',
   })
   expect(mocks.refresh).toHaveBeenCalledOnce()
   expect(screen.queryByTestId('codex-catalog-editor-dialog')).not.toBeInTheDocument()
@@ -206,6 +207,7 @@ test('a busy runtime requires the existing explicit confirmation before a forced
   )
   expect(mocks.restart).toHaveBeenLastCalledWith('runtime.codex.app_server.restart', {
     force: true,
+    catalogModelId: 'model-a',
   })
 })
 

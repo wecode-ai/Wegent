@@ -4,51 +4,36 @@
 
 //! Post-registration execution reconciliation.
 //!
-//! Source: `app/api/ws/device_namespace.py::_register_device_session`
-//! schedules `_schedule_background_task(reconcile_device_executions(...))`
-//! after it marks the device online, and
-//! `app/tasks/robot_queue_tasks.py::reconcile_device_executions` reads the
-//! active executions, asks the executor for its task list through
-//! `sio.call("runtime:rpc", {"method": "runtime.tasks.list", "payload": {}})`
-//! with a 15 second timeout, and applies each reported snapshot through
-//! `loop_item_execution_service.reconcile_runtime_snapshot`.
-//!
-//! The source runs this on its own event-loop task. This module owns a
-//! dedicated bounded worker so the read is never queued behind the
-//! registration capability sync, mirroring the source's independent task.
-//!
-//! The execution aggregate and activity projection are committed together.
-//! Lifecycle effects are delivered after commit.
+//! Read active execution identities before requesting their current snapshots
+//! from the registered Executor. Commit aggregate and activity changes together.
 
-use std::collections::HashMap;
 use std::future::Future;
-use std::time::Duration;
 
 use brz_json::adapters::python_truthy;
 use brz_mysql::{MysqlResult, MysqlService, MysqlTransaction};
 use chrono::{NaiveDateTime, Utc};
-use serde_json::{Value, json};
+use serde_json::Value;
+
+use wegent_backend_persistence::project_coordination_source::record_issue_change;
 
 use crate::ProjectionActivities;
 use crate::device_online_state::read_online_state;
 use crate::execution_aggregate::{
-    CAPACITY_STATUSES, DEFAULT_LEASE_SECONDS, EPOCH_TIME, ERROR_LIMIT, ExecutionRow, NOTE_LIMIT,
+    DEFAULT_LEASE_SECONDS, EPOCH_TIME, ERROR_LIMIT, ExecutionRow, NOTE_LIMIT,
     set_automation_run_status, transition_terminal,
 };
 use crate::execution_intent::{retry_execution_payload, retry_runtime_task_id};
-use crate::json_compat::python_str;
 use crate::loop_tasks::loop_repository::EXECUTION_COLUMNS;
 use crate::sql_support::StatementArg;
-use wegent_runtime_work::{RuntimeRpcServices, call_runtime_rpc};
+use wegent_runtime_work::RuntimeRpcServices;
 
 use super::runtime_projection::{self, lifecycle::Effects};
 
-/// `reconcile_device_executions`' `runtime.tasks.list` method.
-const RUNTIME_TASKS_LIST_METHOD: &str = "runtime.tasks.list";
-/// The `/local-executor` namespace that carries the call.
-const LOCAL_EXECUTOR_NAMESPACE: &str = "/local-executor";
-/// `sio.call(..., timeout=15)`.
-const RECONCILE_TIMEOUT_SECONDS: u64 = 15;
+mod snapshots;
+use snapshots::read_snapshots;
+#[cfg(test)]
+use snapshots::{member_outcome, reported_snapshots};
+
 /// `active_for_device_reconciliation`'s row bound.
 const RECONCILE_LIMIT: usize = 100;
 
@@ -83,56 +68,52 @@ pub async fn reconcile_after_register<F, Fut>(
     F: FnMut(Effects) -> Fut,
     Fut: Future<Output = ()>,
 {
-    let execution_refs = match load_reconciliation_refs(|after_id| async move {
-        state
-            .mysql
-            .fetch_all(
-                reconcile_statement(needs_confirmation_only),
-                (user_id, device_id, after_id),
-            )
-            .await
-    })
+    let rows = match read_reconciliation_rows(
+        state.mysql,
+        user_id,
+        device_id,
+        needs_confirmation_only,
+    )
     .await
     {
-        Ok(references) => references,
+        Ok(rows) => rows,
         Err(error) => {
             tracing::error!(%error, user_id, device_id, "device execution reconcile read failed");
             return;
         }
     };
+    let execution_refs = reconcile_execution_refs(&rows);
     if execution_refs.is_empty() {
         return;
     }
     let Some(socket_id) = online_socket_id(state, user_id, device_id).await else {
         return;
     };
-    let Some(response) = call_runtime_tasks_list(state, user_id, device_id, &socket_id).await
+    let Some(snapshots) =
+        read_snapshots(state, user_id, device_id, &socket_id, &execution_refs).await
     else {
         return;
     };
-    // A non-dict response or a falsy `success` is the source's `return 0`.
-    // Only a successful response turns an absent task into an observed
-    // `missing` snapshot.
-    let Some(snapshots) = reported_snapshots(&response) else {
-        return;
-    };
-    for (execution_id, runtime_task_id) in execution_refs {
-        let snapshot = snapshots.get(&runtime_task_id);
-        let (runtime_status, running, turn_status) = match snapshot {
-            Some(value) => (
-                truthy_text(value.get("status")),
-                value.get("running").is_some_and(python_truthy),
-                Some(turn_status_text(value)),
-            ),
-            None => ("missing".to_owned(), false, None),
-        };
+    for reference in execution_refs {
+        let snapshot = snapshots.get(&reference.id);
+        let (runtime_status, running, turn_status) = snapshot
+            .map(|snapshot| {
+                (
+                    snapshot.status.as_str(),
+                    snapshot.running,
+                    snapshot.turn_status.as_deref(),
+                )
+            })
+            .unwrap_or(("missing", false, None));
+        let member_result = snapshot.and_then(|snapshot| snapshot.member_result(&reference));
         match reconcile_one(
             state,
             activities,
-            execution_id,
-            &runtime_status,
+            &reference,
+            runtime_status,
             running,
-            turn_status.as_deref(),
+            turn_status,
+            member_result,
         )
         .await
         {
@@ -145,7 +126,7 @@ pub async fn reconcile_after_register<F, Fut>(
                     %error,
                     user_id,
                     device_id,
-                    execution = execution_id,
+                    execution = reference.id,
                     "device execution snapshot reconcile failed"
                 );
                 return;
@@ -155,58 +136,69 @@ pub async fn reconcile_after_register<F, Fut>(
 }
 
 /// Dispatch envelopes span multiple conversations; manager decisions own completion.
-fn reconcile_execution_refs(executions: &[ExecutionRow]) -> Vec<(i64, String)> {
-    executions
-        .iter()
-        .filter(|row| {
-            runtime_projection::execution_executor_type(row) != "collaboration_group_dispatch"
-        })
-        .map(|row| (row.id, row.runtime_task_id.clone().unwrap_or_default()))
-        .collect()
+#[derive(Debug, PartialEq, Eq)]
+struct ReconcileExecution {
+    id: i64,
+    task_id: String,
+    owner_id: Option<i64>,
+    device_id: Option<String>,
+    attempt_no: Option<i64>,
+    member_turn_id: Option<String>,
 }
 
-/// Bound native reconciliation work without letting aggregate envelopes fill its page.
-async fn load_reconciliation_refs<F, P>(mut fetch_page: F) -> MysqlResult<Vec<(i64, String)>>
-where
-    F: FnMut(i64) -> P,
-    P: Future<Output = MysqlResult<Vec<ExecutionRow>>>,
-{
-    let mut references = Vec::new();
-    let mut after_id = 0;
-    loop {
-        let rows = fetch_page(after_id).await?;
-        let Some(last) = rows.last() else {
-            return Ok(references);
-        };
-        after_id = last.id;
-        let remaining = RECONCILE_LIMIT - references.len();
-        references.extend(reconcile_execution_refs(&rows).into_iter().take(remaining));
-        if references.len() == RECONCILE_LIMIT || rows.len() < RECONCILE_LIMIT {
-            return Ok(references);
-        }
+impl ReconcileExecution {
+    fn matches(&self, row: &ExecutionRow) -> bool {
+        row.runtime_task_id.as_deref() == Some(self.task_id.as_str())
+            && row.executor_owner_user_id == self.owner_id
+            && row.runtime_device_id == self.device_id
+            && row.attempt_no == self.attempt_no
+            && self.member_turn_id
+                == runtime_projection::is_collaboration_member(row)
+                    .then(|| runtime_projection::execution_runtime_turn_id(row))
     }
 }
 
-/// `active_for_device_reconciliation`'s statement. The heartbeat caller adds
-/// the source's unconfirmed-attempt predicate; the registration caller does
-/// not.
-fn reconcile_statement(needs_confirmation_only: bool) -> String {
-    let confirmation = if needs_confirmation_only {
-        " AND (loop_item_executions.sync_state = 'stale' OR \
-         (loop_item_executions.status = 'claimed' \
-         AND loop_item_executions.observed_state = 'accepted'))"
-    } else {
-        ""
-    };
-    format!(
-        "SELECT {EXECUTION_COLUMNS} \nFROM loop_item_executions \n\
-         WHERE loop_item_executions.executor_owner_user_id = ? \
-         AND loop_item_executions.runtime_device_id = ? \
-         AND loop_item_executions.id > ? \
-         AND loop_item_executions.runtime_task_id != '' \
-         AND loop_item_executions.status IN ({CAPACITY_STATUSES}){confirmation} \
-         ORDER BY loop_item_executions.id ASC \n LIMIT {RECONCILE_LIMIT}"
-    )
+fn reconcile_execution_refs(executions: &[ExecutionRow]) -> Vec<ReconcileExecution> {
+    executions
+        .iter()
+        .map(|row| ReconcileExecution {
+            id: row.id,
+            task_id: row.runtime_task_id.clone().unwrap_or_default(),
+            owner_id: row.executor_owner_user_id,
+            device_id: row.runtime_device_id.clone(),
+            attempt_no: row.attempt_no,
+            member_turn_id: runtime_projection::is_collaboration_member(row)
+                .then(|| runtime_projection::execution_runtime_turn_id(row)),
+        })
+        .collect()
+}
+
+/// Fetch only native execution references. Registration merges two bounded
+/// covering index ranges; heartbeat reads only attempts needing confirmation.
+async fn read_reconciliation_rows(
+    mysql: &MysqlService,
+    user_id: i64,
+    device_id: &str,
+    needs_confirmation_only: bool,
+) -> MysqlResult<Vec<ExecutionRow>> {
+    let device_range = "FROM loop_item_executions FORCE INDEX (idx_exec_reconciliation) WHERE executor_owner_user_id=? AND runtime_device_id=?";
+    if needs_confirmation_only {
+        return mysql.fetch_all(
+            format!("SELECT {EXECUTION_COLUMNS} {device_range} AND reconciliation_state=2 ORDER BY id LIMIT {RECONCILE_LIMIT}"),
+            (user_id, device_id),
+        ).await;
+    }
+    mysql.fetch_all(
+        format!(
+            "SELECT {EXECUTION_COLUMNS} FROM (\
+             (SELECT id {device_range} AND reconciliation_state=1 ORDER BY id LIMIT {RECONCILE_LIMIT}) UNION ALL \
+             (SELECT id {device_range} AND reconciliation_state=2 ORDER BY id LIMIT {RECONCILE_LIMIT}) \
+             ORDER BY id LIMIT {RECONCILE_LIMIT}) AS candidate \
+             STRAIGHT_JOIN loop_item_executions FORCE INDEX (PRIMARY) \
+             ON loop_item_executions.id=candidate.id ORDER BY candidate.id"
+        ),
+        (user_id, device_id, user_id, device_id),
+    ).await
 }
 
 /// `device_service.get_device_online_info` followed by the truthy
@@ -236,138 +228,34 @@ async fn online_socket_id(
     }
 }
 
-/// `sio.call("runtime:rpc", {"method": "runtime.tasks.list", "payload": {}},
-/// to=socket_id, namespace="/local-executor", timeout=15)`.
-async fn call_runtime_tasks_list(
-    state: &ReconcileServices<'_>,
-    user_id: i64,
-    device_id: &str,
-    socket_id: &str,
-) -> Option<Value> {
-    match call_runtime_rpc(
-        state.transport,
-        user_id,
-        socket_id,
-        LOCAL_EXECUTOR_NAMESPACE,
-        RUNTIME_TASKS_LIST_METHOD,
-        json!({}),
-        Duration::from_secs(RECONCILE_TIMEOUT_SECONDS),
-    )
-    .await
-    {
-        Ok(value) => Some(value),
-        Err(error) => {
-            tracing::error!(
-                %error,
-                user_id,
-                device_id,
-                "device execution reconcile RPC failed"
-            );
-            None
-        }
-    }
-}
-
-/// `snapshots[runtime_task_id] = task` from a successful `runtime.tasks.list`
-/// response.
-///
-/// `None` is the source's abrupt end: a non-dict response, a falsy `success`,
-/// or a present `workspaces`/`tasks` value that Python cannot iterate
-/// (`null`, a number, or a boolean raises `TypeError`) stops the background
-/// job before any snapshot is applied. A missing key defaults to `[]`, and
-/// strings/objects iterate to non-dict members that are skipped, so those are
-/// valid empty observations.
-fn reported_snapshots(response: &Value) -> Option<HashMap<String, Value>> {
-    let object = response.as_object()?;
-    if !object.get("success").is_some_and(python_truthy) {
-        return None;
-    }
-    let mut snapshots = HashMap::new();
-    for workspace in python_iter(object.get("workspaces"))? {
-        let Some(workspace) = workspace.as_object() else {
-            continue;
-        };
-        for task in python_iter(workspace.get("tasks"))? {
-            let Some(task) = task.as_object() else {
-                continue;
-            };
-            let task_id = task
-                .get("taskId")
-                .filter(|value| python_truthy(value))
-                .or_else(|| task.get("task_id").filter(|value| python_truthy(value)))
-                .map(python_str)
-                .unwrap_or_default();
-            if !task_id.is_empty() {
-                snapshots.insert(task_id, Value::Object(task.clone()));
-            }
-        }
-    }
-    Some(snapshots)
-}
-
-/// Python's `for item in value` over a JSON value.
-///
-/// A missing key defaults to `[]`. Arrays yield their members, and strings and
-/// objects are iterable too (characters and keys), but their members are never
-/// dicts, so the callers' `isinstance(..., dict)` guard skips them. `null`, a
-/// number, or a boolean raises `TypeError`, which the source does not catch.
-fn python_iter(value: Option<&Value>) -> Option<Vec<&Value>> {
-    match value {
-        None => Some(Vec::new()),
-        Some(Value::Array(items)) => Some(items.iter().collect()),
-        Some(Value::String(_) | Value::Object(_)) => Some(Vec::new()),
-        Some(Value::Null | Value::Bool(_) | Value::Number(_)) => None,
-    }
-}
-
-/// `snapshot.get("status") or ""`.
-fn truthy_text(value: Option<&Value>) -> String {
-    value
-        .filter(|value| python_truthy(value))
-        .map(python_str)
-        .unwrap_or_default()
-}
-
-/// `snapshot.get("turnStatus") or snapshot.get("turn_status") or ""`.
-fn turn_status_text(snapshot: &Value) -> String {
-    snapshot
-        .get("turnStatus")
-        .filter(|value| python_truthy(value))
-        .or_else(|| {
-            snapshot
-                .get("turn_status")
-                .filter(|value| python_truthy(value))
-        })
-        .map(python_str)
-        .unwrap_or_default()
-}
-
 /// One `reconcile_runtime_snapshot` call on its own transaction.
 async fn reconcile_one(
     state: &ReconcileServices<'_>,
     activities: &impl ProjectionActivities<brz_mysql::MysqlTransactionService>,
-    execution_id: i64,
+    reference: &ReconcileExecution,
     runtime_status: &str,
     running: bool,
     turn_status: Option<&str>,
+    member_result: Option<&str>,
 ) -> MysqlResult<Option<Effects>> {
     state
         .mysql
         .with_transaction(async |transaction| {
-            let Some(row) = runtime_projection::reload_execution(transaction, execution_id).await?
+            let Some(row) = runtime_projection::reload_execution(transaction, reference.id).await?
             else {
                 return Ok(None);
             };
-            if !is_capacity_status(row.status.as_deref()) {
+            if !reference.matches(&row) {
                 return Ok(None);
             }
-            apply_snapshot(
+            apply_runtime_observation(
                 transaction,
                 activities,
                 &row,
                 runtime_status,
                 running,
                 turn_status,
+                member_result,
             )
             .await
         })
@@ -388,6 +276,27 @@ pub async fn apply_snapshot<T: MysqlTransaction>(
     running: bool,
     turn_status: Option<&str>,
 ) -> MysqlResult<Option<Effects>> {
+    apply_runtime_observation(
+        transaction,
+        activities,
+        row,
+        runtime_status,
+        running,
+        turn_status,
+        None,
+    )
+    .await
+}
+
+async fn apply_runtime_observation<T: MysqlTransaction>(
+    transaction: &mut T,
+    activities: &impl ProjectionActivities<T>,
+    row: &ExecutionRow,
+    runtime_status: &str,
+    running: bool,
+    turn_status: Option<&str>,
+    member_result: Option<&str>,
+) -> MysqlResult<Option<Effects>> {
     if !is_capacity_status(row.status.as_deref()) {
         return Ok(None);
     }
@@ -399,22 +308,50 @@ pub async fn apply_snapshot<T: MysqlTransaction>(
     }
     if normalized == "missing" && is_unconfirmed_start(row) {
         requeue_unconfirmed_start(transaction, row, now).await?;
+        record_issue_change(
+            transaction,
+            row.cloud_project_id.as_deref(),
+            row.loop_item_id.as_deref(),
+        )
+        .await?;
         return Ok(None);
     }
     if running || matches!(normalized.as_str(), "running" | "in_progress") {
         observe_running(transaction, row, now).await?;
-        return restore_active_activity(transaction, activities, row.id).await;
+        let effects = restore_active_activity(transaction, activities, row.id).await?;
+        if row.status_or_empty() == "claimed"
+            || effects.as_ref().is_some_and(|effects| effects.changed)
+        {
+            record_issue_change(
+                transaction,
+                row.cloud_project_id.as_deref(),
+                row.loop_item_id.as_deref(),
+            )
+            .await?;
+        }
+        return Ok(effects);
     }
     match terminal_status(&normalized, &normalized_turn) {
         Some("completed") => {
+            let member = runtime_projection::is_collaboration_member(row);
+            if member && member_result.is_none() {
+                // A status-only snapshot has no member report. Keep the attempt
+                // active until its terminal event or an exact outcome read arrives.
+                transaction.execute(
+                    "UPDATE loop_item_executions SET sync_state='stale' WHERE id=? AND version=? AND status IN ('claimed','running','cancel_requested') AND NOT(sync_state <=> 'stale')",
+                    (row.id, row.version.unwrap_or(0)),
+                ).await?;
+                return Ok(None);
+            }
+            let result = member.then_some(member_result.unwrap_or_default());
             return terminal(
                 transaction,
                 activities,
                 row,
                 "completed",
                 "",
-                Some("Runtime reconciled"),
-                Some(""),
+                result.or(Some("Runtime reconciled")),
+                Some(result.unwrap_or_default()),
                 Some(row.version.unwrap_or(0)),
                 "runtime_succeeded",
                 "succeeded",
@@ -448,7 +385,18 @@ pub async fn apply_snapshot<T: MysqlTransaction>(
         "accepted" | "active" | "pending" | "queued" | "starting"
     ) {
         observe_accepted(transaction, row, now).await?;
-        return restore_active_activity(transaction, activities, row.id).await;
+        let effects = restore_active_activity(transaction, activities, row.id).await?;
+        if row.observed_state.as_deref() != Some("accepted")
+            || effects.as_ref().is_some_and(|effects| effects.changed)
+        {
+            record_issue_change(
+                transaction,
+                row.cloud_project_id.as_deref(),
+                row.loop_item_id.as_deref(),
+            )
+            .await?;
+        }
+        return Ok(effects);
     }
     observe_diverged(transaction, row, runtime_status, now).await?;
     Ok(None)
@@ -741,18 +689,23 @@ async fn fail_reconciled<T: MysqlTransaction>(
         return Ok(None);
     }
     let effects = project_terminal(transaction, activities, row, "failed", error, now).await?;
-    if row.retry_attempt.unwrap_or(0) >= row.max_retries.unwrap_or(0) {
-        return Ok(Some(effects));
+    if row.retry_attempt.unwrap_or(0) < row.max_retries.unwrap_or(0) {
+        let retry_id = insert_retry_attempt(transaction, row, now).await?;
+        set_automation_run_status(transaction, row.automation_run_id.as_deref(), "queued").await?;
+        let runtime_task_id = retry_runtime_task_id(row.execution_payload.as_deref(), retry_id);
+        transaction
+            .execute(
+                "UPDATE loop_item_executions SET runtime_task_id=? WHERE id=?",
+                (runtime_task_id, retry_id),
+            )
+            .await?;
     }
-    let retry_id = insert_retry_attempt(transaction, row, now).await?;
-    set_automation_run_status(transaction, row.automation_run_id.as_deref(), "queued").await?;
-    let runtime_task_id = retry_runtime_task_id(row.execution_payload.as_deref(), retry_id);
-    transaction
-        .execute(
-            "UPDATE loop_item_executions SET runtime_task_id=? WHERE id=?",
-            (runtime_task_id, retry_id),
-        )
-        .await?;
+    record_issue_change(
+        transaction,
+        row.cloud_project_id.as_deref(),
+        row.loop_item_id.as_deref(),
+    )
+    .await?;
     Ok(Some(effects))
 }
 
@@ -847,7 +800,11 @@ async fn terminal<T: MysqlTransaction>(
     if updated != 1 {
         return Ok(None);
     }
-    project_terminal(
+    if status == "completed" && runtime_projection::is_collaboration_member(row) {
+        runtime_projection::record_member_result(transaction, row.id, content.unwrap_or_default())
+            .await?;
+    }
+    let effects = project_terminal(
         transaction,
         activities,
         row,
@@ -855,8 +812,14 @@ async fn terminal<T: MysqlTransaction>(
         content.unwrap_or(error),
         now,
     )
-    .await
-    .map(Some)
+    .await?;
+    record_issue_change(
+        transaction,
+        row.cloud_project_id.as_deref(),
+        row.loop_item_id.as_deref(),
+    )
+    .await?;
+    Ok(Some(effects))
 }
 
 async fn project_terminal<T: MysqlTransaction>(

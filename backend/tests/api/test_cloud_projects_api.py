@@ -165,6 +165,68 @@ def test_execution_list_can_include_terminal_history(
     assert item["syncState"] == "in_sync"
 
 
+def test_issue_execution_filter_applies_before_project_queue_limit(
+    test_client: TestClient,
+    test_db: Session,
+    test_user: User,
+    test_token: str,
+) -> None:
+    headers = _auth(test_token)
+    project_ids = []
+    for key in ("filtered", "foreign"):
+        response = test_client.post(
+            "/api/v1/cloud-projects",
+            headers=headers,
+            json={"project_key": key, "name": key},
+        )
+        assert response.status_code == 201, response.text
+        project_ids.append(str(response.json()["id"]))
+    project_id, foreign_project_id = project_ids
+    issue_id = "older-issue"
+    execution = LoopItemExecution(
+        loop_item_id=issue_id,
+        cloud_project_id=project_id,
+        status="completed",
+        executor_owner_user_id=test_user.id,
+        priority_weight=0,
+    )
+    test_db.add(execution)
+    test_db.add_all(
+        LoopItemExecution(
+            loop_item_id=f"unrelated-{index}",
+            cloud_project_id=project_id,
+            status="completed",
+            executor_owner_user_id=test_user.id,
+            priority_weight=1,
+        )
+        for index in range(200)
+    )
+    test_db.add(
+        LoopItemExecution(
+            loop_item_id=issue_id,
+            cloud_project_id=foreign_project_id,
+            status="completed",
+            executor_owner_user_id=test_user.id,
+        )
+    )
+    test_db.commit()
+    path = f"/api/v1/cloud-projects/{project_id}/executions"
+    response = test_client.get(path, headers=headers, params={"include_terminal": True})
+    assert response.status_code == 200, response.text
+    project_items = response.json()["items"]
+    assert len(project_items) == 200
+    assert all(item["loopItemId"] != issue_id for item in project_items)
+
+    response = test_client.get(
+        path,
+        headers=headers,
+        params={"include_terminal": True, "loop_item_id": issue_id},
+    )
+    assert response.status_code == 200, response.text
+    assert response.json()["total"] == 1
+    assert [item["id"] for item in response.json()["items"]] == [execution.id]
+
+
 def test_execution_list_hides_private_agent_runtime_from_project_members(
     test_client: TestClient,
     test_db: Session,
@@ -233,6 +295,7 @@ def test_execution_list_hides_private_agent_runtime_from_project_members(
     member_item = test_client.get(
         f"/api/v1/cloud-projects/{project['id']}/executions",
         headers=_auth(create_access_token(data={"sub": member.user_name})),
+        params={"loop_item_id": issue.id},
     ).json()["items"][0]
 
     assert owner_item["runtimeDeviceId"] == "owner-device"

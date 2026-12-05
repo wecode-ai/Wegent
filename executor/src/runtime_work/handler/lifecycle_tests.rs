@@ -1228,3 +1228,231 @@ async fn completing_goal_between_turns_settles_execution_but_not_an_open_turn() 
 
 #[path = "guidance_tests.rs"]
 mod guidance_tests;
+
+#[test]
+fn first_codex_completion_records_only_the_verified_portable_turn_once() {
+    let home = tempfile::tempdir().unwrap();
+    let legacy = home.path().join("index.json");
+    let database = home.path().join("tasks.sqlite");
+    let mut handler = RuntimeWorkRpcHandler::new("device-1", "/bin/false");
+    handler.store = RuntimeWorkStore::open_device(legacy.clone(), &database, true);
+    let account = "a".repeat(64);
+    for (task, invalidate) in [("verified", false), ("guided", true)] {
+        let mut link = RuntimeTaskLink::new_pending(task.into(), "/tmp".into(), "Personal".into());
+        link.thread_id = Some("thread-1".into());
+        link.runtime_handle["portableInitialCodexTurn"] = json!({"requestTurnId":"request-1"});
+        set_runtime_handle_messages(
+            &mut link.runtime_handle,
+            vec![json!({
+                "id":"opening","role":"user","turnId":"request-1","content":"Original question",
+                "status":"done",
+            })],
+        );
+        handler
+            .store
+            .try_create_scoped_task(link, &account, "request-1")
+            .unwrap();
+        let request = ExecutionRequest {
+            task_id: task.into(),
+            subtask_id: "request-1".into(),
+            ..Default::default()
+        };
+        handler.apply_native_lifecycle(task, &request, &notification("turn/started", "turn-1"));
+        handler.record_runtime_turn_id(task, "request-1", "turn-1", Some("client"));
+        let mut late = notification("turn/completed", "other-turn");
+        late["params"]["turn"]["items"] = json!([{"id":"unrelated","type":"agentMessage","text":"Other reply","phase":"final_answer"}]);
+        handler.apply_native_lifecycle(task, &request, &late);
+        if invalidate {
+            handler
+                .invalidate_portable_codex_provenance(task, Some("turn-1"))
+                .unwrap();
+        }
+        let mut done = notification("turn/completed", "turn-1");
+        done["params"]["turn"]["items"] = json!([{"id":"final","type":"agentMessage","text":"Exact reply","phase":"final_answer"}]);
+        handler.apply_native_lifecycle(task, &request, &done);
+        handler.apply_native_lifecycle(task, &request, &done);
+    }
+    handler.store = RuntimeWorkStore::open_device(legacy, &database, false);
+    let page = handler
+        .read_scoped_portable_feed(json!({"accountScope":account}))
+        .unwrap();
+    let items = page["items"].as_array().unwrap();
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0]["taskId"], "verified");
+    assert_eq!(items[0]["turnId"], "request-1");
+    let receipt = &items[0]["receiptId"];
+    let turn = handler
+        .read_scoped_portable_feed(json!({"accountScope":account,"receiptId":receipt}))
+        .unwrap();
+    assert_eq!(
+        turn,
+        json!({"userText":"Original question","assistantText":"Exact reply","status":"completed"})
+    );
+    assert_eq!(
+        handler
+            .read_scoped_portable_feed(json!({"accountScope":"b".repeat(64),"receiptId":receipt}))
+            .unwrap(),
+        Value::Null
+    );
+}
+
+#[tokio::test]
+async fn codex_portable_continuation_preserves_prior_receipts_after_an_account_switch() {
+    use sha2::{Digest, Sha256};
+
+    let home = tempfile::tempdir().unwrap();
+    let legacy = home.path().join("index.json");
+    let database = home.path().join("tasks.sqlite");
+    let mut handler = RuntimeWorkRpcHandler::new("device-1", "/bin/false");
+    handler.store = RuntimeWorkStore::open_device(legacy.clone(), &database, true);
+    let task = "codex";
+    let thread = "thread-1";
+    let account = |owner| {
+        let identity = json!(["wework-sync-account-v1", "https://backend.test/api", owner]);
+        format!(
+            "{:x}",
+            Sha256::digest(serde_json::to_vec(&identity).unwrap())
+        )
+    };
+    let original = account(7);
+    let other = account(8);
+    let connect = |handler: &RuntimeWorkRpcHandler, owner| {
+        *handler.backend_connection.lock().unwrap() = Some(ConnectionConfig {
+            backend_url: "https://backend.test".into(),
+            auth_token: "fixture".into(),
+            authenticated_user_id: Some(owner),
+            ..Default::default()
+        });
+        handler.set_portable_scope(Some(&account(owner))).unwrap()
+    };
+    let native_turn = |handler: &RuntimeWorkRpcHandler, request: &ExecutionRequest, turn, reply| {
+        handler.apply_native_lifecycle(task, request, &notification("turn/started", turn));
+        handler.record_runtime_turn_id(task, &request.subtask_id, turn, None);
+        let mut done = notification("turn/completed", turn);
+        done["params"]["turn"]["items"] =
+            json!([{"id":"final","type":"agentMessage","text":reply,"phase":"final_answer"}]);
+        handler.apply_native_lifecycle(task, request, &done);
+    };
+    async fn deliver_input(
+        handler: &RuntimeWorkRpcHandler,
+        request: &ExecutionRequest,
+        thread: &str,
+        continuation: bool,
+    ) {
+        let mut request = request.clone();
+        let candidate = super::transcript_sync::codex_portable_candidate_input(&request);
+        let task = request.task_id.clone();
+        crate::runtime_work::api_context::inject_current_session(&mut request, "device-1", &task);
+        let deliver = handler
+            .prepare_codex_turn_input_delivery(
+                &task,
+                &mut request,
+                continuation.then_some(thread),
+                candidate,
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        if continuation {
+            assert_eq!(
+                request.extra["additionalContext"]["wework.connection-events.waiting"]["value"],
+                "[]"
+            );
+        }
+        deliver(thread, request.prompt.as_str()).unwrap();
+    }
+    let mut link = RuntimeTaskLink::new_pending(task.into(), "/tmp".into(), "Personal".into());
+    link.thread_id = Some(thread.into());
+    link.runtime_handle["portableInitialCodexTurn"] = json!({"requestTurnId":"first"});
+    set_runtime_handle_messages(
+        &mut link.runtime_handle,
+        vec![
+            json!({"id":"opening","role":"user","turnId":"first","content":"First","status":"done"}),
+        ],
+    );
+    handler
+        .store
+        .try_create_scoped_task(link, &original, "first")
+        .unwrap();
+    let mut request = ExecutionRequest {
+        task_id: task.into(),
+        subtask_id: "first".into(),
+        prompt: json!("First"),
+        ..Default::default()
+    };
+    for key in ["wework.session.current", "wework.connection-events.waiting"] {
+        let mut supplied_context = request.clone();
+        supplied_context.extra.insert(
+            "additionalContext".into(),
+            json!({(key): {"kind": "application", "value": "[]"}}),
+        );
+        assert!(
+            super::transcript_sync::codex_portable_candidate_input(&supplied_context).is_none()
+        );
+    }
+    deliver_input(&handler, &request, thread, false).await;
+    native_turn(&handler, &request, "turn-1", "First reply");
+
+    handler.store = RuntimeWorkStore::open_device(legacy, &database, false);
+    let generation = connect(&handler, 7);
+    request.subtask_id = "second".into();
+    request.prompt = json!("Second");
+    handler
+        .store
+        .enroll_portable_continuation(task, "second", &original, &generation)
+        .unwrap();
+    deliver_input(&handler, &request, thread, true).await;
+    native_turn(&handler, &request, "turn-2", "Second reply");
+
+    // The proof was valid when queued. The original session receives local-only
+    // input after the account changes, including when the original owner returns.
+    request.subtask_id = "queued".into();
+    request.prompt = json!("Queued");
+    handler
+        .store
+        .enroll_portable_continuation(task, "queued", &original, &generation)
+        .unwrap();
+    connect(&handler, 8);
+    deliver_input(&handler, &request, thread, true).await;
+    native_turn(&handler, &request, "turn-3", "Local reply");
+
+    let generation = connect(&handler, 7);
+    request.subtask_id = "returned".into();
+    request.prompt = json!("Returned");
+    handler
+        .store
+        .enroll_portable_continuation(task, "returned", &original, &generation)
+        .unwrap();
+    deliver_input(&handler, &request, thread, true).await;
+    native_turn(&handler, &request, "turn-4", "Another local reply");
+
+    let page = handler
+        .read_scoped_portable_feed(json!({"accountScope":original}))
+        .unwrap();
+    let items = page["items"].as_array().unwrap();
+    assert_eq!(items.len(), 2);
+    assert_eq!(items[1]["turnId"], "second");
+    assert_eq!(items[1]["turnSequence"], 2);
+    let turn = handler
+        .read_scoped_portable_feed(json!({
+            "accountScope": original, "receiptId": items[1]["receiptId"],
+        }))
+        .unwrap();
+    assert_eq!(
+        turn,
+        json!({"userText":"Second","assistantText":"Second reply","status":"completed"})
+    );
+    let foreign = handler
+        .read_scoped_portable_feed(json!({"accountScope":other}))
+        .unwrap();
+    assert_eq!(foreign["items"], json!([]));
+    handler
+        .invalidate_portable_codex_provenance(task, None)
+        .unwrap();
+    assert_eq!(
+        handler
+            .read_scoped_portable_feed(json!({"accountScope":original}))
+            .unwrap()["items"],
+        page["items"]
+    );
+}

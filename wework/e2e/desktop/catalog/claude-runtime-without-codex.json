@@ -1,0 +1,23 @@
+{
+  "resourceBudget": {
+    "mode": "observe",
+    "mysqlStatements": {
+      "expected": 3150,
+      "max": 4725
+    },
+    "mysqlRowsExamined": {
+      "expected": 1845,
+      "max": 2768
+    },
+    "redisCommands": {
+      "expected": 20437,
+      "max": 30656
+    },
+    "reason": "Uses the same resource ceiling as the full Claude runtime checkpoint, with the Codex Skills comparison omitted."
+  },
+  "order": 196001,
+  "ciHost": "claude-runtime",
+  "scenario": "./scenarios/claude-runtime-without-codex.scenario.mjs",
+  "scenarioOnly": true,
+  "codexFreeOnly": true
+}

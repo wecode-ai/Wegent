@@ -9,10 +9,7 @@ import { createBoardRuntimeGoalLoader } from './boardRuntimeGoal'
 import { useCallback, useMemo } from 'react'
 import type { CloudLoopItem } from '@/api/deliveries'
 import { isDefaultWorkItemProject } from '@/api/deliveries'
-import {
-  useCollaborationWorkspaceController,
-  type SharedIssueDetailTaskExecutionState,
-} from '@wegent/collaboration'
+import { useCollaborationWorkspaceController } from '@wegent/collaboration'
 import { runtimeConversationKey } from '@/features/workbench/runtimeConversationCache'
 import {
   isRuntimeTaskExecutionRunning,
@@ -25,13 +22,13 @@ import type {
   RuntimeTaskSummary,
   RuntimeWorkListResponse,
 } from '@/types/api'
-import { runtimeTaskConversationStatusesByAddress } from './runtimeTaskConversationStatus'
 import { projectSpaceKey, projectSpaceRef } from './projectSpaceSelection'
 import {
   projectRuntimeStatusSignature,
   toWeworkIssueTaskBinding,
 } from './WeworkCollaborationPlatform'
 import { loopItemLocalProject } from '@/api/localProjectAssociation'
+import { useIssueTaskLifecycleLookup } from './issueTaskExecutionStates'
 import { runtimeWorkItemReference } from './runtimeMyWork'
 import type { CloudTodoWorkspaceState } from './cloudTodoWorkspaceState'
 interface RuntimeProjectionInput
@@ -52,7 +49,6 @@ interface RuntimeProjectionInput
   selectedProjectRef: RuntimeProjectSpaceRef | null
   cloudWorkspace: ReturnType<typeof useCollaborationWorkspaceController>
   taskOwnerUserId: string | number
-  runtimeTaskExecutionStatusByAddress: ReturnType<typeof runtimeTaskConversationStatusesByAddress>
 }
 export function useCloudTodoRuntimeProjection({
   user,
@@ -69,7 +65,6 @@ export function useCloudTodoRuntimeProjection({
   itemTaskBindingsProjectKey,
   assigneeQuickAddRequest,
   taskOwnerUserId,
-  runtimeTaskExecutionStatusByAddress,
 }: RuntimeProjectionInput) {
   const localProjectOptions = useMemo(() => {
     const runtimeProjectOrder = new Map(
@@ -135,13 +130,7 @@ export function useCloudTodoRuntimeProjection({
     }
     return result
   }, [runtimeWork])
-  const runtimeTaskKeys = useMemo(() => {
-    const keys = new Set(runtimeTasksByKey.keys())
-    for (const lifecycle of runtimeTaskLifecycle?.tasks.values() ?? []) {
-      keys.add(runtimeConversationKey(lifecycle.address))
-    }
-    return keys
-  }, [runtimeTaskLifecycle, runtimeTasksByKey])
+  const getIssueTaskLifecycle = useIssueTaskLifecycleLookup(runtimeTaskLifecycle)
   const runtimeAddressesByWorkItem = useMemo(() => {
     const result = new Map<string, RuntimeTaskAddress[]>()
     const workspaces = [
@@ -227,41 +216,32 @@ export function useCloudTodoRuntimeProjection({
       binding => String(binding.task_user_id) === String(taskOwnerUserId)
     )
     const visibleBindings = isMyTasksBoard
-      ? ownBindings.filter(binding =>
-          runtimeTaskKeys.has(
-            runtimeConversationKey({
-              deviceId: binding.device_id,
-              taskId: binding.task_id,
-            })
+      ? ownBindings.filter(binding => {
+          const address = { deviceId: binding.device_id, taskId: binding.task_id }
+          return (
+            runtimeTasksByKey.has(runtimeConversationKey(address)) ||
+            Boolean(getIssueTaskLifecycle(address))
           )
-        )
+        })
       : ownBindings
     const byItem: Record<string, LoopItemTaskBinding[]> = {}
     for (const binding of visibleBindings) {
       if (!binding.loop_item_id) continue
-      byItem[binding.loop_item_id] = [...(byItem[binding.loop_item_id] ?? []), binding]
+      const itemBindings = (byItem[binding.loop_item_id] ??= [])
+      itemBindings.push(binding)
     }
     return byItem
   }, [
     cloudWorkspace.state.taskBindings,
     itemTaskBindingsProjectKey,
+    getIssueTaskLifecycle,
     isMyTasksBoard,
     localItemTaskBindings,
-    runtimeTaskKeys,
+    runtimeTasksByKey,
     selectedProject?.location,
     selectedProjectKey,
     taskOwnerUserId,
   ])
-  const taskExecutionStatesByBindingId = useMemo(() => {
-    const states: Record<string, SharedIssueDetailTaskExecutionState> = {}
-    for (const binding of Object.values(activeItemTaskBindings).flat()) {
-      const status = runtimeTaskExecutionStatusByAddress.get(
-        runtimeConversationKey({ deviceId: binding.device_id, taskId: binding.task_id })
-      )
-      if (status) states[String(binding.id)] = { status }
-    }
-    return states
-  }, [activeItemTaskBindings, runtimeTaskExecutionStatusByAddress])
   const boardTaskBindings = useMemo(
     () =>
       createBoardTaskBindings({
@@ -304,14 +284,12 @@ export function useCloudTodoRuntimeProjection({
     selectedLocalProject,
     runtimeProjectIdByTask,
     runtimeTasksByKey,
-    runtimeTaskKeys,
     runtimeAddressesByWorkItem,
     runtimeTaskRunningByAddress,
     runtimeTaskByAddress,
     selectedProjectKey,
     activeAssigneeQuickAddRequest,
     activeItemTaskBindings,
-    taskExecutionStatesByBindingId,
     boardTaskBindings,
     loadBoardTaskRuntimeGoal,
     localProjectIdForItem,

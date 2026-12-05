@@ -121,6 +121,10 @@ impl ResponsesEventBuilder {
         self.envelope("response.created", data)
     }
 
+    pub fn output_item_id(&self) -> &str {
+        &self.item_id
+    }
+
     pub fn response_completed(&self, content: &str) -> EventEnvelope {
         let output = json!([{
             "type": "message",

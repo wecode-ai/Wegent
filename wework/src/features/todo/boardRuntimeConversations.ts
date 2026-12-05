@@ -1,3 +1,5 @@
+import type { ProjectChatClient } from '@wegent/chat-core'
+import { transcriptRangeFromPage } from '@wegent/chat-core/runtime-transcript-page'
 import type { ExecutorRuntimeClient } from '@/api/executorAccess'
 import type { RuntimeTaskAddress } from '@/types/api'
 import {
@@ -17,59 +19,127 @@ export interface BoardTranscriptRead {
   signature: string
   includeFullContent: boolean
 }
+const LIVE_TRANSCRIPT_INTERVAL_MS = 250
+
 type TranscriptReader = ExecutorRuntimeClient['getRuntimeTranscript']
-interface ReadOwner {
-  reads: BoardTranscriptRead[]
-  read: TranscriptReader | undefined
-}
 
 /** One card shares preload attempts while each summary observes its own live turns. */
 export class BoardRuntimeConversations {
-  private owners = new Set<ReadOwner>()
+  private observations = new WeakMap<TranscriptReader, Map<string, number>>()
   private attempted = new Map<string, { read: TranscriptReader; signature: string }>()
+  private inFlightReads = new Map<string, Promise<void>>()
   private requested = new Map<string, number>()
   private applied = new Map<string, number>()
 
   observe(reads: BoardTranscriptRead[], read: TranscriptReader | undefined): () => void {
-    const owner = { reads, read }
-    this.owners.add(owner)
-    if (read) {
-      const seen = new Set<string>()
-      for (const request of reads) {
-        const key = runtimeConversationKey(request.address)
-        if (seen.has(key)) continue
-        seen.add(key)
-        this.load(request, read, key)
-      }
+    if (!read) return () => undefined
+    const registered = this.observations.get(read) ?? new Map<string, number>()
+    this.observations.set(read, registered)
+    const scopes = new Set(reads.map(request => boardRuntimeReadKey(request.address)))
+    for (const scope of scopes) {
+      registered.set(scope, (registered.get(scope) ?? 0) + 1)
     }
-    return () => this.owners.delete(owner)
+    const seen = new Set<string>()
+    for (const request of reads) {
+      const key = runtimeConversationKey(request.address)
+      if (seen.has(key)) continue
+      seen.add(key)
+      this.load(request, read, key)
+    }
+    return () => {
+      for (const scope of scopes) {
+        const count = registered.get(scope) ?? 0
+        if (count <= 1) registered.delete(scope)
+        else registered.set(scope, count - 1)
+      }
+      scopes.clear()
+    }
   }
 
-  private hasReader(address: RuntimeTaskAddress, read: TranscriptReader): boolean {
-    const scope = boardRuntimeReadKey(address)
-    return [...this.owners].some(
-      owner =>
-        owner.read === read &&
-        owner.reads.some(request => boardRuntimeReadKey(request.address) === scope)
-    )
+  observeProgress(
+    request: BoardTranscriptRead,
+    read: NonNullable<TranscriptReader>,
+    client: Pick<ProjectChatClient, 'subscribeRuntimeTranscriptChanges'>
+  ): () => void {
+    const { address } = request
+    const { projectSession } = address
+    if (!projectSession || !client.subscribeRuntimeTranscriptChanges) return () => undefined
+
+    const key = runtimeConversationKey(address)
+    let timer: ReturnType<typeof setTimeout> | undefined
+    let release: (() => void) | undefined
+    let detached = false
+    let inFlight = false
+    let pending = false
+    const schedule = () => {
+      if (detached || !pending || timer || inFlight) return
+      timer = setTimeout(() => {
+        timer = undefined
+        pending = false
+        inFlight = true
+        void this.load(request, read, key, () => !detached).finally(() => {
+          inFlight = false
+          schedule()
+        })
+      }, LIVE_TRANSCRIPT_INTERVAL_MS)
+    }
+    void client
+      .subscribeRuntimeTranscriptChanges(
+        {
+          projectId: projectSession.projectId,
+          itemId: projectSession.issueId,
+        },
+        () => {
+          pending = true
+          schedule()
+        }
+      )
+      .then(unsubscribe => {
+        if (detached) unsubscribe()
+        else release = unsubscribe
+      })
+      .catch(error => {
+        if (!detached)
+          console.warn('[Wework project board] failed to observe transcript progress', error)
+      })
+
+    return () => {
+      detached = true
+      clearTimeout(timer)
+      release?.()
+    }
   }
 
-  private load(request: BoardTranscriptRead, read: TranscriptReader, key: string): void {
+  private async load(
+    request: BoardTranscriptRead,
+    read: NonNullable<TranscriptReader>,
+    key: string,
+    observingProgress?: () => boolean
+  ) {
+    if (observingProgress) {
+      await this.inFlightReads.get(key)
+      if (!observingProgress()) return
+    }
     const previous = this.attempted.get(key)
-    if (previous?.read === read && previous.signature === request.signature) return
+    if (!observingProgress && previous?.read === read && previous.signature === request.signature)
+      return
     const attempt = { read, signature: request.signature }
     this.attempted.set(key, attempt)
     const sequence = (this.requested.get(key) ?? 0) + 1
     this.requested.set(key, sequence)
-    const { address, includeFullContent } = request
+    const { address } = request
+    const scope = boardRuntimeReadKey(address)
+    const includeFullContent = !observingProgress && request.includeFullContent
     const turnsBeforeRead = getRuntimeConversationTurns(address)
     const isObserved = () => {
-      if (this.hasReader(address, read)) return true
+      if (observingProgress ? observingProgress() : this.observations.get(read)?.has(scope)) {
+        return true
+      }
       // A detached pending read was never delivered; a future observer may request it again.
       if (this.attempted.get(key) === attempt) this.attempted.delete(key)
       return false
     }
-    void read({ ...address, limit: 20, includeFullContent })
+    const reading = read({ ...address, limit: 20, includeFullContent })
       .then(response => {
         if (!isObserved() || sequence < (this.applied.get(key) ?? 0)) return
         this.applied.set(key, sequence)
@@ -77,7 +147,11 @@ export class BoardRuntimeConversations {
         if (transcript.fullContent === true && isRuntimePaneTranscriptConfirmedIdle(transcript)) {
           // A board read must not retract progress published while it was pending.
           if (getRuntimeConversationTurns(address) !== turnsBeforeRead) return
-          replaceRuntimeConversationSnapshot(address, transcript.turns)
+          replaceRuntimeConversationSnapshot(
+            address,
+            transcript.turns,
+            transcriptRangeFromPage(transcript)
+          )
         } else {
           reconcileRuntimeConversationSnapshot(address, transcript.turns)
         }
@@ -89,5 +163,8 @@ export class BoardRuntimeConversations {
           error,
         })
       })
+    this.inFlightReads.set(key, reading)
+    await reading
+    if (this.inFlightReads.get(key) === reading) this.inFlightReads.delete(key)
   }
 }

@@ -6,6 +6,7 @@ import {
 import type { HTMLAttributes, ReactNode } from "react";
 import type { ProjectChatMessage } from "@wegent/chat-core";
 import { IssueActivityCard } from "./IssueActivityPresentation";
+import { publicExecutionReplyText } from "./activityDisplayBody";
 
 export interface IssueActivityThreadModel<T> {
   root: T;
@@ -21,13 +22,30 @@ export function groupIssueTimelineThreads(
   const startsByActivity = new Map<string, ProjectChatMessage>();
   const byId = new Map(messages.map((message) => [message.messageId, message]));
   for (const message of messages) {
-    const activity = message.metadata.collaboration_execution_activity_id;
-    if (typeof activity !== "string") continue;
+    const activityId = message.metadata.collaboration_execution_activity_id;
+    if (typeof activityId !== "string") continue;
+    const activity = byId.get(activityId);
+    const address = message.runtimeAddress;
+    if (
+      !activity ||
+      activity === message ||
+      activity.projectId !== message.projectId ||
+      !message.taskId ||
+      activity.taskId !== message.taskId ||
+      activity.sender.type !== "agent" ||
+      message.sender.type !== "agent" ||
+      activity.sender.id !== message.sender.id ||
+      (message.traceRef && message.traceRef !== activity.traceRef) ||
+      (address &&
+        (address.deviceId !== activity.runtimeAddress?.deviceId ||
+          address.taskId !== activity.runtimeAddress?.taskId))
+    )
+      continue;
     if (message.metadata.collaboration_turn_start === true)
-      startsByActivity.set(activity, message);
-    const results = publishedResults.get(activity) ?? new Set<string>();
+      startsByActivity.set(activityId, message);
+    const results = publishedResults.get(activityId) ?? new Set<string>();
     results.add(message.content);
-    publishedResults.set(activity, results);
+    publishedResults.set(activityId, results);
   }
   const movedActivities = new Map<string, string>();
   const startExecutions = new Map<string, ProjectChatMessage>();
@@ -48,9 +66,24 @@ export function groupIssueTimelineThreads(
     .map((message) => {
       const execution = startExecutions.get(message.messageId);
       if (execution) {
+        const address = execution.runtimeAddress;
+        const sourceTraceState =
+          execution.traceState === "available" &&
+          (!address?.deviceId || !address.taskId)
+            ? "history-unavailable"
+            : execution.traceState;
+        const traceState =
+          message.traceState === "restricted"
+            ? message.traceState
+            : (sourceTraceState ?? message.traceState);
         return {
           ...message,
-          runtimeAddress: execution.runtimeAddress,
+          traceRef: execution.traceRef,
+          traceState,
+          runtimeAddress:
+            traceState === "restricted" || traceState === "history-unavailable"
+              ? null
+              : address,
           status: execution.status,
           metadata: {
             ...message.metadata,
@@ -62,13 +95,20 @@ export function groupIssueTimelineThreads(
       }
       const root = movedActivities.get(message.rootMessageId ?? "");
       const parent = movedActivities.get(message.replyToMessageId ?? "");
+      const publicReply = publicExecutionReplyText(message);
       const mirrored =
         startsByActivity.has(message.messageId) ||
-        publishedResults.get(message.messageId)?.has(message.content);
+        publishedResults
+          .get(message.messageId)
+          ?.has(publicReply ?? message.content);
       if (!root && !parent && !mirrored) return message;
       return {
         ...message,
         content: mirrored ? "" : message.content,
+        metadata:
+          mirrored && publicReply !== undefined
+            ? { ...message.metadata, public_execution_reply: "" }
+            : message.metadata,
         rootMessageId: root ?? message.rootMessageId,
         replyToMessageId: parent ?? message.replyToMessageId,
       };

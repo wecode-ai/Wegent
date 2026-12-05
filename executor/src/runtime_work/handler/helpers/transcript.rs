@@ -536,7 +536,7 @@ fn transcript_canonical_turns(
 
 fn append_runtime_message_items(items: &mut Vec<Value>, message: &Value) {
     if let (Some(item_id), Some(content)) = (
-        string_field(message, "id"),
+        string_field(message, "assistantItemId").or_else(|| string_field(message, "id")),
         string_field(message, "content"),
     ) {
         let mut item = json!({

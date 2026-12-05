@@ -588,6 +588,7 @@ export function createDesktopScenario({ captureScreenshot, uiTimeoutMs, workbenc
             center.left + center.width <= detail.left + 1,
             'Drawer must push the list, not cover it'
           )
+          await wait(control, '[data-testid="personal-issue-detail-expand"]')
           await click(control, 'personal-issue-detail-expand')
           await wait(control, '[data-testid="personal-issue-detail-expand"][aria-pressed="true"]')
           await click(control, `personal-home-issue-${sibling.id}`)

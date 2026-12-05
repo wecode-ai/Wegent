@@ -1,5 +1,7 @@
+import { readFileSync, statSync } from 'node:fs'
 import { readFile, readdir } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
 import { until } from './plugin-regression-fixture.mjs'
 
 export function waitForBackendRuntimeTerminal(cloud, deviceId, taskId, timeoutMs) {
@@ -56,6 +58,55 @@ export function findRuntimeWorkTask(runtimeWork, taskId) {
     .filter(task => task.taskId === taskId || task.task_id === taskId)
   if (matches.length > 1) throw new Error(`Duplicate owning executor task ID: ${taskId}`)
   return matches[0]
+}
+
+export function readPersistedRuntimeWorkTask(executorHome, taskId) {
+  const databasePath = join(executorHome, 'data', 'tasks.sqlite')
+  if (statSync(databasePath, { throwIfNoEntry: false })) {
+    const database = new DatabaseSync(databasePath, { readOnly: true })
+    try {
+      // Executor selects SQLite only when its runtime-work migration marker exists.
+      const migrated = database
+        .prepare(
+          "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'runtime_work_import'"
+        )
+        .get()
+      if (migrated) {
+        if (!database.prepare('SELECT generation FROM runtime_work_import WHERE version = 1').get())
+          throw new Error('The owning Executor has an incomplete runtime-work migration')
+        const row = database
+          .prepare(
+            'SELECT CAST(metadata AS TEXT) AS metadata FROM runtime_work_tasks WHERE task_id = ?'
+          )
+          .get(taskId)
+        return row ? JSON.parse(row.metadata) : null
+      }
+    } finally {
+      database.close()
+    }
+  }
+  try {
+    const index = JSON.parse(readFileSync(join(executorHome, 'runtime-work/index.json'), 'utf8'))
+    return index.tasks?.[taskId] ?? null
+  } catch (error) {
+    if (error.code === 'ENOENT') return null
+    throw error
+  }
+}
+
+export function readPersistedRuntimeWorkPresentations(executorHome, taskIds) {
+  const database = new DatabaseSync(join(executorHome, 'data', 'tasks.sqlite'), { readOnly: true })
+  try {
+    const select = database.prepare(
+      'SELECT CAST(payload AS TEXT) AS payload FROM runtime_work_presentations WHERE task_id = ? ORDER BY ordinal'
+    )
+    return taskIds.map(taskId => ({
+      taskId,
+      presentations: select.all(taskId).map(row => JSON.parse(row.payload)),
+    }))
+  } finally {
+    database.close()
+  }
 }
 
 export async function waitForForkTaskRow(control, sourceTaskId, timeoutMs) {

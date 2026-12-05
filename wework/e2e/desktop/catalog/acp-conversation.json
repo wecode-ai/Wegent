@@ -1,0 +1,24 @@
+{
+  "resourceBudget": "local",
+  "order": 199050,
+  "scenario": "./scenarios/acp-conversation.scenario.mjs",
+  "scenarioOnly": true,
+  "paths": [
+    "executor/crates/acp-harness/**",
+    "executor/src/runtime_work/handler/acp_providers.rs",
+    "executor/src/runtime_work/handler/acp_turns.rs",
+    "wework/dsh/ui-core-settings/src/ConversationProvidersSettings.tsx",
+    "wework/e2e/desktop/modules/acp-collaboration.mjs",
+    "wework/scripts/lib/codex-free-installation.mjs",
+    "executor/src/runtime_work/codex_global_state.rs",
+    "executor/src/runtime_work/codex_global_state/**",
+    "wework/e2e/desktop/modules/project-state-migration.mjs"
+  ],
+  "ci": {
+    "core": {
+      "order": 147050,
+      "shard": 5,
+      "position": 5001
+    }
+  }
+}

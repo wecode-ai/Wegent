@@ -7,6 +7,25 @@ use super::command_items::{merge_codex_command_item, merge_codex_turn_items};
 use super::*;
 
 impl ActiveCodexTranscriptItems {
+    fn item(&self, id: &str) -> Option<&Value> {
+        self.item_positions
+            .get(id)
+            .and_then(|&position| self.items.get(position))
+    }
+
+    pub(super) fn item_mut(&mut self, id: &str) -> Option<&mut Value> {
+        self.item_positions
+            .get(id)
+            .and_then(|&position| self.items.get_mut(position))
+    }
+
+    pub(super) fn push_item(&mut self, id: String, item: Value) {
+        debug_assert_eq!(item["id"].as_str().map(str::trim), Some(id.as_str()));
+        let previous = self.item_positions.insert(id, self.items.len());
+        debug_assert!(previous.is_none());
+        self.items.push(item);
+    }
+
     fn has_pending_mcp_elicitation(&self) -> bool {
         self.items.iter().any(|item| {
             item["type"] == "mcpElicitation"
@@ -135,21 +154,20 @@ impl RuntimeWorkRpcHandler {
             .lock()
             .ok()
             .and_then(|items| {
-                items.get(local_task_id).and_then(|active| {
-                    active
-                        .items
-                        .iter()
-                        .find(|existing| existing["id"] == item["id"])
-                        .cloned()
-                })
+                let id = item["id"].as_str()?;
+                items
+                    .get(local_task_id)?
+                    .item(id.trim())
+                    .filter(|existing| existing["id"].as_str() == Some(id))
+                    .map(|existing| existing["renderPayload"].clone())
             });
         let Some(cached) = cached else {
             return true;
         };
-        if cached["renderPayload"]["interactionStatus"] != "pending" {
+        if cached["interactionStatus"] != "pending" {
             return false;
         }
-        if let Some(deadline) = cached["renderPayload"].get("expiresAtUnixMs") {
+        if let Some(deadline) = cached.get("expiresAtUnixMs") {
             message["params"]["expiresAtUnixMs"] = deadline.clone();
         }
         true
@@ -177,6 +195,7 @@ impl RuntimeWorkRpcHandler {
                 turn_id: turn_id.to_owned(),
                 private_discussion,
                 items: Vec::new(),
+                item_positions: Default::default(),
                 user_input_requests: HashMap::new(),
                 guidance_references,
             },
@@ -226,8 +245,8 @@ impl RuntimeWorkRpcHandler {
         }
         let completed_at = now_ms();
         let workspace_path = self
-            .local_task_link(local_task_id)
-            .map(|link| link.workspace_path)
+            .store
+            .read_task(local_task_id, |link| link.workspace_path.clone())
             .unwrap_or_default();
         let thread = json!({
             "cwd": workspace_path,
@@ -249,15 +268,15 @@ impl RuntimeWorkRpcHandler {
         if messages.is_empty() {
             return;
         }
-        self.store
-            .update_task_without_snapshot(local_task_id, |link| {
-                append_completed_transcript_messages(
-                    &mut link.runtime_handle,
-                    &active.thread_id,
-                    messages,
-                );
+        self.store.append_completed_codex_messages(
+            local_task_id,
+            |link| {
                 link.updated_at = link.updated_at.max(completed_at);
-            });
+                Some((active.thread_id, messages))
+            },
+            |_, _| {},
+            |_| (),
+        );
         drop(active_items);
     }
 
@@ -299,17 +318,18 @@ impl RuntimeWorkRpcHandler {
         }
         let thread_id = string_field(notification.params, "threadId")
             .or_else(|| {
-                self.local_task_link(local_task_id)
-                    .and_then(|link| link.thread_id)
+                self.store
+                    .read_task(local_task_id, |link| link.thread_id.clone())
+                    .flatten()
             })
             .unwrap_or_default();
         let workspace_path = self
-            .local_task_link(local_task_id)
-            .map(|link| link.workspace_path)
+            .store
+            .read_task(local_task_id, |link| link.workspace_path.clone())
             .unwrap_or_default();
         let completed_at = timestamp_ms_field(&turn, "completedAt").unwrap_or_else(now_ms);
         let result = crate::agents::completed_native_codex_turn(&thread_id, &turn);
-        let mut messages = transcript_messages(
+        let messages = transcript_messages(
             &json!({"cwd": workspace_path, "turns": [turn]}),
             &self.device_id,
         )
@@ -319,27 +339,15 @@ impl RuntimeWorkRpcHandler {
         })
         .collect::<Vec<_>>();
         if !messages.is_empty() {
-            self.store
-                .update_task_without_snapshot(local_task_id, |link| {
-                    for incoming in &mut messages {
-                        if let Some(cached) = link
-                            .runtime_handle
-                            .get("completedTranscriptMessages")
-                            .and_then(Value::as_array)
-                            .into_iter()
-                            .flatten()
-                            .find(|cached| cached["id"] == incoming["id"])
-                        {
-                            merge_completed_transcript_message(incoming, cached.clone());
-                        }
-                    }
-                    append_completed_transcript_messages(
-                        &mut link.runtime_handle,
-                        &thread_id,
-                        messages,
-                    );
+            self.store.append_completed_codex_messages(
+                local_task_id,
+                |link| {
                     link.updated_at = link.updated_at.max(completed_at);
-                });
+                    Some((thread_id, messages))
+                },
+                |incoming, cached| merge_completed_transcript_message(incoming, cached.clone()),
+                |_| (),
+            );
         }
         if let Some(active_items) = active_items.as_mut() {
             if active_items
@@ -348,6 +356,7 @@ impl RuntimeWorkRpcHandler {
             {
                 if let Some(mut active) = active_items.remove(local_task_id) {
                     active.items.clear();
+                    active.item_positions.clear();
                     active.user_input_requests.clear();
                     self.set_pending_user_input_status(local_task_id, &active);
                 }
@@ -449,11 +458,7 @@ impl RuntimeWorkRpcHandler {
         if transcript.turn_id != turn_id {
             return;
         }
-        if let Some(existing) = transcript
-            .items
-            .iter_mut()
-            .find(|existing| string_field(existing, "id").as_deref() == Some(item_id.as_str()))
-        {
+        if let Some(existing) = transcript.item_mut(&item_id) {
             let created_at = existing
                 .get("createdAt")
                 .or_else(|| existing.get("created_at"))
@@ -472,7 +477,7 @@ impl RuntimeWorkRpcHandler {
                 }
             }
         } else {
-            transcript.items.push(item);
+            transcript.push_item(item_id, item);
         }
         let progress = (notification.method == "item/completed").then(|| {
             transcript
@@ -629,8 +634,8 @@ impl RuntimeWorkRpcHandler {
 
     pub(super) fn active_codex_transcript_messages(&self, local_task_id: &str) -> Vec<Value> {
         let workspace_path = self
-            .local_task_link(local_task_id)
-            .map(|link| link.workspace_path)
+            .store
+            .read_task(local_task_id, |link| link.workspace_path.clone())
             .unwrap_or_default();
         let mut thread = json!({"cwd": workspace_path, "turns": []});
         self.merge_active_codex_transcript(local_task_id, &mut thread);

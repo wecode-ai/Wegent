@@ -133,10 +133,19 @@ export function useRuntimeTaskReminders({
   )
 
   const sidebarItems = useMemo(() => collectRuntimeTaskReminderItems(runtimeWork), [runtimeWork])
-  const listedItems = useUnlistedStandInTasks(sidebarItems, lifecycleSnapshot, standInApi)
+  const listedItems = useUnlistedStandInTasks(
+    sidebarItems,
+    lifecycleSnapshot,
+    lifecycleStore,
+    standInApi
+  )
+  const interactions = useSyncExternalStore(
+    lifecycleStore.subscribe,
+    lifecycleStore.getPendingInteractions
+  )
   const items = useMemo(() => {
     const visible = new Set(listedItems.map(item => item.key))
-    const unlisted = [...lifecycleSnapshot.tasks.values()].flatMap(snapshot => {
+    const unlisted = [...interactions.values()].flatMap(snapshot => {
       if (visible.has(snapshot.key) || !snapshot.interactionStatus || !snapshot.task) return []
       return [
         {
@@ -155,7 +164,7 @@ export function useRuntimeTaskReminders({
       ]
     })
     return unlisted.length ? [...listedItems, ...unlisted] : listedItems
-  }, [listedItems, lifecycleSnapshot.tasks])
+  }, [listedItems, interactions])
   const unreadMessageCounts = useStandInMessageReminders(
     items,
     lifecycleStore,

@@ -20,6 +20,54 @@ fn turn(id: &str, origin: Value) -> SpawnTurnRequest {
 }
 
 #[test]
+fn queue_index_preserves_local_position_and_first_issue_visibility() {
+    let mut private_platform_turn = turn("issue", Value::Null);
+    private_platform_turn.platform_command = Some("external".into());
+    private_platform_turn
+        .request
+        .extra
+        .insert("conversationContext".into(), json!("private_discussion"));
+    let mut scheduler = RuntimeTurnScheduler::new(
+        RuntimeSettings::uniform(1),
+        VecDeque::from([
+            private_platform_turn,
+            turn("other", Value::Null),
+            turn("issue", Value::Null),
+            turn("issue", Value::Null),
+        ]),
+    );
+
+    assert_eq!(scheduler.queued_position("issue"), Some(2));
+    assert_eq!(scheduler.queued_turns.first_private("issue"), Some(true));
+    let positions = scheduler
+        .queued_turns
+        .positions_for_tasks(["other", "absent"]);
+    assert_eq!(positions, HashMap::from([("other".to_owned(), 1)]));
+
+    let reordered = scheduler.reordered_queue("issue", 1).unwrap();
+    scheduler.queued_turns.replace(reordered);
+    assert_eq!(scheduler.queued_position("issue"), Some(0));
+    assert_eq!(scheduler.queued_turns.first_private("issue"), Some(false));
+
+    assert_eq!(
+        scheduler.force_start("issue").unwrap().local_task_id,
+        "issue"
+    );
+    assert_eq!(scheduler.queued_position("issue"), Some(2));
+    assert_eq!(scheduler.queued_turns.first_private("issue"), Some(true));
+
+    scheduler
+        .queued_turns
+        .retain(|turn| turn.local_task_id != "issue");
+    assert_eq!(scheduler.queued_position("issue"), None);
+    assert_eq!(scheduler.queued_turns.first_private("issue"), None);
+    assert_eq!(
+        scheduler.queued_turns.positions_for_tasks(["other"])["other"],
+        0
+    );
+}
+
+#[test]
 fn execution_owner_classifies_triggers_and_survives_queue_serialization() {
     for (origin, expected) in [
         (json!(null), RuntimeTaskKind::Personal),

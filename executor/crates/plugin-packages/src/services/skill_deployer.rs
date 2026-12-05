@@ -112,13 +112,28 @@ pub fn collect_skill_names_for_deployment(
     bot_config: &Value,
     request: &ExecutionRequest,
 ) -> Vec<String> {
-    let mut names = Vec::new();
-    add_skill_names(&mut names, bot_config.get("skills"));
-
-    add_skill_names(&mut names, request.extra.get("skill_names"));
-    add_skill_names(&mut names, request.extra.get("preload_skills"));
-    add_configured_skill_names(&mut names, request.extra.get("additional_skills"));
-    names
+    let mut seen = std::collections::BTreeSet::new();
+    let additional = request
+        .extra
+        .get("additional_skills")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|skill| {
+            skill
+                .as_str()
+                .or_else(|| skill["name"].as_str())
+                .map(str::trim)
+                .filter(|name| !name.is_empty())
+                .map(ToOwned::to_owned)
+        });
+    string_array(bot_config.get("skills"))
+        .into_iter()
+        .chain(string_array(request.extra.get("skill_names")))
+        .chain(string_array(request.extra.get("preload_skills")))
+        .chain(additional)
+        .filter(|name| seen.insert(name.clone()))
+        .collect()
 }
 
 pub fn build_skill_emphasis_prompt(user_selected_skills: &[String]) -> String {
@@ -162,6 +177,25 @@ pub fn build_skill_deployment_plan(
     request: &ExecutionRequest,
     options: SkillDeploymentOptions,
 ) -> Option<SkillDeploymentPlan> {
+    build_skill_plan(bot_config, request, options, false)
+}
+
+/// The caller has revalidated the Bot grant. Unauthenticated plans may only
+/// stage immutable packages whose exact hash is recorded in that grant.
+pub fn build_cached_bot_skill_plan(
+    bot_config: &Value,
+    request: &ExecutionRequest,
+    options: SkillDeploymentOptions,
+) -> Option<SkillDeploymentPlan> {
+    build_skill_plan(bot_config, request, options, true)
+}
+
+fn build_skill_plan(
+    bot_config: &Value,
+    request: &ExecutionRequest,
+    options: SkillDeploymentOptions,
+    allow_cached_bot_skills: bool,
+) -> Option<SkillDeploymentPlan> {
     let skills = collect_skill_names_for_deployment(bot_config, request);
     if skills.is_empty() {
         return None;
@@ -185,7 +219,7 @@ pub fn build_skill_deployment_plan(
     let has_local_codex_skill = skills
         .iter()
         .any(|skill| skill_namespaces.get(skill).map(String::as_str) == Some("codex"));
-    if auth_token.is_empty() && !has_local_codex_skill {
+    if auth_token.is_empty() && !has_local_codex_skill && !allow_cached_bot_skills {
         return None;
     }
     let team_namespace = request
@@ -214,25 +248,6 @@ pub fn build_skill_deployment_plan(
         skip_existing: options.skip_existing,
         resolved_skill_map,
     })
-}
-
-fn add_configured_skill_names(names: &mut Vec<String>, value: Option<&Value>) {
-    let Some(skills) = value.and_then(Value::as_array) else {
-        return;
-    };
-    for skill in skills {
-        let name = skill
-            .as_str()
-            .or_else(|| skill.get("name").and_then(Value::as_str))
-            .map(str::trim)
-            .filter(|name| !name.is_empty());
-        if let Some(name) = name {
-            let name = name.to_owned();
-            if !names.contains(&name) {
-                names.push(name);
-            }
-        }
-    }
 }
 
 pub fn validate_skill_name(name: &str) -> Result<(), String> {
@@ -305,14 +320,6 @@ pub fn normalize_content_hash(value: &str) -> String {
         trimmed.to_owned()
     } else {
         format!("sha256:{trimmed}")
-    }
-}
-
-fn add_skill_names(names: &mut Vec<String>, value: Option<&Value>) {
-    for name in string_array(value) {
-        if !names.contains(&name) {
-            names.push(name);
-        }
     }
 }
 

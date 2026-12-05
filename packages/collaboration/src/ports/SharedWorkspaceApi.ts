@@ -1012,6 +1012,7 @@ export interface SharedWorkspaceExecutionsApi {
       agentId?: string;
       status?: string;
       includeTerminal?: boolean;
+      issueId?: string;
     },
   ): Promise<CollaborationExecution[]>;
   stop(

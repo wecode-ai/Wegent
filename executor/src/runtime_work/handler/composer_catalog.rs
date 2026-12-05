@@ -12,28 +12,42 @@ impl RuntimeWorkRpcHandler {
         let scope = self.composer_catalog_scope(&payload)?;
         let force_refresh = bool_field(&payload, "forceRefresh").unwrap_or(false);
         let started_at = Instant::now();
-        let result = read_catalog_snapshot(
-            &scope,
-            force_refresh,
-            |method, params| async move {
-                self.codex_app_server
-                    .request(method, params)
-                    .await
-                    .map_err(|error| AppIpcError::new("composer_catalog_read_failed", error))
-            },
-            async {
-                let store = tokio::task::spawn_blocking(list_wegent_store_plugins)
-                    .await
-                    .map_err(|error| {
-                        AppIpcError::new("plugin_store_list_task_failed", error.to_string())
-                    })?
-                    .map_err(|error| AppIpcError::new("plugin_store_list_failed", error))?;
-                serde_json::to_value(store)
-                    .map_err(|error| AppIpcError::new("serialization_failed", error.to_string()))
-            },
-            INSTALLED_CATALOG_TIMEOUT,
-        )
-        .await;
+        let store = async {
+            let store = tokio::task::spawn_blocking(list_wegent_store_plugins)
+                .await
+                .map_err(|error| {
+                    AppIpcError::new("plugin_store_list_task_failed", error.to_string())
+                })?
+                .map_err(|error| AppIpcError::new("plugin_store_list_failed", error))?;
+            serde_json::to_value(store)
+                .map_err(|error| AppIpcError::new("serialization_failed", error.to_string()))
+        };
+        let result = if scope.runtime.as_deref() == Some("codex")
+            && !self.codex_app_server.binary_available().await
+        {
+            store.await.and_then(|store| {
+                required_array(&store, "plugins")?;
+                Ok(catalog_snapshot(
+                    &scope,
+                    store,
+                    json!({"partial": true, "unavailableSources": ["codex-skills", "codex-marketplaces"]}),
+                ))
+            })
+        } else {
+            read_catalog_snapshot(
+                &scope,
+                force_refresh,
+                |method, params| async move {
+                    self.codex_app_server
+                        .request(method, params)
+                        .await
+                        .map_err(|error| AppIpcError::new("composer_catalog_read_failed", error))
+                },
+                store,
+                INSTALLED_CATALOG_TIMEOUT,
+            )
+            .await
+        };
         log_executor_event(
             "composer catalog read finished",
             &[
@@ -51,29 +65,34 @@ impl RuntimeWorkRpcHandler {
         }
         let task_id = runtime_task_id(payload)
             .ok_or_else(|| AppIpcError::new("bad_request", "taskId is required"))?;
-        let task = self.local_task_link(&task_id).ok_or_else(|| {
-            AppIpcError::new(
-                "task_not_found",
-                "Composer task was not found on this device",
-            )
-        })?;
-        if task.runtime != "codex" {
-            return Err(AppIpcError::new(
-                "unsupported_runtime",
-                "Plugin catalogs require a Codex task",
-            ));
-        }
-        if task.workspace_path.trim().is_empty() {
-            return Err(AppIpcError::new(
-                "missing_workspace",
-                "Composer task has no workspace",
-            ));
-        }
-        Ok(ComposerCatalogScope {
-            task_id: Some(task_id),
-            workspace_path: Some(task.workspace_path),
-            project_plugin_ids: task.project_plugin_ids,
-        })
+        self.store
+            .read_task(&task_id, |task| {
+                if task.workspace_path.trim().is_empty() {
+                    return Err(AppIpcError::new(
+                        "missing_workspace",
+                        "Composer task has no workspace",
+                    ));
+                }
+                let native_commands = if task.runtime == "acp" {
+                    native_commands_from_metadata(&task.runtime_handle["executorSession"])
+                        .unwrap_or_default()
+                } else {
+                    Vec::new()
+                };
+                Ok(ComposerCatalogScope {
+                    task_id: Some(task_id.clone()),
+                    workspace_path: Some(task.workspace_path.clone()),
+                    project_plugin_ids: task.project_plugin_ids.clone(),
+                    runtime: Some(task.runtime.clone()),
+                    native_commands,
+                })
+            })
+            .ok_or_else(|| {
+                AppIpcError::new(
+                    "task_not_found",
+                    "Composer task was not found on this device",
+                )
+            })?
     }
 }
 
@@ -81,6 +100,39 @@ struct ComposerCatalogScope {
     task_id: Option<String>,
     workspace_path: Option<String>,
     project_plugin_ids: Vec<String>,
+    runtime: Option<String>,
+    native_commands: Vec<Value>,
+}
+
+fn native_command(command: &Value) -> Option<Value> {
+    let name = command["name"].as_str()?;
+    if name.is_empty()
+        || !name
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || b"-_.:".contains(&c))
+    {
+        return None;
+    }
+    Some(json!({
+        "name": name,
+        "description": command["description"].as_str().unwrap_or_default(),
+    }))
+}
+
+pub(super) fn native_commands_from_metadata(metadata: &Value) -> Option<Vec<Value>> {
+    let mut seen = HashSet::new();
+    Some(
+        metadata["availableCommands"]
+            .as_array()?
+            .iter()
+            .filter(|command| {
+                command["name"]
+                    .as_str()
+                    .is_some_and(|name| seen.insert(name))
+            })
+            .filter_map(native_command)
+            .collect(),
+    )
 }
 
 fn workspace_catalog_scope(payload: &Value) -> Result<ComposerCatalogScope, AppIpcError> {
@@ -102,10 +154,28 @@ fn workspace_catalog_scope(payload: &Value) -> Result<ComposerCatalogScope, AppI
             ))
         }
     };
+    let runtime = string_field(payload, "runtime");
+    let plugins = if runtime.as_deref() == Some("codex") {
+        codex_workspace_plugin_ids(path.as_deref())
+    } else {
+        Vec::new()
+    };
+    Ok(ComposerCatalogScope {
+        task_id: None,
+        workspace_path: path,
+        project_plugin_ids: plugins,
+        runtime,
+        native_commands: Vec::new(),
+    })
+}
+
+fn codex_workspace_plugin_ids(path: Option<&str>) -> Vec<String> {
+    let Some(path) = path else {
+        return Vec::new();
+    };
     let index = crate::runtime_work::codex_global_state::CodexGlobalProjectIndex::load();
-    let plugins = path
-        .as_deref()
-        .and_then(|path| index.project_for_path(path))
+    index
+        .project_for_path(path)
         .and_then(|project| project.ai_settings.as_ref())
         .and_then(|settings| settings.get("plugins"))
         .and_then(Value::as_array)
@@ -120,12 +190,7 @@ fn workspace_catalog_scope(payload: &Value) -> Result<ComposerCatalogScope, AppI
                 })
                 .collect()
         })
-        .unwrap_or_default();
-    Ok(ComposerCatalogScope {
-        task_id: None,
-        workspace_path: path,
-        project_plugin_ids: plugins,
-    })
+        .unwrap_or_default()
 }
 
 // Keep this read path independent of marketplace reconciliation and installation.
@@ -143,6 +208,15 @@ where
     RequestFuture: Future<Output = Result<Value, AppIpcError>>,
     StoreFuture: Future<Output = Result<Value, AppIpcError>>,
 {
+    if scope.runtime.as_deref() != Some("codex") {
+        let (claude, store) = tokio::join!(read_claude_catalog(scope), store);
+        let store = store?;
+        required_array(&store, "plugins")?;
+        let mut fields = claude?;
+        fields["nativeCommands"] = json!(scope.native_commands);
+        return Ok(catalog_snapshot(scope, store, fields));
+    }
+
     let cwds: Vec<&str> = scope.workspace_path.as_deref().into_iter().collect();
     let skills_request = request(
         "skills/list",
@@ -189,18 +263,57 @@ where
             (Vec::new(), vec!["codex-marketplaces"])
         }
     };
-    Ok(json!({
+    Ok(catalog_snapshot(
+        scope,
+        store,
+        json!({
+            "marketplaces": marketplaces,
+            "skills": skill_entries,
+            "partial": !unavailable_sources.is_empty(),
+            "unavailableSources": unavailable_sources,
+        }),
+    ))
+}
+
+async fn read_claude_catalog(scope: &ComposerCatalogScope) -> Result<Value, AppIpcError> {
+    if !matches!(scope.runtime.as_deref(), Some("claude_code" | "claude")) {
+        return Ok(json!({"localSkills": []}));
+    }
+    let workspace = scope.workspace_path.clone();
+    tokio::task::spawn_blocking(move || {
+        let config = wegent_claude_harness::claude_code::default_claude_config_dir();
+        let workspace = workspace.as_deref().map(Path::new);
+        let skills = crate::local::local_skills::list_claude_skills(&config, workspace);
+        match wegent_plugin_packages::local::capabilities::enabled_claude_plugin_keys(&config, workspace) {
+            Ok(keys) => json!({"localSkills": skills, "runtimePluginIds": keys}),
+            Err(error) => {
+                record_unavailable_source("claude-plugins", &AppIpcError::new("claude_plugins_read_failed", error.to_string()));
+                json!({"localSkills": skills, "partial": true, "unavailableSources": ["claude-plugins"]})
+            },
+        }
+    })
+    .await
+    .map_err(|error| AppIpcError::new("composer_skills_read_failed", error.to_string()))
+}
+
+fn catalog_snapshot(scope: &ComposerCatalogScope, store: Value, fields: Value) -> Value {
+    let mut snapshot = json!({
         "taskId": scope.task_id,
         "scope": if scope.task_id.is_some() { "task" } else { "workspace" },
+        "runtime": scope.runtime,
         "workspacePath": scope.workspace_path.as_deref().unwrap_or_default(),
         "projectPluginIds": scope.project_plugin_ids,
         "apps": [],
-        "marketplaces": marketplaces,
-        "skills": skill_entries,
+        "marketplaces": [],
+        "skills": [],
         "store": store,
-        "partial": !unavailable_sources.is_empty(),
-        "unavailableSources": unavailable_sources,
-    }))
+        "partial": false,
+        "unavailableSources": [],
+    });
+    if let (Some(snapshot), Value::Object(fields)) = (snapshot.as_object_mut(), fields) {
+        snapshot.extend(fields);
+    }
+    snapshot
 }
 
 async fn read_remote_marketplaces<Request, RequestFuture>(

@@ -4,6 +4,7 @@ import type {
   ComposerCatalogStore,
 } from '@wegent/collaboration/composer/useComposerCatalog'
 import type { LocalDeviceApp, LocalDeviceSkill } from '@/types/api'
+import type { RuntimeComposerCommand } from '@wegent/chat-core/runtime-composer-snapshot'
 import { desktopComposerCatalogEvents, desktopComposerCatalogStore } from './desktopComposerCatalog'
 
 export interface ComposerCatalogBinding {
@@ -11,6 +12,7 @@ export interface ComposerCatalogBinding {
   catalogEvents: ComposerCatalogEvents
   listApps?: () => Promise<LocalDeviceApp[]>
   listSkills?: () => Promise<LocalDeviceSkill[]>
+  nativeCommandsStore?: ComposerCatalogStore<RuntimeComposerCommand>
   openMarketplace?: () => void
 }
 

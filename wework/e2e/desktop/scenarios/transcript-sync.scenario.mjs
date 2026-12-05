@@ -1,4 +1,12 @@
-import { readRequestBody as requestBody } from '../modules/response-protocol.mjs'
+import {
+  createSse,
+  readRequestBody as requestBody,
+  streamingTextEvents,
+} from '../modules/response-protocol.mjs'
+import {
+  PORTABLE_TURN_FORMAT,
+  readPortableSegment,
+} from '../../../dsh/transcript-sync/portable-segment.js'
 import assert from 'node:assert/strict'
 import { createHash, generateKeyPairSync } from 'node:crypto'
 import { mkdirSync, writeFileSync } from 'node:fs'
@@ -6,6 +14,8 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 
+import { prepareNativeKeychainPreferences } from '../modules/native-keychain-preferences.mjs'
+import { readPersistedRuntimeWorkTask } from '../modules/runtime-task-evidence.mjs'
 import {
   ACTIVE_COMPOSER_SELECTOR,
   ACTIVE_WORKBENCH_SELECTOR,
@@ -29,42 +39,11 @@ const OTHER_PROJECT_COMPLETION = 'WEWORK_DESKTOP_E2E_NATIVE_TRANSCRIPT_OTHER_PRO
 const RESTORED_WORKSPACE_MARKER = 'restored-from-encrypted-cloud-segments'
 const SYNC_POLL_INTERVAL_MS = 5_000
 const TEST_ENCRYPTION_KEY = Buffer.alloc(32, 7).toString('base64')
+const CLOUD_ACCESS_TOKEN = 'wework-desktop-e2e-cloud-token'
 
 function json(response, status, body) {
   response.writeHead(status, { 'content-type': 'application/json; charset=utf-8' })
   response.end(JSON.stringify(body))
-}
-
-function sse(events) {
-  return events.map(event => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`).join('')
-}
-
-function completedResponse(id, text) {
-  return [
-    { type: 'response.created', response: { id } },
-    {
-      type: 'response.output_item.done',
-      item: {
-        id: `${id}-message`,
-        type: 'message',
-        role: 'assistant',
-        content: [{ type: 'output_text', text, annotations: [] }],
-      },
-    },
-    {
-      type: 'response.completed',
-      response: {
-        id,
-        usage: {
-          input_tokens: 0,
-          input_tokens_details: null,
-          output_tokens: 0,
-          output_tokens_details: null,
-          total_tokens: 0,
-        },
-      },
-    },
-  ]
 }
 
 async function rawBody(request) {
@@ -188,6 +167,12 @@ export function createDesktopScenario({
   assert.ok(port, 'Transcript sync E2E requires a reserved model server port')
   const origin = `http://127.0.0.1:${port}`
   const apiBaseUrl = `${origin}/api`
+  // The shared desktop fixture authenticates the synthetic owner 9001.
+  const accountScope = createHash('sha256')
+    .update(JSON.stringify(['wework-sync-account-v1', apiBaseUrl, 9001]))
+    .digest('hex')
+  const accountStorage = userData =>
+    join(userData, 'dsh-core', 'wework-transcript-accounts', accountScope)
   seedCloudCredential(electronUserDataDirectory, apiBaseUrl)
 
   const transcripts = new Map()
@@ -224,7 +209,7 @@ export function createDesktopScenario({
         const body = await requestBody(request)
         assert.equal(body.refresh_token, 'desktop-e2e-transcript-sync-refresh')
         json(response, 200, {
-          access_token: 'wework-desktop-e2e-cloud-token',
+          access_token: CLOUD_ACCESS_TOKEN,
           token_type: 'bearer',
           expires_in: 3600,
         })
@@ -295,8 +280,25 @@ export function createDesktopScenario({
           transcriptId,
           clientId: body.clientId,
           fencingToken,
-          expiresAt: '2026-09-08T01:00:00.000Z',
+          expiresAt: new Date(Date.now() + (body.ttlSeconds ?? 300) * 1000).toISOString(),
           currentSequence: transcript.currentSequence,
+        })
+        return true
+      }
+      const renewMatch = url.pathname.match(/^\/api\/wework-transcripts\/([^/]+)\/lease\/(\d+)$/u)
+      if (request.method === 'PUT' && renewMatch) {
+        const transcriptId = decodeURIComponent(renewMatch[1])
+        const body = await requestBody(request)
+        const fence = Number(renewMatch[2])
+        assert.deepEqual({ clientId: body.clientId, fencingToken: fence }, leases.get(transcriptId))
+        json(response, 200, {
+          transcriptId,
+          clientId: body.clientId,
+          fencingToken: fence,
+          expiresAt: new Date(Date.now() + (body.ttlSeconds ?? 300) * 1000).toISOString(),
+          currentSequence: transcripts.get(transcriptId).currentSequence,
+          portableTurnFormat: PORTABLE_TURN_FORMAT,
+          portablePreview: true,
         })
         return true
       }
@@ -305,11 +307,20 @@ export function createDesktopScenario({
         const transcriptId = decodeURIComponent(commitMatch[1])
         assert.equal(
           request.headers.authorization,
-          'bearer wework-desktop-e2e-cloud-token',
+          `bearer ${CLOUD_ACCESS_TOKEN}`,
           'Transcript upload must be authenticated through Backend'
         )
         const upload = await multipartUpload(request)
         const body = upload.metadata
+        if (body.format === PORTABLE_TURN_FORMAT) {
+          assert.equal(
+            Object.hasOwn(body, 'title'),
+            false,
+            'Portable history must omit the plaintext title'
+          )
+          assert.deepEqual(body.summary, {}, 'Portable history must omit the plaintext summary')
+          assert.equal(upload.file.subarray(0, 4).toString('ascii'), 'WTRN')
+        }
         const transcript = transcripts.get(transcriptId)
         assert.deepEqual(
           { clientId: body.clientId, fencingToken: body.fencingToken },
@@ -467,7 +478,12 @@ export function createDesktopScenario({
         if (!completion) return false
         modelSequence += 1
         response.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8' })
-        response.end(sse(completedResponse(`transcript-sync-${modelSequence}`, completion)))
+        const { start, finish } = streamingTextEvents(
+          `transcript-sync-${modelSequence}`,
+          completion,
+          'final_answer'
+        )
+        response.end(createSse([...start, ...finish]))
         return true
       }
       return false
@@ -537,16 +553,8 @@ export function createDesktopScenario({
         await control.command('click', '[data-testid="settings-back-button"]')
       }
 
-      const deviceAStatePath = join(
-        electronUserDataDirectory,
-        'dsh-core',
-        'wework-transcript-sync.json'
-      )
-      const deviceAOutboxPath = join(
-        electronUserDataDirectory,
-        'dsh-core',
-        'wework-transcript-sync-outbox.sqlite3'
-      )
+      const deviceAStatePath = join(accountStorage(electronUserDataDirectory), 'state.json')
+      const deviceAOutboxPath = join(accountStorage(electronUserDataDirectory), 'outbox.sqlite3')
       await control.command('waitFor', '[data-testid="settings-button"]', {
         timeoutMs: workbenchReadyTimeoutMs,
       })
@@ -577,11 +585,28 @@ export function createDesktopScenario({
         uiTimeoutMs + SYNC_POLL_INTERVAL_MS,
         'Restart did not reconcile the already committed native snapshot'
       )
-      assert.equal(activeTranscript().archives[0].format, 'codex-snapshot.v1.tgz.aes256gcm')
-      assert.equal(activeTranscript().turns[0].payload.assistantMessage, FIRST_COMPLETION)
-      const repairedSnapshotObjectId = activeTranscript().archives[0].objectId
+      const repairedSegment = activeTranscript().archives[0]
+      const repairedSnapshotObjectId = repairedSegment.objectId
       assert.equal(segmentUploadCounts.get(repairedSnapshotObjectId), 2)
-      assert.ok(objects.get(repairedSnapshotObjectId)?.byteLength > 0)
+      const repairedBytes = objects.get(repairedSnapshotObjectId)
+      assert.ok(repairedBytes?.byteLength > 0)
+      assert.equal(createHash('sha256').update(repairedBytes).digest('hex'), repairedSegment.sha256)
+      if (repairedSegment.format === PORTABLE_TURN_FORMAT) {
+        const { turnId, payload } = activeTranscript().turns[0]
+        assert.deepEqual(payload, {})
+        const turn = readPortableSegment({
+          ...repairedSegment,
+          sequence: repairedSegment.toSequence,
+          transcriptId: activeTranscriptId,
+          turnId,
+          bytes: repairedBytes,
+          encryptionKey: TEST_ENCRYPTION_KEY,
+        })
+        assert.equal(turn.userText, FIRST_PROMPT)
+        assert.equal(turn.assistantText, FIRST_COMPLETION)
+      }
+      assert.equal(repairedSegment.format, 'codex-snapshot.v1.tgz.aes256gcm')
+      assert.equal(activeTranscript().turns[0].payload.assistantMessage, FIRST_COMPLETION)
       await captureScreenshot(control, 'transcript-sync-01-device-a-snapshot-uploaded.png', 'body')
       objects.delete(repairedSnapshotObjectId)
 
@@ -626,22 +651,15 @@ export function createDesktopScenario({
       const deviceBExecutorHome = join(deviceBRoot, 'executor-home')
       const deviceBCodexSqliteHome = join(deviceBRoot, 'codex-sqlite')
       const deviceBUserDataDirectory = join(deviceBRoot, 'electron-user-data')
-      const deviceBStatePath = join(
-        deviceBUserDataDirectory,
-        'dsh-core',
-        'wework-transcript-sync.json'
-      )
-      const deviceBOutboxPath = join(
-        deviceBUserDataDirectory,
-        'dsh-core',
-        'wework-transcript-sync-outbox.sqlite3'
-      )
+      const deviceBStatePath = join(accountStorage(deviceBUserDataDirectory), 'state.json')
+      const deviceBOutboxPath = join(accountStorage(deviceBUserDataDirectory), 'outbox.sqlite3')
       await restartDesktopApp({
         afterStop: async () => {
           await Promise.all([
             mkdir(deviceBHome, { recursive: true }),
             mkdir(deviceBCodexSqliteHome, { recursive: true }),
           ])
+          await prepareNativeKeychainPreferences(deviceBHome)
           await writeFile(join(deviceBHome, '.zshrc'), '# Wework simulated device B shell\n')
           seedCloudCredential(deviceBUserDataDirectory, apiBaseUrl)
         },
@@ -666,17 +684,9 @@ export function createDesktopScenario({
       await control.command('waitFor', ACTIVE_COMPOSER_SELECTOR, { timeoutMs: uiTimeoutMs })
       await enableTranscriptSync({ verifyExperimentalGate: true })
       const restoredTask = await waitFor(
-        async () => {
-          try {
-            const index = JSON.parse(
-              await readFile(join(deviceBExecutorHome, 'runtime-work', 'index.json'), 'utf8')
-            )
-            const task = index.tasks?.[transcriptId]
-            return task?.runtime_handle?.cloudTranscript?.importedThrough === 2 ? task : null
-          } catch (error) {
-            if (error?.code === 'ENOENT') return null
-            throw error
-          }
+        () => {
+          const task = readPersistedRuntimeWorkTask(deviceBExecutorHome, transcriptId)
+          return task?.runtime_handle?.cloudTranscript?.importedThrough === 2 ? task : null
         },
         uiTimeoutMs + SYNC_POLL_INTERVAL_MS,
         'Fresh native state did not restore the encrypted snapshot and delta'
@@ -775,6 +785,7 @@ export function createDesktopScenario({
             mkdir(deviceCHome, { recursive: true }),
             mkdir(deviceCCodexSqliteHome, { recursive: true }),
           ])
+          await prepareNativeKeychainPreferences(deviceCHome)
           await writeFile(join(deviceCHome, '.zshrc'), '# Wework simulated device C shell\n')
           seedCloudCredential(deviceCUserDataDirectory, apiBaseUrl)
         },
@@ -799,19 +810,9 @@ export function createDesktopScenario({
       await control.command('waitFor', ACTIVE_COMPOSER_SELECTOR, { timeoutMs: uiTimeoutMs })
       await enableTranscriptSync({ verifyExperimentalGate: true })
       await waitFor(
-        async () => {
-          try {
-            const index = JSON.parse(
-              await readFile(join(deviceCExecutorHome, 'runtime-work', 'index.json'), 'utf8')
-            )
-            return (
-              index.tasks?.[transcriptId]?.runtime_handle?.cloudTranscript?.importedThrough === 3
-            )
-          } catch (error) {
-            if (error?.code === 'ENOENT') return false
-            throw error
-          }
-        },
+        () =>
+          readPersistedRuntimeWorkTask(deviceCExecutorHome, transcriptId)?.runtime_handle
+            ?.cloudTranscript?.importedThrough === 3,
         uiTimeoutMs + SYNC_POLL_INTERVAL_MS,
         'The second active device did not restore the shared transcript before diverging'
       )
@@ -887,12 +888,9 @@ export function createDesktopScenario({
       assert.equal(forkTranscript.turns[0].payload.assistantMessage, THIRD_COMPLETION)
       assert.equal(activeTranscript().turns[3].payload.assistantMessage, REMOTE_COMPLETION)
       await waitFor(
-        async () => {
-          const index = JSON.parse(
-            await readFile(join(deviceBExecutorHome, 'runtime-work', 'index.json'), 'utf8')
-          )
-          return index.tasks?.[forkTranscriptId] && index.tasks?.[transcriptId]
-        },
+        () =>
+          readPersistedRuntimeWorkTask(deviceBExecutorHome, forkTranscriptId) &&
+          readPersistedRuntimeWorkTask(deviceBExecutorHome, transcriptId),
         uiTimeoutMs + SYNC_POLL_INTERVAL_MS,
         'The fork and original transcript did not become two independent local conversations'
       )
@@ -975,10 +973,11 @@ export function createDesktopScenario({
         otherProjectTranscript.turns[0].payload.assistantMessage,
         OTHER_PROJECT_COMPLETION
       )
-      const finalIndex = JSON.parse(
-        await readFile(join(deviceBExecutorHome, 'runtime-work', 'index.json'), 'utf8')
+      const otherProjectTask = readPersistedRuntimeWorkTask(
+        deviceBExecutorHome,
+        otherProjectTranscriptId
       )
-      assert.equal(finalIndex.tasks[otherProjectTranscriptId].workspace_path, otherProjectPath)
+      assert.equal(otherProjectTask?.workspace_path, otherProjectPath)
       assert.equal(activeTranscript().currentSequence, 4)
       assert.equal(forkTranscript.currentSequence, 1)
       assert.equal(newChatTranscript.currentSequence, 1)

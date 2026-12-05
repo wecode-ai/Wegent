@@ -2,6 +2,7 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
+use super::stand_in_task_results::stage_stand_in_completion_outbox;
 use super::*;
 
 const ACTIVE_TURN_STOP_POLL_INTERVAL: Duration = Duration::from_millis(10);
@@ -40,6 +41,16 @@ pub(super) fn settle_local_execution_link(
     thread_id: Option<String>,
     status: &str,
 ) {
+    if apply_terminal_execution_state(link, thread_id, status) {
+        clear_runtime_handle_messages(link);
+    }
+}
+
+fn apply_terminal_execution_state(
+    link: &mut RuntimeTaskLink,
+    thread_id: Option<String>,
+    status: &str,
+) -> bool {
     if thread_id.is_some() {
         link.thread_id = thread_id;
     }
@@ -56,23 +67,41 @@ pub(super) fn settle_local_execution_link(
         },
     );
     apply_local_execution_state(link, false, None);
-    if link.thread_id.is_some() {
-        clear_runtime_handle_messages(link);
+    link.thread_id.is_some() && !link.has_platform_history()
+}
+
+pub(super) fn apply_shell_terminal_state(link: &mut RuntimeTaskLink, status: &str) {
+    link.updated_at = now_ms();
+    link.completed_at = Some(link.updated_at);
+    link.status = status.to_owned();
+    if status != "done"
+        || link.interaction_status.as_deref() != Some(INTERACTION_AWAITING_USER_REPLY)
+    {
+        link.interaction_status = None;
     }
+    crate::runtime_work::lifecycle::settle_native_execution(
+        link,
+        match status {
+            "done" => "succeeded",
+            "failed" => "failed",
+            _ => "cancelled",
+        },
+    );
+    apply_local_execution_state(link, false, None);
 }
 
 fn complete_local_execution_link(
     link: &mut RuntimeTaskLink,
     thread_id: Option<String>,
     status: &str,
-) {
+) -> bool {
     if thread_id.is_some() {
         link.thread_id = thread_id;
     }
     if let Some(state) = crate::runtime_work::lifecycle::native_execution_state(link) {
         if status == "done" || state.request_turn_id.is_some() {
             crate::runtime_work::lifecycle::project_native_execution(link, &state);
-            return;
+            return false;
         }
     }
     if status != "running" {
@@ -96,9 +125,7 @@ fn complete_local_execution_link(
         }
     }
     apply_local_execution_state(link, status == "running", None);
-    if link.thread_id.is_some() {
-        clear_runtime_handle_messages(link);
-    }
+    link.thread_id.is_some() && !link.has_platform_history()
 }
 
 impl RuntimeWorkRpcHandler {
@@ -200,15 +227,22 @@ impl RuntimeWorkRpcHandler {
             claude_approvals: HashMap::new(),
             codex_turn: None,
         };
-        if let Some(previous) = self
-            .active_local_executions
-            .lock()
-            .expect("active local execution map lock should not be poisoned")
-            .insert(local_task_id.clone(), control)
-        {
+        let previous = {
+            let mut active = self
+                .active_local_executions
+                .lock()
+                .expect("active local execution map lock should not be poisoned");
+            active
+                .insert(local_task_id.clone(), control)
+                .map(|mut previous| {
+                    previous.codex_turn.take();
+                    previous
+                })
+        };
+        if let Some(previous) = previous {
             let _ = previous.cancel.send(());
         }
-        self.store.update_task(&local_task_id, |link| {
+        let persisted = self.store.update_task_metadata(&local_task_id, |link| {
             crate::runtime_work::lifecycle::begin_native_request(link);
             apply_local_execution_state(link, true, None);
             let started_at = now_ms().max(link.updated_at.max(link.recency_at).saturating_add(1));
@@ -216,8 +250,8 @@ impl RuntimeWorkRpcHandler {
             link.recency_at = started_at;
             link.completed_at = None;
         });
-        if let Some(link) = self.local_task_link(&local_task_id) {
-            self.project_runtime_link_status_now(&link);
+        if persisted.is_some() {
+            self.project_persisted_task_status_now(&local_task_id);
         }
         execution_id
     }
@@ -253,6 +287,22 @@ impl RuntimeWorkRpcHandler {
             .expect("active local execution map lock should not be poisoned")
             .get(local_task_id)
             .is_some_and(|control| control.execution_id == execution_id)
+    }
+
+    pub(super) fn with_current_local_task_execution<T>(
+        &self,
+        local_task_id: &str,
+        execution_id: u64,
+        operation: impl FnOnce() -> T,
+    ) -> Option<T> {
+        let active = self
+            .active_local_executions
+            .lock()
+            .expect("active local execution map lock should not be poisoned");
+        if active.get(local_task_id)?.execution_id != execution_id {
+            return None;
+        }
+        Some(operation())
     }
 
     pub(super) fn is_local_task_execution_accepting_notifications(
@@ -301,22 +351,20 @@ impl RuntimeWorkRpcHandler {
         status: &str,
         reason: &str,
     ) -> bool {
-        {
-            let mut active = self
-                .active_local_executions
-                .lock()
-                .expect("active local execution map lock should not be poisoned");
-            let Some(control) = active.get_mut(local_task_id) else {
-                return false;
-            };
-            request_execution_stop(control);
-            active.remove(local_task_id);
+        let mut active = self
+            .active_local_executions
+            .lock()
+            .expect("active local execution map lock should not be poisoned");
+        let Some(control) = active.get_mut(local_task_id) else {
+            return false;
+        };
+        request_execution_stop(control);
+        if !self.finish_claimed_local_task(local_task_id, active, status, |link| {
+            apply_terminal_execution_state(link, thread_id.clone(), status)
+        }) {
+            return false;
         }
-        self.store
-            .update_task_without_snapshot(local_task_id, |link| {
-                settle_local_execution_link(link, thread_id, status);
-            });
-        self.publish_settled_local_execution(local_task_id, status, reason);
+        log_settled_local_execution(local_task_id, status, reason);
         true
     }
 
@@ -327,37 +375,25 @@ impl RuntimeWorkRpcHandler {
     ) -> bool {
         let settled = self
             .store
-            .update_task_without_snapshot(local_task_id, |link| {
-                settle_local_execution_link(link, thread_id, "cancelled");
-            })
+            .settle_task(
+                local_task_id,
+                |link| {
+                    let clear_messages =
+                        apply_terminal_execution_state(link, thread_id.clone(), "cancelled");
+                    (
+                        clear_messages,
+                        stage_stand_in_completion_outbox(link, "cancelled"),
+                    )
+                },
+                || (),
+            )
             .is_some();
         if settled {
-            self.publish_settled_local_execution(
-                local_task_id,
-                "cancelled",
-                "cancel_before_executor_start",
-            );
+            self.project_persisted_task_status_now(local_task_id);
+            self.schedule_worktree_prune();
+            log_settled_local_execution(local_task_id, "cancelled", "cancel_before_executor_start");
         }
         settled
-    }
-
-    fn publish_settled_local_execution(&self, local_task_id: &str, status: &str, reason: &str) {
-        if let Some(link) = self.store.get_task_summary(local_task_id) {
-            if let Some(state) = crate::runtime_work::lifecycle::native_execution_state(&link) {
-                self.release_settled_native_capacity(local_task_id, &state);
-            }
-            self.project_runtime_link_status_now(&link);
-        }
-        self.record_stand_in_completion_outbox(local_task_id, status);
-        self.schedule_worktree_prune();
-        log_executor_event(
-            "runtime work local execution force settled",
-            &[
-                ("local_task_id", local_task_id.to_owned()),
-                ("status", status.to_owned()),
-                ("reason", reason.to_owned()),
-            ],
-        );
     }
 
     pub(super) fn local_execution_reconciliation_guard(
@@ -371,7 +407,7 @@ impl RuntimeWorkRpcHandler {
                 execution_id: control.map(|control| control.execution_id),
                 codex_turn_id: control
                     .and_then(|control| control.codex_turn.as_ref())
-                    .map(|turn| turn.turn_id.clone()),
+                    .map(|turn| turn.turn.turn_id.clone()),
                 native_revision: crate::runtime_work::lifecycle::native_execution_state(link)
                     .map(|state| state.revision),
                 native_turn_id: crate::runtime_work::lifecycle::native_execution_state(link)
@@ -408,43 +444,59 @@ impl RuntimeWorkRpcHandler {
         if control.map(|control| control.execution_id) != expected.execution_id
             || control
                 .and_then(|control| control.codex_turn.as_ref())
-                .map(|turn| &turn.turn_id)
+                .map(|turn| &turn.turn.turn_id)
                 != expected.codex_turn_id.as_ref()
         {
             return false;
         }
-        let mut settled_status = None;
-        self.store.update_task_without_snapshot(task_id, |link| {
-            use crate::runtime_work::lifecycle::{
-                native_execution_state, project_native_execution, NativeExecutionPhase,
-            };
-            let native = native_execution_state(link);
-            let revision = native.as_ref().map(|state| state.revision.clone());
-            if expected.thread_id.as_deref() != Some(thread_id)
-                || link.thread_id != expected.thread_id
-                || revision != expected.native_revision
-            {
-                return;
-            }
-            if let Some(state) = native.filter(|state| {
-                state.phase == NativeExecutionPhase::Idle
-                    && (state.execution_outcome.is_some() || state.outcome.is_some())
-            }) {
-                // Provider turn metadata cannot rewrite an authoritative execution outcome.
-                project_native_execution(link, &state);
-            } else {
-                settle_local_execution_link(link, None, status);
-            }
-            settled_status = Some(link.status.clone());
-            if let Some(mut control) = active.remove(task_id) {
-                request_execution_stop(&mut control);
-            }
-            drop(active);
-        });
-        let Some(settled_status) = settled_status else {
+        let settled_status = std::cell::Cell::new(None);
+        let updated = self.store.settle_task(
+            task_id,
+            |link| {
+                use crate::runtime_work::lifecycle::{
+                    native_execution_state, project_native_execution, NativeExecutionPhase,
+                };
+                let native = native_execution_state(link);
+                let revision = native.as_ref().map(|state| state.revision.clone());
+                if expected.thread_id.as_deref() != Some(thread_id)
+                    || link.thread_id != expected.thread_id
+                    || revision != expected.native_revision
+                {
+                    settled_status.set(None);
+                    return (false, None);
+                }
+                let clear_messages = if let Some(state) = native.filter(|state| {
+                    state.phase == NativeExecutionPhase::Idle
+                        && (state.execution_outcome.is_some() || state.outcome.is_some())
+                }) {
+                    // Provider turn metadata cannot rewrite an authoritative execution outcome.
+                    project_native_execution(link, &state);
+                    false
+                } else {
+                    apply_terminal_execution_state(link, None, status)
+                };
+                let status = link.status.clone();
+                let receipt = stage_stand_in_completion_outbox(link, &status);
+                settled_status.set(Some(status));
+                (clear_messages, receipt)
+            },
+            || {
+                let status = settled_status.take();
+                if status.is_some() {
+                    if let Some(mut control) = active.remove(task_id) {
+                        request_execution_stop(&mut control);
+                    }
+                }
+                settled_status.set(status);
+                drop(active);
+            },
+        );
+        let Some(status) = updated.and_then(|()| settled_status.into_inner()) else {
             return false;
         };
-        self.publish_settled_local_execution(task_id, &settled_status, reason);
+        self.project_persisted_task_status_now(task_id);
+        self.schedule_worktree_prune();
+        log_settled_local_execution(task_id, &status, reason);
         true
     }
 
@@ -463,7 +515,7 @@ impl RuntimeWorkRpcHandler {
         if control.execution_id != execution_id || !control.stop_requested {
             return false;
         }
-        let updated = self.store.update_task(local_task_id, |link| {
+        self.finish_claimed_local_task(local_task_id, active, "cancelled", |link| {
             link.updated_at = now_ms();
             link.completed_at = Some(link.updated_at);
             link.status = "cancelled".to_owned();
@@ -475,20 +527,8 @@ impl RuntimeWorkRpcHandler {
             }
             crate::runtime_work::lifecycle::settle_native_execution(link, "cancelled");
             apply_local_execution_state(link, false, None);
-            // A missing claim acknowledges the stop to replacement admission.
-            // Publish the terminal state before releasing it, as normal completion does.
-            active.remove(local_task_id);
-            drop(active);
-        });
-        if updated.is_none() {
-            self.finish_local_task_execution(local_task_id, execution_id);
-        }
-        if let Some(link) = self.local_task_link(local_task_id) {
-            self.project_runtime_link_status_now(&link);
-        }
-        self.record_stand_in_completion_outbox(local_task_id, "cancelled");
-        self.schedule_worktree_prune();
-        true
+            false
+        })
     }
 
     pub(super) fn fail_local_task_execution_start(
@@ -538,11 +578,27 @@ impl RuntimeWorkRpcHandler {
         if execution.execution_id != execution_id {
             return;
         }
-        execution.codex_turn = Some(ActiveCodexTurn {
+        let turn = ActiveCodexTurn {
             execution_id,
             thread_id,
             turn_id,
-        });
+        };
+        if let Some(current) = execution.codex_turn.as_mut() {
+            current.turn = turn;
+        } else {
+            execution.codex_turn = Some(CountedCodexTurn::new(
+                turn,
+                self.active_codex_turn_count.clone(),
+            ));
+        }
+    }
+
+    pub(super) fn current_codex_turn_count(&self) -> usize {
+        let _active = self
+            .active_local_executions
+            .lock()
+            .expect("active local execution map lock should not be poisoned");
+        self.active_codex_turn_count.load(Ordering::Relaxed)
     }
 
     pub(super) fn active_codex_turn(&self, local_task_id: &str) -> Option<ActiveCodexTurn> {
@@ -550,7 +606,8 @@ impl RuntimeWorkRpcHandler {
             .lock()
             .expect("active local execution map lock should not be poisoned")
             .get(local_task_id)
-            .and_then(|execution| execution.codex_turn.clone())
+            .and_then(|execution| execution.codex_turn.as_ref())
+            .map(|turn| turn.turn.clone())
     }
 
     pub(super) async fn wait_for_guidance_turn(
@@ -633,7 +690,7 @@ impl RuntimeWorkRpcHandler {
         if execution
             .codex_turn
             .as_ref()
-            .is_some_and(|turn| turn.execution_id == execution_id)
+            .is_some_and(|turn| turn.turn.execution_id == execution_id)
         {
             execution.codex_turn = None;
         }
@@ -727,6 +784,28 @@ impl RuntimeWorkRpcHandler {
         }
     }
 
+    pub(super) fn finish_local_shell_task(
+        &self,
+        task: &str,
+        execution_id: u64,
+        status: &str,
+    ) -> bool {
+        let active = self
+            .active_local_executions
+            .lock()
+            .expect("active local execution map lock should not be poisoned");
+        if !active
+            .get(task)
+            .is_some_and(|control| control.execution_id == execution_id)
+        {
+            return false;
+        }
+        self.finish_claimed_local_task(task, active, status, |link| {
+            apply_shell_terminal_state(link, status);
+            false
+        })
+    }
+
     pub(super) fn finish_local_task(
         &self,
         local_task_id: &str,
@@ -735,7 +814,7 @@ impl RuntimeWorkRpcHandler {
         status: &str,
     ) -> bool {
         self.finish_local_task_with_update(local_task_id, execution_id, status, |link| {
-            complete_local_execution_link(link, thread_id, status);
+            complete_local_execution_link(link, thread_id.clone(), status)
         })
     }
 
@@ -747,7 +826,7 @@ impl RuntimeWorkRpcHandler {
         status: &str,
     ) -> bool {
         self.finish_local_task_with_update(local_task_id, execution_id, status, |link| {
-            settle_local_execution_link(link, thread_id, status);
+            apply_terminal_execution_state(link, thread_id.clone(), status)
         })
     }
 
@@ -756,9 +835,9 @@ impl RuntimeWorkRpcHandler {
         local_task_id: &str,
         execution_id: u64,
         status: &str,
-        update: impl FnOnce(&mut RuntimeTaskLink),
+        update: impl FnMut(&mut RuntimeTaskLink) -> bool,
     ) -> bool {
-        let mut active = self
+        let active = self
             .active_local_executions
             .lock()
             .expect("active local execution map lock should not be poisoned");
@@ -768,27 +847,53 @@ impl RuntimeWorkRpcHandler {
         {
             return false;
         }
-        let updated = self.store.update_task(local_task_id, |link| {
-            update(link);
-            active.remove(local_task_id);
-            // Publish completion before releasing its claim, but release before any telemetry I/O.
-            drop(active);
-        });
-        if updated.is_none() {
-            self.finish_local_task_execution(local_task_id, execution_id);
+        self.finish_claimed_local_task(local_task_id, active, status, update)
+    }
+
+    fn finish_claimed_local_task(
+        &self,
+        local_task_id: &str,
+        mut active: std::sync::MutexGuard<'_, HashMap<String, ActiveLocalExecution>>,
+        status: &str,
+        mut update: impl FnMut(&mut RuntimeTaskLink) -> bool,
+    ) -> bool {
+        if self
+            .store
+            .settle_task(
+                local_task_id,
+                |link| {
+                    let clear_messages = update(link);
+                    (
+                        clear_messages,
+                        stage_stand_in_completion_outbox(link, status),
+                    )
+                },
+                || {
+                    active.remove(local_task_id);
+                    drop(active);
+                },
+            )
+            .is_none()
+        {
+            return false;
         }
-        if let Some(link) = self.local_task_link(local_task_id) {
-            if let Some(state) = crate::runtime_work::lifecycle::native_execution_state(&link) {
-                self.release_settled_native_capacity(local_task_id, &state);
-            }
-            self.project_runtime_link_status_now(&link);
-        }
+        self.project_persisted_task_status_now(local_task_id);
         if status != "running" {
-            self.record_stand_in_completion_outbox(local_task_id, status);
             self.schedule_worktree_prune();
         }
         true
     }
+}
+
+fn log_settled_local_execution(local_task_id: &str, status: &str, reason: &str) {
+    log_executor_event(
+        "runtime work local execution force settled",
+        &[
+            ("local_task_id", local_task_id.to_owned()),
+            ("status", status.to_owned()),
+            ("reason", reason.to_owned()),
+        ],
+    );
 }
 
 #[cfg(test)]

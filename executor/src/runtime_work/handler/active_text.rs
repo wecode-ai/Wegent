@@ -31,11 +31,7 @@ impl RuntimeWorkRpcHandler {
         if transcript.turn_id != turn_id {
             return;
         }
-        if let Some(existing) = transcript
-            .items
-            .iter_mut()
-            .find(|existing| string_field(existing, "id").as_deref() == Some(item_id.as_str()))
-        {
+        if let Some(existing) = transcript.item_mut(&item_id) {
             if string_field(existing, "type").as_deref() != Some(text_item_type) {
                 return;
             }
@@ -48,12 +44,13 @@ impl RuntimeWorkRpcHandler {
             }
             return;
         }
-        transcript.items.push(json!({
+        let item = json!({
             "id": item_id,
             "type": text_item_type,
             "text": delta,
             "status": "inProgress",
             "createdAt": now_ms(),
-        }));
+        });
+        transcript.push_item(item_id, item);
     }
 }

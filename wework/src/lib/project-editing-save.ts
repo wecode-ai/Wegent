@@ -201,12 +201,11 @@ export async function saveProjectOnOwningRuntime(
   const supportsUpsert =
     capabilities.multiRoots || capabilities.aiSettings || capabilities.defaultProjectSpace
   const response = supportsUpsert
-    ? await context.runtime.upsertLocalRuntimeProject({ ...request, runtime: 'codex' })
+    ? await context.runtime.upsertLocalRuntimeProject(request)
     : await context.runtime.renameRuntimeWorkspace({
         deviceId: request.deviceId,
         projectKey: request.projectKey,
         workspacePath: request.roots[0],
-        runtime: 'codex',
         name: request.name,
       })
   if (!response.accepted) {

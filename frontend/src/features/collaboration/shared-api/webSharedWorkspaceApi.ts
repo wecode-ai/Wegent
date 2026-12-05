@@ -906,6 +906,7 @@ export function createWebSharedWorkspaceApi(
         if (filters?.agentId) query.set('agent_id', filters.agentId)
         if (filters?.status) query.set('status', filters.status)
         if (filters?.includeTerminal) query.set('include_terminal', 'true')
+        if (filters?.issueId) query.set('loop_item_id', filters.issueId)
         const encodedQuery = query.toString()
         const suffix = encodedQuery ? `?${encodedQuery}` : ''
         const response = await client.get<{ items: Array<Record<string, unknown>> }>(

@@ -109,7 +109,7 @@ impl RuntimeWorkRpcHandler {
                     .lock()
                     .expect("runtime turn scheduler lock should not be poisoned")
                     .queued_turns
-                    .clone();
+                    .snapshot();
                 if let Err(error) = self
                     .persist_turn_queue(remaining_queued_turns, None, &[])
                     .await
@@ -359,7 +359,8 @@ impl RuntimeWorkRpcHandler {
             .map(|project| project.workspace_path.as_str());
         let task_paths = self
             .store
-            .list_task_summaries(true)
+            .list_public_catalog_task_summaries(|_| true)
+            .unwrap_or_default()
             .into_iter()
             .map(|task| task.workspace_path)
             .collect::<Vec<_>>();
@@ -591,16 +592,20 @@ impl RuntimeWorkRpcHandler {
     pub(super) async fn list_worktrees(&self) -> Result<Value, AppIpcError> {
         let worktrees = self.worktrees.clone();
         let store = self.store.clone();
-        let entries =
-            tokio::task::spawn_blocking(move || worktrees.list(&store.list_task_summaries(true)))
-                .await
-                .map_err(|error| {
-                    AppIpcError::new(
-                        "worktree_list_failed",
-                        format!("Worktree list task failed: {error}"),
-                    )
-                })?
-                .map_err(|error| AppIpcError::new("worktree_list_failed", error))?;
+        let entries = tokio::task::spawn_blocking(move || {
+            let tasks = store
+                .list_public_catalog_task_summaries(|_| true)
+                .map_err(|error| error.to_string())?;
+            worktrees.list(&tasks)
+        })
+        .await
+        .map_err(|error| {
+            AppIpcError::new(
+                "worktree_list_failed",
+                format!("Worktree list task failed: {error}"),
+            )
+        })?
+        .map_err(|error| AppIpcError::new("worktree_list_failed", error))?;
         let items = entries
             .into_iter()
             .map(|(record, tasks)| {
@@ -966,7 +971,11 @@ impl RuntimeWorkRpcHandler {
         &self,
         payload: Value,
     ) -> Result<Value, AppIpcError> {
-        let expected_models = crate::server::codex_model_catalog::custom_model_slugs();
+        let mut expected_models = crate::server::codex_model_catalog::custom_model_slugs();
+        // A settings edit can change a built-in model without adding a custom model.
+        if let Some(model) = string_field(&payload, "catalogModelId") {
+            expected_models.push(model);
+        }
         self.restart_codex_app_server_with_expected_models(payload, expected_models)
             .await
     }
@@ -977,13 +986,7 @@ impl RuntimeWorkRpcHandler {
         expected_models: Vec<String>,
     ) -> Result<Value, AppIpcError> {
         let _restart_guard = codex_app_server_restart_gate().write().await;
-        let active_task_count = self
-            .active_local_executions
-            .lock()
-            .expect("active local execution map lock should not be poisoned")
-            .values()
-            .filter(|execution| execution.codex_turn.is_some())
-            .count();
+        let active_task_count = self.current_codex_turn_count();
         let force = bool_field(&payload, "force").unwrap_or(false);
         let if_idle = bool_field(&payload, "ifIdle").unwrap_or(false);
         let background_terminal_count = self.background_terminal_count();
@@ -1031,11 +1034,13 @@ impl RuntimeWorkRpcHandler {
                     .get("data")
                     .and_then(Value::as_array)
                     .map(|models| {
-                        expected_models.iter().all(|expected| {
-                            models.iter().any(|model| {
-                                model.get("id").and_then(Value::as_str) == Some(expected.as_str())
-                            })
-                        })
+                        let known_ids: HashSet<_> = models
+                            .iter()
+                            .filter_map(|model| model["id"].as_str())
+                            .collect();
+                        expected_models
+                            .iter()
+                            .all(|expected| known_ids.contains(expected.as_str()))
                     })
                     .unwrap_or(false);
                 if available {
@@ -1047,7 +1052,7 @@ impl RuntimeWorkRpcHandler {
             if !loaded {
                 return Err(AppIpcError::new(
                     "codex_catalog_not_loaded",
-                    "Codex restarted but did not load the custom model catalog",
+                    "Codex restarted but did not expose the requested catalog models",
                 ));
             }
         }

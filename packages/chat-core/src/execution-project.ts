@@ -132,6 +132,7 @@ export interface RuntimeProjectEditingCapability {
 
 export interface RuntimeFeatureSet {
   schemaVersion: number
+  codexAvailable?: boolean
   connectionEvents?: { protocolVersion: number } | null
   remoteTaskAccess?: { version: number; enabled: boolean; taskCreation?: boolean } | null
   interactiveSessions?: RuntimeInteractiveSessionCapability | null

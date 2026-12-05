@@ -4,6 +4,7 @@ import {
   saveLocalModelConfig,
 } from '@/features/model-settings/localModelSettings'
 import { getLocalRuntimeSourceIdentity } from '@/lib/local-runtime-sidebar-identity'
+import { selectedModelExecutionFields } from '@/features/workbench/runtimeModelSelection'
 import { beforeEach, describe, expect, test, vi } from 'vitest'
 import {
   createLocalAppServices,
@@ -29,6 +30,329 @@ function deferred<T>() {
 }
 
 describe('local transcript startup ordering', () => {
+  test('skips reply prediction for sessions without native prediction support', async () => {
+    const request = vi.fn()
+    const services = createLocalAppServices({
+      available: async () => status,
+      request,
+      subscribe: vi.fn(),
+    })
+    await expect(
+      services.replyPredictionApi!.predict({
+        address: { deviceId: status.deviceId, taskId: 'acp-task', runtime: 'acp' },
+        modelSelection: { modelType: 'user', modelName: 'model-without-a-cloud-gateway' },
+      })
+    ).resolves.toEqual({ suggestion: null })
+    expect(request).not.toHaveBeenCalled()
+  })
+
+  test('configures a supervisor with a local API model without preparing Codex', async () => {
+    const config = saveLocalModelConfig({
+      id: 'supervisor-api',
+      modelId: 'review',
+      displayName: 'Review',
+      apiFormat: 'anthropic-messages',
+      baseUrl: 'https://review.example.test',
+      enabled: true,
+    })
+    expect(config.catalogReady).toBe(false)
+    const ensure = vi.fn().mockRejectedValue(new Error('Codex executable is unavailable'))
+    const request = vi.fn().mockResolvedValue({ accepted: true })
+    const api = createLocalAppServices({
+      available: async () => status,
+      ensure,
+      request,
+      subscribe: vi.fn(),
+    }).runtimeWorkApi!
+    const input = {
+      address: { deviceId: status.deviceId, taskId: 'native-task', runtime: 'acp' },
+      mode: 'suggest' as const,
+      modelSelection: { modelName: 'local-model:supervisor-api', modelType: 'runtime' as const },
+      intervalSeconds: 30,
+    }
+
+    await api.setRuntimeSupervisor(input)
+    expect(request).toHaveBeenCalledExactlyOnceWith(
+      'runtime.tasks.supervisor.set',
+      expect.objectContaining({
+        modelConfig: expect.objectContaining({
+          model_id: 'review',
+          wework_model_kind: 'model-interface',
+          upstream_api_format: 'anthropic-messages',
+        }),
+      })
+    )
+    await expect(
+      api.setRuntimeSupervisor({
+        ...input,
+        modelSelection: {
+          modelName: 'acp:["agent","review"]',
+          modelType: 'runtime',
+          options: { providerInstanceId: 'agent' },
+        },
+      })
+    ).rejects.toThrow()
+    expect(ensure).not.toHaveBeenCalled()
+    expect(request).toHaveBeenCalledTimes(1)
+
+    request.mockClear()
+    await api.createRuntimeTask({
+      runtime: 'acp',
+      deviceId: status.deviceId,
+      taskId: 'new-native-task',
+      workspacePath: '/tmp/native-workspace',
+      message: 'Start with supervision',
+      modelId: 'acp:["agent","review"]',
+      modelType: 'runtime',
+      providerInstanceId: 'agent',
+      modelOptions: { providerInstanceId: 'agent', nativeModelId: 'review' },
+      initialSupervisor: {
+        mode: input.mode,
+        modelSelection: input.modelSelection,
+        intervalSeconds: input.intervalSeconds,
+      },
+    })
+    expect(request).toHaveBeenCalledExactlyOnceWith(
+      'runtime.tasks.create',
+      expect.objectContaining({
+        runtime: 'acp',
+        providerInstanceId: 'agent',
+        initialSupervisor: expect.objectContaining({
+          modelSelection: input.modelSelection,
+          modelConfig: expect.objectContaining({
+            model_id: 'review',
+            upstream_api_format: 'anthropic-messages',
+          }),
+        }),
+      })
+    )
+    expect(ensure).not.toHaveBeenCalled()
+  })
+
+  test('sends native history actions to Executor without preparing a Codex model', async () => {
+    const response = { accepted: false, code: 'unsupported_runtime' }
+    const request = vi.fn().mockResolvedValue(response)
+    const ensure = vi.fn().mockRejectedValue(new Error('Codex executable is unavailable'))
+    const services = createLocalAppServices({
+      available: async () => status,
+      ensure,
+      request,
+      subscribe: vi.fn(),
+    })
+    const api = services.runtimeWorkApi!
+    const address = { deviceId: status.deviceId, taskId: 'native-task', runtime: 'acp' }
+    const modelSelection = { modelType: 'runtime', modelName: 'native-model' }
+
+    await expect(api.compactRuntimeTask({ address, modelSelection })).resolves.toBe(response)
+    await expect(
+      api.rollbackRuntimeTask({
+        address,
+        message: 'Edit',
+        messageId: 'old',
+        modelId: 'native-model',
+      })
+    ).resolves.toBe(response)
+    await expect(
+      api.forkRuntimeTask({
+        source: address,
+        target: { deviceId: status.deviceId, workspacePath: '/workspace/branch' },
+        lastTurnId: 'completed-turn',
+        modelSelection,
+      })
+    ).resolves.toBe(response)
+
+    expect(ensure).not.toHaveBeenCalled()
+    expect(request.mock.calls.map(([method]) => method)).toEqual([
+      'runtime.tasks.compact',
+      'runtime.tasks.rollback',
+      'runtime.tasks.fork_at_turn',
+    ])
+    for (const [, payload] of request.mock.calls) {
+      expect(payload).toMatchObject({ taskId: address.taskId })
+      expect(payload).not.toHaveProperty('modelConfig')
+      expect(payload).not.toHaveProperty('executionRequest')
+    }
+  })
+
+  test('loads the native model catalog without requesting Codex when its binary is unavailable', async () => {
+    const request = vi.fn().mockResolvedValue({
+      models: [
+        {
+          runtime: 'acp',
+          provider: 'agent',
+          model_id: 'native',
+          local_model_id: 'native',
+          label: 'Native model',
+          account_label: 'Agent',
+          is_default: false,
+        },
+      ],
+    })
+    const services = createLocalAppServices({
+      available: async () => ({
+        ...status,
+        runtimeFeatures: { schemaVersion: 4, codexAvailable: false },
+      }),
+      request,
+      subscribe: vi.fn(),
+    })
+    expect((await services.modelApi.listModels()).data).toEqual([
+      expect.objectContaining({
+        displayName: 'Native model',
+        runtime: { family: 'acp', provider: 'agent' },
+      }),
+    ])
+    expect(request).toHaveBeenCalledExactlyOnceWith('runtime.runner.catalog', {
+      includeCodex: false,
+    })
+  })
+
+  test('uses real runner inventory and preserves authoritative live runtime changes', async () => {
+    const request = vi
+      .fn()
+      .mockResolvedValueOnce({ models: [], runtimes: ['acp'] })
+      .mockResolvedValueOnce({ models: [], runtimes: [] })
+      .mockResolvedValueOnce({ runtimes: ['acp'] })
+      .mockResolvedValueOnce({ runtimes: [] })
+    const services = createLocalAppServices({
+      available: async () => status,
+      ensure: async () => status,
+      request,
+      subscribe: vi.fn(),
+    })
+    const agents = services.localProjectChatAgentApi!
+    const [environment] = await agents.listEnvironments()
+    expect(environment).toMatchObject({ id: status.deviceId, models: [], runtimes: ['acp'] })
+    await expect(agents.listNativeModels(environment)).resolves.toEqual({
+      models: [],
+      runtimes: [],
+      catalog_error: null,
+    })
+    await expect(agents.listAvailableRuntimes()).resolves.toEqual(['acp'])
+    await expect(agents.listAvailableRuntimes()).resolves.toEqual([])
+    expect(request.mock.calls).toEqual([
+      ['runtime.runner.catalog', { inventoryOnly: true }],
+      ['runtime.runner.catalog', undefined],
+      ['runtime.runner.catalog', { runtimesOnly: true }],
+      ['runtime.runner.catalog', { runtimesOnly: true }],
+    ])
+  })
+
+  test('uses the stateless gateway for cloud text without starting Codex', async () => {
+    const ensure = vi.fn().mockRejectedValue(new Error('Codex executable is unavailable'))
+    const request = vi.fn().mockResolvedValue({ content: 'feature/device-routing' })
+    const services = createLocalAppServices({
+      available: async () => status,
+      ensure,
+      request,
+      subscribe: vi.fn(),
+      cloudModelGateway: {
+        baseUrl: 'https://gateway.example.test/api/runtime-work/llm-responses-proxy',
+        apiKey: 'test-token',
+      },
+    })
+
+    await expect(
+      services.branchNameApi!.generateBranchName({
+        sourceText: 'Update device routing',
+        modelId: 'shared-model',
+        modelType: 'public',
+        modelOptions: {
+          weworkCloudModelNamespace: 'default',
+          weworkCloudModelResourceUserId: '0',
+        },
+      })
+    ).resolves.toBe('feature/device-routing')
+    expect(ensure).not.toHaveBeenCalled()
+    expect(request).toHaveBeenCalledExactlyOnceWith(
+      'runtime.text.generate',
+      expect.objectContaining({
+        executionRequest: expect.objectContaining({
+          enable_tools: false,
+          model_config: expect.objectContaining({ model_id: 'shared-model' }),
+        }),
+      })
+    )
+  })
+
+  test.each(['openai-chat-completions', 'anthropic-messages'])(
+    'passes a cloud %s JSON schema through without preparing Codex',
+    async apiFormat => {
+      const ensure = vi.fn().mockRejectedValue(new Error('Codex executable is unavailable'))
+      const request = vi.fn().mockResolvedValue({ content: '{"name":"Workspace"}' })
+      const services = createLocalAppServices({
+        available: async () => status,
+        ensure,
+        request,
+        subscribe: vi.fn(),
+        cloudModelGateway: {
+          baseUrl: 'https://gateway.example.test/api/runtime-work/llm-responses-proxy',
+          apiKey: 'test-token',
+        },
+      })
+      const outputSchema = {
+        type: 'object',
+        properties: { name: { type: 'string' } },
+        required: ['name'],
+        additionalProperties: false,
+      }
+
+      await expect(
+        services.textGenerationApi!.generateText({
+          prompt: 'Generate a workspace name',
+          modelId: 'shared-model',
+          modelType: 'group',
+          modelOptions: {
+            weworkCloudModelNamespace: 'workspace',
+            weworkCloudModelResourceUserId: '10',
+            weworkCloudModelUpstreamApiFormat: apiFormat,
+          },
+          outputSchema,
+        })
+      ).resolves.toBe('{"name":"Workspace"}')
+      expect(ensure).not.toHaveBeenCalled()
+      expect(request).toHaveBeenCalledExactlyOnceWith(
+        'runtime.text.generate',
+        expect.objectContaining({
+          executionRequest: expect.objectContaining({
+            output_schema: outputSchema,
+            enable_tools: false,
+            model_config: expect.objectContaining({
+              model_id: 'shared-model',
+              upstream_api_format: apiFormat,
+            }),
+          }),
+        })
+      )
+    }
+  )
+
+  test('rejects a Claude native model before preparing the Codex catalog', async () => {
+    const ensure = vi.fn()
+    const request = vi.fn()
+    const services = createLocalAppServices({
+      available: async () => status,
+      ensure,
+      request,
+      subscribe: vi.fn(),
+    })
+    // A configured native alias can also be the name of a Codex model.
+    const selection = selectedModelExecutionFields(
+      {
+        name: 'gpt-5.6-sol',
+        type: 'runtime',
+        runtime: { family: 'claude_code', provider: 'anthropic' },
+      },
+      {}
+    )
+
+    await expect(
+      services.textGenerationApi!.generateText({ prompt: 'Generate a title', ...selection })
+    ).rejects.toThrow()
+    expect(ensure).not.toHaveBeenCalled()
+    expect(request).not.toHaveBeenCalled()
+  })
+
   test('preserves advertised event support when adding worktree capabilities', async () => {
     const runtimeFeatures = { schemaVersion: 4, connectionEvents: { protocolVersion: 1 } }
     const ready = { ...status, runtimeFeatures }
@@ -140,6 +464,75 @@ describe('local transcript startup ordering', () => {
       )
     }
   )
+
+  test.each([
+    {
+      runtime: 'acp' as const,
+      modelId: 'acp:["antigravity","gemini-4-hydrogen"]',
+      nativeModelId: 'gemini-4-hydrogen',
+      modelOptions: { providerInstanceId: 'antigravity', nativeModelId: 'gemini-4-hydrogen' },
+    },
+    {
+      runtime: 'claude_code' as const,
+      modelId: 'claude-sonnet-4-6',
+      nativeModelId: 'claude-sonnet-4-6',
+      modelOptions: {} as Record<string, string>,
+    },
+  ])('$runtime task creation and continuation work without Codex', async row => {
+    const ensure = vi.fn().mockRejectedValue(new Error('Codex executable is unavailable'))
+    const request = vi.fn().mockResolvedValue({ accepted: true, taskId: 'local-task' })
+    const services = createLocalAppServices({
+      subscribe: vi.fn().mockResolvedValue(vi.fn()),
+      available: async () => status,
+      ensure,
+      request,
+    })
+    const model = {
+      modelId: row.modelId,
+      modelType: 'runtime' as const,
+      modelOptions: row.modelOptions,
+    }
+
+    await expect(
+      services.runtimeWorkApi!.createRuntimeTask({
+        ...model,
+        deviceId: status.deviceId,
+        taskId: 'local-task',
+        workspacePath: '/test/workspace',
+        runtime: row.runtime,
+        message: 'Start a task',
+      })
+    ).resolves.toMatchObject({ accepted: true })
+    expect(request).toHaveBeenCalledWith(
+      'runtime.tasks.create',
+      expect.objectContaining({
+        executionRequest: expect.objectContaining({
+          model_config: expect.objectContaining({ model_id: row.nativeModelId }),
+        }),
+      })
+    )
+    await expect(
+      services.runtimeWorkApi!.sendRuntimeMessage({
+        ...model,
+        address: {
+          deviceId: status.deviceId,
+          taskId: 'local-task',
+          workspacePath: '/test/workspace',
+          runtime: row.runtime,
+        },
+        message: 'Continue the task',
+      })
+    ).resolves.toMatchObject({ accepted: true })
+    expect(request).toHaveBeenCalledWith(
+      'runtime.tasks.send',
+      expect.objectContaining({
+        executionRequest: expect.objectContaining({
+          model_config: expect.objectContaining({ model_id: row.nativeModelId }),
+        }),
+      })
+    )
+    expect(ensure).not.toHaveBeenCalled()
+  })
 
   test('persisted transcript reads do not prepare or restart a pending model catalog', async () => {
     saveLocalModelConfig({

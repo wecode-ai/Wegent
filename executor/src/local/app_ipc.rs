@@ -85,6 +85,7 @@ const DEFAULT_TIMEOUT_SECONDS: f64 = 60.0;
 const DEFAULT_MAX_OUTPUT_BYTES: usize = 1024 * 1024;
 const APP_IPC_REQUEST_TIMEOUT_SECONDS: u64 = 75;
 const TRANSCRIPT_EXPORT_TIMEOUT_SECONDS: u64 = 10 * 60;
+const RESTORE_ACCOUNT_NATIVE: &str = "runtime.tasks.transcript.restore_account_native";
 // Python provisioning (uv + CPython) precedes the adapter's own action deadline.
 const PYTHON_AUTH_REQUEST_TIMEOUT_SECONDS: u64 =
     crate::python_runtime::PYTHON_RUNTIME_ENSURE_TIMEOUT_SECONDS + 5 * 60;
@@ -100,7 +101,9 @@ fn app_ipc_request_timeout_seconds(method: Option<&str>) -> u64 {
         Some(method) if method.starts_with("runtime.local_connector_auth.") => {
             PYTHON_AUTH_REQUEST_TIMEOUT_SECONDS
         }
-        Some("runtime.tasks.transcript.export") => TRANSCRIPT_EXPORT_TIMEOUT_SECONDS,
+        Some("runtime.tasks.transcript.export" | RESTORE_ACCOUNT_NATIVE) => {
+            TRANSCRIPT_EXPORT_TIMEOUT_SECONDS
+        }
         // Context compaction waits for the Codex app-server to finish the
         // compaction turn, so the request deadline must outlive that budget.
         Some("runtime.tasks.compact") => CONTEXT_COMPACTION_ACTION_BUDGET_SECONDS,
@@ -331,7 +334,7 @@ pub struct AppIpcServer {
     connection_read_admission: Arc<ReadAdmission>,
     connection_read_only: bool,
     personal_coordination_owner: Option<i64>,
-    connection_provider_declarations: Arc<Vec<Value>>,
+    connection_provider_declarations: Arc<connection_read_scope::Declarations>,
 }
 
 impl Default for AppIpcServer {
@@ -354,7 +357,7 @@ impl Default for AppIpcServer {
             connection_read_admission: new_connection_read_admission(),
             connection_read_only: false,
             personal_coordination_owner: None,
-            connection_provider_declarations: Arc::new(Vec::new()),
+            connection_provider_declarations: Arc::default(),
         }
     }
 }
@@ -413,7 +416,9 @@ impl AppIpcServer {
     where
         H: RuntimeWorkHandler + 'static,
     {
-        self.runtime_work_handler = Some(Arc::new(handler));
+        let handler = Arc::new(handler);
+        self.event_hub = self.event_hub.with_runtime_work_handler(handler.clone());
+        self.runtime_work_handler = Some(handler);
         self
     }
 
@@ -455,50 +460,65 @@ impl AppIpcServer {
     }
 
     pub async fn handle_line(&self, line: &str) -> Option<Value> {
-        let mut response = self.handle_request_line(line).await?;
+        let mut response = self
+            .handle_authenticated_line(line, LocalEndpointRole::Client)
+            .await?;
         if let Some(result) = response.get_mut("result") {
             *result = encode_app_ipc_response("app_ipc_request", result.take());
         }
         Some(response)
     }
 
-    async fn handle_request_line(&self, line: &str) -> Option<Value> {
+    async fn handle_authenticated_line(
+        &self,
+        line: &str,
+        role: LocalEndpointRole,
+    ) -> Option<Value> {
         if line.trim().is_empty() {
             return None;
         }
 
-        let mut request_id = None;
-        let response = match serde_json::from_str::<Value>(line) {
-            Ok(Value::Object(message)) => {
-                request_id = match request_id_from(&message) {
-                    Ok(request_id) => Some(request_id),
-                    Err(error) => return Some(error_message(None, &error)),
-                };
-
-                match request_from_message(&message) {
-                    Ok((method, params)) => match self.dispatch(&method, params).await {
-                        Ok(result) => {
-                            response_message(request_id.as_deref().unwrap_or_default(), result)
-                        }
-                        Err(error) => error_message(request_id.as_deref(), &error),
-                    },
-                    Err(error) => error_message(request_id.as_deref(), &error),
-                }
-            }
+        Some(match serde_json::from_str::<Value>(line) {
+            Ok(Value::Object(message)) => self.handle_authenticated_message(message, role).await,
             Ok(_) => error_message(
-                request_id.as_deref(),
+                None,
                 &AppIpcError::new("invalid_request", "Request must be a JSON object"),
             ),
-            Err(error) => error_message(
-                request_id.as_deref(),
-                &AppIpcError::new("invalid_json", error.to_string()),
-            ),
-        };
-
-        Some(response)
+            Err(error) => error_message(None, &AppIpcError::new("invalid_json", error.to_string())),
+        })
     }
 
-    pub async fn dispatch(&self, method: &str, mut params: Value) -> Result<Value, AppIpcError> {
+    async fn handle_authenticated_message(
+        &self,
+        message: serde_json::Map<String, Value>,
+        role: LocalEndpointRole,
+    ) -> Value {
+        let request_id = match request_id_from(&message) {
+            Ok(id) => id,
+            Err(error) => return error_message(None, &error),
+        };
+        match request_from_message(&message) {
+            Ok((method, params)) => {
+                match self.dispatch_authenticated(&method, params, role).await {
+                    Ok(result) => response_message(&request_id, result),
+                    Err(error) => error_message(Some(&request_id), &error),
+                }
+            }
+            Err(error) => error_message(Some(&request_id), &error),
+        }
+    }
+
+    pub async fn dispatch(&self, method: &str, params: Value) -> Result<Value, AppIpcError> {
+        self.dispatch_authenticated(method, params, LocalEndpointRole::Client)
+            .await
+    }
+
+    async fn dispatch_authenticated(
+        &self,
+        method: &str,
+        mut params: Value,
+        role: LocalEndpointRole,
+    ) -> Result<Value, AppIpcError> {
         if let Some(owner) = self.personal_coordination_owner {
             if !PERSONAL_COORDINATION_METHODS.contains(&method) {
                 return Err(AppIpcError::new(
@@ -507,7 +527,7 @@ impl AppIpcServer {
                 ));
             }
             return if method == "executor.protocol.describe" {
-                Ok(self.protocol_description())
+                Ok(self.protocol_description().await)
             } else {
                 let handler = self.runtime_work_handler.as_ref().ok_or_else(|| {
                     AppIpcError::new(
@@ -543,7 +563,8 @@ impl AppIpcServer {
                     "Connection host must be an object",
                 ));
             }
-            params["dependencyReferences"] = json!(self.connection_provider_declarations.as_ref());
+            params["dependencyReferences"] =
+                json!(self.connection_provider_declarations.references());
         }
         if self.connection_read_only
             && matches!(
@@ -551,8 +572,7 @@ impl AppIpcServer {
                 "runtime.connections.mcp" | "runtime.connections.cli"
             )
         {
-            let grant =
-                connection_read_scope::grant(&self.connection_provider_declarations, &params)?;
+            let grant = self.connection_provider_declarations.grant(&params)?;
             let handler = self.runtime_work_handler.as_ref().ok_or_else(|| {
                 AppIpcError::new(
                     "runtime_unavailable",
@@ -586,7 +606,7 @@ impl AppIpcServer {
                 .update(params);
         }
         if method == "executor.protocol.describe" {
-            return Ok(self.protocol_description());
+            return Ok(self.protocol_description().await);
         }
 
         if method == "executor.health" {
@@ -601,11 +621,17 @@ impl AppIpcServer {
         }
 
         if method == "executor.codex_home.status" {
-            return serde_json::to_value(
+            let mut status = serde_json::to_value(
                 codex_home_migration_status()
                     .map_err(|error| AppIpcError::new("codex_home_status_failed", error))?,
             )
-            .map_err(|error| AppIpcError::new("serialization_failed", error.to_string()));
+            .map_err(|error| AppIpcError::new("serialization_failed", error.to_string()))?;
+            if let Some(handler) = &self.runtime_work_handler {
+                if let Some(readiness) = handler.codex_runtime_readiness().await {
+                    status["accountUsageReady"] = json!(readiness.account_usage_ready);
+                }
+            }
+            return Ok(status);
         }
 
         if method == "executor.codex_home.config.read" {
@@ -1008,13 +1034,63 @@ impl AppIpcServer {
             let runtime = TaskRuntime::new(store).map_err(task_runtime_error)?;
             let result = handle_task_runtime_request(&runtime, method, params).await?;
             if should_reconcile_after {
-                if let Some(handler) = &self.runtime_work_handler {
-                    handler.reconcile_bound_task_statuses().await;
+                if let (Some(handler), Some(device_id), Some(task_id)) = (
+                    &self.runtime_work_handler,
+                    result["device_id"].as_str(),
+                    result["task_id"].as_str(),
+                ) {
+                    handler.reconcile_new_task_binding(device_id, task_id).await;
                 }
             }
             return Ok(result);
         }
 
+        if matches!(
+            method,
+            "runtime.tasks.create_personal_scoped"
+                | "runtime.tasks.respond_personal_scoped"
+                | "runtime.tasks.transcript.portable_feed"
+                | "runtime.tasks.send_personal_scoped"
+                | "runtime.tasks.sync_account_scope"
+        ) {
+            if role != LocalEndpointRole::Owner || self.private_endpoint_scope().is_some() {
+                return Err(AppIpcError::new(
+                    "permission_denied",
+                    "Scoped task actions require the desktop owner connection",
+                ));
+            }
+            let handler = self.runtime_work_handler.as_ref().ok_or_else(|| {
+                AppIpcError::new(
+                    "runtime_unavailable",
+                    "Runtime work handler is not available",
+                )
+            })?;
+            return match method {
+                "runtime.tasks.create_personal_scoped" => {
+                    handler.create_personal_scoped_task(params).await
+                }
+                "runtime.tasks.respond_personal_scoped" => {
+                    handler.respond_personal_scoped_approval(params)
+                }
+                "runtime.tasks.send_personal_scoped" => handler.send_personal_scoped(params).await,
+                "runtime.tasks.sync_account_scope" => handler.sync_account_scope(params),
+                _ => handler.scoped_portable_feed(params),
+            };
+        }
+
+        if method == RESTORE_ACCOUNT_NATIVE {
+            return Err(AppIpcError::new(
+                "permission_denied",
+                "Native archive restore requires the desktop owner stream",
+            ));
+        }
+
+        if method == "runtime.tasks.project_snapshot" {
+            return Err(AppIpcError::new(
+                "permission_denied",
+                "A verified project-session route is required",
+            ));
+        }
         if method.starts_with("runtime.") {
             let Some(handler) = &self.runtime_work_handler else {
                 return Err(AppIpcError::new(
@@ -1082,7 +1158,7 @@ impl AppIpcServer {
         self.event_message("executor.ready", payload)
     }
 
-    fn protocol_description(&self) -> Value {
+    async fn protocol_description(&self) -> Value {
         let device_route_id = self
             .device_route_id
             .as_ref()
@@ -1112,6 +1188,12 @@ impl AppIpcServer {
                     .collect::<Vec<_>>(),
             },
         });
+        if let Some(handler) = &self.runtime_work_handler {
+            if let Some(readiness) = handler.codex_runtime_readiness().await {
+                description["runtime_features"]["codexAvailable"] =
+                    json!(readiness.binary_available);
+            }
+        }
         if let Some((capabilities, methods)) = self.private_endpoint_scope() {
             description["capabilities"] = json!(capabilities);
             description["renderer_methods"] = json!(methods);
@@ -1304,9 +1386,15 @@ impl AppIpcServer {
                 writer,
                 APP_IPC_BULK_WRITE_BUFFER_CAPACITY,
                 authentication.receive_events,
+                role,
             )
             .await
         };
+        if role == LocalEndpointRole::Owner {
+            if let Some(handler) = &self.runtime_work_handler {
+                handler.clear_sync_account_scope();
+            }
+        }
         if let Err(error) = result {
             if role != LocalEndpointRole::Owner {
                 return Err(error);
@@ -1342,8 +1430,14 @@ impl AppIpcServer {
         R: AsyncRead + Unpin + Send + 'static,
         W: AsyncWrite + Unpin + Send + 'static,
     {
-        self.serve_io_inner(reader, writer, bulk_write_buffer_capacity, true)
-            .await
+        self.serve_io_inner(
+            reader,
+            writer,
+            bulk_write_buffer_capacity,
+            true,
+            LocalEndpointRole::Client,
+        )
+        .await
     }
 
     async fn serve_io_inner<R, W>(
@@ -1352,6 +1446,7 @@ impl AppIpcServer {
         writer: W,
         bulk_write_buffer_capacity: usize,
         receive_events: bool,
+        role: LocalEndpointRole,
     ) -> Result<(), String>
     where
         R: AsyncRead + Unpin + Send + 'static,
@@ -1430,6 +1525,47 @@ impl AppIpcServer {
                         command_key,
                         admissible,
                     } = app_ipc_request_metadata(&request_line);
+                    let mut scoped_send_message = None;
+                    let mut scoped_native_restore = None;
+                    if role == LocalEndpointRole::Owner && admissible
+                        && request_id.is_some() && self.private_endpoint_scope().is_none()
+                    {
+                        match method.as_deref() {
+                            Some("runtime.tasks.sync_account_scope") => {
+                                // Invalidation must be ordered with respect to accepted send frames.
+                                if let Some(response) = self.handle_authenticated_line(&request_line, role).await {
+                                    response_tx.send(serde_json::to_vec(&response)).await
+                                        .map_err(|error| format!("failed to acknowledge scope update: {error}"))?;
+                                }
+                                continue;
+                            }
+                            Some("runtime.tasks.send_personal_scoped") => {
+                                if let Ok(Value::Object(mut message)) = serde_json::from_str::<Value>(&request_line) {
+                                    if let Some(params) = message.get_mut("params").filter(|value| value.is_object()) {
+                                        let generation = self.runtime_work_handler.as_ref()
+                                            .and_then(|handler| handler.capture_portable_send_scope(params));
+                                        params["verifiedScopeGeneration"] = json!(generation);
+                                        scoped_send_message = Some(message);
+                                    }
+                                }
+                            }
+                            Some(RESTORE_ACCOUNT_NATIVE) if !self.connection_read_only
+                                && self.personal_coordination_owner.is_none() => {
+                                if let Ok(Value::Object(message)) = serde_json::from_str::<Value>(&request_line) {
+                                    if let (Ok(id), Ok((_, Value::Object(mut params)))) =
+                                        (request_id_from(&message), request_from_message(&message))
+                                    {
+                                        params.remove("verifiedScopeGeneration");
+                                        let params = Value::Object(params);
+                                        let proof = self.runtime_work_handler.as_ref()
+                                            .and_then(|handler| handler.capture_native_restore_scope(&params));
+                                        scoped_native_restore = Some((id, params, proof));
+                                    }
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
                     if matches!(command_key.as_deref(), Some("home_dir" | "ls_dirs")) {
                         log_app_ipc_request(
                             "app IPC request received",
@@ -1521,12 +1657,28 @@ impl AppIpcServer {
                                     }
                                 }
                                 admitted_ms = Some(started_at.elapsed().as_millis());
-                                if let Some(id) = request_id.as_ref().filter(|_| git_read) {
+                                if let Some((id, params, proof)) = scoped_native_restore {
+                                    let result = match (server.runtime_work_handler.as_ref(), proof) {
+                                        (Some(handler), Some(generation)) => {
+                                            handler.restore_native_account_archive(params, generation).await
+                                        }
+                                        _ => Err(AppIpcError::new(
+                                            "sync_account_changed",
+                                            "Wework sync account changed",
+                                        )),
+                                    };
+                                    Some(match result {
+                                        Ok(result) => response_message(&id, result),
+                                        Err(error) => error_message(Some(&id), &error),
+                                    })
+                                } else if let Some(message) = scoped_send_message {
+                                    Some(server.handle_authenticated_message(message, role).await)
+                                } else if let Some(id) = request_id.as_ref().filter(|_| git_read) {
                                     crate::runtime_work::git_connections::GIT_READ_REQUEST_ID
-                                        .scope(id.clone(), server.handle_request_line(&request_line))
+                                        .scope(id.clone(), server.handle_authenticated_line(&request_line, role))
                                         .await
                                 } else {
-                                    server.handle_request_line(&request_line).await
+                                    server.handle_authenticated_line(&request_line, role).await
                                 }
                             } => response,
                         };
@@ -2896,6 +3048,7 @@ async fn handle_task_runtime_request(
         }
         "executions.list" => {
             let project_id = required_task_string(&params, "project_id")?;
+            let issue_id = params.get("loop_item_id").and_then(Value::as_str);
             let agent_id = params.get("agent_id").and_then(Value::as_str);
             let status = params.get("status").and_then(Value::as_str);
             let include_terminal = params
@@ -2904,7 +3057,7 @@ async fn handle_task_runtime_request(
                 .unwrap_or(false);
             serialize_task_value(
                 runtime
-                    .list_executions(project_id, agent_id, status, include_terminal)
+                    .list_executions(project_id, issue_id, agent_id, status, include_terminal)
                     .map_err(task_runtime_error)?,
             )
         }
@@ -3861,7 +4014,13 @@ fn local_app_command(command_key: &str) -> Option<LocalAppCommandDefinition> {
         )),
         "git_github_pull_request_view" => Some(command_definition(
             "gh pr view --json <status-fields> <url>",
-            &["gh", "pr", "view", "--json", "number,url,title,state,isDraft,statusCheckRollup,mergeable,mergeStateStatus,mergedAt,updatedAt,headRefOid"],
+            &[
+                "gh",
+                "pr",
+                "view",
+                "--json",
+                "number,url,title,state,isDraft,statusCheckRollup,mergeable,mergeStateStatus,mergedAt,updatedAt,headRefOid",
+            ],
             Some(PostProcessor::Json),
         )),
         "git_gitlab_merge_request_view" => Some(command_definition(
@@ -4258,6 +4417,166 @@ mod tests {
         APP_IPC_RENDERER_METHODS, APP_IPC_REQUEST_TIMEOUT_SECONDS,
     };
     use crate::runtime_work::CONTEXT_COMPACTION_ACTION_BUDGET_SECONDS;
+
+    #[tokio::test]
+    async fn scoped_personal_admission_requires_authenticated_owner() {
+        for (auth_token, expected) in [
+            ("client", "permission_denied"),
+            ("owner", "runtime_unavailable"),
+        ] {
+            let (server_stream, client) = duplex(8192);
+            let server = tokio::spawn(async move {
+                AppIpcServer::new()
+                    .serve_authenticated_stream(server_stream, "client", "owner")
+                    .await
+                    .unwrap()
+            });
+            let (read, mut write) = split(client);
+            let mut reader = BufReader::new(read);
+            let hello = json!({"type":"authenticate","protocol_version":1,"token":auth_token});
+            write
+                .write_all(format!("{hello}\n").as_bytes())
+                .await
+                .unwrap();
+            let mut line = String::new();
+            reader.read_line(&mut line).await.unwrap();
+            assert_eq!(serde_json::from_str::<Value>(&line).unwrap()["ok"], true);
+            reader.read_line(&mut String::new()).await.unwrap();
+            for method in [
+                "runtime.tasks.create_personal_scoped",
+                "runtime.tasks.respond_personal_scoped",
+                "runtime.tasks.transcript.portable_feed",
+                "runtime.tasks.send_personal_scoped",
+                "runtime.tasks.sync_account_scope",
+            ] {
+                let request = json!({"type":"request","id":"test","method":method,"params":{}});
+                write
+                    .write_all(format!("{request}\n").as_bytes())
+                    .await
+                    .unwrap();
+                line.clear();
+                reader.read_line(&mut line).await.unwrap();
+                assert_eq!(
+                    serde_json::from_str::<Value>(&line).unwrap()["error"]["code"],
+                    expected
+                );
+            }
+            drop(write);
+            drop(reader);
+            server.await.unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn native_account_restore_uses_generation_from_authenticated_owner_stream() {
+        use wegent_execution_contracts::ipc::{AppIpcError, BoxFuture, RuntimeWorkHandler};
+
+        struct ScopedRestoreHandler;
+        impl RuntimeWorkHandler for ScopedRestoreHandler {
+            fn handle_runtime_rpc<'a>(
+                &'a self,
+                _data: Value,
+            ) -> BoxFuture<'a, Result<Value, AppIpcError>> {
+                panic!("Account restore must never use generic dispatch");
+            }
+
+            fn capture_native_restore_scope(&self, payload: &Value) -> Option<String> {
+                (payload["accountScope"] == "active").then(|| "server-generation".to_owned())
+            }
+
+            fn restore_native_account_archive(
+                &self,
+                payload: Value,
+                generation: String,
+            ) -> BoxFuture<'_, Result<Value, AppIpcError>> {
+                Box::pin(async move {
+                    assert!(payload.get("verifiedScopeGeneration").is_none());
+                    assert_eq!(generation, "server-generation");
+                    Ok(json!({"taskId": "restored"}))
+                })
+            }
+        }
+
+        let method = super::RESTORE_ACCOUNT_NATIVE;
+        let server = AppIpcServer::new().with_runtime_work_handler(ScopedRestoreHandler);
+        let direct = server
+            .dispatch_authenticated(
+                method,
+                json!({"accountScope": "active"}),
+                super::LocalEndpointRole::Owner,
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(direct.code, "permission_denied");
+
+        for (token, scope, error) in [
+            ("client", "active", Some("permission_denied")),
+            ("owner", "different", Some("sync_account_changed")),
+            ("owner", "active", None),
+        ] {
+            let (stream, client) = duplex(8192);
+            let server = server.clone();
+            let served = tokio::spawn(async move {
+                server
+                    .serve_authenticated_stream(stream, "client", "owner")
+                    .await
+                    .unwrap();
+            });
+            let (read, mut write) = split(client);
+            let mut reader = BufReader::new(read);
+            let hello = json!({"type": "authenticate", "protocol_version": 1, "token": token});
+            write
+                .write_all(format!("{hello}\n").as_bytes())
+                .await
+                .unwrap();
+            let mut line = String::new();
+            reader.read_line(&mut line).await.unwrap();
+            assert_eq!(serde_json::from_str::<Value>(&line).unwrap()["ok"], true);
+            reader.read_line(&mut String::new()).await.unwrap();
+
+            let request = json!({
+                "type": "request",
+                "id": "restore",
+                "method": method,
+                "params": {"accountScope": scope, "verifiedScopeGeneration": "forged"},
+            });
+            write
+                .write_all(format!("{request}\n").as_bytes())
+                .await
+                .unwrap();
+            line.clear();
+            reader.read_line(&mut line).await.unwrap();
+            let response = serde_json::from_str::<Value>(&line).unwrap();
+            assert_eq!(response["id"], "restore");
+            if let Some(error) = error {
+                assert_eq!(response["error"]["code"], error);
+            } else {
+                assert_eq!(response["result"]["taskId"], "restored");
+            }
+            drop(write);
+            drop(reader);
+            served.await.unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn local_project_snapshot_cannot_supply_a_backend_grant() {
+        let server = AppIpcServer::new();
+        for role in [
+            super::LocalEndpointRole::Client,
+            super::LocalEndpointRole::Owner,
+        ] {
+            let error = server
+                .dispatch_authenticated(
+                    "runtime.tasks.project_snapshot",
+                    json!({"taskId": "canonical", "appTaskAccessScope": "project-session"}),
+                    role,
+                )
+                .await
+                .unwrap_err();
+            assert_eq!(error.code, "permission_denied");
+        }
+    }
 
     #[test]
     fn native_plugin_sessions_are_not_renderer_capabilities() {

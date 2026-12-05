@@ -110,15 +110,18 @@ export function projectRuntimePaneTranscript(
 export function transcriptRangeFromPage(
   transcript: RuntimePaneTranscript,
 ): LoadedTranscriptRange[] {
-  const indexedRange = transcriptRangeFromMessageIndexes(transcript.messages);
+  const pageStart =
+    numericValue(transcript.rangeStart) ?? cursorOffset(transcript.beforeCursor);
+  const pageEnd =
+    numericValue(transcript.rangeEnd) ?? cursorOffset(transcript.afterCursor);
+  const indexedRange =
+    pageStart === null || pageEnd === null
+      ? transcriptRangeFromMessageIndexes(transcript.messages)
+      : null;
   const rangeStart =
-    numericValue(transcript.rangeStart) ??
-    cursorOffset(transcript.beforeCursor) ??
-    indexedRange?.start ??
-    (transcript.hasMoreBefore ? null : 0);
+    pageStart ?? indexedRange?.start ?? (transcript.hasMoreBefore ? null : 0);
   const rangeEnd =
-    numericValue(transcript.rangeEnd) ??
-    cursorOffset(transcript.afterCursor) ??
+    pageEnd ??
     indexedRange?.end ??
     (rangeStart === null ? null : rangeStart + transcript.messages.length);
 
@@ -130,19 +133,15 @@ export function transcriptRangeFromPage(
 export function transcriptRangeFromMessageIndexes(
   messages: WorkbenchMessage[],
 ): LoadedTranscriptRange | null {
-  const indexes = messages
-    .map((message) =>
-      typeof message.runtimeMessageIndex === "number" &&
-      Number.isFinite(message.runtimeMessageIndex)
-        ? message.runtimeMessageIndex
-        : null,
-    )
-    .filter((index): index is number => index !== null);
-  if (indexes.length === 0) return null;
-  return {
-    start: Math.min(...indexes),
-    end: Math.max(...indexes) + 1,
-  };
+  let start = Number.POSITIVE_INFINITY;
+  let end = Number.NEGATIVE_INFINITY;
+  for (const message of messages) {
+    const index = numericValue(message.runtimeMessageIndex);
+    if (index === null) continue;
+    start = Math.min(start, index);
+    end = Math.max(end, index);
+  }
+  return Number.isFinite(start) ? { start, end: end + 1 } : null;
 }
 
 export function mergeTranscriptRanges(

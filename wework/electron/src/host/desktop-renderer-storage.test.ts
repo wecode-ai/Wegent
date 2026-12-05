@@ -1,4 +1,4 @@
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, expect, test, vi } from 'vitest'
@@ -61,6 +61,38 @@ test('unrelated storage changes do not create runtime instances', async () => {
   await current.storage.update({ clear: false, changes: { appearance: 'light' } })
   expect(current.python).not.toHaveBeenCalled()
   expect(current.development).not.toHaveBeenCalled()
+})
+
+test('invalidates continuation proof before persisting a different cloud account', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'desktop-cloud-scope-'))
+  directories.push(directory)
+  const changed = vi.fn(async () => {
+    const raw = await readFile(join(directory, 'renderer-local-storage.json'), 'utf8')
+    expect(JSON.parse(JSON.parse(raw).entries['wework.cloudConnection']).user.id).toBe(1)
+  })
+  const storage = createDesktopRendererStorage(directory, {
+    enabled: false,
+    isShuttingDown: () => false,
+    python: () => null,
+    development: () => null,
+    invalidatePortableAccount: changed,
+  })
+  await storage.initialize({ 'wework.cloudConnection': connection })
+  await storage.update({
+    clear: false,
+    changes: {
+      'wework.cloudConnection': JSON.stringify({ ...JSON.parse(connection), tokenExpiresAt: 2 }),
+    },
+  })
+  expect(changed).not.toHaveBeenCalled()
+  await storage.update({
+    clear: false,
+    changes: {
+      'wework.cloudConnection': JSON.stringify({ ...JSON.parse(connection), user: { id: 2 } }),
+    },
+  })
+  expect(changed).toHaveBeenCalledOnce()
+  expect(JSON.parse((await storage.read())['wework.cloudConnection']).user.id).toBe(2)
 })
 test('parent failure cannot block child recovery or reject the committed storage write', async () => {
   const current = await fixture()

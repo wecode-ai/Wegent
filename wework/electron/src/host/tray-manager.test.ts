@@ -262,13 +262,14 @@ describe('ElectronTrayManager', () => {
         running: [{ id: 'task-1', title: 'Task', projectName: 'Project' }],
       })
     )
+    manager.create()
     manager.setNativeStatus({
       usageTitle: '5h 80%\n7d 60%',
       usageTooltip: '1 个任务运行中',
       runningCount: 1,
       showRunningStatus: true,
     })
-    manager.create()
+    expect(tray.setContextMenu).toHaveBeenCalledTimes(1)
 
     expect(manager.snapshot()).toMatchObject({
       title: '5h 80%\n7d 60%',

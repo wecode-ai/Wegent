@@ -1,8 +1,7 @@
 import { modelApplicationContextText } from './application-context-model.mjs'
 import assert from 'node:assert/strict'
 import { issueCommentFormSelector } from './issue-comment-selectors.mjs'
-import { readFile } from 'node:fs/promises'
-import { join } from 'node:path'
+import { readPersistedRuntimeWorkTask } from './runtime-task-evidence.mjs'
 import { createRequire } from 'node:module'
 import { CLOUD_PUBLIC_MODEL_NAME } from './shared.mjs'
 import { waitForValue } from './workspace-agent-setup.mjs'
@@ -136,7 +135,8 @@ async function readPersistedExecutions(
   taskId,
   prompts,
   timeoutMs,
-  expectedStatus = null
+  expectedStatus = null,
+  expectedPublicReply = null
 ) {
   const { io } = createRequire(
     new URL('../../../../packages/chat-core/package.json', import.meta.url)
@@ -183,7 +183,10 @@ async function readPersistedExecutions(
             message &&
             (expectedStatus === 'failed' || message.runtimeAddress?.taskId) &&
             (!expectedStatus ||
-              (message.status === expectedStatus && message.metadata.run_status === expectedStatus))
+              (message.status === expectedStatus &&
+                message.metadata.run_status === expectedStatus)) &&
+            (!expectedPublicReply ||
+              message.metadata.public_execution_reply === expectedPublicReply)
         )
       )
         return runs
@@ -199,7 +202,7 @@ async function readPersistedExecutions(
           `SELECT id, executor_owner_user_id, assigner_user_id, execution_environment,
                   execution_device_id, runtime_device_id, dispatch_device_id, next_dispatch_at,
                   status, error_message, observed_state, sync_state
-           FROM loop_item_executions WHERE loop_item_id = ? ORDER BY id`,
+           FROM loop_item_executions WHERE loop_item_id = %s ORDER BY id`,
           [taskId]
         ).catch(error => ({ error: String(error) }))
       : null
@@ -226,7 +229,10 @@ async function readPersistedExecutions(
         })),
       })
     )
-    assert.fail(`A fresh client could not read persisted executions for ${prompts.join(', ')}`)
+    const expected = expectedPublicReply ? ` with public reply ${expectedPublicReply}` : ''
+    assert.fail(
+      `A fresh client could not read persisted executions for ${prompts.join(', ')}${expected}`
+    )
   } finally {
     socket.disconnect()
   }
@@ -435,14 +441,12 @@ export function createBoardReplyModelRegression({
           uiTimeoutMs
         )
 
-        const readTask = async taskId => {
-          const index = JSON.parse(
-            await readFile(join(executorHome, 'runtime-work', 'index.json'), 'utf8')
-          )
-          return Object.values(index.tasks).find(task => task.local_task_id === taskId)
-        }
-        const original = await readTask(initialRun.runtimeAddress.taskId)
+        const original = readPersistedRuntimeWorkTask(
+          executorHome,
+          initialRun.runtimeAddress.taskId
+        )
         assert.ok(original, 'The board comment did not create a persisted runtime task')
+        assert.equal(original.local_task_id, initialRun.runtimeAddress.taskId)
         assert.equal(original.runtime_handle.origin.loopItemId, issue.id)
         const selection = original.runtime_handle.modelSelection
         assert.equal(selection.modelName, CLOUD_PUBLIC_MODEL_NAME)
@@ -466,8 +470,9 @@ export function createBoardReplyModelRegression({
         await control.command('waitFor', `${initialBadge}[data-status="succeeded"]`, {
           timeoutMs: uiTimeoutMs,
         })
-        const continued = await readTask(original.local_task_id)
+        const continued = readPersistedRuntimeWorkTask(executorHome, original.local_task_id)
         assert.ok(continued, 'The original board runtime task disappeared after replying')
+        assert.equal(continued.local_task_id, original.local_task_id)
         assert.equal(continued.thread_id, original.thread_id)
         assert.deepEqual(continued.runtime_handle.modelSelection, selection)
         assert.equal(upstreamModels.get(INITIAL), PUBLIC_MODEL_ID)
@@ -489,18 +494,32 @@ export function createBoardReplyModelRegression({
           issue.id,
           [MEMBER_REPLY],
           uiTimeoutMs,
-          'completed'
+          'completed',
+          `${MEMBER_REPLY}_DONE`
         )
         assert.deepEqual(memberRun.runtimeAddress, initialRun.runtimeAddress)
-        const transcript = await requestJson(memberCloud, '/api/runtime-work/transcript', {
+        const transcriptPath = '/api/runtime-work/transcript'
+        const transcriptRequest = {
           method: 'POST',
           body: JSON.stringify({
             ...memberRun.runtimeAddress,
             projectSession: { projectId: String(cloud.projectId), issueId: issue.id },
           }),
+        }
+        const denied = await fetch(`${memberCloud.backendUrl}${transcriptPath}`, {
+          ...transcriptRequest,
+          headers: {
+            Authorization: `Bearer ${memberCloud.authToken}`,
+            'Content-Type': 'application/json',
+          },
         })
+        assert.equal(denied.status, 404, 'An Issue member must not read the owner’s native history')
+        const transcript = await requestJson(cloud, transcriptPath, transcriptRequest)
         assert.equal(transcript.taskId, initialRun.runtimeAddress.taskId)
-        assert.ok(transcript.turns.length > 0, 'A member must read the admin-owned session history')
+        assert.ok(
+          JSON.stringify(transcript.turns).includes(`${MEMBER_REPLY}_DONE`),
+          'The owner’s original native history must contain the continued reply'
+        )
         assert.equal(upstreamModels.get(MEMBER_REPLY), PUBLIC_MODEL_ID)
       } finally {
         active = false

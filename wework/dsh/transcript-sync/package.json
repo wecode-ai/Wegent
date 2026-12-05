@@ -27,7 +27,9 @@
     "client.js",
     "cordis.patch.yml",
     "index.js",
-    "outbox.js"
+    "outbox.js",
+    "portable-segment.js",
+    "portable-upload.js"
   ],
   "peerDependencies": {
     "@deepseek-ai/cordis": "~4.0.4",

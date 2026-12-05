@@ -130,6 +130,31 @@ fn the_final_text_prefers_the_runtime_value() {
     assert_eq!(final_text(&payload), None);
 }
 
+#[test]
+fn completed_response_reads_assistant_output_and_preserves_an_explicit_empty_reply() {
+    let mut payload = json!({
+        "event":"response.completed",
+        "data":{"type":"response.completed","response":{
+            "status":"completed",
+            "output":[
+                {"type":"reasoning","content":[{"type":"output_text","text":"hidden"}]},
+                {"type":"message","role":"user","content":[{"type":"output_text","text":"input"}]},
+                {"type":"message","role":"assistant","content":[
+                    {"type":"output_text","text":"Verified "},
+                    {"type":"output_text","text":"the original Issue."},
+                    {"type":"input_text","text":"excluded"}
+                ]}
+            ]
+        }}
+    });
+    assert_eq!(
+        final_text(&payload).as_deref(),
+        Some("Verified the original Issue.")
+    );
+    payload["data"]["response"]["output"][2]["content"] = json!([{"type":"output_text","text":""}]);
+    assert_eq!(final_text(&payload).as_deref(), Some(""));
+}
+
 /// A transaction that records every read's collapsed SQL and argument count.
 #[derive(Clone, Default)]
 struct RecordingTransaction {
@@ -217,6 +242,19 @@ fn runtime_identity(payload: Value) -> RuntimeIdentity<'static> {
         runtime_task_id: "runtime-958444342".to_owned(),
         payload,
     }
+}
+
+#[test]
+fn runtime_event_uses_the_source_turn_scope_for_private_discussions() {
+    assert!(
+        runtime_identity(json!({"conversationContext": "private_discussion"}))
+            .is_private_discussion()
+    );
+    assert!(
+        !runtime_identity(json!({"data": {"conversationContext": "private_discussion"}}))
+            .is_private_discussion()
+    );
+    assert!(!runtime_identity(json!({})).is_private_discussion());
 }
 
 #[tokio::test]
@@ -1010,4 +1048,144 @@ fn only_manager_cancellation_propagates_to_its_dispatch() {
             expected
         );
     }
+}
+
+#[tokio::test]
+async fn only_the_exact_admitted_comment_completion_creates_a_public_reply() {
+    let mut execution = execution_row(
+        Some("runtime-1"),
+        r#"{"origin_context":{"comment_trigger_message_id":"trigger-1"}}"#,
+    );
+    execution.status = Some("completed".to_owned());
+    execution.execution_scope = Some("comment:trigger-1".to_owned());
+    let valid_event = json!({
+        "subtaskId": "runtime-1-execution-41",
+        "clientUserMessageId": "trigger-1",
+        "data": {"response": {"output": [{
+            "type": "message", "role": "assistant",
+            "content": [{"type": "output_text", "text": "public answer"}]
+        }]}}
+    });
+    for (pointer, replacement) in [
+        ("", Value::Null),
+        ("/subtaskId", json!("runtime-1-execution-40")),
+        ("/clientUserMessageId", json!("trigger-2")),
+        ("/conversationContext", json!("private_discussion")),
+        ("/data", json!({})),
+    ] {
+        let mut payload = valid_event.clone();
+        if pointer == "/conversationContext" {
+            payload["conversationContext"] = replacement;
+        } else if !pointer.is_empty() {
+            *payload.pointer_mut(pointer).unwrap() = replacement;
+        }
+        let identity = RuntimeIdentity {
+            event_name: "response.completed",
+            runtime_task_id: "runtime-1".to_owned(),
+            payload: &payload,
+        };
+        let mut message = completed_message(
+            json!({"execution_id": 41}),
+            "completed",
+            "trigger-1",
+            "project-1",
+            "issue-1",
+        );
+        message.runtime_device_id = "app-record-267161".to_owned();
+        let mut projected = Projected {
+            message: projected_view(&message),
+            delta: false,
+            terminal_activity: Some((Box::new(message), true)),
+        };
+        let mut tx = RecordingTransaction {
+            queries: Arc::default(),
+            record_writes: true,
+        };
+        public_reply::record(
+            &mut tx,
+            3,
+            "app-record-267161",
+            &execution,
+            &identity,
+            &mut projected,
+        )
+        .await
+        .unwrap();
+        let message = projected.terminal_activity.as_ref().unwrap().0.as_ref();
+        assert_eq!(
+            public_reply::is_public_completion(
+                3,
+                "app-record-267161",
+                &execution,
+                &identity,
+                message,
+            ),
+            pointer.is_empty() || pointer == "/data",
+            "{pointer}",
+        );
+        // Missing current Issue access prevents publication even for the exact turn.
+        assert_eq!(
+            tx.queries().len(),
+            usize::from(pointer.is_empty()),
+            "{pointer}"
+        );
+        assert!(projected.message["metadata"]["public_execution_reply"].is_null());
+    }
+    let mut native_message = completed_message(
+        json!({"execution_id": 41, "runtime_turn_id": "native-turn"}),
+        "completed",
+        "trigger-1",
+        "project-1",
+        "issue-1",
+    );
+    native_message.runtime_device_id = "app-record-267161".to_owned();
+    for (native_turn, request_turn, accepted) in [
+        ("native-turn", "runtime-1-execution-41", true),
+        ("native-turn", "runtime-1-execution-40", false),
+        ("unbound-turn", "runtime-1-execution-41", false),
+    ] {
+        let payload = json!({
+            "subtaskId": "native-turn",
+            "clientUserMessageId": "trigger-1",
+            "data": {"turnId": native_turn, "requestTurnId": request_turn}
+        });
+        let identity = RuntimeIdentity {
+            event_name: "response.completed",
+            runtime_task_id: "runtime-1".to_owned(),
+            payload: &payload,
+        };
+        assert_eq!(
+            public_reply::is_public_completion(
+                3,
+                "app-record-267161",
+                &execution,
+                &identity,
+                &native_message,
+            ),
+            accepted,
+        );
+    }
+}
+
+#[test]
+fn a_public_execution_reply_requires_a_fresh_issue_read() {
+    use wegent_project_coordination::project_chat_message::{
+        shared_message_payload, shared_metadata,
+    };
+
+    let source = json!({
+        "type": "text",
+        "content": "general activity text",
+        "traceRef": "opaque trace",
+        "metadata": {"public_execution_reply": "verified reply"},
+    });
+    assert_eq!(
+        shared_metadata(&source["metadata"], false).get("public_execution_reply"),
+        Some(&json!("verified reply")),
+    );
+    let room_event = shared_message_payload(&source);
+    assert_eq!(room_event["content"], "");
+    assert!(room_event["metadata"]["public_execution_reply"].is_null());
+    assert_eq!(room_event["traceRef"], "opaque trace");
+    assert_eq!(room_event["traceState"], "restricted");
 }

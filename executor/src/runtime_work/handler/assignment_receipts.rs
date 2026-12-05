@@ -252,7 +252,6 @@ impl RuntimeWorkRpcHandler {
     }
 
     pub(super) async fn flush_assignment_receipts(&self) -> Result<(), AppIpcError> {
-        self.queue_assignment_runtime_states()?;
         self.flush_assignment_receipts_at(chrono::Utc::now()).await
     }
 
@@ -264,37 +263,23 @@ impl RuntimeWorkRpcHandler {
         let _guard = gate.lock().await;
         let store = LocalTaskStore::open(self.task_store_path.as_ref()).map_err(settings_error)?;
         // Authorization can recover; retain failures for 30 days instead of guessing from 403/404.
+        let cutoff = (now - chrono::Duration::days(30)).to_rfc3339();
         store
-            .expire_assignment_receipts(&(now - chrono::Duration::days(30)).to_rfc3339())
+            .expire_assignment_receipts(&cutoff)
             .map_err(settings_error)?;
+        let Some(connection) = self.backend_connection_snapshot()? else {
+            return Ok(());
+        };
+        let Ok(owner) = Self::connected_runtime_user(&connection).await else {
+            return Ok(());
+        };
+        self.queue_assignment_runtime_states(&connection.backend_url, owner, &store)?;
         for (id, receipt) in store
-            .pending_assignment_receipts()
+            .due_assignment_receipts(&connection.backend_url, owner, &now.to_rfc3339(), &cutoff)
             .map_err(settings_error)?
         {
-            if receipt["nextAttemptAt"]
-                .as_str()
-                .and_then(|value| chrono::DateTime::parse_from_rfc3339(value).ok())
-                .is_some_and(|retry_at| retry_at > now)
-            {
-                continue;
-            }
-            let Some(connection) = self.backend_connection_snapshot()? else {
-                self.log_stand_in_receipt(&receipt, "cloud_unavailable", json!({}));
-                continue;
-            };
-            if receipt["backendUrl"].as_str() != Some(connection.backend_url.as_str()) {
-                self.log_stand_in_receipt(&receipt, "backend_changed", json!({}));
-                continue;
-            }
-            // Match the recipient against the same connection used for the write.
-            let Ok(owner) = Self::connected_runtime_user(&connection).await else {
-                self.log_stand_in_receipt(&receipt, "identity_verification_failed", json!({}));
-                defer_receipt(&store, &id, &receipt, now)?;
-                continue;
-            };
-            if receipt["userId"].as_i64() != Some(owner) {
-                self.log_stand_in_receipt(&receipt, "account_changed", json!({}));
-                continue;
+            if self.backend_connection_snapshot()?.as_ref() != Some(&connection) {
+                break;
             }
             let path = format!(
                 "/v1/loop-items/{}/assignments/{}/receipt",

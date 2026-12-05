@@ -1,6 +1,7 @@
 //! Platform process creation, output collection, and child-tree lifetime primitives.
 
 pub mod line_reader;
+pub mod macos_readonly;
 
 #[cfg(windows)]
 use std::{env, path::Path};
@@ -118,6 +119,281 @@ impl ProcessTreeGuard {
 impl Drop for ProcessTreeGuard {
     fn drop(&mut self) {
         self.terminate();
+    }
+}
+
+/// Owns a foreground child and terminates its group when the owner is cancelled.
+pub struct GroupedChild {
+    child: std::sync::Arc<tokio::process::Child>,
+    tree: ProcessTreeGuard,
+    #[cfg(unix)]
+    exit_wait: Option<tokio::task::JoinHandle<std::io::Result<bool>>>,
+}
+
+impl GroupedChild {
+    pub fn spawn(command: &mut Command) -> std::io::Result<Self> {
+        command.kill_on_drop(true);
+        #[cfg(unix)]
+        command.process_group(0);
+        let mut tree = ProcessTreeGuard::prepare_child(command)?;
+        let child = command.spawn()?;
+        tree.attach_child(&child)?;
+        Ok(Self {
+            child: std::sync::Arc::new(child),
+            tree,
+            #[cfg(unix)]
+            exit_wait: None,
+        })
+    }
+
+    pub fn take_stdin(&mut self) -> Option<tokio::process::ChildStdin> {
+        std::sync::Arc::get_mut(&mut self.child)?.stdin.take()
+    }
+
+    pub fn take_stdout(&mut self) -> Option<tokio::process::ChildStdout> {
+        std::sync::Arc::get_mut(&mut self.child)?.stdout.take()
+    }
+
+    pub fn take_stderr(&mut self) -> Option<tokio::process::ChildStderr> {
+        std::sync::Arc::get_mut(&mut self.child)?.stderr.take()
+    }
+
+    /// Drain the pipes before calling this so cancellation still owns the Unix group.
+    pub async fn wait(&mut self) -> std::io::Result<std::process::ExitStatus> {
+        self.wait_owned(false).await
+    }
+
+    /// Wait for the command and close the remaining descendants of a foreground service.
+    pub async fn wait_and_terminate_group(&mut self) -> std::io::Result<std::process::ExitStatus> {
+        self.wait_owned(true).await
+    }
+
+    async fn wait_owned(&mut self, cleanup: bool) -> std::io::Result<std::process::ExitStatus> {
+        #[cfg(unix)]
+        if let Some(pid) = self.child.id() {
+            if !self.wait_for_child_exit(pid).await? || cleanup {
+                self.terminate_group();
+            }
+        }
+        let status = std::sync::Arc::get_mut(&mut self.child)
+            .expect("the exit observer releases its ownership before reaping")
+            .wait()
+            .await?;
+        if cleanup {
+            self.tree.terminate();
+        } else if status.success() {
+            self.tree.disarm()?;
+        }
+        Ok(status)
+    }
+
+    #[cfg(unix)]
+    async fn wait_for_child_exit(&mut self, pid: u32) -> std::io::Result<bool> {
+        if self.exit_wait.is_none() {
+            if let Some(success) = child_exit_success(pid, libc::WNOHANG)? {
+                return Ok(success);
+            }
+            let child = self.child.clone();
+            self.exit_wait = Some(tokio::task::spawn_blocking(move || {
+                let status = child_exit_success(pid, 0);
+                // Keep the PID reserved even if cancellation precedes this worker.
+                drop(child);
+                status?.ok_or_else(|| std::io::Error::other("child did not report an exit status"))
+            }));
+        }
+        let result = self
+            .exit_wait
+            .as_mut()
+            .expect("exit observer started")
+            .await;
+        self.exit_wait = None;
+        result.map_err(std::io::Error::other)?
+    }
+
+    #[cfg(unix)]
+    fn terminate_group(&self) {
+        if let Some(pid) = self
+            .child
+            .id()
+            .filter(|pid| child_exit_success(*pid, libc::WNOHANG).is_ok())
+        {
+            // We are the only waiter. Even an exited child keeps its PID until
+            // wait reaps it, so this group ID cannot have been recycled here.
+            unsafe { libc::kill(-(pid as libc::pid_t), libc::SIGKILL) };
+        }
+    }
+}
+
+impl Drop for GroupedChild {
+    fn drop(&mut self) {
+        #[cfg(unix)]
+        self.terminate_group();
+        #[cfg(unix)]
+        if let Some(wait) = &self.exit_wait {
+            // Abort only affects workers still queued. A running wait observes the kill.
+            wait.abort();
+        }
+        self.tree.terminate();
+    }
+}
+
+#[cfg(unix)]
+fn child_exit_success(pid: u32, options: libc::c_int) -> std::io::Result<Option<bool>> {
+    loop {
+        // WNOWAIT leaves the owned leader unreaped while its group is signalled.
+        let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+        let result = unsafe {
+            libc::waitid(
+                libc::P_PID,
+                pid as libc::id_t,
+                &mut info,
+                libc::WEXITED | libc::WNOWAIT | options,
+            )
+        };
+        if result == 0 {
+            return Ok((unsafe { info.si_pid() } != 0)
+                .then(|| info.si_code == libc::CLD_EXITED && unsafe { info.si_status() } == 0));
+        }
+        let error = std::io::Error::last_os_error();
+        if error.kind() != std::io::ErrorKind::Interrupted {
+            return Err(error);
+        }
+    }
+}
+
+#[cfg(all(test, unix))]
+mod grouped_child_tests {
+    use super::*;
+    use std::{future::Future, task::Poll};
+    use tokio::io::AsyncReadExt;
+
+    #[test]
+    fn cancelling_a_pending_exit_wait_releases_the_blocking_worker() {
+        let (finished, result) = std::sync::mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap()
+                .block_on(async move {
+                    let mut command = Command::new("/bin/sh");
+                    command.args(["-c", "read value"]).stdin(Stdio::piped());
+                    let mut child = GroupedChild::spawn(&mut command).unwrap();
+                    let stdin = child.take_stdin().unwrap();
+                    {
+                        let mut wait = std::pin::pin!(child.wait());
+                        assert!(
+                            std::future::poll_fn(|cx| {
+                                Poll::Ready(wait.as_mut().poll(cx).is_pending())
+                            })
+                            .await
+                        );
+                    }
+                    let wait = child.exit_wait.take().unwrap();
+                    drop(child);
+                    finished.send(wait.await.unwrap().unwrap()).unwrap();
+                    drop(stdin);
+                });
+        });
+        assert!(!result
+            .recv_timeout(std::time::Duration::from_secs(3))
+            .unwrap());
+        worker.join().unwrap();
+    }
+
+    #[test]
+    fn terminating_wait_closes_pipes_left_open_by_descendants() {
+        let (finished, result) = std::sync::mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap()
+                .block_on(async move {
+                    for (code, cleanup) in [(23, false), (0, true)] {
+                        let mut command = Command::new("/bin/sh");
+                        // Only the observation descriptor stays open in the descendant.
+                        command
+                            .arg("-c")
+                            .arg(format!(
+                                "sleep 10 3>&1 </dev/null >/dev/null 2>&1 & exit {code}"
+                            ))
+                            .stdout(Stdio::piped());
+                        let mut child = GroupedChild::spawn(&mut command).unwrap();
+                        let mut observation = child.take_stdout().unwrap();
+                        let status = if cleanup {
+                            child.wait_and_terminate_group().await.unwrap()
+                        } else {
+                            child.wait().await.unwrap()
+                        };
+                        let bytes = observation.read(&mut [0]).await.unwrap();
+                        finished.send((status.code(), bytes)).unwrap();
+                    }
+                });
+        });
+        assert_eq!(
+            result
+                .recv_timeout(std::time::Duration::from_secs(3))
+                .unwrap(),
+            (Some(23), 0)
+        );
+        assert_eq!(
+            result
+                .recv_timeout(std::time::Duration::from_secs(3))
+                .unwrap(),
+            (Some(0), 0)
+        );
+        worker.join().unwrap();
+    }
+
+    #[test]
+    fn cancellation_closes_pipes_held_by_descendants_after_the_group_leader_exits() {
+        let (finished, result) = std::sync::mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap()
+                .block_on(async move {
+                    let mut command = Command::new("/bin/sh");
+                    command
+                        .args(["-c", "sleep 10 & exit 0"])
+                        .stdout(Stdio::piped());
+                    let mut child = GroupedChild::spawn(&mut command).unwrap();
+                    let mut stdout = child.take_stdout().unwrap();
+                    let mut info = std::mem::MaybeUninit::<libc::siginfo_t>::uninit();
+                    // Observe the leader exit while keeping the PID reserved.
+                    assert_eq!(
+                        unsafe {
+                            libc::waitid(
+                                libc::P_PID,
+                                child.child.id().unwrap() as libc::id_t,
+                                info.as_mut_ptr(),
+                                libc::WEXITED | libc::WNOWAIT,
+                            )
+                        },
+                        0
+                    );
+                    let mut byte = [0];
+                    let mut pending_read = std::pin::pin!(stdout.read(&mut byte));
+                    assert!(
+                        std::future::poll_fn(|cx| {
+                            Poll::Ready(pending_read.as_mut().poll(cx).is_pending())
+                        })
+                        .await,
+                        "the descendant must still hold the pipe open"
+                    );
+                    drop(child);
+                    finished.send(pending_read.await.unwrap()).unwrap();
+                });
+        });
+        assert_eq!(
+            result
+                .recv_timeout(std::time::Duration::from_secs(3))
+                .unwrap(),
+            0
+        );
+        worker.join().unwrap();
     }
 }
 

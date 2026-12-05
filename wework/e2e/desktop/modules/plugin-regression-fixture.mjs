@@ -139,26 +139,70 @@ export async function openComposerPluginPicker(control) {
   await control.command('waitFor', testId('composer-plugin-picker'), { visible: true })
 }
 
-export async function assertInventory(control, slug, present, timeoutMs = 10_000) {
+export async function assertSharedPluginInventory(control, slug, accept, timeoutMs = 10_000) {
   let lastState = null
   try {
-    await until(
+    return await until(
       async () => {
         lastState = await inventory(control, timeoutMs)
         return lastState
       },
-      state =>
-        state.sharedInventory.installedPlugins.some(item => item.pluginKey === slug) === present &&
-        state.composerApps.some(item => item.pluginKey === slug) === present,
-      `Shared inventory and composer disagree about ${slug}: expected present=${present}`,
+      state => accept(state.sharedInventory.installedPlugins.find(item => item.pluginKey === slug)),
+      `Shared installation did not reach the expected state for ${slug}`,
       timeoutMs
     )
   } catch (error) {
     throw new Error(
       `${error.message}; sharedInventory=${JSON.stringify(lastState?.sharedInventory ?? null)} ` +
-        `composerApps=${JSON.stringify(lastState?.composerApps ?? null)} ` +
         `installedPlugins=${JSON.stringify(lastState?.installedPlugins ?? null)}`
     )
+  }
+}
+
+export async function assertComposerPluginPickerEntry(control, slug, present, timeoutMs = 10_000) {
+  const menu = testId('composer-plugin-picker')
+  const entry = `${menu} ${testId(`composer-plugin-picker-item-plugin:${slug}`)}`
+  await control.command('fill', `${menu} ${testId('composer-plugin-picker-search')}`, {
+    value: slug,
+  })
+  if (present) {
+    await control.command('waitFor', entry, { visible: true, enabled: true, timeoutMs })
+    assert.equal(Number(await control.command('getElementCount', entry, { visible: true })), 1)
+  } else {
+    await until(
+      async () => JSON.parse(await control.command('snapshot', menu, { timeoutMs })),
+      picker => {
+        assert.ok(!picker.testIds.includes('composer-plugin-picker-error'), 'Picker catalog failed')
+        return picker.testIds.includes('composer-plugin-picker-empty')
+      },
+      `Picker did not settle with no matching installed and enabled plugin for ${slug}`,
+      timeoutMs
+    )
+    assert.equal(Number(await control.command('getElementCount', entry, { visible: true })), 0)
+  }
+}
+
+export async function assertInventory(control, slug, present, timeoutMs = 10_000) {
+  await assertSharedPluginInventory(control, slug, member => Boolean(member) === present, timeoutMs)
+  await assertComposerPluginPicker(control, slug, present, timeoutMs)
+}
+
+export async function assertComposerPluginPicker(control, slug, present, timeoutMs = 10_000) {
+  const isVisible = async id =>
+    Number(await control.command('getElementCount', testId(id), { visible: true })) > 0
+  const open = await isVisible('composer-plugin-picker')
+  const switchFromPlugins = !open && !(await isVisible('composer-plugin-picker-button'))
+  if (switchFromPlugins) {
+    assert.ok(await isVisible('plugins-workspace'), 'Expected the current composer or Plugins page')
+    await control.command('click', testId('new-chat-button'))
+  }
+  if (!open) await openComposerPluginPicker(control)
+  await assertComposerPluginPickerEntry(control, slug, present, timeoutMs)
+  if (!open)
+    await control.command('click', testId('composer-plugin-picker-button'), { visible: true })
+  if (switchFromPlugins) {
+    await control.command('click', testId('plugins-button'), { visible: true })
+    await control.command('waitFor', testId('plugins-workspace'), { visible: true, timeoutMs })
   }
 }
 
@@ -167,7 +211,12 @@ export async function assertSurfaces(control, fixture, present, timeoutMs = 10_0
     Number.isSafeInteger(fixture.installedId) && fixture.installedId > 0,
     'Fixture installedId must be a positive safe integer'
   )
-  await assertInventory(control, fixture.slug, present, timeoutMs)
+  await assertSharedPluginInventory(
+    control,
+    fixture.slug,
+    member => Boolean(member) === present,
+    timeoutMs
+  )
   await control.command('click', testId('plugins-manage-button'))
   await control.command(
     'waitFor',
@@ -183,12 +232,7 @@ export async function assertSurfaces(control, fixture, present, timeoutMs = 10_0
   )
   await control.command('click', testId('new-chat-button'))
   await openComposerPluginPicker(control)
-  await control.command('fill', testId('composer-plugin-picker-search'), { value: fixture.slug })
-  const picker = JSON.parse(await control.command('snapshot', testId('composer-plugin-picker')))
-  assert.equal(
-    picker.testIds.includes(`composer-plugin-picker-item-plugin:${fixture.slug}`),
-    present
-  )
+  await assertComposerPluginPickerEntry(control, fixture.slug, present, timeoutMs)
   await control.command('click', testId('composer-plugin-picker-button'), { visible: true })
 }
 
@@ -217,12 +261,7 @@ export async function installFixture(cloud, control, slug, deviceId, timeoutMs, 
   // before asserting that the installed plugin reached the composer projection.
   await control.command('click', testId('new-chat-button'))
   await openComposerPluginPicker(control)
-  await until(
-    () => inventory(control),
-    state => state.composerApps.some(item => item.pluginKey === slug),
-    'Installed fixture is missing from composer',
-    timeoutMs
-  )
+  await assertComposerPluginPickerEntry(control, slug, true, timeoutMs)
   await control.command('click', testId('composer-plugin-picker-button'), { visible: true })
   return fixture
 }

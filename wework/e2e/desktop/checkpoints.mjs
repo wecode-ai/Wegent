@@ -12,6 +12,7 @@ export const {
   CHECKPOINT_SCENARIO_MODULES,
   SCENARIO_ONLY_CHECKPOINTS,
   CLOUD_ONLY_CHECKPOINTS,
+  CODEX_FREE_ONLY_CHECKPOINTS,
 } = catalog
 
 export function desktopCheckpointArgs(

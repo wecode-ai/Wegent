@@ -1,3 +1,4 @@
+import type { TemplateAgent } from './types'
 import { createAsyncResource } from '@wegent/chat-core/async-resource'
 import {
   runnerModelKey,
@@ -6,9 +7,8 @@ import {
 } from '../agent-form/runnerRouting'
 import type { TemplateModelConfiguration } from './TemplateModelSelection'
 
-/** One mounted model picker owns both catalogs and its explicit selection. */
-export function createTemplateModelCatalog(
-  runtime: RunnerModelIdentity['runtime'],
+export function createTemplateModelSources(
+  runtime: TemplateAgent['runtime'],
   { host, projectId, environmentId, location }: TemplateModelConfiguration
 ) {
   const native = createAsyncResource('template-native-models', () =>
@@ -22,8 +22,53 @@ export function createTemplateModelCatalog(
   )
   const cloud = createAsyncResource(
     'template-cloud-models',
-    () => host.listTemplateCloudAgentModels?.(runtime, projectId) ?? Promise.resolve([])
+    () =>
+      (runtime !== 'acp' && host.listTemplateCloudAgentModels?.(runtime, projectId)) ||
+      Promise.resolve([] as RunnerModel[])
   )
+  let previousNative: RunnerModel[] | undefined
+  let previousCloud: RunnerModel[] | undefined
+  let models = new Map<string, RunnerModel>()
+  let catalog: RunnerModel[] = []
+  let defaultModel: RunnerModel | undefined
+  const read = () => {
+    const state = native.getSnapshot()
+    const remote = cloud.getSnapshot()
+    if (state.data?.models !== previousNative || remote.data !== previousCloud) {
+      previousNative = state.data?.models
+      previousCloud = remote.data
+      models = new Map(
+        [...(previousCloud ?? []), ...(previousNative ?? [])].map(model => [
+          runnerModelKey(model),
+          model,
+        ])
+      )
+      catalog = [...models.values()]
+      const defaults = catalog.filter(model => model.is_default)
+      defaultModel = defaults.length === 1 ? defaults[0] : undefined
+    }
+    const loading = state.status === 'idle' || state.status === 'loading'
+    const cloudLoading =
+      runtime !== 'acp' && (remote.status === 'idle' || remote.status === 'loading')
+    return {
+      catalog,
+      models,
+      defaultModel,
+      loading,
+      cloudLoading,
+      error: !loading && state.error !== undefined,
+      cloudUnavailable: !cloudLoading && remote.error !== undefined,
+    }
+  }
+  return { native, cloud, read }
+}
+
+/** Keep each agent's pick independent while sharing the device catalog. */
+export function createTemplateModelCatalog(
+  sources: ReturnType<typeof createTemplateModelSources>,
+  requireExplicitSelection: boolean
+) {
+  const { native, cloud } = sources
   type Observer = {
     notify(): void
     change(model: RunnerModelIdentity | undefined): void
@@ -35,39 +80,19 @@ export function createTemplateModelCatalog(
   let reported = false
   let lastReported: RunnerModel | undefined
   const read = () => {
-    const state = native.getSnapshot()
-    const remote = cloud.getSnapshot()
-    const loading = state.status === 'idle' || state.status === 'loading'
-    const cloudLoading = remote.status === 'idle' || remote.status === 'loading'
-    const error = !loading && state.error !== undefined
-    const cloudUnavailable = !cloudLoading && remote.error !== undefined
-    const catalog = [
-      ...new Map(
-        [...(remote.data ?? []), ...(environmentId ? (state.data?.models ?? []) : [])].map(
-          model => [runnerModelKey(model), model]
-        )
-      ).values(),
-    ]
+    const { catalog, models, defaultModel, loading, cloudLoading, error, cloudUnavailable } =
+      sources.read()
     if (!loading && !error) {
-      const defaults = catalog.filter(model => model.is_default)
       const initial =
-        catalog.find(model => runnerModelKey(model) === selected) ??
-        (!chosen && defaults.length === 1 ? defaults[0] : undefined)
+        models.get(selected) ?? (!chosen && !requireExplicitSelection ? defaultModel : undefined)
       if (initial) chosen = true
       selected = initial ? runnerModelKey(initial) : ''
     }
-    const model =
-      loading || error
-        ? undefined
-        : catalog.find(
-            model =>
-              runnerModelKey(model) === selected &&
-              !(model.source === 'cloud' && (cloudLoading || cloudUnavailable))
-          )
+    const model = loading || error ? undefined : models.get(selected)
     return {
       catalog,
       selected,
-      model,
+      model: model?.source === 'cloud' && (cloudLoading || cloudUnavailable) ? undefined : model,
       loading,
       cloudLoading,
       error,

@@ -1,6 +1,6 @@
 import type { ModelApi } from '@/api/models'
 import type { ModelOptions, ModelSelectionConfig, UnifiedModel } from '@/types/api'
-import { isSameModelSelection, isSupportedModelFamily, normalizeModelOptions } from '@/lib/model-ui'
+import { isSupportedModelFamily, normalizeModelOptions } from '@/lib/model-ui'
 import {
   logModelLoading,
   observeModelLoadingMainThread,
@@ -11,10 +11,11 @@ import {
   modelSelectionScopeFingerprint,
 } from './modelSelectionDiagnostics'
 import { findModelForSelection } from './runtimeContextUsage'
+import { restoreNativeModelOptions } from '@wegent/chat-core/runtime-model-selection'
 import {
   EMPTY_MODEL_OPTIONS,
   PERSISTED_CLOUD_MODEL_TYPES,
-  areModelOptionsEqual,
+  findEquivalentModel,
   getSelectionKey,
   isDefinitiveModelLookupError,
   isPersistedCloudSelection,
@@ -25,15 +26,24 @@ import {
 
 export interface ModelSnapshot {
   availableModels: UnifiedModel[]
-  selectedModelByScope: Record<string, UnifiedModel | null>
-  selectedModelOptionsByScope: Record<string, ModelOptions>
   selectionRevision: number
   hasCompletedModelLoad: boolean
   isLoading: boolean
   error: Error | null
-  restoredSelectionKeyByScope: Record<string, string | null>
-  locallySelectedReplacementByScope: Record<string, boolean>
-  transientLookupFailureByScope: Record<string, boolean>
+}
+
+export interface ScopedModelSelection {
+  model?: UnifiedModel | null
+  options?: ModelOptions
+  restoredKey?: string
+  localReplacement?: boolean
+  transientLookupFailure?: boolean
+  revision?: number
+}
+
+export interface ModelCatalog {
+  models: UnifiedModel[]
+  findEquivalent: (model: UnifiedModel) => UnifiedModel | undefined
 }
 
 export interface WorkbenchModelInput {
@@ -54,22 +64,17 @@ export interface WorkbenchModelInput {
 export function createWorkbenchModelSource(api: ModelApi, traceId: string) {
   let snapshot: ModelSnapshot = {
     availableModels: [],
-    selectedModelByScope: {},
-    selectedModelOptionsByScope: {},
     selectionRevision: 0,
     hasCompletedModelLoad: false,
     isLoading: false,
     error: null,
-    restoredSelectionKeyByScope: {},
-    locallySelectedReplacementByScope: {},
-    transientLookupFailureByScope: {},
   }
   let input: WorkbenchModelInput | undefined
   let lastSelectionIdentity: readonly number[] | undefined
   const listeners = new Set<() => void>()
   let loadRevision = 0
   let syncGeneration = 0
-  const selectionRevisions: Record<string, number> = {}
+  const selections = new Map<string, ScopedModelSelection>()
   let validated: { scopeKey: string; selectionKey: string; models: UnifiedModel[] } | null = null
   let stopApi: (() => void) | undefined
   let catalogAttached = false
@@ -79,40 +84,85 @@ export function createWorkbenchModelSource(api: ModelApi, traceId: string) {
     snapshot = { ...snapshot, ...value }
   }
   let resolveInput: (() => WorkbenchModelInput) | undefined
-  let filteredCatalog:
-    | { raw: UnifiedModel[]; filter: WorkbenchModelInput['filterModel']; models: UnifiedModel[] }
-    | undefined
-  const getModels = (filter?: WorkbenchModelInput['filterModel']) => {
-    if (
-      !filteredCatalog ||
-      filteredCatalog.raw !== snapshot.availableModels ||
-      filteredCatalog.filter !== filter
-    )
-      filteredCatalog = {
-        raw: snapshot.availableModels,
-        filter,
-        models: filter ? snapshot.availableModels.filter(filter) : snapshot.availableModels,
-      }
-    return filteredCatalog.models
+  const selectionsByCatalog = new WeakMap<
+    ModelCatalog,
+    WeakMap<ScopedModelSelection, ScopedModelSelection>
+  >()
+  const latestSelection = new WeakMap<ScopedModelSelection, ScopedModelSelection>()
+  let rawCatalog = snapshot.availableModels
+  let unfilteredCatalog: ModelCatalog | undefined
+  let filteredCatalogs = new WeakMap<
+    NonNullable<WorkbenchModelInput['filterModel']>,
+    ModelCatalog
+  >()
+  const getCatalog = (filter?: WorkbenchModelInput['filterModel']) => {
+    if (rawCatalog !== snapshot.availableModels) {
+      rawCatalog = snapshot.availableModels
+      unfilteredCatalog = undefined
+      filteredCatalogs = new WeakMap()
+    }
+    const cached = filter ? filteredCatalogs.get(filter) : unfilteredCatalog
+    if (cached) return cached
+
+    const models = filter ? rawCatalog.filter(filter) : rawCatalog
+    const catalog = {
+      models,
+      findEquivalent: (model: UnifiedModel) => findEquivalentModel(models, model),
+    }
+    selectionsByCatalog.set(catalog, new WeakMap())
+    if (filter) filteredCatalogs.set(filter, catalog)
+    else unfilteredCatalog = catalog
+    return catalog
+  }
+  const getScopedSelection = (scope: string, catalog = getCatalog(input?.filterModel)) => {
+    const selection = selections.get(scope)
+    if (!selection?.model) return selection
+    const projections = selectionsByCatalog.get(catalog)
+    const cached = projections?.get(selection)
+    if (cached) return cached
+    const previous = latestSelection.get(selection) ?? selection
+    const current = catalog.findEquivalent(selection.model)
+    if (!current) return previous
+    const options = previous.options ?? EMPTY_MODEL_OPTIONS
+    const model =
+      selection.model.config?.providerInstanceId && selection.model.modelId !== current.modelId
+        ? (findModelForSelection(catalog.models, toSelectionConfig(selection.model, options)) ??
+          selection.model)
+        : current
+    const resolved = {
+      ...previous,
+      model,
+      options: normalizeModelOptions(model, options),
+    }
+    projections?.set(selection, resolved)
+    latestSelection.set(selection, resolved)
+    return resolved
+  }
+  const patchSelection = (scope: string, value: ScopedModelSelection, revise = false) => {
+    const previous = getScopedSelection(scope)
+    const selection = {
+      ...previous,
+      ...value,
+      revision: revise ? (previous?.revision ?? 0) + 1 : previous?.revision,
+    }
+    selections.set(scope, selection)
+    const catalog = getCatalog(input?.filterModel)
+    const equivalent = selection.model && catalog.findEquivalent(selection.model)
+    if (equivalent && equivalent === selection.model)
+      selectionsByCatalog.get(catalog)?.set(selection, selection)
   }
   const emit = () => {
     if (resolveInput) configure(resolveInput())
     listeners.forEach(listener => listener())
   }
-  const invalidate = (scope: string) => {
-    selectionRevisions[scope] = (selectionRevisions[scope] ?? 0) + 1
-  }
   const writeSelection = (scope: string, model: UnifiedModel | null, options: ModelOptions) => {
-    patch({
-      selectedModelByScope: { ...snapshot.selectedModelByScope, [scope]: model },
-      selectedModelOptionsByScope: { ...snapshot.selectedModelOptionsByScope, [scope]: options },
-      selectionRevision: snapshot.selectionRevision + 1,
-    })
+    patchSelection(scope, { model, options })
+    patch({ selectionRevision: snapshot.selectionRevision + 1 })
   }
   const restore = async (request: WorkbenchModelInput, cancelled: () => boolean) => {
     const { scopeKey, models, config, fallback, configuredFingerprint } = request
-    const revision = selectionRevisions[scopeKey] ?? 0
-    const stale = () => cancelled() || (selectionRevisions[scopeKey] ?? 0) !== revision
+    const revision = selections.get(scopeKey)?.revision ?? 0
+    const stale = () => cancelled() || (selections.get(scopeKey)?.revision ?? 0) !== revision
     let model = findModelForSelection(models, config)
     let transientFailure = false
     let verified = Boolean(model)
@@ -140,29 +190,23 @@ export function createWorkbenchModelSource(api: ModelApi, traceId: string) {
           model = null
           verified = true
         } else {
-          const previous = snapshot.selectedModelByScope[scopeKey] ?? null
+          const previous = getScopedSelection(scopeKey)?.model ?? null
           if (previous && !matchesConfiguredSelection(previous, config))
             writeSelection(scopeKey, null, EMPTY_MODEL_OPTIONS)
-          model = snapshot.selectedModelByScope[scopeKey] ?? null
+          model = getScopedSelection(scopeKey)?.model ?? null
           transientFailure = !model
         }
       }
       if (stale()) return false
     }
     if (transientFailure) {
-      patch({
-        transientLookupFailureByScope: {
-          ...snapshot.transientLookupFailureByScope,
-          [scopeKey]: true,
-        },
-      })
+      patchSelection(scopeKey, { transientLookupFailure: true })
+      patch({})
       return false
     }
     if (verified) validated = { scopeKey, selectionKey: getSelectionKey(config), models }
-    const transient = { ...snapshot.transientLookupFailureByScope }
-    delete transient[scopeKey]
     const options = model
-      ? normalizeModelOptions(model, config?.options ?? {})
+      ? normalizeModelOptions(model, restoreNativeModelOptions(model, config?.options ?? {}))
       : (config?.options ?? {})
     logModelLoading(traceId, 'workbench.selection_restored', {
       runtimeTaskScope: scopeKey.includes(':runtime:'),
@@ -175,13 +219,7 @@ export function createWorkbenchModelSource(api: ModelApi, traceId: string) {
           ?.fingerprint ?? 0,
     })
     writeSelection(scopeKey, model, options)
-    patch({
-      transientLookupFailureByScope: transient,
-      locallySelectedReplacementByScope: {
-        ...snapshot.locallySelectedReplacementByScope,
-        [scopeKey]: false,
-      },
-    })
+    patchSelection(scopeKey, { transientLookupFailure: false, localReplacement: false })
     return true
   }
   const scheduleSync = () => {
@@ -193,20 +231,16 @@ export function createWorkbenchModelSource(api: ModelApi, traceId: string) {
       await Promise.resolve()
       if (cancelled()) return
       const { scopeKey, models, config, selectionKey, fallback } = request
-      const current = snapshot.selectedModelByScope[scopeKey] ?? null
-      const hasSelection =
-        Object.hasOwn(snapshot.selectedModelByScope, scopeKey) ||
-        Object.hasOwn(snapshot.selectedModelOptionsByScope, scopeKey)
-      const restored = snapshot.restoredSelectionKeyByScope[scopeKey] === selectionKey
+      const catalog = getCatalog(request.filterModel)
+      const selection = getScopedSelection(scopeKey, catalog)
+      const current = selection?.model ?? null
+      const hasSelection = selection?.model !== undefined || selection?.options !== undefined
+      const restored = selection?.restoredKey === selectionKey
       const configuredAvailable = Boolean(
         config?.modelName && findModelForSelection(models, config)
       )
-      const inCatalog = Boolean(
-        current && models.some(model => isSameModelSelection(model, current))
-      )
-      const manual = Boolean(
-        snapshot.locallySelectedReplacementByScope[scopeKey] && current && inCatalog
-      )
+      const inCatalog = Boolean(current && catalog.findEquivalent(current))
+      const manual = Boolean(selection?.localReplacement && current && inCatalog)
       const needsValidation = Boolean(
         current && !fallback && isPersistedCloudSelection(current, config) && !inCatalog
       )
@@ -228,46 +262,17 @@ export function createWorkbenchModelSource(api: ModelApi, traceId: string) {
           return
         }
       }
-      if (snapshot.restoredSelectionKeyByScope[scopeKey] !== selectionKey)
-        patch({
-          restoredSelectionKeyByScope: {
-            ...snapshot.restoredSelectionKeyByScope,
-            [scopeKey]: selectionKey,
-          },
-        })
+      if (selections.get(scopeKey)?.restoredKey !== selectionKey) {
+        patchSelection(scopeKey, { restoredKey: selectionKey })
+        patch({})
+      }
       emit()
     })()
-  }
-  const reconcile = (models: UnifiedModel[]) => {
-    const selected = { ...snapshot.selectedModelByScope }
-    const options = { ...snapshot.selectedModelOptionsByScope }
-    let changed = false
-    for (const [scope, current] of Object.entries(selected)) {
-      if (!current) continue
-      const refreshed = models.find(model => isSameModelSelection(model, current))
-      if (!refreshed) continue
-      if (current !== refreshed) {
-        selected[scope] = refreshed
-        changed = true
-      }
-      const normalized = normalizeModelOptions(refreshed, options[scope] ?? {})
-      if (!areModelOptionsEqual(options[scope] ?? {}, normalized)) {
-        options[scope] = normalized
-        changed = true
-      }
-    }
-    if (changed)
-      patch({
-        selectedModelByScope: selected,
-        selectedModelOptionsByScope: options,
-        selectionRevision: snapshot.selectionRevision + 1,
-      })
   }
   const loadModels = async () => {
     if (!input?.enabled || !listeners.size) return
     const revision = ++loadRevision
     const loadTraceId = `${traceId}-${revision}`
-    const filter = input.filterModel
     patch({ isLoading: true, error: null })
     emit()
     try {
@@ -280,7 +285,6 @@ export function createWorkbenchModelSource(api: ModelApi, traceId: string) {
       })
       if (revision !== loadRevision || !listeners.size) return
       const models = response.data.filter(isSupportedModelFamily)
-      reconcile(filter ? models.filter(filter) : models)
       patch({ availableModels: models })
     } catch (error) {
       if (revision === loadRevision && listeners.size)
@@ -325,8 +329,9 @@ export function createWorkbenchModelSource(api: ModelApi, traceId: string) {
         enabled: next.enabled,
         selectionReady: next.selectionReady,
       })
-    const selectedModel = snapshot.selectedModelByScope[next.scopeKey] ?? null
-    const selectedModelOptions = snapshot.selectedModelOptionsByScope[next.scopeKey] ?? {}
+    const selected = getScopedSelection(next.scopeKey)
+    const selectedModel = selected?.model ?? null
+    const selectedModelOptions = selected?.options ?? EMPTY_MODEL_OPTIONS
     const selectionDiagnostics = {
       scopeFingerprint: modelSelectionScopeFingerprint(next.scopeKey),
       configuredModelFingerprint: next.configuredFingerprint,
@@ -371,7 +376,8 @@ export function createWorkbenchModelSource(api: ModelApi, traceId: string) {
   }
   return {
     getSnapshot: () => snapshot,
-    getModels,
+    getCatalog,
+    getScopedSelection,
     loadModels,
     refreshModels: () => {
       if (input?.enabled) {
@@ -399,38 +405,26 @@ export function createWorkbenchModelSource(api: ModelApi, traceId: string) {
       }
     },
     select(scope: string, model: UnifiedModel | null, options: ModelOptions, replacement: boolean) {
-      invalidate(scope)
-      writeSelection(scope, model, options)
-      patch({
-        locallySelectedReplacementByScope: {
-          ...snapshot.locallySelectedReplacementByScope,
-          [scope]: replacement,
-        },
-      })
+      patchSelection(scope, { model, options, localReplacement: replacement }, true)
+      patch({ selectionRevision: snapshot.selectionRevision + 1 })
       emit()
       scheduleSync()
     },
     option(scope: string, options: ModelOptions) {
-      invalidate(scope)
-      patch({
-        selectedModelOptionsByScope: { ...snapshot.selectedModelOptionsByScope, [scope]: options },
-        selectionRevision: snapshot.selectionRevision + 1,
-      })
+      patchSelection(scope, { options }, true)
+      patch({ selectionRevision: snapshot.selectionRevision + 1 })
       emit()
       scheduleSync()
     },
     seed(scope: string, model: UnifiedModel | null, options: ModelOptions, key: string) {
-      invalidate(scope)
-      writeSelection(scope, model, options)
-      patch({
-        restoredSelectionKeyByScope: { ...snapshot.restoredSelectionKeyByScope, [scope]: key },
-      })
+      patchSelection(scope, { model, options, restoredKey: key }, true)
+      patch({ selectionRevision: snapshot.selectionRevision + 1 })
       emit()
       scheduleSync()
     },
-    getSelectedModelForScope: (scope: string) => snapshot.selectedModelByScope[scope] ?? null,
+    getSelectedModelForScope: (scope: string) => getScopedSelection(scope)?.model ?? null,
     getSelectedModelOptionsForScope: (scope: string) =>
-      snapshot.selectedModelOptionsByScope[scope] ?? EMPTY_MODEL_OPTIONS,
-    hasSelectionForScope: (scope: string) => Object.hasOwn(snapshot.selectedModelByScope, scope),
+      getScopedSelection(scope)?.options ?? EMPTY_MODEL_OPTIONS,
+    hasSelectionForScope: (scope: string) => selections.get(scope)?.model !== undefined,
   }
 }

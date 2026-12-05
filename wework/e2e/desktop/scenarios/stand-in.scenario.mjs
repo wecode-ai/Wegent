@@ -17,9 +17,12 @@ import { storyUntil } from '../modules/stand-in-source-story-evidence.mjs'
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { DatabaseSync } from 'node:sqlite'
-import { mkdir, writeFile } from 'node:fs/promises'
+import { constants } from 'node:fs'
+import { access, mkdir, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { requestExecutor } from '../modules/executor-rpc.mjs'
+import { localHarnessCliPath } from '../modules/local-harness-cli.mjs'
 import { ensureExperimentalFeaturesEnabled } from '../modules/preferences-automation-flows.mjs'
 import {
   createLocalCollaborationProject,
@@ -113,6 +116,13 @@ export async function createDesktopScenario({
   modelResponseTimeoutMs,
   captureScreenshot,
 }) {
+  const claudeBinary = localHarnessCliPath(
+    fileURLToPath(
+      new URL('../../../../.github/claude-code-cli/node_modules/.bin/', import.meta.url)
+    ),
+    'claude'
+  )
+  await access(claudeBinary, constants.X_OK)
   const claudeHome = join(executorHome, 'claude')
   await mkdir(claudeHome, { recursive: true })
   await writeFile(
@@ -133,7 +143,7 @@ export async function createDesktopScenario({
   let followCalls = 0
   const tagRequests = { review: 0, docs: 0 }
   return {
-    appEnvironment: { WEGENT_CLAUDE_HOME: claudeHome },
+    appEnvironment: { WEGENT_CLAUDE_HOME: claudeHome, CLAUDE_BINARY_PATH: claudeBinary },
     async handleHttp(request, response, url) {
       if (request.method !== 'POST' || !['/responses', '/v1/responses'].includes(url.pathname))
         return false

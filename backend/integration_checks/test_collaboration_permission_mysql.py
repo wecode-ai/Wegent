@@ -6,6 +6,8 @@ from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from datetime import datetime, timedelta
+from functools import cache
+from pathlib import Path
 from threading import Barrier
 from typing import Any
 
@@ -14,6 +16,8 @@ import sqlalchemy as sa
 from fastapi import HTTPException
 from sqlalchemy.orm import Session
 
+from alembic.config import Config
+from alembic.script import ScriptDirectory
 from app.db.base import Base
 from app.models.delivery import (
     CloudProject,
@@ -52,7 +56,10 @@ async def test_transcript_continuation_observes_committed_permission_changes(
     from app.schemas.runtime_work import RuntimeTranscriptRequest
     from app.services import runtime_work_service
     from app.services.project_chat.session_access import resolve_project_transcript
-    from tests.services.test_project_comment_execution import create_scenario
+    from tests.services.test_project_comment_execution import (
+        create_scenario,
+        move_transcript_to_project_member,
+    )
     from tests.services.test_runtime_transcript_transport import (
         packed_transcript_chunks,
     )
@@ -76,7 +83,7 @@ async def test_transcript_continuation_observes_committed_permission_changes(
             setup.commit()
             scenario = create_scenario(setup, member, owner, monkeypatch)
             scenario.issue.created_by_user_id = owner.id
-            setup.commit()
+            move_transcript_to_project_member(scenario)
             request = RuntimeTranscriptRequest(
                 deviceId="admin-cloud",
                 taskId="original-session",
@@ -99,7 +106,8 @@ async def test_transcript_continuation_observes_committed_permission_changes(
             initial_transaction = caller.get_transaction()
             assert initial_transaction is not None
 
-            async def revoke_after_first_packet(**_values: Any) -> dict[str, Any]:
+            async def revoke_after_first_packet(**values: Any) -> dict[str, Any]:
+                assert values["user_id"] == caller_id
                 if scenario.rpc.await_count > 1:
                     return packets[scenario.rpc.await_count - 1]
                 with Session(engine) as writer:
@@ -132,6 +140,12 @@ async def test_transcript_continuation_observes_committed_permission_changes(
         engine.dispose()
 
 
+@cache
+def _migration_scripts() -> ScriptDirectory:
+    config = Config(str(Path(__file__).resolve().parents[1] / "alembic.ini"))
+    return ScriptDirectory.from_config(config)
+
+
 @pytest.fixture
 def mysql_url() -> Iterator[str]:
     url = sa.engine.make_url(os.environ["COLLABORATION_PERMISSION_MYSQL_TEST_URL"])
@@ -142,6 +156,10 @@ def mysql_url() -> Iterator[str]:
         with admin.connect() as db:
             db.exec_driver_sql(f"CREATE DATABASE `{database}`")
             try:
+                db.exec_driver_sql(f"USE `{database}`")
+                # The legacy model metadata does not include these native tables.
+                revision = _migration_scripts().get_revision("4c0fb7b48c93")
+                revision.module.ensure_schema(db)
                 yield url.set(database=database).render_as_string(hide_password=False)
             finally:
                 db.exec_driver_sql(f"DROP DATABASE `{database}`")

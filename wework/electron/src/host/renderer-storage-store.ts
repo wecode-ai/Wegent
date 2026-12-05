@@ -83,7 +83,11 @@ export class RendererStorageStore {
 
   constructor(
     private readonly dataDirectory: string,
-    private readonly onUpdate?: (update: RendererStorageUpdate) => void
+    private readonly onUpdate?: (update: RendererStorageUpdate) => void,
+    private readonly beforeUpdate?: (
+      previous: Readonly<Record<string, string>>,
+      next: Readonly<Record<string, string>>
+    ) => Promise<void>
   ) {}
 
   close(): Promise<void> {
@@ -198,9 +202,10 @@ export class RendererStorageStore {
       const state = await this.readFile()
       if (this.readFailure) throw this.readFailure
       const seed = state ? null : this.pendingSeed
+      const previous = state?.entries ?? this.pendingSeed ?? {}
       const entries = Object.create(null) as Record<string, string>
       if (!update.clear) {
-        for (const [key, value] of Object.entries(state?.entries ?? this.pendingSeed ?? {})) {
+        for (const [key, value] of Object.entries(previous)) {
           entries[key] = value
         }
       }
@@ -211,6 +216,7 @@ export class RendererStorageStore {
           entries[key] = value
         }
       }
+      await this.beforeUpdate?.(previous, entries)
       await this.writeFile({ version: 1, entries })
       if (seed) this.retirements = undefined
       else if (update.clear) this.retirements?.clear()
@@ -224,6 +230,10 @@ export class RendererStorageStore {
 
   clear(): Promise<void> {
     return this.write(async () => {
+      if (this.beforeUpdate) {
+        const state = await this.readFile()
+        await this.beforeUpdate(state?.entries ?? this.pendingSeed ?? {}, {})
+      }
       await this.writeFile({ version: 1, entries: {} })
       this.retirements?.clear()
       await this.writeOriginFile({ version: 1, origins: [] })

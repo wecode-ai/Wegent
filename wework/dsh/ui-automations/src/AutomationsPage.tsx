@@ -7,7 +7,9 @@ import {
   automationDraftFromAutomation,
   automationModelFields,
   automationProjectTargetForPath,
+  automationTaskKey,
   buildAutomationProjectOptions,
+  continuationAddressFromAutomation,
   emptyAutomationDraft,
   initialGoalFromAutomationDraft,
   scheduleFromAutomationDraft,
@@ -23,7 +25,7 @@ import { runtimeProjectUiId } from '@/lib/runtime-project'
 import { getStandInErrorMessage } from '@/lib/stand-in-error-message'
 import { getWorkbenchDeviceIds, resolveWorkbenchDeviceId } from '@/lib/workbench-device'
 import { track } from '@/telemetry/client'
-import type { RuntimeSendRequest, RuntimeTaskAddress, RuntimeTaskCreateRequest } from '@/types/api'
+import type { RuntimeTaskAddress, RuntimeTaskCreateRequest } from '@/types/api'
 import type {
   Automation,
   AutomationMutation,
@@ -308,7 +310,6 @@ export function AutomationsPage({
 
   const buildMutation = (): AutomationMutation => {
     if (!draft) throw new Error('Automation draft is missing')
-    const owner = editing?.taskRequest?.standInOwner ?? standInOwner
     if (standInOwner) {
       return {
         id: editing?.id,
@@ -324,10 +325,9 @@ export function AutomationsPage({
         notificationPolicy: draft.notificationPolicy,
         taskRequest: {
           schemaVersion: 2,
-          standInOwner: owner,
+          standInOwner: editing?.taskRequest?.standInOwner ?? standInOwner,
           standInCalendar: draft.calendarTemplate ? { template: draft.calendarTemplate } : {},
           deviceId: draft.deviceId,
-          runtime: 'codex',
           message: draft.prompt.trim(),
           title: draft.name.trim(),
         },
@@ -353,42 +353,52 @@ export function AutomationsPage({
             project.workspacePath
           )
         : project
+    const continuationAddress =
+      draft.conversationMode === 'continue_thread' ? draft.continuationAddress : null
+    const modelFields = draft.runtime
+      ? draft
+      : automationModelFields(projectChat.selectedModel, projectChat.selectedModelOptions)
+    const runtime = continuationAddress?.runtime ?? modelFields.runtime
+    if (!runtime) {
+      throw new Error(t('todo.automation_model_required'))
+    }
+    if (runtime === 'acp' && initialGoal) {
+      throw new Error(t('todo.automation_goal_provider_unavailable'))
+    }
+    const savedContinuation = editing ? continuationAddressFromAutomation(editing) : null
+    const retainsContinuationModel =
+      continuationAddress &&
+      automationTaskKey(continuationAddress) === automationTaskKey(savedContinuation) &&
+      draft.runtime === runtime
+    const executionModel =
+      (!continuationAddress || retainsContinuationModel) && modelFields.modelId
+        ? {
+            modelId: modelFields.modelId,
+            modelType: modelFields.modelType as RuntimeTaskCreateRequest['modelType'],
+            modelOptions: modelFields.modelOptions,
+          }
+        : {}
     const taskRequest: RuntimeTaskCreateRequest = {
       schemaVersion: 2,
-      ...(standInOwner
-        ? { standInOwner }
-        : editing?.taskRequest?.standInOwner
-          ? { standInOwner: editing.taskRequest.standInOwner }
-          : {}),
+      ...(editing?.taskRequest?.standInOwner
+        ? { standInOwner: editing.taskRequest.standInOwner }
+        : {}),
       deviceId: draft.deviceId,
       ...(projectTarget ?? { standaloneChatWorkspace: true }),
-      runtime: 'codex',
+      runtime,
       message: draft.prompt.trim(),
       title: draft.name.trim(),
       ...(initialGoal ? { initialGoal } : {}),
-      ...(draft.modelId
-        ? {
-            modelId: draft.modelId,
-            modelType: draft.modelType as RuntimeTaskCreateRequest['modelType'],
-            modelOptions: draft.modelOptions,
-          }
-        : {}),
+      ...executionModel,
     }
-    const continuationPayload =
-      draft.conversationMode === 'continue_thread' && draft.continuationAddress
-        ? {
-            address: draft.continuationAddress,
-            message: draft.prompt.trim(),
-            ...(initialGoal ? { initialGoal } : {}),
-            ...(draft.modelId
-              ? {
-                  modelId: draft.modelId,
-                  modelType: draft.modelType as RuntimeSendRequest['modelType'],
-                  modelOptions: draft.modelOptions,
-                }
-              : {}),
-          }
-        : null
+    const continuationPayload = continuationAddress
+      ? {
+          address: continuationAddress,
+          message: draft.prompt.trim(),
+          ...(initialGoal ? { initialGoal } : {}),
+          ...executionModel,
+        }
+      : null
     return {
       id: editing?.id,
       version: editing?.version,

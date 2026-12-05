@@ -76,6 +76,7 @@ import { getNewChatModelSelection } from '@/features/workbench/workbenchProvider
 import {
   defaultNewChatModelSelection,
   modelSelectionIdentityOptions,
+  supportsLocalTextGeneration,
 } from '@/features/workbench/runtimeModelSelection'
 import { getDefaultModelOptions, getModelDisplayLabel } from '@/lib/model-ui'
 import { runtimeProjectUiId } from '@/lib/runtime-project'
@@ -96,9 +97,7 @@ export function WeworkCollaborationPlatformContent(props: WeworkCollaborationPla
   const { i18n, t } = useTranslation('common')
   const loadProjectCollaborationGroupGenerationModels = useCallback(async () => {
     const response = await props.services.modelApi.listModels()
-    const models = response.data.filter(
-      model => model.isActive !== false && !model.compatibilityDisabled
-    )
+    const models = response.data.filter(supportsLocalTextGeneration)
     const defaultSelection =
       getNewChatModelSelection(props.user) ?? defaultNewChatModelSelection(models)
     return {

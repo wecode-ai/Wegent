@@ -1,6 +1,46 @@
 use super::*;
 
 #[test]
+fn local_execution_list_filters_by_project_and_issue() {
+    let (_directory, store, project) = chat_agent_store();
+    store
+        .connection()
+        .unwrap()
+        .execute(
+            "INSERT INTO loop_item_executions
+                 (loop_item_id, cloud_project_id, agent_id, status, created_at, updated_at)
+             VALUES ('selected', ?1, 'agent-a', 'completed', '', ''),
+                    ('selected', ?1, 'agent-b', 'queued', '', ''),
+                    ('unrelated', ?1, 'agent-a', 'completed', '', ''),
+                    ('selected', 'other-project', 'agent-a', 'completed', '', '')",
+            params![project.id],
+        )
+        .unwrap();
+
+    let selected = store
+        .list_executions_with_issue(&project.id, Some("selected"), None, Some("completed"), true)
+        .unwrap();
+    assert_eq!(selected.len(), 1);
+    assert_eq!(selected[0].loop_item_id, "selected");
+    assert_eq!(selected[0].cloud_project_id, project.id);
+    assert_eq!(selected[0].status, "completed");
+
+    let active = store
+        .list_executions_with_issue(&project.id, Some("selected"), Some("agent-b"), None, false)
+        .unwrap();
+    assert_eq!(active.len(), 1);
+    assert_eq!(active[0].status, "queued");
+
+    assert_eq!(
+        store
+            .list_executions(&project.id, None, None, true)
+            .unwrap()
+            .len(),
+        3
+    );
+}
+
+#[test]
 fn local_recovery_requeues_expired_runs() {
     let (directory, store, project) = chat_agent_store();
     let agent = make_local_agent(&store, &project.id, "auto");

@@ -2,6 +2,7 @@ import { ModelSelector } from '@/components/chat/composer/ModelSelector'
 import { Button } from '@/components/ui/button'
 import { useTranslation } from '@/hooks/useTranslation'
 import { getDefaultModelOptions } from '@/lib/model-ui'
+import { isSelectableSupervisorModel } from '@/lib/supervisor-model-selection'
 import { cn } from '@/lib/utils'
 import type {
   ModelOptions,
@@ -20,10 +21,11 @@ import {
   SelectTrigger,
 } from '@wegent/collaboration/controls/SelectParts'
 import { normalizeSelectValue } from '@wegent/collaboration/controls/selectValue'
+import { modelSelectionIdentityOptions } from '@wegent/collaboration/controls/runtimeModelSelection'
 import { Textarea as ControlTextarea } from '@wegent/collaboration/controls/Textarea'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
 import { AlertCircle, Check, Loader2, MessageSquareText, Play, ShieldCheck, X } from 'lucide-react'
-import { useState } from 'react'
+import { useMemo, useState } from 'react'
 import { createPortal } from 'react-dom'
 
 export interface TaskSupervisorConfig {
@@ -226,12 +228,21 @@ function TaskSupervisorDialogContent({
   const { t } = useTranslation('common')
   const configuredModelSelection: ModelSelectionConfig | null | undefined =
     supervisor?.modelSelection ?? initialConfig?.modelSelection ?? defaultModelSelection
-  const configuredModelFromCatalog = models.find(model =>
-    modelMatchesSelection(model, configuredModelSelection)
-  )
-  const configuredModel = configuredModelFromCatalog ?? modelFromSelection(configuredModelSelection)
-  const selectableModels =
-    configuredModel && !configuredModelFromCatalog ? [configuredModel, ...models] : models
+  const { selectableModels, configuredModel, modelsByKey } = useMemo(() => {
+    const selectableModels = models.filter(isSelectableSupervisorModel)
+    const configured = models.find(model => modelMatchesSelection(model, configuredModelSelection))
+    const configuredModel = configured
+      ? isSelectableSupervisorModel(configured)
+        ? configured
+        : undefined
+      : cloudModelFromSelection(configuredModelSelection)
+    if (!configured && configuredModel) selectableModels.unshift(configuredModel)
+    return {
+      selectableModels,
+      configuredModel,
+      modelsByKey: new Map(selectableModels.map(model => [modelSelectionKey(model), model])),
+    }
+  }, [models, configuredModelSelection])
   const [mode, setMode] = useState<RuntimeSupervisorMode>(
     supervisor?.mode ?? initialConfig?.mode ?? 'auto'
   )
@@ -239,12 +250,9 @@ function TaskSupervisorDialogContent({
     supervisor?.instructions ?? initialConfig?.instructions ?? defaultInstructions
   )
   const [selectedModelKey, setSelectedModelKey] = useState<string | null>(null)
-  const selectedModel =
-    selectedModelKey &&
-    selectableModels.some(candidate => modelSelectionKey(candidate) === selectedModelKey)
-      ? (selectableModels.find(candidate => modelSelectionKey(candidate) === selectedModelKey) ??
-        null)
-      : (configuredModel ?? selectableModels[0] ?? null)
+  const selectedModel = selectedModelKey
+    ? (modelsByKey.get(selectedModelKey) ?? null)
+    : ((configuredModelSelection ? configuredModel : selectableModels[0]) ?? null)
   const [selectedModelOptions, setSelectedModelOptions] = useState<ModelOptions>(
     configuredModelSelection?.options ?? getDefaultModelOptions(selectedModel)
   )
@@ -265,26 +273,21 @@ function TaskSupervisorDialogContent({
     : null
 
   const save = async () => {
+    if (!selectedModel) return
     setSaving(true)
     setError(null)
     try {
-      const modelSelection = selectedModel
-        ? {
-            modelName: selectedModel.name,
-            modelType: selectedModel.type,
-            options: {
-              ...selectedModelOptions,
-              ...(selectedModel.namespace
-                ? { weworkCloudModelNamespace: selectedModel.namespace }
-                : {}),
-              ...(selectedModel.resourceUserId !== undefined
-                ? {
-                    weworkCloudModelResourceUserId: String(selectedModel.resourceUserId),
-                  }
-                : {}),
-            },
-          }
-        : null
+      const { codexProviderName, codexProviderType } = selectedModel.config ?? {}
+      const modelSelection = {
+        modelName: selectedModel.name,
+        modelType: selectedModel.type,
+        options: {
+          ...selectedModelOptions,
+          ...modelSelectionIdentityOptions(selectedModel, selectedModelOptions),
+          ...(typeof codexProviderName === 'string' ? { codexProviderName } : {}),
+          ...(typeof codexProviderType === 'string' ? { codexProviderType } : {}),
+        },
+      }
       await onSet(mode, instructions, modelSelection, intervalSeconds)
       onOpenChange(false)
     } catch (saveError) {
@@ -460,6 +463,11 @@ function TaskSupervisorDialogContent({
                   menuClassName="w-72"
                 />
               </div>
+              {!selectedModel && (
+                <span className="mt-1 block font-normal text-text-muted">
+                  {t('workbench.supervisor_model_unavailable')}
+                </span>
+              )}
             </label>
             <label className="block text-xs font-medium text-text-secondary">
               {t('workbench.supervisor_frequency')}
@@ -543,6 +551,10 @@ function TaskSupervisorDialogContent({
 
 function modelSelectionKey(model: UnifiedModel | undefined): string {
   if (!model) return ''
+  const codexProviderId = model.config?.codexProviderId
+  if (model.type === 'runtime' && typeof codexProviderId === 'string') {
+    return JSON.stringify([model.type, model.name, codexProviderId])
+  }
   return [
     model.type,
     model.name,
@@ -557,27 +569,35 @@ function modelMatchesSelection(
 ): boolean {
   if (!selection || model.name !== selection.modelName) return false
   if (selection.modelType && model.type !== selection.modelType) return false
+  const codexProviderId = selection.options?.codexProviderId
+  if (codexProviderId && model.config?.codexProviderId !== codexProviderId) return false
   const namespace = selection.options?.weworkCloudModelNamespace
   if (namespace && model.namespace !== namespace) return false
   const resourceUserId = selection.options?.weworkCloudModelResourceUserId
   return !resourceUserId || String(model.resourceUserId) === resourceUserId
 }
 
-function modelFromSelection(
+function cloudModelFromSelection(
   selection: ModelSelectionConfig | null | undefined
 ): UnifiedModel | undefined {
-  if (!selection?.modelName || !selection.modelType) return undefined
+  if (!selection?.modelName || !selection.modelType || selection.modelType === 'runtime')
+    return undefined
   const namespace = selection.options?.weworkCloudModelNamespace
   const resourceUserIdValue = selection.options?.weworkCloudModelResourceUserId
   const resourceUserId = resourceUserIdValue === undefined ? undefined : Number(resourceUserIdValue)
-  if (resourceUserId !== undefined && (!Number.isInteger(resourceUserId) || resourceUserId < 0)) {
+  if (
+    !namespace?.trim() ||
+    resourceUserId === undefined ||
+    !Number.isSafeInteger(resourceUserId) ||
+    resourceUserId < 0
+  ) {
     return undefined
   }
   return {
     name: selection.modelName,
     type: selection.modelType,
-    ...(namespace ? { namespace } : {}),
-    ...(resourceUserId !== undefined ? { resourceUserId } : {}),
+    namespace,
+    resourceUserId,
   }
 }
 

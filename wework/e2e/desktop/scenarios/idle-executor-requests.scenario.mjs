@@ -7,6 +7,7 @@ import {
   createDevtoolsClient,
   writeDiagnosticFile,
 } from '../../../scripts/ai-verify-devtools.mjs'
+import { readRendererCatalogActivity } from '../../../scripts/renderer-profile-diagnostics.mjs'
 import { waitForWindowState } from '../modules/native-window-state.mjs'
 import { verifyRuntimeWorkRefreshBurst } from '../modules/runtime-work-refresh-burst.mjs'
 import { verifyPendingInventoryProjection } from '../modules/idle-executor-pending-inventory.mjs'
@@ -104,6 +105,31 @@ export function createDesktopScenario({ executorHome, resultDir, uiTimeoutMs }) 
                 row.status === 200
             ),
           'The reloaded renderer did not read the reconciled task catalog',
+          uiTimeoutMs
+        )
+        await waitForValue(
+          async () => {
+            const { marketplace, states } = JSON.parse(
+              await control.command('getBundledPluginUpdates', 'body')
+            )
+            if (
+              !marketplace ||
+              !marketplace.defaultPluginNames.every(name => states[name]?.status === 'ready')
+            )
+              return false
+            const { result } = await client({
+              action: 'command',
+              target,
+              method: 'Runtime.evaluate',
+              params: {
+                expression: `(${readRendererCatalogActivity.toString()})()`,
+                returnByValue: true,
+              },
+            })
+            return result?.value?.pending === 0
+          },
+          Boolean,
+          'Bundled plugin startup and its composer catalog refresh did not settle',
           uiTimeoutMs
         )
         const observe = async name => {

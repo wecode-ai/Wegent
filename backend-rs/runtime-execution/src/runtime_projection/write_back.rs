@@ -23,6 +23,9 @@ pub async fn write_back_execution_event(
     device_id: &str,
     identity: &RuntimeIdentity<'_>,
 ) -> MysqlResult<Option<super::lifecycle::Effects>> {
+    if identity.is_private_discussion() {
+        return Ok(None);
+    }
     let device_id = device_id.to_owned();
     let result = mysql
         .with_transaction(async |transaction| {
@@ -75,7 +78,14 @@ async fn write_back_in_transaction<T: MysqlTransaction>(
     let mut messages = Vec::new();
     let matched =
         handle_runtime_event(transaction, activities, &row, identity, &mut messages).await?;
-    super::lifecycle_effects(transaction, matched, version, identity, messages)
-        .await
-        .map(Some)
+    super::lifecycle_effects(
+        transaction,
+        matched,
+        Some(&row),
+        version,
+        identity,
+        messages,
+    )
+    .await
+    .map(Some)
 }

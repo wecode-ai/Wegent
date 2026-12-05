@@ -164,7 +164,12 @@ impl RuntimeWorkRpcHandler {
                 Ok(())
             })?;
             let send_task_id = field(&record, "send_task_id")?;
+            let user = record["user_id"]
+                .as_i64()
+                .filter(|user| *user > 0)
+                .ok_or_else(|| invalid("DingTalk inquiry owner is missing"))?;
             let result = crate::runtime_work::dingtalk::reply_send_status(
+                user,
                 field(&record["source"], "profile")?,
                 send_task_id,
             )

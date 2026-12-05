@@ -9,6 +9,8 @@ import {
   CHECKPOINT_RESOURCE_BUDGETS,
   SCENARIO_ONLY_CHECKPOINTS,
   DESKTOP_CHECKPOINTS,
+  DESKTOP_CHECKPOINT_CI_HOSTS,
+  CODEX_FREE_ONLY_CHECKPOINTS,
   DESKTOP_CHECKPOINT_GROUPS,
   desktopCheckpointArgs,
   expandDesktopCheckpoints,
@@ -32,13 +34,18 @@ import {
   resolvePackagedDesktopE2EBuild,
 } from '../../scripts/lib/desktop-e2e-build.mjs'
 import { runCommandToLog } from '../../scripts/lib/command-log.mjs'
+import {
+  assertCodexFreeDesktopBuild,
+  prepareCodexFreeLinuxCheckpoint,
+} from '../../scripts/lib/codex-free-installation.mjs'
 import { prepareBundledRuntimeCache } from './modules/bundled-runtime-cache.mjs'
 
 const HEARTBEAT_INTERVAL_MS = 30_000
 const DEFAULT_PARALLEL_CHECKPOINTS = 1
 const COMPOSITE_CHECKPOINTS = DESKTOP_CHECKPOINT_GROUPS
 const DEFAULT_DESKTOP_CHECKPOINTS = DESKTOP_CHECKPOINTS.filter(
-  checkpoint => !COMPOSITE_CHECKPOINTS.has(checkpoint)
+  checkpoint =>
+    !COMPOSITE_CHECKPOINTS.has(checkpoint) && !CODEX_FREE_ONLY_CHECKPOINTS.has(checkpoint)
 )
 const scriptDir = dirname(fileURLToPath(import.meta.url))
 const weworkDir = resolve(scriptDir, '..', '..')
@@ -218,7 +225,20 @@ function requirePrebuiltUpgradePair(checkpoints, environment) {
     )
 }
 
-async function sharedBuildEnvironment(environment = process.env, selectedCheckpoints) {
+function usesLinuxCoreCodexFreeCopy(environment) {
+  return (
+    process.platform === 'linux' &&
+    environment.CI === 'true' &&
+    environment.WEWORK_E2E_PARALLEL_SCOPE === 'core' &&
+    environment.WEWORK_E2E_WITHOUT_CODEX !== '1'
+  )
+}
+
+async function sharedBuildEnvironment(
+  environment = process.env,
+  selectedCheckpoints,
+  copyCodexFreeCheckpoints = false
+) {
   if (process.platform === 'linux' && environment.WEWORK_E2E_ISOLATED_XVFB === 'true') {
     await prepareXvfbSocketDirectory()
   }
@@ -228,6 +248,18 @@ async function sharedBuildEnvironment(environment = process.env, selectedCheckpo
     requestedParallelCheckpoints(requestedArgs) ??
     requestedCheckpointRange(requestedArgs) ??
     []
+  const codexFreeCheckpoints = selected.filter(checkpoint =>
+    CODEX_FREE_ONLY_CHECKPOINTS.has(checkpoint)
+  )
+  if (
+    codexFreeCheckpoints.length &&
+    !copyCodexFreeCheckpoints &&
+    environment.WEWORK_E2E_WITHOUT_CODEX !== '1'
+  ) {
+    throw new Error(
+      `These checkpoints require WEWORK_E2E_WITHOUT_CODEX=1: ${codexFreeCheckpoints.join(', ')}`
+    )
+  }
   const upgradeRequested = selected.some(value => UPGRADE_DIAGNOSTIC_CHECKPOINTS.includes(value))
   requirePrebuiltUpgradePair(selected, environment)
   if (upgradeRequested) {
@@ -247,6 +279,13 @@ async function sharedBuildEnvironment(environment = process.env, selectedCheckpo
       WEWORK_E2E_UPGRADE_PAIR: pairPath,
     }
   }
+  const withoutCodex = nextEnvironment.WEWORK_E2E_WITHOUT_CODEX === '1'
+  if (
+    withoutCodex &&
+    (!nextEnvironment.WEWORK_E2E_APP_BIN || !nextEnvironment.WEWORK_E2E_EXECUTOR_BIN)
+  ) {
+    throw new Error('Codex-free desktop E2E requires a prebuilt app and Executor')
+  }
   const [build, codexBinary] = await Promise.all([
     prepareDesktopE2EBuild({
       environment: nextEnvironment,
@@ -257,10 +296,11 @@ async function sharedBuildEnvironment(environment = process.env, selectedCheckpo
         : runDesktopBuild,
       weworkDir,
     }),
-    resolveDesktopCodexBinary(nextEnvironment),
+    withoutCodex ? undefined : resolveDesktopCodexBinary(nextEnvironment),
   ])
+  if (withoutCodex) await assertCodexFreeDesktopBuild(build, nextEnvironment)
   console.log(
-    `[desktop-e2e] shared build ready: app=${build.appBinary}, executor=${build.executorBinary}, codex=${codexBinary}`
+    `[desktop-e2e] shared build ready: app=${build.appBinary}, executor=${build.executorBinary}, codex=${codexBinary ?? 'absent'}`
   )
   return {
     ...nextEnvironment,
@@ -283,6 +323,9 @@ function requestedCheckpointRange(args) {
   const [flag, checkpoint] = args
   if (flag === '--segment') return expandDesktopCheckpoints([checkpoint])
   if (flag === '--from-segment') {
+    if (CODEX_FREE_ONLY_CHECKPOINTS.has(checkpoint)) {
+      throw new Error(`Select the Codex-free checkpoint with --segment ${checkpoint}`)
+    }
     const startCheckpoint = COMPOSITE_CHECKPOINTS.get(checkpoint)?.[0] ?? checkpoint
     const startIndex = DEFAULT_DESKTOP_CHECKPOINTS.indexOf(startCheckpoint)
     if (startIndex < 0) return null
@@ -356,7 +399,12 @@ async function runRequestedArgs() {
 async function runParallelCheckpoints(checkpoints) {
   const sharedRuntimeDirectory = await mkdtemp(join(tmpdir(), 'wework-e2e-shared-'))
   try {
-    const baseEnvironment = await sharedBuildEnvironment(process.env, checkpoints)
+    const copyCodexFreeCheckpoints = usesLinuxCoreCodexFreeCopy(process.env)
+    const baseEnvironment = await sharedBuildEnvironment(
+      process.env,
+      checkpoints,
+      copyCodexFreeCheckpoints
+    )
     const prepareBackend =
       process.platform === 'linux' &&
       baseEnvironment.CI === 'true' &&
@@ -409,16 +457,29 @@ async function runParallelCheckpoints(checkpoints) {
 
     const linuxCore =
       process.platform === 'linux' && process.env.WEWORK_E2E_PARALLEL_SCOPE === 'core'
+    const schedulingCheckpoint = checkpoint =>
+      CODEX_FREE_ONLY_CHECKPOINTS.has(checkpoint)
+        ? (DESKTOP_CHECKPOINT_CI_HOSTS.get(checkpoint) ?? checkpoint)
+        : checkpoint
     await runWithCheckpointResources({
       checkpoints,
       workerCount,
       resourceFor: checkpoint => {
-        if (linuxCore) return linuxCoreCheckpointResources(checkpoint)
+        if (linuxCore) return linuxCoreCheckpointResources(schedulingCheckpoint(checkpoint))
         return process.platform === 'darwin' ? CHECKPOINT_RESOURCES.get(checkpoint) : []
       },
-      exclusiveFor: checkpoint => isResourceExclusiveCheckpoint(checkpoint, linuxCore),
+      exclusiveFor: checkpoint =>
+        isResourceExclusiveCheckpoint(schedulingCheckpoint(checkpoint), linuxCore),
       run: async checkpoint => {
-        const env = checkpointScenarioEnv({ ...sharedEnv }, checkpoint)
+        const checkpointEnvironment =
+          copyCodexFreeCheckpoints &&
+          (checkpoint === 'acp-conversation' || CODEX_FREE_ONLY_CHECKPOINTS.has(checkpoint))
+            ? await prepareCodexFreeLinuxCheckpoint(
+                sharedEnv,
+                join(sharedRuntimeDirectory, `codex-free-${checkpoint}`)
+              )
+            : sharedEnv
+        const env = checkpointScenarioEnv(checkpointEnvironment, checkpoint)
         delete env.WEWORK_E2E_CONTROL_SERVER_PORT
         delete env.WEWORK_E2E_MODEL_SERVER_PORT
         console.log(`\n[desktop-e2e] START ${checkpoint}`)

@@ -498,9 +498,19 @@ impl RuntimeWorkRpcHandler {
         let Some(link) = updated.filter(|_| changed) else {
             return;
         };
+        if !started && link.runtime_handle["portableInitialCodexTurn"].is_object() {
+            log_executor_event(
+                "codex portable terminal admission",
+                &[
+                    ("owned_turn", owned_turn.to_string()),
+                    ("native_result_present", result.is_some().to_string()),
+                ],
+            );
+        }
         let terminal_snapshot = owned_turn.then(|| link.clone());
         self.publish_native_execution(task_id, request, link);
         if let (Some(result), Some(snapshot)) = (result, terminal_snapshot) {
+            self.persist_portable_codex_completion(&snapshot, &turn_id, &result);
             let event_request = self.request_for_codex_event(task_id, request, Some(&turn_id));
             self.publish_native_turn_result(task_id, &event_request, &turn_id, snapshot, result);
         }
@@ -521,6 +531,12 @@ impl RuntimeWorkRpcHandler {
             ExecutionOutcome::Completed { content } => {
                 data["value"] = json!(content);
                 data["valueOrigin"] = json!(result.response_value_origin.as_str());
+                let handle = &snapshot.runtime_handle;
+                if let Some(request_turn_id) = handle["lastRequestTurnId"].as_str().filter(|id| {
+                    handle["lastTurnId"] == turn_id && handle["turnIdsBySubtask"][*id] == turn_id
+                }) {
+                    data["requestTurnId"] = json!(request_turn_id);
+                }
                 "response.completed"
             }
             ExecutionOutcome::Failed { message } => {
@@ -659,6 +675,7 @@ mod publication_tests {
             );
         }
         while receiver.try_recv().is_ok() {}
+        handler.record_runtime_turn_id("task", "task-execution-1", "turn", None);
         let snapshot = handler.local_task_link("task").unwrap();
         handler.store.update_task("task", begin_native_request);
         let result = crate::agents::completed_native_codex_turn(
@@ -671,6 +688,11 @@ mod publication_tests {
         );
         handler.publish_native_turn_result("task", &request, "turn", snapshot, result);
         let event = receiver.try_recv().unwrap();
+        assert_eq!(event["payload"]["subtaskId"], "turn");
+        assert_eq!(
+            event["payload"]["data"]["requestTurnId"],
+            "task-execution-1"
+        );
         assert_eq!(event["payload"]["data"]["value"], "First result");
         assert_eq!(
             event["payload"]["data"]["task"]["executionState"]["outcome"],

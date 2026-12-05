@@ -246,9 +246,12 @@ pub(crate) async fn resolve(
                 device.json.0["spec"]["runnerCatalog"]["models"]
                     .as_array()
                     .and_then(|models| {
-                        models.iter().find(|model| {
+                        let mut defaults = models.iter().filter(|model| {
                             model["runtime"] == config["runtime"] && model["is_default"] == true
-                        })
+                        });
+                        let first = defaults.next()?;
+                        // Different ACP instances can each publish a default.
+                        (config["runtime"] != "acp" || defaults.next().is_none()).then_some(first)
                     })
                     .cloned()
             })
@@ -270,7 +273,9 @@ pub(crate) async fn resolve(
     model = identity(&model);
     if model["source"] == "cloud" {
         require_cloud_model(state, user_id, &model).await?;
-    } else if model["source"] == "native" && config["execution_policy"]["mode"] != "fixed" {
+    } else if (model["source"] == "native" || model["runtime"] == "acp")
+        && config["execution_policy"]["mode"] != "fixed"
+    {
         bail!("RUNNER_MODEL_UNAVAILABLE: Local models require a fixed environment")
     }
     candidates.retain(|device| supports(&device.json.0, &model));
@@ -436,15 +441,22 @@ fn native_model_selection(device: &Value, model: &Value) -> Option<Value> {
     let provider = native["provider"]
         .as_str()
         .filter(|value| !value.is_empty())?;
+    let mut options = json!({"runnerModelProvider": provider});
+    if model["runtime"] == "acp" {
+        options["providerInstanceId"] = json!(provider);
+    }
     Some(json!({
         "model": id,
         "model_type": "runtime",
-        "model_options": {"runnerModelProvider": provider},
+        "model_options": options,
         "account_label": native["account_label"].as_str().unwrap_or_default(),
     }))
 }
 
 async fn cloud_model_selection(state: &AppState, user_id: i64, model: &Value) -> Result<Value> {
+    if model["runtime"] == "acp" {
+        bail!("RUNNER_MODEL_UNAVAILABLE: ACP instances resolve models on the execution device")
+    }
     use crate::llm_proxy::model_config::Protocol;
     let reference = &model["cloud_model"];
     let name = reference["name"]
@@ -665,5 +677,20 @@ mod tests {
             &device,
             &json!({"runtime":"claude_code","source":"cloud"})
         ));
+    }
+
+    #[test]
+    fn acp_selection_preserves_the_instance_for_overlapping_native_model_ids() {
+        let catalog = json!({"spec": {"runnerCatalog": {"models": [
+            {"runtime": "acp", "provider": "antigravity", "model_id": "test", "local_model_id": "a"},
+            {"runtime": "acp", "provider": "acp-opencode", "model_id": "test", "local_model_id": "b"},
+        ]}}});
+        let model = json!({"runtime": "acp", "provider": "acp-opencode", "model_id": "test"});
+        let selected = native_model_selection(&catalog, &model).unwrap();
+        assert_eq!(selected["model"], "b");
+        assert_eq!(
+            selected["model_options"]["providerInstanceId"],
+            "acp-opencode"
+        );
     }
 }

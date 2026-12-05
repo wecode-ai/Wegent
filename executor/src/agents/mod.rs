@@ -24,9 +24,9 @@ mod completed_file_changes;
 #[cfg(test)]
 pub(crate) use codex::LaunchEnvironment as CodexLaunchEnvironment;
 mod codex_log_db;
-pub use codex::CodexInputAdmission;
 pub use codex::EventGoalAdmission;
 pub(crate) use codex::ModelActionRegistration;
+pub use codex::{CodexInputAdmission, CodexInputDelivery};
 pub(crate) const AUTOMATIC_INPUT_WAITING_FOR_HUMAN: &str = "automatic_input_waiting_for_human";
 mod dify;
 pub(crate) use wegent_workspace::environment_setup;
@@ -243,6 +243,37 @@ async fn prepare_standard_codex_request(
     Ok(request)
 }
 
+async fn prepare_claude_process(
+    request: &ExecutionRequest,
+    mut spec: CommandSpec,
+    mut home: Option<&mut instance_home::ExecutionHome>,
+    fields: &[(&str, String)],
+) -> Result<CommandSpec, String> {
+    if let Some(home) = home.as_mut() {
+        spec = home.configure(spec)?;
+    }
+    spec = runtime_capabilities::prepare_claude_runtime(request, spec)
+        .await
+        .inspect_err(|message| {
+            let mut fields = fields.to_vec();
+            fields.push(("error_len", message.len().to_string()));
+            log_executor_event("claude runtime capability preparation failed", &fields);
+        })?;
+    restore_claude_plugin_cache(request, &spec);
+    configure_claude_default_settings(request, &spec);
+    configure_claude_file_edit_hooks(request, &spec);
+    spec = git_auth::apply_task_git_authentication(request, spec).inspect_err(|_| {
+        let mut fields = fields.to_vec();
+        fields.push(("reason", "git_auth_failed".to_owned()));
+        log_executor_event("Claude task Git authentication failed", &fields);
+    })?;
+    run_pre_execute_hook(request, &spec).await;
+    if let Some(home) = home {
+        home.activate()?;
+    }
+    Ok(spec)
+}
+
 impl AgentEngine for AgentProcessEngine {
     type RunFuture = Pin<Box<dyn Future<Output = ExecutionOutcome> + Send>>;
 
@@ -360,57 +391,18 @@ impl AgentEngine for AgentProcessEngine {
                                 command_fields.push(("cwd", cwd.display().to_string()));
                             }
                             log_executor_event("command planned", &command_fields);
-                            if request.resolved_agent_kind() == AgentKind::ClaudeCode {
-                                if let Some(home) = &mut execution_home {
-                                    spec = match home.configure(spec) {
-                                        Ok(spec) => spec,
-                                        Err(message) => {
-                                            return ExecutionOutcome::Failed { message }
-                                        }
-                                    };
-                                }
-                                spec = match runtime_capabilities::prepare_claude_runtime(
-                                    &request, spec,
+                            if agent_kind == AgentKind::ClaudeCode {
+                                spec = match prepare_claude_process(
+                                    &request,
+                                    spec,
+                                    execution_home.as_mut(),
+                                    &fields,
                                 )
                                 .await
                                 {
                                     Ok(spec) => spec,
-                                    Err(message) => {
-                                        let mut failed_fields =
-                                            task_fields(&request.task_id, &request.subtask_id);
-                                        failed_fields
-                                            .push(("error_len", message.len().to_string()));
-                                        log_executor_event(
-                                            "claude runtime capability preparation failed",
-                                            &failed_fields,
-                                        );
-                                        return ExecutionOutcome::Failed { message };
-                                    }
+                                    Err(message) => return ExecutionOutcome::Failed { message },
                                 };
-                                restore_claude_plugin_cache(&request, &spec);
-                                configure_claude_default_settings(&request, &spec);
-                                configure_claude_file_edit_hooks(&request, &spec);
-                                spec = match git_auth::apply_task_git_authentication(&request, spec)
-                                {
-                                    Ok(spec) => spec,
-                                    Err(message) => {
-                                        let mut failed_fields =
-                                            task_fields(&request.task_id, &request.subtask_id);
-                                        failed_fields
-                                            .push(("reason", "git_auth_failed".to_owned()));
-                                        log_executor_event(
-                                            "Claude task Git authentication failed",
-                                            &failed_fields,
-                                        );
-                                        return ExecutionOutcome::Failed { message };
-                                    }
-                                };
-                                run_pre_execute_hook(&request, &spec).await;
-                                if let Some(home) = &mut execution_home {
-                                    if let Err(message) = home.activate() {
-                                        return ExecutionOutcome::Failed { message };
-                                    }
-                                }
                             }
                             drop(capability_lease);
                             match request_process_engine(&request, &agent_kind, spec) {
@@ -547,57 +539,18 @@ impl AgentEngine for AgentProcessEngine {
                                 command_fields.push(("cwd", cwd.display().to_string()));
                             }
                             log_executor_event("command planned", &command_fields);
-                            if request.resolved_agent_kind() == AgentKind::ClaudeCode {
-                                if let Some(home) = &mut execution_home {
-                                    spec = match home.configure(spec) {
-                                        Ok(spec) => spec,
-                                        Err(message) => {
-                                            return ExecutionOutcome::Failed { message }
-                                        }
-                                    };
-                                }
-                                spec = match runtime_capabilities::prepare_claude_runtime(
-                                    &request, spec,
+                            if agent_kind == AgentKind::ClaudeCode {
+                                spec = match prepare_claude_process(
+                                    &request,
+                                    spec,
+                                    execution_home.as_mut(),
+                                    &fields,
                                 )
                                 .await
                                 {
                                     Ok(spec) => spec,
-                                    Err(message) => {
-                                        let mut failed_fields =
-                                            task_fields(&request.task_id, &request.subtask_id);
-                                        failed_fields
-                                            .push(("error_len", message.len().to_string()));
-                                        log_executor_event(
-                                            "claude runtime capability preparation failed",
-                                            &failed_fields,
-                                        );
-                                        return ExecutionOutcome::Failed { message };
-                                    }
+                                    Err(message) => return ExecutionOutcome::Failed { message },
                                 };
-                                restore_claude_plugin_cache(&request, &spec);
-                                configure_claude_default_settings(&request, &spec);
-                                configure_claude_file_edit_hooks(&request, &spec);
-                                spec = match git_auth::apply_task_git_authentication(&request, spec)
-                                {
-                                    Ok(spec) => spec,
-                                    Err(message) => {
-                                        let mut failed_fields =
-                                            task_fields(&request.task_id, &request.subtask_id);
-                                        failed_fields
-                                            .push(("reason", "git_auth_failed".to_owned()));
-                                        log_executor_event(
-                                            "Claude task Git authentication failed",
-                                            &failed_fields,
-                                        );
-                                        return ExecutionOutcome::Failed { message };
-                                    }
-                                };
-                                run_pre_execute_hook(&request, &spec).await;
-                                if let Some(home) = &mut execution_home {
-                                    if let Err(message) = home.activate() {
-                                        return ExecutionOutcome::Failed { message };
-                                    }
-                                }
                             }
                             drop(capability_lease);
                             let workspace = spec.current_dir().map(PathBuf::from);

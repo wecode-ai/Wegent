@@ -296,6 +296,7 @@ export interface RuntimeTaskCancelResponse {
 export interface RuntimeTaskCreateIntent {
   schemaVersion?: 1 | 2 | 3
   wegentTeamId?: number
+  providerInstanceId?: string
   runtime: RuntimeName
   message: string
   taskId?: string

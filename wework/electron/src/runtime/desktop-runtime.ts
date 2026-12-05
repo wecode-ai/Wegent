@@ -22,6 +22,7 @@ import {
   ManagedExecutorRuntime,
   type ManagedExecutorRuntimeOptions,
 } from './managed-executor-runtime.js'
+import { managedMcpExecutorEnvironment } from './managed-mcp-environment.js'
 import {
   WorkbenchRuntimeManager,
   type WorkbenchRuntimeLaunch,
@@ -38,6 +39,7 @@ const CORE_DSH_START_TIMEOUT_MS = 120_000
 
 export interface DesktopRuntimeOptions {
   applicationId: string
+  managedMcpNode?: string
   environment: NodeJS.ProcessEnv
   requireExecutor?: boolean
   dataDirectory: string
@@ -72,6 +74,20 @@ export interface ManagedExecutorHandle {
   stop(): Promise<void>
   environment(): NodeJS.ProcessEnv
   request<Result>(method: string, params?: Record<string, unknown>): Promise<Result>
+  createScopedPersonalTask(
+    accountScope: string,
+    createParams: Record<string, unknown>
+  ): Promise<unknown>
+  respondToScopedPersonalApproval(
+    accountScope: string,
+    params: Record<string, unknown>
+  ): Promise<unknown>
+  sendScopedPersonalMessage(
+    accountScope: string,
+    sendParams: Record<string, unknown>
+  ): Promise<unknown>
+  invalidatePortableAccount(): Promise<unknown>
+  readScopedPortableFeed(accountScope: string, params: Record<string, unknown>): Promise<unknown>
   pid(): number | null
 }
 
@@ -184,6 +200,38 @@ export class DesktopRuntime {
       return Promise.reject(new Error('Managed executor is unavailable'))
     }
     return this.executor.request<Result>(method, params)
+  }
+
+  createScopedPersonalTask(accountScope: string, createParams: Record<string, unknown>) {
+    if (!this.executor) {
+      return Promise.reject(new Error('Managed executor is unavailable'))
+    }
+    return this.executor.createScopedPersonalTask(accountScope, createParams)
+  }
+
+  respondToScopedPersonalApproval(accountScope: string, params: Record<string, unknown>) {
+    if (!this.executor) {
+      return Promise.reject(new Error('Managed executor is unavailable'))
+    }
+    return this.executor.respondToScopedPersonalApproval(accountScope, params)
+  }
+
+  sendScopedPersonalMessage(accountScope: string, sendParams: Record<string, unknown>) {
+    if (!this.executor) {
+      return Promise.reject(new Error('Managed executor is unavailable'))
+    }
+    return this.executor.sendScopedPersonalMessage(accountScope, sendParams)
+  }
+
+  async invalidatePortableAccount(): Promise<void> {
+    await this.executor?.invalidatePortableAccount()
+  }
+
+  readScopedPortableFeed(accountScope: string, params: Record<string, unknown>) {
+    if (!this.executor) {
+      return Promise.reject(new Error('Managed executor is unavailable'))
+    }
+    return this.executor.readScopedPortableFeed(accountScope, params)
   }
 
   /** Rebuild the Executor's in-memory view from the native model configuration owner. */
@@ -354,11 +402,15 @@ export class DesktopRuntime {
     const deviceName = await resolveDesktopDeviceName({
       environment: this.options.environment,
     })
+    const environment = await managedMcpExecutorEnvironment(
+      this.options.environment,
+      this.options.managedMcpNode
+    )
     if (this.lifecycleGeneration !== generation) return null
     const executorOptions: ManagedExecutorRuntimeOptions = {
       command: executorPath,
       args: jsonArrayEnvironment(this.options.environment, 'WEWORK_EXECUTOR_ARGS_JSON'),
-      environment: this.options.environment,
+      environment,
       dataDirectory: this.options.dataDirectory,
       logDirectory: this.options.logDirectory,
       deviceId,

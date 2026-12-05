@@ -26,11 +26,11 @@ pub fn memory_review(user: i64, device: &str) -> Result<Automation, String> {
     "schedule":{"type":"interval","value":6,"unit":"hours"},
     "timezone":"UTC", "enabled":true, "conversationMode":"independent",
     "notificationPolicy":"attention_only",
-    "taskRequest":{"schemaVersion":2,"runtime":"codex","deviceId":device,
+    "taskRequest":{"schemaVersion":2,"deviceId":device,
             "title":"助理记忆整理","message":prompt,
             "standInOwner":{"userId":user,"roleId":"@primary"},
             "standInCalendar":{"template":MEMORY_REVIEW_TEMPLATE}},
-    "taskPayload":{"runtime":"codex"}
+    "taskPayload":{}
     }))
     .map_err(|error| error.to_string())?;
     review.created_at = Utc::now();

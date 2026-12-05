@@ -12,6 +12,7 @@ import type { RuntimeTaskComposerCreateOptions } from '@/types/workbench'
 export interface TemporaryChatPanelProps {
   currentProject: ProjectWithTasks | null
   source: RuntimeTaskAddress | null
+  catalogWorkspaceDeviceId?: string
   instanceId: string
   testId?: string
   initialInput?: string
@@ -54,6 +55,7 @@ export interface TemporaryChatPanelProps {
   isAssistantView?: boolean
   markReadWhenActive?: boolean
   nativeConversation?: boolean
+  allowExecutionToolSwitch?: boolean
   allowMessagesDuringApproval?: boolean
   modelControls?: ConversationModelControls
   allowInitialGoal?: boolean

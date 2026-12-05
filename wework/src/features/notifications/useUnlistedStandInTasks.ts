@@ -1,13 +1,14 @@
-import { useCallback, useMemo, useState, useSyncExternalStore } from 'react'
-import { dequal } from 'dequal'
+import { useCallback, useMemo, useSyncExternalStore } from 'react'
 import {
   createUnlistedStandInTasksSource,
   isStandInNotificationTask,
-  type UnlistedTaskCandidate,
 } from './unlistedStandInTasksSource'
 import type { StandInExecutorApi } from '@/api/standIn'
 import type { RuntimeTaskReminderItem } from '@/features/workbench/runtimeTaskReminders'
-import type { RuntimeTaskLifecycleStoreSnapshot } from '@/features/workbench/runtimeTaskLifecycle'
+import type {
+  RuntimeTaskLifecycleStore,
+  RuntimeTaskLifecycleStoreSnapshot,
+} from '@/features/workbench/runtimeTaskLifecycle'
 
 function createReminderProjection() {
   // Cache immutable rows by both inputs so an interrupted render cannot replace another pair.
@@ -79,41 +80,76 @@ function needsStandInLookup(task: RuntimeTaskReminderItem['task'] | null): boole
   return isStandInNotificationTask(task)
 }
 
+function createStandInDiscovery(
+  store: RuntimeTaskLifecycleStore,
+  reader?: Pick<StandInExecutorApi, 'readTask'>
+) {
+  const source = createUnlistedStandInTasksSource(reader)
+  let previousTasks: RuntimeTaskLifecycleStoreSnapshot['tasks'] | undefined
+  let previousVisible: ReadonlySet<string> | undefined
+  let subscriptionRevision = 0
+  return {
+    getSnapshot: source.getSnapshot,
+    subscribe(notify: () => void, visible: ReadonlySet<string>) {
+      const stopSource = source.subscribe(notify, [])
+      if (!reader) return stopSource
+      const revision = ++subscriptionRevision
+      const visit = (task: ReturnType<typeof store.getTask>) => {
+        if (!task || visible.has(task.key) || !needsStandInLookup(task.task)) return
+        source.discover([
+          {
+            key: task.key,
+            address: task.address,
+            signature: JSON.stringify([
+              task.execution.phase,
+              task.turn.id,
+              task.turn.latestId,
+              task.turn.outcome,
+              task.interactionStatus,
+              task.task?.updatedAt,
+            ]),
+          },
+        ])
+      }
+      const stopChanges = store.subscribeTaskChanges((keys, _previous, tasks) => {
+        previousTasks = store.getSnapshot().tasks
+        for (const key of keys) visit(tasks.get(key) ?? null)
+      })
+      const tasks = store.getSnapshot().tasks
+      if (tasks !== previousTasks) {
+        // Seed on attachment, including any changes that arrived while detached.
+        for (const task of tasks.values()) visit(task)
+      } else if (previousVisible && previousVisible !== visible) {
+        for (const key of previousVisible) {
+          if (!visible.has(key)) visit(tasks.get(key) ?? null)
+        }
+      }
+      previousTasks = tasks
+      previousVisible = visible
+      return () => {
+        stopChanges()
+        stopSource()
+        queueMicrotask(() => {
+          if (subscriptionRevision === revision) previousTasks = undefined
+        })
+      }
+    },
+  }
+}
+
 /** Sidebar project filters must not hide executions from collaboration notifications. */
 export function useUnlistedStandInTasks(
   items: RuntimeTaskReminderItem[],
   snapshot: RuntimeTaskLifecycleStoreSnapshot,
+  store: RuntimeTaskLifecycleStore,
   reader?: Pick<StandInExecutorApi, 'readTask'>
 ): RuntimeTaskReminderItem[] {
-  const source = useMemo(() => createUnlistedStandInTasksSource(reader), [reader])
+  const source = useMemo(() => createStandInDiscovery(store, reader), [store, reader])
   const projection = useMemo(() => createReminderProjection(), [])
   const visible = useMemo(() => new Set(items.map(item => item.key)), [items])
-  const candidates = useMemo(() => {
-    const candidates: UnlistedTaskCandidate[] = []
-    for (const task of snapshot.tasks.values()) {
-      if (visible.has(task.key) || !needsStandInLookup(task.task)) continue
-      candidates.push({
-        key: task.key,
-        address: task.address,
-        signature: JSON.stringify([
-          task.execution.phase,
-          task.turn.id,
-          task.turn.latestId,
-          task.turn.outcome,
-          task.interactionStatus,
-          task.task?.updatedAt,
-        ]),
-      })
-    }
-    return candidates
-  }, [visible, snapshot.tasks])
-  // Keep the subscription's inputs with React state so an abandoned render cannot change them.
-  const [pending, setPending] = useState(candidates)
-  if (!dequal(pending, candidates)) setPending(candidates)
-
   const subscribe = useCallback(
-    (notify: () => void) => source.subscribe(notify, pending),
-    [source, pending]
+    (notify: () => void) => source.subscribe(notify, visible),
+    [source, visible]
   )
   const loaded = useSyncExternalStore(subscribe, source.getSnapshot, source.getSnapshot)
 

@@ -32,6 +32,7 @@ use uuid::Uuid;
 
 use crate::agents::{executor_home, wework_codex_home};
 use crate::local::native_git::run_git_capture;
+use crate::logging::log_executor_event;
 
 const STATE_DB_FILENAME: &str = "state_5.sqlite";
 const CODEX_SQLITE_HOME_ENV: &str = "CODEX_SQLITE_HOME";
@@ -135,18 +136,59 @@ pub(crate) struct RestoredTranscript {
     pub rollout_end: u64,
 }
 
-pub(crate) fn export_segment(request: ExportRequest) -> Result<ExportedSegment, String> {
+pub(crate) struct StagedTranscriptRestore {
+    manifest: NativeTranscriptManifest,
+    workspace: PathBuf,
+    rollout: Vec<u8>,
+    _staging: CleanupGuard,
+}
+
+pub(crate) struct NativeRestoreTarget {
+    codex_home: PathBuf,
+    state_path: PathBuf,
+    workspace_root: PathBuf,
+}
+
+impl NativeRestoreTarget {
+    pub(crate) fn legacy() -> Self {
+        let codex_home = wework_codex_home();
+        Self {
+            state_path: codex_state_home(&codex_home).join(STATE_DB_FILENAME),
+            codex_home,
+            workspace_root: super::restored_workspaces::root(),
+        }
+    }
+
+    /// Uses the same local SQLite home as the named Codex app server.
+    pub(crate) fn for_named_home(codex_home: PathBuf) -> Result<Self, String> {
+        if !codex_home.is_absolute() {
+            return Err("Named restore home must be absolute".to_owned());
+        }
+        Ok(Self {
+            state_path: codex_home.join(STATE_DB_FILENAME),
+            workspace_root: codex_home.join("restored-workspaces"),
+            codex_home,
+        })
+    }
+
+    pub(crate) fn remove(&self, workspace_path: &Path, thread_id: &str) -> Result<bool, String> {
+        remove_restored_transcript_at(self, workspace_path, thread_id)
+    }
+}
+
+pub(crate) fn export_segment(
+    request: ExportRequest,
+    target: &NativeRestoreTarget,
+) -> Result<ExportedSegment, String> {
     if request.sequence != request.base_sequence + 1 {
         return Err("native transcript segment must advance exactly one sequence".to_owned());
     }
-    let codex_home = wework_codex_home();
-    let state_path = codex_state_home(&codex_home).join(STATE_DB_FILENAME);
-    let thread = read_rows(&state_path, "threads", "id", &request.thread_id)?
+    let thread = read_rows(&target.state_path, "threads", "id", &request.thread_id)?
         .into_iter()
         .next()
         .ok_or_else(|| format!("Codex thread state is unavailable: {}", request.thread_id))?;
     let thread_dynamic_tools = read_rows(
-        &state_path,
+        &target.state_path,
         "thread_dynamic_tools",
         "thread_id",
         &request.thread_id,
@@ -255,11 +297,11 @@ pub(crate) fn export_segment(request: ExportRequest) -> Result<ExportedSegment, 
     })
 }
 
-pub(crate) fn restore_segments(
+pub(crate) fn stage_restore_segments(
     transcript_id: &str,
     segments: &[RestoreSegment],
     encryption_key: &str,
-) -> Result<RestoredTranscript, String> {
+) -> Result<StagedTranscriptRestore, String> {
     if segments.is_empty() {
         return Err("native transcript restore requires at least one segment".to_owned());
     }
@@ -277,14 +319,28 @@ pub(crate) fn restore_segments(
         .join("runtime-work")
         .join("transcript-restore")
         .join(Uuid::new_v4().to_string());
+    if let Some(parent) = staging_root.parent() {
+        fs::create_dir_all(parent)
+            .map_err(|error| format!("failed to create transcript restore parent: {error}"))?;
+    }
+    let mut private_staging = fs::DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        private_staging.mode(0o700);
+    }
+    private_staging
+        .create(&staging_root)
+        .map_err(|error| format!("failed to create private transcript restore staging: {error}"))?;
     let staging_guard = CleanupGuard::new(staging_root.clone());
     let staging_workspace = staging_root.join("workspace");
     fs::create_dir_all(&staging_workspace)
         .map_err(|error| format!("failed to create transcript restore staging: {error}"))?;
     for (offset, segment) in ordered.iter().enumerate() {
-        let expected = first_sequence + offset as u64;
+        let expected = first_sequence
+            .checked_add(offset as u64)
+            .ok_or_else(|| "native transcript segment sequence is out of range".to_owned())?;
         if segment.sequence != expected {
-            cleanup(&staging_root);
             return Err(format!(
                 "native transcript restore expected sequence {expected}, received {}",
                 segment.sequence
@@ -296,7 +352,6 @@ pub(crate) fn restore_segments(
             "transcript segment",
         )?;
         if format!("{:x}", Sha256::digest(&bytes)) != segment.sha256 {
-            cleanup(&staging_root);
             return Err("native transcript segment failed SHA-256 verification".to_owned());
         }
         cleanup(&staging_workspace);
@@ -312,14 +367,12 @@ pub(crate) fn restore_segments(
         let (manifest, segment_rollout) =
             extract_segment(&plaintext, &staging_workspace, transcript_id)?;
         if manifest.sequence != segment.sequence || manifest.format != segment.format {
-            cleanup(&staging_root);
             return Err("native transcript segment manifest does not match its index".to_owned());
         }
         if manifest.format.contains("snapshot") {
             rollout = segment_rollout;
         } else {
             if manifest.rollout_start != rollout.len() as u64 {
-                cleanup(&staging_root);
                 return Err("native transcript rollout delta is not contiguous".to_owned());
             }
             let merged_size = rollout
@@ -332,56 +385,118 @@ pub(crate) fn restore_segments(
             rollout.extend(segment_rollout);
         }
         if rollout.len() as u64 != manifest.rollout_end {
-            cleanup(&staging_root);
             return Err("native transcript rollout length does not match its manifest".to_owned());
         }
         final_manifest = Some(manifest);
     }
     validate_jsonl(&rollout)?;
-    let manifest = final_manifest.expect("segments are non-empty");
-    let destination_workspace = unused_workspace_path(transcript_id);
+    Ok(StagedTranscriptRestore {
+        manifest: final_manifest.expect("segments are non-empty"),
+        workspace: staging_workspace,
+        rollout,
+        _staging: staging_guard,
+    })
+}
+
+impl StagedTranscriptRestore {
+    pub(crate) fn install(self) -> Result<InstalledTranscriptRestore, String> {
+        self.install_in(NativeRestoreTarget::legacy())
+    }
+
+    pub(crate) fn install_in(
+        self,
+        target: NativeRestoreTarget,
+    ) -> Result<InstalledTranscriptRestore, String> {
+        let Self {
+            manifest,
+            workspace,
+            rollout,
+            _staging,
+        } = self;
+        let transcript = install_staged_restore(&target, manifest, &workspace, &rollout)?;
+        Ok(InstalledTranscriptRestore {
+            transcript: Some(transcript),
+            target,
+        })
+    }
+}
+
+pub(crate) struct InstalledTranscriptRestore {
+    transcript: Option<RestoredTranscript>,
+    target: NativeRestoreTarget,
+}
+
+impl InstalledTranscriptRestore {
+    pub(crate) fn transcript(&self) -> &RestoredTranscript {
+        self.transcript.as_ref().expect("installed transcript")
+    }
+
+    pub(crate) fn commit(mut self) -> RestoredTranscript {
+        self.transcript.take().expect("installed transcript")
+    }
+}
+
+impl Drop for InstalledTranscriptRestore {
+    fn drop(&mut self) {
+        if let Some(restored) = &self.transcript {
+            let result = self
+                .target
+                .remove(&restored.workspace_path, &restored.thread_id);
+            if !matches!(result, Ok(true)) {
+                log_executor_event(
+                    "native transcript restore rollback failed",
+                    &[("result", format!("{result:?}"))],
+                );
+            }
+        }
+    }
+}
+
+fn install_staged_restore(
+    target: &NativeRestoreTarget,
+    manifest: NativeTranscriptManifest,
+    workspace: &Path,
+    rollout: &[u8],
+) -> Result<RestoredTranscript, String> {
+    let destination_workspace =
+        unused_workspace_path(&target.workspace_root, &manifest.transcript_id);
     if let Some(parent) = destination_workspace.parent() {
         fs::create_dir_all(parent)
             .map_err(|error| format!("failed to create restored workspace parent: {error}"))?;
     }
-    fs::rename(&staging_workspace, &destination_workspace)
+    fs::rename(workspace, &destination_workspace)
         .map_err(|error| format!("failed to bind restored workspace: {error}"))?;
     let mut destination_guard = CleanupGuard::new(destination_workspace.clone());
-    let codex_home = wework_codex_home();
-    let state_path = codex_state_home(&codex_home).join(STATE_DB_FILENAME);
-    let thread_id = unused_thread_id(&state_path, &manifest.source_thread_id)?;
-    let rollout_path = canonical_rollout_path(&codex_home, &thread_id);
+    let thread_id = unused_thread_id(&target.state_path, &manifest.source_thread_id)?;
+    let rollout_path = canonical_rollout_path(&target.codex_home, &thread_id);
     if let Some(parent) = rollout_path.parent() {
         fs::create_dir_all(parent)
             .map_err(|error| format!("failed to create restored rollout parent: {error}"))?;
     }
     let rewritten = rewrite_rollout(
-        &rollout,
+        rollout,
         &manifest.source_thread_id,
         &thread_id,
         &manifest.source_workspace_path,
         &destination_workspace,
     )?;
     let rewritten_rollout_end = rewritten.len() as u64;
-    let write_result =
-        create_private_file(&rollout_path).and_then(|mut output| output.write_all(&rewritten));
-    if let Err(error) = write_result {
-        cleanup(&staging_root);
-        return Err(format!("failed to write restored native rollout: {error}"));
-    }
-    if let Err(error) = restore_thread_state(
-        &state_path,
+    let mut output = create_private_file(&rollout_path)
+        .map_err(|error| format!("failed to create restored native rollout: {error}"))?;
+    let mut rollout_guard = CleanupGuard::new(rollout_path.clone());
+    output
+        .write_all(&rewritten)
+        .map_err(|error| format!("failed to write restored native rollout: {error}"))?;
+    drop(output);
+    restore_thread_state(
+        &target.state_path,
         &manifest,
         &thread_id,
         &destination_workspace,
         &rollout_path,
-    ) {
-        cleanup(&rollout_path);
-        cleanup(&staging_root);
-        return Err(error);
-    }
+    )?;
+    rollout_guard.disarm();
     destination_guard.disarm();
-    drop(staging_guard);
     Ok(RestoredTranscript {
         title: manifest.title,
         workspace_path: destination_workspace,
@@ -395,23 +510,43 @@ pub(crate) fn remove_restored_transcript(
     workspace_path: &Path,
     thread_id: &str,
 ) -> Result<bool, String> {
-    let restored_root = super::restored_workspaces::root();
-    if workspace_path.parent() != Some(restored_root.as_path()) {
+    NativeRestoreTarget::legacy().remove(workspace_path, thread_id)
+}
+
+fn remove_restored_transcript_at(
+    target: &NativeRestoreTarget,
+    workspace_path: &Path,
+    thread_id: &str,
+) -> Result<bool, String> {
+    if workspace_path.parent() != Some(target.workspace_root.as_path()) {
         return Ok(false);
     }
-    let codex_home = wework_codex_home();
-    let state_path = codex_state_home(&codex_home).join(STATE_DB_FILENAME);
-    let mut connection = Connection::open(&state_path)
+    let mut connection = Connection::open(&target.state_path)
         .map_err(|error| format!("failed to open Codex state database: {error}"))?;
-    let rollout_path = connection
+    let thread = connection
         .query_row(
-            "SELECT rollout_path FROM threads WHERE id = ?",
+            "SELECT rollout_path, cwd FROM threads WHERE id = ?",
             params![thread_id],
-            |row| row.get::<_, String>(0),
+            |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
         )
         .optional()
-        .map_err(|error| format!("failed to read restored Codex thread: {error}"))?
-        .map(PathBuf::from);
+        .map_err(|error| format!("failed to read restored Codex thread: {error}"))?;
+    let rollout_path = match thread {
+        Some((rollout, cwd)) => {
+            let rollout = PathBuf::from(rollout);
+            if Path::new(&cwd) != workspace_path
+                || !rollout.starts_with(target.codex_home.join("sessions"))
+                || !rollout
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .is_some_and(|name| name.ends_with(&format!("-{thread_id}.jsonl")))
+            {
+                return Ok(false);
+            }
+            Some(rollout)
+        }
+        None => None,
+    };
     let transaction = connection
         .transaction()
         .map_err(|error| format!("failed to begin restored Codex thread cleanup: {error}"))?;
@@ -427,17 +562,28 @@ pub(crate) fn remove_restored_transcript(
     transaction
         .commit()
         .map_err(|error| format!("failed to commit restored Codex thread cleanup: {error}"))?;
-    if let Some(rollout_path) = rollout_path.filter(|path| {
-        path.starts_with(codex_home.join("sessions"))
-            && path
-                .file_name()
-                .and_then(|name| name.to_str())
-                .is_some_and(|name| name.ends_with(&format!("-{thread_id}.jsonl")))
-    }) {
-        cleanup(&rollout_path);
+    if let Some(rollout_path) = rollout_path {
+        remove_restore_artifact(&rollout_path)?;
     }
-    cleanup(workspace_path);
+    remove_restore_artifact(workspace_path)?;
     Ok(true)
+}
+
+fn remove_restore_artifact(path: &Path) -> Result<(), String> {
+    let result = fs::symlink_metadata(path).and_then(|entry| {
+        if entry.is_dir() {
+            fs::remove_dir_all(path)
+        } else {
+            fs::remove_file(path)
+        }
+    });
+    match result {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(format!(
+            "failed to remove restored transcript artifact: {error}"
+        )),
+    }
 }
 
 fn encryption_aad(transcript_id: &str, sequence: u64, format: &str) -> Vec<u8> {
@@ -1206,7 +1352,7 @@ fn canonical_rollout_path(codex_home: &Path, thread_id: &str) -> PathBuf {
         ))
 }
 
-fn unused_workspace_path(transcript_id: &str) -> PathBuf {
+fn unused_workspace_path(root: &Path, transcript_id: &str) -> PathBuf {
     let safe_id = transcript_id
         .chars()
         .map(|character| {
@@ -1217,7 +1363,6 @@ fn unused_workspace_path(transcript_id: &str) -> PathBuf {
             }
         })
         .collect::<String>();
-    let root = super::restored_workspaces::root();
     let preferred = root.join(&safe_id);
     if !preferred.exists() {
         return preferred;
@@ -1473,36 +1618,43 @@ mod tests {
         std::env::set_var("WEGENT_EXECUTOR_HOME", &executor_home);
         std::env::set_var("WEGENT_CODEX_HOME", &codex_home);
         std::env::set_var("CODEX_SQLITE_HOME", &codex_home);
+        let legacy_target = NativeRestoreTarget::legacy();
 
-        let snapshot = export_segment(ExportRequest {
-            transcript_id: "transcript-1".to_owned(),
-            task_id: "task-1".to_owned(),
-            title: "Task".to_owned(),
-            workspace_path: workspace.clone(),
-            workspace_paths: None,
-            workspace_snapshot: None,
-            thread_id: thread_id.to_owned(),
-            sequence: 1,
-            base_sequence: 0,
-            rollout_start: 0,
-            snapshot: true,
-            encryption_key: BASE64.encode([7_u8; 32]),
-        })
+        let snapshot = export_segment(
+            ExportRequest {
+                transcript_id: "transcript-1".to_owned(),
+                task_id: "task-1".to_owned(),
+                title: "Task".to_owned(),
+                workspace_path: workspace.clone(),
+                workspace_paths: None,
+                workspace_snapshot: None,
+                thread_id: thread_id.to_owned(),
+                sequence: 1,
+                base_sequence: 0,
+                rollout_start: 0,
+                snapshot: true,
+                encryption_key: BASE64.encode([7_u8; 32]),
+            },
+            &legacy_target,
+        )
         .unwrap();
-        let snapshot_retry = export_segment(ExportRequest {
-            transcript_id: "transcript-1".to_owned(),
-            task_id: "task-1".to_owned(),
-            title: "Task".to_owned(),
-            workspace_path: workspace.clone(),
-            workspace_paths: None,
-            workspace_snapshot: None,
-            thread_id: thread_id.to_owned(),
-            sequence: 1,
-            base_sequence: 0,
-            rollout_start: 0,
-            snapshot: true,
-            encryption_key: BASE64.encode([7_u8; 32]),
-        })
+        let snapshot_retry = export_segment(
+            ExportRequest {
+                transcript_id: "transcript-1".to_owned(),
+                task_id: "task-1".to_owned(),
+                title: "Task".to_owned(),
+                workspace_path: workspace.clone(),
+                workspace_paths: None,
+                workspace_snapshot: None,
+                thread_id: thread_id.to_owned(),
+                sequence: 1,
+                base_sequence: 0,
+                rollout_start: 0,
+                snapshot: true,
+                encryption_key: BASE64.encode([7_u8; 32]),
+            },
+            &legacy_target,
+        )
         .unwrap();
         assert_eq!(snapshot.sha256, snapshot_retry.sha256);
         assert_eq!(
@@ -1522,40 +1674,142 @@ mod tests {
         )
         .unwrap();
         drop(rollout);
-        let delta = export_segment(ExportRequest {
-            transcript_id: "transcript-1".to_owned(),
+        let delta = export_segment(
+            ExportRequest {
+                transcript_id: "transcript-1".to_owned(),
+                task_id: "task-1".to_owned(),
+                title: "Task".to_owned(),
+                workspace_path: workspace.clone(),
+                workspace_paths: None,
+                workspace_snapshot: None,
+                thread_id: thread_id.to_owned(),
+                sequence: 2,
+                base_sequence: 1,
+                rollout_start: snapshot.rollout_end,
+                snapshot: false,
+                encryption_key: BASE64.encode([7_u8; 32]),
+            },
+            &legacy_target,
+        )
+        .unwrap();
+        let segments = [
+            RestoreSegment {
+                path: snapshot.path,
+                sha256: snapshot.sha256,
+                sequence: 1,
+                format: snapshot.format,
+            },
+            RestoreSegment {
+                path: delta.path,
+                sha256: delta.sha256,
+                sequence: 2,
+                format: delta.format,
+            },
+        ];
+        let encryption_key = BASE64.encode([7_u8; 32]);
+        let staged = stage_restore_segments("transcript-1", &segments, &encryption_key).unwrap();
+        let staging_workspace = staged.workspace.clone();
+        assert!(staging_workspace.is_dir());
+        assert!(!super::super::restored_workspaces::root().exists());
+        drop(staged);
+        assert!(!staging_workspace.exists());
+
+        let named_home = executor_home.join("named-test-home");
+        fs::create_dir(&named_home).unwrap();
+        let named_database = named_home.join(STATE_DB_FILENAME);
+        fs::copy(&database_path, &named_database).unwrap();
+        Connection::open(&named_database)
+            .unwrap()
+            .execute_batch("DELETE FROM thread_dynamic_tools; DELETE FROM threads;")
+            .unwrap();
+        let named_target = NativeRestoreTarget::for_named_home(named_home.clone()).unwrap();
+        let named = stage_restore_segments("transcript-1", &segments, &encryption_key)
+            .unwrap()
+            .install_in(named_target)
+            .unwrap();
+        let named_workspace = named.transcript().workspace_path.clone();
+        assert_eq!(
+            named_workspace.parent(),
+            Some(named_home.join("restored-workspaces").as_path())
+        );
+        assert_eq!(
+            fs::read_to_string(named_workspace.join("result.txt")).unwrap(),
+            "delta"
+        );
+        assert_eq!(named.transcript().thread_id, thread_id);
+        let named_row = read_rows(&named_database, "threads", "id", thread_id).unwrap();
+        assert_eq!(named_row[0]["cwd"], named_workspace.to_str().unwrap());
+        let named_rollout = PathBuf::from(named_row[0]["rollout_path"].as_str().unwrap());
+        assert!(named_rollout.starts_with(named_home.join("sessions")));
+        assert!(named_rollout.is_file());
+        let named_marker = "{\"type\":\"response_item\",\"payload\":\"named rollout only\"}\n";
+        fs::OpenOptions::new()
+            .append(true)
+            .open(&named_rollout)
+            .unwrap()
+            .write_all(named_marker.as_bytes())
+            .unwrap();
+        let named_request = ExportRequest {
+            transcript_id: "named-export".to_owned(),
             task_id: "task-1".to_owned(),
             title: "Task".to_owned(),
-            workspace_path: workspace.clone(),
+            workspace_path: named_workspace.clone(),
             workspace_paths: None,
             workspace_snapshot: None,
             thread_id: thread_id.to_owned(),
-            sequence: 2,
-            base_sequence: 1,
-            rollout_start: snapshot.rollout_end,
-            snapshot: false,
-            encryption_key: BASE64.encode([7_u8; 32]),
-        })
-        .unwrap();
-        let restored = restore_segments(
-            "transcript-1",
-            &[
-                RestoreSegment {
-                    path: snapshot.path,
-                    sha256: snapshot.sha256,
-                    sequence: 1,
-                    format: snapshot.format,
-                },
-                RestoreSegment {
-                    path: delta.path,
-                    sha256: delta.sha256,
-                    sequence: 2,
-                    format: delta.format,
-                },
-            ],
-            &BASE64.encode([7_u8; 32]),
+            sequence: 1,
+            base_sequence: 0,
+            rollout_start: 0,
+            snapshot: true,
+            encryption_key: encryption_key.clone(),
+        };
+        let named_export_target = NativeRestoreTarget::for_named_home(named_home.clone()).unwrap();
+        let named_export = export_segment(named_request, &named_export_target).unwrap();
+        let named_segment = RestoreSegment {
+            path: named_export.path,
+            sha256: named_export.sha256,
+            sequence: 1,
+            format: named_export.format,
+        };
+        let exported = stage_restore_segments(
+            "named-export",
+            std::slice::from_ref(&named_segment),
+            &encryption_key,
         )
         .unwrap();
+        assert!(exported.rollout.ends_with(named_marker.as_bytes()));
+        drop(exported);
+        cleanup(&named_segment.path);
+        assert!(!remove_restored_transcript(&named_workspace, thread_id).unwrap());
+        drop(named);
+        assert!(!named_workspace.exists());
+        assert!(!named_rollout.exists());
+        assert!(read_rows(&named_database, "threads", "id", thread_id)
+            .unwrap()
+            .is_empty());
+        assert_eq!(
+            read_rows(&database_path, "threads", "id", thread_id).unwrap()[0]["cwd"],
+            workspace.to_str().unwrap()
+        );
+
+        let uncommitted = stage_restore_segments("transcript-1", &segments, &encryption_key)
+            .unwrap()
+            .install()
+            .unwrap();
+        let uncommitted_path = uncommitted.transcript().workspace_path.clone();
+        let uncommitted_thread = uncommitted.transcript().thread_id.clone();
+        drop(uncommitted);
+        assert!(!uncommitted_path.exists());
+        assert!(
+            read_rows(&database_path, "threads", "id", &uncommitted_thread)
+                .unwrap()
+                .is_empty()
+        );
+        let restored = stage_restore_segments("transcript-1", &segments, &encryption_key)
+            .unwrap()
+            .install()
+            .unwrap()
+            .commit();
 
         assert_eq!(
             fs::read_to_string(restored.workspace_path.join("result.txt")).unwrap(),
@@ -1609,20 +1863,23 @@ mod tests {
             restored_metadata["payload"]["cwd"],
             restored.workspace_path.to_string_lossy().as_ref()
         );
-        let continued = export_segment(ExportRequest {
-            transcript_id: "transcript-1".to_owned(),
-            task_id: "task-1".to_owned(),
-            title: "Task".to_owned(),
-            workspace_path: restored.workspace_path.clone(),
-            workspace_paths: None,
-            workspace_snapshot: None,
-            thread_id: restored.thread_id.clone(),
-            sequence: 3,
-            base_sequence: 2,
-            rollout_start: restored.rollout_end,
-            snapshot: false,
-            encryption_key: BASE64.encode([7_u8; 32]),
-        })
+        let continued = export_segment(
+            ExportRequest {
+                transcript_id: "transcript-1".to_owned(),
+                task_id: "task-1".to_owned(),
+                title: "Task".to_owned(),
+                workspace_path: restored.workspace_path.clone(),
+                workspace_paths: None,
+                workspace_snapshot: None,
+                thread_id: restored.thread_id.clone(),
+                sequence: 3,
+                base_sequence: 2,
+                rollout_start: restored.rollout_end,
+                snapshot: false,
+                encryption_key: BASE64.encode([7_u8; 32]),
+            },
+            &legacy_target,
+        )
         .expect("restored rollout cursor should permit the next delta");
         cleanup(&continued.path);
         assert!(remove_restored_transcript(&restored.workspace_path, &restored.thread_id).unwrap());

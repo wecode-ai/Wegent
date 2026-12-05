@@ -1475,6 +1475,8 @@ fn start_session_allows_explicit_workspace_environment_root() {
 #[test]
 fn start_session_allows_saved_codex_project_roots() {
     let _lock = env_lock();
+    let executor_home = temp_root("saved-project-executor-home");
+    let _executor_home = EnvGuard::set("WEGENT_EXECUTOR_HOME", executor_home.to_str().unwrap());
     let root = temp_root("configured-project-root");
     let saved_project = temp_root("saved-codex-project");
     let codex_home = temp_root("saved-codex-home");

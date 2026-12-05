@@ -3,7 +3,8 @@
 
 use super::{
     migration::interpreter_for, resolve_managed_package, AuthError, Credential, NativeAdapter,
-    NativeAuthGateway, OAuthOperation, PreparedPackage,
+    NativeAuthGateway, OAuthOperation, PreparedPackage, DINGTALK_SOURCE_IMAGE_COMMAND,
+    MAX_DINGTALK_SOURCE_IMAGE_BYTES,
 };
 use serde::Deserialize;
 use std::{
@@ -27,7 +28,28 @@ pub async fn execute<T: super::PluginAuthTransport>(
     executor_home: &Path,
     request: ExecutionRequest,
 ) -> Result<String, AuthError> {
+    execute_with_checksum(transport, executor_home, request, None).await
+}
+
+pub(super) async fn execute_with_checksum<T: super::PluginAuthTransport>(
+    transport: T,
+    executor_home: &Path,
+    request: ExecutionRequest,
+    expected_checksum: Option<&str>,
+) -> Result<String, AuthError> {
     validate_request(&request)?;
+    let output_limit = if request.args[0] == DINGTALK_SOURCE_IMAGE_COMMAND {
+        if expected_checksum.is_none()
+            || request.connector_slug != "dingtalk"
+            || request.account_id.is_none()
+            || request.working_directory.is_some()
+        {
+            return Err(AuthError("plugin_auth_invalid_command"));
+        }
+        ((MAX_DINGTALK_SOURCE_IMAGE_BYTES.div_ceil(3) * 4) + 128) as u64
+    } else {
+        super::process::MAX_STDOUT_BYTES
+    };
     let installed_ids = [request.installed_plugin_id];
     let connector_slug = request.connector_slug.clone();
     after_runtime_preparation(
@@ -36,7 +58,13 @@ pub async fn execute<T: super::PluginAuthTransport>(
             &installed_ids,
             Some(&connector_slug),
         ),
-        execute_inner(transport, executor_home, request),
+        execute_inner(
+            transport,
+            executor_home,
+            request,
+            expected_checksum,
+            output_limit,
+        ),
     )
     .await
 }
@@ -55,24 +83,24 @@ async fn execute_inner<T: super::PluginAuthTransport>(
     transport: T,
     executor_home: &Path,
     request: ExecutionRequest,
+    expected_checksum: Option<&str>,
+    output_limit: u64,
 ) -> Result<String, AuthError> {
     let gateway = NativeAuthGateway::new(transport.for_plugin(request.installed_plugin_id, true));
-    let (package, credential) = execution_credential(&gateway, executor_home, &request).await?;
-    if package.installed_plugin_id != request.installed_plugin_id
-        || package.connector_slug != request.connector_slug
-    {
-        return Err(AuthError("plugin_auth_invalid_response"));
-    }
+    let (package, credential) =
+        execution_credential(&gateway, executor_home, &request, expected_checksum).await?;
+    verify_execution_package(&package, &request, expected_checksum)?;
     let root = resolve_managed_package(executor_home, &package)?;
     let adapter = NativeAdapter::load(&root, &package.connector_slug, &package.auth_definition)?;
     let interpreter = interpreter_for(&package.auth_definition)?;
     let output = adapter
-        .run(
+        .run_with_output_limit(
             &interpreter,
             credential,
             &request.args,
             request.working_directory.as_deref(),
             Duration::from_secs(60),
+            output_limit,
         )
         .await?;
     wegent_runtime_logging::log_executor_event(
@@ -118,6 +146,7 @@ async fn execution_credential<T: super::PluginAuthTransport>(
     gateway: &NativeAuthGateway<T>,
     home: &Path,
     request: &ExecutionRequest,
+    expected_checksum: Option<&str>,
 ) -> Result<(PreparedPackage, Credential), AuthError> {
     match gateway.execution(request).await {
         Err(AuthError("plugin_auth_refresh_required")) => {}
@@ -125,11 +154,7 @@ async fn execution_credential<T: super::PluginAuthTransport>(
     }
     if let Some(lease) = gateway.begin_refresh(request).await? {
         let preparation = (|| {
-            if lease.package.installed_plugin_id != request.installed_plugin_id
-                || lease.package.connector_slug != request.connector_slug
-            {
-                return Err(AuthError("plugin_auth_invalid_response"));
-            }
+            verify_execution_package(&lease.package, request, expected_checksum)?;
             let root = resolve_managed_package(home, &lease.package)?;
             let adapter = NativeAdapter::load(
                 &root,
@@ -175,6 +200,22 @@ async fn execution_credential<T: super::PluginAuthTransport>(
         }
     }
     gateway.execution(request).await
+}
+
+fn verify_execution_package(
+    package: &PreparedPackage,
+    request: &ExecutionRequest,
+    expected_checksum: Option<&str>,
+) -> Result<(), AuthError> {
+    if package.installed_plugin_id != request.installed_plugin_id
+        || package.connector_slug != request.connector_slug
+    {
+        return Err(AuthError("plugin_auth_invalid_response"));
+    }
+    if expected_checksum.is_some_and(|checksum| checksum != package.checksum) {
+        return Err(AuthError("plugin_auth_package_sync_required"));
+    }
+    Ok(())
 }
 
 #[cfg(test)]

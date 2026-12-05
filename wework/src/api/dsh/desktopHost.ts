@@ -62,10 +62,15 @@ const HOST_PREPARATION_CAPABILITIES = new Set([
 let desktopHostEventAfter = loadDesktopHostEventCursor()
 let disconnectDesktopHostEvents: (() => void) | null = null
 
-const BACKGROUND_HOST_CAPABILITIES = new Set([
+const SHORT_BACKGROUND_HOST_CAPABILITIES = new Set([
   'tray.setState',
   'computerUse.status',
   'diagnostics.modelLoading',
+])
+const BACKGROUND_HOST_CAPABILITIES = new Set([
+  ...SHORT_BACKGROUND_HOST_CAPABILITIES,
+  'maintenance.getSystemPressure',
+  'workspace.listOpeners',
 ])
 
 export function invokeDesktopHost<Result>(
@@ -115,7 +120,7 @@ async function performDesktopHostRequest<Result>(
       ? dshRpcTimeoutMs(String(params.method))
       : HOST_PREPARATION_CAPABILITIES.has(capability)
         ? HOST_PREPARATION_TIMEOUT_MS
-        : background
+        : SHORT_BACKGROUND_HOST_CAPABILITIES.has(capability)
           ? 30_000
           : 125_000
   const deadline = new AbortController()
@@ -130,6 +135,7 @@ async function performDesktopHostRequest<Result>(
         )
       response = await fetch('/wework/electron-host/v1/invoke', {
         method: 'POST',
+        ...(background ? { priority: 'low' as const } : {}),
         headers: { 'content-type': 'application/json', 'x-request-id': requestId },
         body: JSON.stringify({ capability, params }),
         signal,

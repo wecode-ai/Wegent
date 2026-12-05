@@ -64,6 +64,53 @@ test('shares a hosted draft while retaining the original structured response', a
   expect(screen.getByTestId('request-user-input-submit-button')).toBeEnabled()
 })
 
+test('pauses an approval-blocked response without submitting an approval decision', async () => {
+  let finishPause!: () => void
+  const onPauseResponse = vi.fn(
+    () =>
+      new Promise<void>(resolve => {
+        finishPause = resolve
+      })
+  )
+  const onSubmit = vi.fn().mockResolvedValue(true)
+  const onIgnore = vi.fn()
+  render(
+    <RequestUserInputCard
+      payload={{
+        requestId: 7,
+        interactionKind: 'mcp_form',
+        questions: [
+          {
+            id: '__mcp_approval',
+            question: 'Write the file?',
+            options: [{ label: 'Allow' }, { label: 'Decline' }],
+          },
+        ],
+      }}
+      onPauseResponse={onPauseResponse}
+      onSubmit={onSubmit}
+      onIgnore={onIgnore}
+    />
+  )
+
+  const pause = screen.getByRole('button', { name: '停止回复' })
+  const cancel = screen.getByTestId('request-user-input-ignore-button')
+  expect(cancel).toHaveAccessibleName(/取消审批/)
+  await userEvent.click(pause)
+
+  expect(onPauseResponse).toHaveBeenCalledOnce()
+  expect(onSubmit).not.toHaveBeenCalled()
+  expect(onIgnore).not.toHaveBeenCalled()
+  expect(pause).toBeDisabled()
+  expect(cancel).toBeDisabled()
+
+  await act(async () => finishPause())
+  await userEvent.click(cancel)
+
+  expect(onPauseResponse).toHaveBeenCalledOnce()
+  expect(onSubmit).toHaveBeenCalledWith(expect.objectContaining({ requestId: 7, answers: {} }))
+})
+
 describe('MCP form cancellation', () => {
   test.each(['button', 'Escape'])(
     '%s cancels only the correlated form and preserves retry after rejection',
@@ -292,6 +339,138 @@ describe('RequestUserInputCard', () => {
           answers: { __mcp_approval: { answers: ['Decline'] } },
         })
       )
+    }
+  )
+
+  test.each([
+    {
+      title: 'Edit a workspace file',
+      toolKind: undefined,
+      toolArguments: { diff: '+proposed content' },
+      heading: 'Edit a workspace file',
+    },
+    {
+      title: '/workspace/src/app.ts',
+      toolKind: 'edit',
+      toolArguments: {
+        locations: [{ path: '/workspace/src/app.ts', line: 3 }],
+        rawInput: { diff: '+proposed content' },
+      },
+      heading: '编辑文件 app.ts',
+    },
+  ])(
+    'keeps native approval choices separate from details for $heading',
+    async ({ title, toolKind, toolArguments, heading }) => {
+      const user = userEvent.setup()
+      const onSubmit = vi.fn()
+      render(
+        <RequestUserInputCard
+          payload={{
+            kind: 'request_user_input',
+            requestId: 'native-approval',
+            interactionKind: 'mcp_form',
+            toolTitle: title,
+            toolKind,
+            toolArguments,
+            questions: [
+              {
+                id: '__mcp_approval',
+                question: title,
+                options: [{ label: 'Decline' }],
+              },
+            ],
+          }}
+          onSubmit={onSubmit}
+        />
+      )
+      const details = screen.getByTestId('request-user-input-approval-details')
+      expect(screen.getByText(heading)).toBeVisible()
+      expect(screen.getByText(/proposed content/)).not.toBeVisible()
+      expect(screen.queryByRole('button', { name: /仅允许一次/ })).not.toBeInTheDocument()
+      const deny = screen.getByRole('button', { name: /拒绝本次工具调用/ })
+      expect(deny).toBeVisible()
+
+      await user.click(details)
+      expect(screen.getByText(/proposed content/)).toBeVisible()
+      if (toolKind) expect(screen.getByText(/\/workspace\/src\/app\.ts/)).toBeVisible()
+      expect(onSubmit).not.toHaveBeenCalled()
+
+      await user.click(deny)
+      expect(onSubmit).toHaveBeenCalledWith(
+        expect.objectContaining({ answers: { __mcp_approval: { answers: ['Decline'] } } })
+      )
+    }
+  )
+
+  test.each([
+    { interactionKind: 'mcp_form', questionId: '__mcp_approval', choice: 'Allow' },
+    { interactionKind: undefined, questionId: 'mcp_tool_call_approval_call-1', choice: 'Allow' },
+    { interactionKind: 'approval', questionId: '__codex_approval', choice: 'allow_once' },
+  ] as const)(
+    'requires an explicit approval option for $questionId',
+    async ({ interactionKind, questionId, choice }) => {
+      const user = userEvent.setup()
+      const onSubmit = vi.fn()
+      render(
+        <RequestUserInputCard
+          payload={{
+            kind: 'request_user_input',
+            requestId: 'explicit-approval',
+            interactionKind,
+            questions: [{ id: questionId, question: 'Edit a file', options: [{ label: choice }] }],
+          }}
+          draftOptionAnswers={{ [questionId]: choice }}
+          onSubmit={onSubmit}
+        />
+      )
+      const card = screen.getByTestId('request-user-input-card')
+      const submit = screen.getByTestId('request-user-input-submit-button')
+      const option = screen.getByTestId(`request-user-input-option-${questionId}-0`)
+      expect(option).not.toHaveClass('bg-muted')
+      expect(submit).not.toBeVisible()
+      expect(submit).toBeDisabled()
+      await user.keyboard('{Enter}')
+      fireEvent.submit(card)
+      expect(onSubmit).not.toHaveBeenCalled()
+
+      option.focus()
+      await user.keyboard('{Enter}')
+      expect(onSubmit).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ answers: { [questionId]: { answers: [choice] } } })
+      )
+    }
+  )
+
+  test.each([
+    {
+      questionId: '__mcp_approval',
+      choice: 'Allow',
+      summaryLabel: '操作授权',
+      decision: '仅允许一次',
+    },
+    { questionId: '__mcp_approval', choice: 'Decline', summaryLabel: '操作授权', decision: '拒绝' },
+    { questionId: 'details', choice: 'Owner', summaryLabel: '已询问 1 个问题', decision: 'Owner' },
+  ])(
+    'shows the recorded decision for $questionId and $choice',
+    ({ questionId, choice, summaryLabel, decision }) => {
+      render(
+        <RequestUserInputCard
+          payload={{
+            requestId: 'settled-approval',
+            interactionKind: 'mcp_form',
+            interactionStatus: 'answered',
+            questions: [
+              { id: questionId, question: 'Share the report?', options: [{ label: choice }] },
+            ],
+            response: { answers: { [questionId]: { answers: [choice] } } },
+          }}
+        />
+      )
+
+      const summary = screen.getByTestId('request-user-input-summary')
+      expect(summary).toHaveTextContent(summaryLabel)
+      expect(summary).toHaveTextContent('Share the report?')
+      expect(summary).toHaveTextContent(decision)
     }
   )
 

@@ -235,13 +235,13 @@ export class ElectronTrayManager<
       this.activate({ type: 'double-click' })
     })
     this.tray = tray
-    this.applyState()
+    this.applyState(tray)
   }
 
   setState(state: TrayMenuState): void {
     this.state = state
     if (this.tray) {
-      this.applyState()
+      this.applyState(this.tray)
     } else {
       this.rebuildMenu()
     }
@@ -250,7 +250,7 @@ export class ElectronTrayManager<
   setNativeStatus(status: TrayNativeStatus): void {
     this.nativeStatus = status
     if (this.tray) {
-      this.applyState()
+      this.applyAppearance(this.tray)
     }
   }
 
@@ -280,15 +280,14 @@ export class ElectronTrayManager<
     }
   }
 
-  private applyState(): void {
-    const tray = this.tray
-    if (!tray) {
-      return
-    }
-
-    const state = this.effectiveState()
-    this.rebuildMenu(state)
+  private applyState(tray: TTray): void {
+    this.rebuildMenu()
     tray.setContextMenu(this.dependencies.buildMenu(this.menuTemplate))
+    this.applyAppearance(tray)
+  }
+
+  private applyAppearance(tray: TTray): void {
+    const state = this.effectiveState()
     tray.setToolTip(state.usageTooltip?.trim() || this.defaultTooltip)
     if (this.platform === 'darwin' && tray.setTitle) {
       if (this.dependencies.applyIcon) {
@@ -314,7 +313,8 @@ export class ElectronTrayManager<
     }
   }
 
-  private rebuildMenu(state = this.effectiveState()): void {
+  private rebuildMenu(): void {
+    const state = this.state
     const labels = labelsForLanguage(state.language)
     const actions = new Map<string, TrayAction>()
     const sections: TrayTaskSection[] = [
