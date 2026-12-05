@@ -70,6 +70,7 @@ impl StandInPermissionAdmission {
 
 pub(super) struct IssueAccountGrant {
     identity: String,
+    connection: ConnectionConfig,
     permissions: Option<StandInTaskPermissions>,
 }
 
@@ -77,6 +78,7 @@ pub(super) struct IssueAccountRole {
     identity: String,
     user: i64,
     role_id: String,
+    backend: Option<String>,
 }
 
 impl IssueTaskPermissions {
@@ -98,6 +100,13 @@ fn issue_conversation_identity(origin: &Value) -> String {
         }),
         &json!({"id": origin["loopItemId"]}),
     )
+}
+
+fn issue_source_backend(origin: &Value) -> Option<&str> {
+    (origin["projectStore"] != "local")
+        .then(|| origin["backendUrl"].as_str())
+        .flatten()
+        .filter(|backend| !backend.is_empty())
 }
 
 fn issue_task_permissions(
@@ -297,16 +306,25 @@ impl RuntimeWorkRpcHandler {
         user: i64,
         role_id: &str,
     ) -> Result<Option<StandInTaskPermissions>, AppIpcError> {
-        let denied = super::stand_in_role_delegation::denied;
         let connection = self.require_runtime_connection()?;
+        self.account_role_permissions_for_user(&connection, user, role_id)
+            .await
+    }
+
+    async fn account_role_permissions_for_user(
+        &self,
+        connection: &ConnectionConfig,
+        user: i64,
+        role_id: &str,
+    ) -> Result<Option<StandInTaskPermissions>, AppIpcError> {
         let connected_user = match connection.authenticated_user_id {
             Some(user) => user,
-            None => Self::connected_runtime_user(&connection).await?,
+            None => Self::connected_runtime_user(connection).await?,
         };
         if connected_user != user {
-            return Err(denied());
+            return Err(super::stand_in_role_delegation::denied());
         }
-        self.verified_account_role_permissions_on(&connection, role_id)
+        self.verified_account_role_permissions_on(connection, role_id)
             .await
     }
 
@@ -366,10 +384,17 @@ impl RuntimeWorkRpcHandler {
             }
             let origin = self.owned_issue_origin(link)?;
             let user = origin["userId"].as_i64().filter(|user| *user > 0)?;
+            let backend = issue_source_backend(origin);
+            // Old Issue bindings keep their saved task override and source defaults.
+            // A cloud binding without a recorded backend cannot identify an account grant.
+            if origin["projectStore"] != "local" && backend.is_none() {
+                return None;
+            }
             Some(IssueAccountRole {
                 identity: issue_conversation_identity(origin),
                 user,
                 role_id: origin["standInId"].as_str()?.to_owned(),
+                backend: backend.map(str::to_owned),
             })
         })??;
         (self.store.issue_conversation(&role.identity).as_deref() == Some(task_id)).then_some(role)
@@ -379,11 +404,20 @@ impl RuntimeWorkRpcHandler {
         &self,
         role: IssueAccountRole,
     ) -> Result<IssueAccountGrant, AppIpcError> {
+        let connection = self.require_runtime_connection()?;
+        if role
+            .backend
+            .as_ref()
+            .is_some_and(|backend| backend != &connection.backend_url)
+        {
+            return Err(super::stand_in_role_delegation::denied());
+        }
         let permissions = self
-            .current_account_role_permissions(role.user, &role.role_id)
+            .account_role_permissions_for_user(&connection, role.user, &role.role_id)
             .await?;
         Ok(IssueAccountGrant {
             identity: role.identity,
+            connection,
             permissions,
         })
     }
@@ -507,7 +541,14 @@ impl RuntimeWorkRpcHandler {
         let grant = saved.or_else(|| match user {
             0 => self.stored_assistant_issue_permissions(user, origin["standInId"].as_str()?),
             _ => account
-                .filter(|account| account.identity == identity)
+                .filter(|account| {
+                    account.identity == identity
+                        && (origin["projectStore"] == "local"
+                            || issue_source_backend(origin)
+                                == Some(account.connection.backend_url.as_str()))
+                        && self.backend_connection_snapshot().ok().flatten().as_ref()
+                            == Some(&account.connection)
+                })
                 .and_then(|account| account.permissions),
         });
         Some(issue_task_permissions(
@@ -548,17 +589,26 @@ impl RuntimeWorkRpcHandler {
             })
             .flatten()
             .ok_or_else(super::stand_in_role_delegation::denied)?;
-        let current = if super::super::conversation_sessions::is_stand_in_issue_origin(&origin) {
-            issue_origin
-                .as_ref()
-                .and_then(|origin| self.resolve_issue_permissions(task, origin, stored))
-                .map(|permissions| permissions.displayed())
+        let authorized = if super::super::conversation_sessions::is_stand_in_issue_origin(&origin) {
+            issue_origin.as_ref().is_some_and(|origin| {
+                let matches_backend = issue_source_backend(origin).is_none_or(|backend| {
+                    self.backend_connection_snapshot().is_ok_and(|connection| {
+                        connection.is_none_or(|connection| backend == connection.backend_url)
+                    })
+                });
+                matches_backend
+                    && self
+                        .resolve_issue_permissions(task, origin, stored)
+                        .is_some()
+            })
         } else {
-            stored
+            stored.is_some()
+        };
+        if !authorized {
+            return Err(super::stand_in_role_delegation::denied());
         }
-        .ok_or_else(super::stand_in_role_delegation::denied)?;
-        if current == permissions {
-            return Ok(json!({"taskPermissions":current,"snapshotRevision":revision}));
+        if stored == Some(permissions) {
+            return Ok(json!({"taskPermissions":permissions,"snapshotRevision":revision}));
         }
 
         let mut saved = false;
@@ -645,6 +695,13 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let mut handler = RuntimeWorkRpcHandler::new("mac", "unused");
         handler.store = RuntimeWorkStore::new(root.path().join("runtime.json"));
+        let connection = ConnectionConfig {
+            backend_url: "http://issue-backend.invalid".to_owned(),
+            auth_token: "test".to_owned(),
+            authenticated_user_id: Some(7),
+            ..Default::default()
+        };
+        handler.backend_connection = Arc::new(Mutex::new(Some(connection.clone())));
         let identity = super::super::stand_in::stand_in_issue_identity(
             &json!({"userId":7,"id":"review","projectStore":"cloud","projectId":"p"}),
             &json!({"id":"issue"}),
@@ -653,7 +710,7 @@ mod tests {
         task.runtime_handle = json!({
             "origin":{"type":"issue_dispatch","initiatedBy":"stand_in","publicConversation":true,
                 "deviceId":"mac","userId":7,"standInId":"review","projectStore":"cloud",
-                "cloudProjectId":"p","loopItemId":"issue"},
+                "cloudProjectId":"p","loopItemId":"issue","backendUrl":connection.backend_url},
             "executionRequest":{"user_id":7}
         });
         handler.store.upsert_task(task.clone());
@@ -706,6 +763,7 @@ mod tests {
             .unwrap();
         let cloud_grant = IssueAccountGrant {
             identity: identity.clone(),
+            connection: connection.clone(),
             permissions: Some(StandInTaskPermissions::from_role(&json!({
                 "taskPermissions":{"permissionMode":"full-access","commandApproval":"ai"}
             }))),
@@ -719,11 +777,55 @@ mod tests {
         );
         let revoked = IssueAccountGrant {
             identity: identity.clone(),
+            connection: connection.clone(),
             permissions: None,
         };
         assert_eq!(
             handler
                 .project_issue_account_permissions(&task, &revoked)
+                .unwrap()
+                .permission_mode,
+            StandInPermissionMode::WorkspaceWrite
+        );
+        let role = handler.bound_issue_account_role("issue-chat").unwrap();
+        let other_backend = ConnectionConfig {
+            backend_url: "http://other-backend.invalid".to_owned(),
+            ..connection.clone()
+        };
+        *handler.backend_connection.lock().unwrap() = Some(other_backend);
+        assert_eq!(
+            handler
+                .read_issue_account_grant(role)
+                .await
+                .err()
+                .unwrap()
+                .code,
+            "permission_denied"
+        );
+        assert_eq!(
+            handler
+                .project_issue_account_permissions(&task, &cloud_grant)
+                .unwrap()
+                .permission_mode,
+            StandInPermissionMode::WorkspaceWrite
+        );
+        assert_eq!(
+            handler
+                .set_stand_in_task_permissions(update(7))
+                .await
+                .unwrap_err()
+                .code,
+            "permission_denied"
+        );
+        *handler.backend_connection.lock().unwrap() = Some(connection);
+        let mut legacy_task = task.clone();
+        legacy_task.runtime_handle["origin"]
+            .as_object_mut()
+            .unwrap()
+            .remove("backendUrl");
+        assert_eq!(
+            handler
+                .project_issue_account_permissions(&legacy_task, &cloud_grant)
                 .unwrap()
                 .permission_mode,
             StandInPermissionMode::WorkspaceWrite
@@ -758,6 +860,21 @@ mod tests {
                 .code,
             "permission_denied"
         );
+        let mut workspace_override = update(7);
+        workspace_override[TASK_PERMISSIONS] = json!({"permissionMode":"workspace-write"});
+        handler
+            .set_stand_in_task_permissions(workspace_override)
+            .await
+            .unwrap();
+        let updated_task = handler.local_task_link("issue-chat").unwrap();
+        assert_eq!(
+            handler
+                .project_issue_account_permissions(&updated_task, &cloud_grant)
+                .unwrap()
+                .permission_mode,
+            StandInPermissionMode::WorkspaceWrite
+        );
+
         let updated = handler
             .set_stand_in_task_permissions(update(7))
             .await

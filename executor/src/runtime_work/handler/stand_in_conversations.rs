@@ -716,15 +716,16 @@ impl RuntimeWorkRpcHandler {
         } else {
             identity_system_prompt(
                 system,
-                match shared_prompt {
-                    Some(prompt) => account_profile_prompt(
-                        prompt,
-                        &prepared["executionRequest"]["bot"],
-                        prepared["executionRequest"]["collaboration_model"].as_str(),
-                        account_team_ref.is_some(),
-                    ),
-                    None => config["prompt"].as_str(),
-                },
+                shared_prompt
+                    .or_else(|| config["prompt"].as_str())
+                    .and_then(|prompt| {
+                        account_profile_prompt(
+                            prompt,
+                            &prepared["executionRequest"]["bot"],
+                            prepared["executionRequest"]["collaboration_model"].as_str(),
+                            account_team_ref.is_some(),
+                        )
+                    }),
                 config["preferences"].as_str(),
                 scope,
             )
