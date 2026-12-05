@@ -2,7 +2,9 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
-use crate::runtime_work::conversation_sessions::PENDING_ISSUE_START;
+use crate::runtime_work::conversation_sessions::{
+    ConversationSession, PENDING_ISSUE_START, SESSIONS_KEY,
+};
 use std::{
     cmp::Reverse,
     collections::{BTreeMap, BTreeSet, HashMap, HashSet, btree_map::Entry},
@@ -151,6 +153,8 @@ struct RuntimeWorkIndex {
     #[serde(skip)]
     native_tasks: BTreeMap<String, BTreeSet<String>>,
     #[serde(skip)]
+    closed_catalog_threads: BTreeMap<String, usize>,
+    #[serde(skip)]
     private_catalog_tasks: BTreeMap<String, String>,
     #[serde(skip)]
     private_catalog_threads: BTreeSet<String>,
@@ -196,6 +200,38 @@ fn native_task_ids(task: &RuntimeTaskLink) -> [Option<String>; 2] {
     ]
 }
 
+fn closed_catalog_thread_ids(sessions: Option<&Value>) -> BTreeSet<String> {
+    sessions
+        .and_then(|sessions| Vec::<ConversationSession>::deserialize(sessions).ok())
+        .into_iter()
+        .flatten()
+        .map(|session| session.thread_id)
+        .collect()
+}
+
+fn update_closed_catalog_threads(
+    threads: &mut BTreeMap<String, usize>,
+    previous: Option<&Value>,
+    next: Option<&Value>,
+) {
+    if previous == next {
+        return;
+    }
+    let previous = closed_catalog_thread_ids(previous);
+    let next = closed_catalog_thread_ids(next);
+    for id in previous.difference(&next) {
+        if let Entry::Occupied(mut entry) = threads.entry(id.to_owned()) {
+            *entry.get_mut() -= 1;
+            if *entry.get() == 0 {
+                entry.remove();
+            }
+        }
+    }
+    for id in next.difference(&previous) {
+        *threads.entry(id.to_owned()).or_default() += 1;
+    }
+}
+
 fn presentation_ids(task: &RuntimeTaskLink) -> HashSet<String> {
     task.runtime_handle["userMessagePresentations"]
         .as_array()
@@ -206,7 +242,7 @@ fn presentation_ids(task: &RuntimeTaskLink) -> HashSet<String> {
         .collect()
 }
 
-fn workspace_task_key(path: &str) -> String {
+pub(super) fn workspace_task_key(path: &str) -> String {
     if cfg!(windows) {
         return normalize_workspace_path(
             &crate::path_compat::strip_windows_verbatim_prefix(Path::new(path)).to_string_lossy(),
@@ -285,6 +321,13 @@ impl RuntimeWorkIndex {
         self.background_commands.sync(&task);
         let handoff = personal_pipeline_handoffs::updated_at(&task);
         let result = pending_stand_in_result_at(&task);
+        update_closed_catalog_threads(
+            &mut self.closed_catalog_threads,
+            self.tasks
+                .get(&id)
+                .and_then(|task| task.runtime_handle.get(SESSIONS_KEY)),
+            task.runtime_handle.get(SESSIONS_KEY),
+        );
         let previous = self.tasks.insert(id.clone(), task);
         self.update_stand_in_result(
             &id,
@@ -342,6 +385,11 @@ impl RuntimeWorkIndex {
         );
         self.update_pending_assignment_state(id, assignment_tasks::pending_scope(&task), None);
         self.update_native_tasks(id, native_task_ids(&task), Default::default());
+        update_closed_catalog_threads(
+            &mut self.closed_catalog_threads,
+            task.runtime_handle.get(SESSIONS_KEY),
+            None,
+        );
         Some(task)
     }
 
@@ -424,6 +472,7 @@ impl RuntimeWorkIndex {
         self.assignment_tasks.clear();
         self.pending_assignment_states.clear();
         self.native_tasks.clear();
+        self.closed_catalog_threads.clear();
         self.supervised_tasks.clear();
         self.issue_publications.clear();
         self.stand_in_results.clear();
@@ -466,6 +515,11 @@ impl RuntimeWorkIndex {
             if supervision_enabled(task) {
                 self.supervised_tasks.insert(id.clone());
             }
+            update_closed_catalog_threads(
+                &mut self.closed_catalog_threads,
+                None,
+                task.runtime_handle.get(SESSIONS_KEY),
+            );
             for native_id in native_task_ids(task).into_iter().flatten() {
                 self.native_tasks
                     .entry(native_id)
@@ -1070,13 +1124,6 @@ struct IndexFileState {
     readable: bool,
 }
 
-fn provider_thread_ids(link: &RuntimeTaskLink) -> impl Iterator<Item = &str> {
-    let session = matches!(link.runtime.as_str(), "claude_code" | "acp")
-        .then(|| link.runtime_handle["executorSession"]["sessionId"].as_str())
-        .flatten();
-    link.thread_id.as_deref().into_iter().chain(session)
-}
-
 impl RuntimeWorkStore {
     pub(super) fn index_path(&self) -> &Path {
         &self.index_path
@@ -1658,19 +1705,23 @@ impl RuntimeWorkStore {
         Some(read(task))
     }
 
-    pub(super) fn catalog_thread_owners(&self) -> HashMap<String, String> {
-        self.refresh_index_from_disk_if_changed();
-        let mut owners = HashMap::new();
-        if let Ok(index) = self.index.lock() {
-            for (id, link) in index.tasks.iter() {
-                for thread in provider_thread_ids(link) {
-                    owners
-                        .entry(thread.to_owned())
-                        .or_insert_with(|| id.clone());
-                }
-            }
+    /// A visible native thread may have no local task. The loaded index was refreshed
+    /// before collecting the page, so the per-thread lookup does not touch storage.
+    pub(super) fn loaded_public_catalog_thread(
+        &self,
+        thread_id: &str,
+    ) -> Option<Option<RuntimeTaskLink>> {
+        let index = self.index.lock().ok()?;
+        if index.closed_catalog_threads.contains_key(thread_id)
+            || !index.public_catalog_identity(thread_id)
+        {
+            return None;
         }
-        owners
+        let task = index.task_by_native_id(thread_id);
+        if task.is_some_and(|task| !index.public_catalog_identity(&task.local_task_id)) {
+            return None;
+        }
+        Some(task.map(RuntimeTaskLink::list_summary))
     }
 
     pub fn find_summary_by_thread_id(&self, thread_id: &str) -> Option<RuntimeTaskLink> {
@@ -2763,6 +2814,7 @@ impl RuntimeWorkStore {
         let RuntimeWorkIndex {
             tasks,
             background_commands,
+            closed_catalog_threads,
             ..
         } = &mut *index;
         let task = tasks.get_mut(local_task_id)?;
@@ -2775,6 +2827,7 @@ impl RuntimeWorkStore {
         let previous_assignment = AssignmentTaskKey::from_task(task);
         let previous_pending = assignment_tasks::pending_scope(task);
         let previous_native_ids = native_task_ids(task);
+        let previous_closed_sessions = task.runtime_handle.get(SESSIONS_KEY).cloned();
         let previous_handoff = personal_pipeline_handoffs::updated_at(task);
         let previous_result = pending_stand_in_result_at(task);
         let before = MetadataSnapshot::capture(task);
@@ -2822,6 +2875,11 @@ impl RuntimeWorkStore {
         let handoff = personal_pipeline_handoffs::updated_at(task);
         let pending_assignment = assignment_tasks::pending_scope(task);
         background_commands.sync(task);
+        update_closed_catalog_threads(
+            closed_catalog_threads,
+            previous_closed_sessions.as_ref(),
+            task.runtime_handle.get(SESSIONS_KEY),
+        );
         if index_presentations {
             let ids = presentation_ids(task);
             index.replace_legacy_presentation_ids(local_task_id, ids);

@@ -37,27 +37,6 @@ impl RuntimeWorkRpcHandler {
             return (Vec::new(), false);
         }
         let stage_started_at = Instant::now();
-        let closed_threads: HashSet<_> = if threads.is_empty() {
-            HashSet::new()
-        } else {
-            self.store
-                .list_filtered_task_values(
-                    true,
-                    |link| {
-                        link.runtime_handle
-                            .get(crate::runtime_work::conversation_sessions::SESSIONS_KEY)
-                            .is_some()
-                    },
-                    |link| {
-                        crate::runtime_work::conversation_sessions::closed_sessions(link)
-                            .unwrap_or_default()
-                    },
-                )
-                .into_iter()
-                .flatten()
-                .map(|session| session.thread_id)
-                .collect()
-        };
         for thread in threads {
             let thread_started_at = Instant::now();
             let Some(thread_id) = thread["id"]
@@ -74,11 +53,9 @@ impl RuntimeWorkRpcHandler {
                 );
                 continue;
             };
-            if closed_threads.contains(thread_id) || !self.store.public_catalog_identity(thread_id)
-            {
+            let Some(local_link) = self.store.loaded_public_catalog_thread(thread_id) else {
                 continue;
-            }
-            let local_link = self.store.find_summary_by_thread_id(thread_id);
+            };
             let mut link = self.link_from_thread(&thread, local_link);
             if !self.store.public_catalog_identity(&link.local_task_id) {
                 continue;

@@ -102,6 +102,131 @@ fn assessment_accepts_an_authorized_cloud_model_without_a_local_harness() {
 }
 
 #[tokio::test]
+async fn cloud_project_assessment_dispatches_the_original_issue_without_launching_codex() {
+    exercise_cloud_assessment(false).await;
+}
+
+#[tokio::test]
+async fn cloud_project_assessment_discards_decisions_after_the_binding_is_disabled() {
+    exercise_cloud_assessment(true).await;
+}
+
+async fn exercise_cloud_assessment(stop_during_inference: bool) {
+    use axum::{http::HeaderMap, routing::post, Json, Router};
+
+    let (_directory, mut handler, store, target, source, event) = routing_fixture().await;
+    let project = target["projectId"].as_str().unwrap();
+    let cloud_ref = json!({
+        "name":"leader","type":"group","namespace":"project","resource_user_id":7
+    });
+    let context = handler
+        .current_project_router_context(&target)
+        .await
+        .unwrap();
+    let agent = &context["agent"];
+    store.update_chat_agent(
+        project,
+        agent["id"].as_str().unwrap(),
+        serde_json::from_value(json!({
+            "version":agent["version"],"runtime":"claude_code","system_prompt":"LEADER_PRIVATE_PROMPT",
+            "model_policy":{"mode":"fixed","model":{
+                "runtime":"claude_code","provider":"cloud_gateway","model_id":"leader",
+                "source":"cloud","cloud_model":cloud_ref
+            }}
+        })).unwrap(),
+    ).unwrap();
+    assess(&store, &target, &source, &event);
+    let state = store.project_router_state(&target).unwrap();
+    let gate = handler.task_send_gate(state["batch"]["taskId"].as_str().unwrap());
+    let (requests, mut received) = tokio::sync::mpsc::channel(1);
+    let release = Arc::new(tokio::sync::Notify::new());
+    let allow_response = release.clone();
+    let output = dispatch_output(&event).to_string();
+    let router = Router::new().route(
+        "/api/model-runtime/responses",
+        post(move |headers: HeaderMap, Json(input): Json<Value>| {
+            let requests = requests.clone();
+            let allow_response = allow_response.clone();
+            let output = output.clone();
+            async move {
+                requests.send((headers, input)).await.unwrap();
+                allow_response.notified().await;
+                Json(json!({"output_text":output}))
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    handler.backend_connection = Arc::new(Mutex::new(Some(ConnectionConfig {
+        backend_url: format!("http://{}", listener.local_addr().unwrap()),
+        auth_token: "fixture".into(),
+        authenticated_user_id: Some(7),
+        ..Default::default()
+    })));
+    let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+
+    handler
+        .advance_project_router_batch(&store, &target)
+        .await
+        .unwrap();
+    let (headers, request) = tokio::time::timeout(Duration::from_secs(5), received.recv())
+        .await
+        .expect("waiting for the cloud project assessment request")
+        .unwrap();
+    assert_eq!(headers["authorization"], "Bearer fixture");
+    assert_eq!(request["model_ref"], cloud_ref);
+    assert_eq!(request["stream"], false);
+    assert_eq!(request["tools"], json!([]));
+    assert_eq!(request["metadata"]["source"], "wework-project-assessment");
+    let prompt = request["input"].as_str().unwrap();
+    assert!(prompt.contains(event["issueId"].as_str().unwrap()));
+    assert!(!prompt.contains("LEADER_PRIVATE_PROMPT"));
+
+    if stop_during_inference {
+        store
+            .set_project_coordination_binding(
+                project,
+                "group",
+                7,
+                "runner-a",
+                &json!({"enabled":false,"expectedGeneration":target["binding"]["generation"]}),
+            )
+            .unwrap();
+    }
+    release.notify_one();
+    let assessment_finished = tokio::time::timeout(Duration::from_secs(5), gate.lock())
+        .await
+        .expect("waiting for the assessment to retain or discard its result");
+    drop(assessment_finished);
+    let state = store.project_router_state(&target).unwrap();
+    if stop_during_inference {
+        assert_eq!(state["batch"]["status"], "failed");
+        assert!(state["batch"]["decisions"].is_null());
+    } else {
+        assert_eq!(state["batch"]["status"], "dispatching");
+        handler
+            .advance_project_router_batch(&store, &target)
+            .await
+            .unwrap();
+        assert!(store.project_router_state(&target).unwrap()["batch"].is_null());
+    }
+    let connection = rusqlite::Connection::open(store.path()).unwrap();
+    let dispatched: Vec<String> = connection
+        .prepare("SELECT loop_item_id FROM loop_item_executions")
+        .unwrap()
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    if stop_during_inference {
+        assert!(dispatched.is_empty());
+    } else {
+        assert_eq!(dispatched, vec![event["issueId"].as_str().unwrap()]);
+    }
+    assert!(handler.local_task_links(true).is_empty());
+    server.abort();
+}
+
+#[tokio::test]
 async fn queued_assessment_rechecks_the_existing_leaders_model_configuration_before_start() {
     let (_directory, handler, store, target, source, event) = routing_fixture().await;
     let snapshot = assess(&store, &target, &source, &event);

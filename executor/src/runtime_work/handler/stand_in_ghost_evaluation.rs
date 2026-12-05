@@ -1012,6 +1012,10 @@ mod tests {
         request
             .extra
             .insert("output_schema".into(), output_schema(&["prompt", "reason"]));
+        let (_, sampling) = store
+            .ghost_training_pool(7, "local", None, 0)
+            .unwrap()
+            .unwrap();
         let evaluation = Evaluation {
             handler: &handler,
             store: &store,
@@ -1020,7 +1024,10 @@ mod tests {
             device: "local",
             user: 7,
             version: 0,
-            evidence: Value::Null,
+            evidence: SelectedEvidence {
+                cases: Value::Null,
+                sampling,
+            },
             model: request.clone(),
             transport,
         };
