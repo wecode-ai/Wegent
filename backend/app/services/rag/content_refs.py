@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
+from urllib.parse import urlsplit
 
 from sqlalchemy.orm import Session
 
@@ -63,13 +64,17 @@ def build_content_ref_for_attachment(
         attachment_id=attachment_id,
         expires_delta_seconds=expires_delta_seconds,
     )
-    base_url = settings.BACKEND_INTERNAL_URL.rstrip("/")
+    base_url = urlsplit(settings.BACKEND_INTERNAL_URL)
+    base_path = base_url.path.rstrip("/")
     api_prefix = settings.API_PREFIX
-    if not base_url.endswith(api_prefix):
-        base_url = f"{base_url}{api_prefix}"
+    if not base_path.endswith(api_prefix):
+        base_path = f"{base_path}{api_prefix}"
+    download_url = base_url._replace(
+        path=f"{base_path}/internal/rag/content/{attachment_id}"
+    ).geturl()
     return BackendAttachmentStreamContentRef(
         kind="backend_attachment_stream",
-        url=f"{base_url}/internal/rag/content/{attachment_id}",
+        url=download_url,
         auth_token=auth_token,
         expires_at=expires_at,
     )

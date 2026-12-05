@@ -67,8 +67,37 @@ class CleanupTimeoutClient:
             finite = [limit for limit in limits if limit]
             if finite:
                 kwargs["timeout"] = min(finite)
-            if remaining is not None and name == "delete":
-                kwargs["retry_on_rate_limit"] = False
+            if name == "delete":
+                primary_schema = kwargs.pop("primary_schema", None)
+                if remaining is not None:
+                    return self._delete_once(
+                        kwargs["collection_name"],
+                        kwargs.get("filter"),
+                        kwargs.get("ids"),
+                        primary_schema,
+                        kwargs["timeout"],
+                    )
             return method(*args, **kwargs)
 
         return bounded
+
+    def _delete_once(
+        self,
+        collection_name: str,
+        filter_expr: str | None,
+        ids: list[str | int] | None,
+        primary_schema: dict[str, Any] | None,
+        timeout: float,
+    ) -> dict[str, int]:
+        if ids is not None:
+            filter_expr = self._client._pack_pks_expr(primary_schema, ids)
+        connection = self._client._get_connection()
+        remaining = remaining_cleanup_seconds()
+        # Reuse the SDK's request and result handling without its retry decorator.
+        result = connection.delete.__wrapped__(
+            connection,
+            collection_name=collection_name,
+            expression=filter_expr,
+            timeout=min(timeout, remaining) if remaining is not None else timeout,
+        )
+        return {"delete_count": result.delete_count}

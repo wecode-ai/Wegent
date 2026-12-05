@@ -8,8 +8,9 @@ from math import isfinite
 from typing import Any, Iterator
 from unittest.mock import MagicMock, call, patch
 
+import grpc
 import pytest
-from pymilvus import MilvusClient
+from pymilvus import DataType, MilvusClient
 from pymilvus.client.grpc_handler import GrpcHandler
 from pymilvus.client.prepare import Prepare
 from pymilvus.client.types import LoadState
@@ -249,25 +250,74 @@ def test_fallback_stops_after_cleanup_deadline(
         "knowledge_engine.storage.cleanup_timeout.time.monotonic", lambda: now
     )
     cleanup_client.describe_collection.return_value = {
-        "fields": [{"name": "id", "is_primary": True}]
+        "fields": [{"name": "id", "is_primary": True, "type": DataType.VARCHAR}]
     }
     cleanup_client.query.return_value = [{"id": "chunk_1"}]
+    handler = GrpcHandler.__new__(GrpcHandler)
+    handler._stub = MagicMock()
+    cleanup_client._get_connection.return_value = handler
+    sdk_client = MilvusClient.__new__(MilvusClient)
+    cleanup_client._pack_pks_expr.side_effect = sdk_client._pack_pks_expr
 
-    def delete(**kwargs: Any) -> dict[str, int]:
+    def delete(
+        request: milvus_pb2.DeleteRequest, *, timeout: float, **kwargs: Any
+    ) -> MagicMock:
         nonlocal now
-        if "filter" in kwargs:
-            raise MilvusException(65535, "Broker: Message size too large")
-        assert kwargs["timeout"] == 1.0
+        assert timeout == 1.0
+        if request.expr == 'knowledge_id == "kb_1" and doc_ref == "doc_123"':
+            status = common_pb2.Status(
+                code=65535, reason="Broker: Message size too large"
+            )
+            return MagicMock(result=lambda: milvus_pb2.MutationResult(status=status))
+        assert request.expr == "id in ['chunk_1']"
         now += 1.0
-        return {"delete_count": 1}
+        return MagicMock(result=lambda: milvus_pb2.MutationResult(delete_cnt=1))
 
-    cleanup_client.delete.side_effect = delete
+    handler._stub.Delete.future.side_effect = delete
 
     with cleanup_rpc_deadline(1.0), pytest.raises(TimeoutError):
         make_backend().delete_document("kb_1", "doc_123")
 
     cleanup_client.query.assert_called_once()
-    assert cleanup_client.delete.call_count == 2
+    assert handler._stub.Delete.future.call_count == 2
+
+
+def test_cleanup_does_not_retry_delete_transport_failure(
+    cleanup_client: MagicMock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    now = 10.0
+
+    def sleep(seconds: float) -> None:
+        nonlocal now
+        now += seconds
+
+    monkeypatch.setattr("pymilvus.decorators.time.sleep", sleep)
+    monkeypatch.setattr("pymilvus.decorators.time.time", lambda: now)
+    monkeypatch.setattr(
+        "knowledge_engine.storage.cleanup_timeout.time.monotonic", lambda: now
+    )
+    handler = GrpcHandler.__new__(GrpcHandler)
+    handler._stub = MagicMock()
+    cleanup_client._get_connection.return_value = handler
+    cleanup_client.delete.side_effect = lambda **kwargs: MilvusClient.delete(
+        cleanup_client, **kwargs
+    )
+
+    class Unavailable(grpc.RpcError):
+        def code(self) -> grpc.StatusCode:
+            return grpc.StatusCode.UNAVAILABLE
+
+        def details(self) -> str:
+            return "transport interrupted"
+
+    delete = handler._stub.Delete.future
+    delete.return_value.result.side_effect = Unavailable()
+
+    with cleanup_rpc_deadline(0.005), pytest.raises((grpc.RpcError, MilvusException)):
+        make_backend().delete_document("kb_1", "doc_123")
+
+    delete.assert_called_once()
+    assert delete.call_args.kwargs["timeout"] == pytest.approx(0.005)
 
 
 def test_fallback_rejects_primary_key_unsafe_for_sdk_expression(

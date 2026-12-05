@@ -72,7 +72,9 @@ def _delete_by_primary_key(
                 raise RuntimeError(
                     "Milvus delete left primary keys from the previous page"
                 )
-            result = client.delete(collection_name=collection, ids=ids)
+            result = client.delete(
+                collection_name=collection, ids=ids, primary_schema=schema
+            )
             if result["delete_count"] != len(ids):
                 raise RuntimeError(
                     "Milvus did not acknowledge the complete delete batch"

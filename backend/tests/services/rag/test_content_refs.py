@@ -36,6 +36,7 @@ def _create_attachment_context(test_db, attachment_id: int = 101) -> SubtaskCont
     ("base_url", "api_prefix", "expected_api_url"),
     [
         ("https://backend.example.com", "/api", "https://backend.example.com/api"),
+        ("http://api", "/api", "http://api/api"),
         ("https://backend.example.com/api", "/api", "https://backend.example.com/api"),
         (
             "https://backend.example.com/gateway/custom-api/",
