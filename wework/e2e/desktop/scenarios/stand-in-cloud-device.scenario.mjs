@@ -573,6 +573,8 @@ export function createDesktopScenario({
       const initialAssistant = (await readInitialAssistant()).assistant
       assert.equal(initialAssistant.definitions[0].roleId, '@primary')
       assert.equal(initialAssistant.definitions[0].team.spec.collaborationModel, 'solo')
+      // The nested DingTalk story finishes in a conversation unless rebinding remounts the overview.
+      await control.command('clickIfPresent', testId('stand-in-back-to-assistants'))
       await control.command('waitFor', testId('stand-in-overview'), { visible: true })
       const executionDevice = testId('personal-assistant-execution-device')
       async function openExecutionSettings() {

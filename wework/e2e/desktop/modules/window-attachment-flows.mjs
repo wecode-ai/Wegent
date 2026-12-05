@@ -1,6 +1,7 @@
 import {
   distanceFromBottom,
   distanceFromTop,
+  getElementMetrics,
   getSingleElementMetrics,
   waitForBottomMetrics,
   waitForNewTaskRow,
@@ -1344,7 +1345,26 @@ async function verifyPopoutConversation(control) {
   )
   control.setScenario('fresh_chat')
   await selectE2EModel(popoutControl)
-  await sendPrompt(popoutControl, composer, FRESH_CHAT_PROMPT)
+  try {
+    await sendPrompt(popoutControl, composer, FRESH_CHAT_PROMPT)
+  } catch (error) {
+    const selectors = [
+      '[data-testid="popout-workbench-page"]',
+      '.popout-window-content',
+      '[data-testid="project-chat-composer-form"]',
+      composer,
+      '[data-testid="send-message-button"]',
+    ]
+    const [window, ...elements] = await Promise.allSettled([
+      control.command('getWindowFocusSnapshot', 'body'),
+      ...selectors.map(selector => getElementMetrics(popoutControl, selector)),
+    ])
+    console.error('[window-lifecycle] Failed compact-window submission', {
+      window,
+      elements: Object.fromEntries(selectors.map((selector, index) => [selector, elements[index]])),
+    })
+    throw error
+  }
   await popoutControl.command('waitFor', '[data-testid="message-user"]', {
     text: FRESH_CHAT_PROMPT,
     visible: true,
