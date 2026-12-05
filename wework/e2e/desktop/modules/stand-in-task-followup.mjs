@@ -7,6 +7,7 @@ import {
   selectTool,
 } from './response-protocol.mjs'
 import { readMcpToolOutput } from './mcp-tool-results.mjs'
+import { waitForValue } from './wait.mjs'
 
 export function standInTaskFollowup({
   name,
@@ -16,6 +17,7 @@ export function standInTaskFollowup({
   matchDelivery,
   verifyReceipt,
   verifyDelivery,
+  reportDelivery,
   verifySourceContext,
   verifyInitialTask,
 }) {
@@ -32,6 +34,7 @@ export function standInTaskFollowup({
   function model(body, latest) {
     if (taskId && matchDelivery(latest, taskId)) {
       assert.ok(completed === 1 || completed === 2, 'A reported task must have executed')
+      if (reportDelivery) return reportDelivery(body)
       const result = completed === 2 ? nextDone : firstDone
       verifyDelivery?.(latest, result)
       return [assistantMessage(result)]
@@ -90,8 +93,29 @@ export function standInTaskFollowup({
 
   return {
     model,
-    async verify({ send, waitForReply, rpc }) {
+    async verify({ send, waitForReply, rpc, modelResponseTimeoutMs }) {
       const read = async () => (await rpc('runtime.tasks.get', { taskId })).task
+      async function verifyPersistedReply(task, marker) {
+        const turnId = task.runtimeHandle.lastTurnId
+        const matchingReplies = history =>
+          history.messages?.filter(
+            message =>
+              message.role === 'assistant' &&
+              message.status === 'done' &&
+              message.turnId === turnId &&
+              message.content?.trim() === marker
+          ) ?? []
+        const history = await waitForValue(
+          () => rpc('runtime.tasks.transcript', { taskId, refresh: true, limit: 20 }),
+          value => matchingReplies(value).length > 0,
+          `The native turn ${turnId} did not persist its assistant reply ${marker}`,
+          modelResponseTimeoutMs
+        )
+        assert.equal(history.taskId, taskId)
+        assert.equal(history.sessionThreadId ?? history.threadId, task.threadId)
+        assert.equal(matchingReplies(history).length, 1)
+        assert.ok(history.turns.some(turn => turn.id === turnId))
+      }
       const catalog = await rpc('runtime.runner.catalog', {})
       assert.ok(
         catalog.models.some(model => model.runtime === 'codex' && model.is_default),
@@ -106,6 +130,7 @@ export function standInTaskFollowup({
       assert.ok(original.runtimeHandle.lastTurnId)
       assert.ok(original.workspacePath, 'The first turn must persist its workspace')
       verifyInitialTask?.(original)
+      await verifyPersistedReply(original, firstDone)
       await send(next)
       await waitForReply(nextDone)
       const resumed = await read()
@@ -119,6 +144,7 @@ export function standInTaskFollowup({
       )
       assert.equal(resumed.threadId, original.threadId)
       assert.equal(resumed.workspacePath, original.workspacePath)
+      await verifyPersistedReply(resumed, nextDone)
       assert.equal(completed, 2, 'Exactly one pwd and one ls turn must execute')
       return {
         deviceId: deviceId(),

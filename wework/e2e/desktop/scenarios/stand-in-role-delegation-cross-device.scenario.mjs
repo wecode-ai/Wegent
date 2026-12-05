@@ -13,6 +13,7 @@ import { standInTaskFollowup } from '../modules/stand-in-task-followup.mjs'
 import {
   assistantMessage,
   createSse,
+  delegatedTaskResultEvents,
   handleEmptyReplyPrediction,
   handleModelMaintenanceRequest,
   mcpToolRequestEvents,
@@ -70,6 +71,7 @@ export function createDesktopScenario({
       latest.includes('Wework delegated task result:') &&
       latest.includes('taskId=' + taskId + ', status=done,'),
     verifyReceipt: receipt => assert.equal(receipt.success, true),
+    reportDelivery: body => delegatedTaskResultEvents(body, { matchCompletedTurn: true }),
   })
   const remoteFollowup = standInTaskFollowup({
     name: 'remote',
@@ -636,6 +638,7 @@ export function createDesktopScenario({
       localDeviceId = deviceIdentity.deviceId
       assert.ok(localDeviceId)
       const followupControls = {
+        modelResponseTimeoutMs,
         async send(value) {
           await control.command('fill', input, { value })
           await control.command('clickWhenEnabled', `${CHAT} ${testId('send-message-button')}`)
