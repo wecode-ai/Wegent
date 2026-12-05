@@ -17,27 +17,28 @@ use crate::http_compat::FastApiError;
 
 use super::models::{ConnectorTool, RiskHints, ToolAnnotations, default_input_schema};
 
-/// `list_tools`: every tool of the caller's connected visible apps.
-///
-/// The connection lookup of `_connected_apps` runs outside the per-app
-/// `except HTTPException` branch, so a database failure is a 500 rather than a
-/// skipped connector.
-pub(crate) async fn list_tools<M>(
-    mysql: &M,
+#[cfg(test)]
+pub(crate) async fn list_tools(
+    mysql: &impl Mysql,
     catalog: &[ConnectorApp],
+    user: &UserRow,
+) -> Result<Vec<ConnectorTool>, FastApiError> {
+    let connected = apps::connected_apps(mysql, catalog, user)
+        .await
+        .map_err(|_| FastApiError::internal())?;
+    list_connected_tools(mysql, connected, user).await
+}
+
+/// Discover tools for the caller's already authorized catalog entries.
+pub(crate) async fn list_connected_tools<M>(
+    mysql: &M,
+    connected: Vec<&ConnectorApp>,
     user: &UserRow,
 ) -> Result<Vec<ConnectorTool>, FastApiError>
 where
     M: Mysql,
 {
     let mut tools = Vec::new();
-    let connected = match apps::connected_apps(mysql, catalog, user).await {
-        Ok(connected) => connected,
-        Err(error) => {
-            tracing::error!(%error, "connector authorization lookup failed");
-            return Err(FastApiError::internal());
-        }
-    };
     for app in connected {
         if app.transport == "http" {
             // `_http_tools`: inline `httpTools` definitions filtered by the

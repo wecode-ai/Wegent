@@ -104,23 +104,13 @@ async fn apps<U>(
 where
     U: service::AppUser + Sync + ?Sized,
 {
-    // `installed_apps` reads the app catalog twice: once inside tool
-    // discovery and once for the projection loop, mirroring the two
-    // identical `list_visible_apps` queries the source issues.
     let rows = db::list_connector_app_kinds(&state.mysql)
         .await
         .map_err(|error| {
             tracing::error!(%error, "connector app catalog read failed");
             internal_error()
         })?;
-    let discovery_rows = db::list_connector_app_kinds(&state.mysql)
-        .await
-        .map_err(|error| {
-            tracing::error!(%error, "connector app catalog read failed");
-            internal_error()
-        })?;
     let apps: Vec<ConnectorApp> = rows.iter().map(service::row_to_app).collect();
-    let _ = discovery_rows;
     service::installed_apps(&state.mysql, &apps, user, compact)
         .await
         .map_err(|error| {
@@ -309,7 +299,7 @@ mod error_compatibility {
 mod runtime_account_auth_tests {
     use super::*;
     use crate::sql_test_support::mysql_rows::{MysqlRows, Row, Value as SqlValue};
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
     struct RejectModelKeys;
 
@@ -351,6 +341,8 @@ mod runtime_account_auth_tests {
     async fn installed_apps_accepts_device_key_while_refresh_stays_jwt_only() {
         let accept_key = Arc::new(AtomicBool::new(true));
         let accept_in_db = Arc::clone(&accept_key);
+        let catalog_reads = Arc::new(AtomicUsize::new(0));
+        let catalog_reads_in_db = Arc::clone(&catalog_reads);
         let public_row = connector_app_row(
             10,
             "public-http",
@@ -416,6 +408,7 @@ mod runtime_account_auth_tests {
                 return (row.clone(), vec![row]);
             }
             if sql.contains("FROM kinds") {
+                catalog_reads_in_db.fetch_add(1, Ordering::Relaxed);
                 return (
                     public_row.clone(),
                     vec![public_row.clone(), admin_row.clone()],
@@ -483,6 +476,7 @@ mod runtime_account_auth_tests {
         assert_eq!(apps.len(), 1);
         assert_eq!(apps[0]["slug"], "public-http");
         assert_eq!(apps[0]["callable"], true);
+        assert_eq!(catalog_reads.load(Ordering::Relaxed), 1);
 
         // Connection refresh must remain strictly JWT-only even with a valid wg- key.
         let refresh_response = client

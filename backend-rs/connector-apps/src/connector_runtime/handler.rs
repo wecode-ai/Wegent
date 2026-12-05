@@ -60,25 +60,23 @@ async fn connector_tools(
             .map_err(|error| scoped_session_error(slug, error))?;
     }
     let compact = loading == Some("compact");
-    let deferred_tools = if compact {
-        let connected = apps::connected_apps(&state.mysql, &catalog, user)
-            .await
-            .map_err(|_| FastApiError::internal())?;
-        Some(
-            connected
-                .into_iter()
-                .filter(|app| app.tool_loading_mode == "lazy")
-                .flat_map(super::loading::deferred_tools)
-                .collect(),
-        )
-    } else {
-        None
-    };
-    let catalog = catalog
-        .into_iter()
-        .filter(|app| !compact || app.tool_loading_mode != "lazy")
-        .collect::<Vec<_>>();
-    let tools = service::list_tools(&state.mysql, &catalog, user).await?;
+    let mut connected = apps::connected_apps(&state.mysql, &catalog, user)
+        .await
+        .map_err(|error| {
+            tracing::error!(%error, "connector authorization lookup failed");
+            FastApiError::internal()
+        })?;
+    let deferred_tools = compact.then(|| {
+        connected
+            .iter()
+            .filter(|app| app.tool_loading_mode == "lazy")
+            .flat_map(|app| super::loading::deferred_tools(app))
+            .collect()
+    });
+    if compact {
+        connected.retain(|app| app.tool_loading_mode != "lazy");
+    }
+    let tools = service::list_connected_tools(&state.mysql, connected, user).await?;
     Ok(ConnectorToolListResponse {
         tools,
         deferred_tools,
