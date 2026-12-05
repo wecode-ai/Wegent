@@ -196,6 +196,22 @@ Plugins that the user has not selected are not injected into ordinary conversati
 
 When the user clicks "Try in chat" from plugin detail or marketplace rows, Wework writes one plugin mention according to the Codex protocol instead of writing both plugin and skill mentions. The trial content is placed into a new chat draft, and related templates are shown above the composer. After the user sends the message, the message bubble still renders `plugin://` mentions as badges so protocol strings are not shown as plain text.
 
+### Bundled Web Search Success Regression
+
+Bundled Web search **protocol integration E2E** reuses the existing `builtin-web-search` desktop checkpoint. After preparing the existing desktop E2E dependencies and application build, run from the repository root:
+
+```bash
+pnpm --filter wework e2e:desktop --segment builtin-web-search
+```
+
+The [scenario](../../../../wework/e2e/desktop/scenarios/builtin-web-search.scenario.mjs) covers configuration inspection, unconfigured-service failure, successful search, and conversation continuation. The [search API fixture](../../../../wework/e2e/desktop/modules/search-api-fixture.mjs) reuses a loopback HTTP route on the existing `DesktopE2EServer` and returns a test response following the SearXNG JSON protocol. This case simulates the search API and model service. Electron, Codex, the production MCP tool, HTTP transport, search-result normalization, model-context delivery, and the desktop UI execute their real flows.
+
+Before the MCP call, the model fixture verifies that the context does not contain the test response's unique snippet or source URL. On the subsequent model request, it reads the actual MCP output, validates the query, provider, retrieval time, and expected result, then generates the assistant response from the returned title, snippet, and URL. The scenario waits for those values and the source link to appear in the assistant's prose and verifies that successful search and the follow-up message retain the original task and Codex thread.
+
+The test reuses the existing checkpoint, HTTP server, and CI shard. It adds no search service process, downloads no search engine or container image, and needs no external service address or credentials. Test configuration uses the default path under the run's isolated HOME; cleanup removes only configuration created by this run. Report actual success from the corresponding execution and CI evidence.
+
+This protocol integration E2E verifies the desktop-to-search-API protocol flow. **Compatibility, authentication, availability, and search quality of a real SearXNG deployment remain unverified.**
+
 ## Backend Marketplace and Upload
 
 Backend accepts both Codex and Claude Code plugin packages for upload, cloud marketplace publication, installation, and device synchronization. It normalizes each stored package with manifests for both runtimes. Backend installation records are the source of truth for the Wegent cloud marketplace; local custom marketplaces and the OpenAI official marketplace still use the local Codex app-server.

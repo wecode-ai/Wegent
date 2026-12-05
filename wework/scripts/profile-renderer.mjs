@@ -1029,6 +1029,8 @@ export function createDesktopScenario({
         ? () => readRendererCpuDiagnostics(command)
         : undefined
       let probingTurnUpdates = false
+      let performanceMetricsEnabled = false
+      let verificationFailed = false
       try {
         // Bundled plugin synchronization can restart the shared app-server during warmup.
         const readCatalogActivity = () => evaluate(`(${readRendererCatalogActivity.toString()})()`)
@@ -1106,7 +1108,10 @@ export function createDesktopScenario({
           if (threadTiming) markSingleTask = mark
         }
         // Read same-run CDP counters outside the process CPU measurement windows.
-        if (enforceBudgets) await command('Performance.enable', { timeDomain: 'timeTicks' })
+        if (enforceBudgets) {
+          await command('Performance.enable', { timeDomain: 'timeTicks' })
+          performanceMetricsEnabled = true
+        }
         const idleStartMetrics = await readRendererMetrics?.()
         const executorPid = await currentExecutorPid(control)
         assert.ok(executorPid, 'The isolated executor did not report its PID')
@@ -1370,14 +1375,28 @@ export function createDesktopScenario({
             `Performance budget exceeded: ${JSON.stringify(exceededLimits)}; see renderer-threshold-measurements.json`
           )
         }
+      } catch (error) {
+        verificationFailed = true
+        throw error
       } finally {
         try {
-          if (probingTurnUpdates) await evaluate('window.__weworkProfileTurnUpdates?.stop()')
+          if (performanceMetricsEnabled) {
+            try {
+              await command('Performance.disable')
+            } catch (error) {
+              if (!verificationFailed) throw error
+              console.warn('[renderer-profile] Performance metrics cleanup failed:', error)
+            }
+          }
         } finally {
           try {
-            if (recording) await finishRecording()
+            if (probingTurnUpdates) await evaluate('window.__weworkProfileTurnUpdates?.stop()')
           } finally {
-            await client({ action: 'detach', target })
+            try {
+              if (recording) await finishRecording()
+            } finally {
+              await client({ action: 'detach', target })
+            }
           }
         }
       }

@@ -6,6 +6,13 @@ use super::*;
 use crate::agents::replace_config;
 use toml_edit::{value, DocumentMut};
 
+mod configuration_sessions;
+pub(super) use configuration_sessions::begin_plugin_configuration_mutation;
+use configuration_sessions::{
+    bundled_plugin_cache_is_current_async, prepare_bundled_plugin_sync_async,
+    prepare_local_plugin_install_async,
+};
+
 const WEWORK_PERSONAL_MARKETPLACE: &str = "wework-personal";
 #[derive(Clone, Debug)]
 struct LocalPluginInstallTarget {
@@ -63,21 +70,19 @@ impl RuntimeWorkRpcHandler {
         target: LocalPluginInstallTarget,
     ) -> Result<Value, AppIpcError> {
         // Unchanged plugins remain usable while unrelated work or RPCs are active.
-        let check_target = target.clone();
-        let current = tokio::task::spawn_blocking(move || {
-            let _lock = crate::local::personal_marketplace_lock::acquire_personal_marketplace_lock(
-                &check_target
-                    .codex_home
-                    .join("plugins/cache/wework-personal"),
-            )?;
-            bundled_plugin_cache_is_current(&check_target)
-        })
-        .await
-        .map_err(|error| AppIpcError::new("bundled_plugin_update_failed", error.to_string()))?
-        .map_err(|error| AppIpcError::new("bundled_plugin_update_failed", error))?;
+        let current = bundled_plugin_cache_is_current_async(&target)
+            .await
+            .map_err(|error| AppIpcError::new("bundled_plugin_update_failed", error))?;
         if current {
             return Ok(json!({"status": "ready", "updated": false}));
         }
+        self.sync_changed_bundled_plugin_target(target).await
+    }
+
+    async fn sync_changed_bundled_plugin_target(
+        &self,
+        target: LocalPluginInstallTarget,
+    ) -> Result<Value, AppIpcError> {
         // Native marketplace edits and full config rewrites share one transaction boundary.
         let _configuration = self.bundled_plugin_marketplace_reconciliation.lock().await;
         let name = target.plugin_key.clone();
@@ -105,9 +110,21 @@ impl RuntimeWorkRpcHandler {
         let result = self
             .codex_app_server
             .mutate_configuration_if_idle(|| async move {
-                tokio::task::spawn_blocking(move || sync_bundled_plugin_files(&target))
-                    .await
-                    .map_err(|error| error.to_string())?
+                // A queued sync may already have been completed by the previous transaction.
+                let Some(sync) = prepare_bundled_plugin_sync_async(&target).await? else {
+                    return Ok((false, false));
+                };
+                let configuration = begin_plugin_configuration_mutation(
+                    target.cache_root.parent().expect("Versioned plugin cache"),
+                )
+                .await
+                .map_err(|error| error.message)?;
+                tokio::task::spawn_blocking(move || {
+                    let _configuration = configuration;
+                    sync.commit()
+                })
+                .await
+                .map_err(|error| error.to_string())?
             })
             .await;
         match result {
@@ -148,15 +165,25 @@ impl RuntimeWorkRpcHandler {
         let _configuration = self.bundled_plugin_marketplace_reconciliation.lock().await;
         let plugin_key = target.plugin_key.clone();
         let started_at = Instant::now();
-        tokio::task::spawn_blocking(move || install_local_plugin_files(&target))
+        let prepared = prepare_local_plugin_install_async(&target)
             .await
-            .map_err(|error| {
-                AppIpcError::new(
-                    "local_plugin_install_failed",
-                    format!("failed to join local plugin installation: {error}"),
-                )
-            })?
             .map_err(|error| AppIpcError::new("local_plugin_install_failed", error))?;
+        let configuration = begin_plugin_configuration_mutation(
+            target.cache_root.parent().expect("Versioned plugin cache"),
+        )
+        .await?;
+        tokio::task::spawn_blocking(move || {
+            let _configuration = configuration;
+            prepared.commit().map(|_| ())
+        })
+        .await
+        .map_err(|error| {
+            AppIpcError::new(
+                "local_plugin_install_failed",
+                format!("failed to join local plugin installation: {error}"),
+            )
+        })?
+        .map_err(|error| AppIpcError::new("local_plugin_install_failed", error))?;
         crate::services::capability_activation::notify_changed();
         log_executor_event(
             "local plugin install committed",
@@ -180,11 +207,15 @@ impl RuntimeWorkRpcHandler {
         let started_at = Instant::now();
         let _configuration = self.bundled_plugin_marketplace_reconciliation.lock().await;
         super::super::connection_host::assert_dependency_unused(&target.plugin_key)?;
+        let configuration =
+            Arc::new(begin_plugin_configuration_mutation(&target.cache_root).await?);
         // Catalog RPCs can launch copies that outlive their responses. Revoke
         // first, drain those workers, then remove the cache under the same gate.
         let _restart_guard = codex_app_server_restart_gate().write().await;
         let revoke_target = target.clone();
+        let revoke_configuration = configuration.clone();
         tokio::task::spawn_blocking(move || {
+            let _configuration = revoke_configuration;
             let _lock = crate::local::personal_marketplace_lock::acquire_personal_marketplace_lock(
                 &revoke_target
                     .codex_home
@@ -200,15 +231,18 @@ impl RuntimeWorkRpcHandler {
             .await
             .map_err(|error| AppIpcError::new("local_plugin_uninstall_failed", error))?;
         let plugin_key = target.plugin_key.clone();
-        tokio::task::spawn_blocking(move || uninstall_local_plugin_files(&target))
-            .await
-            .map_err(|error| {
-                AppIpcError::new(
-                    "local_plugin_uninstall_failed",
-                    format!("failed to join local plugin uninstall: {error}"),
-                )
-            })?
-            .map_err(|error| AppIpcError::new("local_plugin_uninstall_failed", error))?;
+        tokio::task::spawn_blocking(move || {
+            let _configuration = configuration;
+            uninstall_local_plugin_files(&target)
+        })
+        .await
+        .map_err(|error| {
+            AppIpcError::new(
+                "local_plugin_uninstall_failed",
+                format!("failed to join local plugin uninstall: {error}"),
+            )
+        })?
+        .map_err(|error| AppIpcError::new("local_plugin_uninstall_failed", error))?;
         log_executor_event(
             "local plugin uninstall committed",
             &[
@@ -357,58 +391,17 @@ fn read_json_file(path: &Path, label: &str) -> Result<Value, String> {
     serde_json::from_slice(&bytes).map_err(|error| format!("invalid {label}: {error}"))
 }
 
+#[cfg(test)]
 fn install_local_plugin_files(target: &LocalPluginInstallTarget) -> Result<(), String> {
-    let _lock = crate::local::personal_marketplace_lock::acquire_personal_marketplace_lock(
-        &target.codex_home.join("plugins/cache/wework-personal"),
-    )?;
-    crate::local::plugin_cache::replace_cache(&target.source_root, &target.cache_root, || {
-        set_plugin_config_enabled(&target.codex_home, &target.plugin_key, true)
-    })
+    configuration_sessions::prepare_local_plugin_install(target.clone())?
+        .commit()
+        .map(|_| ())
 }
 
+#[cfg(test)]
 fn sync_bundled_plugin_files(target: &LocalPluginInstallTarget) -> Result<(bool, bool), String> {
-    use crate::local::{
-        personal_marketplace_lock::acquire_personal_marketplace_lock, plugin_cache,
-    };
-    let _lock = acquire_personal_marketplace_lock(
-        &target.codex_home.join("plugins/cache/wework-personal"),
-    )?;
-    let configured = bundled_plugin_is_configured(target)?;
-    if configured && plugin_cache::cache_matches_source(&target.source_root, &target.cache_root)? {
-        return Ok((false, false));
-    }
-    plugin_cache::replace_cache(&target.source_root, &target.cache_root, || {
-        if configured {
-            Ok(())
-        } else {
-            set_plugin_config_enabled(&target.codex_home, &target.plugin_key, true)
-        }
-    })?;
-    Ok((true, true))
-}
-
-fn bundled_plugin_cache_is_current(target: &LocalPluginInstallTarget) -> Result<bool, String> {
-    Ok(bundled_plugin_is_configured(target)?
-        && crate::local::plugin_cache::cache_matches_source(
-            &target.source_root,
-            &target.cache_root,
-        )?)
-}
-
-fn bundled_plugin_is_configured(target: &LocalPluginInstallTarget) -> Result<bool, String> {
-    let config_path = target.codex_home.join("config.toml");
-    let content = match fs::read_to_string(&config_path) {
-        Ok(content) => content,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
-        Err(error) => return Err(error.to_string()),
-    };
-    let document = content
-        .parse::<DocumentMut>()
-        .map_err(|_| "Invalid Codex config".to_owned())?;
-    Ok(document
-        .get("plugins")
-        .and_then(|plugins| plugins.get(&target.plugin_key))
-        .is_some())
+    configuration_sessions::prepare_bundled_plugin_sync(target.clone())?
+        .map_or(Ok((false, false)), |sync| sync.commit())
 }
 
 fn uninstall_local_plugin_files(target: &LocalPluginUninstallTarget) -> Result<(), String> {
@@ -484,424 +477,4 @@ fn plugin_config_enabled(codex_home: &Path, plugin_key: &str) -> Result<bool, St
 }
 
 #[cfg(test)]
-mod tests {
-    use super::super::tests::ScalarEnv;
-    use super::*;
-
-    #[test]
-    fn local_plugin_demand_mutations_wait_for_native_config_transactions() {
-        let _lock = crate::test_env::lock();
-        let root = tempfile::tempdir().unwrap();
-        let home = root.path().join("codex");
-        let _home = ScalarEnv::set("WEGENT_EXECUTOR_HOME", root.path().to_str().unwrap());
-        let _codex = ScalarEnv::set("WEGENT_CODEX_HOME", home.to_str().unwrap());
-        let _workbench = ScalarEnv::set("WEGENT_WORKBENCH_HOME", root.path().to_str().unwrap());
-        let capabilities = root.path().join("capabilities");
-        let _capabilities =
-            ScalarEnv::set("WEGENT_CAPABILITIES_HOME", capabilities.to_str().unwrap());
-        let marketplace = root.path().join("wework-personal");
-        let manifest = marketplace.join(".agents/plugins/marketplace.json");
-        fs::create_dir_all(manifest.parent().unwrap()).unwrap();
-        fs::write(&manifest, r#"{"name":"wework-personal","plugins":[{"name":"example","source":{"source":"local","path":"./plugins/example"}}]}"#).unwrap();
-        let source = marketplace.join("plugins/example");
-        write_plugin_fixture(&source, "Python package");
-        fs::write(source.join("script.py"), "print('unused')").unwrap();
-        let payload = json!({"marketplacePath":manifest,"pluginName":"example"});
-        let target = resolve_local_plugin_install_target(&payload).unwrap();
-        tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .unwrap()
-            .block_on(async {
-                let handler = RuntimeWorkRpcHandler::new("local-plugin-config-gate", "/bin/false");
-                let transaction = handler
-                    .bundled_plugin_marketplace_reconciliation
-                    .lock()
-                    .await;
-                let installing = handler.install_local_plugin(payload.clone());
-                tokio::pin!(installing);
-                assert!(
-                    tokio::time::timeout(Duration::from_millis(50), &mut installing)
-                        .await
-                        .is_err()
-                );
-                assert!(
-                    !target.cache_root.exists(),
-                    "Install entered an active native config transaction"
-                );
-                fs::create_dir_all(&home).unwrap();
-                let config_path = home.join("config.toml");
-                fs::write(
-                    &config_path,
-                    "[marketplaces.wework-personal]\nsource = 'native-source'\n",
-                )
-                .unwrap();
-                drop(transaction);
-                assert_eq!(installing.await.unwrap()["localCommitted"], true);
-                assert!(plugin_config_enabled(&home, &target.plugin_key).unwrap());
-                assert!(fs::read_to_string(&config_path)
-                    .unwrap()
-                    .contains("native-source"));
-                assert!(crate::python_runtime::prewarm::has_demand().await.unwrap());
-
-                let transaction = handler
-                    .bundled_plugin_marketplace_reconciliation
-                    .lock()
-                    .await;
-                let uninstalling = handler.uninstall_local_plugin(payload);
-                tokio::pin!(uninstalling);
-                assert!(
-                    tokio::time::timeout(Duration::from_millis(50), &mut uninstalling)
-                        .await
-                        .is_err()
-                );
-                assert!(
-                    plugin_config_enabled(&home, &target.plugin_key).unwrap(),
-                    "Uninstall entered an active native config transaction"
-                );
-                let native_edit = fs::read_to_string(&config_path)
-                    .unwrap()
-                    .replace("native-source", "updated-native-source");
-                fs::write(&config_path, native_edit).unwrap();
-                drop(transaction);
-                assert_eq!(uninstalling.await.unwrap()["localCommitted"], true);
-                assert!(!plugin_config_enabled(&home, &target.plugin_key).unwrap());
-                assert!(fs::read_to_string(&config_path)
-                    .unwrap()
-                    .contains("updated-native-source"));
-                assert!(!crate::python_runtime::prewarm::has_demand().await.unwrap());
-            });
-    }
-
-    #[tokio::test]
-    async fn bundled_sync_waits_for_native_marketplace_configuration_transaction() {
-        let root = tempfile::tempdir().unwrap();
-        let source = root.path().join("source");
-        let codex_home = root.path().join("codex");
-        write_plugin_fixture(&source, "new");
-        fs::create_dir_all(&codex_home).unwrap();
-        let target = LocalPluginInstallTarget {
-            plugin_key: "example@wework-personal".to_owned(),
-            source_root: source,
-            cache_root: codex_home.join("plugins/cache/wework-personal/example/1.0.0"),
-            codex_home: codex_home.clone(),
-        };
-        let mut handler = RuntimeWorkRpcHandler::new("plugin-config-gate", "/bin/false");
-        handler.store = RuntimeWorkStore::new(root.path().join("index.json"));
-        let transaction = handler
-            .bundled_plugin_marketplace_reconciliation
-            .lock()
-            .await;
-        let syncing = handler.sync_bundled_plugin_target(target.clone());
-        tokio::pin!(syncing);
-        assert!(
-            tokio::time::timeout(std::time::Duration::from_millis(50), &mut syncing)
-                .await
-                .is_err()
-        );
-        assert!(
-            !target.cache_root.exists(),
-            "A full rewrite entered an active native config transaction"
-        );
-        fs::write(codex_home.join("config.toml"), "[marketplaces.wework-personal]\nsource_type = \"local\"\nsource = \"synthetic-source\"\n").unwrap();
-        drop(transaction);
-        assert_eq!(
-            syncing.await.unwrap(),
-            json!({"status":"ready", "updated":true})
-        );
-        let config = fs::read_to_string(codex_home.join("config.toml")).unwrap();
-        assert!(
-            config.contains("synthetic-source"),
-            "The full rewrite discarded the completed native edit"
-        );
-    }
-
-    #[tokio::test]
-    async fn background_terminals_defer_plugin_mutation_until_native_exit() {
-        let root = tempfile::tempdir().unwrap();
-        let source = root.path().join("source");
-        let codex_home = root.path().join("codex");
-        write_plugin_fixture(&source, "new");
-        let target = LocalPluginInstallTarget {
-            plugin_key: "example@wework-personal".to_owned(),
-            source_root: source,
-            cache_root: codex_home.join("plugins/cache/wework-personal/example/1.0.0"),
-            codex_home,
-        };
-        install_local_plugin_files(&target).unwrap();
-        let mut handler = RuntimeWorkRpcHandler::new("background-plugin-test", "/bin/false");
-        handler.store = RuntimeWorkStore::new(root.path().join("index.json"));
-        let mut link =
-            RuntimeTaskLink::new_pending("task-1".into(), "/project".into(), "Task".into());
-        link.thread_id = Some("thread-1".into());
-        handler.upsert_local_task(link);
-        handler.persist_completed_codex_turn_from_notification("task-1", &json!({
-            "method": "turn/completed", "params": {"threadId": "thread-1", "turn": {
-                "id": "turn-1", "status": "completed", "items": [{"id": "command-1", "type": "commandExecution", "command": "node server.js", "status": "inProgress", "processId": "42"}]
-            }}
-        }));
-        assert_eq!(handler.background_terminal_count(), 1);
-        assert_eq!(
-            handler
-                .sync_bundled_plugin_target(target.clone())
-                .await
-                .unwrap(),
-            json!({"status": "ready", "updated": false})
-        );
-        fs::write(target.cache_root.join("skills/example/SKILL.md"), "old").unwrap();
-        assert_eq!(
-            handler
-                .sync_bundled_plugin_target(target.clone())
-                .await
-                .unwrap(),
-            json!({"status": "deferred", "updated": false})
-        );
-        assert_eq!(
-            fs::read_to_string(target.cache_root.join("skills/example/SKILL.md")).unwrap(),
-            "old"
-        );
-        handler.record_background_terminal_notification("task-1", &json!({
-            "method": "item/completed", "params": {"threadId": "thread-1", "turnId": "turn-1", "item": {
-                "id": "command-1", "type": "commandExecution", "command": "node server.js", "status": "completed", "exitCode": 0
-            }}
-        }));
-        assert_eq!(handler.background_terminal_count(), 0);
-        assert_eq!(
-            handler
-                .sync_bundled_plugin_target(target.clone())
-                .await
-                .unwrap(),
-            json!({"status": "ready", "updated": true})
-        );
-        assert_eq!(
-            fs::read_to_string(target.cache_root.join("skills/example/SKILL.md")).unwrap(),
-            "new"
-        );
-    }
-
-    fn write_plugin_fixture(root: &Path, content: &str) {
-        fs::create_dir_all(root.join(".codex-plugin")).unwrap();
-        fs::create_dir_all(root.join("skills/example")).unwrap();
-        fs::write(
-            root.join(".codex-plugin/plugin.json"),
-            r#"{"name":"example","version":"1.0.0"}"#,
-        )
-        .unwrap();
-        fs::write(root.join("skills/example/SKILL.md"), content).unwrap();
-    }
-
-    #[tokio::test]
-    async fn busy_runtime_allows_current_plugins_but_defers_changed_or_missing_plugins() {
-        let root = tempfile::tempdir().unwrap();
-        let source = root.path().join("source");
-        let codex_home = root.path().join("codex");
-        write_plugin_fixture(&source, "new");
-        let target = LocalPluginInstallTarget {
-            plugin_key: "example@wework-personal".to_owned(),
-            source_root: source,
-            cache_root: codex_home.join("plugins/cache/wework-personal/example/1.0.0"),
-            codex_home: codex_home.clone(),
-        };
-        install_local_plugin_files(&target).unwrap();
-        set_plugin_config_enabled(&codex_home, &target.plugin_key, false).unwrap();
-        let config = fs::read_to_string(codex_home.join("config.toml")).unwrap();
-        let handler = RuntimeWorkRpcHandler::new("bundled-plugin-busy-test", "/bin/false");
-        handler
-            .turn_scheduler
-            .lock()
-            .unwrap()
-            .active_task_ids
-            .insert("busy".into(), RuntimeTaskKind::Personal.into());
-
-        assert_eq!(
-            handler
-                .sync_bundled_plugin_target(target.clone())
-                .await
-                .unwrap(),
-            json!({"status": "ready", "updated": false})
-        );
-        fs::write(target.cache_root.join("skills/example/SKILL.md"), "old").unwrap();
-        assert_eq!(
-            handler
-                .sync_bundled_plugin_target(target.clone())
-                .await
-                .unwrap(),
-            json!({"status": "deferred", "updated": false})
-        );
-        assert_eq!(
-            fs::read_to_string(target.cache_root.join("skills/example/SKILL.md")).unwrap(),
-            "old"
-        );
-        fs::remove_dir_all(&target.cache_root).unwrap();
-        assert_eq!(
-            handler
-                .sync_bundled_plugin_target(target.clone())
-                .await
-                .unwrap(),
-            json!({"status": "deferred", "updated": false})
-        );
-        assert!(!target.cache_root.exists());
-        assert_eq!(
-            fs::read_to_string(codex_home.join("config.toml")).unwrap(),
-            config
-        );
-    }
-
-    #[test]
-    fn config_commit_requires_enabled_personal_plugin_entry() {
-        let temp = tempfile::tempdir().unwrap();
-        fs::write(
-            temp.path().join("config.toml"),
-            "[plugins.\"example@wework-personal\"]\nenabled = true\n",
-        )
-        .unwrap();
-
-        assert!(plugin_config_enabled(temp.path(), "example@wework-personal").unwrap());
-        assert!(!plugin_config_enabled(temp.path(), "other@wework-personal").unwrap());
-    }
-
-    #[test]
-    fn installs_and_uninstalls_personal_plugin_without_app_server() {
-        let temp = tempfile::tempdir().unwrap();
-        let source = temp.path().join("source");
-        let cache = temp
-            .path()
-            .join("codex/plugins/cache/wework-personal/example/1.0.0");
-        let codex_home = temp.path().join("codex");
-        write_plugin_fixture(&source, "source");
-        let target = LocalPluginInstallTarget {
-            plugin_key: "example@wework-personal".to_owned(),
-            source_root: source,
-            cache_root: cache.clone(),
-            codex_home: codex_home.clone(),
-        };
-
-        install_local_plugin_files(&target).unwrap();
-        assert!(plugin_config_enabled(&codex_home, &target.plugin_key).unwrap());
-        assert!(crate::local::plugin_cache::cache_matches_source(
-            &target.source_root,
-            &target.cache_root
-        )
-        .unwrap());
-
-        let uninstall_target = LocalPluginUninstallTarget {
-            plugin_key: target.plugin_key.clone(),
-            cache_root: cache.parent().unwrap().to_path_buf(),
-            codex_home: codex_home.clone(),
-        };
-        uninstall_local_plugin_files(&uninstall_target).unwrap();
-        assert!(!cache.parent().unwrap().exists());
-        assert!(!plugin_config_enabled(&codex_home, &target.plugin_key).unwrap());
-        let config = fs::read_to_string(codex_home.join("config.toml")).unwrap();
-        assert!(!config.contains(&target.plugin_key));
-    }
-
-    #[test]
-    fn bundled_sync_repairs_same_version_cache_without_changing_disabled_state_or_chats() {
-        let root = tempfile::tempdir().unwrap();
-        let codex_home = root.path().join("codex");
-        let source = root.path().join("source");
-        write_plugin_fixture(&source, "new");
-        fs::create_dir_all(codex_home.join("sessions")).unwrap();
-        fs::write(codex_home.join("sessions/chat.jsonl"), "chat").unwrap();
-        fs::write(codex_home.join("auth.json"), "synthetic-auth").unwrap();
-        fs::write(codex_home.join("config.toml"), "[plugins.\"example@wework-personal\"]\nenabled = false\n[plugins.\"other@wework-personal\"]\nenabled = true\n").unwrap();
-        let target = LocalPluginInstallTarget {
-            plugin_key: "example@wework-personal".to_owned(),
-            source_root: source,
-            cache_root: codex_home.join("plugins/cache/wework-personal/example/1.0.0"),
-            codex_home: codex_home.clone(),
-        };
-        fs::create_dir_all(&target.cache_root).unwrap();
-        fs::write(target.cache_root.join("obsolete.js"), "old").unwrap();
-        assert_eq!(sync_bundled_plugin_files(&target).unwrap(), (true, true));
-        assert_eq!(sync_bundled_plugin_files(&target).unwrap(), (false, false));
-        assert!(!target.cache_root.join("obsolete.js").exists());
-        assert!(!plugin_config_enabled(&codex_home, &target.plugin_key).unwrap());
-        assert!(plugin_config_enabled(&codex_home, "other@wework-personal").unwrap());
-        assert_eq!(
-            fs::read_to_string(codex_home.join("sessions/chat.jsonl")).unwrap(),
-            "chat"
-        );
-        assert_eq!(
-            fs::read_to_string(codex_home.join("auth.json")).unwrap(),
-            "synthetic-auth"
-        );
-    }
-
-    #[test]
-    fn uninstall_resolves_identity_when_the_marketplace_has_been_deleted() {
-        let target = resolve_local_plugin_uninstall_target(&json!({
-            "pluginName": "smart-app-builder",
-            "marketplacePath": "/nonexistent-marketplace/.agents/plugins/marketplace.json",
-        }))
-        .unwrap();
-        assert_eq!(target.plugin_key, "smart-app-builder@wework-personal");
-        assert!(
-            resolve_local_plugin_uninstall_target(&json!({"pluginName": "../sessions"})).is_err()
-        );
-    }
-
-    #[test]
-    fn resolves_orphaned_personal_plugin_without_a_marketplace_source() {
-        let temp = tempfile::tempdir().unwrap();
-        let marketplace_root = temp.path().join("wework-personal");
-        let manifest_path = marketplace_root.join(".agents/plugins/marketplace.json");
-        fs::create_dir_all(manifest_path.parent().unwrap()).unwrap();
-        fs::write(&manifest_path, r#"{"name":"wework-personal","plugins":[]}"#).unwrap();
-
-        let target = resolve_local_plugin_uninstall_target(&json!({
-            "marketplacePath": manifest_path,
-            "pluginName": "orphaned-plugin",
-        }))
-        .unwrap();
-
-        assert_eq!(target.plugin_key, "orphaned-plugin@wework-personal");
-        assert!(target
-            .cache_root
-            .ends_with("plugins/cache/wework-personal/orphaned-plugin"));
-    }
-
-    #[test]
-    fn uninstalls_orphaned_personal_plugin_cache_and_config() {
-        let temp = tempfile::tempdir().unwrap();
-        let codex_home = temp.path().join("codex");
-        let cache_root = codex_home.join("plugins/cache/wework-personal/orphaned-plugin");
-        fs::create_dir_all(cache_root.join("1.0.0")).unwrap();
-        fs::write(cache_root.join("1.0.0/plugin.json"), "{}").unwrap();
-        set_plugin_config_enabled(&codex_home, "orphaned-plugin@wework-personal", true).unwrap();
-        let target = LocalPluginUninstallTarget {
-            plugin_key: "orphaned-plugin@wework-personal".to_owned(),
-            cache_root: cache_root.clone(),
-            codex_home: codex_home.clone(),
-        };
-
-        uninstall_local_plugin_files(&target).unwrap();
-
-        assert!(!cache_root.exists());
-        assert!(!plugin_config_enabled(&codex_home, &target.plugin_key).unwrap());
-    }
-
-    #[test]
-    fn resolves_only_plugin_sources_inside_the_personal_marketplace() {
-        let temp = tempfile::tempdir().unwrap();
-        let marketplace_root = temp.path().join("wework-personal");
-        let manifest_path = marketplace_root.join(".agents/plugins/marketplace.json");
-        let plugin_root = marketplace_root.join("plugins/example");
-        fs::create_dir_all(manifest_path.parent().unwrap()).unwrap();
-        write_plugin_fixture(&plugin_root, "source");
-        fs::write(
-            &manifest_path,
-            r#"{"name":"wework-personal","plugins":[{"name":"example","source":{"source":"local","path":"./plugins/example"}}]}"#,
-        )
-        .unwrap();
-
-        let target = resolve_local_plugin_install_target(&json!({
-            "marketplacePath": manifest_path,
-            "pluginName": "example",
-        }))
-        .unwrap();
-        assert_eq!(target.source_root, plugin_root.canonicalize().unwrap());
-        assert_eq!(target.plugin_key, "example@wework-personal");
-    }
-}
+mod tests;

@@ -523,13 +523,9 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
   const handleClearPlanMode = () => {
     controls.setSelectedModelOption('collaborationMode', 'default')
   }
-  const handleCompactContext = () => {
-    if (onCompactContext) {
-      void onCompactContext()
-      return
-    }
+  const handleCompactContext = useCallback(() => {
     void onSubmit('/compact')
-  }
+  }, [onSubmit])
 
   const applyModelSelection = (model: UnifiedModel | null, options?: ModelOptions) => {
     if (options && model && controls.setSelectedModelAndOptions) {
@@ -812,7 +808,7 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
             onConfigureSupervisor={onConfigureSupervisor}
             supervisorEnabled={supervisorEnabled}
             supervisorPending={supervisorPending}
-            onCompactContext={handleCompactContext}
+            onCompactContext={onCompactContext ?? handleCompactContext}
             goalDraftActive={goalDraftActive}
             onCancelGoalDraft={onCancelGoalDraft}
             onRemoveAttachment={attachmentId => {

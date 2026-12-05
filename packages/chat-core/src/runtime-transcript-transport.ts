@@ -37,7 +37,10 @@ export async function readRuntimeTranscript<T>(
     if (transfer.snapshotId !== snapshotId || transfer.totalBytes !== totalBytes)
       throw invalidTransfer()
     const binary = atob(transfer.payload)
-    const bytes = Uint8Array.from(binary, (char) => char.charCodeAt(0))
+    const bytes = new Uint8Array(binary.length)
+    for (let index = 0; index < binary.length; index += 1) {
+      bytes[index] = binary.charCodeAt(index)
+    }
     if (!bytes.length || bytes.length > 360 * 1024) throw invalidTransfer()
     offset += bytes.length
     if (offset > totalBytes) throw invalidTransfer()
