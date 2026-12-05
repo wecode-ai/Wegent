@@ -1,6 +1,6 @@
 //! Primary stand-in orchestration uses the same task lifecycle as the workbench.
+use super::stand_in_task_permissions::AssistantPermissionAuthority;
 use super::*;
-use crate::protocol::StandInTaskPermissions;
 use crate::task_runtime::mcp::{stand_in_tasks, StandInMcpIdentity};
 use crate::workbench_control::ControlContext;
 
@@ -64,7 +64,7 @@ impl RuntimeWorkRpcHandler {
             .await
     }
 
-    async fn stand_in_task_operation_from_command(
+    pub(super) async fn stand_in_task_operation_from_command(
         &self,
         identity: StandInMcpIdentity,
         name: &str,
@@ -322,7 +322,9 @@ impl RuntimeWorkRpcHandler {
         if name == "create_task" {
             let owner_request =
                 (actor.runtime_handle["origin"]["type"] == "stand_in_identity").then_some(&actor);
-            if owner_request.is_some_and(|actor| !self.has_current_stand_in_owner_request(actor)) {
+            if owner_request
+                .is_some_and(|actor| !self.role_owner_request_is_current(actor, caller_command))
+            {
                 return Err(super::stand_in_role_delegation::denied());
             }
             return self
@@ -383,7 +385,7 @@ impl RuntimeWorkRpcHandler {
         } else {
             json!({"sourceTaskId":identity.task_id,"userId":identity.user})
         };
-        let request = resume_saved_stand_in_request(&link, &json!(message), delegation);
+        let request = resume_saved_stand_in_request(&link, &json!(message), delegation)?;
         use sha2::{Digest, Sha256};
         let command = format!("stand-in-task:{:x}", Sha256::digest(client.as_bytes()));
         Box::pin(self.send_message(json!({"taskId":id,"message":message,"executionRequest":request,"clientUserMessageId":client,"commandId":command,"queueIfBusy":true,"automaticStandIn":true}))).await
@@ -485,13 +487,16 @@ impl RuntimeWorkRpcHandler {
         let owner_task = owner_request.is_some();
         config["handlingPolicy"] = json!({"automatic":true,"askBeforeAct":owner_task});
         let sources = self.capture_delegated_read_sources(identity, args)?;
-        let permissions = owner_task.then(|| StandInTaskPermissions::from_role(&config));
         self.start_delegated_task(
             args,
             &id,
             &config,
             json!({"userId":identity.user,"sourceTaskId":identity.task_id,"askBeforeAct":owner_task,"readSources":sources}),
-            permissions,
+            if owner_task {
+                AssistantPermissionAuthority::LocalRoleGrant
+            } else {
+                AssistantPermissionAuthority::SourcePolicy
+            },
             owner_request,
         )
         .await
@@ -503,10 +508,11 @@ impl RuntimeWorkRpcHandler {
         id: &str,
         config: &Value,
         delegation: Value,
-        initial_permissions: Option<StandInTaskPermissions>,
+        authority: AssistantPermissionAuthority,
         owner_request: Option<&RuntimeTaskLink>,
     ) -> Result<Value, AppIpcError> {
         let attempt = delegation["attempt"].as_u64().unwrap_or(0);
+        let user = delegation["userId"].as_i64();
         let payload = super::dispatch::boxed_rpc(|| {
             self.prepare_delegated_turn(args, id, config, delegation)
         })
@@ -524,6 +530,9 @@ impl RuntimeWorkRpcHandler {
             })
             .await;
         }
+        let initial_permissions = self
+            .assistant_creation_permissions(user, config, authority)
+            .await?;
         Box::pin(self.create_task_with_initial_permissions(
             payload,
             super::tasks::TaskStartInput::Other,
@@ -551,7 +560,7 @@ impl RuntimeWorkRpcHandler {
                 .read_loaded_task(id, |task| {
                     resume_saved_stand_in_request(task, &json!(message), delegation)
                 })
-                .ok_or_else(super::stand_in_role_delegation::denied)?;
+                .ok_or_else(super::stand_in_role_delegation::denied)??;
             return Ok(json!({
                 "taskId":id,"message":message,"executionRequest":request,
                 "commandId":command,"automaticStandIn":true
@@ -641,8 +650,12 @@ pub(super) fn resume_saved_stand_in_request(
     link: &RuntimeTaskLink,
     message: &Value,
     mut delegation: Value,
-) -> Value {
-    let mut request = link.runtime_handle["executionRequest"].clone();
+) -> Result<Value, AppIpcError> {
+    let saved = &link.runtime_handle["executionRequest"];
+    // A submitted interface is authorized only for its original command. A
+    // stand-in continuation cannot resubmit credentials or replace the model.
+    super::submitted_model::require_restorable_saved_model(saved)?;
+    let mut request = saved.clone();
     // A continuation cannot relax the original approval requirement.
     delegation["askBeforeAct"] = json!(
         delegation["askBeforeAct"] == true
@@ -651,7 +664,7 @@ pub(super) fn resume_saved_stand_in_request(
     );
     request["prompt"] = message.clone();
     request["standInDelegation"] = delegation;
-    request
+    Ok(request)
 }
 
 pub(super) fn primary_task_id(user: i64, conversation: &str, request: &str) -> String {
@@ -714,7 +727,8 @@ mod tests {
                 &link,
                 &json!("Continue"),
                 json!({"attempt":2,"askBeforeAct":requested}),
-            );
+            )
+            .unwrap();
             assert_eq!(
                 request,
                 json!({
@@ -723,6 +737,20 @@ mod tests {
                 })
             );
         }
+    }
+
+    #[test]
+    fn primary_followup_requires_fresh_submitted_interface_credentials() {
+        let mut link = RuntimeTaskLink::new_pending("task".into(), "".into(), "Task".into());
+        link.runtime_handle["executionRequest"] = json!({
+            "model_config":{"wework_model_kind":"model-interface","model_id":"local-model:review"},
+            "submittedModelBinding":{"kind":"submitted_interface","taskId":"task",
+                "actorUserId":7,"deviceId":"device","commandId":"original"},
+            "runtime_command_id":"original"
+        });
+        let error = resume_saved_stand_in_request(&link, &json!("Continue"), json!({"userId":7}))
+            .unwrap_err();
+        assert_eq!(error.code, "RUNNER_MODEL_UNAVAILABLE");
     }
 
     #[test]
@@ -772,16 +800,16 @@ mod operation_tests {
                 handler.task_store_path = Arc::new(root.path().join("tasks.sqlite"));
                 handler.turn_queue_path = Arc::new(root.path().join("turn-queue.json"));
                 let store = LocalTaskStore::open(handler.task_store_path.as_ref()).unwrap();
-                let mut settings = store.personal_stand_in(7, "mac").unwrap();
+                let mut settings = store.personal_stand_in(0, "mac").unwrap();
                 let mut specialist = crate::test_env::stand_in_role("mac");
                 specialist["id"] = json!("review");
                 specialist["name"] = json!("Review");
                 specialist["enabled"] = json!(true);
                 settings["roles"] = json!([specialist]);
-                store.save_personal_stand_in(7, "mac", settings).unwrap();
+                store.save_personal_stand_in(0, "mac", settings).unwrap();
                 let identity = StandInMcpIdentity {
                     task_id: "primary".into(),
-                    user: 7,
+                    user: 0,
                     device: "mac".into(),
                     role: Some("@primary".into()),
                     work: None,
@@ -792,7 +820,7 @@ mod operation_tests {
                     ask_before_act: true,
                     coordinator_batch: None,
                 };
-                let owner = json!({"id":"original","taskId":"primary","userId":7,"deviceId":"mac","roleId":"@primary","revision":1,"cancelled":false});
+                let owner = json!({"id":"original","taskId":"primary","userId":0,"deviceId":"mac","roleId":"@primary","revision":1,"cancelled":false,"commandId":"owner-turn"});
                 for (operation, revision, cancelled, after_admission) in [
                     ("create_task", 2, false, false),
                     ("create_task", 1, true, false),
@@ -807,17 +835,18 @@ mod operation_tests {
                     handler.upsert_local_task(RuntimeTaskLink {
                         local_task_id: identity.task_id.clone(),
                         runtime_handle: json!({
-                            "origin":{"type":"stand_in_identity","standInId":"@primary","userId":7,"deviceId":"mac"},
-                            "executionRequest":{"user_id":7,"runtime_command_id":"owner-turn","standInOwnerRequest":owner},
+                            "origin":{"type":"stand_in_identity","standInId":"@primary","userId":0,"deviceId":"mac"},
+                            "executionRequest":{"user_id":0,"runtime_command_id":"owner-turn","standInOwnerRequest":owner},
                             "standInOwnerRequest":if after_admission { &owner } else { &current },
                         }),
                         ..Default::default()
                     });
                     let queue = handler.turn_queue_operation.lock().await;
-                    let mutation = handler.stand_in_task_operation(
+                    let mutation = handler.stand_in_task_operation_from_command(
                         identity.clone(),
                         operation,
                         json!({"requestId":format!("{operation}-{revision}-{after_admission}"),"roleId":"review","title":"Work","message":"Start work"}),
+                        Some("owner-turn"),
                     );
                     tokio::pin!(mutation);
                     if after_admission {
@@ -842,13 +871,13 @@ mod operation_tests {
                 let branch = json!({"root":"request","roles":["@primary","review"],"ancestors":["primary"],"rootDevice":"mac"});
                 let initial = json!({"requestId":"first","sourceTaskId":"primary","sourceDevice":"mac","targetDevice":"mac",
                     "roleDelegation":branch,"roleId":"review","title":"Work","message":"Initial work"});
-                let original = store.reserve_stand_in_role_request("specialist",7,"request",&initial,16).unwrap();
+                let original = store.reserve_stand_in_role_request("specialist",0,"request",&initial,16).unwrap();
                 let mut completed = RuntimeTaskLink {
                     local_task_id: "specialist".into(), thread_id: Some("original-thread".into()),
                     status:"done".into(), completed_at:Some(1),
-                    runtime_handle: json!({"origin":{"type":"stand_in_task","userId":7,"deviceId":"mac",
+                    runtime_handle: json!({"origin":{"type":"stand_in_task","userId":0,"deviceId":"mac",
                         "sourceTaskId":"primary","standInId":"review","roleDelegation":branch},
-                        "executionRequest":{"user_id":7}}), ..Default::default()
+                        "executionRequest":{"user_id":0}}), ..Default::default()
                 };
                 completed.runtime_handle["standInResultReceipt"] = json!(
                     super::super::stand_in_task_results::stand_in_result_command(&completed, 1, "done")
@@ -875,7 +904,7 @@ mod operation_tests {
                     }
                     drop(queue);
                     assert_eq!(followup.await.unwrap_err().code, "permission_denied");
-                    assert_eq!(store.stand_in_role_request("specialist",7).unwrap().unwrap(), original);
+                    assert_eq!(store.stand_in_role_request("specialist",0).unwrap().unwrap(), original);
                     assert_eq!(handler.local_task_link("specialist").unwrap().status, "done");
                 }
 
@@ -884,7 +913,7 @@ mod operation_tests {
                 fs::write(unavailable_index.join("sentinel"), b"existing index").unwrap();
                 handler.store = RuntimeWorkStore::new(unavailable_index);
                 let mut specialist = crate::task_runtime::personal_stand_in::stand_in_identities(
-                    &store.personal_stand_in(7, "mac").unwrap(),
+                    &store.personal_stand_in(0, "mac").unwrap(),
                 )
                 .into_iter()
                 .find(|role| role["id"] == "review")
@@ -895,9 +924,9 @@ mod operation_tests {
                         &json!({"title":"Work","message":"Start work"}),
                         "unacknowledged-specialist",
                         &specialist,
-                        json!({"userId":7,"sourceTaskId":"primary","askBeforeAct":true,
+                        json!({"userId":0,"sourceTaskId":"primary","askBeforeAct":true,
                         "roleDelegation":{"root":"release","ancestors":["primary"]},"attempt":1}),
-                        Some(StandInTaskPermissions::from_role(&specialist)),
+                        AssistantPermissionAuthority::SourcePolicy,
                         None,
                     )
                     .await

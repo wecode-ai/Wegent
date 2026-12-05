@@ -1,8 +1,8 @@
 //! Specialist tasks share the existing stand-in task lifecycle.
-use super::stand_in_role_dependencies::RoleAttemptInput;
+use super::stand_in_role_dependencies::{RoleAttemptAdmission, RoleAttemptInput};
+use super::stand_in_task_permissions::AssistantPermissionAuthority;
 use super::stand_in_task_results::completion_generation;
 use super::*;
-use crate::protocol::StandInTaskPermissions;
 use crate::task_runtime::personal_stand_in::{
     stand_in_team, supports_issue_role_delegation, supports_role_delegation, team_scope_id,
 };
@@ -70,6 +70,23 @@ impl RuntimeWorkRpcHandler {
         user: i64,
     ) -> Result<Value, AppIpcError> {
         let origin = &actor.runtime_handle["origin"];
+        let source_role = self.validate_issue_delegation_source(actor, settings, user)?;
+        let (issue, _config) = self
+            .validated_issue_followup(store, user, &source_role, origin, true, false)
+            .await?;
+        if origin["projectStore"] == "cloud" && issue["permissions"]["execute"] != true {
+            return Err(denied());
+        }
+        Ok(issue)
+    }
+
+    pub(super) fn validate_issue_delegation_source(
+        &self,
+        actor: &RuntimeTaskLink,
+        settings: &Value,
+        user: i64,
+    ) -> Result<Value, AppIpcError> {
+        let origin = &actor.runtime_handle["origin"];
         if !supports_issue_role_delegation(origin)
             || origin["runtimeTaskId"] != actor.local_task_id
             || !owned_role_task(actor, user, &self.device_id)
@@ -78,21 +95,14 @@ impl RuntimeWorkRpcHandler {
         {
             return Err(denied());
         }
-        let source_role = stand_in_identities(settings)
+        stand_in_identities(settings)
             .into_iter()
             .find(|role| {
                 role["id"] == origin["standInId"]
                     && role["enabled"] == true
                     && self.stand_in_role_runs_here(role)
             })
-            .ok_or_else(denied)?;
-        let (issue, _config) = self
-            .validated_issue_followup(store, user, &source_role, origin, true, false)
-            .await?;
-        if origin["projectStore"] == "cloud" && issue["permissions"]["execute"] != true {
-            return Err(denied());
-        }
-        Ok(issue)
+            .ok_or_else(denied)
     }
 
     pub(super) fn has_current_stand_in_owner_request(&self, actor: &RuntimeTaskLink) -> bool {
@@ -103,6 +113,41 @@ impl RuntimeWorkRpcHandler {
                 .current_stand_in_owner_request(&actor.local_task_id)
                 .as_ref()
                 == Some(owner)
+    }
+
+    pub(super) fn role_grant_is_authorized(&self, actor: &RuntimeTaskLink, intent: &Value) -> bool {
+        let origin = &actor.runtime_handle["origin"];
+        let owner = &intent["ownerRequest"];
+        // Issue delegation already revalidates the dedicated execution scope.
+        supports_issue_role_delegation(origin)
+            || (owner.is_object()
+                && owner
+                    == &actor.runtime_handle["executionRequest"]
+                        [super::stand_in_proposal_continuations::OWNER]
+                && self.role_owner_request_is_current(actor, owner["commandId"].as_str()))
+    }
+
+    pub(super) fn role_owner_request_is_current(
+        &self,
+        actor: &RuntimeTaskLink,
+        caller_command: Option<&str>,
+    ) -> bool {
+        let origin = &actor.runtime_handle["origin"];
+        supports_role_delegation(origin)
+            && continuation::matches_delegation_command(actor, caller_command, true)
+            && self.has_current_stand_in_owner_request(actor)
+    }
+
+    pub(super) fn local_role_permission_authority(
+        &self,
+        actor: &RuntimeTaskLink,
+        intent: &Value,
+    ) -> AssistantPermissionAuthority {
+        if self.role_grant_is_authorized(actor, intent) {
+            AssistantPermissionAuthority::LocalRoleGrant
+        } else {
+            AssistantPermissionAuthority::SourcePolicy
+        }
     }
 
     pub(super) async fn request_role_retry(&self, payload: Value) -> Result<Value, AppIpcError> {
@@ -319,6 +364,11 @@ impl RuntimeWorkRpcHandler {
             "targetDevice":role["executionDeviceId"], "roleId":role_id, "roleName":role["name"],
             "roleDelegation":metadata, "requestId":request, "message":message, "requestBrief":brief
         });
+        if self.role_owner_request_is_current(&actor, caller_command) {
+            intent["ownerRequest"] = actor.runtime_handle["executionRequest"]
+                [super::stand_in_proposal_continuations::OWNER]
+                .clone();
+        }
         let dependencies = role_dependencies(args)?;
         if !dependencies.is_null() {
             intent["dependsOn"] = dependencies;
@@ -408,7 +458,14 @@ impl RuntimeWorkRpcHandler {
                 &id,
                 &role,
                 identity_conversation.then_some(&actor),
-                StandInTaskPermissions::from_role(&role),
+                self.local_role_permission_authority(&actor, intent),
+                RoleAttemptAdmission {
+                    store: &store,
+                    intent,
+                    settings_version: &settings["version"],
+                    processing: &gate,
+                    guard: _guard.ok_or_else(denied)?,
+                },
             )
             .await;
         match &result {
@@ -420,7 +477,13 @@ impl RuntimeWorkRpcHandler {
                     Err(error) => &error.code,
                     Ok(result) => result["code"].as_str().unwrap_or("dispatch_rejected"),
                 };
-                store.record_stand_in_role_route_failure(&id, identity.user, 0, code, false)
+                store.record_stand_in_role_route_failure(
+                    &id,
+                    identity.user,
+                    0,
+                    code,
+                    retryable_role_dispatch(code),
+                )
             }
         }
         .map_err(super::stand_in::settings_error)?;
@@ -708,6 +771,7 @@ pub(super) fn retryable_role_dispatch(code: &str) -> bool {
             | "runtime_rpc_timeout"
             | "runtime_route_missing"
             | "cloud_unavailable"
+            | "stand_in_busy"
             | "device_query_failed"
             | "query_timeout"
             | "invalid_response"

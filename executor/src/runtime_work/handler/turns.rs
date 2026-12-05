@@ -1822,13 +1822,108 @@ impl RuntimeWorkRpcHandler {
         turn: SpawnTurnRequest,
         restore_permit: Option<tokio::sync::OwnedSemaphorePermit>,
     ) {
+        let account_role = (!turn.request.extra.contains_key("resource_event_keys"))
+            .then(|| self.bound_issue_account_role(&turn.local_task_id))
+            .flatten();
+        if let Some(role) = account_role {
+            let handler = self.clone();
+            tokio::spawn(async move {
+                let mut restore_permit = restore_permit;
+                let Some(grant) = handler
+                    .wait_for_issue_account_grant(&turn, role, &mut restore_permit)
+                    .await
+                else {
+                    return;
+                };
+                match grant {
+                    Ok(grant) => {
+                        if handler
+                            .with_reservation_owner(
+                                &turn.local_task_id,
+                                turn.reservation_owner(),
+                                || (),
+                            )
+                            .is_some()
+                        {
+                            handler.start_authorized_turn_with_grant(turn, restore_permit, grant);
+                        }
+                    }
+                    Err(error) => {
+                        if handler
+                            .with_reservation_owner(
+                                &turn.local_task_id,
+                                turn.reservation_owner(),
+                                || handler.retain_failed_runtime_task(&turn.local_task_id, &error),
+                            )
+                            .is_none()
+                        {
+                            return;
+                        }
+                        handler
+                            .finish_prepared_command(&turn, command_journal::CommandState::Failed)
+                            .await;
+                    }
+                }
+            });
+        } else {
+            self.start_authorized_turn_with_grant(turn, restore_permit, None);
+        }
+    }
+
+    async fn wait_for_issue_account_grant(
+        &self,
+        turn: &SpawnTurnRequest,
+        role: super::stand_in_task_permissions::IssueAccountRole,
+        restore_permit: &mut Option<tokio::sync::OwnedSemaphorePermit>,
+    ) -> Option<Result<Option<super::stand_in_task_permissions::IssueAccountGrant>, AppIpcError>>
+    {
+        let mut role = role;
+        let mut delay = Duration::from_secs(1);
+        let uses_restore_permit = restore_permit.is_some();
+        loop {
+            match self.read_issue_account_grant(role).await {
+                Ok(grant) => return Some(Ok(Some(grant))),
+                Err(error)
+                    if !super::stand_in_role_delegation::retryable_role_dispatch(&error.code) =>
+                {
+                    return Some(Err(error));
+                }
+                Err(_) => {}
+            }
+            drop(restore_permit.take());
+            sleep(delay).await;
+            self.with_reservation_owner(&turn.local_task_id, turn.reservation_owner(), || ())?;
+            if uses_restore_permit {
+                *restore_permit = Some(
+                    Arc::clone(&self.restore_startup_semaphore)
+                        .acquire_owned()
+                        .await
+                        .ok()?,
+                );
+                self.with_reservation_owner(&turn.local_task_id, turn.reservation_owner(), || ())?;
+            }
+            let Some(current) = self.bound_issue_account_role(&turn.local_task_id) else {
+                // An owner can add an explicit task override while authorization is pending.
+                return Some(Ok(None));
+            };
+            role = current;
+            delay = (delay * 2).min(Duration::from_secs(60));
+        }
+    }
+
+    fn start_authorized_turn_with_grant(
+        &self,
+        turn: SpawnTurnRequest,
+        restore_permit: Option<tokio::sync::OwnedSemaphorePermit>,
+        issue_grant: Option<super::stand_in_task_permissions::IssueAccountGrant>,
+    ) {
         let _lifecycle_guard = self
             .stand_in_lifecycle_gate
             .lock()
             .expect("stand-in lifecycle gate poisoned");
         let shell = match self.delivery_for_turn(&turn) {
             Some(binding) => Some(self.prepare_delivery_shell(turn, binding)),
-            None => self.prepare_session_shell(turn, restore_permit),
+            None => self.prepare_session_shell(turn, restore_permit, issue_grant.as_ref()),
         };
         if let Some(shell) = shell {
             self.launch_shell_turn(shell);
@@ -1839,6 +1934,7 @@ impl RuntimeWorkRpcHandler {
         &self,
         mut turn: SpawnTurnRequest,
         restore_permit: Option<tokio::sync::OwnedSemaphorePermit>,
+        issue_grant: Option<&super::stand_in_task_permissions::IssueAccountGrant>,
     ) -> Option<PreparedShell<'_>> {
         if turn
             .request
@@ -1892,87 +1988,7 @@ impl RuntimeWorkRpcHandler {
             self.reject_stand_in_schedule_turn(&turn.request, &turn.local_task_id, error);
             return None;
         }
-        let permission_source = StandInPermissionSource::from_queued_request(&turn.request);
-        let resource_event_turn = turn.request.extra.contains_key("resource_event_keys");
-        let use_saved_stand_in_permissions =
-            permission_source != StandInPermissionSource::SourcePolicy && !resource_event_turn;
-        let (saved_permissions, private_chat) = {
-            let (saved, private, issue, issue_origin) = self
-                .store
-                .read_task(&turn.local_task_id, |link| {
-                    let origin = &link.runtime_handle["origin"];
-                    let issue = !resource_event_turn
-                        && super::super::conversation_sessions::is_stand_in_issue_origin(origin);
-                    let saved = (issue || use_saved_stand_in_permissions)
-                        .then(|| super::stand_in_task_permissions::task_permissions(link))
-                        .flatten();
-                    let issue_origin = issue
-                        .then(|| self.owned_issue_origin(link).cloned())
-                        .flatten();
-                    (
-                        saved,
-                        use_saved_stand_in_permissions
-                            && super::super::util::runtime_origin(&link.runtime_handle)
-                                .is_some_and(super::super::util::private_stand_in_chat),
-                        issue,
-                        issue_origin,
-                    )
-                })
-                .unwrap_or_default();
-            let permissions = if issue {
-                match issue_origin.and_then(|origin| {
-                    self.resolve_issue_permissions(&turn.local_task_id, &origin, saved)
-                }) {
-                    Some(resolved) => resolved.grant,
-                    None => saved.filter(|permissions| {
-                        matches!(
-                            permissions.permission_mode,
-                            crate::protocol::StandInPermissionMode::ReadOnly
-                                | crate::protocol::StandInPermissionMode::WorkspaceWrite
-                        )
-                    }),
-                }
-            } else if use_saved_stand_in_permissions {
-                saved
-            } else {
-                None
-            };
-            (permissions, private)
-        };
-        turn.request.stand_in_task_permissions = saved_permissions;
-        turn.request.owner_stand_in_chat = private_chat
-            && is_codex_runtime(&turn.runtime)
-            && !super::automatic_turns::is_automatic_input(&turn.request)
-            && !turn.request.extra.contains_key("standInSchedule")
-            && turn
-                .request
-                .extra
-                .get("source")
-                .is_none_or(|source| source["source"] != "im")
-            && turn
-                .request
-                .extra
-                .get("origin")
-                .is_some_and(super::super::util::private_stand_in_chat);
-        turn.request.stand_in_private_conversation = self
-            .local_task_link(&turn.local_task_id)
-            .is_some_and(|link| {
-                let origin = &link.runtime_handle["origin"];
-                let submitted = turn.request.extra.get("origin");
-                origin["type"] == "stand_in_identity"
-                    && origin["conversationScope"].is_null()
-                    && origin["deviceId"] == self.device_id
-                    && submitted == Some(origin)
-                    && origin["userId"].as_i64().is_some_and(|user| {
-                        link.runtime_handle["executionRequest"]["user_id"] == user
-                            && self.matches_identity_conversation(
-                                user,
-                                origin["standInId"].as_str(),
-                                &Value::Null,
-                                &turn.local_task_id,
-                            )
-                    })
-            });
+        self.apply_stand_in_turn_permissions(&mut turn, issue_grant);
         if turn.request.extra.get("standInAutomatic") != Some(&Value::Bool(true))
             && turn.request.extra.contains_key("standInSourceBindings")
             && turn.request.extra.get("origin").is_some_and(|origin| {

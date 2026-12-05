@@ -5,6 +5,7 @@
 #[cfg(test)]
 use super::context_compaction::context_compaction_outcome;
 use super::context_compaction::wait_for_context_compaction;
+use super::stand_in_task_permissions::StandInPermissionAdmission;
 use super::turns::{StandInPermissionSource, TurnAdmission};
 use super::*;
 use crate::runtime_work::conversation_sessions::PENDING_ISSUE_START;
@@ -12,7 +13,7 @@ use crate::runtime_work::conversation_sessions::PENDING_ISSUE_START;
 #[path = "startup_recovery.rs"]
 mod startup_recovery;
 
-enum OwnerMessage {
+pub(super) enum OwnerMessage {
     Direct,
     Interrupt,
 }
@@ -1004,24 +1005,12 @@ impl RuntimeWorkRpcHandler {
         } else {
             TurnAdmission::Normal
         };
-        let owner_stand_in_chat = matches!(input, TaskStartInput::Owner)
-            && turn
-                .request
-                .extra
-                .get("origin")
-                .is_some_and(super::super::util::private_stand_in_chat);
-        if let Err(error) = self
-            .schedule_turn(
-                turn,
-                admission,
-                if !claude && (owner_stand_in_chat || initial_permissions.is_some()) {
-                    StandInPermissionSource::SavedTask
-                } else {
-                    StandInPermissionSource::SourcePolicy
-                },
-            )
-            .await
-        {
+        let permission_source = StandInPermissionAdmission::NewTask {
+            input,
+            has_grant: initial_permissions.is_some(),
+        }
+        .permission_source(&turn);
+        if let Err(error) = self.schedule_turn(turn, admission, permission_source).await {
             self.retain_failed_runtime_task(&local_task_id, &error);
             if !claude {
                 self.forget_runtime_model_config(&local_task_id);
@@ -2034,24 +2023,16 @@ impl RuntimeWorkRpcHandler {
             activity,
             direct_owner_input,
         )?;
-        // An owner's answer may start a new turn in an already authorized task.
-        // Keep that task's grant without treating the answer as a new owner request.
-        let permission_source = match owner_message {
-            Some(OwnerMessage::Direct | OwnerMessage::Interrupt) if !reply_input => {
-                StandInPermissionSource::OwnerTurn
-            }
-            Some(OwnerMessage::Direct) => StandInPermissionSource::SavedTask,
-            _ if role_retry_attempt.is_some() => StandInPermissionSource::SavedTask,
-            _ if activity
+        let permission_admission = StandInPermissionAdmission::Message {
+            owner: owner_message,
+            reply: reply_input,
+            role_attempt: role_retry_attempt.is_some(),
+            role_result: activity
                 && from_event
                 && request
                     .extra
                     .get("standInRoleResultRoot")
-                    .is_some_and(Value::is_string) =>
-            {
-                StandInPermissionSource::SavedTask
-            }
-            _ => StandInPermissionSource::SourcePolicy,
+                    .is_some_and(Value::is_string),
         };
         let turn = SpawnTurnRequest {
             // A verified retry already restored its origin and advanced only the attempt.
@@ -2070,6 +2051,7 @@ impl RuntimeWorkRpcHandler {
         };
         let settled_through =
             settles_async_questions.then(|| self.current_async_question_seq(&local_task_id));
+        let permission_source = permission_admission.permission_source(&turn);
         if was_busy && !completed_native_turn {
             self.submit_continuation(turn, permission_source).await?;
         } else {

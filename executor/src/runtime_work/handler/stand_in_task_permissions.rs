@@ -3,6 +3,8 @@ use serde::Deserialize;
 use crate::protocol::{StandInPermissionMode, StandInTaskPermissions};
 
 use super::super::stand_in_task_permissions;
+use super::tasks::{OwnerMessage, TaskStartInput};
+use super::turns::StandInPermissionSource;
 use super::*;
 
 pub(super) use stand_in_task_permissions::{task_permissions, TASK_PERMISSIONS};
@@ -10,6 +12,71 @@ pub(super) use stand_in_task_permissions::{task_permissions, TASK_PERMISSIONS};
 pub(super) struct IssueTaskPermissions {
     pub(super) grant: Option<StandInTaskPermissions>,
     baseline: StandInPermissionMode,
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum AssistantPermissionAuthority {
+    SourcePolicy,
+    LocalRoleGrant,
+    Resolved(Option<StandInTaskPermissions>),
+}
+
+pub(super) enum StandInPermissionAdmission {
+    NewTask {
+        input: TaskStartInput,
+        has_grant: bool,
+    },
+    Message {
+        owner: Option<OwnerMessage>,
+        reply: bool,
+        role_attempt: bool,
+        role_result: bool,
+    },
+}
+
+impl StandInPermissionAdmission {
+    pub(super) fn permission_source(self, turn: &SpawnTurnRequest) -> StandInPermissionSource {
+        use StandInPermissionSource::{OwnerTurn, SavedTask, SourcePolicy};
+        let direct = !super::automatic_turns::is_automatic_input(&turn.request);
+        match self {
+            Self::NewTask { input, has_grant } => {
+                let owner_identity = direct
+                    && matches!(input, TaskStartInput::Owner)
+                    && turn
+                        .request
+                        .extra
+                        .get("origin")
+                        .is_some_and(super::super::util::private_stand_in_chat);
+                if !is_claude_runtime(&turn.runtime) && (owner_identity || has_grant) {
+                    SavedTask
+                } else {
+                    SourcePolicy
+                }
+            }
+            Self::Message {
+                owner,
+                reply,
+                role_attempt,
+                role_result,
+            } => match owner.filter(|_| direct) {
+                Some(OwnerMessage::Direct | OwnerMessage::Interrupt) if !reply => OwnerTurn,
+                Some(OwnerMessage::Direct) => SavedTask,
+                _ if role_attempt || role_result => SavedTask,
+                _ => SourcePolicy,
+            },
+        }
+    }
+}
+
+pub(super) struct IssueAccountGrant {
+    identity: String,
+    permissions: Option<StandInTaskPermissions>,
+}
+
+pub(super) struct IssueAccountRole {
+    identity: String,
+    user: i64,
+    role_id: String,
 }
 
 impl IssueTaskPermissions {
@@ -47,7 +114,225 @@ fn issue_task_permissions(
     }
 }
 
+fn account_role_permissions(
+    account: Option<&Value>,
+    role_id: &str,
+) -> Result<Option<StandInTaskPermissions>, AppIpcError> {
+    let Some(account) = account else {
+        return Ok(None);
+    };
+    let definitions = account["definitions"].as_array().ok_or_else(|| {
+        AppIpcError::new(
+            "cloud_response_invalid",
+            "Assistant definitions must be an array",
+        )
+    })?;
+    let grant = definitions
+        .iter()
+        .find(|definition| definition["roleId"] == role_id)
+        .and_then(|definition| definition.get(TASK_PERMISSIONS));
+    decode_account_role_permissions(grant)
+}
+
+fn decode_account_role_permissions(
+    grant: Option<&Value>,
+) -> Result<Option<StandInTaskPermissions>, AppIpcError> {
+    grant
+        .map(|grant| {
+            StandInTaskPermissions::deserialize(grant).map_err(|_| {
+                AppIpcError::new(
+                    "cloud_response_invalid",
+                    "Invalid account assistant permissions",
+                )
+            })
+        })
+        .transpose()
+}
+
+fn account_role_permissions_response(
+    response: &Value,
+    role_id: &str,
+) -> Result<Option<StandInTaskPermissions>, AppIpcError> {
+    if response.get("roleId").is_some() {
+        if response["roleId"] != role_id || response.get(TASK_PERMISSIONS).is_none() {
+            return Err(AppIpcError::new(
+                "cloud_response_invalid",
+                "Assistant permissions response does not match the requested role",
+            ));
+        }
+        return decode_account_role_permissions(
+            response
+                .get(TASK_PERMISSIONS)
+                .filter(|grant| !grant.is_null()),
+        );
+    }
+    match response.get("assistant") {
+        Some(Value::Null) => Ok(None),
+        Some(assistant) if assistant.is_object() => {
+            account_role_permissions(Some(assistant), role_id)
+        }
+        _ => Err(AppIpcError::new(
+            "cloud_response_invalid",
+            "Personal assistant account is missing from the response",
+        )),
+    }
+}
+
 impl RuntimeWorkRpcHandler {
+    pub(super) fn apply_stand_in_turn_permissions(
+        &self,
+        turn: &mut SpawnTurnRequest,
+        issue_grant: Option<&IssueAccountGrant>,
+    ) {
+        let permission_source = StandInPermissionSource::from_queued_request(&turn.request);
+        let resource_event_turn = turn.request.extra.contains_key("resource_event_keys");
+        let use_saved_stand_in_permissions =
+            permission_source != StandInPermissionSource::SourcePolicy && !resource_event_turn;
+        let (saved_permissions, private_chat) = {
+            let (saved, private, issue, issue_origin) = self
+                .store
+                .read_task(&turn.local_task_id, |link| {
+                    let origin = &link.runtime_handle["origin"];
+                    let issue = !resource_event_turn
+                        && super::super::conversation_sessions::is_stand_in_issue_origin(origin);
+                    let saved = (issue || use_saved_stand_in_permissions)
+                        .then(|| task_permissions(link))
+                        .flatten();
+                    let issue_origin = issue
+                        .then(|| self.owned_issue_origin(link).cloned())
+                        .flatten();
+                    (
+                        saved,
+                        use_saved_stand_in_permissions
+                            && super::super::util::runtime_origin(&link.runtime_handle)
+                                .is_some_and(super::super::util::private_stand_in_chat),
+                        issue,
+                        issue_origin,
+                    )
+                })
+                .unwrap_or_default();
+            let permissions = if issue {
+                match issue_origin.and_then(|origin| {
+                    self.resolve_issue_permissions_with_account(
+                        &turn.local_task_id,
+                        &origin,
+                        saved,
+                        issue_grant,
+                    )
+                }) {
+                    Some(resolved) => resolved.grant,
+                    None => saved.filter(|permissions| {
+                        matches!(
+                            permissions.permission_mode,
+                            StandInPermissionMode::ReadOnly | StandInPermissionMode::WorkspaceWrite
+                        )
+                    }),
+                }
+            } else if use_saved_stand_in_permissions {
+                saved
+            } else {
+                None
+            };
+            (permissions, private)
+        };
+        turn.request.stand_in_task_permissions = saved_permissions;
+        turn.request.owner_stand_in_chat = private_chat
+            && is_codex_runtime(&turn.runtime)
+            && !super::automatic_turns::is_automatic_input(&turn.request)
+            && !turn.request.extra.contains_key("standInSchedule")
+            && turn
+                .request
+                .extra
+                .get("source")
+                .is_none_or(|source| source["source"] != "im")
+            && turn
+                .request
+                .extra
+                .get("origin")
+                .is_some_and(super::super::util::private_stand_in_chat);
+        turn.request.stand_in_private_conversation = self
+            .local_task_link(&turn.local_task_id)
+            .is_some_and(|link| {
+                let origin = &link.runtime_handle["origin"];
+                let submitted = turn.request.extra.get("origin");
+                origin["type"] == "stand_in_identity"
+                    && origin["conversationScope"].is_null()
+                    && origin["deviceId"] == self.device_id
+                    && submitted == Some(origin)
+                    && origin["userId"].as_i64().is_some_and(|user| {
+                        link.runtime_handle["executionRequest"]["user_id"] == user
+                            && self.matches_identity_conversation(
+                                user,
+                                origin["standInId"].as_str(),
+                                &Value::Null,
+                                &turn.local_task_id,
+                            )
+                    })
+            });
+    }
+
+    pub(super) async fn assistant_creation_permissions(
+        &self,
+        user: Option<i64>,
+        role: &Value,
+        authority: AssistantPermissionAuthority,
+    ) -> Result<Option<StandInTaskPermissions>, AppIpcError> {
+        match authority {
+            AssistantPermissionAuthority::SourcePolicy => return Ok(None),
+            AssistantPermissionAuthority::LocalRoleGrant => {}
+            AssistantPermissionAuthority::Resolved(grant) => return Ok(grant),
+        }
+        let denied = super::stand_in_role_delegation::denied;
+        let user = user.ok_or_else(denied)?;
+        if user == 0 {
+            return Ok(Some(StandInTaskPermissions::from_role(role)));
+        }
+        self.current_account_role_permissions(user, role["id"].as_str().unwrap_or("@primary"))
+            .await
+            .map(|grant| Some(grant.unwrap_or_default()))
+    }
+
+    async fn current_account_role_permissions(
+        &self,
+        user: i64,
+        role_id: &str,
+    ) -> Result<Option<StandInTaskPermissions>, AppIpcError> {
+        let denied = super::stand_in_role_delegation::denied;
+        let connection = self.require_runtime_connection()?;
+        let connected_user = match connection.authenticated_user_id {
+            Some(user) => user,
+            None => Self::connected_runtime_user(&connection).await?,
+        };
+        if connected_user != user {
+            return Err(denied());
+        }
+        self.verified_account_role_permissions_on(&connection, role_id)
+            .await
+    }
+
+    /// Use the account connection already authenticated by Runtime admission.
+    pub(super) async fn verified_account_role_permissions_on(
+        &self,
+        connection: &ConnectionConfig,
+        role_id: &str,
+    ) -> Result<Option<StandInTaskPermissions>, AppIpcError> {
+        let denied = super::stand_in_role_delegation::denied;
+        if self.backend_connection_snapshot()?.as_ref() != Some(connection) {
+            return Err(denied());
+        }
+        let query = url::form_urlencoded::Serializer::new(String::new())
+            .append_pair("roleId", role_id)
+            .finish();
+        let path = format!("/v1/personal-assistant?{query}");
+        let response = Self::request_cloud_assistant_account(connection, &path, false)
+            .await?
+            .ok_or_else(denied)?;
+        if self.backend_connection_snapshot()?.as_ref() != Some(connection) {
+            return Err(denied());
+        }
+        account_role_permissions_response(&response, role_id)
+    }
+
     pub(super) fn owned_issue_origin<'a>(&self, link: &'a RuntimeTaskLink) -> Option<&'a Value> {
         let origin = &link.runtime_handle["origin"];
         let user = origin["userId"].as_i64()?;
@@ -70,6 +355,49 @@ impl RuntimeWorkRpcHandler {
             &link.local_task_id,
             self.owned_issue_origin(link)?,
             task_permissions(link),
+        )
+        .map(|permissions| permissions.displayed())
+    }
+
+    pub(super) fn bound_issue_account_role(&self, task_id: &str) -> Option<IssueAccountRole> {
+        let role = self.store.read_task(task_id, |link| {
+            if task_permissions(link).is_some() {
+                return None;
+            }
+            let origin = self.owned_issue_origin(link)?;
+            let user = origin["userId"].as_i64().filter(|user| *user > 0)?;
+            Some(IssueAccountRole {
+                identity: issue_conversation_identity(origin),
+                user,
+                role_id: origin["standInId"].as_str()?.to_owned(),
+            })
+        })??;
+        (self.store.issue_conversation(&role.identity).as_deref() == Some(task_id)).then_some(role)
+    }
+
+    pub(super) async fn read_issue_account_grant(
+        &self,
+        role: IssueAccountRole,
+    ) -> Result<IssueAccountGrant, AppIpcError> {
+        let permissions = self
+            .current_account_role_permissions(role.user, &role.role_id)
+            .await?;
+        Ok(IssueAccountGrant {
+            identity: role.identity,
+            permissions,
+        })
+    }
+
+    pub(super) fn project_issue_account_permissions(
+        &self,
+        link: &RuntimeTaskLink,
+        grant: &IssueAccountGrant,
+    ) -> Option<StandInTaskPermissions> {
+        self.resolve_issue_permissions_with_account(
+            &link.local_task_id,
+            self.owned_issue_origin(link)?,
+            task_permissions(link),
+            Some(grant),
         )
         .map(|permissions| permissions.displayed())
     }
@@ -141,6 +469,9 @@ impl RuntimeWorkRpcHandler {
         user: i64,
         role_id: &str,
     ) -> Option<StandInTaskPermissions> {
+        if user != 0 {
+            return None;
+        }
         let store = self.issue_store_pool.open(&self.task_store_path).ok()?;
         let (permissions, device) = store
             .stored_assistant_task_permissions(user, role_id)
@@ -157,14 +488,27 @@ impl RuntimeWorkRpcHandler {
         origin: &Value,
         saved: Option<StandInTaskPermissions>,
     ) -> Option<IssueTaskPermissions> {
+        self.resolve_issue_permissions_with_account(task, origin, saved, None)
+    }
+
+    pub(super) fn resolve_issue_permissions_with_account(
+        &self,
+        task: &str,
+        origin: &Value,
+        saved: Option<StandInTaskPermissions>,
+        account: Option<&IssueAccountGrant>,
+    ) -> Option<IssueTaskPermissions> {
         let user = origin["userId"].as_i64()?;
         let identity = issue_conversation_identity(origin);
         if self.store.issue_conversation(&identity).as_deref() != Some(task) {
             return None;
         }
 
-        let grant = saved.or_else(|| {
-            self.stored_assistant_issue_permissions(user, origin["standInId"].as_str()?)
+        let grant = saved.or_else(|| match user {
+            0 => self.stored_assistant_issue_permissions(user, origin["standInId"].as_str()?),
+            _ => account
+                .filter(|account| account.identity == identity)
+                .and_then(|account| account.permissions),
         });
         Some(issue_task_permissions(
             grant,
@@ -250,6 +594,52 @@ impl RuntimeWorkRpcHandler {
 mod tests {
     use super::*;
 
+    #[test]
+    fn account_assistant_permissions_resolve_by_role_and_preserve_explicit_read_only() {
+        let account = json!({"definitions":[
+            {"roleId":"@primary","taskPermissions":{"permissionMode":"read-only","commandApproval":"ai"}},
+            {"roleId":"review","taskPermissions":{"permissionMode":"full-access","commandApproval":"ai"}},
+            {"roleId":"legacy"},
+            {"roleId":"invalid","taskPermissions":{"permissionMode":"unsupported"}}
+        ]});
+        let primary = account_role_permissions(Some(&account), "@primary")
+            .unwrap()
+            .unwrap();
+        assert_eq!(primary.permission_mode, StandInPermissionMode::ReadOnly);
+        assert!(primary.command_approval.is_some());
+        let review = account_role_permissions(Some(&account), "review")
+            .unwrap()
+            .unwrap();
+        assert_eq!(review.permission_mode, StandInPermissionMode::FullAccess);
+        assert_eq!(
+            account_role_permissions(Some(&account), "legacy").unwrap(),
+            None
+        );
+        assert_eq!(
+            account_role_permissions(Some(&account), "invalid")
+                .unwrap_err()
+                .code,
+            "cloud_response_invalid"
+        );
+        assert_eq!(
+            account_role_permissions_response(
+                &json!({"roleId":"review","taskPermissions":null}),
+                "review",
+            )
+            .unwrap(),
+            None
+        );
+        assert_eq!(
+            account_role_permissions_response(
+                &json!({"roleId":"other","taskPermissions":null}),
+                "review",
+            )
+            .unwrap_err()
+            .code,
+            "cloud_response_invalid"
+        );
+    }
+
     #[tokio::test]
     async fn issue_permission_override_requires_the_owned_durable_binding() {
         let root = tempfile::tempdir().unwrap();
@@ -314,6 +704,30 @@ mod tests {
             .store
             .bind_issue_conversation(&identity, "issue-chat")
             .unwrap();
+        let cloud_grant = IssueAccountGrant {
+            identity: identity.clone(),
+            permissions: Some(StandInTaskPermissions::from_role(&json!({
+                "taskPermissions":{"permissionMode":"full-access","commandApproval":"ai"}
+            }))),
+        };
+        assert_eq!(
+            handler
+                .project_issue_account_permissions(&task, &cloud_grant)
+                .unwrap()
+                .permission_mode,
+            StandInPermissionMode::FullAccess
+        );
+        let revoked = IssueAccountGrant {
+            identity: identity.clone(),
+            permissions: None,
+        };
+        assert_eq!(
+            handler
+                .project_issue_account_permissions(&task, &revoked)
+                .unwrap()
+                .permission_mode,
+            StandInPermissionMode::WorkspaceWrite
+        );
         assert_eq!(
             json!(handler.owner_issue_permissions(&task)),
             json!({"permissionMode":"workspace-write"})
@@ -351,6 +765,14 @@ mod tests {
         assert_eq!(
             updated[TASK_PERMISSIONS],
             json!({"permissionMode":"read-only"})
+        );
+        let updated_task = handler.local_task_link("issue-chat").unwrap();
+        assert_eq!(
+            handler
+                .project_issue_account_permissions(&updated_task, &cloud_grant)
+                .unwrap()
+                .permission_mode,
+            StandInPermissionMode::ReadOnly
         );
         assert_eq!(
             listed_permissions(

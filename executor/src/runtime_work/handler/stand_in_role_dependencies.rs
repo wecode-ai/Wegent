@@ -4,9 +4,10 @@ use super::stand_in_role_delegation::{
     actor_role_directory, denied, owned_role_task, retryable_role_dispatch, role_attempt,
     role_intent_matches_link, role_request_is_retry,
 };
+use super::stand_in_task_permissions::AssistantPermissionAuthority;
 use super::*;
-use crate::protocol::StandInTaskPermissions;
 use crate::task_runtime::personal_stand_in::stand_in_identities;
+use crate::task_runtime::personal_stand_in::supports_issue_role_delegation;
 use std::borrow::Cow;
 
 pub(super) struct RoleAttemptInput<'a> {
@@ -20,6 +21,14 @@ pub(super) struct RoleAttemptInput<'a> {
 pub(super) struct PreparedRoleAttempt<'a> {
     pub args: Cow<'a, Value>,
     pub delegation: Value,
+}
+
+pub(super) struct RoleAttemptAdmission<'a> {
+    pub(super) store: &'a LocalTaskStore,
+    pub(super) intent: &'a Value,
+    pub(super) settings_version: &'a Value,
+    pub(super) processing: &'a tokio::sync::Mutex<()>,
+    pub(super) guard: tokio::sync::MutexGuard<'a, ()>,
 }
 
 impl RoleAttemptInput<'_> {
@@ -59,19 +68,121 @@ impl PreparedRoleAttempt<'_> {
         id: &str,
         role: &Value,
         owner_request: Option<&RuntimeTaskLink>,
-        permissions: StandInTaskPermissions,
+        authority: AssistantPermissionAuthority,
+        admission: RoleAttemptAdmission<'_>,
     ) -> Result<Value, AppIpcError> {
+        let RoleAttemptAdmission {
+            store,
+            intent,
+            settings_version,
+            processing,
+            guard,
+        } = admission;
+        let user = self.delegation["userId"].as_i64().ok_or_else(denied)?;
+        let attempt = self.delegation["attempt"].as_u64().unwrap_or(0);
+        let continuing = attempt > 0
+            && (self.args["followupRequestId"].is_string()
+                || handler.local_task_link(id).is_some());
+        let (authority, _guard) = if user > 0
+            && !continuing
+            && self.args["execution"].get("projectSpace").is_none()
+            && matches!(authority, AssistantPermissionAuthority::LocalRoleGrant)
+        {
+            let connection = handler.require_runtime_connection()?;
+            drop(guard);
+            let grant = handler
+                .assistant_creation_permissions(Some(user), role, authority)
+                .await;
+            let actor = required_source_actor(handler, intent, user)?;
+            if grant.is_ok() && supports_issue_role_delegation(&actor.runtime_handle["origin"]) {
+                let settings = store
+                    .read_personal_stand_in(user, &handler.device_id)
+                    .map_err(settings_error)?;
+                if settings["version"] != *settings_version {
+                    return Err(role_settings_changed());
+                }
+                handler
+                    .validate_issue_delegation_context(store, &actor, &settings, user)
+                    .await?;
+            }
+            let guard = processing.lock().await;
+            let row = store
+                .matching_stand_in_role_request(id, user, intent, Some(false))
+                .map_err(settings_error)?
+                .filter(|row| row["attempt"].as_u64().unwrap_or(0) == attempt)
+                .ok_or_else(denied)?;
+            if row["taskAddress"].is_object() {
+                return Ok(json!({"accepted":true,"taskId":id,"alreadyExists":true}));
+            }
+            if handler.backend_connection_snapshot()?.as_ref() != Some(&connection) {
+                return Err(denied());
+            }
+            let current_actor = required_source_actor(handler, intent, user)?;
+            let settings = store
+                .read_personal_stand_in(user, &handler.device_id)
+                .map_err(settings_error)?;
+            if settings["version"] != *settings_version
+                || current_actor.runtime_handle["origin"] != actor.runtime_handle["origin"]
+            {
+                return Err(role_settings_changed());
+            }
+            if !settings["lifecycle"]["status"].is_null()
+                || !stand_in_identities(&settings).iter().any(|current| {
+                    current["id"] == role["id"]
+                        && current["enabled"] == true
+                        && current["executionDeviceId"] == handler.device_id
+                })
+            {
+                return Err(AppIpcError::new(
+                    "role_unavailable",
+                    "The specialist role is unavailable",
+                ));
+            }
+            if supports_issue_role_delegation(&current_actor.runtime_handle["origin"]) {
+                handler.validate_issue_delegation_source(&current_actor, &settings, user)?;
+            }
+            let grant = if handler.role_grant_is_authorized(&current_actor, intent) {
+                grant?
+            } else {
+                None
+            };
+            (AssistantPermissionAuthority::Resolved(grant), guard)
+        } else {
+            (authority, guard)
+        };
         handler
             .start_delegated_task(
                 self.args.as_ref(),
                 id,
                 role,
                 self.delegation,
-                Some(permissions),
+                authority,
                 owner_request,
             )
             .await
     }
+}
+
+pub(super) fn role_settings_changed() -> AppIpcError {
+    AppIpcError::new(
+        "stand_in_busy",
+        "Assistant settings changed during delegation admission",
+    )
+}
+
+fn required_source_actor(
+    handler: &RuntimeWorkRpcHandler,
+    intent: &Value,
+    user: i64,
+) -> Result<RuntimeTaskLink, AppIpcError> {
+    intent["sourceTaskId"]
+        .as_str()
+        .and_then(|source| handler.local_task_link(source))
+        .filter(|actor| {
+            owned_role_task(actor, user, &handler.device_id)
+                && !matches!(actor.status.as_str(), "archived" | "cancelled")
+        })
+        .ok_or_else(denied)
 }
 
 impl RuntimeWorkRpcHandler {
@@ -110,23 +221,7 @@ impl RuntimeWorkRpcHandler {
             })
     }
 
-    pub(super) fn validate_role_attempt_start(
-        &self,
-        link: Option<&RuntimeTaskLink>,
-        intent: &Value,
-        user: i64,
-        attempt: u64,
-        retrying: bool,
-    ) -> Result<(), AppIpcError> {
-        if link.is_some_and(|link| {
-            !owned_role_task(link, user, &self.device_id) || !role_intent_matches_link(link, intent)
-        }) {
-            return Err(denied());
-        }
-        self.validate_role_attempt_state(link, intent, user, attempt, retrying)
-    }
-
-    // Remote admission checks ownership and source binding before returning a replay.
+    // Admission checks ownership and source binding before returning a replay.
     pub(super) fn validate_role_attempt_state(
         &self,
         link: Option<&RuntimeTaskLink>,
@@ -275,7 +370,20 @@ impl RuntimeWorkRpcHandler {
             return Ok(());
         }
         match self
-            .start_local_role_request(store, id, &request, &actor, &settings, &evidence)
+            .start_local_role_request(
+                id,
+                &request,
+                &actor,
+                &settings,
+                &evidence,
+                RoleAttemptAdmission {
+                    store,
+                    intent,
+                    settings_version: &settings["version"],
+                    processing: &gate,
+                    guard: _guard,
+                },
+            )
             .await
         {
             Ok(()) => store.record_stand_in_role_task_address(id, user, attempt, &self.device_id),
@@ -292,12 +400,12 @@ impl RuntimeWorkRpcHandler {
 
     async fn start_local_role_request(
         &self,
-        store: &LocalTaskStore,
         id: &str,
         request: &Value,
         actor: &RuntimeTaskLink,
         settings: &Value,
         evidence: &Value,
+        admission: RoleAttemptAdmission<'_>,
     ) -> Result<(), AppIpcError> {
         let intent = &request["intent"];
         let user = request["userId"].as_i64().ok_or_else(denied)?;
@@ -305,7 +413,7 @@ impl RuntimeWorkRpcHandler {
         if crate::task_runtime::personal_stand_in::supports_issue_role_delegation(
             &actor.runtime_handle["origin"],
         ) {
-            self.validate_issue_delegation_context(store, actor, settings, user)
+            self.validate_issue_delegation_context(admission.store, actor, settings, user)
                 .await?;
         }
         let Some(mut role) = stand_in_identities(settings).into_iter().find(|role| {
@@ -319,15 +427,18 @@ impl RuntimeWorkRpcHandler {
             ));
         };
         let link = self.local_task_link(id);
-        if link.as_ref().is_some_and(|link| {
-            owned_role_task(link, user, &self.device_id)
-                && role_intent_matches_link(link, intent)
-                && self.role_attempt_is_admitted(link, user, attempt)
-        }) {
-            return Ok(());
+        if let Some(link) = link.as_ref() {
+            if !owned_role_task(link, user, &self.device_id)
+                || !role_intent_matches_link(link, intent)
+            {
+                return Err(denied());
+            }
+            if self.role_attempt_is_admitted(link, user, attempt) {
+                return Ok(());
+            }
         }
         let retrying = role_request_is_retry(request);
-        self.validate_role_attempt_start(link.as_ref(), intent, user, attempt, retrying)?;
+        self.validate_role_attempt_state(link.as_ref(), intent, user, attempt, retrying)?;
         let prepared = RoleAttemptInput {
             user,
             attempt: Some(attempt),
@@ -343,7 +454,8 @@ impl RuntimeWorkRpcHandler {
                 id,
                 &role,
                 None,
-                StandInTaskPermissions::from_role(&role),
+                self.local_role_permission_authority(actor, intent),
+                admission,
             )
             .await?;
         if response["accepted"] == true {

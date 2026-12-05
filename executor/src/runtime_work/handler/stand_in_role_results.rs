@@ -740,10 +740,15 @@ fn remote_result_message(
         outcome,
     )
     };
-    request["prompt"] = json!(message);
-    json!({"taskId":parent.local_task_id,"userId":user,"message":message,"executionRequest":request,
-        "commandId":receipt,"clientUserMessageId":receipt,"queueIfBusy":true,"automaticStandIn":true,
-        "userMessagePresentation":{"content":format!("委派任务「{title}」已结束"),"source":{"source":"stand_in_activity","taskId":result["taskId"]}}})
+    super::stand_in_task_results::stand_in_result_activity(
+        &parent.local_task_id,
+        user,
+        receipt,
+        result["taskId"].as_str().unwrap_or_default(),
+        request,
+        message,
+        format!("委派任务「{title}」已结束"),
+    )
 }
 
 #[cfg(test)]

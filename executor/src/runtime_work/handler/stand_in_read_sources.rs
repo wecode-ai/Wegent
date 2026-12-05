@@ -297,8 +297,8 @@ mod tests {
             status: "running".into(),
             runtime_handle: json!({
                 "origin":{"type":"stand_in_schedule","scheduledSourceRead":true,"automationId":id,
-                          "userId":7,"standInId":"@primary","deviceId":"mac"},
-                "executionRequest":{"user_id":7},
+                          "userId":0,"standInId":"@primary","deviceId":"mac"},
+                "executionRequest":{"user_id":0},
             }),
             ..Default::default()
         });
@@ -309,7 +309,7 @@ mod tests {
         child.task_id = bound.task_id.clone();
         actor.local_task_id = child.task_id.clone();
         actor.runtime_handle["executionRequest"]["standInSchedule"] = json!({
-            "id": id, "runId": run.id, "userId": 7, "roleId": "@primary",
+            "id": id, "runId": run.id, "userId": 0, "roleId": "@primary",
             "version": bound.automation_version,
         });
         handler.upsert_local_task(actor);
@@ -319,9 +319,9 @@ mod tests {
         );
 
         let store = LocalTaskStore::open(handler.task_store_path.as_ref()).unwrap();
-        let mut settings = store.personal_stand_in(7, "mac").unwrap();
+        let mut settings = store.personal_stand_in(0, "mac").unwrap();
         settings["primary"]["connections"] = json!([]);
-        store.save_personal_stand_in(7, "mac", settings).unwrap();
+        store.save_personal_stand_in(0, "mac", settings).unwrap();
         assert!(handler.delegated_read_sources(&child).is_err());
     }
 
@@ -352,16 +352,19 @@ mod tests {
         handler.command_journal = Arc::new(Mutex::new(Default::default()));
         let source = json!({"providerId":"@third-party/builds/repos","profile":"account","kind":"repository","id":"selected","name":"Selected","policy":{"automatic":false,"askBeforeAct":true}});
         let store = LocalTaskStore::open(handler.task_store_path.as_ref()).unwrap();
-        let mut settings = store.personal_stand_in(7, "mac").unwrap();
+        let mut settings = store.personal_stand_in(0, "mac").unwrap();
         settings["primary"] =
             json!({"enabled":true,"prompt":"","preferences":"","connections":[source]});
-        let settings = store.save_personal_stand_in(7, "mac", settings).unwrap();
+        let settings = store.save_personal_stand_in(0, "mac", settings).unwrap();
         let source = settings["primary"]["connections"][0].clone();
-        let parent = "stand-in-chat-7-primary";
-        let origin = json!({"type":"stand_in_identity","userId":7,"deviceId":"mac"});
+        let parent = "stand-in-chat-0-primary";
+        let origin = json!({"type":"stand_in_identity","userId":0,"deviceId":"mac"});
         let mut request = ExecutionRequest::default();
         request.extra.insert("origin".into(), origin.clone());
-        request.extra.insert("user_id".into(), json!(7));
+        request.extra.insert("user_id".into(), json!(0));
+        request
+            .extra
+            .insert("runtime_command_id".into(), json!("owner-read-request"));
         handler
             .stamp_stand_in_owner_request(parent, &mut request, false, true)
             .unwrap();
@@ -376,7 +379,7 @@ mod tests {
         });
         let identity = StandInMcpIdentity {
             task_id: parent.into(),
-            user: 7,
+            user: 0,
             device: "mac".into(),
             role: None,
             work: None,
@@ -395,7 +398,7 @@ mod tests {
         parent: &StandInMcpIdentity,
         source: &Value,
     ) -> StandInMcpIdentity {
-        let result=handler.stand_in_task_operation(parent.clone(),"create_task",json!({"requestId":"read-selected","title":"Read selected evidence","message":"Read only selected evidence","readSources":[source_ref(source).unwrap()]})).await.unwrap();
+        let result=handler.stand_in_task_operation_from_command(parent.clone(),"create_task",json!({"requestId":"read-selected","title":"Read selected evidence","message":"Read only selected evidence","readSources":[source_ref(source).unwrap()]}), Some("owner-read-request")).await.unwrap();
         let id = result["taskId"].as_str().unwrap();
         assert_eq!(result["accepted"], true);
         let request: ExecutionRequest = serde_json::from_value(
@@ -455,14 +458,14 @@ mod tests {
             .unwrap();
         assert_eq!(actual["policy"]["askBeforeAct"], true);
         let store = LocalTaskStore::open(handler.task_store_path.as_ref()).unwrap();
-        let mut settings = store.personal_stand_in(7, "mac").unwrap();
+        let mut settings = store.personal_stand_in(0, "mac").unwrap();
         let mut added = source.clone();
         added["id"] = json!("added-later");
         settings["primary"]["connections"]
             .as_array_mut()
             .unwrap()
             .push(added.clone());
-        store.save_personal_stand_in(7, "mac", settings).unwrap();
+        store.save_personal_stand_in(0, "mac", settings).unwrap();
         assert_eq!(
             handler.delegated_read_sources(&child).unwrap(),
             vec![source.clone()]
@@ -495,9 +498,9 @@ mod tests {
             queued.extra["standInDelegation"]["readSources"],
             json!([source_ref(&source).unwrap()])
         );
-        let mut settings = store.personal_stand_in(7, "mac").unwrap();
+        let mut settings = store.personal_stand_in(0, "mac").unwrap();
         settings["primary"]["connections"] = json!([]);
-        store.save_personal_stand_in(7, "mac", settings).unwrap();
+        store.save_personal_stand_in(0, "mac", settings).unwrap();
         assert!(handler.delegated_read_sources(&child).is_err());
         handler.codex_app_server.request("test/stop", json!({})).await.unwrap();
         });

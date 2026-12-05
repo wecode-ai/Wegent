@@ -100,7 +100,8 @@ impl LocalTaskStore {
                AND json_extract(metadata,'$.intent.sourceDevice')=?1
                AND (json_array_length(metadata,'$.intent.dependsOn')>0
                     OR (json_extract(metadata,'$.intent.sourceRoute') IS NULL
-                        AND (json_extract(metadata,'$.attempt')>0 OR json_extract(metadata,'$.terminalError') IS NOT NULL)))
+                        AND (json_extract(metadata,'$.attempt')>0 OR json_extract(metadata,'$.lastError') IS NOT NULL
+                            OR json_extract(metadata,'$.terminalError') IS NOT NULL)))
                AND (json_extract(metadata,'$.intent.sourceRoute') IS NULL
                     OR json_type(metadata,'$.dependencyEvidence') IS NULL)
                AND json_extract(metadata,'$.taskAddress') IS NULL
@@ -934,6 +935,31 @@ mod tests {
             store.record_stand_in_role_task_address("denied", 7, 0, "cloud"),
             Err(TaskRuntimeError::TaskNotFound)
         ));
+        let local_intent = json!({"sourceDevice":"desktop","targetDevice":"desktop"});
+        store
+            .reserve_stand_in_role_request("local-account-outage", 7, "local", &local_intent, 4)
+            .unwrap();
+        store
+            .record_stand_in_role_route_failure(
+                "local-account-outage",
+                7,
+                0,
+                "cloud_unavailable",
+                true,
+            )
+            .unwrap();
+        assert!(store
+            .pending_stand_in_role_dependencies("desktop")
+            .unwrap()
+            .is_empty());
+        store.connection().unwrap().execute(
+            "UPDATE loop_items SET metadata=json_set(metadata,'$.retryAt',0) WHERE id='local-account-outage'",
+            [],
+        ).unwrap();
+        let recovered = store.pending_stand_in_role_dependencies("desktop").unwrap();
+        assert_eq!(recovered.len(), 1);
+        assert_eq!(recovered[0].0, "local-account-outage");
+        assert!(recovered[0].1["terminalError"].is_null());
     }
 
     #[test]

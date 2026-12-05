@@ -90,6 +90,32 @@ fn has_pending_result_recipient(link: &RuntimeTaskLink) -> bool {
         != Some(stand_in_result_command(link, completed, status).as_str())
 }
 
+pub(super) fn stand_in_result_activity(
+    parent: &str,
+    user: i64,
+    command: &str,
+    child: &str,
+    mut request: Value,
+    message: String,
+    preview: String,
+) -> Value {
+    request["prompt"] = json!(message);
+    json!({
+        "taskId": parent,
+        "userId": user,
+        "message": message,
+        "executionRequest": request,
+        "commandId": command,
+        "clientUserMessageId": command,
+        "queueIfBusy": true,
+        "automaticStandIn": true,
+        "userMessagePresentation": {
+            "content": preview,
+            "source": {"source": "stand_in_activity", "taskId": child}
+        }
+    })
+}
+
 impl RuntimeWorkRpcHandler {
     pub(super) fn record_stand_in_completion_outbox(&self, id: &str, status: &str) {
         let mut consumed_issue_receipt: Option<(i64, Option<String>, String)> = None;
@@ -453,18 +479,25 @@ impl RuntimeWorkRpcHandler {
         } else {
             message
         };
-        request["prompt"] = json!(message);
         let preview = if origin["type"] == "issue_dispatch" {
             format!("看板事项「{}」处理结束（{}）", child.title, status)
         } else {
             format!("委派任务「{}」已结束（{}）", child.title, status)
         };
         let manual = source_parent && request["origin"]["manual"] == true;
-        Some(
-            json!({"taskId":source,"userId":user,"roleId":recipient_role,"message":message,"executionRequest":request,
-            "commandId":command,"clientUserMessageId":command,"queueIfBusy":true,"automaticStandIn":source_parent || role_task,"manualStandInConfirmation":manual,
-            "userMessagePresentation":{"content":preview,"source":{"source":"stand_in_activity","taskId":child.local_task_id}}}),
-        )
+        let mut payload = stand_in_result_activity(
+            source,
+            user,
+            &command,
+            &child.local_task_id,
+            request,
+            message,
+            preview,
+        );
+        payload["roleId"] = json!(recipient_role);
+        payload["automaticStandIn"] = json!(source_parent || role_task);
+        payload["manualStandInConfirmation"] = json!(manual);
+        Some(payload)
     }
 
     // The caller holds the role processing gate and has not advanced the reservation yet.

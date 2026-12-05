@@ -1,5 +1,6 @@
 //! Explicit task-owned interfaces received through the authenticated backend RPC.
 use super::*;
+use serde::Deserialize;
 
 const BINDING_KEY: &str = "submittedModelBinding";
 
@@ -19,27 +20,11 @@ enum SubmittedInterfaceKind {
     SubmittedInterface,
 }
 
-enum TaskModelBinding {
-    RunnerReference,
-    SubmittedInterface(SubmittedInterfaceIdentity),
-}
-
 pub(super) fn redact_persisted_submitted_interface(turn: &mut SpawnTurnRequest) {
     if turn.request.extra.contains_key(BINDING_KEY) {
         redact_execution_profile_secrets(&mut turn.request.model_config);
         if let Some(payload) = turn.send_payload.as_mut() {
             redact_execution_profile_secrets(payload);
-        }
-    }
-}
-
-impl TaskModelBinding {
-    fn from_request(request: &ExecutionRequest) -> Result<Self, AppIpcError> {
-        match request.extra.get(BINDING_KEY) {
-            None => Ok(Self::RunnerReference),
-            Some(metadata) => serde_json::from_value(metadata.clone())
-                .map(Self::SubmittedInterface)
-                .map_err(|_| binding_error("Invalid submitted interface identity")),
         }
     }
 }
@@ -52,6 +37,20 @@ pub(super) struct SubmittedInterfaceBinding {
 
 fn binding_error(message: &str) -> AppIpcError {
     AppIpcError::new("RUNNER_MODEL_BINDING_INVALID", message)
+}
+
+fn submitted_interface_credentials_required() -> AppIpcError {
+    AppIpcError::new(
+        "RUNNER_MODEL_UNAVAILABLE",
+        "Reselect the task's submitted model interface to restore its credentials",
+    )
+}
+
+pub(super) fn require_restorable_saved_model(request: &Value) -> Result<(), AppIpcError> {
+    if request.get(BINDING_KEY).is_some() {
+        return Err(submitted_interface_credentials_required());
+    }
+    Ok(())
 }
 
 fn binding_key(metadata: &SubmittedInterfaceIdentity) -> String {
@@ -145,11 +144,11 @@ impl RuntimeWorkRpcHandler {
         request: &mut ExecutionRequest,
         task_id: &str,
     ) -> Result<bool, AppIpcError> {
-        let TaskModelBinding::SubmittedInterface(metadata) =
-            TaskModelBinding::from_request(request)?
-        else {
+        let Some(metadata) = request.extra.get(BINDING_KEY) else {
             return Ok(false);
         };
+        let metadata = SubmittedInterfaceIdentity::deserialize(metadata)
+            .map_err(|_| binding_error("Invalid submitted interface identity"))?;
         if metadata.task_id != task_id
             || metadata.device_id != self.device_id
             || request.extra.get("user_id").and_then(Value::as_i64) != Some(metadata.actor_user_id)
@@ -169,12 +168,7 @@ impl RuntimeWorkRpcHandler {
         let binding = bindings
             .get(&binding_key(&metadata))
             .filter(|binding| binding.metadata == metadata)
-            .ok_or_else(|| {
-                AppIpcError::new(
-                    "RUNNER_MODEL_UNAVAILABLE",
-                    "Reselect the task's submitted model interface to restore its credentials",
-                )
-            })?;
+            .ok_or_else(submitted_interface_credentials_required)?;
         // The binding supplies this command's exact interface; target registry entries
         // with the same display identity must neither replace nor authorize it.
         request.model_config = binding.config.clone();

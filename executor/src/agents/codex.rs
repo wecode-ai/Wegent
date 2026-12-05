@@ -2930,7 +2930,7 @@ async fn drive_codex_turn(
                     ]);
                     if external_review
                         && (response["activePermissionProfile"]["id"] != codex_runtime_permission_profile(request)
-                            || response["approvalsReviewer"] != external_work::reviewer(request))
+                            || response["approvalsReviewer"] != json!(stand_in_approval::native_reviewer(request)))
                     {
                         return Err("Codex did not apply the required source permissions and reviewer".into());
                     }
@@ -7198,7 +7198,7 @@ pub(crate) fn codex_auto_approve_commands(request: &ExecutionRequest) -> bool {
     !external_work::git_work(request)
         && codex_full_access_command_approval(request) == Some("automatic")
         && (request.stand_in_task_permissions.is_some()
-            || stand_in_approval::native_reviewer(request).is_none())
+            || !stand_in_approval::uses_source_reviewer(request))
 }
 
 fn automatic_command_approval_id(message: &Value, enabled: bool) -> Option<Value> {
@@ -7277,16 +7277,7 @@ fn insert_codex_runtime_permissions(
     params: &mut serde_json::Map<String, Value>,
     request: &ExecutionRequest,
 ) {
-    let reviewer = stand_in_approval::native_reviewer(request).or_else(|| {
-        codex_full_access_command_approval(request).map(|mode| {
-            if mode == "ai" {
-                "auto_review"
-            } else {
-                "user"
-            }
-        })
-    });
-    if let Some(reviewer) = reviewer {
+    if let Some(reviewer) = stand_in_approval::native_reviewer(request) {
         params.insert("approvalsReviewer".into(), json!(reviewer));
     }
     params.insert(

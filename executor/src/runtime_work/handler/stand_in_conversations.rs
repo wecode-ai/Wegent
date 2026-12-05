@@ -20,6 +20,53 @@ fn account_profile_prompt<'a>(
         .then_some(prompt)
 }
 
+/// Resolve portable settings while retaining device-owned execution state.
+pub(super) fn apply_account_role_definition(role: &mut Value, definition: &Value) {
+    let Some(fields) = role.as_object_mut() else {
+        return;
+    };
+    if let Some(name) = definition["team"]["metadata"]["displayName"]
+        .as_str()
+        .or_else(|| definition["bot"]["metadata"]["displayName"].as_str())
+    {
+        fields.insert("name".into(), json!(name));
+    }
+    if let Some(prompt) = definition["ghost"]["spec"]["systemPrompt"].as_str() {
+        fields.insert("prompt".into(), json!(prompt));
+    }
+    let Some(settings) = definition["settings"].as_object() else {
+        return;
+    };
+    for field in [
+        "enabled",
+        "preferences",
+        "goalMode",
+        "selfLearningEnabled",
+        "model",
+        "modelOptions",
+        "reviewModel",
+        "selfLearningModel",
+    ] {
+        if let Some(value) = settings.get(field) {
+            fields.insert(field.into(), value.clone());
+        } else {
+            fields.remove(field);
+        }
+    }
+    for (scope, field) in [
+        ("collaboration", "collaborationPolicy"),
+        ("calendar", "calendarPolicy"),
+    ] {
+        if let Some(local) = fields.get_mut(scope).and_then(Value::as_object_mut) {
+            if let Some(policy) = settings.get(field) {
+                local.insert("policy".into(), policy.clone());
+            } else {
+                local.remove("policy");
+            }
+        }
+    }
+}
+
 fn identity_system_prompt(
     base: &str,
     prompt: Option<&str>,
@@ -521,16 +568,27 @@ impl RuntimeWorkRpcHandler {
                 .and_then(|roles| roles.iter().find(|role| role["id"] == id))
         });
         let mut account_team_ref = None;
+        let mut account_role = None;
         if let Some(id) = role_id.filter(|_| role.is_none()) {
             let missing = || AppIpcError::new("not_found", "Stand-in role no longer exists");
-            if shared_prompt.is_none() {
+            if user == 0 {
                 return Err(missing());
             }
-            self.verify_local_stand_in_owner(user)?;
-            let cloud_role = self
-                .runtime_http(reqwest::Method::GET, "/v1/personal-assistant", None)
-                .await?;
-            let definition = cloud_role["assistant"]["definitions"]
+            let connection = self.require_runtime_connection()?;
+            let denied = super::stand_in_role_delegation::denied;
+            if connection.authenticated_user_id != Some(user) {
+                return Err(denied());
+            }
+            let account = Self::cloud_assistant_account_on(&connection, true)
+                .await?
+                .ok_or_else(missing)?;
+            if self.backend_connection_snapshot()?.as_ref() != Some(&connection) {
+                return Err(denied());
+            }
+            if !self.cloud_account_authorizes_role(&account, &json!({"id":id})) {
+                return Err(missing());
+            }
+            let definition = account["definitions"]
                 .as_array()
                 .and_then(|definitions| {
                     definitions
@@ -543,7 +601,11 @@ impl RuntimeWorkRpcHandler {
                     .import_account_execution_team(user, definition)
                     .map_err(settings_error)?,
             );
+            let mut config = json!({});
+            apply_account_role_definition(&mut config, definition);
+            account_role = Some(config);
         }
+        let role = account_role.as_ref().or(role);
         let scope = &payload["options"]["conversationScope"];
         let team = team_scope_id(scope)
             .map(|id| validate_team_lead(&personal, id, role_id, &self.device_id))
@@ -1016,7 +1078,7 @@ mod model_selection_tests {
         for mode in ["solo", "pipeline"] {
             let address = handler
                 .stand_in_conversation(json!({
-                    "userId":7,"roleId":mode,"message":"Begin","options":{"assistantPrompt":lead_prompt}
+                    "userId":7,"roleId":mode,"message":"Begin"
                 }))
                 .await
                 .unwrap();
