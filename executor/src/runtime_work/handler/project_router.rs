@@ -452,8 +452,7 @@ impl RuntimeWorkRpcHandler {
                             &target,
                             &project,
                             &group,
-                            after,
-                            &pending,
+                            (after, &pending),
                             &page,
                             cloud_event,
                         )

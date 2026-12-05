@@ -1,7 +1,7 @@
 //! Primary stand-in orchestration uses the same task lifecycle as the workbench.
 use super::*;
 use crate::protocol::StandInTaskPermissions;
-use crate::task_runtime::mcp::{StandInMcpIdentity, stand_in_tasks};
+use crate::task_runtime::mcp::{stand_in_tasks, StandInMcpIdentity};
 use crate::workbench_control::ControlContext;
 
 mod execution_selection;
@@ -987,12 +987,10 @@ mod operation_tests {
                 json!({"success":true,"taskId":"owned","alreadyAccepted":true})
             );
             assert_eq!(handler.store.full_task_read_count(), reads);
-            assert!(
-                !handler
-                    .store
-                    .has_user_message_presentation("primary", "stand-in:primary:retry")
-                    .unwrap()
-            );
+            assert!(!handler
+                .store
+                .has_user_message_presentation("primary", "stand-in:primary:retry")
+                .unwrap());
 
             handler
                 .store

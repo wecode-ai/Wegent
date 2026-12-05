@@ -1,5 +1,5 @@
 //! Terminal result identity shared by the Runtime store and delivery handler.
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
 use super::response::RuntimeTaskLink;

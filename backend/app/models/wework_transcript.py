@@ -135,7 +135,11 @@ class WeworkTranscript(Base):
         comment="Transcript contains a committed portable history segment",
     )
     encrypted_preview = Column(
-        String(768), nullable=True, comment="Encrypted portable history preview"
+        String(768),
+        nullable=False,
+        default="",
+        server_default="",
+        comment="Encrypted portable history preview",
     )
     writer_client_id = Column(
         String(100),

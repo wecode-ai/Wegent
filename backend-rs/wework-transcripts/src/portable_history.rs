@@ -104,7 +104,7 @@ fn history_page(mut rows: Vec<HistoryRow>, limit: usize) -> HistoryPage {
                 .updated_at
                 .and_utc()
                 .to_rfc3339_opts(chrono::SecondsFormat::AutoSi, true),
-            encrypted_preview: row.encrypted_preview,
+            encrypted_preview: row.encrypted_preview.filter(|preview| !preview.is_empty()),
         })
         .collect();
     HistoryPage { items, next_cursor }
@@ -154,7 +154,7 @@ mod tests {
             transcript_id: format!("task-{id}"),
             current_sequence: 3,
             updated_at: EPOCH_TIME,
-            encrypted_preview: (id == 8).then(|| "encrypted-value".to_string()),
+            encrypted_preview: Some(if id == 8 { "encrypted-value" } else { "" }.to_string()),
         };
         let page = history_page(vec![row(8), row(5), row(2)], 2);
         assert_eq!(

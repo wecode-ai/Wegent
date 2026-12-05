@@ -248,9 +248,8 @@ def upload_segment(
                 "turn_conflict",
                 "A different transcript summary already exists for this turn or sequence",
             )
-        if (
-            first_portable_turn
-            and transcript.encrypted_preview != request.encrypted_preview
+        if first_portable_turn and (transcript.encrypted_preview or "") != (
+            request.encrypted_preview or ""
         ):
             raise WeworkTranscriptError(
                 "segment_conflict",
@@ -286,7 +285,7 @@ def upload_segment(
     if portable:
         transcript.portable_history = 1
     if first_portable_turn:
-        transcript.encrypted_preview = request.encrypted_preview
+        transcript.encrypted_preview = request.encrypted_preview or ""
     if from_sequence == 0:
         transcript.archived_through_sequence = request.sequence
     transcript.state = "active"

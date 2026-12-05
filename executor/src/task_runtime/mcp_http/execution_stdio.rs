@@ -171,7 +171,7 @@ mod tests {
         let route = route(Duration::from_millis(100));
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
-        let app = Router::new().route(route.path, post(|| std::future::pending::<StatusCode>()));
+        let app = Router::new().route(route.path, post(std::future::pending::<StatusCode>));
         let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
         let mut output = Vec::new();
         let oversized = vec![b' '; route.max_frame_bytes + 1];

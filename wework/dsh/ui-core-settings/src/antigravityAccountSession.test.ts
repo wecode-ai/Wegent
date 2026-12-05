@@ -33,7 +33,7 @@ test('opens the system browser and reports successful sign-in without publishing
 
   await session.start('agy', signedIn)
   expect(browser).toHaveBeenCalledExactlyOnceWith(url, { target: 'system' })
-  expect(session.getSnapshot()).toEqual({ phase: 'awaiting_code', error: null })
+  expect(session.getSnapshot()).toEqual({ phase: 'awaiting_code', error: null, verification: null })
 
   executor.mockResolvedValueOnce({ flowId: 'login', status: 'verifying' })
   await session.submit('test-code')
@@ -41,12 +41,12 @@ test('opens the system browser and reports successful sign-in without publishing
     flowId: 'login',
     code: 'test-code',
   })
-  expect(session.getSnapshot()).toEqual({ phase: 'verifying', error: null })
+  expect(session.getSnapshot()).toEqual({ phase: 'verifying', error: null, verification: null })
   expect(signedIn).not.toHaveBeenCalled()
   executor.mockResolvedValueOnce({ flowId: 'login', status: 'signed_in' })
   await vi.advanceTimersByTimeAsync(1000)
   expect(signedIn).toHaveBeenCalledExactlyOnceWith()
-  expect(session.getSnapshot()).toEqual({ phase: 'idle', error: null })
+  expect(session.getSnapshot()).toEqual({ phase: 'idle', error: null, verification: null })
   detach()
 })
 
@@ -70,7 +70,7 @@ test.each([
   expect(browser).not.toHaveBeenCalled()
   expect(signedIn).not.toHaveBeenCalled()
   expect(executor).toHaveBeenLastCalledWith(`${root}.cancel`, { flowId: 'login' })
-  expect(session.getSnapshot()).toEqual({ phase: 'idle', error: 'open' })
+  expect(session.getSnapshot()).toEqual({ phase: 'idle', error: 'open', verification: null })
   detach()
 })
 
@@ -104,7 +104,7 @@ test('terminates the native flow when the user cancels in the code prompt', asyn
   await session.cancel()
 
   expect(executor).toHaveBeenLastCalledWith(`${root}.cancel`, { flowId: 'login' })
-  expect(session.getSnapshot()).toEqual({ phase: 'idle', error: null })
+  expect(session.getSnapshot()).toEqual({ phase: 'idle', error: null, verification: null })
   expect(signedIn).not.toHaveBeenCalled()
   detach()
 })

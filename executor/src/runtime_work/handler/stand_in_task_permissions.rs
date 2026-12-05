@@ -5,7 +5,7 @@ use crate::protocol::{StandInPermissionMode, StandInTaskPermissions};
 use super::super::stand_in_task_permissions;
 use super::*;
 
-pub(super) use stand_in_task_permissions::{TASK_PERMISSIONS, task_permissions};
+pub(super) use stand_in_task_permissions::{task_permissions, TASK_PERMISSIONS};
 
 pub(super) struct IssueTaskPermissions {
     pub(super) grant: Option<StandInTaskPermissions>,
@@ -505,8 +505,8 @@ mod tests {
                 json!("external-event");
             assert_eq!(task_permissions(&source), None);
             let mut wrong_branch = link.clone();
-            wrong_branch.runtime_handle["executionRequest"]["standInDelegation"]["roleDelegation"] =
-                json!({"root":"another-branch"});
+            wrong_branch.runtime_handle["executionRequest"]["standInDelegation"]
+                ["roleDelegation"] = json!({"root":"another-branch"});
             assert_eq!(task_permissions(&wrong_branch), None);
             let mut forked = link.clone();
             forked.parent = Some(json!({"taskId":"other"}));

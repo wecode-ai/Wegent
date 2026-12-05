@@ -282,10 +282,13 @@ impl LocalTaskStore {
             LOCAL_TASK_STORE_INITIALIZATION.lock()
         })
         .map_err(|_| TaskRuntimeError::LockPoisoned)?;
-        trace("task_store.journal_mode", || {
-            connection.pragma_update(None, "journal_mode", "WAL")
-        })?;
-        trace("task_store.migrate", || migrate(&connection))?;
+        // A caller waiting for initialization can now observe the completed schema.
+        if !store_is_current(&connection)? {
+            trace("task_store.journal_mode", || {
+                connection.pragma_update(None, "journal_mode", "WAL")
+            })?;
+            trace("task_store.migrate", || migrate(&connection))?;
+        }
         Ok(Self {
             connection: Arc::new(Mutex::new(connection)),
             path,

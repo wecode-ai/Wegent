@@ -378,7 +378,7 @@ mod background_model_tests {
     #[tokio::test]
     #[allow(clippy::await_holding_lock)] // Isolate CODEX_HOME, OPENAI_API_KEY, and CODEX_BINARY_PATH.
     async fn cloud_device_cold_start_falls_back_to_cloud_codex_model_across_all_execution_paths() {
-        use axum::{Json, Router, http::HeaderMap, routing::get};
+        use axum::{http::HeaderMap, routing::get, Json, Router};
 
         let _lock = crate::test_env::lock();
         let root = tempfile::tempdir().unwrap();

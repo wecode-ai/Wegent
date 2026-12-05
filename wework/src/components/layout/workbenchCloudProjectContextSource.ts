@@ -590,9 +590,11 @@ export function createWorkbenchCloudProjectContextSource(
       session?.issueId ??
       (sameProjectSpace(reference, selectedReference) ? (item?.id ?? null) : null)
     const issueExecution = address?.issueExecution
+    // Only untouched automatic projections carry an explicit false context flag.
     const implicitMyTasksProjection =
       reference?.projectStore === 'local' &&
       reference.projectId === DEFAULT_WORK_ITEM_PROJECT_ID &&
+      (!item || item.id !== itemId || item.has_additional_context === false) &&
       !(issueExecution?.projectId === reference.projectId && issueExecution.issueId === itemId)
     return {
       additionalContext: implicitMyTasksProjection

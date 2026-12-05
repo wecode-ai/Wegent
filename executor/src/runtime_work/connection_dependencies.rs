@@ -196,53 +196,6 @@ pub(super) fn installed_plugin(installed: &Value, source: &Value) -> Result<Valu
     Ok(plugin.clone())
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use serde_json::json;
-
-    fn inventory() -> Value {
-        json!({"marketplaceLoadErrors":[],"marketplaces":[{"name":"fixture","path":"/market",
-            "plugins":[{"id":"plugin@fixture","name":"plugin","installed":true,"enabled":true,
-                "localVersion":"1.0.0"}]}]})
-    }
-
-    #[test]
-    fn plugin_key_resolves_one_exact_enabled_installation() {
-        let installed = inventory();
-        let (plugin, source) = installed_plugin_by_key(&installed, "plugin").unwrap();
-        assert_eq!(
-            source,
-            json!({"marketplaceId":"fixture","pluginId":"plugin@fixture"})
-        );
-        assert_eq!(plugin["localVersion"], "1.0.0");
-        assert_eq!(plugin["marketplacePath"], "/market");
-        for field in ["installed", "enabled"] {
-            let mut unavailable = inventory();
-            unavailable["marketplaces"][0]["plugins"][0][field] = json!(false);
-            assert!(installed_plugin_by_key(&unavailable, "plugin").is_err());
-        }
-        let mut failed = inventory();
-        failed["marketplaceLoadErrors"] = json!([{"message":"unavailable"}]);
-        assert!(installed_plugin_by_key(&failed, "plugin").is_err());
-        assert!(installed_plugin_by_key(&installed, "foreign").is_err());
-    }
-
-    #[test]
-    fn duplicate_plugin_names_cannot_choose_an_enabled_installation() {
-        let mut installed = inventory();
-        let mut duplicate = installed["marketplaces"][0].clone();
-        duplicate["name"] = json!("another-market");
-        duplicate["plugins"][0]["id"] = json!("plugin@another-market");
-        duplicate["plugins"][0]["enabled"] = json!(false);
-        installed["marketplaces"]
-            .as_array_mut()
-            .unwrap()
-            .push(duplicate);
-        assert!(installed_plugin_by_key(&installed, "plugin").is_err());
-    }
-}
-
 /// Scope discovery to one registered alias and transport. Alternative source rows share
 /// the same declaration and can be resolved without publishing any unrelated packages.
 pub(super) async fn scoped_inventory(
@@ -370,4 +323,51 @@ pub(super) async fn legacy_inventory(
                 "Cannot read the legacy connection dependency inventory",
             )
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn inventory() -> Value {
+        json!({"marketplaceLoadErrors":[],"marketplaces":[{"name":"fixture","path":"/market",
+            "plugins":[{"id":"plugin@fixture","name":"plugin","installed":true,"enabled":true,
+                "localVersion":"1.0.0"}]}]})
+    }
+
+    #[test]
+    fn plugin_key_resolves_one_exact_enabled_installation() {
+        let installed = inventory();
+        let (plugin, source) = installed_plugin_by_key(&installed, "plugin").unwrap();
+        assert_eq!(
+            source,
+            json!({"marketplaceId":"fixture","pluginId":"plugin@fixture"})
+        );
+        assert_eq!(plugin["localVersion"], "1.0.0");
+        assert_eq!(plugin["marketplacePath"], "/market");
+        for field in ["installed", "enabled"] {
+            let mut unavailable = inventory();
+            unavailable["marketplaces"][0]["plugins"][0][field] = json!(false);
+            assert!(installed_plugin_by_key(&unavailable, "plugin").is_err());
+        }
+        let mut failed = inventory();
+        failed["marketplaceLoadErrors"] = json!([{"message":"unavailable"}]);
+        assert!(installed_plugin_by_key(&failed, "plugin").is_err());
+        assert!(installed_plugin_by_key(&installed, "foreign").is_err());
+    }
+
+    #[test]
+    fn duplicate_plugin_names_cannot_choose_an_enabled_installation() {
+        let mut installed = inventory();
+        let mut duplicate = installed["marketplaces"][0].clone();
+        duplicate["name"] = json!("another-market");
+        duplicate["plugins"][0]["id"] = json!("plugin@another-market");
+        duplicate["plugins"][0]["enabled"] = json!(false);
+        installed["marketplaces"]
+            .as_array_mut()
+            .unwrap()
+            .push(duplicate);
+        assert!(installed_plugin_by_key(&installed, "plugin").is_err());
+    }
 }

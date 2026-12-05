@@ -17,6 +17,16 @@ enum OwnerMessage {
     Interrupt,
 }
 
+#[derive(Default)]
+struct MessageSendContext {
+    activity: bool,
+    owner_message: Option<OwnerMessage>,
+    from_event: bool,
+    prepared: Option<PreparedQuestionReply>,
+    role_retry_attempt: Option<u64>,
+    portable_scope: Option<(String, String)>,
+}
+
 enum MessageDispatch {
     Completed(Value),
     RecoverFailedSession {
@@ -1320,8 +1330,15 @@ impl RuntimeWorkRpcHandler {
         {
             return Ok(receipt);
         }
-        self.send_message_with_activity_checks(payload, true, None, true, None, None, None)
-            .await
+        self.send_message_with_activity_checks(
+            payload,
+            MessageSendContext {
+                activity: true,
+                from_event: true,
+                ..Default::default()
+            },
+        )
+        .await
     }
 
     pub(super) async fn send_stand_in_role_retry(
@@ -1359,12 +1376,10 @@ impl RuntimeWorkRpcHandler {
         }
         self.send_message_with_activity_checks(
             payload,
-            false,
-            None,
-            false,
-            None,
-            Some(attempt),
-            None,
+            MessageSendContext {
+                role_retry_attempt: Some(attempt),
+                ..Default::default()
+            },
         )
         .await
     }
@@ -1440,12 +1455,13 @@ impl RuntimeWorkRpcHandler {
         let owner_message = owner_input.then_some(OwnerMessage::Direct);
         self.send_message_with_activity_checks(
             payload,
-            false,
-            owner_message,
-            from_event,
-            prepared,
-            None,
-            portable_scope,
+            MessageSendContext {
+                owner_message,
+                from_event,
+                prepared,
+                portable_scope,
+                ..Default::default()
+            },
         )
         .await
     }
@@ -1529,12 +1545,11 @@ impl RuntimeWorkRpcHandler {
     ) -> Result<Value, AppIpcError> {
         self.send_message_with_activity_checks(
             payload,
-            false,
-            owner_message,
-            false,
-            prepared,
-            None,
-            None,
+            MessageSendContext {
+                owner_message,
+                prepared,
+                ..Default::default()
+            },
         )
         .await
     }
@@ -1548,32 +1563,26 @@ impl RuntimeWorkRpcHandler {
         let prepared = self.prepare_question_reply(&payload).await?;
         let gate = self.task_send_gate(&task);
         let _guard = gate.lock().await;
-        self.send_message_with_activity_checks(payload, true, None, false, prepared, None, None)
-            .await
+        self.send_message_with_activity_checks(
+            payload,
+            MessageSendContext {
+                activity: true,
+                prepared,
+                ..Default::default()
+            },
+        )
+        .await
     }
 
     async fn send_message_with_activity_checks(
         &self,
         payload: Value,
-        activity: bool,
-        owner_message: Option<OwnerMessage>,
-        from_event: bool,
-        prepared: Option<PreparedQuestionReply>,
-        role_retry_attempt: Option<u64>,
-        portable_scope: Option<(String, String)>,
+        context: MessageSendContext,
     ) -> Result<Value, AppIpcError> {
         // All callers hold the task send gate until acceptance is recorded.
         let question = self.unanswered_async_question_reply(&payload)?;
         let dispatch = super::dispatch::boxed_rpc(|| {
-            self.dispatch_message_with_activity_checks(
-                payload,
-                activity,
-                owner_message,
-                from_event,
-                prepared,
-                role_retry_attempt,
-                portable_scope,
-            )
+            self.dispatch_message_with_activity_checks(payload, context)
         })
         .await?;
         // Retry startup after the send future has returned. Keeping both large
@@ -1615,13 +1624,16 @@ impl RuntimeWorkRpcHandler {
     async fn dispatch_message_with_activity_checks(
         &self,
         mut payload: Value,
-        activity: bool,
-        owner_message: Option<OwnerMessage>,
-        from_event: bool,
-        prepared: Option<PreparedQuestionReply>,
-        role_retry_attempt: Option<u64>,
-        portable_scope: Option<(String, String)>,
+        context: MessageSendContext,
     ) -> Result<MessageDispatch, AppIpcError> {
+        let MessageSendContext {
+            activity,
+            owner_message,
+            from_event,
+            prepared,
+            role_retry_attempt,
+            portable_scope,
+        } = context;
         let requested_task_id = runtime_task_id(&payload)
             .ok_or_else(|| AppIpcError::new("bad_request", "taskId is required"))?;
         self.require_device_task_address(
@@ -1818,8 +1830,8 @@ impl RuntimeWorkRpcHandler {
             && !activity
             && payload["executionRequest"]["dingtalkInquiryFeedback"].is_null()
             && payload["executionRequest"]["issueFeedbackId"].is_null()
-            && existing_link.as_ref().is_some_and(
-                |link| match link.runtime_handle["origin"]["type"].as_str() {
+            && existing_link.as_ref().is_some_and(|link| {
+                match link.runtime_handle["origin"]["type"].as_str() {
                     Some("stand_in_identity") => {
                         owner_input
                             && (payload["source"]["source"] != "im"
@@ -1829,8 +1841,8 @@ impl RuntimeWorkRpcHandler {
                     }
                     Some("connection_work" | "dingtalk_work") => from_event,
                     _ => false,
-                },
-            );
+                }
+            });
         let active_stand_in = steer_stand_in
             && was_busy
             && !start_new_session
@@ -4555,15 +4567,13 @@ mod tests {
             task.runtime = runtime.into();
             assert!(super::interrupt_codex_thread_id(Some(&task), &payload).is_none());
         }
-        assert!(
-            super::interrupt_codex_thread_id(
-                None,
-                &json!({
-                    "runtime":"acp", "threadId":"native-session"
-                })
-            )
-            .is_none()
-        );
+        assert!(super::interrupt_codex_thread_id(
+            None,
+            &json!({
+                "runtime":"acp", "threadId":"native-session"
+            })
+        )
+        .is_none());
     }
 
     #[test]
@@ -4915,13 +4925,11 @@ mod scoped_admission_tests {
             .ensure_continuation_turn_identity("task-1", &mut request)
             .unwrap();
         assert_eq!(request.subtask_id, continued_id);
-        assert!(
-            handler
-                .store
-                .sync_initial_turn_scope("task-1", &continued_id, false)
-                .unwrap()
-                .is_none()
-        );
+        assert!(handler
+            .store
+            .sync_initial_turn_scope("task-1", &continued_id, false)
+            .unwrap()
+            .is_none());
     }
 
     #[test]

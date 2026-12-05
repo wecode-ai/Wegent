@@ -48,7 +48,7 @@ mod interrupted_recovery;
 #[cfg(test)]
 use interrupted_recovery::interrupted_native_binding;
 pub(super) use interrupted_recovery::{
-    CONTINUATION_BINDING, INTERRUPTED_TURN, restore_interrupted_turns,
+    restore_interrupted_turns, CONTINUATION_BINDING, INTERRUPTED_TURN,
 };
 
 fn command_id(turn: &SpawnTurnRequest) -> Result<Option<String>, AppIpcError> {
@@ -509,17 +509,13 @@ impl RuntimeWorkRpcHandler {
                 command.require_confirmed_delivery()?;
             }
             let mut receipt = relevant[0].receipt();
-            receipt["resourceEventCommands"] = json!(
-                relevant
-                    .iter()
-                    .map(|command| command.receipt())
-                    .collect::<Vec<_>>()
-            );
-            receipt["requiresUserReview"] = json!(
-                relevant
-                    .iter()
-                    .any(|command| command.receipt()["requiresUserReview"] == true)
-            );
+            receipt["resourceEventCommands"] = json!(relevant
+                .iter()
+                .map(|command| command.receipt())
+                .collect::<Vec<_>>());
+            receipt["requiresUserReview"] = json!(relevant
+                .iter()
+                .any(|command| command.receipt()["requiresUserReview"] == true));
             return Ok(Some(receipt));
         };
         existing.require_confirmed_delivery()?;

@@ -27,6 +27,7 @@ import { resolveHarnessRuntimeCachePaths } from '../../scripts/lib/harness-runti
 import { normalizeFileViewerAssetManifest } from '../../scripts/lib/harness-runtime-metadata.mjs'
 import { extractWeworkAppStaticResources } from '../../scripts/lib/wework-app-component-resources.mjs'
 import { buildLauncher } from './build-launcher.mjs'
+import { prepareCodexComponent } from './prepare-codex-component.mjs'
 import { withTemporaryBuildDirectory } from '../../scripts/lib/temporary-build-directory.mjs'
 import { packagedHarnessRuntimeCatalog } from '../../scripts/lib/packaged-harness-runtime.mjs'
 import {
@@ -124,7 +125,12 @@ await withTemporaryBuildDirectory({
     }
     const weworkAppStaticRoot = join(resourcesRoot, 'wework-app-static')
     await extractWeworkAppStaticResources(corePluginsRoot, weworkAppStaticRoot)
-    const codex = withoutCodex ? undefined : await prepareCodexComponent(packageTargets.codexTarget)
+    const codex = await prepareCodexComponent({
+      sharedResourcesRoot,
+      resourcesRoot,
+      target: packageTargets.codexTarget,
+      enabled: !withoutCodex,
+    })
     const executorName = targetExecutableName(packageTargets.cargoTarget, 'wegent-executor')
     const packagedExecutor = join(resourcesRoot, 'bin', executorName)
     await cp(executorPath, packagedExecutor)
@@ -315,17 +321,4 @@ function capture(command, args, cwd) {
       else reject(new Error(`${command} exited with code ${code ?? 'unknown'}`))
     })
   })
-}
-
-async function prepareCodexComponent(target) {
-  const source = join(sharedResourcesRoot, 'binaries', 'codex')
-  const destination = join(resourcesRoot, 'codex')
-  await cp(join(source, target), destination, { recursive: true, dereference: true })
-  await cp(join(source, 'legal'), join(destination, 'legal'), { recursive: true })
-  const metadata = JSON.parse(await readFile(join(destination, 'WEGENT_CODEX_BINARY.json'), 'utf8'))
-  return {
-    version: metadata.codexVersion,
-    path: 'codex',
-    sha256: await hashComponentPath(destination),
-  }
 }

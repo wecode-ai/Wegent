@@ -745,12 +745,10 @@ mod reply_tests {
         ).await.unwrap();
         assert_eq!(prepared.request.extra["attachments"], files);
         assert_eq!(prepared.request.prompt, payload["message"]);
-        assert!(
-            prepared.response["answers"]["q"]["answers"][1]
-                .as_str()
-                .unwrap()
-                .contains("/tmp/brief.txt")
-        );
+        assert!(prepared.response["answers"]["q"]["answers"][1]
+            .as_str()
+            .unwrap()
+            .contains("/tmp/brief.txt"));
         let without_files =
             async_reply_execution_request(&saved, &json!({"message":"Text only"})).unwrap();
         assert_eq!(without_files.extra["attachments"], json!([]));
@@ -890,46 +888,38 @@ mod reply_tests {
 
         // No native transcript exists at all, and lookup must not clone the full task.
         let reads_before = handler.store.full_task_read_count();
-        assert!(
-            handler
-                .has_pending_async_question(
-                    "task-1",
-                    &json!({"delivery":"async","itemId":"q-1","interactionScope":"turn-1"}),
-                )
-                .await
-                .unwrap()
-        );
-        assert!(
-            handler
-                .has_pending_async_question(
-                    "task-1",
-                    &json!({"delivery":"async","itemId":"q-2","interactionScope":"turn-1"}),
-                )
-                .await
-                .unwrap()
-        );
-        assert!(
-            !handler
-                .has_pending_async_question(
-                    "task-1",
-                    &json!({"delivery":"async","itemId":"unknown","interactionScope":"turn-1"}),
-                )
-                .await
-                .unwrap()
-        );
-        assert!(
-            handler
-                .unanswered_async_question_reply(&json!({
-                    "taskId": "task-1",
-                    "requestUserInputResponse": {
-                        "delivery": "async",
-                        "itemId": "q-1",
-                        "interactionScope": "turn-1"
-                    }
-                }))
-                .unwrap()
-                .is_some()
-        );
+        assert!(handler
+            .has_pending_async_question(
+                "task-1",
+                &json!({"delivery":"async","itemId":"q-1","interactionScope":"turn-1"}),
+            )
+            .await
+            .unwrap());
+        assert!(handler
+            .has_pending_async_question(
+                "task-1",
+                &json!({"delivery":"async","itemId":"q-2","interactionScope":"turn-1"}),
+            )
+            .await
+            .unwrap());
+        assert!(!handler
+            .has_pending_async_question(
+                "task-1",
+                &json!({"delivery":"async","itemId":"unknown","interactionScope":"turn-1"}),
+            )
+            .await
+            .unwrap());
+        assert!(handler
+            .unanswered_async_question_reply(&json!({
+                "taskId": "task-1",
+                "requestUserInputResponse": {
+                    "delivery": "async",
+                    "itemId": "q-1",
+                    "interactionScope": "turn-1"
+                }
+            }))
+            .unwrap()
+            .is_some());
         assert_eq!(
             handler.store.full_task_read_count(),
             reads_before,
@@ -942,24 +932,20 @@ mod reply_tests {
             link.runtime_handle["pendingAsyncQuestions"]["items"][&q1_key]["expiresAtUnixMs"] =
                 json!(now_ms() - 1);
         });
-        assert!(
-            !handler
-                .has_pending_async_question(
-                    "task-1",
-                    &json!({"delivery":"async","itemId":"q-1","interactionScope":"turn-1"}),
-                )
-                .await
-                .unwrap()
-        );
-        assert!(
-            handler
-                .has_pending_async_question(
-                    "task-1",
-                    &json!({"delivery":"async","itemId":"q-2","interactionScope":"turn-1"}),
-                )
-                .await
-                .unwrap()
-        );
+        assert!(!handler
+            .has_pending_async_question(
+                "task-1",
+                &json!({"delivery":"async","itemId":"q-1","interactionScope":"turn-1"}),
+            )
+            .await
+            .unwrap());
+        assert!(handler
+            .has_pending_async_question(
+                "task-1",
+                &json!({"delivery":"async","itemId":"q-2","interactionScope":"turn-1"}),
+            )
+            .await
+            .unwrap());
 
         // Automated follow-ups and blocking approvals must not settle pending async questions.
         for source in ["connection_work", "connection_event", "stand_in_activity"] {
@@ -1019,15 +1005,13 @@ mod reply_tests {
             .into(),
         );
         handler.settle_pending_async_questions_through("task-1", watermark);
-        assert!(
-            !handler
-                .has_pending_async_question(
-                    "task-1",
-                    &json!({"delivery":"async","itemId":"q-2","interactionScope":"turn-1"}),
-                )
-                .await
-                .unwrap()
-        );
+        assert!(!handler
+            .has_pending_async_question(
+                "task-1",
+                &json!({"delivery":"async","itemId":"q-2","interactionScope":"turn-1"}),
+            )
+            .await
+            .unwrap());
         assert!(handler
             .has_pending_async_question(
                 "task-1",

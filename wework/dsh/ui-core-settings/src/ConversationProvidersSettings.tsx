@@ -4,6 +4,7 @@ import { LOCAL_MODEL_SETTINGS_CHANGED_EVENT } from '@/features/model-settings/lo
 import { useTranslation } from '@/hooks/useTranslation'
 import { openNativeExecutablePicker } from '@/lib/native-executable-picker'
 import { createAsyncResource } from '@wegent/chat-core/async-resource'
+import { TextField } from '@wegent/collaboration/controls/TextField'
 import { Textarea } from '@wegent/collaboration/controls/Textarea'
 import { Button } from '@wegent/collaboration/markdown/Button'
 import { useState, useSyncExternalStore } from 'react'
@@ -34,8 +35,7 @@ function providerArguments(value: string): string[] {
   return value.split(/\r?\n/).filter(argument => argument.length > 0)
 }
 
-const configurationInputClass =
-  'w-72 max-w-full rounded-md border border-border bg-background px-3 py-2 text-sm text-text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring max-sm:w-full'
+const configurationInputClass = 'w-72 max-w-full py-2 max-sm:w-full'
 
 function toDraft(instance: ProviderInstance): ProviderDraft | null {
   if (instance.kind !== 'antigravity' && instance.kind !== 'opencode' && instance.kind !== 'acp') {
@@ -324,7 +324,7 @@ export function ConversationProvidersSettings() {
           <SettingsGroup>
             {draft.kind === 'acp' ? (
               <SettingsRow label={t('workbench.conversation_provider_name')}>
-                <input
+                <TextField
                   aria-label={t('workbench.conversation_provider_name')}
                   data-testid="conversation-provider-name"
                   className={configurationInputClass}
@@ -340,7 +340,7 @@ export function ConversationProvidersSettings() {
               description={t('workbench.conversation_provider_executable_help')}
             >
               <div className="flex min-w-0 items-center gap-2">
-                <input
+                <TextField
                   aria-label={t('workbench.harness_executable_path')}
                   data-testid="conversation-provider-executable"
                   className={configurationInputClass}

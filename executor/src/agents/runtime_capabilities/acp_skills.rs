@@ -8,8 +8,8 @@ use serde_json::Value;
 use tokio::io::AsyncReadExt;
 
 use super::{
-    ExecutionRequest, deploy_bot_skills, missing_required_skills, nonempty_grant, primary_bot,
-    required_skill_failure_message,
+    deploy_bot_skills, missing_required_skills, nonempty_grant, primary_bot,
+    required_skill_failure_message, ExecutionRequest,
 };
 
 const INLINE_SKILL_BYTES: u64 = 32 * 1024;

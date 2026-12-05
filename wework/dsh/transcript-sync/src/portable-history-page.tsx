@@ -136,8 +136,9 @@ function AccountHistory({ apiBaseUrl, userId, bridge }: Account & { bridge: Hist
             const timestamp = new Date(entry.updatedAt)
             return (
               <li key={entry.transcriptId}>
-                <button
+                <Button
                   type="button"
+                  variant="unstyled"
                   className="flex w-full flex-wrap items-center justify-between gap-x-4 gap-y-1 px-4 py-3 text-start hover:bg-muted focus-visible:bg-muted focus-visible:outline-none"
                   data-testid={`portable-history-row-${entry.transcriptId}`}
                   onClick={() => setSelected(entry)}
@@ -158,7 +159,7 @@ function AccountHistory({ apiBaseUrl, userId, bridge }: Account & { bridge: Hist
                   <span className="text-muted-foreground">
                     {t('workbench.portable_history_turn_count', { count: entry.currentSequence })}
                   </span>
-                </button>
+                </Button>
               </li>
             )
           })}

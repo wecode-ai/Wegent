@@ -16,6 +16,7 @@ import { isLocalFirstAppRuntime } from '@/lib/runtime-mode'
 import {
   copyLocalExecutorDebugInfo,
   ensureLocalExecutorAvailable,
+  ensureLocalExecutorConfigured,
   readLocalExecutorLog,
   type LocalExecutorLog,
   type LocalExecutorStatus,
@@ -90,6 +91,10 @@ async function resolveLocalRuntimeState(
     if (statusError) {
       throw new Error(statusError)
     }
+    // The Executor waits for proxy configuration before restoring persisted work.
+    void ensureLocalExecutorConfigured().catch((cause: unknown) => {
+      console.warn('[Wework] Local Executor configuration failed', cause)
+    })
     console.info('[startup][renderer]', {
       step: 'local-executor-initialize',
       status: 'completed',

@@ -1952,9 +1952,11 @@ impl RuntimeWorkRpcHandler {
                     && handle["executionRequest"]["user_id"] == *user
             });
             (
-                (issue || use_saved_stand_in_permissions || claude)
-                    .then(|| super::super::stand_in_task_permissions::task_permission_state(link))
-                    .unwrap_or_default(),
+                if issue || use_saved_stand_in_permissions || claude {
+                    super::super::stand_in_task_permissions::task_permission_state(link)
+                } else {
+                    Default::default()
+                },
                 use_saved_stand_in_permissions
                     && super::super::util::runtime_origin(handle)
                         .is_some_and(super::super::util::private_stand_in_chat),

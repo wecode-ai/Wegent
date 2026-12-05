@@ -227,14 +227,13 @@ fn normalizes_existing_role_receipts_and_preserves_them_in_legacy_exports() {
     assert!(table_exists(&db.connection, TURN_CHANGES_TABLE).unwrap());
     assert!(db.has_role_receipt("role", "previous-command").unwrap());
     assert!(!db.has_role_receipt("role", "unknown-command").unwrap());
-    assert!(
-        db.task("role")
-            .unwrap()
-            .unwrap()
-            .runtime_handle
-            .get(ROLE_RECEIPTS_FIELD)
-            .is_none()
-    );
+    assert!(db
+        .task("role")
+        .unwrap()
+        .unwrap()
+        .runtime_handle
+        .get(ROLE_RECEIPTS_FIELD)
+        .is_none());
     let export = home.path().join("export.json");
     db.export_legacy(&export).unwrap();
     let exported: Value = serde_json::from_slice(&fs::read(export).unwrap()).unwrap();
@@ -297,24 +296,22 @@ fn imports_the_old_file_then_commits_task_and_turn_rows_atomically() {
         changed: true,
     };
     let mut generation = db.generation().unwrap();
-    assert!(
-        db.record_turn(
+    assert!(db
+        .record_turn(
             &mut generation,
             &updated,
             write("turn:new", "new", Some(PortableTurnStatus::Completed))
         )
         .unwrap()
-        .is_some()
-    );
-    assert!(
-        db.record_turn(
+        .is_some());
+    assert!(db
+        .record_turn(
             &mut generation,
             &updated,
             write("turn:new", "new", Some(PortableTurnStatus::Completed))
         )
         .unwrap()
-        .is_none()
-    );
+        .is_none());
     let mut other = db.task("other").unwrap().unwrap();
     other.runtime = "claude_code".into();
     db.record_turn(
@@ -338,8 +335,8 @@ fn imports_the_old_file_then_commits_task_and_turn_rows_atomically() {
         )
         .unwrap();
     updated.title = "Interrupted".into();
-    assert!(
-        db.record_turn(
+    assert!(db
+        .record_turn(
             &mut generation,
             &updated,
             write(
@@ -348,8 +345,7 @@ fn imports_the_old_file_then_commits_task_and_turn_rows_atomically() {
                 Some(PortableTurnStatus::Failed)
             ),
         )
-        .is_err()
-    );
+        .is_err());
     drop(db);
 
     let restored = TaskDatabase::open(&path, &legacy).unwrap();
@@ -477,12 +473,10 @@ fn scoped_personal_admission_is_durable_and_never_relabels_existing_task() {
             .unwrap(),
         None
     );
-    assert!(
-        upgraded
-            .sync_initial_turn_scope("enrolled", "first-turn", false)
-            .unwrap()
-            .is_some()
-    );
+    assert!(upgraded
+        .sync_initial_turn_scope("enrolled", "first-turn", false)
+        .unwrap()
+        .is_some());
 }
 
 #[test]
@@ -511,16 +505,12 @@ fn restored_native_account_binding_is_atomic_and_survives_reopen() {
     let link = store
         .commit_scoped_native_restore(task("task", "thread"), None, &binding)
         .unwrap();
-    assert!(
-        store
-            .commit_native_restore(task("other", "thread"), None)
-            .is_err()
-    );
-    assert!(
-        store
-            .commit_native_restore(task("thread", "other-thread"), None)
-            .is_err()
-    );
+    assert!(store
+        .commit_native_restore(task("other", "thread"), None)
+        .is_err());
+    assert!(store
+        .commit_native_restore(task("thread", "other-thread"), None)
+        .is_err());
     assert_eq!(
         store.native_restore_by_thread("thread").unwrap(),
         Some(binding.clone())
@@ -531,17 +521,13 @@ fn restored_native_account_binding_is_atomic_and_survives_reopen() {
         thread_id: "other-thread".into(),
         ..binding.clone()
     };
-    assert!(
-        store
-            .commit_scoped_native_restore(task("other", "other-thread"), None, &other)
-            .is_err()
-    );
-    assert!(
-        store
-            .list_task_summaries(true)
-            .iter()
-            .all(|task| task.local_task_id != "other")
-    );
+    assert!(store
+        .commit_scoped_native_restore(task("other", "other-thread"), None, &other)
+        .is_err());
+    assert!(store
+        .list_task_summaries(true)
+        .iter()
+        .all(|task| task.local_task_id != "other"));
     assert_eq!(
         store.native_restore_by_thread("other-thread").unwrap(),
         None
@@ -551,11 +537,9 @@ fn restored_native_account_binding_is_atomic_and_survives_reopen() {
         account_scope: "b".repeat(64),
         ..other.clone()
     };
-    assert!(
-        store
-            .commit_scoped_native_restore(task("other", "thread"), None, &duplicate_thread)
-            .is_err()
-    );
+    assert!(store
+        .commit_scoped_native_restore(task("other", "thread"), None, &duplicate_thread)
+        .is_err());
     store
         .mark_deleted_archived_link(&task("deleted", "other-thread"))
         .unwrap();
@@ -563,31 +547,23 @@ fn restored_native_account_binding_is_atomic_and_survives_reopen() {
         transcript_id: "remote-other".into(),
         ..other
     };
-    assert!(
-        store
-            .commit_scoped_native_restore(task("other", "other-thread"), None, &deleted_thread)
-            .is_err()
-    );
+    assert!(store
+        .commit_scoped_native_restore(task("other", "other-thread"), None, &deleted_thread)
+        .is_err());
     let wrong_account = NativeRestoreBinding {
         account_scope: "b".repeat(64),
         sequence: 6,
         ..binding.clone()
     };
-    assert!(
-        store
-            .commit_scoped_native_restore(link.clone(), Some(&link), &wrong_account)
-            .is_err()
-    );
-    assert!(
-        store
-            .commit_scoped_native_restore(link.clone(), Some(&link), &binding)
-            .is_err()
-    );
-    assert!(
-        store
-            .commit_native_restore(link.clone(), Some(&link))
-            .is_err()
-    );
+    assert!(store
+        .commit_scoped_native_restore(link.clone(), Some(&link), &wrong_account)
+        .is_err());
+    assert!(store
+        .commit_scoped_native_restore(link.clone(), Some(&link), &binding)
+        .is_err());
+    assert!(store
+        .commit_native_restore(link.clone(), Some(&link))
+        .is_err());
     assert!(store.rekey_task("task", "unbound-copy", |_| {}).is_none());
     assert_eq!(
         store.native_restore_by_task("task").unwrap(),
@@ -598,11 +574,9 @@ fn restored_native_account_binding_is_atomic_and_survives_reopen() {
     let updated = store
         .commit_scoped_native_restore(link.clone(), Some(&link), &binding)
         .unwrap();
-    assert!(
-        store
-            .commit_scoped_native_restore(link.clone(), Some(&link), &binding)
-            .is_err()
-    );
+    assert!(store
+        .commit_scoped_native_restore(link.clone(), Some(&link), &binding)
+        .is_err());
 
     drop(store);
     let reopened = RuntimeWorkStore::open_device(legacy, &path, false);
@@ -692,11 +666,9 @@ fn public_catalog_hides_native_restore_through_reopen_and_other_writer() {
         assert!(!store.public_catalog_identity("private"));
         assert!(!store.public_catalog_identity("private-thread"));
         assert!(store.public_catalog_identity("ordinary"));
-        assert!(
-            !store
-                .device_catalog_address_is_public("ordinary", Some("private-thread"))
-                .unwrap()
-        );
+        assert!(!store
+            .device_catalog_address_is_public("ordinary", Some("private-thread"))
+            .unwrap());
         assert_eq!(store.list_task_summaries(true).len(), 2);
     }
 
@@ -705,10 +677,8 @@ fn public_catalog_hides_native_restore_through_reopen_and_other_writer() {
         .execute("UPDATE runtime_work_import SET generation = 0", [])
         .unwrap();
     assert!(reader.refresh_catalog_visibility().is_err());
-    assert!(
-        reader
-            .device_catalog_address_is_public("ordinary", None)
-            .is_err()
-    );
+    assert!(reader
+        .device_catalog_address_is_public("ordinary", None)
+        .is_err());
     assert!(reader.list_public_catalog_task_summaries(|_| true).is_err());
 }

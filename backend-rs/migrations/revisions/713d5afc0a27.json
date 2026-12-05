@@ -18,7 +18,7 @@
         "nonzero": false
       },
       "sql": [
-        "ALTER TABLE wework_transcripts ADD COLUMN encrypted_preview VARCHAR(768) NULL COMMENT 'Encrypted portable history preview'"
+        "ALTER TABLE wework_transcripts ADD COLUMN encrypted_preview VARCHAR(768) NOT NULL COMMENT 'Encrypted portable history preview' DEFAULT ''"
       ]
     },
     {

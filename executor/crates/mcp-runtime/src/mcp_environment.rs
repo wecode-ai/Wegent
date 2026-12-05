@@ -379,12 +379,10 @@ mod tests {
             );
             assert_eq!(resolved["headers"]["X-Connector-App"], "records");
             assert_eq!(resolved["headers"]["X-Connector-Loading"], "lazy");
-            assert!(
-                !servers["connector"]["url"]
-                    .as_str()
-                    .unwrap()
-                    .contains("https://")
-            );
+            assert!(!servers["connector"]["url"]
+                .as_str()
+                .unwrap()
+                .contains("https://"));
         }
     }
 

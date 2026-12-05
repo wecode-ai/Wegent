@@ -149,7 +149,7 @@ pub async fn verify_public_reply(mysql: &MysqlService) -> anyhow::Result<()> {
             "{scenario}",
         );
         if matches!(scenario, "snapshot-first" | "native-snapshot-first") {
-            assert_eq!(projected.unwrap().terminal_activity.unwrap().1, false);
+            assert!(!projected.unwrap().terminal_activity.unwrap().1);
         }
     }
     Ok(())

@@ -7,7 +7,7 @@ use crate::runtime_work::conversation_sessions::{
 };
 use std::{
     cmp::Reverse,
-    collections::{BTreeMap, BTreeSet, HashMap, HashSet, btree_map::Entry},
+    collections::{btree_map::Entry, BTreeMap, BTreeSet, HashMap, HashSet},
     fs, io,
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
@@ -1753,23 +1753,6 @@ impl RuntimeWorkStore {
         self.has_loaded_tombstone(task_id)
     }
 
-    pub(super) fn deleted_archived_ids(&self) -> std::collections::HashSet<String> {
-        self.refresh_index_from_disk_if_changed();
-        let now = current_time_ms();
-        self.index
-            .lock()
-            .ok()
-            .map(|index| {
-                index
-                    .deleted_archived_task_ids
-                    .iter()
-                    .filter(|(id, deleted)| archived_task_tombstone_is_current(id, **deleted, now))
-                    .map(|(id, _)| id.clone())
-                    .collect()
-            })
-            .unwrap_or_default()
-    }
-
     pub(super) fn has_loaded_tombstone(&self, task_id: &str) -> bool {
         self.index
             .lock()
@@ -2024,6 +2007,7 @@ impl RuntimeWorkStore {
         self.native_restore_binding(task_id, false)
     }
 
+    #[cfg(test)]
     pub(super) fn native_restore_by_thread(
         &self,
         thread_id: &str,

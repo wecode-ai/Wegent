@@ -1351,12 +1351,13 @@ impl RuntimeWorkRpcHandler {
             .startup_recovery_deferred
             .store(true, Ordering::Release);
         handler.start_automation_scheduler();
-        handler.start_local_issue_scheduler();
         handler.start_history_maintenance();
         handler.start_connection_dispatcher();
         if has_backend {
-            handler.start_backend_services();
+            handler.register_backend_dispatchers();
+            handler.start_supervisor_scheduler();
         }
+        handler.start_task_store_services(has_backend);
         handler
     }
 
@@ -1372,18 +1373,56 @@ impl RuntimeWorkRpcHandler {
         backend_connection: Arc<Mutex<Option<ConnectionConfig>>>,
     ) -> Self {
         self.backend_connection = backend_connection;
-        self.start_backend_services();
+        self.register_backend_dispatchers();
+        self.start_backend_schedulers();
+        self.start_supervisor_scheduler();
         self
     }
 
-    fn start_backend_services(&self) {
+    fn register_backend_dispatchers(&self) {
         crate::workbench_control::register(&self.device_id, Arc::new(self.clone()));
-        self.start_local_stand_in_scheduler();
         self.register_cloud_collaboration_dispatcher();
         self.register_stand_in_task_dispatcher();
+    }
+
+    fn start_task_store_services(&self, has_backend: bool) {
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        let handler = self.clone();
+        runtime.spawn(async move {
+            // Cold schema setup and its filesystem locks must leave an I/O worker
+            // free to accept local IPC during plugin recovery.
+            loop {
+                let path = handler.task_store_path.clone();
+                let result = tokio::task::spawn_blocking(move || {
+                    LocalTaskStore::open(path.as_ref()).map(|_| ())
+                })
+                .await;
+                match result {
+                    Ok(Ok(())) => break,
+                    Ok(Err(error)) => log_executor_event(
+                        "task store services startup deferred",
+                        &[("error", error.to_string())],
+                    ),
+                    Err(error) => log_executor_event(
+                        "task store services startup interrupted",
+                        &[("error", error.to_string())],
+                    ),
+                }
+                tokio::time::sleep(Duration::from_secs(1)).await;
+            }
+            handler.start_local_issue_scheduler();
+            if has_backend {
+                handler.start_backend_schedulers();
+            }
+        });
+    }
+
+    fn start_backend_schedulers(&self) {
+        self.start_local_stand_in_scheduler();
         self.resume_cloud_collaboration_rounds();
         self.flush_issue_publications();
-        self.start_supervisor_scheduler();
     }
 
     /// Fill the request's backend connection fields from the executor's

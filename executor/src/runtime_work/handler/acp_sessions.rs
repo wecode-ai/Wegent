@@ -13,9 +13,11 @@ struct AcpBinding<T> {
     revoked: watch::Sender<bool>,
 }
 
+type AcpBindings<T> = BTreeMap<(String, String), Arc<AcpBinding<T>>>;
+
 /// Non-resumable sessions retain a live process while their task and provider binding exist.
 pub(super) struct AcpSessions<T> {
-    by_binding: Mutex<BTreeMap<(String, String), Arc<AcpBinding<T>>>>,
+    by_binding: Mutex<AcpBindings<T>>,
 }
 
 impl<T> Default for AcpSessions<T> {

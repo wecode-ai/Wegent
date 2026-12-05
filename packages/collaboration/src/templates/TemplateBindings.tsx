@@ -278,10 +278,13 @@ export function TemplateBindingsDialog({
       models: new Map<string, RunnerModelIdentity>(),
     }
   }, [host, location, projectId, environmentId])
+  let lastAcpTarget: string | undefined
   const targets = selection
-    ? Array.from(templateModelTargets(selection.document, selection.drafts))
+    ? Array.from(templateModelTargets(selection.document, selection.drafts), target => {
+        if (target[1].runtime === 'acp') lastAcpTarget = target[0]
+        return target
+      })
     : []
-  const lastAcpTarget = targets.findLast(([, agent]) => agent.runtime === 'acp')?.[0]
   const requiresDeviceModels = Boolean(lastAcpTarget)
   const configurationPanel = (requiresDeviceModels || configurationMounted) && (
     <>

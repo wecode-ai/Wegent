@@ -185,6 +185,23 @@ def create_scenario(
     )
 
 
+def move_transcript_to_project_member(scenario: SimpleNamespace) -> None:
+    """Give a revocable reader ownership of the recorded Runtime and its device."""
+    device = (
+        scenario.db.query(Kind)
+        .filter_by(
+            kind="Device",
+            namespace="default",
+            name=scenario.execution.runtime_device_id,
+            user_id=scenario.owner.id,
+        )
+        .one()
+    )
+    scenario.execution.executor_owner_user_id = scenario.member.id
+    device.user_id = scenario.member.id
+    scenario.db.commit()
+
+
 def comment(s, text="完成了？", reply=True, mentions=None):
     result = project_chat_service.send(
         s.db,

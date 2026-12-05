@@ -4,7 +4,7 @@
 
 use std::collections::BTreeMap;
 
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use wegent_acp_harness::{Launch, StdioMcpServer};
 use wegent_claude_harness::claude_options::raw_bot_mcp_definitions;
 
@@ -187,13 +187,11 @@ mod tests {
 
     #[test]
     fn tool_grants_reject_acl_or_reserved_service_names_before_launch() {
-        assert!(
-            validate_grant(
-                "review-http",
-                &json!({"url":"https://example.invalid","scopes":[]})
-            )
-            .is_ok()
-        );
+        assert!(validate_grant(
+            "review-http",
+            &json!({"url":"https://example.invalid","scopes":[]})
+        )
+        .is_ok());
         for policy in [
             json!({"enabled_tools":[]}),
             json!({"disabledTools":["write"]}),

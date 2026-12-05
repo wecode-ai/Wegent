@@ -183,7 +183,7 @@ def test_writer_negotiates_and_commits_encrypted_portable_turns(
     persisted = test_db.query(WeworkTranscript).one()
     assert persisted.archived_through_sequence == 0
     assert persisted.portable_history == 1
-    assert persisted.encrypted_preview == preview
+    assert persisted.encrypted_preview == (preview or "")
     archive_query = "/api/wework-transcripts/transcript-1?portableArchiveSequence="
     exact_archive = test_client.get(f"{archive_query}2", headers=_headers(test_token))
     assert exact_archive.status_code == 200
@@ -240,7 +240,7 @@ def test_preview_rejects_wrong_format_or_sequence_and_invalid_envelope(
     assert response.status_code == 422
     assert preview not in response.text
     stored = test_db.query(WeworkTranscript).one()
-    assert stored.encrypted_preview is None
+    assert stored.encrypted_preview == ""
     assert stored.current_sequence == 0
 
 

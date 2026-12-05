@@ -14,10 +14,11 @@ import {
   ensureBundledPluginInstalled,
   getInitializedBundledPluginMarketplace,
   getKnownLocalExecutorDeviceId,
+  maintainBundledPluginMarketplace,
   requestLocalExecutor,
   resetLocalExecutorStateForTests,
 } from './localExecutor'
-import { deferred, mockStartup } from './localExecutor.test-fixtures'
+import { deferred, marketplace, mockStartup } from './localExecutor.test-fixtures'
 
 vi.mock('@/api/dsh/executorTransport', async importOriginal => ({
   ...(await importOriginal<typeof import('@/api/dsh/executorTransport')>()),
@@ -73,6 +74,41 @@ describe('local Codex startup admission', () => {
     expect(getInitializedBundledPluginMarketplace()).toBeNull()
     expect(getKnownLocalExecutorDeviceId()).toBe('electron-device')
   })
+
+  test.each([true, false])(
+    'registers the idle marketplace according to Codex availability (%s)',
+    async codexAvailable => {
+      const mock = vi.mocked(describeDshExecutor)
+      const describe = mock.getMockImplementation()!
+      mock.mockImplementation(async () => ({
+        ...(await describe()),
+        runtime_features: { schemaVersion: 4, codexAvailable },
+      }))
+
+      await Promise.all([maintainBundledPluginMarketplace(), maintainBundledPluginMarketplace()])
+
+      expect(getInitializedBundledPluginMarketplace()).toEqual(marketplace)
+      expect(requestMock.mock.calls.map(([method]) => method)).toEqual([
+        'executor.plugins.initialize_bundled_marketplace',
+        ...(codexAvailable
+          ? [
+              'runtime.codex.runtime_config.update',
+              'runtime.codex.plugin.reconcile_bundled_marketplace',
+              'runtime.codex.plugin.sync_bundled',
+            ]
+          : []),
+      ])
+      if (codexAvailable) {
+        expect(requestMock).toHaveBeenCalledWith(
+          'runtime.codex.plugin.reconcile_bundled_marketplace',
+          {
+            marketplaceId: marketplace.id,
+            source: marketplace.path,
+          }
+        )
+      }
+    }
+  )
 
   test('skips Codex configuration and startup when the executor describes no binary', async () => {
     const mock = vi.mocked(describeDshExecutor)

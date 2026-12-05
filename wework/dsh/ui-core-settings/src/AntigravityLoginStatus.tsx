@@ -1,4 +1,5 @@
 import { useTranslation } from '@/hooks/useTranslation'
+import { TextField } from '@wegent/collaboration/controls/TextField'
 import { Button } from '@wegent/collaboration/markdown/Button'
 import type {
   AntigravityLoginSnapshot,
@@ -77,13 +78,13 @@ export function AntigravityLoginStatus({
         >
           <label className="grid min-w-0 flex-1 gap-1 text-sm">
             {t('workbench.antigravity_login_code')}
-            <input
+            <TextField
               data-testid="antigravity-login-code"
               name="code"
               type="password"
               autoComplete="off"
               spellCheck={false}
-              className="min-w-0 rounded-md border border-border bg-background px-3 py-2 text-sm text-text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              className="py-2"
               required
             />
           </label>

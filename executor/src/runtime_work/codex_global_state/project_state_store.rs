@@ -25,6 +25,8 @@ pub(super) struct StateVersion {
     inode: u64,
 }
 
+pub(super) type VersionedProjectState = (Map<String, Value>, StateVersion);
+
 impl From<fs::Metadata> for StateVersion {
     fn from(metadata: fs::Metadata) -> Self {
         #[cfg(unix)]
@@ -46,14 +48,14 @@ pub(super) fn path() -> PathBuf {
     runtime_work_dir().join("project-state.json")
 }
 
-pub(super) fn read(path: &Path) -> Result<(Map<String, Value>, StateVersion), String> {
+pub(super) fn read(path: &Path) -> Result<VersionedProjectState, String> {
     read_or_import(path, || read_legacy(path))
 }
 
 pub(super) fn read_or_import(
     path: &Path,
     import: impl FnOnce() -> Result<Map<String, Value>, String>,
-) -> Result<(Map<String, Value>, StateVersion), String> {
+) -> Result<VersionedProjectState, String> {
     if let Some(payload) = read_payload(path)? {
         return Ok(payload);
     }
@@ -132,7 +134,7 @@ pub(super) fn import_legacy(state: &Path, oplog: &Path) -> Result<Map<String, Va
     project_legacy_state(payload, &operations)
 }
 
-fn read_payload(path: &Path) -> Result<Option<(Map<String, Value>, StateVersion)>, String> {
+fn read_payload(path: &Path) -> Result<Option<VersionedProjectState>, String> {
     let path_error =
         |error: io::Error| format!("Cannot read project state at {}: {error}", path.display());
     let mut file = match fs::File::open(path) {

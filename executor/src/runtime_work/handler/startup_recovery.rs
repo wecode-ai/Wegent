@@ -31,12 +31,11 @@ impl RuntimeWorkRpcHandler {
             });
             return Box::pin(self.send_message_with_activity_checks(
                 payload,
-                matches!(input, TaskStartInput::Activity),
-                owner_message,
-                false,
-                None,
-                None,
-                None,
+                MessageSendContext {
+                    activity: matches!(input, TaskStartInput::Activity),
+                    owner_message,
+                    ..Default::default()
+                },
             ))
             .await
             .map(Some);

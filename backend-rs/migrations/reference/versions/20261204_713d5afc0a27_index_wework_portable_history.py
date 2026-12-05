@@ -26,7 +26,7 @@ def upgrade() -> None:
     if not any(column["name"] == "encrypted_preview" for column in columns):
         op.execute(
             "ALTER TABLE wework_transcripts ADD COLUMN encrypted_preview VARCHAR(768) "
-            "NULL COMMENT 'Encrypted portable history preview'"
+            "NOT NULL COMMENT 'Encrypted portable history preview' DEFAULT ''"
         )
     op.execute(
         "UPDATE wework_transcripts AS transcript "

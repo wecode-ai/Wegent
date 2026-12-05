@@ -524,29 +524,29 @@ impl RuntimeWorkRpcHandler {
                 continue;
             }
             let command = payload["commandId"].clone();
-            let result =
-                if child.runtime_handle["executionRequest"]["standInDelegation"]["sourceMessageId"]
-                    .is_string()
-                {
-                    Box::pin(self.send_message_from_event(payload.clone()))
-                        .await
-                        .map(Some)
-                } else {
-                    self.deliver_identity_activity_to(
-                        IdentityConversationTarget {
-                            user: payload["userId"].as_i64().unwrap(),
-                            role: payload["roleId"].as_str(),
-                            task: payload["taskId"].as_str(),
-                        },
-                        command.as_str().unwrap(),
-                        payload["message"].as_str().unwrap(),
-                        payload["userMessagePresentation"]["content"]
-                            .as_str()
-                            .unwrap(),
-                        None,
-                    )
+            let result = if child.runtime_handle["executionRequest"]["standInDelegation"]
+                ["sourceMessageId"]
+                .is_string()
+            {
+                Box::pin(self.send_message_from_event(payload.clone()))
                     .await
-                };
+                    .map(Some)
+            } else {
+                self.deliver_identity_activity_to(
+                    IdentityConversationTarget {
+                        user: payload["userId"].as_i64().unwrap(),
+                        role: payload["roleId"].as_str(),
+                        task: payload["taskId"].as_str(),
+                    },
+                    command.as_str().unwrap(),
+                    payload["message"].as_str().unwrap(),
+                    payload["userMessagePresentation"]["content"]
+                        .as_str()
+                        .unwrap(),
+                    None,
+                )
+                .await
+            };
             match result {
                 Ok(Some(result)) if result["success"] != false && result["accepted"] != false => {
                     self.store.update_task(&child.local_task_id, |link| {
@@ -707,18 +707,14 @@ mod tests {
         let report = handler.stand_in_result_delivery(&parent_ready).unwrap();
         assert_eq!(report["taskId"], role_identity);
         assert_eq!(report["roleId"], "dispatcher");
-        assert!(
-            report["userMessagePresentation"]["content"]
-                .as_str()
-                .unwrap()
-                .starts_with("看板事项「")
-        );
-        assert!(
-            report["message"]
-                .as_str()
-                .unwrap()
-                .contains("This completed work is a board Issue handled by this assistant")
-        );
+        assert!(report["userMessagePresentation"]["content"]
+            .as_str()
+            .unwrap()
+            .starts_with("看板事项「"));
+        assert!(report["message"]
+            .as_str()
+            .unwrap()
+            .contains("This completed work is a board Issue handled by this assistant"));
 
         // Concurrent Issue B with its own delegated child B stays strictly isolated from Issue A.
         let parent_b = "issue-chat-b";
@@ -907,11 +903,9 @@ mod tests {
         store
             .record_stand_in_role_task_address("child-b-noaddr", 7, 0, "mac")
             .unwrap();
-        assert!(
-            store
-                .retry_stand_in_role_request("child-b-noaddr", 7, 0)
-                .unwrap()
-        );
+        assert!(store
+            .retry_stand_in_role_request("child-b-noaddr", 7, 0)
+            .unwrap());
         store
             .request_stand_in_role_cancellation(
                 7,
@@ -998,7 +992,8 @@ mod tests {
         });
         let child = handler.local_task_link("child").unwrap();
         assert_eq!(
-            handler.stand_in_result_delivery(&child).unwrap()["executionRequest"]["model_config"]["model_id"],
+            handler.stand_in_result_delivery(&child).unwrap()["executionRequest"]["model_config"]
+                ["model_id"],
             "model-2"
         );
         handler
@@ -1207,14 +1202,12 @@ mod tests {
             assert!(handler.stand_in_result_delivery(&review).is_none());
             handler.flush_stand_in_task_results().await;
             assert!(handler.command_journal.lock().unwrap().is_empty());
-            assert!(
-                handler
-                    .turn_scheduler
-                    .lock()
-                    .unwrap()
-                    .queued_turns
-                    .is_empty()
-            );
+            assert!(handler
+                .turn_scheduler
+                .lock()
+                .unwrap()
+                .queued_turns
+                .is_empty());
             assert_eq!(handler.local_task_links(true).len(), 1);
         }
     }
@@ -1274,12 +1267,10 @@ mod tests {
                 "cancelled"
             );
             let delivery = handler.stand_in_result_delivery(&reloaded).unwrap();
-            assert!(
-                delivery["message"]
-                    .as_str()
-                    .unwrap()
-                    .contains("status=cancelled")
-            );
+            assert!(delivery["message"]
+                .as_str()
+                .unwrap()
+                .contains("status=cancelled"));
             assert!(!handler.settle_cancelled_local_task_execution("child", execution));
             assert_eq!(
                 handler.local_task_link("child").unwrap().runtime_handle["standInResult"],
@@ -1328,14 +1319,12 @@ mod tests {
             before.runtime_handle
         );
         assert!(handler.command_journal.lock().unwrap().is_empty());
-        assert!(
-            handler
-                .turn_scheduler
-                .lock()
-                .unwrap()
-                .queued_turns
-                .is_empty()
-        );
+        assert!(handler
+            .turn_scheduler
+            .lock()
+            .unwrap()
+            .queued_turns
+            .is_empty());
 
         // A task already owned by this device uses the ordinary accepted queue
         // and completion boundary; no historical identity is migrated.
@@ -1354,11 +1343,9 @@ mod tests {
             .unwrap();
         assert_eq!(accepted["accepted"], true);
         assert_eq!(accepted["status"], "queued");
-        assert!(
-            handler
-                .stand_in_result_delivery(&handler.local_task_link("child").unwrap())
-                .is_none()
-        );
+        assert!(handler
+            .stand_in_result_delivery(&handler.local_task_link("child").unwrap())
+            .is_none());
         let turn = handler
             .turn_scheduler
             .lock()
@@ -1371,11 +1358,9 @@ mod tests {
         handler.store.update_task("child", |child| {
             store_runtime_execution_request(&mut child.runtime_handle, &turn.request);
         });
-        assert!(
-            handler
-                .stand_in_result_delivery(&handler.local_task_link("child").unwrap())
-                .is_none()
-        );
+        assert!(handler
+            .stand_in_result_delivery(&handler.local_task_link("child").unwrap())
+            .is_none());
         let (cancel, _cancelled) = oneshot::channel();
         let (_stopped, stopped) = oneshot::channel();
         let execution = handler.start_local_task_execution("child".into(), cancel, stopped);
@@ -1402,25 +1387,19 @@ mod tests {
         );
         let delivery = handler.stand_in_result_delivery(&completed).unwrap();
         assert_eq!(delivery["taskId"], parent);
-        assert!(
-            delivery["message"]
-                .as_str()
-                .unwrap()
-                .contains("status=done")
-        );
-        assert!(
-            delivery["message"]
-                .as_str()
-                .unwrap()
-                .contains(turn.request.extra["runtime_command_id"].as_str().unwrap())
-        );
+        assert!(delivery["message"]
+            .as_str()
+            .unwrap()
+            .contains("status=done"));
+        assert!(delivery["message"]
+            .as_str()
+            .unwrap()
+            .contains(turn.request.extra["runtime_command_id"].as_str().unwrap()));
         let mut foreign_completion = completed;
         foreign_completion.runtime_handle["origin"]["deviceId"] = json!("old-device");
-        assert!(
-            handler
-                .stand_in_result_delivery(&foreign_completion)
-                .is_none()
-        );
+        assert!(handler
+            .stand_in_result_delivery(&foreign_completion)
+            .is_none());
     }
 
     #[tokio::test]
@@ -1442,12 +1421,10 @@ mod tests {
             );
             assert!(reloaded.runtime_handle["lastErrorCode"].is_null());
             let delivery = handler.stand_in_result_delivery(&reloaded).unwrap();
-            assert!(
-                delivery["message"]
-                    .as_str()
-                    .unwrap()
-                    .contains("status=failed")
-            );
+            assert!(delivery["message"]
+                .as_str()
+                .unwrap()
+                .contains("status=failed"));
         }
     }
 
@@ -1469,11 +1446,9 @@ mod tests {
                 json!({"userId":8,"sourceTaskId":"stand-in-chat-8-primary"});
         });
         handler.store = RuntimeWorkStore::new(path);
-        assert!(
-            handler
-                .stand_in_result_delivery(&handler.local_task_link("ordinary-child").unwrap())
-                .is_none()
-        );
+        assert!(handler
+            .stand_in_result_delivery(&handler.local_task_link("ordinary-child").unwrap())
+            .is_none());
     }
 
     #[test]
@@ -1546,11 +1521,9 @@ mod tests {
             link.runtime_handle["standInResultReceipt"] = delivery["commandId"].clone()
         });
         handler.store = RuntimeWorkStore::new(path);
-        assert!(
-            handler
-                .stand_in_result_delivery(&handler.local_task_link("child").unwrap())
-                .is_none()
-        );
+        assert!(handler
+            .stand_in_result_delivery(&handler.local_task_link("child").unwrap())
+            .is_none());
     }
 
     #[test]
@@ -1710,10 +1683,8 @@ mod tests {
         let message = first["message"].as_str().unwrap();
         assert!(message.contains(&format!("resultId={first_id},")));
         assert!(message.contains("does not mean its result has been delivered to the user"));
-        assert!(
-            message
-                .contains("Only if this exact execution's result has already been fully reported")
-        );
+        assert!(message
+            .contains("Only if this exact execution's result has already been fully reported"));
         assert!(message.contains("finish this native turn without another assistant message"));
         assert!(message.contains("Otherwise, read this exact task with read_task and report"));
         assert!(message.contains("If prior delivery is uncertain or incomplete, read and report"));

@@ -72,30 +72,26 @@ mod tests {
             );
             task.runtime_handle[KEY] = json!({"phase":"active","stage":2,"root":"command"});
             store.upsert_task(task);
-            assert!(
-                store
-                    .record_shell_outcome_if(
-                        "work",
-                        "old-turn",
-                        json!({"id":"old-reply","type":"assistant"}),
-                        101,
-                        None,
-                        |task| task.runtime_handle[KEY]["stage"] == 1,
-                    )
-                    .is_none()
-            );
-            assert!(
-                store
-                    .record_shell_outcome_if(
-                        "work",
-                        "current-turn",
-                        json!({"id":"current-reply","type":"assistant"}),
-                        102,
-                        None,
-                        |task| task.runtime_handle[KEY]["stage"] == 2,
-                    )
-                    .is_some()
-            );
+            assert!(store
+                .record_shell_outcome_if(
+                    "work",
+                    "old-turn",
+                    json!({"id":"old-reply","type":"assistant"}),
+                    101,
+                    None,
+                    |task| task.runtime_handle[KEY]["stage"] == 1,
+                )
+                .is_none());
+            assert!(store
+                .record_shell_outcome_if(
+                    "work",
+                    "current-turn",
+                    json!({"id":"current-reply","type":"assistant"}),
+                    102,
+                    None,
+                    |task| task.runtime_handle[KEY]["stage"] == 2,
+                )
+                .is_some());
             assert_eq!(store.get_task("work").unwrap().updated_at, 102);
         }
     }

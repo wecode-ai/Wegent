@@ -12,28 +12,28 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
-use base64::{Engine, engine::general_purpose::STANDARD};
+use base64::{engine::general_purpose::STANDARD, Engine};
 use futures_util::future::BoxFuture;
 use serde_json::Map;
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use tokio::{
     io::AsyncWriteExt,
     process::{ChildStdin, Command},
-    sync::{Mutex, broadcast, mpsc, oneshot},
-    time::{Instant, timeout, timeout_at},
+    sync::{broadcast, mpsc, oneshot, Mutex},
+    time::{timeout, timeout_at, Instant},
 };
 
 use crate::{
     agents::{
         runtime_capabilities,
-        task_identity::{TASK_SCOPED_ENV_KEYS, is_backend_task, task_identity_env},
+        task_identity::{is_backend_task, task_identity_env, TASK_SCOPED_ENV_KEYS},
     },
-    attachments::{AttachmentPromptProcessor, AttachmentRecord, process_prompt},
+    attachments::{process_prompt, AttachmentPromptProcessor, AttachmentRecord},
     image_preprocessor::prepare_image_bytes_for_model_with_short_edge_limit,
     logging::{log_executor_event, task_fields},
     process_environment,
     prompt_mentions::{is_skill_reference, skill_name},
-    protocol::{CODEX_FILES_MENTIONED_HEADER, CODEX_REQUEST_MARKER, ExecutionRequest},
+    protocol::{ExecutionRequest, CODEX_FILES_MENTIONED_HEADER, CODEX_REQUEST_MARKER},
     runner::ExecutionOutcome,
     server::{
         codex_model_catalog, executor_loopback_base_url,
@@ -174,16 +174,16 @@ mod thread_resume;
 use debug_stdout::CodexStdout;
 pub(crate) use diagnostics::redact_diagnostic_text;
 use diagnostics::{json_scalar_field, json_string_field};
+#[cfg(test)]
+use home::prepare_wework_codex_home;
 use home::WEGENT_CODEX_HOME_ENV;
 #[cfg(test)]
 use home::WEWORK_CODEX_SUBSCRIPTION_ENABLED_ENV;
-#[cfg(test)]
-use home::prepare_wework_codex_home;
-use home::{CODEX_HOME_ENV, read_wework_codex_user_instructions};
 pub(crate) use home::{
     executor_home, prepare_provider_migration, provider_state_is_current, replace_config,
     select_wework_codex_user_instructions, wework_codex_home,
 };
+use home::{read_wework_codex_user_instructions, CODEX_HOME_ENV};
 use plugin_skills::PluginSkillResolver;
 mod collaboration;
 mod effective_instructions;
@@ -372,7 +372,7 @@ use mcp_reload::config_reload_resume_thread_id;
 mod provider_routing;
 
 pub use interaction::CodexRequestUserInputReceiver;
-use interaction::{InteractionAnswerRouter, interaction_value_key};
+use interaction::{interaction_value_key, InteractionAnswerRouter};
 
 #[path = "codex/standard_engine.rs"]
 mod standard_engine;
@@ -4909,7 +4909,7 @@ use json_rpc::JsonRpcConnection;
 #[path = "codex/run_state.rs"]
 mod run_state;
 
-use run_state::{CodexRunState, stream_thread_id};
+use run_state::{stream_thread_id, CodexRunState};
 
 fn initialize_params() -> Value {
     json!({
@@ -7001,7 +7001,11 @@ fn extract_user_request_text(text_parts: &[String]) -> String {
             let text = strip_failed_attachment_warning(&strip_attachment_blocks(text))
                 .trim()
                 .to_owned();
-            if text.is_empty() { None } else { Some(text) }
+            if text.is_empty() {
+                None
+            } else {
+                Some(text)
+            }
         })
         .collect::<Vec<_>>()
         .join("\n\n")
@@ -7365,8 +7369,13 @@ fn insert_codex_runtime_permissions(
     request: &ExecutionRequest,
 ) {
     let reviewer = stand_in_approval::native_reviewer(request).or_else(|| {
-        codex_full_access_command_approval(request)
-            .map(|mode| if mode == "ai" { "auto_review" } else { "user" })
+        codex_full_access_command_approval(request).map(|mode| {
+            if mode == "ai" {
+                "auto_review"
+            } else {
+                "user"
+            }
+        })
     });
     if let Some(reviewer) = reviewer {
         params.insert("approvalsReviewer".into(), json!(reviewer));
@@ -8499,7 +8508,11 @@ fn extract_text(item: &Value) -> Option<String> {
         })
         .collect::<Vec<_>>()
         .join("");
-    if text.is_empty() { None } else { Some(text) }
+    if text.is_empty() {
+        None
+    } else {
+        Some(text)
+    }
 }
 
 #[cfg(test)]

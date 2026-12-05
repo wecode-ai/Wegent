@@ -7,7 +7,10 @@ import { requestExecutor } from '../modules/executor-rpc.mjs'
 import { selectedToolCall } from '../modules/model-tool-calls.mjs'
 import { readMcpToolOutput } from '../modules/mcp-tool-results.mjs'
 import { shellCommandResponse } from '../modules/shell-command-response.mjs'
-import { findRuntimeWorkTask } from '../modules/runtime-task-evidence.mjs'
+import {
+  findRuntimeWorkTask,
+  readPersistedRuntimeWorkTask,
+} from '../modules/runtime-task-evidence.mjs'
 import { DEFAULT_MODEL_ID } from '../modules/shared.mjs'
 import { ensureExperimentalFeaturesEnabled } from '../modules/preferences-automation-flows.mjs'
 import { readStoryTaskEvidence } from '../modules/stand-in-private-story-evidence.mjs'
@@ -323,9 +326,6 @@ export function createDesktopScenario(options) {
     )
     const task = (await rpc(control, 'runtime.tasks.get', { taskId })).task
     const parent = (await rpc(control, 'runtime.tasks.get', { taskId: STORY_PRIMARY })).task
-    const index = JSON.parse(
-      await readFile(join(options.executorHome, 'runtime-work/index.json'), 'utf8')
-    )
     completions.push({
       story,
       phase,
@@ -341,7 +341,9 @@ export function createDesktopScenario(options) {
         worktreeId: summary.worktreeId,
       })),
       executionSources: [STORY_PRIMARY, taskId].map(id => {
-        const request = index.tasks[id].runtime_handle.executionRequest
+        const request = readPersistedRuntimeWorkTask(options.executorHome, id)?.runtime_handle
+          .executionRequest
+        assert.ok(request, `Missing persisted execution request for ${id}`)
         return {
           taskId: id,
           workspaceSource: request.workspace_source ?? null,

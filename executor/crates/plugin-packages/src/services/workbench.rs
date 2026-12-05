@@ -24,7 +24,7 @@ pub(crate) use digest::PackageDigest;
 #[path = "workbench_recovery.rs"]
 mod recovery;
 pub(crate) use recovery::{
-    LeasedPluginPackage, PackageRecoveryError, prepare_plugin_archive, read_plugin_package,
+    prepare_plugin_archive, read_plugin_package, LeasedPluginPackage, PackageRecoveryError,
 };
 
 const MAX_FILES: usize = 10_000;

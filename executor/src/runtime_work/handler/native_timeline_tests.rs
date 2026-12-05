@@ -75,15 +75,13 @@ async fn archived_history_reads_canonical_rollout_without_reactivating_the_threa
         if label == "navigation" {
             assert_eq!(response["turnNavigation"][0]["turnId"], "current");
         } else {
-            assert!(
-                response["messages"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .any(|message| {
-                        message["role"] == "assistant" && message["content"] == "Archived result"
-                    })
-            );
+            assert!(response["messages"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|message| {
+                    message["role"] == "assistant" && message["content"] == "Archived result"
+                }));
         }
         assert_eq!(
             handler.local_task_link("task-1").unwrap().status,
@@ -138,13 +136,11 @@ async fn native_timeline_keeps_an_active_open_turn_running_without_unpersisted_i
         let response = read_and_stop(&mut handler).await.unwrap();
         assert_eq!(response["turns"][0]["status"], "streaming");
         assert_eq!(response["running"], true);
-        assert!(
-            response["messages"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .all(|message| message["stoppedNotice"] != true)
-        );
+        assert!(response["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|message| message["stoppedNotice"] != true));
         fs::remove_dir_all(root).unwrap();
     }
 }
@@ -199,12 +195,10 @@ fn native_handler(label: &str) -> (RuntimeWorkRpcHandler, PathBuf) {
 async fn native_history_uses_an_immutable_executable_with_isolated_quoted_data_paths() {
     let (mut handler, root) = native_handler("native-static-fixture ' root");
     let binary = root.join("native-history.sh");
-    assert!(
-        fs::symlink_metadata(&binary)
-            .unwrap()
-            .file_type()
-            .is_symlink()
-    );
+    assert!(fs::symlink_metadata(&binary)
+        .unwrap()
+        .file_type()
+        .is_symlink());
     assert_eq!(
         fs::read_link(&binary).unwrap(),
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/native-history.sh")
@@ -328,13 +322,11 @@ async fn native_timeline_only_restores_user_presentations_on_their_own_page() {
     let (latest, earlier) = responses.unwrap();
     assert_eq!(latest["turns"][0]["items"].as_array().unwrap().len(), 1);
     assert_eq!(latest["turns"][0]["items"][0]["type"], "assistant_text");
-    assert!(
-        latest["messages"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .all(|message| message["role"] != "user")
-    );
+    assert!(latest["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|message| message["role"] != "user"));
     assert_eq!(earlier["turns"][0]["items"].as_array().unwrap().len(), 1);
     assert_eq!(earlier["turns"][0]["items"][0]["type"], "user_message");
     assert_eq!(earlier["messages"][0]["content"], "Original prompt");
@@ -451,24 +443,18 @@ async fn bounded_native_history_never_copies_unrelated_cached_bodies() {
     assert!(bounded);
     let metadata = metadata.unwrap();
     assert!(metadata.runtime_handle.get("messages").is_none());
-    assert!(
-        metadata
-            .runtime_handle
-            .get("completedTranscriptMessages")
-            .is_none()
-    );
-    assert!(
-        metadata
-            .runtime_handle
-            .get("transcriptSnapshotMessages")
-            .is_none()
-    );
-    assert!(
-        metadata
-            .runtime_handle
-            .get("userMessagePresentations")
-            .is_none()
-    );
+    assert!(metadata
+        .runtime_handle
+        .get("completedTranscriptMessages")
+        .is_none());
+    assert!(metadata
+        .runtime_handle
+        .get("transcriptSnapshotMessages")
+        .is_none());
+    assert!(metadata
+        .runtime_handle
+        .get("userMessagePresentations")
+        .is_none());
     let page = handler.native_transcript_page_link("task-1", &json!({"turns":[
                 {"id":"current","ownsUserPresentation":true,"items":[{"id":"current-text","type":"agentMessage","text":"Current"}]}
     ]}), &super::super::super::transcript_work::Cancellation::new()).unwrap().unwrap();
@@ -501,11 +487,9 @@ async fn bounded_native_history_never_copies_unrelated_cached_bodies() {
         .unwrap();
     let packed: Value =
         serde_json::from_reader(flate2::read::GzDecoder::new(bytes.as_slice())).unwrap();
-    assert!(
-        !packed
-            .to_string()
-            .contains("unrelated historical tool output")
-    );
+    assert!(!packed
+        .to_string()
+        .contains("unrelated historical tool output"));
     let transcript = &packed["transcript"];
     assert_eq!(
         transcript["acceptedClientUserMessageIds"],
@@ -520,15 +504,11 @@ async fn bounded_native_history_never_copies_unrelated_cached_bodies() {
         None
     );
     assert_eq!(transcript["origin"]["type"], "test-origin");
-    assert!(
-        transcript["messages"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|message| {
-                message["role"] == "user" && message["content"] == "Original prompt"
-            })
-    );
+    assert!(transcript["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|message| { message["role"] == "user" && message["content"] == "Original prompt" }));
     let overlays = transcript["runtimeTurns"]
         .as_array()
         .unwrap()
@@ -541,11 +521,9 @@ async fn bounded_native_history_never_copies_unrelated_cached_bodies() {
     assert!(overlays
         .iter()
         .any(|item| item["id"] == "approval" && item["block"]["tool_output"] == "Approved read"));
-    assert!(
-        overlays
-            .iter()
-            .any(|item| item["id"] == "current-text" && item["content"] == "Current")
-    );
+    assert!(overlays
+        .iter()
+        .any(|item| item["id"] == "current-text" && item["content"] == "Current"));
     fs::remove_dir_all(root).unwrap();
 }
 
@@ -664,10 +642,10 @@ async fn native_timeline_restores_completed_approval_evidence_with_native_histor
     assert_eq!(reviews.len(), 2);
     assert!(reviews.iter().any(|block| block["status"] == "done"));
     assert!(reviews.iter().any(|block| block["status"] == "error"));
-    assert!(
-        reviews.iter().any(|block| block["tool_output"]["rationale"]
-            == "Private data is outside the assigned task")
-    );
+    assert!(reviews
+        .iter()
+        .any(|block| block["tool_output"]["rationale"]
+            == "Private data is outside the assigned task"));
     fs::remove_dir_all(root).unwrap();
 }
 
@@ -735,11 +713,9 @@ async fn native_approval_expiry_clears_only_its_waiter_and_updates_the_visible_c
     let active = handler.active_codex_transcript_items.lock().unwrap();
     let items = &active["task-1"].items;
     assert_eq!(items.len(), 2);
-    assert!(
-        items
-            .iter()
-            .all(|item| item["renderPayload"]["interactionStatus"] == "expired")
-    );
+    assert!(items
+        .iter()
+        .all(|item| item["renderPayload"]["interactionStatus"] == "expired"));
     drop(active);
     assert_eq!(updates.len(), 2);
     assert!(updates.iter().all(
@@ -777,13 +753,11 @@ async fn native_timeline_running_identity_survives_before_transcript_buffer_init
                 .phase,
             crate::runtime_work::lifecycle::NativeExecutionPhase::Running
         );
-        assert!(
-            handler
-                .active_codex_transcript_items
-                .lock()
-                .unwrap()
-                .is_empty()
-        );
+        assert!(handler
+            .active_codex_transcript_items
+            .lock()
+            .unwrap()
+            .is_empty());
         fs::write(
             root.join("thread_turns_list.json"),
             json!({"data":[
@@ -813,13 +787,11 @@ async fn native_timeline_running_identity_survives_before_transcript_buffer_init
         );
         if !completed {
             assert_eq!(response["running"], true);
-            assert!(
-                response["messages"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .all(|message| message["stoppedNotice"] != true)
-            );
+            assert!(response["messages"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|message| message["stoppedNotice"] != true));
         }
         fs::remove_dir_all(root).unwrap();
     }

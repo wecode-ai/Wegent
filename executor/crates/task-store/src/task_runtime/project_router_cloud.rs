@@ -43,11 +43,11 @@ impl LocalTaskStore {
         target: &Value,
         project: &Value,
         group: &Value,
-        after: i64,
-        outgoing: &[Value],
+        cursor: (i64, &[Value]),
         page: &Value,
         make_event: impl Fn(&Value) -> Result<Option<Value>, TaskRuntimeError>,
     ) -> Result<Value, TaskRuntimeError> {
+        let (after, outgoing) = cursor;
         let start = cloud_start(target)?;
         let mut connection = self.connection()?;
         let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -184,7 +184,7 @@ mod tests {
         let fixture = json!({"id":"fixture"});
         let invalid = json!({"next":21,"changes":[change(21),change(21)],"refreshed":[]});
         assert!(store
-            .project_router_cloud_snapshot(&target, &fixture, &fixture, 20, &[], &invalid, event,)
+            .project_router_cloud_snapshot(&target, &fixture, &fixture, (20, &[]), &invalid, event,)
             .is_err());
         assert_eq!(
             store.project_router_cloud_request(&target).unwrap(),
@@ -193,7 +193,7 @@ mod tests {
 
         let page = json!({"next":24,"changes":[change(21)],"refreshed":[]});
         let snapshot = store
-            .project_router_cloud_snapshot(&target, &fixture, &fixture, 20, &[], &page, event)
+            .project_router_cloud_snapshot(&target, &fixture, &fixture, (20, &[]), &page, event)
             .unwrap();
         assert_eq!(snapshot["events"][0]["sourceId"], "issue-1");
         drop(store);
@@ -202,15 +202,26 @@ mod tests {
         assert_eq!(after, 24);
         assert_eq!(pending.len(), 1);
         assert!(matches!(
-            store
-                .project_router_cloud_snapshot(&target, &fixture, &fixture, 20, &[], &page, event,),
+            store.project_router_cloud_snapshot(
+                &target,
+                &fixture,
+                &fixture,
+                (20, &[]),
+                &page,
+                event,
+            ),
             Err(TaskRuntimeError::VersionConflict)
         ));
 
         let revoke = json!({"next":24,"changes":[],"refreshed":[null]});
         let snapshot = store
             .project_router_cloud_snapshot(
-                &target, &fixture, &fixture, after, &pending, &revoke, event,
+                &target,
+                &fixture,
+                &fixture,
+                (after, &pending),
+                &revoke,
+                event,
             )
             .unwrap();
         assert_eq!(snapshot["skip"], true);

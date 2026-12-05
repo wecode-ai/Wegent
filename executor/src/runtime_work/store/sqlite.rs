@@ -3,7 +3,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 pub(super) use native_restore::RuntimeEventOwnershipReader;
-use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
+use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use std::{io::Write, time::Duration};
 
 use super::*;

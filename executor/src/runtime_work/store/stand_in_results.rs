@@ -67,7 +67,7 @@ impl RuntimeWorkStore {
 mod tests {
     use super::*;
     use crate::runtime_work::stand_in_result::{completion_generation, stand_in_result_command};
-    use serde_json::{Value, json};
+    use serde_json::{json, Value};
 
     fn record_completion(task: &mut RuntimeTaskLink, when: i64) {
         task.updated_at = when;

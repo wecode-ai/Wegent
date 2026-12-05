@@ -595,126 +595,6 @@ impl RuntimeWorkRpcHandler {
     }
 }
 
-#[cfg(test)]
-mod outcome_tests {
-    use super::*;
-    use crate::runtime_work::store::PortableTurnStatus;
-
-    #[tokio::test]
-    async fn member_outcome_returns_only_the_bound_terminal_turn() {
-        let (mut handler, root) =
-            super::super::tests::isolated_runtime_work_handler("member-outcome");
-        let database = root.join("tasks.sqlite");
-        handler.store = RuntimeWorkStore::open_device(root.join("index.json"), &database, true);
-        handler.backend_connection = Arc::new(Mutex::new(Some(ConnectionConfig {
-            backend_url: "https://backend.test".into(),
-            auth_token: "fixture".into(),
-            authenticated_user_id: Some(7),
-            ..Default::default()
-        })));
-        let task = "queue-31";
-        let turn = "queue-31-execution-31";
-        let mut link = RuntimeTaskLink::new_pending_with_runtime(
-            task.into(),
-            "".into(),
-            "Issue".into(),
-            "acp",
-        );
-        link.runtime_handle = json!({
-            "origin": {"type":"board_task","dispatch_kind":"collaboration_group",
-                "dispatchRole":"member","executionId":31},
-            "executionRequest": {"user_id":7}
-        });
-        handler.store.try_upsert_task(link).unwrap();
-        let call = |user, tasks| {
-            handler.handle_runtime_rpc(json!({
-                "method":"runtime.tasks.reconcile","payload":{"userId":user,"tasks":tasks}
-            }))
-        };
-        let target = json!({"taskId":task,"turnId":turn,"executionId":31});
-        let observed = call(7, json!([target.clone()])).await.unwrap();
-        assert!(observed["tasks"][0].get("executionOutcome").is_none());
-        handler.store.record_shell_outcome(
-            task, turn,
-            json!({"id":format!("{task}:assistant:{turn}"),"role":"assistant","turnId":turn,"content":""}),
-            1, Some(PortableTurnStatus::Completed),
-        ).unwrap();
-        let observed = call(
-            7,
-            json!([
-                target,
-                {"taskId":task,"turnId":null,"executionId":32},
-                {"taskId":task,"turnId":"other-turn","executionId":31},
-                {"taskId":"missing","turnId":null,"executionId":33},
-            ]),
-        )
-        .await
-        .unwrap();
-        let tasks = observed["tasks"].as_array().unwrap();
-        assert_eq!(tasks.len(), 3);
-        assert_eq!(
-            tasks[0]["executionOutcome"],
-            json!({
-                "turnId":turn,"executionId":31,"status":"completed","content":"",
-            })
-        );
-        assert_eq!(
-            tasks[1],
-            json!({
-                "taskId":task,"executionId":32,"status":"unknown","running":false,
-            })
-        );
-        assert!(tasks[2].get("executionOutcome").is_none());
-        assert_eq!(
-            call(8, json!([target])).await.unwrap_err().code,
-            "permission_denied"
-        );
-        assert_eq!(
-            call(7, json!(vec![target; 101])).await.unwrap_err().code,
-            "bad_request"
-        );
-        drop(handler);
-        std::fs::remove_dir_all(root).unwrap();
-    }
-
-    #[tokio::test]
-    async fn reconciliation_uses_the_persisted_codex_terminal_state_after_restart() {
-        let (mut handler, root) =
-            super::super::tests::isolated_runtime_work_handler("reconcile-codex-terminal");
-        let index = root.join("index.json");
-        let database = root.join("tasks.sqlite");
-        handler.store = RuntimeWorkStore::open_device(index.clone(), &database, true);
-        let mut task = RuntimeTaskLink::new_pending_with_runtime(
-            "queue-32".into(),
-            "".into(),
-            "Issue".into(),
-            "codex",
-        );
-        task.status = "done".into();
-        task.turn_status = Some("completed".into());
-        task.completed_at = Some(1);
-        task.runtime_handle = json!({
-            "origin": {"type":"board_task","executionId":32},
-            "lastTurnId": "native-turn",
-        });
-        handler.store.try_upsert_task(task).unwrap();
-        handler.store = RuntimeWorkStore::open_device(index, &database, true);
-        let snapshot = handler
-            .reconcile_task_outcomes(&json!({
-                "userId":7,"tasks":[{"taskId":"queue-32","executionId":32,"turnId":null}],
-            }))
-            .unwrap();
-        assert_eq!(
-            snapshot["tasks"][0],
-            json!({
-                "taskId":"queue-32","executionId":32,"status":"done","running":false,"turnStatus":"completed",
-            })
-        );
-        drop(handler);
-        std::fs::remove_dir_all(root).unwrap();
-    }
-}
-
 fn is_read_only_plugin_app_server_method(method: &str) -> bool {
     matches!(
         method,
@@ -921,4 +801,124 @@ fn current_process_max_rss_kb() -> Option<u64> {
     }
     let counters = unsafe { counters.assume_init() };
     Some((counters.PeakWorkingSetSize as u64).saturating_div(1024))
+}
+
+#[cfg(test)]
+mod outcome_tests {
+    use super::*;
+    use crate::runtime_work::store::PortableTurnStatus;
+
+    #[tokio::test]
+    async fn member_outcome_returns_only_the_bound_terminal_turn() {
+        let (mut handler, root) =
+            super::super::tests::isolated_runtime_work_handler("member-outcome");
+        let database = root.join("tasks.sqlite");
+        handler.store = RuntimeWorkStore::open_device(root.join("index.json"), &database, true);
+        handler.backend_connection = Arc::new(Mutex::new(Some(ConnectionConfig {
+            backend_url: "https://backend.test".into(),
+            auth_token: "fixture".into(),
+            authenticated_user_id: Some(7),
+            ..Default::default()
+        })));
+        let task = "queue-31";
+        let turn = "queue-31-execution-31";
+        let mut link = RuntimeTaskLink::new_pending_with_runtime(
+            task.into(),
+            "".into(),
+            "Issue".into(),
+            "acp",
+        );
+        link.runtime_handle = json!({
+            "origin": {"type":"board_task","dispatch_kind":"collaboration_group",
+                "dispatchRole":"member","executionId":31},
+            "executionRequest": {"user_id":7}
+        });
+        handler.store.try_upsert_task(link).unwrap();
+        let call = |user, tasks| {
+            handler.handle_runtime_rpc(json!({
+                "method":"runtime.tasks.reconcile","payload":{"userId":user,"tasks":tasks}
+            }))
+        };
+        let target = json!({"taskId":task,"turnId":turn,"executionId":31});
+        let observed = call(7, json!([target.clone()])).await.unwrap();
+        assert!(observed["tasks"][0].get("executionOutcome").is_none());
+        handler.store.record_shell_outcome(
+            task, turn,
+            json!({"id":format!("{task}:assistant:{turn}"),"role":"assistant","turnId":turn,"content":""}),
+            1, Some(PortableTurnStatus::Completed),
+        ).unwrap();
+        let observed = call(
+            7,
+            json!([
+                target,
+                {"taskId":task,"turnId":null,"executionId":32},
+                {"taskId":task,"turnId":"other-turn","executionId":31},
+                {"taskId":"missing","turnId":null,"executionId":33},
+            ]),
+        )
+        .await
+        .unwrap();
+        let tasks = observed["tasks"].as_array().unwrap();
+        assert_eq!(tasks.len(), 3);
+        assert_eq!(
+            tasks[0]["executionOutcome"],
+            json!({
+                "turnId":turn,"executionId":31,"status":"completed","content":"",
+            })
+        );
+        assert_eq!(
+            tasks[1],
+            json!({
+                "taskId":task,"executionId":32,"status":"unknown","running":false,
+            })
+        );
+        assert!(tasks[2].get("executionOutcome").is_none());
+        assert_eq!(
+            call(8, json!([target])).await.unwrap_err().code,
+            "permission_denied"
+        );
+        assert_eq!(
+            call(7, json!(vec![target; 101])).await.unwrap_err().code,
+            "bad_request"
+        );
+        drop(handler);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn reconciliation_uses_the_persisted_codex_terminal_state_after_restart() {
+        let (mut handler, root) =
+            super::super::tests::isolated_runtime_work_handler("reconcile-codex-terminal");
+        let index = root.join("index.json");
+        let database = root.join("tasks.sqlite");
+        handler.store = RuntimeWorkStore::open_device(index.clone(), &database, true);
+        let mut task = RuntimeTaskLink::new_pending_with_runtime(
+            "queue-32".into(),
+            "".into(),
+            "Issue".into(),
+            "codex",
+        );
+        task.status = "done".into();
+        task.turn_status = Some("completed".into());
+        task.completed_at = Some(1);
+        task.runtime_handle = json!({
+            "origin": {"type":"board_task","executionId":32},
+            "lastTurnId": "native-turn",
+        });
+        handler.store.try_upsert_task(task).unwrap();
+        handler.store = RuntimeWorkStore::open_device(index, &database, true);
+        let snapshot = handler
+            .reconcile_task_outcomes(&json!({
+                "userId":7,"tasks":[{"taskId":"queue-32","executionId":32,"turnId":null}],
+            }))
+            .unwrap();
+        assert_eq!(
+            snapshot["tasks"][0],
+            json!({
+                "taskId":"queue-32","executionId":32,"status":"done","running":false,"turnStatus":"completed",
+            })
+        );
+        drop(handler);
+        std::fs::remove_dir_all(root).unwrap();
+    }
 }

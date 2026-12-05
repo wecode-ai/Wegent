@@ -23,15 +23,9 @@ fn completed_transcript_handle(link: &RuntimeTaskLink) -> Option<&Value> {
         .map(|_| &link.runtime_handle)
 }
 
-pub(super) fn count_background_terminals(link: &RuntimeTaskLink) -> usize {
-    if link.runtime != "codex" {
-        return 0;
-    }
-    completed_transcript_handle(link).map_or(0, background_terminal_count)
-}
-
 const BACKGROUND_TERMINAL_COUNT: &str = "completedTranscriptBackgroundTerminalCount";
 
+#[cfg(test)]
 pub(super) fn background_terminal_count(handle: &Value) -> usize {
     handle[BACKGROUND_TERMINAL_COUNT].as_u64().map_or_else(
         || {
@@ -46,10 +40,12 @@ pub(super) fn background_terminal_count(handle: &Value) -> usize {
     )
 }
 
+#[cfg(test)]
 pub(super) fn set_background_terminal_count(handle: &mut Value, count: usize) {
     handle[BACKGROUND_TERMINAL_COUNT] = json!(count);
 }
 
+#[cfg(test)]
 pub(super) fn message_background_terminal_count(message: &Value) -> usize {
     message["blocks"]
         .as_array()
@@ -59,6 +55,7 @@ pub(super) fn message_background_terminal_count(message: &Value) -> usize {
         .count()
 }
 
+#[cfg(test)]
 pub(super) fn is_background_terminal(block: &Value) -> bool {
     block["render_payload"]["kind"] == "command_execution"
         && block["render_payload"]["status"] == "inProgress"

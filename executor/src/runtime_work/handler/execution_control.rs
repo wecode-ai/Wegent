@@ -454,7 +454,7 @@ impl RuntimeWorkRpcHandler {
             task_id,
             |link| {
                 use crate::runtime_work::lifecycle::{
-                    NativeExecutionPhase, native_execution_state, project_native_execution,
+                    native_execution_state, project_native_execution, NativeExecutionPhase,
                 };
                 let native = native_execution_state(link);
                 let revision = native.as_ref().map(|state| state.revision.clone());
@@ -614,7 +614,7 @@ impl RuntimeWorkRpcHandler {
         &self,
         local_task_id: &str,
     ) -> Option<(String, String)> {
-        use crate::runtime_work::lifecycle::{NativeExecutionPhase, native_execution_state};
+        use crate::runtime_work::lifecycle::{native_execution_state, NativeExecutionPhase};
 
         // Native Goal continuations outlive the local request's execution control.
         for attempt in 0..=ACTIVE_CODEX_TURN_WAIT_ATTEMPTS {

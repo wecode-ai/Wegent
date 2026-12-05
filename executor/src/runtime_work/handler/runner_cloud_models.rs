@@ -597,7 +597,7 @@ mod tests {
 
     #[tokio::test]
     async fn cloud_catalog_and_execution_use_the_connected_users_token() {
-        use axum::{Json, Router, http::HeaderMap, routing::get};
+        use axum::{http::HeaderMap, routing::get, Json, Router};
 
         let router = Router::new().route(
             "/api/models/unified",
@@ -643,19 +643,15 @@ mod tests {
         )));
         assert!(upstream.request_url.is_none() && upstream.proxy_url.is_none());
 
-        assert!(
-            handler
-                .protected_opencode_model_upstream(&protected_ref, 8)
-                .await
-                .is_err()
-        );
+        assert!(handler
+            .protected_opencode_model_upstream(&protected_ref, 8)
+            .await
+            .is_err());
         protected_ref["resource_user_id"] = json!(30);
-        assert!(
-            handler
-                .protected_opencode_model_upstream(&protected_ref, 7)
-                .await
-                .is_err()
-        );
+        assert!(handler
+            .protected_opencode_model_upstream(&protected_ref, 7)
+            .await
+            .is_err());
         server.abort();
         let config = &payload["executionRequest"]["model_config"];
         assert_eq!(config["api_key"], "synthetic-session-token");
@@ -711,10 +707,13 @@ mod tests {
         );
         let mut other_owner = model("openai-responses");
         other_owner["resourceUserId"] = json!(7);
-        assert!(
-            materialize_cloud_payload(&mut payload, &[other_owner], "http://test-backend", "token")
-                .is_err()
-        );
+        assert!(materialize_cloud_payload(
+            &mut payload,
+            &[other_owner],
+            "http://test-backend",
+            "token"
+        )
+        .is_err());
         assert_eq!(
             payload["executionRequest"]["model_config"]["model_id"],
             "old-native-model"
@@ -765,7 +764,7 @@ mod tests {
 
     #[tokio::test]
     async fn default_cloud_codex_model_queries_unified_catalog_with_device_key() {
-        use axum::{Json, Router, http::HeaderMap, routing::get};
+        use axum::{http::HeaderMap, routing::get, Json, Router};
 
         let router = Router::new().route(
             "/api/models/unified",

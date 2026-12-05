@@ -239,15 +239,17 @@ test('CLI uses the same captured dependency guard and cannot send executable pat
     },
   ])
   assert.deepEqual(f.references, [
-    [
-      {
-        providerId: '@test/mail/inbox',
-        alias: 'mail',
-        marketplaceId: 'company',
-        pluginId: 'mail@company',
-        transport: 'cli',
-      },
-    ],
+    {
+      references: [
+        {
+          providerId: '@test/mail/inbox',
+          alias: 'mail',
+          marketplaceId: 'company',
+          pluginId: 'mail@company',
+          transport: 'cli',
+        },
+      ],
+    },
   ])
   f.installed[0].enabled = false
   await assert.rejects(cli.callTool('mail', { tool: 'read' }), { code: 'dependency_disabled' })

@@ -285,7 +285,7 @@ mod tests {
     #[test]
     fn unstarted_retry_keeps_the_action_binding_and_uses_a_fresh_attempt() {
         let root = tempfile::tempdir().unwrap();
-        let store = LocalTaskStore::open(&root.path().join("store.sqlite")).unwrap();
+        let store = LocalTaskStore::open(root.path().join("store.sqlite")).unwrap();
         let request = Uuid::new_v4().to_string();
         let first = started(
             store

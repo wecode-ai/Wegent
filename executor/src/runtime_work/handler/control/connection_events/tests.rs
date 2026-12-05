@@ -2,6 +2,7 @@ use super::super::tests::{context, seed, EnvGuard};
 use super::*;
 
 #[tokio::test]
+#[allow(clippy::await_holding_lock)] // Keep the test Executor home isolated through snapshot reads.
 async fn only_empty_connection_snapshots_are_portable() {
     let _guard = crate::test_env::lock();
     let root = tempfile::tempdir().unwrap();
@@ -10,10 +11,15 @@ async fn only_empty_connection_snapshots_are_portable() {
     let mut request = ExecutionRequest::default();
     let context_key = "wework.connection-events.waiting";
 
-    assert!(!handler
-        .append_connection_event_context("task", "thread", &mut request)
-        .await);
-    assert_eq!(request.extra["additionalContext"][context_key]["value"], "[]");
+    assert!(
+        !handler
+            .append_connection_event_context("task", "thread", &mut request)
+            .await
+    );
+    assert_eq!(
+        request.extra["additionalContext"][context_key]["value"],
+        "[]"
+    );
 
     let path = handler.event_subscription_path();
     event_store::transact(&path, |state| {
@@ -24,9 +30,11 @@ async fn only_empty_connection_snapshots_are_portable() {
         Ok(())
     })
     .unwrap();
-    assert!(handler
-        .append_connection_event_context("task", "thread", &mut request)
-        .await);
+    assert!(
+        handler
+            .append_connection_event_context("task", "thread", &mut request)
+            .await
+    );
     assert!(request.extra["additionalContext"][context_key]["value"]
         .as_str()
         .unwrap()
@@ -37,23 +45,32 @@ async fn only_empty_connection_snapshots_are_portable() {
     handler.store.update_task("task", |link| {
         link.runtime_handle["changeRequests"] = json!([pr]);
     });
-    assert!(handler
-        .append_connection_event_context("task", "other-thread", &mut request)
-        .await);
-    assert_eq!(request.extra["additionalContext"][context_key]["value"], "[]");
-    assert!(request.extra["additionalContext"]["wework.connection-events.change-requests"]["value"]
-        .as_str()
-        .unwrap()
-        .contains(pr));
+    assert!(
+        handler
+            .append_connection_event_context("task", "other-thread", &mut request)
+            .await
+    );
+    assert_eq!(
+        request.extra["additionalContext"][context_key]["value"],
+        "[]"
+    );
+    assert!(
+        request.extra["additionalContext"]["wework.connection-events.change-requests"]["value"]
+            .as_str()
+            .unwrap()
+            .contains(pr)
+    );
 
     handler.store.update_task("task", |link| {
         link.runtime_handle["changeRequests"] = json!([]);
     });
     std::fs::remove_file(&path).unwrap();
     std::fs::create_dir(&path).unwrap();
-    assert!(handler
-        .append_connection_event_context("task", "thread", &mut request)
-        .await);
+    assert!(
+        handler
+            .append_connection_event_context("task", "thread", &mut request)
+            .await
+    );
     assert!(request.extra["additionalContext"][context_key]["value"]
         .as_str()
         .unwrap()

@@ -12,7 +12,11 @@ import { assertConversationTextOrder } from './conversation-navigation.mjs'
 
 import { ensureTaskRowVisible } from './memory-tool-flows.mjs'
 import { runtimeTransportGates } from './runtime-transport-gates.mjs'
-import { findRuntimeWorkTask, waitForForkTaskRow } from './runtime-task-evidence.mjs'
+import {
+  findRuntimeWorkTask,
+  readPersistedRuntimeWorkTask,
+  waitForForkTaskRow,
+} from './runtime-task-evidence.mjs'
 import {
   expandAllReadConversations,
   verifyActiveConversationSurvivesCollapse,
@@ -54,8 +58,6 @@ import {
   RUNNING_FORK_FOLLOW_UP_PROMPT,
   WORKBENCH_READY_TIMEOUT_MS,
   assert,
-  join,
-  readFile,
   selectE2EModel,
   sendPromptUntilScenarioRequest,
   withTimeout,
@@ -457,16 +459,14 @@ async function verifyRunningFollowUpFork({
     )
 
     const forkTaskId = forkTaskRowTestId.replace('runtime-local-task-row-', '')
-    const runtimeIndex = JSON.parse(
-      await readFile(join(executorHome, 'runtime-work', 'index.json'), 'utf8')
-    )
+    const forkTask = readPersistedRuntimeWorkTask(executorHome, forkTaskId)
     assert.equal(
-      runtimeIndex.tasks[forkTaskId]?.parent?.taskId,
+      forkTask?.parent?.taskId,
       sourceTaskId,
       'Forking during a follow-up did not persist the source task relationship'
     )
     assert.ok(
-      runtimeIndex.tasks[forkTaskId]?.parent?.lastTurnId,
+      forkTask?.parent?.lastTurnId,
       'Forking during a follow-up did not persist the selected first turn'
     )
     await control.command('waitFor', '[data-testid="message-assistant"]', {
@@ -491,13 +491,12 @@ async function verifyRunningFollowUpFork({
     text: RUNNING_FORK_COMPLETION_TEXT,
     timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
   })
-  const settledRuntimeIndex = JSON.parse(
-    await readFile(join(executorHome, 'runtime-work', 'index.json'), 'utf8')
-  )
+  const settledTask = readPersistedRuntimeWorkTask(executorHome, sourceTaskId)
+  assert.ok(settledTask, 'The completed follow-up must remain in the task store')
   assert.equal(
-    Object.hasOwn(settledRuntimeIndex.tasks[sourceTaskId] ?? {}, 'turn_status'),
+    Object.hasOwn(settledTask, 'turn_status'),
     false,
-    'The completed source follow-up leaked process-local turn status into the runtime index'
+    'The completed source follow-up leaked process-local turn status into the task store'
   )
 }
 
@@ -533,21 +532,20 @@ async function verifyCompletedTurnFork({
     'Forking reused the source task instead of creating an independent task'
   )
   const forkTaskId = forkTaskRowTestId.replace('runtime-local-task-row-', '')
-  const runtimeIndex = JSON.parse(
-    await readFile(join(executorHome, 'runtime-work', 'index.json'), 'utf8')
-  )
+  const sourceTask = readPersistedRuntimeWorkTask(executorHome, sourceTaskId)
+  const forkTask = readPersistedRuntimeWorkTask(executorHome, forkTaskId)
   assert.equal(
-    runtimeIndex.tasks[sourceTaskId]?.workspace_path,
+    sourceTask?.workspace_path,
     workspacePath,
     'The source task did not use the selected project workspace'
   )
   assert.equal(
-    runtimeIndex.tasks[forkTaskId]?.workspace_path,
+    forkTask?.workspace_path,
     workspacePath,
     'The forked task did not inherit the source workspace'
   )
   assert.equal(
-    runtimeIndex.tasks[forkTaskId]?.parent?.taskId,
+    forkTask?.parent?.taskId,
     sourceTaskId,
     'The backend did not persist the fork parent relationship'
   )

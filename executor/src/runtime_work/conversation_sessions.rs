@@ -195,21 +195,17 @@ mod tests {
 
             let reopened = open();
             assert!(reopened.loaded_public_catalog_thread("first").is_none());
-            assert!(
-                reopened
-                    .loaded_public_catalog_thread("third")
-                    .unwrap()
-                    .is_some()
-            );
+            assert!(reopened
+                .loaded_public_catalog_thread("third")
+                .unwrap()
+                .is_some());
             reopened.delete_task(&first.local_task_id).unwrap();
             assert!(reopened.loaded_public_catalog_thread("first").is_none());
             reopened.delete_task(&duplicate.local_task_id).unwrap();
-            assert!(
-                reopened
-                    .loaded_public_catalog_thread("first")
-                    .unwrap()
-                    .is_none()
-            );
+            assert!(reopened
+                .loaded_public_catalog_thread("first")
+                .unwrap()
+                .is_none());
         }
     }
 

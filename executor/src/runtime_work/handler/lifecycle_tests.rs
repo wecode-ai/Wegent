@@ -1386,7 +1386,9 @@ async fn codex_portable_continuation_preserves_prior_receipts_after_an_account_s
             "additionalContext".into(),
             json!({(key): {"kind": "application", "value": "[]"}}),
         );
-        assert!(super::transcript_sync::codex_portable_candidate_input(&supplied_context).is_none());
+        assert!(
+            super::transcript_sync::codex_portable_candidate_input(&supplied_context).is_none()
+        );
     }
     deliver_input(&handler, &request, thread, false).await;
     native_turn(&handler, &request, "turn-1", "First reply");

@@ -144,19 +144,15 @@ fn protected_model_route_uses_only_backend_selected_endpoints_and_credentials() 
     prepare_protected_claude_model_route(&mut request, Some(&credentials)).unwrap();
     assert_eq!(request.model_config["model_id"], "protected-model");
     assert_eq!(request.model_config["api_key"], "synthetic-backend-token");
-    assert!(
-        request.model_config["base_url"]
-            .as_str()
-            .unwrap()
-            .starts_with("https://backend.example/")
-    );
+    assert!(request.model_config["base_url"]
+        .as_str()
+        .unwrap()
+        .starts_with("https://backend.example/"));
     assert!(request.model_config.get("responses_url").is_none());
     assert!(request.model_config.get("proxy_url").is_none());
-    assert!(
-        request.model_config["default_headers"]
-            .get("X-Untrusted")
-            .is_none()
-    );
+    assert!(request.model_config["default_headers"]
+        .get("X-Untrusted")
+        .is_none());
 }
 
 #[test]
@@ -572,13 +568,11 @@ async fn claude_completed_and_follow_up_turns_survive_store_restart() {
         handler.local_task_link("claude-1").unwrap().status,
         "cancelled"
     );
-    assert!(
-        response["messages"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|message| message["blocks"][0]["tool_output"] == "/tmp/project")
-    );
+    assert!(response["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|message| message["blocks"][0]["tool_output"] == "/tmp/project"));
 }
 
 #[cfg(unix)]
@@ -690,22 +684,19 @@ async fn claude_launch_and_live_approval_reject_stale_permission_versions() {
             .unwrap()["accepted"],
         false,
     );
-    assert!(
-        !tokio::time::timeout(Duration::from_secs(1), &mut decision)
-            .await
-            .expect("A stale approval must release the waiting provider request")
-    );
-    assert!(
-        sink.transcript
-            .lock()
-            .unwrap()
-            .blocks()
-            .iter()
-            .any(|block| {
-                block["render_payload"]["requestId"] == "stale-approval"
-                    && block["render_payload"]["interactionStatus"] == "cancelled"
-            })
-    );
+    assert!(!tokio::time::timeout(Duration::from_secs(1), &mut decision)
+        .await
+        .expect("A stale approval must release the waiting provider request"));
+    assert!(sink
+        .transcript
+        .lock()
+        .unwrap()
+        .blocks()
+        .iter()
+        .any(|block| {
+            block["render_payload"]["requestId"] == "stale-approval"
+                && block["render_payload"]["interactionStatus"] == "cancelled"
+        }));
     assert_eq!(
         launch.await.err().unwrap().kind(),
         std::io::ErrorKind::PermissionDenied
@@ -942,14 +933,13 @@ async fn claude_approval_is_single_use_owner_and_turn_scoped() {
             .unwrap()["accepted"],
         false
     );
-    assert!(
-        sink.transcript
-            .lock()
-            .unwrap()
-            .blocks()
-            .iter()
-            .any(|block| block["render_payload"]["interactionStatus"] == "expired")
-    );
+    assert!(sink
+        .transcript
+        .lock()
+        .unwrap()
+        .blocks()
+        .iter()
+        .any(|block| block["render_payload"]["interactionStatus"] == "expired"));
 }
 
 #[tokio::test]
@@ -983,7 +973,8 @@ async fn terminal_claude_transcript_closes_approval_before_its_waiter_drops() {
     let mut decision = sink.decide("native".into(), "Edit".into(), json!({"path":"example"}));
     assert!(futures_util::poll!(&mut decision).is_pending());
     assert_eq!(
-        handler.pending_claude_approval_message(task).unwrap()["blocks"][0]["render_payload"]["interactionStatus"],
+        handler.pending_claude_approval_message(task).unwrap()["blocks"][0]["render_payload"]
+            ["interactionStatus"],
         "pending"
     );
     assert!(handler.request_active_turn_stop(task));
@@ -1157,14 +1148,12 @@ async fn project_form_wait_keeps_the_claim_until_answer_or_cancellation() {
             "running"
         );
         handler.resume_personal_handoffs().await;
-        assert!(
-            handler
-                .turn_scheduler
-                .lock()
-                .unwrap()
-                .queued_turns
-                .is_empty()
-        );
+        assert!(handler
+            .turn_scheduler
+            .lock()
+            .unwrap()
+            .queued_turns
+            .is_empty());
         if cancel {
             handler.cancel_task(json!({"taskId":task})).await.unwrap();
             assert_eq!(
@@ -1172,14 +1161,12 @@ async fn project_form_wait_keeps_the_claim_until_answer_or_cancellation() {
                 "cancelled"
             );
             handler.resume_personal_handoffs().await;
-            assert!(
-                handler
-                    .turn_scheduler
-                    .lock()
-                    .unwrap()
-                    .queued_turns
-                    .is_empty()
-            );
+            assert!(handler
+                .turn_scheduler
+                .lock()
+                .unwrap()
+                .queued_turns
+                .is_empty());
         } else {
             let address = handler.send_message_from_owner(json!({
                 "taskId":task,"message":"Use statute 42","executionRequest":{"prompt":"Use statute 42","task_id":task,"subtask_id":"answer"}

@@ -819,11 +819,9 @@ mod tests {
             "personalPipelineTurn".into(),
             json!(["native-turn-uuid", 1]),
         );
-        assert!(
-            handler
-                .restore_personal_bot_grants(task, &mut turn.request)
-                .is_err()
-        );
+        assert!(handler
+            .restore_personal_bot_grants(task, &mut turn.request)
+            .is_err());
         // Previously persisted Pipelines already hold the claim ID in their state.
         turn.request.extra.remove("localExecutionClaimId");
         turn.request.bot = json!([{"id":"second"}]);
@@ -837,23 +835,19 @@ mod tests {
             ("device-1", task, "other", "agent"),
             ("device-1", task, "project", "other"),
         ] {
-            assert!(
-                store
-                    .claimed_pipeline_members(21, device, runtime_task, project, agent, Some(1))
-                    .unwrap()
-                    .is_none()
-            );
+            assert!(store
+                .claimed_pipeline_members(21, device, runtime_task, project, agent, Some(1))
+                .unwrap()
+                .is_none());
         }
         db.execute(
             "UPDATE loop_item_executions SET status='cancel_requested' WHERE id=21",
             [],
         )
         .unwrap();
-        assert!(
-            handler
-                .restore_personal_bot_grants(task, &mut turn.request)
-                .is_err()
-        );
+        assert!(handler
+            .restore_personal_bot_grants(task, &mut turn.request)
+            .is_err());
         drop(db);
         drop(store);
         fs::remove_dir_all(root).unwrap();
@@ -926,14 +920,12 @@ mod tests {
             first.request.bot[0]["mcp_servers"]["probe"]["headers"]["X-Test-Token"],
             "first"
         );
-        assert!(
-            !handler
-                .local_task_link("personal")
-                .unwrap()
-                .runtime_handle
-                .to_string()
-                .contains("X-Test-Token")
-        );
+        assert!(!handler
+            .local_task_link("personal")
+            .unwrap()
+            .runtime_handle
+            .to_string()
+            .contains("X-Test-Token"));
         assert!(handler.settle_personal_pipeline(
             "personal",
             &first.request,
@@ -946,20 +938,16 @@ mod tests {
         assert!(intermediate.completed_at.is_none());
         if confirm {
             assert_eq!(intermediate.runtime_handle[STATE]["phase"], "confirmation");
-            assert!(
-                handler
-                    .turn_scheduler
-                    .lock()
-                    .unwrap()
-                    .queued_turns
-                    .is_empty()
-            );
-            assert!(
-                handler
-                    .advance_personal_pipeline("personal", Some(&json!(["old", 0])))
-                    .await
-                    .is_err()
-            );
+            assert!(handler
+                .turn_scheduler
+                .lock()
+                .unwrap()
+                .queued_turns
+                .is_empty());
+            assert!(handler
+                .advance_personal_pipeline("personal", Some(&json!(["old", 0])))
+                .await
+                .is_err());
             handler.send_message_from_owner(json!({"taskId":"personal","action":"pipeline:confirm","expectedStage":["root",0]}),true).await.unwrap();
         }
         let mut next = tokio::time::timeout(std::time::Duration::from_secs(3), async {

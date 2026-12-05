@@ -403,7 +403,7 @@ impl RuntimeWorkRpcHandler {
                 boxed_rpc(move || async move { self.compact_task(payload).await })
             }
             "runtime.tasks.background_terminals.clean" => {
-                boxed_rpc(move || async move { { self.clean_background_terminals(payload).await } })
+                boxed_rpc(move || async move { self.clean_background_terminals(payload).await })
             }
             "runtime.tasks.prepare_fork_transfer" => {
                 boxed_rpc(move || async move { self.prepare_fork_transfer(payload).await })
@@ -490,9 +490,7 @@ impl RuntimeWorkRpcHandler {
                 boxed_rpc(move || async move { self.get_runtime_capacity().await })
             }
             "runtime.hooks.list" | "runtime.hooks.reload" => {
-                boxed_rpc(
-                    move || async move { { Ok(json!({"plugins": self.hook_service.list()})) } },
-                )
+                boxed_rpc(move || async move { Ok(json!({"plugins": self.hook_service.list()})) })
             }
             "runtime.hooks.create" => {
                 boxed_rpc(move || async move { self.create_hook(payload).await })
@@ -600,15 +598,13 @@ impl RuntimeWorkRpcHandler {
                 boxed_rpc(move || async move { self.write_custom_codex_catalog(payload).await })
             }
             "runtime.codex.catalog.overrides.read" => {
-                boxed_rpc(move || async move { { self.read_codex_model_overrides(payload).await } })
+                boxed_rpc(move || async move { self.read_codex_model_overrides(payload).await })
             }
             "runtime.codex.catalog.overrides.write" => {
-                boxed_rpc(move || async move { { self.write_codex_model_override(payload).await } })
+                boxed_rpc(move || async move { self.write_codex_model_override(payload).await })
             }
             "runtime.codex.catalog.overrides.delete" => {
-                boxed_rpc(
-                    move || async move { { self.delete_codex_model_override(payload).await } },
-                )
+                boxed_rpc(move || async move { self.delete_codex_model_override(payload).await })
             }
             "runtime.codex.instructions.read" => {
                 boxed_rpc(move || async move { self.read_codex_instructions().await })
@@ -638,15 +634,13 @@ impl RuntimeWorkRpcHandler {
                 boxed_rpc(move || async move { self.uninstall_local_plugin(payload).await })
             }
             "runtime.codex.plugin.reconcile_bundled_marketplace" => boxed_rpc(move || async move {
-                { self.reconcile_bundled_plugin_marketplace(payload).await }
+                self.reconcile_bundled_plugin_marketplace(payload).await
             }),
             "runtime.codex.rate_limits.read" => {
                 boxed_rpc(move || async move { self.read_codex_rate_limits().await })
             }
             "runtime.codex.runtime_config.update" => {
-                boxed_rpc(
-                    move || async move { { self.update_codex_runtime_config(payload).await } },
-                )
+                boxed_rpc(move || async move { self.update_codex_runtime_config(payload).await })
             }
             "runtime.codex.app_server.restart" => {
                 boxed_rpc(move || async move { self.restart_codex_app_server(payload).await })
@@ -697,10 +691,10 @@ impl RuntimeWorkRpcHandler {
                 boxed_rpc(move || async move { self.connectors.sync_apps(payload).await })
             }
             "runtime.local_connector_auth.health" => boxed_rpc(move || async move {
-                { super::super::local_connector_auth::health(payload).await }
+                super::super::local_connector_auth::health(payload).await
             }),
             "runtime.local_connector_auth.start" => boxed_rpc(move || async move {
-                { super::super::local_connector_auth::start(payload).await }
+                super::super::local_connector_auth::start(payload).await
             }),
             "runtime.local_connector_auth.poll" => {
                 boxed_rpc(
@@ -708,15 +702,13 @@ impl RuntimeWorkRpcHandler {
                 )
             }
             "runtime.local_connector_auth.cancel" => boxed_rpc(move || async move {
-                { super::super::local_connector_auth::cancel(payload).await }
+                super::super::local_connector_auth::cancel(payload).await
             }),
             "runtime.local_connector_auth.logout" => boxed_rpc(move || async move {
-                { super::super::local_connector_auth::logout(payload).await }
+                super::super::local_connector_auth::logout(payload).await
             }),
             "runtime.archived_conversations.list" => {
-                boxed_rpc(
-                    move || async move { { self.list_archived_conversations(payload).await } },
-                )
+                boxed_rpc(move || async move { self.list_archived_conversations(payload).await })
             }
             "runtime.archived_conversations.unarchive" => {
                 boxed_rpc(move || async move { self.unarchive_task(payload).await })
@@ -725,20 +717,16 @@ impl RuntimeWorkRpcHandler {
                 boxed_rpc(move || async move { self.delete_archived_task(payload).await })
             }
             "runtime.archived_conversations.delete_bulk" => {
-                boxed_rpc(move || async move { { self.delete_archived_tasks_bulk(payload).await } })
+                boxed_rpc(move || async move { self.delete_archived_tasks_bulk(payload).await })
             }
             "runtime.archived_conversations.cleanup_preview" => boxed_rpc(move || async move {
-                { self.preview_archived_conversation_cleanup(payload).await }
+                self.preview_archived_conversation_cleanup(payload).await
             }),
             "runtime.archived_conversations.cleanup" => {
-                boxed_rpc(
-                    move || async move { { self.cleanup_archived_conversations(payload).await } },
-                )
+                boxed_rpc(move || async move { self.cleanup_archived_conversations(payload).await })
             }
             "runtime.archived_conversations.archive_project" => {
-                boxed_rpc(
-                    move || async move { { self.archive_project_conversations(payload).await } },
-                )
+                boxed_rpc(move || async move { self.archive_project_conversations(payload).await })
             }
             "runtime.archived_conversations.archive_all" => {
                 boxed_rpc(move || async move { self.archive_all_conversations().await })
@@ -765,9 +753,7 @@ impl RuntimeWorkRpcHandler {
                 boxed_rpc(move || async move { self.delete_worktree(payload).await })
             }
             "runtime.worktrees.apply_issue_cleanup" => {
-                boxed_rpc(
-                    move || async move { { self.apply_issue_worktree_cleanup(payload).await } },
-                )
+                boxed_rpc(move || async move { self.apply_issue_worktree_cleanup(payload).await })
             }
             "runtime.worktrees.restore" => {
                 boxed_rpc(move || async move { self.restore_worktree(payload).await })
@@ -803,14 +789,10 @@ impl RuntimeWorkRpcHandler {
                 boxed_rpc(move || async move { self.pin_sidebar_project(payload).await })
             }
             "runtime.sidebar.projects.appearance" => {
-                boxed_rpc(
-                    move || async move { { self.set_sidebar_project_appearance(payload).await } },
-                )
+                boxed_rpc(move || async move { self.set_sidebar_project_appearance(payload).await })
             }
             "runtime.sidebar.projects.sync_remote" => {
-                boxed_rpc(
-                    move || async move { { self.sync_sidebar_remote_projects(payload).await } },
-                )
+                boxed_rpc(move || async move { self.sync_sidebar_remote_projects(payload).await })
             }
             "runtime.sidebar.projects.activate" => {
                 boxed_rpc(move || async move { self.activate_sidebar_project(payload).await })

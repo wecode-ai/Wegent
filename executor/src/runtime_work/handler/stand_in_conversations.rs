@@ -1,7 +1,7 @@
 //! Persistent identity conversations share the ordinary Runtime task lifecycle.
 use super::stand_in::settings_error;
 use super::stand_in_shared_conversation::{
-    SharedConversation, shared_conversation_instructions, shared_conversation_name,
+    shared_conversation_instructions, shared_conversation_name, SharedConversation,
 };
 use super::*;
 use crate::task_runtime::personal_stand_in::{stand_in_team, team_scope_id};
@@ -981,11 +981,9 @@ mod model_selection_tests {
             .refresh_identity_conversation_origin(&mut request, &link)
             .unwrap();
         assert_eq!(request.extra["origin"]["deviceId"], "current");
-        assert!(
-            request
-                .system_prompt
-                .contains("Saved collaboration instructions")
-        );
+        assert!(request
+            .system_prompt
+            .contains("Saved collaboration instructions"));
         request
             .extra
             .get_mut("origin")
@@ -993,18 +991,14 @@ mod model_selection_tests {
             .as_object_mut()
             .unwrap()
             .remove("conversationScope");
-        assert!(
-            handler
-                .refresh_identity_conversation_origin(&mut request, &link)
-                .is_err()
-        );
+        assert!(handler
+            .refresh_identity_conversation_origin(&mut request, &link)
+            .is_err());
         request.extra.insert("origin".into(), origin);
         request.extra.get_mut("origin").unwrap()["userId"] = json!(8);
-        assert!(
-            handler
-                .refresh_identity_conversation_origin(&mut request, &link)
-                .is_err()
-        );
+        assert!(handler
+            .refresh_identity_conversation_origin(&mut request, &link)
+            .is_err());
     }
 
     #[test]
@@ -1050,11 +1044,9 @@ mod model_selection_tests {
             handler
                 .refresh_identity_conversation_origin(&mut request, &link)
                 .unwrap();
-            assert!(
-                request
-                    .system_prompt
-                    .contains("Attempt missing data-source connections with connect_source")
-            );
+            assert!(request
+                .system_prompt
+                .contains("Attempt missing data-source connections with connect_source"));
             handler
                 .refresh_identity_conversation_origin(&mut request, &link)
                 .unwrap();
@@ -1080,18 +1072,14 @@ mod model_selection_tests {
             restore_origin(&mut request, &persisted.runtime_handle);
             assert_eq!(request.extra["origin"]["deviceId"], "current-device");
             link.runtime_handle["executionRequest"]["user_id"] = json!(8);
-            assert!(
-                handler
-                    .refresh_identity_conversation_origin(&mut request, &link)
-                    .is_err()
-            );
+            assert!(handler
+                .refresh_identity_conversation_origin(&mut request, &link)
+                .is_err());
             link.runtime_handle["executionRequest"]["user_id"] = json!(7);
             link.local_task_id = "ordinary-task".into();
-            assert!(
-                handler
-                    .refresh_identity_conversation_origin(&mut request, &link)
-                    .is_err()
-            );
+            assert!(handler
+                .refresh_identity_conversation_origin(&mut request, &link)
+                .is_err());
         }
         let mut external = ExecutionRequest::default();
         external.extra.insert(

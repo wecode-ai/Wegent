@@ -90,44 +90,6 @@ fn is_public_process_message(identity: &RuntimeIdentity<'_>) -> bool {
             .is_some_and(|text| !text.trim().is_empty())
 }
 
-#[cfg(test)]
-mod transcript_change_tests {
-    use super::{RuntimeIdentity, is_public_process_message};
-    use serde_json::json;
-
-    #[test]
-    fn only_public_assistant_process_messages_trigger_a_transcript_read() {
-        let progress = json!({
-            "event": "response.block.created",
-            "payload": {
-                "taskId": "task-1",
-                "conversationContext": null,
-                "data": {"block": {
-                    "type": "text",
-                    "process_kind": "assistant_message",
-                    "content": "Checking the implementation"
-                }}
-            }
-        });
-        assert!(is_public_process_message(
-            &RuntimeIdentity::parse(&progress).unwrap()
-        ));
-        for (pointer, replacement) in [
-            ("/event", json!("response.block.updated")),
-            ("/payload/conversationContext", json!("private_discussion")),
-            ("/payload/data/block/type", json!("tool")),
-            ("/payload/data/block/process_kind", json!("reasoning")),
-            ("/payload/data/block/content", json!(" ")),
-        ] {
-            let mut event = progress.clone();
-            *event.pointer_mut(pointer).unwrap() = replacement;
-            assert!(!is_public_process_message(
-                &RuntimeIdentity::parse(&event).unwrap()
-            ));
-        }
-    }
-}
-
 pub(super) async fn write_back_execution_event(
     state: &AppState,
     runtime: &SocketRuntime,
@@ -242,6 +204,44 @@ pub(super) async fn deliver(effects: Effects, state: &AppState, runtime: &Socket
         Ok(None) => {}
         Err(error) => {
             tracing::warn!(%error, execution_id = execution.id, "Runtime execution lifecycle notification failed")
+        }
+    }
+}
+
+#[cfg(test)]
+mod transcript_change_tests {
+    use super::{RuntimeIdentity, is_public_process_message};
+    use serde_json::json;
+
+    #[test]
+    fn only_public_assistant_process_messages_trigger_a_transcript_read() {
+        let progress = json!({
+            "event": "response.block.created",
+            "payload": {
+                "taskId": "task-1",
+                "conversationContext": null,
+                "data": {"block": {
+                    "type": "text",
+                    "process_kind": "assistant_message",
+                    "content": "Checking the implementation"
+                }}
+            }
+        });
+        assert!(is_public_process_message(
+            &RuntimeIdentity::parse(&progress).unwrap()
+        ));
+        for (pointer, replacement) in [
+            ("/event", json!("response.block.updated")),
+            ("/payload/conversationContext", json!("private_discussion")),
+            ("/payload/data/block/type", json!("tool")),
+            ("/payload/data/block/process_kind", json!("reasoning")),
+            ("/payload/data/block/content", json!(" ")),
+        ] {
+            let mut event = progress.clone();
+            *event.pointer_mut(pointer).unwrap() = replacement;
+            assert!(!is_public_process_message(
+                &RuntimeIdentity::parse(&event).unwrap()
+            ));
         }
     }
 }

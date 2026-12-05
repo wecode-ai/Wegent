@@ -54,6 +54,7 @@ jobs:
       browser_image: ${{ steps.image.outputs.browser-ref }}
       desktop_image: ${{ steps.image.outputs.desktop-ref }}
       executor_image: ${{ steps.runtime.outputs.executor-ref }}
+      executor_base_image: ${{ steps.runtime.outputs.executor-base-ref }}
       backend_rs_image: ${{ steps.runtime.outputs.backend-rs-ref }}
       wework_e2e: ${{ steps.classify.outputs.wework_e2e }}
       wework_desktop_e2e: ${{ steps.classify.outputs.wework_desktop_e2e }}
@@ -199,13 +200,16 @@ jobs:
             SOURCE_DIGEST="$EXECUTOR_SOURCE_DIGEST" \
             .github/scripts/resolve-executor-e2e-runtime.sh
           executor_image="$(sed -n 's/^image=//p' "$runtime_output")"
+          executor_base_image="$(sed -n 's/^base-image=//p' "$runtime_output")"
           test -n "$executor_image"
+          test -n "$executor_base_image"
           backend_image="$(
             SOURCE_DIGEST="$BACKEND_RS_SOURCE_DIGEST" \
               .github/scripts/resolve-backend-rs-e2e-runtime.sh
           )"
           {
             echo "executor-ref=$executor_image"
+            echo "executor-base-ref=$executor_base_image"
             echo "backend-rs-ref=$backend_image"
           } >> "$GITHUB_OUTPUT"
 
@@ -282,11 +286,55 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
+  prepare-manual-linux-runtimes:
+    name: Prepare Wework Linux runtime (${{ matrix.component }})
+    needs: changes
+    # A standalone full dispatch does not trigger the platform runtime producers.
+    if: ${{ github.event_name == 'workflow_dispatch' && !inputs.macos_codex_native_catalog_only && needs.changes.outputs.wework_desktop_e2e == 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        component: [executor, backend-rs]
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+
+      - name: Log in to GHCR
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f
+
+      - name: Publish missing content-addressed runtime
+        env:
+          COMPONENT: ${{ matrix.component }}
+          BASE_IMAGE: ${{ needs.changes.outputs.executor_base_image }}
+          RUNTIME_IMAGE: ${{ matrix.component == 'executor' && needs.changes.outputs.executor_image || needs.changes.outputs.backend_rs_image }}
+          EXECUTOR_BUILD_CACHE: ghcr.io/${{ github.repository_owner }}/wegent-executor:buildcache-e2e
+        run: |
+          test -n "$RUNTIME_IMAGE"
+          if ! docker buildx imagetools inspect "$RUNTIME_IMAGE" >/dev/null 2>&1; then
+            .github/scripts/publish-ci-prebuild.sh "$COMPONENT"
+          fi
+
   build-wework-desktop-core-e2e:
     name: Build Shared Wework Desktop E2E Artifact
     needs:
       - changes
-    if: (needs.changes.outputs.wework_desktop_core_e2e == 'true' || needs.changes.outputs.wework_desktop_cloud_e2e == 'true' || needs.changes.outputs.wework_desktop_other_e2e == 'true') && (github.event_name != 'pull_request' || (github.event.pull_request.draft == false && (github.event.action != 'labeled' || github.event.label.name == 'ci:all')))
+      - prepare-manual-linux-runtimes
+    if: ${{ !cancelled() && needs.changes.result == 'success' && (needs.prepare-manual-linux-runtimes.result == 'success' || needs.prepare-manual-linux-runtimes.result == 'skipped') && (needs.changes.outputs.wework_desktop_core_e2e == 'true' || needs.changes.outputs.wework_desktop_cloud_e2e == 'true' || needs.changes.outputs.wework_desktop_other_e2e == 'true') && (github.event_name != 'pull_request' || (github.event.pull_request.draft == false && (github.event.action != 'labeled' || github.event.label.name == 'ci:all'))) }}
     runs-on: ubuntu-latest
     timeout-minutes: 35
     outputs:

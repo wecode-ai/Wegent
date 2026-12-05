@@ -70,9 +70,9 @@ pub(super) fn inject_current_session(
 
 pub(super) fn has_context_beyond_current_session(request: &ExecutionRequest) -> bool {
     request.extra.get("additionalContext").is_some_and(|value| {
-        !value.as_object().is_some_and(|context| {
-            context.len() == 1 && context.contains_key(CONTEXT_KEY)
-        })
+        !value
+            .as_object()
+            .is_some_and(|context| context.len() == 1 && context.contains_key(CONTEXT_KEY))
     })
 }
 

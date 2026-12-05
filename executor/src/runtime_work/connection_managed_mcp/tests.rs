@@ -2,6 +2,7 @@ use super::*;
 use std::{fs, path::PathBuf};
 
 #[tokio::test]
+#[allow(clippy::await_holding_lock)] // Isolate managed MCP and workbench environment variables.
 async fn managed_reader_never_dispatches_after_the_owning_account_changes() {
     let _env = crate::test_env::lock();
     let root = tempfile::tempdir().unwrap();

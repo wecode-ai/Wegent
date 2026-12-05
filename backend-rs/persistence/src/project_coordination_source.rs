@@ -97,12 +97,16 @@ pub async fn lock_watermark(tx: &mut impl MysqlTransaction, project_id: &str) ->
 
 /// Call in the transaction that publishes the source mutation and after
 /// taking its row locks. When touching two projects, order the clock locks by
-/// project ID. A transaction that rolls back never advances the source.
+/// project ID. An independent Issue has no project clock. A transaction that
+/// rolls back never advances the source.
 pub async fn record_change(
     tx: &mut impl MysqlTransaction,
     project_id: &str,
     change: ChangedKey<'_>,
 ) -> MysqlResult<()> {
+    if project_id.is_empty() {
+        return Ok(());
+    }
     tx.execute(ADVANCE_CLOCK, (project_id,)).await?;
     tx.execute(
         WRITE_CHANGE,

@@ -10,7 +10,7 @@ use super::{
 };
 use crate::{emitter::ResponsesEventBuilder, runner::EventSink, runtime_work::util::prompt_text};
 use std::{
-    collections::{BTreeMap, btree_map::Entry},
+    collections::{btree_map::Entry, BTreeMap},
     path::PathBuf,
 };
 use tokio::{sync::mpsc, task::JoinSet};
@@ -840,11 +840,10 @@ mod policy_tests {
             .expect("The old provider turn must stop on revocation");
         assert!(matches!(outcome, ExecutionOutcome::Failed { message }
             if message.contains("configuration changed")));
-        assert!(
-            sink.finish_transcript()
-                .iter()
-                .any(|block| { block["render_payload"]["interactionStatus"] == "cancelled" })
-        );
+        assert!(sink
+            .finish_transcript()
+            .iter()
+            .any(|block| { block["render_payload"]["interactionStatus"] == "cancelled" }));
         let late = handler
             .respond_to_shell_approval("task", &response, true, None)
             .unwrap();

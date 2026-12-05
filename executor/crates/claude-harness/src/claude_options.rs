@@ -435,11 +435,9 @@ mod mcp_config_tests {
             json!({"type": "sse", "url": "https://example.test/sse"}),
             json!({"type": "stdio", "command": "example-mcp"}),
         ] {
-            assert!(
-                normalize_mcp_server_for_claude(&server)
-                    .get("alwaysLoad")
-                    .is_none()
-            );
+            assert!(normalize_mcp_server_for_claude(&server)
+                .get("alwaysLoad")
+                .is_none());
             for policy in [false, true] {
                 let mut configured = server.clone();
                 configured["alwaysLoad"] = json!(policy);

@@ -1,5 +1,6 @@
 import { useCallback, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { FormEvent, KeyboardEvent, ReactNode } from 'react'
+import { CollapsiblePanel, CollapsibleRoot, CollapsibleTrigger } from '../controls/Collapsible'
 import { Button as ControlButton } from '../markdown/Button'
 import { ChevronDown, CornerDownLeft, MessageCircleQuestion, Pencil, Shield } from 'lucide-react'
 import { useConversationTranslation } from './ConversationTranslation'
@@ -568,17 +569,20 @@ function RequestUserInputForm({
                   {isCommandApproval ? highlightRm(question.question) : question.question}
                 </div>
                 {approvalArguments && (
-                  <details className="mb-2 text-sm text-text-secondary">
-                    <summary
+                  <CollapsibleRoot className="mb-2 text-sm text-text-secondary">
+                    <CollapsibleTrigger
+                      type="button"
                       data-testid="request-user-input-approval-details"
-                      className="w-fit cursor-pointer rounded py-1"
+                      className="w-fit cursor-pointer py-1"
                     >
                       {t('request_user_input.approval_tool_details')}
-                    </summary>
-                    <pre className="scrollbar-soft mt-1 max-h-28 overflow-auto whitespace-pre-wrap break-words rounded-md bg-muted/70 p-2 text-xs">
-                      {approvalArguments}
-                    </pre>
-                  </details>
+                    </CollapsibleTrigger>
+                    <CollapsiblePanel>
+                      <pre className="scrollbar-soft mt-1 max-h-28 overflow-auto whitespace-pre-wrap break-words rounded-md bg-muted/70 p-2 text-xs">
+                        {approvalArguments}
+                      </pre>
+                    </CollapsiblePanel>
+                  </CollapsibleRoot>
                 )}
                 {question.options.length > 0 ? (
                   <div className={cn('flex', compact ? 'flex-wrap gap-2' : 'flex-col gap-1')}>

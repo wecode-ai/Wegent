@@ -20,7 +20,7 @@ pub(super) struct SessionRecorder {
 
 #[derive(Clone)]
 enum SessionTarget {
-    Ordinary(ExecutionRequest),
+    Ordinary(Box<ExecutionRequest>),
     Protected(Arc<Mutex<Option<String>>>),
 }
 
@@ -33,7 +33,9 @@ impl SessionRecorder {
                 ..ExecutionRequest::default()
             });
         Self {
-            target: Arc::new(Mutex::new(request.map(SessionTarget::Ordinary))),
+            target: Arc::new(Mutex::new(
+                request.map(Box::new).map(SessionTarget::Ordinary),
+            )),
         }
     }
 

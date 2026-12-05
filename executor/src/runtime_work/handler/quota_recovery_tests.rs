@@ -1188,7 +1188,12 @@ fn seed_wait(handler: &RuntimeWorkRpcHandler, active: bool) {
     }
     handler.store.upsert_task(link);
     let turns = VecDeque::from([queued_wait("waiting", now_ms() + 3_600_000)]);
-    handler.turn_scheduler.lock().unwrap().queued_turns.replace(turns.clone());
+    handler
+        .turn_scheduler
+        .lock()
+        .unwrap()
+        .queued_turns
+        .replace(turns.clone());
     handler.project_quota_waits(&turns);
 }
 

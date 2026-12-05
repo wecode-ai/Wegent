@@ -134,13 +134,12 @@ pub(crate) async fn run_declared_plugin_tool(
     .await
 }
 
+type DeclaredPluginTarget = (PathBuf, String, Option<ManagedInstallation>);
+
 fn resolve_declared_plugin_target<'a>(
     plugin_key: &'a str,
     tool_id: &'a str,
-) -> futures_util::future::BoxFuture<
-    'a,
-    Result<(PathBuf, String, Option<ManagedInstallation>), AppIpcError>,
-> {
+) -> futures_util::future::BoxFuture<'a, Result<DeclaredPluginTarget, AppIpcError>> {
     // Erase the MCP-handler/app-server startup future cycle without changing execution.
     Box::pin(async move {
         let root = if plugin_key == "dingtalk" {

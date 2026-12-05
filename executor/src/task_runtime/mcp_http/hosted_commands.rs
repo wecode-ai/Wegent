@@ -62,7 +62,6 @@ pub(super) type Registry = Arc<StdMutex<BTreeMap<Uuid, Arc<Registration>>>>;
 pub(crate) struct HostedCommandExecution {
     registry: Registry,
     token: Uuid,
-    port: u16,
     revoke: watch::Sender<bool>,
     tools_listed: watch::Receiver<bool>,
 }
@@ -75,10 +74,6 @@ impl HostedCommandExecution {
             .map_err(|_| "The ACP agent did not discover the Wework command tool".to_owned())?
             .map_err(|_| "Wework command tool registration ended".to_owned())?;
         Ok(())
-    }
-
-    pub(crate) fn stdio_environment(&self) -> BTreeMap<String, String> {
-        STDIO.environment(self.port, self.token)
     }
 }
 
@@ -117,10 +112,6 @@ pub(crate) fn register_hosted_command_execution(
         let running = running.as_ref().ok_or("Wework MCP endpoint is not ready")?;
         (running.endpoint.clone(), running.hosted_commands.clone())
     };
-    let port = reqwest::Url::parse(&endpoint.url)
-        .ok()
-        .and_then(|url| url.port())
-        .ok_or_else(|| "Wework Hosted Command MCP port is unavailable".to_owned())?;
     let token = Uuid::new_v4();
     let runtime = tokio::runtime::Handle::try_current()
         .map_err(|_| "Hosted command runtime is unavailable")?;
@@ -143,7 +134,6 @@ pub(crate) fn register_hosted_command_execution(
         HostedCommandExecution {
             registry,
             token,
-            port,
             revoke,
             tools_listed: discovered,
         },
@@ -190,15 +180,16 @@ async fn dispatch(registration: &Registration, request: &Value) -> Option<Value>
     }
     let result = match request["method"].as_str()? {
         "initialize" => {
-            let version = match request
+            let version = request
                 .pointer("/params/protocolVersion")
                 .and_then(Value::as_str)
-            {
-                Some(version @ ("2025-11-25" | "2025-06-18" | "2025-03-26" | "2024-11-05")) => {
-                    version
-                }
-                _ => "2025-03-26",
-            };
+                .filter(|version| {
+                    matches!(
+                        *version,
+                        "2025-11-25" | "2025-06-18" | "2025-03-26" | "2024-11-05"
+                    )
+                })
+                .unwrap_or("2025-03-26");
             json!({
                 "protocolVersion": version, "capabilities": {"tools": {}},
                 "serverInfo": {"name": "wework_hosted_commands", "version": "1"}
@@ -362,7 +353,6 @@ mod tests {
         });
         registry.lock().unwrap().insert(token, registration.clone());
         let guard = HostedCommandExecution {
-            port: 1,
             registry: registry.clone(),
             token,
             revoke,

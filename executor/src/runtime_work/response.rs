@@ -176,9 +176,9 @@ impl RuntimeTaskLink {
 
     pub(super) fn supervisor_completion_pending_for(&self, lifecycle: &Self) -> bool {
         self.supervisor.as_ref().is_some_and(|supervisor| {
-            lifecycle.completion_id_for(supervisor).is_some_and(|id| {
-                supervisor.reviewed_completion(&id) != Some(true)
-            })
+            lifecycle
+                .completion_id_for(supervisor)
+                .is_some_and(|id| supervisor.reviewed_completion(&id) != Some(true))
         })
     }
 

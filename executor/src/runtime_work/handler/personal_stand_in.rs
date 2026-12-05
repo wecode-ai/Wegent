@@ -2,8 +2,9 @@
 use super::stand_in::settings_error;
 use super::*;
 use crate::task_runtime::personal_stand_in::{
-    IssueIntakeTrigger, VerifiedPersonalSettings, collaboration_scope_tags, project_role,
-    role_project_matches, role_receives_participating_issues, stand_in_identities,
+    collaboration_scope_tags, project_role, role_project_matches,
+    role_receives_participating_issues, stand_in_identities, IssueIntakeTrigger,
+    VerifiedPersonalSettings,
 };
 
 pub(super) fn issue_role_config(
@@ -858,11 +859,9 @@ impl RuntimeWorkRpcHandler {
             }
             if payload["includeTeams"] == true {
                 self.verify_local_stand_in_owner(user)?;
-                settings["bindableTeams"] = json!(
-                    store
-                        .bindable_personal_teams(user, workspace_owner)
-                        .map_err(settings_error)?
-                );
+                settings["bindableTeams"] = json!(store
+                    .bindable_personal_teams(user, workspace_owner)
+                    .map_err(settings_error)?);
             }
             Ok(settings)
         }
@@ -875,7 +874,7 @@ impl RuntimeWorkRpcHandler {
     ) -> Result<(), AppIpcError> {
         use crate::runtime_work::connection_host::{assistant_scope, call_scoped};
         use crate::task_runtime::personal_stand_in::temporary_assistant_packages;
-        use tokio::time::{Instant, timeout_at};
+        use tokio::time::{timeout_at, Instant};
 
         let backend = self.temporary_cleanup_backend(user)?;
         let pending = store
@@ -1236,29 +1235,25 @@ mod automatic_role_selection_tests {
             automatic_assignment_roles(&roles, &issue)[0]["id"],
             "review"
         );
-        assert!(
-            automatic_assignment_roles(
-                &roles,
-                &json!({
-                    "metadata": {
-                        "assistant_endpoint_ref": "local_wework:7:review",
-                        "assistant_autonomy_policy": {"automatic": false, "ask_before_act": false}
-                    }
-                })
-            )
-            .is_empty()
-        );
-        assert!(
-            automatic_assignment_roles(
-                &roles,
-                &json!({
-                    "metadata": {
-                        "assistant_endpoint_ref": "local_wework:7:review",
-                        "assistant_autonomy_policy": {"automatic": true, "ask_before_act": true}
-                    }
-                })
-            )
-            .is_empty()
-        );
+        assert!(automatic_assignment_roles(
+            &roles,
+            &json!({
+                "metadata": {
+                    "assistant_endpoint_ref": "local_wework:7:review",
+                    "assistant_autonomy_policy": {"automatic": false, "ask_before_act": false}
+                }
+            })
+        )
+        .is_empty());
+        assert!(automatic_assignment_roles(
+            &roles,
+            &json!({
+                "metadata": {
+                    "assistant_endpoint_ref": "local_wework:7:review",
+                    "assistant_autonomy_policy": {"automatic": true, "ask_before_act": true}
+                }
+            })
+        )
+        .is_empty());
     }
 }
