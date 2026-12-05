@@ -15,6 +15,8 @@ import {
   runDesktopControlClient,
   seedDesktopE2ELocalModels,
   seedDesktopE2ERuntime,
+  startWeworkAutomationBridge,
+  waitForDesktopE2ELocalModelSeed,
 } from './automation'
 import { ensureLocalModelCatalogReady } from './local-model-catalog-readiness'
 import * as localExecutor from '@/desktop/localExecutor'
@@ -1525,11 +1527,97 @@ describe('Electron desktop E2E automation', () => {
     }
     vi.stubEnv('VITE_WEWORK_E2E', 'true')
     try {
-      await expect(installWeworkAutomationBridge()).rejects.toThrow(
-        'Native model owner unavailable'
-      )
-      await expect(ensureLocalModelCatalogReady()).rejects.toThrow('Native model owner unavailable')
+      const bridge = installWeworkAutomationBridge()
+      const originalError = await bridge.catch(error => error)
+      expect(originalError).toBeInstanceOf(Error)
+      expect(originalError.message).toBe('Native model owner unavailable')
+      await expect(ensureLocalModelCatalogReady()).rejects.toBe(originalError)
     } finally {
+      vi.unstubAllEnvs()
+      delete window.__WEWORK_E2E__
+    }
+  })
+
+  test('primes the cloud bridge while the native local model read is pending', async () => {
+    const owner = installNativeModelOwner()
+    const invoke = owner.getMockImplementation()!
+    let releaseRead!: () => void
+    const nativeRead = new Promise<void>(resolve => {
+      releaseRead = resolve
+    })
+    owner.mockImplementation(async (method, params) => {
+      if (method === 'modelConfiguration.read') await nativeRead
+      return invoke(method, params)
+    })
+    const fetch = vi.fn(async (url: string) =>
+      url.endsWith('/users/me')
+        ? Response.json({ id: 7, user_name: 'fixture' })
+        : Response.json({ ok: true, result: {} })
+    )
+    vi.stubGlobal('fetch', fetch)
+    vi.stubEnv('VITE_WEWORK_E2E', 'true')
+    window.__WEWORK_DESKTOP_E2E_RUNTIME_CONFIG__ = {
+      cloudBackendUrl: 'https://cloud.example.com',
+      modelServerUrl: 'http://127.0.0.1:43111',
+      seedLocalModels: true,
+    }
+
+    const { ready, cloudReady } = startWeworkAutomationBridge()
+    try {
+      let bridgeReady = false
+      void ready.then(() => {
+        bridgeReady = true
+      })
+      await cloudReady
+      expect(bridgeReady).toBe(false)
+      expect(fetch.mock.calls.some(([url]) => url.endsWith('/users/me'))).toBe(true)
+      expect(owner).toHaveBeenCalledWith('modelConfiguration.read')
+      expect(owner).not.toHaveBeenCalledWith('modelConfiguration.save', expect.any(Object))
+    } finally {
+      releaseRead()
+      await Promise.all([ready, waitForDesktopE2ELocalModelSeed()])
+      vi.unstubAllEnvs()
+      delete window.__WEWORK_E2E__
+    }
+  })
+
+  test('reports the local model failure even if cloud identity fails first', async () => {
+    const owner = installNativeModelOwner()
+    const invoke = owner.getMockImplementation()!
+    let failRead!: () => void
+    const nativeRead = new Promise<void>(resolve => {
+      failRead = resolve
+    })
+    owner.mockImplementation(async (method, params) => {
+      if (method === 'modelConfiguration.read') {
+        await nativeRead
+        return { providers: [], revision: 'unavailable', error: 'Model read failed' } as never
+      }
+      return invoke(method, params)
+    })
+    vi.stubGlobal('fetch', async (url: string) =>
+      url.endsWith('/users/me')
+        ? new Response('{}', { status: 401 })
+        : Response.json({ ok: true, result: {} })
+    )
+    vi.stubEnv('VITE_WEWORK_E2E', 'true')
+    window.__WEWORK_DESKTOP_E2E_RUNTIME_CONFIG__ = {
+      cloudBackendUrl: 'https://cloud.example.com',
+      modelServerUrl: 'http://127.0.0.1:43111',
+      seedLocalModels: true,
+    }
+
+    const { ready, cloudReady } = startWeworkAutomationBridge()
+    const bridgeError = ready.catch(error => error)
+    try {
+      await expect(cloudReady).rejects.toThrow('E2E cloud identity returned 401')
+      failRead()
+      const originalError = await bridgeError
+      expect(originalError.message).toBe('Model read failed')
+      await expect(ensureLocalModelCatalogReady()).rejects.toBe(originalError)
+    } finally {
+      failRead()
+      await bridgeError
       vi.unstubAllEnvs()
       delete window.__WEWORK_E2E__
     }

@@ -23,7 +23,7 @@ import { installExternalDropGuard } from './lib/external-drop-guard'
 import { installExternalLinkHandler } from './lib/external-links'
 import { installPageZoomGuard } from './lib/pageZoomGuard'
 import { installPerformanceDiagnostics, recordReactCommit } from './lib/performanceDiagnostics'
-import { installDesktopControlClient, installWeworkAutomationBridge } from './e2e/automation'
+import { installDesktopControlClient, startWeworkAutomationBridge } from './e2e/automation'
 import { installDesktopExtensions } from '@extensions/desktop'
 import { isDesktopRuntime, isElectronRuntime } from '@/lib/runtime-environment'
 import { installFrontendRecoveryBridge } from '@/lib/frontendRecovery'
@@ -157,14 +157,20 @@ async function mountWework(container: HTMLElement, context: Context | null): Pro
     installDesktopControlClient()
   } else {
     logRendererStartupStep('automation-bridge-install', 'started')
+    const { ready, cloudReady } = startWeworkAutomationBridge()
+    void ready.then(
+      () => logRendererStartupStep('automation-bridge-install', 'completed'),
+      error => {
+        logRendererStartupStep('automation-bridge-install', 'failed', {
+          errorType: error instanceof Error ? error.name : typeof error,
+        })
+        console.error('[Wework] Failed to install the automation bridge:', error)
+      }
+    )
     try {
-      await installWeworkAutomationBridge()
-      logRendererStartupStep('automation-bridge-install', 'completed')
-    } catch (error) {
-      logRendererStartupStep('automation-bridge-install', 'failed', {
-        errorType: error instanceof Error ? error.name : typeof error,
-      })
-      console.error('[Wework] Failed to install the automation bridge:', error)
+      await cloudReady
+    } catch {
+      // The complete bridge reports the failure while the workbench stays available.
     }
   }
   try {

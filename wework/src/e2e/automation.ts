@@ -789,34 +789,50 @@ export function waitForDesktopE2ELocalModelSeed(): Promise<void> {
   return desktopE2ELocalModelSeed
 }
 
-export async function seedDesktopE2ERuntime(
-  beforeSeed: Promise<void> = Promise.resolve()
-): Promise<void> {
-  const runtimeConfig = beforeSeed.catch(() => undefined).then(() => getDesktopE2ERuntimeConfig())
+function startDesktopE2ERuntimeSeed(runtimeConfig: Promise<DesktopE2ERuntimeConfig>) {
   desktopE2ELocalModelSeed = runtimeConfig.then(seedDesktopE2ELocalModelRuntime)
-  await desktopE2ELocalModelSeed
-  await seedDesktopE2ECloudConnection(await runtimeConfig, true)
+  const cloudReady = runtimeConfig.then(async config => {
+    await seedDesktopE2ECloudConnection(config, true)
+  })
+  // Cloud setup starts independently, while the complete bridge reports a local model failure first.
+  void cloudReady.catch(() => {})
+  const ready = desktopE2ELocalModelSeed.then(() => cloudReady)
+  return { ready, cloudReady }
 }
 
-export async function installWeworkAutomationBridge(
+export function seedDesktopE2ERuntime(
   beforeSeed: Promise<void> = Promise.resolve()
 ): Promise<void> {
+  const config = beforeSeed.catch(() => undefined).then(() => getDesktopE2ERuntimeConfig())
+  return startDesktopE2ERuntimeSeed(config).ready
+}
+
+export function startWeworkAutomationBridge(beforeSeed: Promise<void> = Promise.resolve()) {
   if (!isWeworkAutomationEnabled() || typeof window === 'undefined') {
-    return
+    const ready = Promise.resolve()
+    return { ready, cloudReady: ready }
   }
 
-  // Startup assets can fill the default buffer before a failure snapshot is requested.
-  performance.setResourceTimingBufferSize(10_000)
-  if (isDesktopRuntime()) {
-    await loadDesktopE2ERuntimeConfig()
-    installLocalHarnessDiagnostics()
+  const prepareBridge = async () => {
+    // Startup assets can fill the default buffer before a failure snapshot is requested.
+    performance.setResourceTimingBufferSize(10_000)
+    if (isDesktopRuntime()) {
+      await loadDesktopE2ERuntimeConfig()
+      installLocalHarnessDiagnostics()
+    }
+    installDesktopE2EClipboard()
+    // Recovery controls connect before seeding; model commands await their owner snapshot.
+    window.__WEWORK_E2E__ = createBridge()
+    installDesktopControlClient()
   }
-  installDesktopE2EClipboard()
-  // Recovery controls connect before seeding; model commands must await its owner snapshot.
-  const runtimeSeed = seedDesktopE2ERuntime(beforeSeed)
-  window.__WEWORK_E2E__ = createBridge()
-  installDesktopControlClient()
-  await runtimeSeed
+  const config = prepareBridge()
+    .then(() => beforeSeed.catch(() => undefined))
+    .then(() => getDesktopE2ERuntimeConfig())
+  return startDesktopE2ERuntimeSeed(config)
+}
+
+export function installWeworkAutomationBridge(beforeSeed?: Promise<void>): Promise<void> {
+  return startWeworkAutomationBridge(beforeSeed).ready
 }
 
 function findDesktopControlElements(selector: string): HTMLElement[] {
