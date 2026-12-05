@@ -81,11 +81,10 @@ impl RuntimeWorkRpcHandler {
         user: i64,
         attempt: u64,
     ) -> bool {
-        if role_attempt(link) == attempt {
-            return true;
-        }
-        if role_attempt(link) > attempt {
-            return false;
+        match role_attempt(link).cmp(&attempt) {
+            std::cmp::Ordering::Equal => return true,
+            std::cmp::Ordering::Greater => return false,
+            std::cmp::Ordering::Less => {}
         }
         // A queued command is durable before its attempt is visible on the task.
         let id = &link.local_task_id;

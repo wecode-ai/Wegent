@@ -578,26 +578,25 @@ impl RuntimeWorkRpcHandler {
             selected_config["workspace"] =
                 json!({"projectKey":project,"executionMode":"current_workspace"});
         }
-        let config = &selected_config;
-        let mut payload = if args["followupRequestId"].is_string() {
+        let saved_workspace = if args["followupRequestId"].is_string() {
             // The role's configured directory may have changed since creation.
-            // Prepare its model settings, then resume the saved task workspace.
             let link = self
                 .local_task_link(id)
                 .ok_or_else(super::stand_in_role_delegation::denied)?;
-            let mut current_role = config.clone();
-            current_role
+            selected_config
                 .as_object_mut()
                 .ok_or_else(super::stand_in_role_delegation::denied)?
                 .remove("workspace");
-            let mut payload = self
-                .prepare_stand_in_execution(input, &current_role)
-                .await?;
-            super::stand_in_workspace::restore_existing_task_workspace(&mut payload, &link);
-            payload
+            Some(link)
         } else {
-            self.prepare_stand_in_execution(input, config).await?
+            None
         };
+        let mut payload = self
+            .prepare_stand_in_execution(input, &selected_config)
+            .await?;
+        if let Some(link) = saved_workspace {
+            super::stand_in_workspace::restore_existing_task_workspace(&mut payload, &link);
+        }
         if delegation["roleDelegation"].is_object() {
             let request = &mut payload["executionRequest"];
             request["task_id"] = json!(id);
