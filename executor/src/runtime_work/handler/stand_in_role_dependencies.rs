@@ -221,6 +221,19 @@ impl RuntimeWorkRpcHandler {
             })
     }
 
+    pub(super) fn validate_local_role_attempt_binding(
+        &self,
+        link: &RuntimeTaskLink,
+        intent: &Value,
+        user: i64,
+    ) -> Result<(), AppIpcError> {
+        if !owned_role_task(link, user, &self.device_id) || !role_intent_matches_link(link, intent)
+        {
+            return Err(denied());
+        }
+        Ok(())
+    }
+
     // Admission checks ownership and source binding before returning a replay.
     pub(super) fn validate_role_attempt_state(
         &self,
@@ -428,11 +441,7 @@ impl RuntimeWorkRpcHandler {
         };
         let link = self.local_task_link(id);
         if let Some(link) = link.as_ref() {
-            if !owned_role_task(link, user, &self.device_id)
-                || !role_intent_matches_link(link, intent)
-            {
-                return Err(denied());
-            }
+            self.validate_local_role_attempt_binding(link, intent, user)?;
             if self.role_attempt_is_admitted(link, user, attempt) {
                 return Ok(());
             }

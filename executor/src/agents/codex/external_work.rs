@@ -532,7 +532,10 @@ mod tests {
             CODEX_DANGER_FULL_ACCESS_PERMISSION_PROFILE
         );
         assert!(!codex_has_full_access(&request(false)));
-        assert_eq!(reviewer(&request(true)), "user");
+        assert_eq!(
+            stand_in_approval::native_reviewer(&request(true)),
+            Some("user")
+        );
     }
 
     #[test]

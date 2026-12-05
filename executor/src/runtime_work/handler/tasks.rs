@@ -1234,15 +1234,15 @@ impl RuntimeWorkRpcHandler {
                 .as_i64()
                 .ok_or_else(super::stand_in_role_delegation::denied)?;
             let link = self.local_task_link(&task);
-            if link
-                .as_ref()
-                .is_some_and(|link| self.role_attempt_is_admitted(link, user, attempt))
-            {
-                if let Some(receipt) = self.existing_payload_command(&payload, false).await? {
-                    return Ok(receipt);
+            if let Some(link) = link.as_ref() {
+                if self.role_attempt_is_admitted(link, user, attempt) {
+                    if let Some(receipt) = self.existing_payload_command(&payload, false).await? {
+                        return Ok(receipt);
+                    }
                 }
+                self.validate_local_role_attempt_binding(link, intent, user)?;
             }
-            self.validate_role_attempt_start(
+            self.validate_role_attempt_state(
                 link.as_ref(),
                 intent,
                 user,

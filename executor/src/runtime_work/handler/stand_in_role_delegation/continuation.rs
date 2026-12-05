@@ -199,7 +199,8 @@ impl RuntimeWorkRpcHandler {
         let next = attempt.checked_add(1).ok_or_else(denied)?;
         if intent["sourceRoute"].is_null() {
             let link = self.local_task_link(id).ok_or_else(denied)?;
-            self.validate_role_attempt_start(Some(&link), &intent, user, next, false)?;
+            self.validate_local_role_attempt_binding(&link, &intent, user)?;
+            self.validate_role_attempt_state(Some(&link), &intent, user, next, false)?;
             if role_attempt(&link) != attempt {
                 return Err(AppIpcError::new(
                     "conflict",

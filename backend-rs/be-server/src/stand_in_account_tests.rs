@@ -741,7 +741,7 @@ async fn personal_assistant_get_accepts_device_key_while_mutations_require_sessi
     );
 
     let projection = client
-        .get(&format!("{url}?roleId=%40primary"))
+        .get(format!("{url}?roleId=%40primary"))
         .unwrap()
         .bearer_auth(device_key)
         .send()
@@ -754,7 +754,7 @@ async fn personal_assistant_get_accepts_device_key_while_mutations_require_sessi
     );
 
     let invalid_role = client
-        .get(&format!("{url}?roleId=bad%20role"))
+        .get(format!("{url}?roleId=bad%20role"))
         .unwrap()
         .bearer_auth(device_key)
         .send()
