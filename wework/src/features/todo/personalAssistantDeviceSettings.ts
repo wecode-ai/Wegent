@@ -1,9 +1,17 @@
 import { ApiError } from '@/api/http'
 import {
-  assistantDefinitionName,
+  assistantDefinitionInput,
+  assistantPortableSettings,
   type PersonalAssistantAccount,
+  type PersonalAssistantDefinitionSettings,
 } from '@/api/personalAssistantAccount'
-import { newStandInRole, type PersonalStandInSettings } from '@/api/personalStandIn'
+import {
+  newStandInRole,
+  newStandInPrimaryRole,
+  type PersonalStandInSettings,
+  type StandInIdentity,
+  type StandInRole,
+} from '@/api/personalStandIn'
 import type { StandInExecutorApi } from '@/api/standIn'
 import type { WorkbenchServices } from '@/features/workbench/workbenchServices'
 import {
@@ -109,6 +117,29 @@ export function resolveAssistantExecutionDevice(
   return current
 }
 
+function applyPortableSettings<T extends StandInIdentity | StandInRole>(
+  assistant: T,
+  settings: PersonalAssistantDefinitionSettings | undefined
+): T {
+  if (!settings) return assistant
+  return {
+    ...assistant,
+    enabled: settings.enabled ?? false,
+    preferences: settings.preferences ?? '',
+    goalMode: settings.goalMode,
+    selfLearningEnabled: settings.selfLearningEnabled,
+    model: settings.model,
+    modelOptions: settings.modelOptions,
+    reviewModel: settings.reviewModel,
+    selfLearningModel: settings.selfLearningModel,
+    collaboration: assistant.collaboration && {
+      ...assistant.collaboration,
+      policy: settings.collaborationPolicy,
+    },
+    calendar: settings.calendarPolicy && { policy: settings.calendarPolicy },
+  }
+}
+
 function applyDefinitionInputs(
   settings: PersonalStandInSettings,
   account: PersonalAssistantAccount,
@@ -126,35 +157,54 @@ function applyDefinitionInputs(
           !retired.has(role.id) &&
           (definitions.has(role.id) || isKnownDevice(role.executionDeviceId))
       )
-      .map(role => [role.id, role])
+      .map(role => [
+        role.id,
+        { ...role, taskPermissions: definitions.get(role.id)?.taskPermissions },
+      ])
   )
   for (const [id, definition] of definitions) {
     if (id === '@primary' || (roleDirectory && !roles.has(id))) continue
     const existing = roles.get(id) ?? newStandInRole(settings.executionDeviceId, id)
-    roles.set(id, {
-      ...existing,
-      executionDeviceId: resolveAssistantExecutionDevice(
-        definition.executionDeviceId,
-        primary?.executionDeviceId,
-        bindingDevice ?? settings.executionDeviceId,
-        isKnownDevice
-      ),
-      name: definition.name || existing.name,
-      prompt: definition.prompt,
-    })
+    roles.set(
+      id,
+      applyPortableSettings(
+        {
+          ...existing,
+          executionDeviceId: resolveAssistantExecutionDevice(
+            definition.executionDeviceId,
+            primary?.executionDeviceId,
+            bindingDevice ?? settings.executionDeviceId,
+            isKnownDevice
+          ),
+          name: definition.name || existing.name,
+          prompt: definition.prompt,
+          taskPermissions: definition.taskPermissions,
+        },
+        definition.settings
+      )
+    )
   }
   return {
     ...settings,
     cloudDefinitionRevision: account.revision,
     primary:
-      primary && (settings.primary || primary.prompt)
-        ? {
-            enabled: true,
-            preferences: '',
-            ...settings.primary,
-            prompt: primary.prompt,
-          }
-        : settings.primary,
+      primary && (settings.primary || primary.prompt || primary.taskPermissions || primary.settings)
+        ? applyPortableSettings(
+            {
+              enabled: true,
+              preferences: '',
+              ...settings.primary,
+              prompt: primary.prompt,
+              taskPermissions: primary.taskPermissions,
+              collaboration:
+                settings.primary?.collaboration ??
+                (primary.settings?.collaborationPolicy
+                  ? newStandInPrimaryRole(settings.executionDeviceId).collaboration
+                  : undefined),
+            },
+            primary.settings
+          )
+        : settings.primary && { ...settings.primary, taskPermissions: undefined },
     roles: [...roles.values()],
   }
 }
@@ -198,6 +248,8 @@ function projectProposalDefinitions(
       name: existing && old?.name === role.name ? existing.name : role.name,
       prompt: existing && old?.prompt === role.prompt ? existing.prompt : role.prompt,
       executionDeviceId: existing?.executionDeviceId ?? role.executionDeviceId,
+      taskPermissions: existing?.taskPermissions,
+      settings: existing?.settings,
     })
   }
   for (const id of previous.keys()) definitions.delete(id)
@@ -209,10 +261,9 @@ function definitionInputs(account: PersonalAssistantAccount) {
     account.definitions.map(definition => [
       definition.roleId,
       {
-        roleId: definition.roleId,
-        executionDeviceId: definition.bot.spec?.execution_policy?.environment_id,
-        name: assistantDefinitionName(definition) ?? '',
-        prompt: definition.ghost.spec.systemPrompt,
+        ...assistantDefinitionInput(definition),
+        taskPermissions: definition.taskPermissions,
+        settings: definition.settings,
       },
     ])
   )
@@ -228,7 +279,19 @@ export async function initializePersonalAssistantOnDevice(
   const primary = definitions.get('@primary')
   if (!primary || primary.executionDeviceId === deviceId) return account
   primary.executionDeviceId = deviceId
-  return api.updateDefinitions(account.revision, [...definitions.values()])
+  return api.updateDefinitions(account.revision, cloudDefinitionUpdates(definitions))
+}
+
+function cloudDefinitionUpdates(
+  definitions: ReturnType<typeof definitionInputs>,
+  permissionRoleId?: string,
+  settingsRoleId?: string
+) {
+  return [...definitions.values()].map(({ taskPermissions, settings, ...definition }) => ({
+    ...definition,
+    ...(definition.roleId === permissionRoleId && taskPermissions && { taskPermissions }),
+    ...(definition.roleId === settingsRoleId && settings && { settings }),
+  }))
 }
 
 function matchesDefinitions(
@@ -238,14 +301,18 @@ function matchesDefinitions(
   const current = definitionInputs(account)
   return (
     wanted.size === current.size &&
-    [...wanted.values()].every(({ roleId, name, prompt, executionDeviceId }) => {
-      const definition = current.get(roleId)
-      return (
-        definition?.name === name &&
-        definition.prompt === prompt &&
-        definition.executionDeviceId === executionDeviceId
-      )
-    })
+    [...wanted.values()].every(
+      ({ roleId, name, prompt, executionDeviceId, taskPermissions, settings }) => {
+        const definition = current.get(roleId)
+        return (
+          definition?.name === name &&
+          definition.prompt === prompt &&
+          definition.executionDeviceId === executionDeviceId &&
+          dequal(definition.taskPermissions, taskPermissions) &&
+          dequal(definition.settings, settings)
+        )
+      }
+    )
   )
 }
 
@@ -257,21 +324,42 @@ function updateDefinitionInputs(
   const definitions = definitionInputs(account)
   if (!change || change.roleId === '@primary') {
     const primary = definitions.get('@primary')
-    if (primary && settings.primary) primary.prompt = settings.primary.prompt
+    if (primary && settings.primary) {
+      primary.prompt = settings.primary.prompt
+      if (change?.permissionEdit) {
+        primary.taskPermissions = settings.primary.taskPermissions ?? {
+          permissionMode: 'read-only',
+        }
+      }
+      if (change?.settingsChanged) primary.settings = assistantPortableSettings(settings.primary)
+    }
   } else if (change.kind === 'delete') {
     definitions.delete(change.roleId)
   } else {
     const role = settings.roles.find(role => role.id === change.roleId)
+    const definition = definitions.get(change.roleId)
+    if (change.executionDeviceOnly && definition && role) {
+      definition.executionDeviceId = role.executionDeviceId
+      return definitions
+    }
     if (
       role &&
-      (definitions.has(role.id) ||
-        (change.kind === 'create' && !account.retiredRoleIds.includes(role.id)))
+      (definition || (change.kind === 'create' && !account.retiredRoleIds.includes(role.id)))
     ) {
       definitions.set(role.id, {
         roleId: role.id,
         name: role.name,
         prompt: role.prompt,
         executionDeviceId: role.executionDeviceId,
+        taskPermissions: change.permissionEdit
+          ? (role.taskPermissions ?? { permissionMode: 'read-only' })
+          : change.kind === 'create'
+            ? role.taskPermissions
+            : definition?.taskPermissions,
+        settings:
+          change.settingsChanged || change.kind === 'create'
+            ? assistantPortableSettings(role)
+            : definition?.settings,
       })
     }
   }
@@ -294,7 +382,9 @@ export function personalAssistantDeviceSettings(
     account: PersonalAssistantAccount,
     saved: PersonalStandInSettings,
     definitions: ReturnType<typeof definitionInputs>,
-    retireRoleId?: string
+    retireRoleId?: string,
+    editedPermissionRoleId?: string,
+    editedSettingsRoleId?: string
   ) => {
     const matches = (candidate: PersonalAssistantAccount) =>
       matchesDefinitions(candidate, definitions) &&
@@ -304,11 +394,29 @@ export function personalAssistantDeviceSettings(
     try {
       const updated = await cloud.updateDefinitions(
         account.revision,
-        [...definitions.values()],
+        cloudDefinitionUpdates(definitions, editedPermissionRoleId, editedSettingsRoleId),
         ...(retireRoleId ? ([retireRoleId] as const) : [])
       )
       if (retireRoleId && !updated.retiredRoleIds.includes(retireRoleId))
         throw new Error('Cloud assistant retirement was not confirmed')
+      if (
+        editedPermissionRoleId &&
+        !dequal(
+          updated.definitions.find(role => role.roleId === editedPermissionRoleId)?.taskPermissions,
+          definitions.get(editedPermissionRoleId)?.taskPermissions
+        )
+      ) {
+        throw new Error('Cloud assistant task permissions were not confirmed')
+      }
+      if (
+        editedSettingsRoleId &&
+        !dequal(
+          updated.definitions.find(role => role.roleId === editedSettingsRoleId)?.settings,
+          definitions.get(editedSettingsRoleId)?.settings
+        )
+      ) {
+        throw new Error('Cloud assistant settings were not confirmed')
+      }
       publish(updated)
       return applyDefinitions(saved, updated, isKnownDevice, false, bindingDevice)
     } catch (cause) {
@@ -469,14 +577,37 @@ export function personalAssistantDeviceSettings(
             }
           )
         }
+        if (definitionChange?.permissionEdit) {
+          const { roleId, permissionEdit } = definitionChange
+          const baseline = account.definitions.find(role => role.roleId === roleId)
+          if (
+            permissionEdit.revision !== account.revision ||
+            !baseline ||
+            !dequal(baseline.taskPermissions, permissionEdit.before)
+          ) {
+            throw Object.assign(
+              new PersonalAssistantSavePreflightError('Assistant permissions changed'),
+              { code: 'version_conflict' }
+            )
+          }
+          if (permissionEdit.only) {
+            const definitions = definitionInputs(account)
+            const definition = definitions.get(roleId)!
+            const edited =
+              roleId === '@primary'
+                ? settings.primary
+                : settings.roles.find(role => role.id === roleId)
+            definition.taskPermissions = edited?.taskPermissions ?? { permissionMode: 'read-only' }
+            return syncDefinitions(account, settings, definitions, undefined, roleId)
+          }
+        }
         const device = await executor.personalGet(userId, deviceId).catch(cause => {
-          if (!transferRoleId) throw cause
           throw new PersonalAssistantSavePreflightError('Unable to read the target assistant', {
             cause,
           })
         })
         await preserveConflictingDefinitions(device, account, backendUrl, userId, isKnownDevice)
-        const configured = new Set(device.roles.map(role => role.id))
+        const configured = new Map(device.roles.map(role => [role.id, role]))
         const retired = new Set(account.retiredRoleIds)
         const projectedSettings = applyDefinitions(
           device,
@@ -486,18 +617,20 @@ export function personalAssistantDeviceSettings(
           bindingDevice
         )
         const projected = new Map(projectedSettings.roles.map(role => [role.id, role]))
-        const localRoles = settings.roles.filter(role => {
-          if (retired.has(role.id)) return false
-          const original = projected.get(role.id)
-          return (
-            configured.has(role.id) ||
-            !original ||
-            (definitionChange?.roleId === role.id &&
-              definitionChange.kind !== 'delete' &&
-              role.executionDeviceId === deviceId) ||
-            !dequal(role, { ...original, prompt: role.prompt, name: role.name })
-          )
-        })
+        const localRoles = settings.roles
+          .filter(role => {
+            if (retired.has(role.id)) return false
+            const original = projected.get(role.id)
+            return (
+              configured.has(role.id) ||
+              !original ||
+              (definitionChange?.roleId === role.id &&
+                definitionChange.kind !== 'delete' &&
+                role.executionDeviceId === deviceId) ||
+              !dequal(role, { ...original, prompt: role.prompt, name: role.name })
+            )
+          })
+          .map(role => ({ ...role, taskPermissions: configured.get(role.id)?.taskPermissions }))
         const hiddenRoles = device.roles
           .filter(role => !projected.has(role.id))
           .filter(role => role.id !== definitionChange?.roleId)
@@ -505,7 +638,10 @@ export function personalAssistantDeviceSettings(
           (definitionChange && definitionChange.roleId !== '@primary') ||
           (!device.primary && dequal(settings.primary, projectedSettings.primary))
             ? device.primary
-            : deviceSettings.primary
+            : deviceSettings.primary && {
+                ...deviceSettings.primary,
+                taskPermissions: device.primary?.taskPermissions,
+              }
         const retirementKey =
           definitionChange?.kind === 'delete' &&
           configured.has(definitionChange.roleId) &&
@@ -525,7 +661,7 @@ export function personalAssistantDeviceSettings(
             : undefined
         if (retirementKey && retirementIntent)
           await commitLocalStorageValue(retirementKey, retirementIntent)
-        // Keep the source grants and existing device-side workers on their owning Executor.
+        // Apply permission edits only through the cloud CAS.
         const saved = await executor.personalSave(
           userId,
           {
@@ -542,7 +678,15 @@ export function personalAssistantDeviceSettings(
           account,
           saved,
           updateDefinitionInputs(account, settings, definitionChange),
-          definitionChange?.kind === 'delete' ? definitionChange.roleId : undefined
+          definitionChange?.kind === 'delete' ? definitionChange.roleId : undefined,
+          !definitionChange?.executionDeviceOnly &&
+            (definitionChange?.permissionEdit || definitionChange?.kind === 'create')
+            ? definitionChange.roleId
+            : undefined,
+          !definitionChange?.executionDeviceOnly &&
+            (definitionChange?.settingsChanged || definitionChange?.kind === 'create')
+            ? definitionChange.roleId
+            : undefined
         )
         if (retirementKey && retirementIntent)
           await acknowledgeRetirement(retirementKey, retirementIntent)

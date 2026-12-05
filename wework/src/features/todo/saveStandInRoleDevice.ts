@@ -1,5 +1,4 @@
 import { PersonalAssistantSavePreflightError } from './personalAssistantDeviceSettings'
-import { dequal } from 'dequal'
 import type { PersonalStandInSettings, StandInRole } from '@/api/personalStandIn'
 import type { StandInExecutorApi } from '@/api/standIn'
 
@@ -19,6 +18,12 @@ export async function saveStandInRoleDevice(
 ): Promise<StandInRole> {
   const { userId, sourceDevice, source, draft, role } = input
   const targetDevice = role.executionDeviceId
+  const previous = source.roles.find(row => row.id === role.id)
+  const copying = input.definitionChange?.copyTeam
+  const change =
+    previous && input.definitionChange && !copying
+      ? { ...input.definitionChange, executionDeviceOnly: true }
+      : input.definitionChange
   const target = await api.personalGet(userId, targetDevice, { deviceSettingsOnly: true })
   if (target.executionDeviceId === source.executionDeviceId) {
     const [sourceIdentity, targetIdentity] = await Promise.all([
@@ -43,13 +48,12 @@ export async function saveStandInRoleDevice(
         },
         sourceDevice,
         undefined,
-        input.definitionChange
+        change
       )
       return result.roles.find(row => row.id === role.id)!
     }
   }
   const migrationSource = role.migrationSource ?? JSON.stringify([sourceDevice, userId, role.id])
-  const previous = source.roles.find(row => row.id === role.id)
   const existing = target.roles.find(row => row.id === role.id)
   const empty =
     existing &&
@@ -66,15 +70,10 @@ export async function saveStandInRoleDevice(
       }
     )
   }
-  const carryTeam = previous && previous.teamRef === role.teamRef
-  const current = await api.personalGet(
-    userId,
-    sourceDevice,
-    carryTeam ? { exportTeamRoleId: role.id } : undefined
-  )
-  if (current.version !== source.version || !dequal(current.roles, source.roles)) {
-    throw Object.assign(new Error('The source profile changed'), { code: 'version_conflict' })
-  }
+  const carriedTeam =
+    previous?.teamRef && previous.teamRef === role.teamRef
+      ? (await api.personalGet(userId, sourceDevice, { exportTeamRoleId: role.id })).portableTeam
+      : undefined
   const transferred: StandInRole = {
     ...role,
     migrationSource,
@@ -83,23 +82,22 @@ export async function saveStandInRoleDevice(
     ].filter(device => device !== targetDevice),
   }
   delete transferred.taskPermissions
-  const copying = input.definitionChange?.copyTeam
-  if (copying && !current.portableTeam) {
+  if (copying && !carriedTeam) {
     throw Object.assign(new Error('The source Executor cannot export the referenced Team'), {
       code: 'stand_in_team_import_unsupported',
     })
   }
   // Import already creates this assistant's own Team on the destination.
   const portableTeam =
-    copying && current.portableTeam
+    copying && carriedTeam
       ? {
-          ...current.portableTeam,
+          ...carriedTeam,
           name: role.name,
           ...((input.definitionChange?.copyTeamPrompt ?? previous?.prompt !== role.prompt)
             ? { system_prompt: role.prompt }
             : {}),
         }
-      : current.portableTeam
+      : carriedTeam
   if (portableTeam) {
     if (previous?.teamRef?.startsWith('LA-') && typeof portableTeam.system_prompt === 'string')
       transferred.prompt = portableTeam.system_prompt
@@ -131,8 +129,8 @@ export async function saveStandInRoleDevice(
       ? await api.personalSave(
           userId,
           {
-            ...draft,
-            roles: draft.roles.map(row =>
+            ...source,
+            roles: source.roles.map(row =>
               row.id === role.id
                 ? { ...previous, executionDeviceId: targetDevice, migrationSource }
                 : row
@@ -147,12 +145,12 @@ export async function saveStandInRoleDevice(
           enabled: role.enabled,
           executionDeviceId: targetDevice,
         })
-    // A fresh assistant applies its creation settings on activation. Transfers reset them.
+    // Activate through the owner settings save after the source redirect has committed.
     const result = await api.personalSave(
       userId,
       {
         ...staged,
-        cloudDefinitionRevision: target.cloudDefinitionRevision,
+        cloudDefinitionRevision: source.cloudDefinitionRevision,
         roles: staged.roles.map(row =>
           row.id === role.id
             ? {
@@ -165,15 +163,15 @@ export async function saveStandInRoleDevice(
         ),
       },
       targetDevice,
-      previous ? role.id : undefined,
-      copying ? { kind: 'update', roleId: role.id } : input.definitionChange
+      undefined,
+      copying ? { kind: 'update', roleId: role.id } : change
     )
     return result.roles.find(row => row.id === role.id)!
   } catch (cause) {
     if (redirected) {
       try {
         if (!(cause instanceof PersonalAssistantSavePreflightError)) {
-          const observed = await api.personalGet(userId, targetDevice)
+          const observed = await api.personalGet(userId, targetDevice, { deviceSettingsOnly: true })
           if (
             connections?.some(connection => connection.pendingTakeover) ||
             observed.roles.some(row => row.id === role.id && row.enabled)

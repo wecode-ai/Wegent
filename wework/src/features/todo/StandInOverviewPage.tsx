@@ -1,4 +1,5 @@
 import { useWorkbenchTaskReminders } from '@/features/workbench/runtimeTaskReminders'
+import { assistantPortableSettings } from '@/api/personalAssistantAccount'
 import {
   newStandInRole,
   standInConversationTaskId,
@@ -25,6 +26,7 @@ import type { RuntimeTaskAddress } from '@/types/api'
 import { DialogSurface } from '@wegent/collaboration/controls/DialogSurface'
 import { useDOMEvent, useFocusRequest } from '@wegent/collaboration/dom-events'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
+import { dequal } from 'dequal'
 import { PanelRight, SlidersHorizontal } from 'lucide-react'
 import type { ComponentProps, ReactNode, Ref } from 'react'
 import {
@@ -1388,15 +1390,21 @@ export function StandInOverviewPage({
                       setProfile(null)
                       if (initialPrimaryProfile) props.onCancel?.()
                     }}
-                    onSave={async (value, stayOpen, copyTeam) => {
-                      const saved = copyTeam
-                        ? await state.save(value, {
-                            kind: 'update',
-                            roleId: '@primary',
-                            copyTeam,
-                            copyTeamPrompt: true,
-                          })
-                        : await state.save(value)
+                    onSave={async (value, stayOpen, copyTeam, permissionEdit) => {
+                      const settingsChanged = !dequal(
+                        assistantPortableSettings(state.saved?.primary),
+                        assistantPortableSettings(value.primary)
+                      )
+                      const saved =
+                        copyTeam || permissionEdit || settingsChanged
+                          ? await state.save(value, {
+                              kind: 'update',
+                              roleId: '@primary',
+                              ...(copyTeam ? { copyTeam, copyTeamPrompt: true } : {}),
+                              permissionEdit,
+                              settingsChanged,
+                            })
+                          : await state.save(value)
                       if (saved && !stayOpen) {
                         setProfile(null)
                         if (initialPrimaryProfile) props.onCancel?.()

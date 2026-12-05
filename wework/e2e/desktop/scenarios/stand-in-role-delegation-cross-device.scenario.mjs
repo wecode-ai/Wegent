@@ -9,6 +9,7 @@ import { ensureExperimentalFeaturesEnabled } from '../modules/preferences-automa
 import { readMcpToolOutput } from '../modules/mcp-tool-results.mjs'
 import { CLOUD_DEVICE_ID, fetchJson, waitForLogPattern } from '../modules/shared.mjs'
 import { storyUntil } from '../modules/stand-in-source-story-evidence.mjs'
+import { createReciprocalDelegation } from '../modules/stand-in-reciprocal-delegation.mjs'
 import { standInTaskFollowup } from '../modules/stand-in-task-followup.mjs'
 import {
   assistantMessage,
@@ -61,6 +62,7 @@ export function createDesktopScenario({
   workbenchReadyTimeoutMs,
 }) {
   const cloudTeam = createCloudTeamMemberStory()
+  const reciprocal = createReciprocalDelegation(RESULT, FINAL)
   let localDeviceId
   const localFollowup = standInTaskFollowup({
     name: 'local',
@@ -118,6 +120,7 @@ export function createDesktopScenario({
     cleanup() {
       work.resolve()
       releaseReview.resolve()
+      reciprocal.release()
     },
     async handleHttp(request, response, url) {
       if (request.method !== 'POST' || !['/responses', '/v1/responses'].includes(url.pathname)) {
@@ -178,6 +181,11 @@ export function createDesktopScenario({
         reply(response, [assistantMessage(TEAM_RESULT)])
         return true
       }
+      const reciprocalEvents = await reciprocal.handleModel(body, latest)
+      if (reciprocalEvents) {
+        reply(response, reciprocalEvents)
+        return true
+      }
       assert.ok(!latest.includes(CANCEL_BRIEF), 'The cancelled offline task must never start')
       if (latest.includes('A specialist task on another device has finished.')) {
         if (latest.includes(DEPENDENCY_WORK[1].title)) {
@@ -229,9 +237,9 @@ export function createDesktopScenario({
           JSON.stringify(input).includes(dirname(cloud.remoteCodexHome)),
           'The role must execute in the configured cloud Executor home'
         )
-        workerTurns++
+        if (reciprocal.isInitialRequest(body)) workerTurns++
         await work.promise
-        reply(response, [assistantMessage(RESULT)])
+        reply(response, reciprocal.delegate(body))
         return true
       }
       for (const [index, item] of DEPENDENCY_WORK.entries()) {
@@ -419,6 +427,8 @@ export function createDesktopScenario({
       )
       assert.equal(role.executionDeviceId, CLOUD_DEVICE_ID)
       roleId = role.id
+      const remote = (method, params) =>
+        withCloudRuntimeRequest(cloud, request => request(method, params, CLOUD_DEVICE_ID))
       const input = `${CHAT} ${testId('chat-message-input')}`
       await control.command(
         'waitFor',
@@ -451,47 +461,89 @@ export function createDesktopScenario({
       const sourceTeam = teams.find(team => team.name === TEAM_NAME)
       assert.equal(sourceTeam.memberRoutes[roleId].executionDeviceId, CLOUD_DEVICE_ID)
       await click('stand-in-teams-dialog-close')
-      await cloud.restartCloudExecutor({
-        async beforeSpawn() {
-          await control.command('fill', input, { value: REQUEST })
-          await control.command('clickWhenEnabled', `${CHAT} ${testId('send-message-button')}`)
-          await control.command('waitFor', CHAT, {
-            text: QUEUED,
-            timeoutMs: modelResponseTimeoutMs,
-          })
-          assert.ok(taskId)
-          assert.equal(workerTurns, 0)
-          await selectDelegation(branch => branch.taskId === taskId, '核实周五发布窗口')
-          await expandDelegation()
-          await control.command('waitFor', `${row}:disabled`, {
-            text: english ? 'Waiting for device' : '等待设备上线',
-            timeoutMs: uiTimeoutMs,
-          })
-          await captureScreenshot(control, '01-role-device-offline.png', ROOT)
-          await click('stand-in-teams-open')
-          await click(`stand-in-team-open-${sourceTeam.id}`)
-          await control.command('fill', input, { value: TEAM_REQUEST })
-          await control.command('clickWhenEnabled', `${CHAT} ${testId('send-message-button')}`)
-          await control.command('waitFor', CHAT, {
-            text: TEAM_QUEUED,
-            timeoutMs: modelResponseTimeoutMs,
-          })
-          await click('stand-in-back-to-assistants')
-          await click('stand-in-primary-open')
-        },
-      })
+      const accountRequest = (query = '', body) =>
+        fetchJson(`${cloud.backendUrl}/api/v1/personal-assistant${query}`, {
+          method: body ? 'PATCH' : 'GET',
+          headers: {
+            Authorization: `Bearer ${cloud.authToken}`,
+            'Content-Type': 'application/json',
+          },
+          body: body && JSON.stringify(body),
+          signal: AbortSignal.timeout(uiTimeoutMs),
+        })
+      const reciprocalFixture = {
+        local: rpc,
+        cloud: remote,
+        account: body => accountRequest('', body),
+        userId,
+      }
+      let reciprocalVerified = false
       try {
-        await control.command('waitFor', `${row}:enabled`, {
-          text: english ? 'In progress' : '进行中',
+        await reciprocal.prepare(reciprocalFixture)
+        await cloud.restartCloudExecutor({
+          async beforeSpawn() {
+            await control.command('fill', input, { value: REQUEST })
+            await control.command('clickWhenEnabled', `${CHAT} ${testId('send-message-button')}`)
+            await control.command('waitFor', CHAT, {
+              text: QUEUED,
+              timeoutMs: modelResponseTimeoutMs,
+            })
+            assert.ok(taskId)
+            assert.equal(workerTurns, 0)
+            await selectDelegation(branch => branch.taskId === taskId, '核实周五发布窗口')
+            await expandDelegation()
+            await control.command('waitFor', `${row}:disabled`, {
+              text: english ? 'Waiting for device' : '等待设备上线',
+              timeoutMs: uiTimeoutMs,
+            })
+            await captureScreenshot(control, '01-role-device-offline.png', ROOT)
+            await click('stand-in-teams-open')
+            await click(`stand-in-team-open-${sourceTeam.id}`)
+            await control.command('fill', input, { value: TEAM_REQUEST })
+            await control.command('clickWhenEnabled', `${CHAT} ${testId('send-message-button')}`)
+            await control.command('waitFor', CHAT, {
+              text: TEAM_QUEUED,
+              timeoutMs: modelResponseTimeoutMs,
+            })
+            await click('stand-in-back-to-assistants')
+            await click('stand-in-primary-open')
+          },
+        })
+        try {
+          await control.command('waitFor', `${row}:enabled`, {
+            text: english ? 'In progress' : '进行中',
+            timeoutMs: modelResponseTimeoutMs,
+          })
+          await captureScreenshot(control, '02-role-running-on-assigned-device.png', ROOT)
+        } finally {
+          work.resolve()
+        }
+        await control.command('waitFor', CHAT, { text: FINAL, timeoutMs: modelResponseTimeoutMs })
+        assert.equal(workerTurns, 1)
+        assert.equal(deliveries, 1)
+        const reciprocalEvidence = await reciprocal.verify({
+          local: rpc,
+          cloud: remote,
+          accountGrant: roleId => accountRequest(`?roleId=${encodeURIComponent(roleId)}`),
+          parent: `stand-in-chat-${userId}-primary`,
+          intermediate: taskId,
+          cloudRoleId: roleId,
+          userId,
+          localLogPath: join(resultDir, 'executor.log'),
+          remoteLogPath: cloud.remoteExecutorRuntimeLogPath,
           timeoutMs: modelResponseTimeoutMs,
         })
-        await captureScreenshot(control, '02-role-running-on-assigned-device.png', ROOT)
+        await writeFile(
+          join(resultDir, 'stand-in-reciprocal-delegation-evidence.json'),
+          JSON.stringify(reciprocalEvidence, null, 2)
+        )
+        reciprocalVerified = true
       } finally {
-        work.resolve()
+        await reciprocal.cleanup(reciprocalFixture).catch(error => {
+          if (reciprocalVerified) throw error
+          console.error('Reciprocal delegation fixture cleanup also failed', error)
+        })
       }
-      await control.command('waitFor', CHAT, { text: FINAL, timeoutMs: modelResponseTimeoutMs })
-      assert.equal(workerTurns, 1)
-      assert.equal(deliveries, 1)
       await control.command('waitFor', `${row}:enabled`, {
         text: english ? 'Completed' : '已完成',
         timeoutMs: uiTimeoutMs,
@@ -557,8 +609,6 @@ export function createDesktopScenario({
       await captureScreenshot(control, '07-cross-device-prerequisite-blocked.png', ROOT)
       await control.command('clickWhenEnabled', retry)
       const originalId = dependencies[0]
-      const remote = (method, params) =>
-        withCloudRuntimeRequest(cloud, request => request(method, params, CLOUD_DEVICE_ID))
       const getOriginal = async () =>
         (await remote('runtime.tasks.get', { taskId: originalId })).task
       const writePermission = { permissionMode: 'workspace-write' }

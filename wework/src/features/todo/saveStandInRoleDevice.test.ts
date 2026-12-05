@@ -18,7 +18,12 @@ const connection: StandInSourceConnection = {
 }
 
 function fixture(status: string) {
-  const role = { ...newStandInRole('source', 'role'), enabled: true, connections: [connection] }
+  const role = {
+    ...newStandInRole('source', 'role'),
+    enabled: true,
+    connections: [connection],
+    taskPermissions: { permissionMode: 'workspace-write', commandApproval: 'ai' } as const,
+  }
   const source = standInProfile('source', [role])
   const target = standInProfile('target', [])
   const save = vi.fn<StandInExecutorApi['personalSave']>(async (_user, profile) => profile)
@@ -35,7 +40,12 @@ function fixture(status: string) {
       sourceDevice: 'source',
       source,
       draft: source,
-      role: { ...role, executionDeviceId: 'target' },
+      definitionChange: { kind: 'update', roleId: role.id },
+      role: {
+        ...role,
+        executionDeviceId: 'target',
+        taskPermissions: { permissionMode: 'full-access' },
+      },
     })
   return { move, save }
 }
@@ -54,6 +64,14 @@ describe('moving a role with a bound webhook', () => {
       policy: connection.policy,
     })
     expect(moved.connections?.[0].boundary).toBeUndefined()
+    expect(save.mock.calls[0][1].roles[0].taskPermissions).toBeUndefined()
+    expect(save.mock.calls[2][3]).toBeUndefined()
+    expect(save.mock.calls[2][1].roles[0].taskPermissions).toBeUndefined()
+    expect(save.mock.calls[2][4]).toEqual({
+      kind: 'update',
+      roleId: 'role',
+      executionDeviceOnly: true,
+    })
   })
 
   it('restores source intake after a webhook activation fails before writing', async () => {
