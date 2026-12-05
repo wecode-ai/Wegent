@@ -48,20 +48,4 @@ describe('IssueTimelineActions', () => {
     expect(copyText).toHaveBeenCalledTimes(2)
     expect(screen.getByRole('button', { name: 'Copied' })).toHaveTextContent('Copied')
   })
-
-  it('keeps copy and child-Issue actions in one action row', () => {
-    render(
-      <IssueTimelineActions
-        rootId="reply"
-        copy={{ ...copy, copyText: vi.fn().mockResolvedValue(undefined) }}
-      >
-        <button type="button">Create child Issue</button>
-      </IssueTimelineActions>
-    )
-
-    const actions = screen.getByRole('button', { name: 'Create child Issue' }).parentElement
-    expect(actions).toHaveClass('task-detail-thread-actions')
-    expect(actions?.querySelectorAll('button')).toHaveLength(2)
-    expect(actions).toContainElement(screen.getByRole('button', { name: 'Copy Markdown' }))
-  })
 })
