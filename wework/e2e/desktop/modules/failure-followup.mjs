@@ -213,7 +213,13 @@ function conditionFromHistory(entry) {
 export async function captureFailureFollowup(
   control,
   resultDir,
-  { condition, failedAt = Date.now(), budgetMs = failureFollowupBudgetMs() } = {}
+  {
+    condition,
+    failedAt = Date.now(),
+    budgetMs = failureFollowupBudgetMs(),
+    fileName = 'failure-followup.json',
+    readDeviceDetails,
+  } = {}
 ) {
   if (!Number.isFinite(budgetMs) || budgetMs <= 0) return null
   const startedAt = Date.now()
@@ -252,6 +258,11 @@ export async function captureFailureFollowup(
     }
   }
   const observedForMs = Date.now() - observationStartedAt
+  const captureDeviceDetails = readDeviceDetails
+    ? withDeadline(Promise.resolve().then(readDeviceDetails), deadlineAt, 'device details').catch(
+        () => null
+      )
+    : undefined
   const [snapshot, workbenchDebug] = await withDeadline(
     Promise.all([
       sendCommand('snapshot', 'body', { timeoutMs: FOLLOWUP_COMMAND_TIMEOUT_MS }),
@@ -262,12 +273,14 @@ export async function captureFailureFollowup(
     deadlineAt,
     'capture'
   )
+  const deviceDetails = await captureDeviceDetails
   const followup = {
     capturedAt: new Date().toISOString(),
     failedAt: new Date(failedAt).toISOString(),
     budgetMs,
     observationBudgetMs,
     observedForMs,
+    ...(deviceDetails === undefined ? {} : { deviceDetails }),
     ...followupOutcome(
       settledAt,
       failedAt,
@@ -276,10 +289,6 @@ export async function captureFailureFollowup(
       JSON.parse(workbenchDebug)
     ),
   }
-  await writeFile(
-    join(resultDir, 'failure-followup.json'),
-    `${JSON.stringify(followup, null, 2)}\n`,
-    'utf8'
-  )
+  await writeFile(join(resultDir, fileName), `${JSON.stringify(followup, null, 2)}\n`, 'utf8')
   return followup
 }

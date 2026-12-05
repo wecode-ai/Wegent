@@ -18,6 +18,7 @@ import { findRuntimeWorkTask } from './runtime-task-evidence.mjs'
 import { until } from './plugin-regression-fixture.mjs'
 import { reloadMainWindow } from './workspace-flows.mjs'
 import { observeStandInReloadNetwork } from './stand-in-reload-network.mjs'
+import { captureFailureFollowup, failedWaitCondition } from './failure-followup.mjs'
 import { CLOUD_DEVICE_ID, MODEL_API_KEY, weworkDir } from './shared.mjs'
 
 export const PEER_CLOUD_PROMPT = 'PEER_CLIENT_CLOUD_PRIMARY_EXECUTION'
@@ -443,6 +444,27 @@ export function createStandInCloudPeerClient({
           'Fallback must execute a distinct cloud turn'
         )
         assert.equal(await readPrimaryDevice(), localDevice)
+      } catch (error) {
+        const commands = peerControl.commandHistory.slice(-20).map(command => ({
+          action: command.action,
+          selector: command.selector,
+          queuedAt: command.queuedAt,
+          actionSucceeded: command.actionSucceeded,
+        }))
+        await captureFailureFollowup(peerControl, resultDir, {
+          condition: failedWaitCondition(error, peerControl.commandHistory),
+          fileName: 'stand-in-peer-failure.json',
+          readDeviceDetails: async () => {
+            const { assistant } = await readCloudAssistant().catch(() => ({}))
+            return {
+              commands,
+              primaryDevice: assistant?.definitions?.find(entry => entry.roleId === '@primary')?.bot
+                ?.spec?.execution_policy?.environment_id,
+              pendingStopDevices: assistant?.stopIntents?.map(intent => intent.deviceId),
+            }
+          },
+        }).catch(cause => console.warn('Could not save stand-in peer diagnostics', cause))
+        throw error
       } finally {
         await stopPeerClient()
       }

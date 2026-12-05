@@ -55,6 +55,29 @@ function controlReturning({
   return control
 }
 
+test('captures the peer state through the same collector without replacing the primary artifact', async () => {
+  const resultDir = await mkdtemp(join(tmpdir(), 'wework-failure-followup-'))
+  try {
+    const primary = controlReturning({ uiSnapshot: { testIds: ['primary'] } })
+    const peer = controlReturning({ uiSnapshot: { testIds: ['stand-in-instance-stopping'] } })
+    await captureFailureFollowup(primary, resultDir, { budgetMs: 1_000 })
+    await captureFailureFollowup(peer, resultDir, {
+      budgetMs: 1_000,
+      fileName: 'stand-in-peer-failure.json',
+      readDeviceDetails: async () => ({ pendingStopDevices: ['cloud'] }),
+    })
+    const read = async name => JSON.parse(await readFile(join(resultDir, name), 'utf8'))
+    const mainReport = await read('failure-followup.json')
+    const peerReport = await read('stand-in-peer-failure.json')
+    assert.deepEqual(mainReport.uiSnapshot.testIds, ['primary'])
+    assert.equal(mainReport.deviceDetails, undefined)
+    assert.deepEqual(peerReport.uiSnapshot.testIds, ['stand-in-instance-stopping'])
+    assert.deepEqual(peerReport.deviceDetails, { pendingStopDevices: ['cloud'] })
+  } finally {
+    await rm(resultDir, { recursive: true, force: true })
+  }
+})
+
 test('resolves the observation budget from the environment with a safe default', () => {
   assert.equal(failureFollowupBudgetMs(undefined), 10_000)
   assert.equal(failureFollowupBudgetMs(''), 10_000)
