@@ -17,6 +17,7 @@ interface OverviewObservation {
   active: boolean
   saved: PersonalStandInSettings | null | undefined
   settingsRequestKey?: string
+  onSettingsRequestOpened?(key: string): void
   initialProfileId?: string
   entryRequestKey?: number
   entryRoute: string
@@ -75,7 +76,7 @@ export function createStandInOverviewSource(initial: {
   }
   const listeners = new Set<() => void>()
   let observation: OverviewObservation | undefined
-  let settingsRequest = initial.settingsRequestKey
+  let settingsRequest: string | undefined
   let entryRequest = initial.entryRequestKey
   let generation = 0
   let operation = 0
@@ -272,20 +273,24 @@ export function createStandInOverviewSource(initial: {
   }
   const consumeRequests = () => {
     const owner = observation!
-    if (settingsRequest !== owner.settingsRequestKey) {
-      settingsRequest = owner.settingsRequestKey
-      if (settingsRequest) {
+    const request = owner.settingsRequestKey
+    if (settingsRequest !== request) {
+      settingsRequest = request
+      if (request) {
         const roleId = owner.initialProfileId === '@primary' ? undefined : owner.initialProfileId
         const profile = owner.initialProfileId === '@primary' ? 'primary' : 'role'
         if (snapshot.profile === profile && snapshot.roleId === roleId) {
-          owner.clearConversationSelection()
+          if (request !== initial.settingsRequestKey) owner.clearConversationSelection()
+          owner.onSettingsRequestOpened?.(request)
         } else {
           owner.requestLeave(() => {
-            if (!ownsScope(owner)) return
-            observation!.clearConversationSelection()
+            const current = observation!
+            if (!ownsScope(owner) || current.settingsRequestKey !== request) return
+            current.clearConversationSelection()
             setRoleId(roleId)
-            observation!.rememberProfileTrigger()
+            current.rememberProfileTrigger()
             setProfile(profile)
+            current.onSettingsRequestOpened?.(request)
           })
         }
       }

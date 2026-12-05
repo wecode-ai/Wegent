@@ -86,6 +86,7 @@ export function StandInOverviewPage({
   onOpenDashboard,
   initialWorkView = 'work',
   settingsRequestKey,
+  onSettingsRequestOpened,
   active = true,
   ref,
   onSelectLocation,
@@ -113,6 +114,7 @@ export function StandInOverviewPage({
   onOpenDashboard?(): void
   initialWorkView?: 'work' | 'scheduled' | 'create'
   settingsRequestKey?: string
+  onSettingsRequestOpened?(key: string): void
   active?: boolean
   ref?: Ref<Pick<StandInSettingsHandle, 'requestLeave'>>
   onSelectLocation?(deviceId: string, roleId?: string, openSettings?: boolean): void
@@ -250,6 +252,7 @@ export function StandInOverviewPage({
       active,
       saved,
       settingsRequestKey,
+      onSettingsRequestOpened,
       initialProfileId: props.initialProfileId,
       entryRequestKey,
       entryRoute,
@@ -280,6 +283,7 @@ export function StandInOverviewPage({
       active,
       saved,
       settingsRequestKey,
+      onSettingsRequestOpened,
       props.initialProfileId,
       entryRequestKey,
       entryRoute,
