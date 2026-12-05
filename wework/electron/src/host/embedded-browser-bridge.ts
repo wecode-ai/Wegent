@@ -249,7 +249,11 @@ export class EmbeddedBrowserBridge {
     }
     if (observable) {
       this.activeObservableOps.set(label, (this.activeObservableOps.get(label) ?? 0) + 1)
-      this.browser.emitAgentState(label, 'running', { action, target })
+      this.browser.emitAgentState(label, 'running', {
+        action,
+        target,
+        startedOperation: { action, target },
+      })
     }
 
     const releaseObservable = (): number => {

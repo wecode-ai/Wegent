@@ -1323,6 +1323,7 @@ export class EmbeddedBrowserManager {
       target?: string | null
       message?: string | null
       errorCode?: string | null
+      startedOperation?: { action: string; target: string | null }
     } = {}
   ): void {
     const normalizedLabel = requiredLabel(label)
@@ -1348,6 +1349,7 @@ export class EmbeddedBrowserManager {
       errorCode: awaitingApproval ? 'approval_required' : (detail.errorCode ?? null),
       approval: approval ?? null,
       createdAtUnixMs: Date.now(),
+      ...(detail.startedOperation ? { startedOperation: detail.startedOperation } : {}),
     })
   }
 

@@ -117,6 +117,8 @@ export interface EmbeddedBrowserAgentStateEvent {
   errorCode: string | null
   approval: EmbeddedBrowserAgentApproval | null
   createdAtUnixMs: number
+  // Original target of a newly dispatched operation, excluding approved continuations.
+  startedOperation?: { action: string; target: string | null }
 }
 
 export interface EmbeddedBrowserAgentCursorEvent {

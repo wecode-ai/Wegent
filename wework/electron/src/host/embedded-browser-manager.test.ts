@@ -105,13 +105,20 @@ describe('EmbeddedBrowserManager lifecycle', () => {
           new AbortController().signal
         )
         for (const status of ['running', 'idle'] as const) {
-          manager.emitAgentState('workspace-browser', status, { action: 'inspect' })
+          const startedOperation =
+            status === 'running' ? { action: 'inspect', target: '#fixture' } : undefined
+          manager.emitAgentState('workspace-browser', status, {
+            action: 'inspect',
+            target: '#fixture',
+            startedOperation,
+          })
           expect(events.at(-1)?.payload).toMatchObject({
             status: 'needs_user',
             action: 'fill',
             errorCode: 'approval_required',
             approval,
           })
+          expect(events.at(-1)?.payload.startedOperation).toEqual(startedOperation)
         }
         manager.emitAgentState('workspace-browser', 'error', {
           action: 'inspect',

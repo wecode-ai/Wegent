@@ -161,13 +161,30 @@ export function createBrowserAgentApprovalSource() {
     }
     if (event.status === 'paused') pausedByLabel.set(label, event)
     else pausedByLabel.delete(label)
+    const expired = expiredByLabel.get(label)
+    const retryStarted =
+      event.startedOperation &&
+      event.startedOperation.action === expired?.action &&
+      event.startedOperation.target === expired?.event.target
+    const clearedExpired =
+      (retryStarted || event.status === 'paused') && expiredByLabel.delete(label)
+    const approvalExpired = event.status === 'needs_user' && event.errorCode === 'approval_expired'
+    if (approvalExpired) {
+      // An expiration can be delivered with a different, still pending approval.
+      expiredByLabel.set(label, {
+        id: `expired:${label}:${event.createdAtUnixMs}`,
+        label,
+        action: event.action,
+        createdAtUnixMs: event.createdAtUnixMs,
+        event: { ...event, approval: null },
+      })
+    }
     if (
       event.status !== 'paused' &&
       event.approval &&
       event.approval.expiresAtUnixMs > Date.now()
     ) {
       removePending(label)
-      expiredByLabel.delete(label)
       const remainingMs = Math.max(1, event.approval.expiresAtUnixMs - Date.now() + 50)
       const approvalId = event.approval.approvalId
       const timer = setTimeout(() => {
@@ -184,28 +201,8 @@ export function createBrowserAgentApprovalSource() {
     }
 
     const hadPending = removePending(label)
-    if (event.status === 'needs_user' && event.errorCode === 'approval_expired') {
-      expiredByLabel.set(label, {
-        id: `expired:${label}:${event.createdAtUnixMs}`,
-        label,
-        action: event.action,
-        createdAtUnixMs: event.createdAtUnixMs,
-        event,
-      })
-      publishLabel(label)
-      if (publish) recomputeSnapshot()
-      return
-    }
-
-    const expired = expiredByLabel.get(label)
-    const clearedExpired =
-      ((event.status === 'running' && event.action === expired?.action) ||
-        event.status === 'paused' ||
-        event.errorCode === 'approval_rejected' ||
-        event.errorCode === 'approval_cancelled') &&
-      expiredByLabel.delete(label)
     publishLabel(label, event)
-    if (publish && (hadPending || clearedExpired)) recomputeSnapshot()
+    if (publish && (hadPending || approvalExpired || clearedExpired)) recomputeSnapshot()
   }
 
   const handleClose = (label: string, publish = true) => {

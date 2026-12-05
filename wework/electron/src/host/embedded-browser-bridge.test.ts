@@ -162,6 +162,19 @@ describe('EmbeddedBrowserBridge', () => {
         expect(browser.evaluate.mock.calls[1]?.[1]).toContain('"riskApproved":true')
         expect(browser.evaluate.mock.calls[1]?.[1]).toContain('the exact approved text')
       }
+      const operationStarts = vi
+        .mocked(browser.manager.emitAgentState)
+        .mock.calls.filter(([, status, detail]) => status === 'running' && detail?.startedOperation)
+      expect(operationStarts).toEqual([
+        [
+          'workspace-browser',
+          'running',
+          expect.objectContaining({
+            action: 'fill',
+            startedOperation: { action: 'fill', target: '#editor' },
+          }),
+        ],
+      ])
       expect(approvals.latest('workspace-browser')).toBeNull()
     }
   )

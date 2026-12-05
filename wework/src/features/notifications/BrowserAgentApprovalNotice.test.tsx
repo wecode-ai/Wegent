@@ -229,4 +229,146 @@ describe('BrowserAgentApprovalNotice', () => {
     await user.click(screen.getByTestId('browser-agent-approval-dismiss-button'))
     expect(screen.queryByTestId('browser-agent-approval-notice')).not.toBeInTheDocument()
   })
+
+  test.each(['approved', 'rejected', 'cancelled'] as const)(
+    'preserves an expired approval after another request is %s',
+    async outcome => {
+      const user = userEvent.setup()
+      render(<BrowserAgentApprovalNotice />)
+      const first = makeApprovalEvent({ target: '#editor' })
+      const latest = makeApprovalEvent({
+        target: first.target,
+        approval: { ...first.approval!, approvalId: 'browser-approval-2' },
+        createdAtUnixMs: first.createdAtUnixMs + 1,
+      })
+      const expired = makeApprovalEvent({
+        target: first.target,
+        approval: latest.approval,
+        errorCode: 'approval_expired',
+        message: 'Browser action approval was expired.',
+        createdAtUnixMs: latest.createdAtUnixMs + 1,
+      })
+
+      act(() => {
+        mocks.emitAgentState(first)
+        mocks.emitAgentState(latest)
+        // The host reports the completed request alongside the remaining approval.
+        mocks.emitAgentState(expired)
+        mocks.emitAgentState({ ...latest, createdAtUnixMs: expired.createdAtUnixMs + 1 })
+      })
+      expect(screen.getByTestId('browser-agent-approval-notice')).toHaveAttribute(
+        'data-approval-id',
+        latest.approval!.approvalId
+      )
+
+      const finish = () => {
+        mocks.emitAgentState(makeApprovalEvent({ status: 'idle', approval: null, errorCode: null }))
+        if (outcome === 'approved') {
+          mocks.emitAgentState(
+            makeApprovalEvent({
+              status: 'running',
+              target: latest.target,
+              approval: null,
+              errorCode: null,
+            })
+          )
+          mocks.emitAgentState(
+            makeApprovalEvent({ status: 'idle', approval: null, errorCode: null })
+          )
+        } else {
+          mocks.emitAgentState(
+            makeApprovalEvent({ approval: null, errorCode: `approval_${outcome}` })
+          )
+        }
+      }
+      if (outcome === 'cancelled') {
+        act(finish)
+        expect(mocks.resolveEmbeddedBrowserAgentApproval).not.toHaveBeenCalled()
+      } else {
+        mocks.resolveEmbeddedBrowserAgentApproval.mockImplementationOnce(async () => finish())
+        const approved = outcome === 'approved'
+        await user.click(
+          screen.getByTestId(
+            approved
+              ? 'browser-agent-approval-approve-button'
+              : 'browser-agent-approval-reject-button'
+          )
+        )
+        expect(mocks.resolveEmbeddedBrowserAgentApproval).toHaveBeenCalledWith(
+          latest.approval!.approvalId,
+          approved,
+          latest.label
+        )
+      }
+      expect(screen.getByTestId('browser-agent-approval-notice')).toHaveAttribute(
+        'data-notice-kind',
+        'expired'
+      )
+      const panelState = vi.fn()
+      const unsubscribe = browserAgentApprovalSource.subscribeAgentState(latest.label, panelState)
+      try {
+        expect(panelState).toHaveBeenLastCalledWith({ ...expired, approval: null })
+        act(() => {
+          mocks.emitAgentState(
+            makeApprovalEvent({
+              status: 'running',
+              target: '#another-editor',
+              approval: null,
+              errorCode: null,
+              startedOperation: { action: 'fill', target: '#another-editor' },
+            })
+          )
+        })
+        expect(screen.getByTestId('browser-agent-approval-notice')).toHaveAttribute(
+          'data-notice-kind',
+          'expired'
+        )
+        act(() => {
+          mocks.emitAgentState(
+            makeApprovalEvent({
+              status: 'running',
+              target: expired.target,
+              approval: null,
+              errorCode: null,
+              startedOperation: { action: 'fill', target: expired.target },
+            })
+          )
+        })
+        expect(screen.queryByTestId('browser-agent-approval-notice')).not.toBeInTheDocument()
+      } finally {
+        unsubscribe()
+      }
+    }
+  )
+
+  test('clears a retried timeout even while a different approval is pending', () => {
+    render(<BrowserAgentApprovalNotice />)
+    const expired = makeApprovalEvent({
+      target: '#editor',
+      approval: null,
+      errorCode: 'approval_expired',
+    })
+    const pending = makeApprovalEvent({
+      action: 'click',
+      approval: {
+        ...makeApprovalEvent().approval!,
+        approvalId: 'other-approval',
+        actionKind: 'click',
+      },
+    })
+    act(() => {
+      mocks.emitAgentState(pending)
+      mocks.emitAgentState({ ...expired, approval: pending.approval })
+      // A new action starts while the displayed state still describes the pending approval.
+      mocks.emitAgentState({ ...pending, startedOperation: { action: 'fill', target: '#editor' } })
+    })
+    expect(screen.getByTestId('browser-agent-approval-notice')).toHaveAttribute(
+      'data-approval-id',
+      'other-approval'
+    )
+    act(() => {
+      mocks.emitAgentState(makeApprovalEvent({ status: 'idle', approval: null, errorCode: null }))
+    })
+    expect(screen.queryByTestId('browser-agent-approval-notice')).not.toBeInTheDocument()
+  })
 })
