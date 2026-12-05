@@ -74,6 +74,8 @@ The authenticated snapshot of the current subscription can update read access fo
 
 Rust live execution, background completion and history reads share one message projection. When a durable source exists, an unauthenticated projection carries only an opaque reference and restricted state. Shared pushes contain no Runtime address, private process text or parameters. The client uses the existing subscription endpoint to obtain the current viewer's authorized source, preserving the read entry across running and completion notifications. Missing sources remain history-unavailable. Projection and shared-push contracts cover live deltas, final results, background completion and missing sources. CP01–CP20 remain unchanged.
 
+A public start comment inherits its session entry from the server-recorded execution for the same project, Issue, and agent. The timeline projects that record’s trace state and address together, preserves explicit restrictions, and rejects a conflicting address or trace reference. Opening the entry still requires server-side checks of current Issue access and session ownership.
+
 Private discussion sends retain the original Runtime owner within the validated participation scope, including local owner 0. Public conclusions retain the current profile as publisher. This identity composition applies only within the local project's participation scope for the current account; 0 is never a global account alias and grants no cloud private-history access. `PrivateDiscussionPane` regressions verify actual sends for local owner 0 and the profile owner, plus rejection of account changes, cloud and out-of-scope owners.
 
 ```mermaid
