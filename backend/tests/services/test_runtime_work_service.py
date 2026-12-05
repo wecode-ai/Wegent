@@ -2340,6 +2340,18 @@ def test_runtime_send_response_preserves_async_guidance_receipts(snake_case):
     assert rejected["code"] == "stale_request_user_input"
 
 
+def test_runtime_send_response_distinguishes_persisted_message_sequences():
+    from app.services.runtime_work_service import _runtime_send_response
+
+    response = _runtime_send_response(
+        {"accepted": True, "status": "queued", "sequenceQueued": True},
+        "task-1",
+    ).model_dump(by_alias=True)
+
+    assert response["status"] == "queued"
+    assert response["sequenceQueued"] is True
+
+
 @pytest.mark.asyncio
 async def test_send_runtime_message_normalizes_runtime_rpc_failure_without_task_rows(
     test_db,

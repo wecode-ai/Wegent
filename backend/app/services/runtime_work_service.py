@@ -2662,6 +2662,7 @@ def _runtime_send_response(
         queuePosition=result.get("queuePosition"),
         turnId=result.get("turnId") or result.get("turn_id"),
         guidanceId=result.get("guidanceId") or result.get("guidance_id"),
+        sequenceQueued=result.get("sequenceQueued"),
         code=result.get("code"),
         error=result.get("error"),
     )

@@ -60,6 +60,7 @@ export interface SendRuntimeMessageOptions {
 export interface RuntimeMessageSendResult {
   accepted: boolean
   queued: boolean
+  sequenceQueued?: boolean
   queuePosition?: number | null
   guidanceTurnId?: string
 }

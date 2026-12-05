@@ -1104,6 +1104,7 @@ export function useWorkbenchRuntimeMessaging({
         | 'clientUserMessageId'
         | 'optimisticUserMessage'
         | 'initialGoal'
+        | 'initialMessageSequence'
         | 'initialSupervisor'
         | 'onError'
         | 'onRuntimeTaskOptimisticOpen'
