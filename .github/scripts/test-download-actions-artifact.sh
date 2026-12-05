@@ -233,6 +233,16 @@ for artifact_spec in executor-e2e-binary:wegent-executor backend-rs-e2e-runtime:
   test ! -e "$destination/failed-producer/$binary"
   grep -Fq 'ended with failure' "$temp_dir/error"
 
+  probe_status=0
+  TEST_CASE=producer-failed ACTIONS_ARTIFACT_JOB="$TEST_PRODUCER_JOB" \
+    "$script_dir/download-actions-artifact.sh" --check-producer 2>"$temp_dir/producer-error" || probe_status=$?
+  test "$probe_status" -eq 42
+  grep -Fq 'in run 43 ended with failure' "$temp_dir/producer-error"
+  for probe_case in producer-skipped wrong-sha success; do
+    TEST_CASE="$probe_case" ACTIONS_ARTIFACT_JOB="$TEST_PRODUCER_JOB" \
+      "$script_dir/download-actions-artifact.sh" --check-producer
+  done
+
   for failure_case in wrong-sha missing duplicate; do
     export TEST_CASE="$failure_case"
     if "$script_dir/download-actions-artifact.sh" "$TEST_ARTIFACT_NAME" "$destination/rejected" >"$temp_dir/error" 2>&1; then

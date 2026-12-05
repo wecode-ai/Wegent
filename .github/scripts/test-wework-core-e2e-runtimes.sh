@@ -148,13 +148,23 @@ cat > "$temp_dir/bin/pnpm" <<'EOF'
 set -euo pipefail
 test -z "${GITHUB_TOKEN:-}"
 echo package >> "$TEST_LOG"
+if [[ "$FAILURE" == producer ]]; then
+  touch .ci-artifacts/package-started
+  exec sleep 60
+fi
 if [[ "$RUNTIME_ARTIFACTS" == true ]]; then
   test ! -f "$DOCKER_CONFIG/config.json"
   test -x .ci-artifacts/wegent-executor
   test -x .ci-artifacts/wegent-backend-rs
 fi
-[[ "$FAILURE" != package ]] || exit 1
 for ((i=0; i<50; i++)); do
+  if [[ "$FAILURE" == package ]]; then
+    if [[ "$RUNTIME_ARTIFACTS" == true ]] || [[ "$(grep -c '^oci ' "$TEST_LOG")" -eq 2 ]]; then
+      exit 1
+    fi
+    sleep 0.1
+    continue
+  fi
   if [[ -x .ci-artifacts/wegent-executor ]]; then
     mkdir -p wework/electron/release/WeWork-linux-x64/resources/bin
     cp .ci-artifacts/wegent-executor wework/electron/release/WeWork-linux-x64/WeWork
@@ -186,7 +196,28 @@ case "$1 $2 $3" in
   *) exit 1 ;;
 esac
 echo "oci $3" >> "$TEST_LOG"
-[[ "$FAILURE" != "$3" ]] || exit 1
+if [[ "$FAILURE" == producer ]]; then
+  if [[ "$3" == .ci-artifacts/wegent-backend-rs ]]; then
+    test "$OCI_RUNTIME_PRODUCER_JOB" = 'Build Backend Rust E2E Runtime'
+    touch .ci-artifacts/backend-started
+    exec sleep 60
+  fi
+  test "$OCI_RUNTIME_PRODUCER_JOB" = 'Prepare Executor E2E Runtime'
+  for ((i=0; i<50; i++)); do
+    if [[ -e .ci-artifacts/package-started && -e .ci-artifacts/backend-started ]]; then
+      exit 1
+    fi
+    sleep 0.1
+  done
+  exit 99
+fi
+if [[ "$FAILURE" == "$3" ]]; then
+  for ((i=0; i<50; i++)); do
+    if [[ "$(grep -c '^oci ' "$TEST_LOG")" -eq 2 ]]; then exit 1; fi
+    sleep 0.1
+  done
+  exit 99
+fi
 mkdir -p "$(dirname "$3")"
 printf '#!/bin/sh\nexit 0\n' > "$3"
 chmod +x "$3"
@@ -220,10 +251,10 @@ EOF
   local status=0
   (cd "$repo"; PATH="$temp_dir/bin:$PATH" TEST_LOG="$repo/log" \
     TMPDIR="$repo/runtime-temp" \
-    RUNTIME_ARTIFACTS="$mode" RUNTIME_HEAD_SHA=synthetic-head-sha \
+    RUNTIME_ARTIFACTS="$mode" RUNTIME_HEAD_SHA=synthetic-head-sha TRACK_RUNTIME_PRODUCERS=true \
     FAILURE="$failure" FAIL_LOGOUT="$([[ "$failure" == logout ]] && echo true || echo false)" \
     DOCKER_CONFIG="$repo/docker-config" GITHUB_TOKEN=synthetic-read-token \
-    EXECUTOR_IMAGE=executor BACKEND_RS_IMAGE=backend bash "$temp_dir/build.sh") || status=$?
+    EXECUTOR_IMAGE=executor BACKEND_RS_IMAGE=backend timeout 15s bash "$temp_dir/build.sh") || status=$?
   if [[ "$expected" == success ]]; then
     test "$status" -eq 0
     test -x "$repo/.ci-artifacts/wegent-backend-rs"
@@ -248,6 +279,11 @@ EOF
     if grep -q logout "$repo/log"; then return 1; fi
     if grep -q '^artifact ' "$repo/log"; then return 1; fi
     test "$(grep -c oci "$repo/log")" -eq 2
+    if [[ "$failure" == producer ]]; then
+      test "$status" -eq 1
+      test -f "$repo/.ci-artifacts/package-started"
+      test -f "$repo/.ci-artifacts/backend-started"
+    fi
   fi
 }
 
@@ -263,4 +299,5 @@ run_case true package failure
 run_case false .ci-artifacts/wegent-executor failure
 run_case false .ci-artifacts/wegent-backend-rs failure
 run_case false package failure
+run_case false producer failure
 echo 'Wework runtime artifact/OCI handoff tests passed'

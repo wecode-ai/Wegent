@@ -8,6 +8,8 @@ destination="${3:?destination path is required}"
 wait_seconds="${OCI_RUNTIME_WAIT_SECONDS:-0}"
 token="${GITHUB_TOKEN:-}"
 actor="${GITHUB_ACTOR:-}"
+producer_job="${OCI_RUNTIME_PRODUCER_JOB:-}"
+script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 temp_dir="$(mktemp -d)"
 copy_log="$temp_dir/skopeo.log"
 
@@ -22,6 +24,7 @@ if [[ -n "$token" && -n "$actor" ]]; then
 fi
 
 deadline=$((SECONDS + wait_seconds))
+next_producer_check=$SECONDS
 while true; do
   rm -rf "$temp_dir/image" "$temp_dir/bundle"
   if skopeo copy \
@@ -48,6 +51,15 @@ while true; do
     echo "OCI runtime image was not available after ${wait_seconds}s: $image" >&2
     # Distinguish transport unavailability from corrupt payload or extraction failures.
     exit 75
+  fi
+  if [[ -n "$producer_job" ]] && ((SECONDS >= next_producer_check)); then
+    probe_status=0
+    ACTIONS_ARTIFACT_WORKFLOW=e2e-tests.yml \
+      ACTIONS_ARTIFACT_HEAD_SHA="${RUNTIME_HEAD_SHA:?source SHA is required}" \
+      ACTIONS_ARTIFACT_JOB="$producer_job" \
+      "$script_dir/download-actions-artifact.sh" --check-producer || probe_status=$?
+    if ((probe_status == 42)); then exit 1; fi
+    next_producer_check=$((SECONDS + 15))
   fi
   sleep 2
 done

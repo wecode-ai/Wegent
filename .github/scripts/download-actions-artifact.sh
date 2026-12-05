@@ -2,8 +2,15 @@
 
 set -euo pipefail
 
-artifact_name="${1:?artifact name is required}"
-destination="${2:?destination directory is required}"
+check_producer=false
+if [[ "${1:-}" == --check-producer ]]; then
+  check_producer=true
+  : "${ACTIONS_ARTIFACT_WORKFLOW:?source workflow is required}"
+  : "${ACTIONS_ARTIFACT_JOB:?producer job is required}"
+else
+  artifact_name="${1:?artifact name is required}"
+  destination="${2:?destination directory is required}"
+fi
 api_url="${GITHUB_API_URL:-https://api.github.com}"
 repository="${GITHUB_REPOSITORY:?GITHUB_REPOSITORY is required}"
 run_id="${GITHUB_RUN_ID:?GITHUB_RUN_ID is required}"
@@ -27,14 +34,16 @@ trap cleanup EXIT
 
 request() {
   local output="$1" url="$2"
+  local retry=(--retry 5 --retry-all-errors --retry-delay 2)
+  if [[ "$check_producer" == true ]]; then
+    retry=(--max-time 5)
+  fi
   curl \
     --fail \
     --silent \
     --show-error \
     --location \
-    --retry 5 \
-    --retry-all-errors \
-    --retry-delay 2 \
+    "${retry[@]}" \
     --connect-timeout 10 \
     --header "Authorization: Bearer $token" \
     --header "Accept: application/vnd.github+json" \
@@ -118,17 +127,23 @@ for (const run of runs) console.log(run.id, run.status)
       if [[ -n "$source_job" ]]; then
         producer_state="$(producer_state_for "$candidate_id")"
         case "$producer_state" in
-          skipped) continue ;;
-          absent) [[ "$candidate_status" != "completed" ]] || continue ;;
           failure|cancelled|timed_out|action_required|startup_failure)
             echo "Producer $source_job in run $candidate_id ended with $producer_state" >&2
+            if [[ "$check_producer" == true ]]; then exit 42; fi
             exit 1 ;;
+        esac
+        # A probe only considers the newest matching run, including a queued rerun.
+        if [[ "$check_producer" == true ]]; then exit 0; fi
+        case "$producer_state" in
+          skipped) continue ;;
+          absent) [[ "$candidate_status" != "completed" ]] || continue ;;
         esac
       fi
       run_id="$candidate_id"
       source_run_status="$candidate_status"
       break
     done <<<"$source_run"
+    if [[ "$check_producer" == true ]]; then exit 0; fi
   elif [[ -n "$source_job" ]]; then
     producer_state="$(producer_state_for "$run_id")"
     case "$producer_state" in
