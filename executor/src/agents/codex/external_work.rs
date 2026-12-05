@@ -27,12 +27,6 @@ pub(super) fn applies(request: &ExecutionRequest) -> bool {
     external_work_kind(request).is_some()
 }
 
-fn is_stand_in_issue(request: &ExecutionRequest) -> bool {
-    request.extra.get("origin").is_some_and(|origin| {
-        origin["type"] == "issue_dispatch" && origin["initiatedBy"] == "stand_in"
-    })
-}
-
 pub(super) fn reviewer(request: &ExecutionRequest) -> &'static str {
     if git_work(request) {
         return "user";
@@ -44,7 +38,7 @@ pub(super) fn reviewer(request: &ExecutionRequest) -> &'static str {
             "user"
         };
     }
-    if is_stand_in_issue(request) || crate::runtime_work::stand_in_requires_confirmation(request) {
+    if crate::runtime_work::stand_in_requires_confirmation(request) {
         "user"
     } else {
         "auto_review"
@@ -412,9 +406,20 @@ mod tests {
                 );
             }
         }
-        for (ask, expected_profile) in
-            [(true, SOURCE_READ_PROFILE), (false, SOURCE_PROJECT_PROFILE)]
-        {
+        for (ask, expected_profile, baseline, expected_reviewer) in [
+            (
+                true,
+                SOURCE_READ_PROFILE,
+                CODEX_READ_ONLY_PERMISSION_PROFILE,
+                "user",
+            ),
+            (
+                false,
+                SOURCE_PROJECT_PROFILE,
+                CODEX_WORKSPACE_PERMISSION_PROFILE,
+                "auto_review",
+            ),
+        ] {
             let request: ExecutionRequest = serde_json::from_value(json!({
                 "origin": {
                     "type": "issue_dispatch", "initiatedBy": "stand_in",
@@ -422,8 +427,20 @@ mod tests {
                 }
             }))
             .unwrap();
-            assert_eq!(profile(&request), Some(expected_profile));
-            assert_eq!(reviewer(&request), "user");
+            let config = permission_config(&request);
+            assert_eq!(config["default_permissions"], expected_profile);
+            assert_eq!(
+                config[&format!("permissions.{expected_profile}.extends")],
+                baseline
+            );
+            assert_eq!(
+                config[&format!("permissions.{expected_profile}.network.enabled")],
+                true
+            );
+            let mut params = Map::new();
+            insert_codex_runtime_permissions(&mut params, &request);
+            assert_eq!(params["permissions"], expected_profile);
+            assert_eq!(params["approvalsReviewer"], expected_reviewer);
             assert!(!codex_auto_approve_commands(&request));
         }
     }
@@ -604,13 +621,13 @@ mod tests {
 
     #[test]
     fn source_permission_catalog_keeps_the_selected_boundary_on_config_reload() {
-        for (kind, ask, network) in [
-            ("connection_work", false, true),
-            ("connection_work", true, true),
-            ("dingtalk_work", false, true),
-            ("dingtalk_work", true, true),
-            ("issue_dispatch", false, true),
-            ("issue_dispatch", true, true),
+        for (kind, ask) in [
+            ("connection_work", false),
+            ("connection_work", true),
+            ("dingtalk_work", false),
+            ("dingtalk_work", true),
+            ("issue_dispatch", false),
+            ("issue_dispatch", true),
         ] {
             let mut request = request(ask);
             request.extra.get_mut("origin").unwrap()["type"] = json!(kind);
@@ -631,7 +648,7 @@ mod tests {
             );
             assert_eq!(
                 catalog[&format!("permissions.{selected}.network.enabled")],
-                network
+                true
             );
             let mut launch = CodexLaunchConfig::default();
             launch.thread_config.extend(catalog);

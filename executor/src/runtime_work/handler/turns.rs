@@ -2222,7 +2222,6 @@ impl RuntimeWorkRpcHandler {
                         completion.settle(command_journal::CommandState::Failed);
                         return;
                     }
-                    handler.ensure_notification_router().await;
                     let (notification_tx, mut notification_rx) =
                         mpsc::unbounded_channel::<CodexNotification>();
                     let mapper_handler = handler.clone();
@@ -2312,12 +2311,14 @@ impl RuntimeWorkRpcHandler {
                             );
                             *route_hook_request.lock().expect("hook request lock") =
                                 Arc::clone(&resolved);
-                            if !route_handler
-                                .record_local_task_thread(&route_local_task_id, &thread_id)
-                                && route_request.extra.get("origin").is_some_and(
-                                    super::super::conversation_sessions::is_stand_in_issue_origin,
-                                )
-                            {
+                            if !route_handler.register_thread_event_route(
+                                &thread_id,
+                                route_local_task_id.clone(),
+                                route_request.clone(),
+                                true,
+                            ) && route_request.extra.get("origin").is_some_and(
+                                super::super::conversation_sessions::is_stand_in_issue_origin,
+                            ) {
                                 return Err(
                                     "Could not bind the Issue task to its native thread".into()
                                 );
@@ -2447,11 +2448,10 @@ impl RuntimeWorkRpcHandler {
                                 event_request.extra.remove("clientUserMessageId");
                                 event_request.extra.remove("runtime_generated_user_message");
                             }
-                            active_turn_handler.register_thread_event_route(
+                            active_turn_handler.update_thread_event_route_request(
                                 &thread_id,
-                                active_turn_local_task_id.clone(),
+                                &active_turn_local_task_id,
                                 event_request.clone(),
-                                true,
                             );
                             active_turn_handler.emit_task_response(
                                 "response.created",
@@ -2492,6 +2492,7 @@ impl RuntimeWorkRpcHandler {
                         });
                     let mut result = async {
                         let _ = execution_context?;
+                        handler.try_ensure_notification_router().await?;
                         let mut request = request.clone();
                         handler.recall_stand_in_context(&mut request).await;
                         handler
@@ -2522,7 +2523,7 @@ impl RuntimeWorkRpcHandler {
                                 resume_goal_only,
                             )
                             .await?;
-                        crate::agents::CodexTurnConnection::Shared(&handler.codex_app_server)
+                        crate::agents::CodexTurnConnection::Routed(&handler.codex_app_server)
                             .run(
                                 request.clone(),
                                 CodexAppServerTurnOptions {

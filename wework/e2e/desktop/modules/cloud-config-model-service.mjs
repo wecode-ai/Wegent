@@ -166,7 +166,7 @@ export function createCloudConfigModelService({ readUsage } = {}) {
       appEnvironment.WEWORK_E2E_SEED_LOCAL_MODELS = 'false'
       delete appEnvironment.OPENAI_API_KEY
       const configPath = join(home, 'config.toml')
-      const config = await readFile(configPath, 'utf8')
+      const config = (await readFile(configPath, 'utf8')).replace(/^chatgpt_base_url = .*\n/m, '')
       await writeFile(
         configPath,
         `openai_base_url = "${control.url}/backend-api/codex"\nchatgpt_base_url = "http://127.0.0.1:${server.address().port}/backend-api/"\n${config}`

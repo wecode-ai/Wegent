@@ -272,6 +272,15 @@ speedup from a new CI run.
   response and call `gate.resolve()` once the scenario observes the expected
   state. Call `gates.cleanup()` during teardown to release all pending responses.
 
+- The shared Codex configuration routes ChatGPT backend requests to a loopback
+  fault endpoint. The endpoint leaves the response pending until Codex times
+  out or cancels. The desktop E2E HTTP diagnostics record the request path and
+  abort time. Model inference continues through the existing model fixture.
+- Subscription, cloud configuration, and proxy isolation scenarios can specify
+  their own ChatGPT backend or blocking proxy to verify the real protocol.
+  Local real-model mode uses its real model configuration. Fault injection
+  covers the HTTP response deadline for configured Codex ChatGPT backend calls.
+
 #### Waiting for observable state
 
 - For UI visibility, actionability, or a refreshed view, use the desktop
