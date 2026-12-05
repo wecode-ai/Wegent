@@ -1,4 +1,4 @@
-import { findLayoutResizingHost, onLayoutResizingSettled } from '../layoutResizing'
+import { getSelfLayoutResizingHost, onLayoutResizingSettled } from '../layoutResizing'
 
 // Diagram viewers need time to render asynchronously before entering the viewport.
 export const DIAGRAM_PRE_RENDER_DISTANCE = 1_600
@@ -34,7 +34,7 @@ export function observeMarkdownViewport(
   updateMargin()
   if (fixedDistance !== undefined) return () => observer.disconnect()
   const onResize = () => {
-    const resizingHost = findLayoutResizingHost(root)
+    const resizingHost = getSelfLayoutResizingHost(root)
     if (resizingHost) {
       if (!cancelSettle) {
         cancelSettle = onLayoutResizingSettled(

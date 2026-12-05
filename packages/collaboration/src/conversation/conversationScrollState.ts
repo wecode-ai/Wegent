@@ -33,7 +33,7 @@ import {
   CONVERSATION_SCROLL_WRITE_SOURCE,
   recordConversationScrollWrite,
 } from './conversationScrollWrite'
-import { findLayoutResizingHost, onLayoutResizingSettled } from '../layoutResizing'
+import { getSelfLayoutResizingHost, onLayoutResizingSettled } from '../layoutResizing'
 import {
   requestSafeAnimationFrame,
   cancelSafeAnimationFrame,
@@ -439,7 +439,7 @@ export function createConversationScrollState(
     let contentWidth = content.clientWidth
     const observer = new ResizeObserver(() => {
       if (layoutObserver !== observer) return
-      const resizingHost = findLayoutResizingHost(viewport)
+      const resizingHost = getSelfLayoutResizingHost(viewport)
       if (resizingHost) {
         scheduleLayoutResizeSettle(resizingHost)
         if (state.mode === 'follow') queueContentLayoutChange()
@@ -739,7 +739,7 @@ export function createConversationScrollState(
       save()
       pointerStepObserved = true
     } else {
-      const resizingHost = findLayoutResizingHost(viewport)
+      const resizingHost = getSelfLayoutResizingHost(viewport)
       if (resizingHost) {
         scheduleLayoutResizeSettle(resizingHost)
         if (state.mode === 'follow' && nativeFollow === null) queueContentLayoutChange()
@@ -757,7 +757,7 @@ export function createConversationScrollState(
     const viewport = scrollRef.current
     if (!viewport) return
     if (state.mode === 'drag') return
-    if (!inputActive && findLayoutResizingHost(viewport)) {
+    if (!inputActive && getSelfLayoutResizingHost(viewport)) {
       scheduleLayoutResizeSettle(viewport)
       return
     }

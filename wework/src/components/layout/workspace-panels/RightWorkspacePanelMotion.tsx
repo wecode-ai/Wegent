@@ -1,4 +1,4 @@
-import { useCallback, type ReactNode } from 'react'
+import { useCallback, useMemo, type ReactNode } from 'react'
 import { cn } from '@/lib/utils'
 import {
   RIGHT_PANEL_FLOW_TRANSITION_CLASS,
@@ -67,11 +67,12 @@ export function RightWorkspacePanelMotion({
       ? '0px'
       : useMotionVar
         ? envFlowRatio > 0
-          ? `calc(${closedFlowWidth} - var(--right-panel-w) * ${envFlowRatio})`
+          ? `max(0px, calc(${closedFlowWidth} - var(--right-panel-w) * ${envFlowRatio}))`
           : `max(0px, calc(${closedFlowWidth} - var(--right-panel-w)))`
         : visualOpen
           ? '0px'
           : closedFlowWidth
+  const panelMotionState = useMemo(() => ({ open, slideOpen: visualOpen }), [open, visualOpen])
 
   const bindShell = useCallback(
     (element: HTMLDivElement | null) => {
@@ -169,6 +170,7 @@ export function RightWorkspacePanelMotion({
         id="right-workspace-panel-shell"
         data-testid="right-workspace-panel-shell"
         data-panel-present={present}
+        data-panel-settled={settled}
         className={cn(
           'z-popover flex h-full min-h-0 min-w-0 shrink-0 overflow-hidden',
           expanded ? 'absolute inset-y-0 right-0' : 'relative',
@@ -189,7 +191,7 @@ export function RightWorkspacePanelMotion({
           className="flex h-full min-w-0 shrink-0 overflow-hidden [contain:style]"
           style={{ width: contentWidth }}
         >
-          <RightWorkspacePanelOpenContext.Provider value={visualOpen}>
+          <RightWorkspacePanelOpenContext.Provider value={panelMotionState}>
             {children}
           </RightWorkspacePanelOpenContext.Provider>
         </div>

@@ -28,7 +28,11 @@ import {
   isConversationDiagnosticsEnabled,
   recordConversationDiagnostic,
 } from '../conversation/conversationDiagnostics'
-import { findLayoutResizingHost, onLayoutResizingSettled } from '../layoutResizing'
+import {
+  findLayoutResizingHost,
+  getSelfLayoutResizingHost,
+  onLayoutResizingSettled,
+} from '../layoutResizing'
 
 interface ChunkLayout {
   content: string
@@ -325,7 +329,7 @@ export function WindowedMarkdownChunk({
     const dispose = observeMarkdownViewport(root, chunk, fixedDistance, entries => {
       const entry = entries[0]
       if (!entry) return
-      const resizingHost = findLayoutResizingHost(root ?? chunk)
+      const resizingHost = root ? getSelfLayoutResizingHost(root) : findLayoutResizingHost(chunk)
       if (resizingHost) {
         if (!cancelSettle) {
           cancelSettle = onLayoutResizingSettled(
@@ -375,7 +379,7 @@ export function WindowedMarkdownChunk({
       }
     }
     const observer = new ResizeObserver(() => {
-      const resizingHost = findLayoutResizingHost(root ?? chunk)
+      const resizingHost = root ? getSelfLayoutResizingHost(root) : findLayoutResizingHost(chunk)
       if (resizingHost) {
         if (!cancelSettle) {
           cancelSettle = onLayoutResizingSettled(

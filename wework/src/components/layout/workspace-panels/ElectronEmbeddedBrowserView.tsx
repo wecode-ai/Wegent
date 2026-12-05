@@ -34,11 +34,18 @@ export function ElectronEmbeddedBrowserView({
   cursorScale = 1,
 }: ElectronEmbeddedBrowserViewProps) {
   const [port] = useState(createElectronEmbeddedBrowserViewPort)
-  const panelOpen = useContext(RightWorkspacePanelOpenContext)
+  const { open: panelOpen, slideOpen: panelSlideOpen } = useContext(RightWorkspacePanelOpenContext)
   const cursorOverlayHost = useSyncExternalStore(port.subscribe, port.getSnapshot)
   const bindPlaceholder = (element: HTMLDivElement | null) => {
     if (!element) return
-    return port.bind(element, { active, interactionBlocked, label, transferFromLabel, panelOpen })
+    return port.bind(element, {
+      active,
+      interactionBlocked,
+      label,
+      transferFromLabel,
+      panelOpen,
+      panelSlideOpen,
+    })
   }
   useWindowEvent('resize', port.measure)
   useWindowEvent('scroll', port.measure, { capture: true })

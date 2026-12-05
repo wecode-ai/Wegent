@@ -170,7 +170,7 @@ export function createDesktopWorkbenchPaneChrome(
   const panelChromeActions = (
     <WorkspacePanelToggles
       rightPanelOpen={rightPanelOpen}
-      showRightPanelExpand={rightPanelOpen && rightPanelSettled}
+      showRightPanelExpand={rightPanelOpen}
       rightPanelExpanded={rightPanelExpanded}
       bottomPanelOpen={bottomPanelOpen}
       onToggleRightPanel={toggleRightPanel}
@@ -405,7 +405,7 @@ export function createDesktopWorkbenchPaneChrome(
           className="shrink-0"
           style={{
             width: rightPanelTargetPx
-              ? `max(${rightTitlebarActionsWidth}, var(--right-panel-w))`
+              ? `max(${rightPanelSettled ? rightTitlebarActionsWidth : '5rem'}, var(--right-panel-w))`
               : rightPanelPresent
                 ? `calc(${rightPanelTabBarWidth} + ${rightTitlebarActionsWidth})`
                 : rightTitlebarActionsWidth,

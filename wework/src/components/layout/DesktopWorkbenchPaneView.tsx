@@ -333,6 +333,7 @@ export function DesktopWorkbenchPaneView({
           <DesktopWorkbenchConversationView model={model} />
         </div>
         <div
+          data-testid="right-workspace-panel-motion-host"
           data-right-panel-motion-host={rightPanelTargetPx ? 'true' : undefined}
           className={cn(
             rightPanelTargetPx
@@ -356,7 +357,8 @@ export function DesktopWorkbenchPaneView({
             data-testid="environment-info-panel-container"
             data-docked={environmentInfoDocked}
             className={cn(
-              'absolute inset-y-0 right-0 flex w-0 flex-col overflow-hidden transition-none',
+              'absolute inset-y-0 flex w-0 flex-col overflow-hidden transition-none',
+              environmentInfoPanelExpanded && rightPanelTargetPx ? 'right-full' : 'right-0',
               environmentInfoPanelExpanded
                 ? 'z-popover w-[320px] overflow-visible'
                 : environmentInfoPanelVisible
@@ -365,15 +367,20 @@ export function DesktopWorkbenchPaneView({
               showPageTopBar && 'pt-11'
             )}
             style={
-              environmentInfoPanelVisible && !environmentInfoPanelExpanded && rightPanelTargetPx
-                ? {
-                    transform:
-                      rightPanelEnvSlideRatio > 0
-                        ? `translateX(calc(var(--right-panel-w) * -${rightPanelEnvSlideRatio}))`
-                        : undefined,
-                    opacity: 'calc(1 - var(--right-panel-p))',
-                  }
-                : undefined
+              environmentInfoPanelExpanded &&
+              !rightPanelTargetPx &&
+              rightPanelPresent &&
+              !rightPanelLayoutExpanded
+                ? { right: rightPanelShellWidth }
+                : environmentInfoPanelVisible && !environmentInfoPanelExpanded && rightPanelTargetPx
+                  ? {
+                      transform:
+                        rightPanelEnvSlideRatio > 0
+                          ? `translateX(calc(var(--right-panel-w) * -${rightPanelEnvSlideRatio}))`
+                          : undefined,
+                      opacity: 'calc(1 - var(--right-panel-p))',
+                    }
+                  : undefined
             }
           >
             <div ref={setEnvironmentInfoPanelRef} className="flex min-h-0 max-h-full flex-col" />

@@ -9,10 +9,18 @@ interface HostWatcher {
 
 const hostWatchers = new WeakMap<HTMLElement, HostWatcher>()
 
+/** Return `element` itself when it is an active layout-resizing host (O(1), no ancestor walk). */
+export function getSelfLayoutResizingHost(element: Element | null | undefined): HTMLElement | null {
+  return element instanceof HTMLElement && element.dataset.layoutResizing === 'true'
+    ? element
+    : null
+}
+
 /** Return the active layout-resizing host ancestor, if any. */
 export function findLayoutResizingHost(element: Element | null | undefined): HTMLElement | null {
   if (!element) return null
-  if (element instanceof HTMLElement && element.dataset.layoutResizing === 'true') return element
+  const self = getSelfLayoutResizingHost(element)
+  if (self) return self
   return element.closest<HTMLElement>('[data-layout-resizing="true"]')
 }
 
@@ -51,8 +59,8 @@ export function onLayoutResizingSettled(
     }
   }
 
-  if (!watcher.observer && typeof MutationObserver !== 'undefined') {
-    const activeWatcher = watcher
+  const ensureObserver = (activeWatcher: HostWatcher) => {
+    if (activeWatcher.observer || typeof MutationObserver === 'undefined') return
     const observer = new MutationObserver(() => {
       if (host.dataset.layoutResizing === 'true') return
       observer.disconnect()
@@ -65,7 +73,11 @@ export function onLayoutResizingSettled(
       if (activeWatcher.staggered.size > 0) {
         const runStaggered = () => {
           activeWatcher.staggerFrame = null
-          if (host.dataset.layoutResizing === 'true') return
+          if (host.dataset.layoutResizing === 'true') {
+            if (activeWatcher.staggered.size > 0) ensureObserver(activeWatcher)
+            else cleanupIfEmpty(activeWatcher)
+            return
+          }
           const staggeredCallbacks = Array.from(activeWatcher.staggered)
           activeWatcher.staggered.clear()
           for (const fn of staggeredCallbacks) fn()
@@ -89,6 +101,8 @@ export function onLayoutResizingSettled(
       attributeFilter: ['data-layout-resizing'],
     })
   }
+
+  ensureObserver(watcher)
 
   return () => {
     const current = hostWatchers.get(host)

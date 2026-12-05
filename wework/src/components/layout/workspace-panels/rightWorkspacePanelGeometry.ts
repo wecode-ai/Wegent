@@ -29,22 +29,36 @@ export function mirrorPanelSlide(
   target: HTMLElement,
   transition: CSSTransition,
   keyframes?: Keyframe[],
-  fill: FillMode = 'backwards'
+  fill: FillMode = 'backwards',
+  shareStartTime = true
 ) {
   const effect = transition.effect
   if (typeof KeyframeEffect === 'undefined' || !(effect instanceof KeyframeEffect)) return null
-  const animation = target.animate(keyframes ?? effect.getKeyframes(), {
-    ...effect.getTiming(),
-    fill,
-  })
+  const baseTiming = effect.getTiming()
+  const timing = { ...baseTiming, fill }
+  if (!shareStartTime) {
+    const duration = typeof baseTiming.duration === 'number' ? baseTiming.duration : 0
+    const elapsed =
+      typeof transition.currentTime === 'number' && Number.isFinite(transition.currentTime)
+        ? Math.max(0, transition.currentTime)
+        : 0
+    timing.duration = Math.max(0, duration - elapsed)
+    timing.delay = 0
+  }
+  const animation = target.animate(keyframes ?? effect.getKeyframes(), timing)
   let current = true
   const align = () => {
-    if (current && animation.playState !== 'idle' && transition.startTime !== null) {
+    if (
+      shareStartTime &&
+      current &&
+      animation.playState !== 'idle' &&
+      transition.startTime !== null
+    ) {
       animation.startTime = transition.startTime
     }
   }
   align()
-  void transition.ready.then(align, () => {})
+  if (shareStartTime) void transition.ready.then(align, () => {})
   return {
     animation,
     cancel() {

@@ -2,12 +2,10 @@ import {
   createContext,
   useCallback,
   useContext,
-  useLayoutEffect,
-  useRef,
   type RefObject,
 } from 'react'
 import { flushSync } from 'react-dom'
-import { useDOMEvent, useWindowEvent } from '../dom-events'
+import { useDOMEvent, useLayoutResizingSettle, useWindowEvent } from '../dom-events'
 import {
   isConversationDiagnosticsEnabled,
   recordConversationDiagnostic,
@@ -100,14 +98,6 @@ export function useMarkdownWindowingScope(): MarkdownWindowingScope | null {
 }
 
 export function useMarkdownWindowingViewport(scope: MarkdownWindowingScope) {
-  const settleObserverRef = useRef<MutationObserver | null>(null)
-  useLayoutEffect(
-    () => () => {
-      settleObserverRef.current?.disconnect()
-      settleObserverRef.current = null
-    },
-    []
-  )
   const flushVisibleMarkdown = useCallback(() => {
     const startedAt = isConversationDiagnosticsEnabled() ? performance.now() : null
     const renders = scope.getViewportRenders()
@@ -120,28 +110,18 @@ export function useMarkdownWindowingViewport(scope: MarkdownWindowingScope) {
         renderedCount: renders.length,
       })
   }, [scope])
+  const scheduleResizeSettle = useLayoutResizingSettle(flushVisibleMarkdown)
   const renderScrolledMarkdown = useCallback(
     (event: Event) => {
       const scroller = scope.scrollElementRef?.current
       if (!scroller || event.target !== scroller) return
       if (scroller.dataset.layoutResizing === 'true') {
-        if (settleObserverRef.current || typeof MutationObserver === 'undefined') return
-        const observer = new MutationObserver(() => {
-          if (scroller.dataset.layoutResizing === 'true') return
-          observer.disconnect()
-          if (settleObserverRef.current === observer) settleObserverRef.current = null
-          flushVisibleMarkdown()
-        })
-        settleObserverRef.current = observer
-        observer.observe(scroller, {
-          attributes: true,
-          attributeFilter: ['data-layout-resizing'],
-        })
+        scheduleResizeSettle(scroller)
         return
       }
       flushVisibleMarkdown()
     },
-    [flushVisibleMarkdown, scope]
+    [flushVisibleMarkdown, scheduleResizeSettle, scope]
   )
   useWindowEvent('scroll', renderScrolledMarkdown, { capture: true, passive: true })
   // The SDK updates drag position before Chromium delivers the native scroll event.

@@ -219,7 +219,13 @@ export function useDesktopPaneLayout({
     !paneVisible ||
     !workbenchVisible ||
     (rightPanelOpen ? rightPanelExpanded : lastOpenPanelExpanded)
+  const needsReducedMotionCheck =
+    !rightPanelTransitionDisabled &&
+    (rightPanelMotion.open !== rightPanelOpen ||
+      !rightPanelMotion.settled ||
+      rightPanelMotion.slideOpen !== rightPanelOpen)
   const prefersReducedMotion =
+    needsReducedMotionCheck &&
     typeof window !== 'undefined' &&
     Boolean(window.matchMedia?.('(prefers-reduced-motion: reduce)').matches)
   const rightPanelInstant = rightPanelTransitionDisabled || prefersReducedMotion
@@ -294,10 +300,9 @@ export function useDesktopPaneLayout({
       : 0
   const rightPanelClosedFlowWidth = dockedEnvFlowPx > 0 ? `${dockedEnvFlowPx}px` : '0px'
   const rightPanelEnvFlowRatio =
-    dockedEnvFlowPx > 0 && rightPanelTargetPx && rightPanelTargetPx > dockedEnvFlowPx
-      ? dockedEnvFlowPx / rightPanelTargetPx
-      : 0
-  const rightPanelEnvSlideRatio = rightPanelEnvFlowRatio > 0 ? 1 - rightPanelEnvFlowRatio : 0
+    dockedEnvFlowPx > 0 && rightPanelTargetPx ? dockedEnvFlowPx / rightPanelTargetPx : 0
+  const rightPanelEnvSlideRatio =
+    rightPanelEnvFlowRatio > 0 ? Math.max(0, 1 - rightPanelEnvFlowRatio) : 0
   const setEnvironmentInfoOpen = useCallback(
     (open: boolean) => {
       if (environmentInfoDocked) {
@@ -329,13 +334,24 @@ export function useDesktopPaneLayout({
     ? '100%'
     : rightPanelTargetPx
       ? `${rightPanelTargetPx}px`
-      : rightPanelWidth
-  const rightTitlebarActionsWidth = rightPanelOpen && rightPanelSettled ? '7rem' : '5rem'
+      : '100%'
+  const rightTitlebarActionsWidth = rightPanelOpen ? '7rem' : '5rem'
   const rightPanelTabBarWidth = `calc(${rightPanelWidth} - 7rem)`
   const temporaryChatExpanded =
     temporaryChatAvailable && rightPanelExpanded && rightPanelView.startsWith('chat:')
   const shouldRenderRightPanel = rightPanelPresent || effectiveRightPanelTabs.length > 0
-  const chatContentResizing = sidebarResizing || rightSplitResizing || rightPanelMotionActive
+  // Lock the scroller viewport to its settled open width while the panel slides so the
+  // conversation commits its width atomically without intermediate reflows or scroll drift.
+  const chatViewportLockedWidth =
+    rightPanelPresent &&
+    !rightPanelLayoutExpanded &&
+    !rightPanelSettled &&
+    rightPanelTargetPx !== null &&
+    rightPanelTargetPx >= dockedEnvFlowPx &&
+    workbenchContentWidth > rightPanelTargetPx
+      ? workbenchContentWidth - rightPanelTargetPx
+      : null
+  const chatContentResizing = sidebarResizing || rightSplitResizing
   return {
     rightWorkspacePanelRef,
     isDesktop,
@@ -362,6 +378,7 @@ export function useDesktopPaneLayout({
     finishRightPanelExit,
     chatColumnWidth,
     chatColumnMaxWidth,
+    chatViewportLockedWidth,
     environmentInfoDocked,
     environmentInfoDockActive,
     environmentInfoDockOpen,

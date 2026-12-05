@@ -19,6 +19,7 @@ interface TaskDetailScrollAreaProps {
   scrollbarRef: RefObject<HTMLDivElement | null>
   showPageTopBar: boolean
   viewportRef: RefObject<HTMLDivElement | null>
+  viewportWidth?: number | null
 }
 
 export function TaskDetailScrollArea({
@@ -32,9 +33,11 @@ export function TaskDetailScrollArea({
   scrollbarRef,
   showPageTopBar,
   viewportRef,
+  viewportWidth = null,
 }: TaskDetailScrollAreaProps) {
   const viewportId = useId()
   const { t } = useTranslation('common')
+  const lockViewportWidth = hasConversation && viewportWidth !== null && viewportWidth > 0
   return (
     <ScrollArea
       type="auto"
@@ -50,9 +53,14 @@ export function TaskDetailScrollArea({
         data-layout-resizing={layoutResizing ? 'true' : undefined}
         tabIndex={hasConversation ? 0 : undefined}
         data-embedded-browser-label={defaultEmbeddedBrowserLabel}
-        style={{ overflowX: 'hidden', overflowY: hasConversation ? 'auto' : 'hidden' }}
+        style={{
+          overflowX: 'hidden',
+          overflowY: hasConversation ? 'auto' : 'hidden',
+          ...(lockViewportWidth ? { width: `${viewportWidth}px`, maxWidth: '100%' } : undefined),
+        }}
         className={cn(
-          'relative flex h-full min-w-0 flex-1 scrollbar-none [overflow-anchor:none]',
+          'relative flex h-full min-h-0 scrollbar-none [overflow-anchor:none]',
+          lockViewportWidth ? 'mx-auto shrink-0' : 'min-w-0 flex-1',
           hasConversation && 'flex-col',
           showPageTopBar && 'pt-11'
         )}

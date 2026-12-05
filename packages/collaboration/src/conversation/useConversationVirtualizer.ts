@@ -21,6 +21,7 @@ import {
   recordConversationScrollWrite,
   SCROLLBAR_DRAG_POSITION_EVENT,
 } from './conversationScrollWrite'
+import { onLayoutResizingSettled } from '../layoutResizing'
 
 export type ConversationVirtualizer = Virtualizer<HTMLDivElement, HTMLElement>
 
@@ -61,6 +62,14 @@ export function useConversationVirtualizer({
     () => EMPTY_MEASUREMENTS
   )
   const readOffsetRef = useRef<((offset: number) => void) | null>(null)
+  const cancelRowMeasureSettleRef = useRef<(() => void) | null>(null)
+  useLayoutEffect(
+    () => () => {
+      cancelRowMeasureSettleRef.current?.()
+      cancelRowMeasureSettleRef.current = null
+    },
+    []
+  )
   // A hidden pane has no scroll range and cannot establish an initial offset.
   const enabled = options.enabled && viewportReady
   // eslint-disable-next-line react-hooks/incompatible-library
@@ -79,7 +88,15 @@ export function useConversationVirtualizer({
       if (viewport?.dataset.layoutResizing === 'true') {
         const index = Number(element.dataset.index)
         const cached = instance.measurementsCache[index]?.size
-        if (cached !== undefined) return cached
+        if (cached !== undefined) {
+          if (!cancelRowMeasureSettleRef.current) {
+            cancelRowMeasureSettleRef.current = onLayoutResizingSettled(viewport, () => {
+              cancelRowMeasureSettleRef.current = null
+              instance.measure()
+            })
+          }
+          return cached
+        }
       }
       // External scroll writes can precede native event delivery and row measurements.
       if (viewport && viewport.scrollTop !== instance.scrollOffset)
@@ -88,27 +105,21 @@ export function useConversationVirtualizer({
     },
     observeElementRect: (instance, callback) => {
       const element = instance.scrollElement
-      let settleObserver: MutationObserver | null = null
+      let cancelSettle: (() => void) | null = null
       let pendingRect: { width: number; height: number } | null = null
       const dispose = observeElementRect(instance, rect => {
         if (element?.dataset.layoutResizing === 'true') {
           pendingRect = rect
-          if (!settleObserver && typeof MutationObserver !== 'undefined') {
-            const observer = new MutationObserver(() => {
-              if (element.dataset.layoutResizing === 'true') return
-              observer.disconnect()
-              if (settleObserver === observer) settleObserver = null
+          if (!cancelSettle) {
+            cancelSettle = onLayoutResizingSettled(element, () => {
+              cancelSettle = null
               const next = pendingRect ?? {
                 width: element.clientWidth,
                 height: element.clientHeight,
               }
               pendingRect = null
               callback(next)
-            })
-            settleObserver = observer
-            observer.observe(element, {
-              attributes: true,
-              attributeFilter: ['data-layout-resizing'],
+              instance.measure()
             })
           }
           return
@@ -117,8 +128,8 @@ export function useConversationVirtualizer({
         callback(rect)
       })
       return () => {
-        settleObserver?.disconnect()
-        settleObserver = null
+        cancelSettle?.()
+        cancelSettle = null
         pendingRect = null
         dispose?.()
       }

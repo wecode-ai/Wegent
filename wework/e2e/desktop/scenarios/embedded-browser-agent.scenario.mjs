@@ -394,13 +394,14 @@ async function verifyRetainedBrowserPanelToggle(control, fixtureUrl) {
     { value: 'data-embedded-browser-label', visible: true }
   )
   const host = `[data-wework-browser-webview="${label}"]`
+  const motionHost = `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="right-workspace-panel-motion-host"]`
   const motion = `${shell} [data-testid="right-workspace-panel-motion"]`
   const nativeMotion = `[data-wework-browser-motion="${label}"]`
 
   await control.command('setReducedMotion', 'body', { value: 'no-preference' })
   try {
     await control.command('startElementMetricsSampling', 'body', {
-      target: [shell, motion, nativeMotion, host].join(', '),
+      target: [motionHost, shell, motion, nativeMotion, host].join(', '),
       value: String(4 * timeoutMs),
     })
     let sample
@@ -411,12 +412,7 @@ async function verifyRetainedBrowserPanelToggle(control, fixtureUrl) {
       await control.command('nativePress', ACTIVE_COMPOSER_SELECTOR, { key })
       await control.command('waitFor', `${shell}[aria-hidden="false"]`, { timeoutMs })
       await control.command('waitFor', host, { visible: true, timeoutMs })
-      await waitForValue(
-        () => control.command('getStyle', shell, { value: 'transition-property' }),
-        value => value === 'none',
-        'The DOM and native browser slides did not finish',
-        timeoutMs
-      )
+      await control.command('waitFor', `${shell}[data-panel-settled="true"]`, { timeoutMs })
     } finally {
       sample = JSON.parse(await control.command('stopElementMetricsSampling', 'body'))
     }
@@ -425,6 +421,9 @@ async function verifyRetainedBrowserPanelToggle(control, fixtureUrl) {
     let openingMotion = false
     let initialHost
     for (const frame of sample.frames) {
+      const hostMotion = frame.elements.find(
+        element => element.testId === 'right-workspace-panel-motion-host'
+      )
       const panel = frame.elements.find(element => element.testId === 'right-workspace-panel-shell')
       const track = frame.elements.find(
         element => element.testId === 'right-workspace-panel-motion'
@@ -445,10 +444,13 @@ async function verifyRetainedBrowserPanelToggle(control, fixtureUrl) {
         Math.abs(guest.width - initialHost.width) <= 1,
         'The native browser must keep its viewport width'
       )
+      const slideAnimations = hostMotion?.animations.length
+        ? hostMotion.animations
+        : panel.animations
       if (
         panel.width > 1 &&
         panel.width < track.width - 1 &&
-        panel.animations.some(animation => animation.state === 'running')
+        slideAnimations.some(animation => animation.state === 'running')
       ) {
         assert.ok(
           Math.abs(native.left - panel.left) <= 2,
@@ -475,12 +477,7 @@ async function verifyRetainedBrowserPanelToggle(control, fixtureUrl) {
     await control.command('nativePress', ACTIVE_COMPOSER_SELECTOR, { key: sidePanelKey })
     await control.command('waitFor', `${shell}[aria-hidden="false"]`, { timeoutMs })
     await control.command('waitFor', host, { visible: true, timeoutMs })
-    await waitForValue(
-      () => control.command('getStyle', motion, { value: 'transform' }),
-      value => value === 'none',
-      'The reversed browser panel transition did not settle',
-      timeoutMs
-    )
+    await control.command('waitFor', `${shell}[data-panel-settled="true"]`, { timeoutMs })
   } finally {
     await control.command('setReducedMotion', 'body', { value: 'system' })
   }

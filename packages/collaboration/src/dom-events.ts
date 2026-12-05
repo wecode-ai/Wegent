@@ -20,8 +20,34 @@ import { observeReadableScrollRequest, type ReadableScrollMemory } from './reada
 import { focusEditorTarget, type EditorFocusTarget, type EditorFocusGuard } from './editorFocus'
 import { isolateModalBackground } from './controls/dialogAccessibility'
 import { isImeComposingEvent } from '@wegent/chat-core/ime'
+import { onLayoutResizingSettled } from './layoutResizing'
 export { focusEditorTarget } from './editorFocus'
 export type { EditorFocusTarget, EditorFocusGuard } from './editorFocus'
+
+/** Schedule a one-shot callback when a host clears `data-layout-resizing="true"`, retargeting safely to the latest callback. */
+export function useLayoutResizingSettle(onSettle: () => void) {
+  const latestOnSettle = useRef(onSettle)
+  const pendingRef = useRef<{ host: HTMLElement; cancel: () => void } | null>(null)
+  useLayoutEffect(() => {
+    latestOnSettle.current = onSettle
+  }, [onSettle])
+  useLayoutEffect(
+    () => () => {
+      pendingRef.current?.cancel()
+      pendingRef.current = null
+    },
+    []
+  )
+  return useCallback((host: HTMLElement) => {
+    if (pendingRef.current?.host === host) return
+    pendingRef.current?.cancel()
+    const cancel = onLayoutResizingSettled(host, () => {
+      if (pendingRef.current?.cancel === cancel) pendingRef.current = null
+      latestOnSettle.current()
+    })
+    pendingRef.current = { host, cancel }
+  }, [])
+}
 
 /** Keep a document-level style flag for the lifetime of each mounted owner. */
 export function createBodyFlagRef(attribute: string) {
@@ -736,31 +762,18 @@ function observeElementTypography(
     }
     publish(snapshot, fromResize)
   }
-  let resizeSettleObserver: MutationObserver | null = null
-  let resizeSettleFrame: number | null = null
+  let cancelResizeSettle: (() => void) | null = null
   const watchResizeSettle = (host: HTMLElement) => {
-    if (resizeSettleObserver || typeof MutationObserver === 'undefined') return
-    const observer = new MutationObserver(() => {
-      if (host.dataset.layoutResizing === 'true') return
-      observer.disconnect()
-      if (resizeSettleObserver === observer) resizeSettleObserver = null
-      if (!active) return
-      // Defer typography reconciliation one frame so it does not stack on virtualizer measurement.
-      if (typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function') {
-        if (resizeSettleFrame !== null) window.cancelAnimationFrame(resizeSettleFrame)
-        resizeSettleFrame = window.requestAnimationFrame(() => {
-          resizeSettleFrame = null
-          if (active && host.dataset.layoutResizing !== 'true') update(false)
-        })
-      } else {
-        update(false)
-      }
-    })
-    resizeSettleObserver = observer
-    observer.observe(host, {
-      attributes: true,
-      attributeFilter: ['data-layout-resizing'],
-    })
+    if (cancelResizeSettle) return
+    // Defer typography reconciliation one frame so it does not stack on virtualizer measurement.
+    cancelResizeSettle = onLayoutResizingSettled(
+      host,
+      () => {
+        cancelResizeSettle = null
+        if (active) update(false)
+      },
+      { staggerFrame: true }
+    )
   }
   const resize =
     typeof ResizeObserver === 'undefined'
@@ -818,12 +831,8 @@ function observeElementTypography(
     },
     stop() {
       active = false
-      resizeSettleObserver?.disconnect()
-      resizeSettleObserver = null
-      if (resizeSettleFrame !== null && typeof window !== 'undefined') {
-        window.cancelAnimationFrame(resizeSettleFrame)
-        resizeSettleFrame = null
-      }
+      cancelResizeSettle?.()
+      cancelResizeSettle = null
       resize?.disconnect()
       mutation?.disconnect()
       fonts?.removeEventListener('loadingdone', fontsLoaded)

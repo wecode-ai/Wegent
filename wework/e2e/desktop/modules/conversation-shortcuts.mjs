@@ -7,6 +7,7 @@ const DRAFT = 'Conversation shortcut regression draft'
 
 async function verifyBrowserPanelToggle(control, composerSelector) {
   const workbench = '[data-testid="desktop-workbench-main"][data-active-workbench-pane="true"]'
+  const motionHost = `${workbench} [data-testid="right-workspace-panel-motion-host"]`
   const shell = `${workbench} [data-testid="right-workspace-panel-shell"]`
   const motion = `${shell} [data-testid="right-workspace-panel-motion"]`
   const chatFrame = `${workbench} [data-testid="desktop-workbench-scroll-frame"]`
@@ -30,7 +31,7 @@ async function verifyBrowserPanelToggle(control, composerSelector) {
     await control.command('finishAnimations', 'body')
     assert.equal(await shellWidth(), '0px', 'The hidden panel shell must start collapsed')
     await control.command('startElementMetricsSampling', workbench, {
-      target: [chatFrame, shell, motion].join(', '),
+      target: [chatFrame, motionHost, shell, motion].join(', '),
       value: String(4 * timeoutMs),
     })
     let tabId
@@ -39,12 +40,7 @@ async function verifyBrowserPanelToggle(control, composerSelector) {
       await control.command('nativePress', composerSelector, { key })
       await waitForPanel(true)
       await control.command('waitFor', address, { timeoutMs, visible: true })
-      await waitForValue(
-        () => control.command('getStyle', shell, { value: 'transition-property' }),
-        value => value === 'none',
-        'The panel did not finish opening',
-        timeoutMs
-      )
+      await control.command('waitFor', `${shell}[data-panel-settled="true"]`, { timeoutMs })
       assert.notEqual(await shellWidth(), '0px', 'The opened panel must have non-zero width')
       tabId = await selectedTabId()
       await control.command('nativePress', address, { key })
@@ -76,6 +72,9 @@ async function verifyBrowserPanelToggle(control, composerSelector) {
       const chat = frame.elements.find(
         element => element.testId === 'desktop-workbench-scroll-frame'
       )
+      const host = frame.elements.find(
+        element => element.testId === 'right-workspace-panel-motion-host'
+      )
       const panel = frame.elements.find(element => element.testId === 'right-workspace-panel-shell')
       const track = frame.elements.find(
         element => element.testId === 'right-workspace-panel-motion'
@@ -94,10 +93,11 @@ async function verifyBrowserPanelToggle(control, composerSelector) {
       }
       minOpenChatWidth = Math.min(minOpenChatWidth, chat.width)
       assert.ok(chat.right <= panel.left + 2, 'The moving panel must never cover the conversation')
+      const slideAnimations = host?.animations.length ? host.animations : panel.animations
       if (
         panel.width > 1 &&
         panel.width < track.width - 1 &&
-        panel.animations.some(animation => animation.state === 'running')
+        slideAnimations.some(animation => animation.state === 'running')
       ) {
         if (panel.ariaHidden === 'true') closing = true
         else opening = true
@@ -116,9 +116,14 @@ async function verifyBrowserPanelToggle(control, composerSelector) {
     assert.equal(await selectedTabId(), tabId, 'Reopening must preserve the browser tab')
     assert.equal(Number(await control.command('getElementCount', browserTab, { visible: true })), 1)
     assert.equal(
-      await control.command('getStyle', shell, { value: 'transition-property' }),
+      await control.command('getStyle', motionHost, { value: 'transition-property' }),
       'none',
       'Reduced motion must disable the panel reveal'
+    )
+    assert.equal(
+      await control.command('getAttribute', shell, { value: 'data-panel-settled' }),
+      'true',
+      'Reduced motion must settle the panel immediately'
     )
     assert.notEqual(await shellWidth(), '0px')
     await control.command('nativePress', address, { key: `${PRIMARY}+Alt+B` })
@@ -197,6 +202,23 @@ export async function verifyConversationShortcuts(control, composerSelector, sea
     }),
     'false'
   )
+  const sideChatComposer =
+    '[data-testid="right-workspace-chat-panel"] [data-testid="chat-message-input"]'
+  const sideModelButton =
+    '[data-testid="right-workspace-chat-panel"] [data-testid="model-selector-button"]'
+  await control.command('waitFor', sideChatComposer, { visible: true, timeoutMs: 5_000 })
+  await control.command('nativePress', sideChatComposer, { key: 'Control+Shift+M' })
+  await control.command('waitFor', `${sideModelButton}[aria-expanded="true"]`, { timeoutMs: 5_000 })
+  await control.command('waitFor', pickerFocus, { visible: true, timeoutMs: 5_000 })
+  assert.equal(
+    await control.command('getAttribute', modelButton, { value: 'aria-expanded' }),
+    'false',
+    'The model shortcut must target the focused side composer rather than the main composer'
+  )
+  await control.command('nativePress', pickerFocus, { key: 'Control+Shift+M' })
+  await control.command('waitFor', `${sideModelButton}[aria-expanded="false"]`, {
+    timeoutMs: 5_000,
+  })
   assert.equal(await control.command('getValue', composerSelector), DRAFT)
   await control.command('nativePress', composerSelector, { key: `${PRIMARY}+Alt+B` })
 

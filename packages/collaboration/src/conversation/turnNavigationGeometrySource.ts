@@ -14,7 +14,7 @@ import {
   getScrollViewportBounds,
   getContentPositionForViewportY,
 } from './conversationViewportScroll'
-import { findLayoutResizingHost, onLayoutResizingSettled } from '../layoutResizing'
+import { getSelfLayoutResizingHost, onLayoutResizingSettled } from '../layoutResizing'
 
 /** Anchors, visible markers and pending loads share one committed conversation viewport. */
 export function createTurnNavigationGeometrySource() {
@@ -129,7 +129,7 @@ export function createTurnNavigationGeometrySource() {
     }
     let cancelSettle: (() => void) | null = null
     const handleDeferredViewportChange = (reason: string) => {
-      const resizingHost = findLayoutResizingHost(scroller)
+      const resizingHost = getSelfLayoutResizingHost(scroller)
       if (resizingHost) {
         if (!cancelSettle) {
           cancelSettle = onLayoutResizingSettled(
