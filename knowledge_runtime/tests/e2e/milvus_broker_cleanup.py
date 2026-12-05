@@ -153,6 +153,12 @@ def cleanup_document(request: dict[str, Any], doc_ref: str) -> httpx.Response:
     )
 
 
+def log_since(path: Path, offset: int) -> str:
+    with path.open(encoding="utf-8") as stream:
+        stream.seek(offset)
+        return stream.read()
+
+
 def verify_cleanup(client: MilvusClient, request: dict[str, Any]) -> None:
     knowledge_id = request["knowledge_id"]
     chunks = f"wegent_kb_{knowledge_id}"
@@ -177,9 +183,7 @@ def verify_cleanup(client: MilvusClient, request: dict[str, Any]) -> None:
     assert (
         response.is_success
     ), f"Cleanup after broker rejection failed: {response.text}"
-    with runtime_log.open(encoding="utf-8") as stream:
-        stream.seek(offset)
-        lines = stream.read().splitlines()
+    lines = log_since(runtime_log, offset).splitlines()
     for name in (chunks, parents):
         assert any(
             line.endswith(f"broker limit: collection={name}") for line in lines
@@ -192,8 +196,14 @@ def verify_cleanup(client: MilvusClient, request: dict[str, Any]) -> None:
         count(client, parents, resume) == ROW_COUNT
     ), "Retry fixture is missing parents"
     set_budget(request, 1024 * 1024)
+    offset = runtime_log.stat().st_size
     response = cleanup_document(request, "resume")
-    assert response.status_code >= 500, f"Expected partial cleanup: {response.text}"
+    assert response.status_code == 500 and response.json()["details"] == {
+        "exception_type": "MilvusException"
+    }, f"Expected a failed parent delete after partial cleanup: {response.text}"
+    assert (
+        BROKER_ERROR in log_since(runtime_log, offset).lower()
+    ), "Partial cleanup did not report the expected Kafka size rejection"
     assert count(client, chunks, resume) == 0, "First cleanup did not remove chunks"
     assert count(client, parents, resume) == ROW_COUNT, "First cleanup changed parents"
 

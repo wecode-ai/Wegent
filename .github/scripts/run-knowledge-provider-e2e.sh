@@ -85,10 +85,12 @@ until timeout 8s docker exec "$kafka" /opt/kafka/bin/kafka-topics.sh \
 done
 containers+=("$milvus")
 # Keep RootCoord's fixed Milvus 2.5.4 listener out of the ephemeral port pool.
+# Disable producer compression so Kafka enforces the fixture's measured size.
 docker run -d --name "$milvus" --network "$E2E_DOCKER_NETWORK" --network-alias milvus \
   --sysctl net.ipv4.ip_local_reserved_ports=53100 \
   -e ETCD_ENDPOINTS=etcd:2379 -e MINIO_ADDRESS=minio:9000 \
   -e MQ_TYPE=kafka -e KAFKA_BROKERLIST=kafka:9092 \
+  -e 'kafka.producer.compression.codec=none' \
   -e MINIO_ACCESS_KEY_ID=wegent-e2e -e MINIO_SECRET_ACCESS_KEY=wegent-e2e-secret \
   --health-cmd='curl -f http://localhost:9091/healthz' --health-interval=5s \
   --health-timeout=5s --health-start-period=30s --health-retries=30 \
