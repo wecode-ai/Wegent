@@ -21,7 +21,6 @@ from app.services.cloud_project_visibility import (
     VALID_CLOUD_PROJECT_MEMBER_ROLES,
     collaboration_role,
     project_access_query,
-    workspace_project_ids,
 )
 from app.services.cloud_projects.access import require_cloud_project_role
 from app.services.workspaces.storage import COLLABORATION_WORKSPACE_KIND
@@ -171,9 +170,7 @@ def list_project_responses(
     db: Session, user: User, workspace_id: int | None = None
 ) -> list[CloudProjectResponse]:
     """Batch relationships with constant query count for any project count."""
-    query = project_access_query(db, user.id)
-    if workspace_id is not None:
-        query = query.filter(CloudProject.id.in_(workspace_project_ids(workspace_id)))
+    query = project_access_query(db, user.id, workspace_id=workspace_id)
     rows = query.order_by(CloudProject.updated_at.desc(), CloudProject.id).all()
     contexts = _parent_contexts(db, [str(project.id) for project, _ in rows])
     all_user_roles = _all_user_grant_roles(db, [str(project.id) for project, _ in rows])

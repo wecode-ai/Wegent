@@ -124,14 +124,32 @@ def test_cp03_restricted_mode_uses_existing_metadata_and_survives_v1_update(
     ).allowed
 
 
-def test_cp01_ambiguous_parent_relationships_fail_closed(test_db, scope):
+def test_cp01_ambiguous_parent_relationships_fail_closed(test_client, test_db, scope):
     project = test_db.get(CloudProject, scope["project"]["id"])
+    workspace_id = scope["space"]["id"]
+    other = test_client.post(
+        "/api/v1/workspaces",
+        headers=scope["owner"],
+        json={"name": "Other parent"},
+    )
+    assert other.status_code == 201, other.text
+    other_id = other.json()["id"]
+
+    def listed_projects(parent_id):
+        response = test_client.get(
+            f"/api/v1/workspaces/{parent_id}/projects", headers=scope["owner"]
+        )
+        assert response.status_code == 200, response.text
+        return [item["id"] for item in response.json()["items"]]
+
+    assert listed_projects(workspace_id) == [project.id]
+    assert listed_projects(other_id) == []
     test_db.add(
         ResourceMember.create(
             resource_type="CloudProject",
             resource_id=int(project.id),
             entity_type="workspace",
-            entity_id="999",
+            entity_id=str(other_id),
             role="Owner",
             status="approved",
         )
@@ -140,6 +158,8 @@ def test_cp01_ambiguous_parent_relationships_fail_closed(test_db, scope):
     assert not collaboration_permission_service.check(
         test_db, project.created_by_user_id, "read", project.id
     ).allowed
+    assert listed_projects(workspace_id) == []
+    assert listed_projects(other_id) == []
 
 
 def test_cp07_new_viewer_remains_visible_to_v1_space_queries(

@@ -15,7 +15,7 @@ from sqlalchemy import (
     select,
     union_all,
 )
-from sqlalchemy.orm import Query, Session
+from sqlalchemy.orm import Query, Session, with_expression
 from sqlalchemy.sql import Select
 
 from app.models.cloud_project import CloudProject
@@ -117,7 +117,11 @@ def _inherited_project_grants(user_id: int) -> Select:
 
 
 def project_access_query(
-    db: Session, user_id: int, project_id: int | str | None = None
+    db: Session,
+    user_id: int,
+    project_id: int | str | None = None,
+    *,
+    workspace_id: int | None = None,
 ) -> Query:
     """Creators and public visitors are never implicit administrators."""
     direct = user_memberships(
@@ -167,11 +171,12 @@ def project_access_query(
         .group_by(grants.c.project_id)
         .subquery()
     )
-    return (
+    query = (
         db.query(CloudProject, roles.c.priority)
         .join(roles, CloudProject.id == roles.c.project_id)
         .join(parents, parents.c.project_id == cast(CloudProject.id, Integer))
         .join(Kind, Kind.id == parents.c.workspace_id)
+        .options(with_expression(CloudProject.workspace_id, parents.c.workspace_id))
         .filter(
             CloudProject.status == "active",
             Kind.kind == "CollaborationWorkspace",
@@ -181,6 +186,9 @@ def project_access_query(
             .exists(),
         )
     )
+    if workspace_id is not None:
+        query = query.filter(parents.c.workspace_id == workspace_id)
+    return query
 
 
 def accessible_cloud_projects(db: Session, user_id: int) -> Query[CloudProject]:
