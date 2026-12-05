@@ -331,6 +331,9 @@ export function createDesktopScenario({
       await request('/api/admin/setup-complete', {})
       owner = await request('/api/users/me')
     },
+    setCloudEnvironment(environment) {
+      cloud = environment
+    },
     async handleHttp(request, response, url) {
       if (
         !active ||
@@ -375,6 +378,7 @@ export function createDesktopScenario({
         waitForValue(read, predicate, reason, modelResponseTimeoutMs)
       active = true
       const evidence = [await verifyReply(await localIssue(control, owner, uiTimeoutMs), wait)]
+      assert.equal(acceptedRequests, 1, 'The local Executor must continue exactly once')
       await withProjectChat(cloud, uiTimeoutMs, emit =>
         withCloudRuntimeRequest(cloud, async remoteRequest => {
           const remoteRpc = (method, params) =>
@@ -384,7 +388,7 @@ export function createDesktopScenario({
           )
         })
       )
-      assert.equal(acceptedRequests, 2, 'Exactly one accepted model continuation per real Executor')
+      assert.equal(acceptedRequests, 2, 'The remote Executor must add exactly one continuation')
       await writeFile(
         join(resultDir, 'issue-reply-rejection-evidence.json'),
         JSON.stringify(evidence, null, 2)

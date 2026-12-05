@@ -81,7 +81,27 @@ describe('trayNavigation', () => {
     ).not.toThrow()
   })
 
-  test('uses the notification total for the Dock while keeping unread tray tasks separate', () => {
+  test('waits for the in-flight tray snapshot and sends only the latest update', async () => {
+    const firstWrite = Promise.withResolvers<void>()
+    desktopHostMocks.invoke.mockImplementationOnce(() => firstWrite.promise)
+
+    syncTrayMenuState(EMPTY_TRAY_MENU_TASK_GROUPS, 'en', {
+      title: 'Held snapshot',
+      tooltip: null,
+    })
+    syncNotificationUnreadCount(1)
+    syncNotificationUnreadCount(2)
+    expect(desktopHostMocks.invoke).toHaveBeenCalledTimes(1)
+
+    firstWrite.resolve()
+    await vi.waitFor(() => expect(desktopHostMocks.invoke).toHaveBeenCalledTimes(2))
+    expect(desktopHostMocks.invoke).toHaveBeenLastCalledWith('tray.setState', {
+      state: expect.objectContaining({ unreadCount: 2, usageTitle: 'Held snapshot' }),
+    })
+    syncNotificationUnreadCount(0)
+  })
+
+  test('uses the notification total for the Dock while keeping unread tray tasks separate', async () => {
     syncTrayMenuState({
       ...EMPTY_TRAY_MENU_TASK_GROUPS,
       unreadCount: 1,
@@ -89,12 +109,14 @@ describe('trayNavigation', () => {
     })
     syncNotificationUnreadCount(2)
 
-    expect(desktopHostMocks.invoke).toHaveBeenLastCalledWith('tray.setState', {
-      state: expect.objectContaining({
-        unreadCount: 2,
-        unread: [{ id: 'task:1', title: 'Task', projectName: 'Project' }],
-      }),
-    })
+    await vi.waitFor(() =>
+      expect(desktopHostMocks.invoke).toHaveBeenLastCalledWith('tray.setState', {
+        state: expect.objectContaining({
+          unreadCount: 2,
+          unread: [{ id: 'task:1', title: 'Task', projectName: 'Project' }],
+        }),
+      })
+    )
     syncNotificationUnreadCount(0)
   })
 })
