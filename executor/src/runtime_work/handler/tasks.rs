@@ -501,6 +501,11 @@ impl RuntimeWorkRpcHandler {
     ) -> Result<Value, AppIpcError> {
         self.bind_stand_in_owner_command(&mut payload, matches!(input, TaskStartInput::Activity));
         normalize_user_message_presentation(&mut payload)?;
+        if payload.get("initialMessageSequence").is_some() {
+            if let Some(task) = runtime_task_id(&payload) {
+                payload["taskId"] = json!(task);
+            }
+        }
         let command_gate = (payload.get("commandId").is_some()
             || payload.get("initialMessageSequence").is_some())
         .then(|| runtime_task_id(&payload))
@@ -1036,6 +1041,7 @@ impl RuntimeWorkRpcHandler {
             .await
         {
             self.retain_failed_runtime_task(&local_task_id, &error);
+            self.wake_message_sequence(&local_task_id);
             if !claude {
                 self.forget_runtime_model_config(&local_task_id);
                 self.supervisor_model_configs

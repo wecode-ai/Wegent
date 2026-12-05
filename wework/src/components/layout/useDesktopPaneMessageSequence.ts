@@ -4,6 +4,7 @@ import type {
   RuntimeMessageSequenceSnapshot,
 } from '@/api/runtimeMessageSequence'
 import type { ComposerMessageSequenceTarget } from '@/components/chat/composer/useComposerMessageSequence'
+import { composeImageMarkupMessage } from '@/components/chat/image-preview/imageEdit'
 import { readDroppedFiles } from '@/desktop/droppedFiles'
 import { prepareRuntimeAttachmentsForDevice } from '@/features/workbench/useWorkbenchRuntimeMessaging'
 import type { WorkbenchServices } from '@/features/workbench/workbenchServices'
@@ -29,7 +30,7 @@ export function useDesktopPaneMessageSequence({
   | (ComposerMessageSequenceTarget & {
       queue?: {
         snapshot: RuntimeMessageSequenceSnapshot
-        change: (change: RuntimeMessageSequenceChange) => Promise<void>
+        change: (change: RuntimeMessageSequenceChange, revision?: number) => Promise<void>
       }
     })
   | undefined {
@@ -46,11 +47,11 @@ export function useDesktopPaneMessageSequence({
       task && sequence.snapshot
         ? {
             snapshot: sequence.snapshot,
-            async change(change) {
+            async change(change, revision = sequence.snapshot!.revision) {
               const result = await runtime?.controlRuntimeMessageSequence?.({
                 address: task,
                 action: 'change',
-                revision: sequence.snapshot!.revision,
+                revision,
                 change,
               })
               sequence.refresh()
@@ -79,7 +80,10 @@ export function useDesktopPaneMessageSequence({
             }
             attached = await Promise.all(files.map(file => attachmentApi.uploadAttachment(file)))
           }
-          const attachments = [...(step.attachments ?? []), ...attached]
+          const { content, attachments } = composeImageMarkupMessage(step.content, [
+            ...(step.attachments ?? []),
+            ...attached,
+          ])
           const targetDeviceId = task?.deviceId ?? deviceId
           const transport = targetDeviceId
             ? await prepareRuntimeAttachmentsForDevice(
@@ -90,7 +94,7 @@ export function useDesktopPaneMessageSequence({
                 attachmentApi?.uploadLocalAttachmentToCloud
               )
             : { attachments }
-          return { ...step, ...transport }
+          return { ...step, content, ...transport }
         })
       )
       return { ...batch, steps }

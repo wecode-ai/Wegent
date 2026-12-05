@@ -129,6 +129,7 @@ export interface ProjectChatControls {
   toggleSkill: (skill: SkillRef) => void
   handleFileSelect: (files: File | File[]) => Promise<void>
   removeAttachment: (attachmentId: number) => Promise<void>
+  releaseAttachmentForScope?: (scope: string, attachmentId: number) => void
   dismissAttachmentError?: (filename: string) => void
   listLocalSkills: () => Promise<LocalDeviceSkill[]>
   listLocalApps?: () => Promise<LocalDeviceApp[]>
@@ -494,7 +495,8 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
     listLocalApps: async () => [],
   }
   const planModeActive = controls.selectedModelOptions.collaborationMode === 'plan'
-  const clearSequenceDraft = useStableEvent((scope: string, expected: string) => {
+  const clearSequenceDraft = useStableEvent((scope: string, expected: string, ids: number[]) => {
+    for (const id of ids) controls.releaseAttachmentForScope?.(scope, id)
     if (
       messageSequenceTarget?.scope !== scope ||
       (composerRef.current?.getValue() ?? value) !== expected

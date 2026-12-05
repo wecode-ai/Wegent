@@ -32,7 +32,7 @@ interface SequenceDraft {
   id: string
   open: boolean
   steps: ComposerMessageStep[]
-  source?: { id: string; content: string }
+  source?: { id: string; content: string; attachmentIds: number[] }
 }
 
 function newMessage(content = '', mode: QuickPhraseMode = 'normal'): ComposerMessageStep {
@@ -50,7 +50,7 @@ export function useComposerMessageSequence({
   target?: ComposerMessageSequenceTarget
   disabled: boolean
   readDraft: () => string
-  clearDraft: (scope: string, expected: string) => void
+  clearDraft: (scope: string, expected: string, attachmentIds: number[]) => void
   mode: QuickPhraseMode
   attachments: Attachment[]
 }) {
@@ -83,7 +83,10 @@ export function useComposerMessageSequence({
     }
     const content = readDraft()
     const first = { ...newMessage(content, mode), attachments }
-    const source = content.trim() ? { id: first.id, content } : undefined
+    const source =
+      content.trim() || attachments.length
+        ? { id: first.id, content, attachmentIds: attachments.map(attachment => attachment.id) }
+        : undefined
     setDraft({ scope, id: crypto.randomUUID(), open: true, steps: [first], source })
     setError(null)
   }
@@ -121,8 +124,15 @@ export function useComposerMessageSequence({
       }
       await target.submit(prepared.current)
       prepared.current = null
-      if (next.source && next.steps.some(step => step.id === next.source?.id)) {
-        clearDraft(scope, next.source.content)
+      const source = next.source
+      const sourceStep = source && next.steps.find(step => step.id === source.id)
+      if (source && sourceStep) {
+        const admittedIds = new Set(sourceStep.attachments?.map(attachment => attachment.id))
+        clearDraft(
+          scope,
+          source.content,
+          source.attachmentIds.filter(id => admittedIds.has(id))
+        )
       }
       setDraft(current => (current?.id === next.id ? null : current))
     } catch (cause) {
@@ -228,9 +238,12 @@ export function useComposerMessageSequence({
         onClose={() => setSaving(false)}
         onSubmit={async title => {
           const [first, ...rest] = visible.steps.map(step => {
-            const paths = step.attachments?.flatMap(attachment =>
-              attachment.local_path ? [attachment.local_path] : []
-            )
+            const paths = step.attachments?.map(attachment => {
+              if (!attachment.local_path) {
+                throw new Error(t('workbench.message_sequence_attachment_unavailable'))
+              }
+              return attachment.local_path
+            })
             return normalizeQuickPhraseStep({
               ...step,
               attachmentPaths: [

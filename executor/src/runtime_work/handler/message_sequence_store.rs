@@ -311,6 +311,7 @@ pub(in crate::runtime_work::handler) fn finish_head(
     task: &str,
     attempt: &str,
     stop_reason: Option<&str>,
+    session: Option<&str>,
 ) -> StoreResult<bool> {
     let mut db = open_write_queue(path)?;
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -320,7 +321,11 @@ pub(in crate::runtime_work::handler) fn finish_head(
     }
     let owner = codec.id(SEQUENCE_ID, task);
     let header = read_header(&tx, &owner)?;
-    if header.attempt.as_deref() != Some(attempt) || header.stop_reason.is_some() {
+    let resolving_recovery = header.stop_reason.as_deref() == Some("recovery_required")
+        && stop_reason != Some("recovery_required");
+    if header.attempt.as_deref() != Some(attempt)
+        || (header.stop_reason.is_some() && !resolving_recovery)
+    {
         return Ok(false);
     }
     if let Some(reason) = stop_reason {
@@ -329,6 +334,16 @@ pub(in crate::runtime_work::handler) fn finish_head(
             params![reason, owner.as_slice()],
         )?;
     } else {
+        if let (Some(mut record), Some(session)) = (read_owner(&tx, &codec, &owner)?, session) {
+            if record.session.is_none() {
+                record.session = Some(session.into());
+                let (nonce, data) = codec.seal(&owner, &record)?;
+                tx.execute(
+                    "UPDATE message_sequences SET task_nonce=?,task_data=? WHERE owner=?",
+                    params![nonce.as_slice(), data, owner.as_slice()],
+                )?;
+            }
+        }
         tx.execute(
             "DELETE FROM message_sequence_items WHERE owner=? AND position=(
                 SELECT MIN(position) FROM message_sequence_items WHERE owner=?
@@ -336,7 +351,7 @@ pub(in crate::runtime_work::handler) fn finish_head(
             params![owner.as_slice(), owner.as_slice()],
         )?;
         tx.execute(
-            "UPDATE message_sequences SET attempt=NULL,revision=revision+1,pending_count=pending_count-1 WHERE owner=?",
+            "UPDATE message_sequences SET attempt=NULL,stop_reason=NULL,revision=revision+1,pending_count=pending_count-1 WHERE owner=?",
             [owner.as_slice()],
         )?;
     }
@@ -800,15 +815,15 @@ mod tests {
             .attempt
             .unwrap();
         assert!(claim_head(&path, "task", "a", "session").unwrap().is_none());
-        assert!(finish_head(&path, "task", &first, None).unwrap());
+        assert!(finish_head(&path, "task", &first, None, None).unwrap());
         let second = claim_head(&path, "task", "b", "session")
             .unwrap()
             .unwrap()
             .attempt
             .unwrap();
-        assert!(!finish_head(&path, "task", &first, None).unwrap());
-        assert!(finish_head(&path, "task", &second, Some("execution_failed")).unwrap());
-        assert!(!finish_head(&path, "task", &second, None).unwrap());
+        assert!(!finish_head(&path, "task", &first, None, None).unwrap());
+        assert!(finish_head(&path, "task", &second, Some("execution_failed"), None).unwrap());
+        assert!(!finish_head(&path, "task", &second, None, None).unwrap());
         assert_eq!(
             read_head(&path, "task")
                 .unwrap()
@@ -852,7 +867,7 @@ mod tests {
             change_sequence(&path, "task", 3, move_last_up()).unwrap(),
             MutationResult::NotEditable
         );
-        assert!(finish_head(&path, "task", &first, Some("execution_failed")).unwrap());
+        assert!(finish_head(&path, "task", &first, Some("execution_failed"), None).unwrap());
         assert_eq!(
             change_sequence(&path, "task", 4, Mutation::Remove { id: "a".into() }).unwrap(),
             MutationResult::Updated(5),
@@ -884,7 +899,30 @@ mod tests {
         assert!(claim_head(&path, "new-task", "a", "first-session")
             .unwrap()
             .is_none());
-        assert!(finish_head(&path, "new-task", "create-command", None).unwrap());
-        assert_eq!(read_head(&path, "new-task").unwrap().unwrap().step.id, "b");
+        assert!(finish_head(
+            &path,
+            "new-task",
+            "create-command",
+            Some("recovery_required"),
+            None
+        )
+        .unwrap());
+        assert!(finish_head(
+            &path,
+            "new-task",
+            "create-command",
+            None,
+            Some("first-session")
+        )
+        .unwrap());
+        let next = read_head(&path, "new-task").unwrap().unwrap();
+        assert_eq!(next.step.id, "b");
+        assert_eq!(next.stop_reason, None);
+        assert!(claim_head(&path, "new-task", "b", "different-session")
+            .unwrap()
+            .is_none());
+        assert!(claim_head(&path, "new-task", "b", "first-session")
+            .unwrap()
+            .is_some());
     }
 }

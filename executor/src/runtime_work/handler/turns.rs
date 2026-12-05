@@ -2888,6 +2888,9 @@ impl RuntimeWorkRpcHandler {
             .remove_queued_command_locked(local_task_id, command_id, true)
             .await?;
         drop(_operation);
+        if removed.is_some() {
+            self.wake_message_sequence(local_task_id);
+        }
         if let Some((key, delivery)) = removed.as_ref().and_then(|turn| turn.delivery.as_ref()) {
             delivery.deliver_queue_cancellation(self, key).await?;
         }

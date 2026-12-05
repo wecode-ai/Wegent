@@ -14,8 +14,8 @@ fn invalid_sequence(error: impl std::fmt::Display) -> AppIpcError {
     AppIpcError::new("bad_request", error.to_string())
 }
 
+#[derive(Default)]
 pub(super) struct SequenceWake {
-    gate: Arc<AsyncMutex<()>>,
     running: bool,
     dirty: bool,
 }
@@ -140,7 +140,7 @@ impl RuntimeWorkRpcHandler {
         .map_err(queue_error)?;
         match result {
             storage::AppendResult::Stored { .. } | storage::AppendResult::Duplicate { .. } => {
-                self.register_message_sequence(task, self.task_send_gate(task));
+                self.register_message_sequence(task);
                 Ok(())
             }
             _ => Err(AppIpcError::new(
@@ -236,7 +236,7 @@ impl RuntimeWorkRpcHandler {
             _ => return Err(invalid_sequence("Unknown message sequence operation")),
         };
         self.publish_message_sequence_change(&task);
-        self.register_message_sequence(&task, gate.clone());
+        self.register_message_sequence(&task);
         self.wake_message_sequence(&task);
         Ok(snapshot)
     }
@@ -264,14 +264,19 @@ impl RuntimeWorkRpcHandler {
             .contains_key(task)
     }
 
+    fn message_sequence_absent(&self, task: &str) -> bool {
+        self.message_sequence_restored
+            .load(std::sync::atomic::Ordering::Acquire)
+            && !self.has_message_sequence(task)
+    }
+
     pub(super) async fn append_followup_to_message_sequence(
         &self,
         raw_task: &str,
         payload: &Value,
     ) -> Result<Option<Value>, AppIpcError> {
         let task = self.canonical_local_task_id(raw_task);
-        if !self.has_message_sequence(&task)
-            || payload["startNewSession"] == true
+        if payload["startNewSession"] == true
             || payload["start_new_session"] == true
             || payload["newSession"] == true
             || !payload["action"].is_null()
@@ -279,6 +284,9 @@ impl RuntimeWorkRpcHandler {
             || !payload["conversationContext"].is_null()
             || request_user_input_response(payload).is_some()
         {
+            return Ok(None);
+        }
+        if self.message_sequence_absent(&task) {
             return Ok(None);
         }
         let Ok(context) = self.sequence_context(&task) else {
@@ -341,6 +349,7 @@ impl RuntimeWorkRpcHandler {
             Some(
                 storage::AppendResult::Stored { .. } | storage::AppendResult::Duplicate { .. },
             ) => {
+                self.register_message_sequence(&task);
                 self.publish_message_sequence_change(&task);
                 self.wake_message_sequence(&task);
                 Ok(Some(
@@ -358,7 +367,7 @@ impl RuntimeWorkRpcHandler {
         &self,
         task: &str,
     ) -> Result<(), AppIpcError> {
-        if !self.has_message_sequence(task) {
+        if self.message_sequence_absent(task) {
             return Ok(());
         }
         let path = self.turn_queue_path.clone();
@@ -386,16 +395,12 @@ impl RuntimeWorkRpcHandler {
         );
     }
 
-    fn register_message_sequence(&self, task: &str, gate: Arc<AsyncMutex<()>>) {
+    fn register_message_sequence(&self, task: &str) {
         self.message_sequence_tasks
             .lock()
             .expect("message sequence index poisoned")
             .entry(task.to_owned())
-            .or_insert(SequenceWake {
-                gate,
-                running: false,
-                dirty: false,
-            });
+            .or_default();
     }
 
     pub(super) fn spawn_message_sequence_restore(&self) {
@@ -407,25 +412,38 @@ impl RuntimeWorkRpcHandler {
         }
         let handler = self.clone();
         tokio::spawn(async move {
-            let path = handler.turn_queue_path.clone();
-            match tokio::task::spawn_blocking(move || storage::pending_tasks(&path)).await {
-                Ok(Ok(tasks)) => {
-                    for task in tasks {
-                        handler.register_message_sequence(&task, handler.task_send_gate(&task));
-                        handler.wake_message_sequence(&task);
-                    }
-                }
-                Ok(Err(error)) => log_sequence_failure("", &queue_error(error)),
-                Err(error) => log_sequence_failure("", &queue_error(error)),
+            if let Err(error) = handler.restore_message_sequences().await {
+                log_sequence_failure("", &error);
+                tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+                handler
+                    .message_sequence_restore_started
+                    .store(false, std::sync::atomic::Ordering::Relaxed);
             }
         });
+    }
+
+    async fn restore_message_sequences(&self) -> Result<(), AppIpcError> {
+        let path = self.turn_queue_path.clone();
+        let tasks = tokio::task::spawn_blocking(move || storage::pending_tasks(&path))
+            .await
+            .map_err(queue_error)?
+            .map_err(queue_error)?;
+        for task in &tasks {
+            self.register_message_sequence(task);
+        }
+        self.message_sequence_restored
+            .store(true, std::sync::atomic::Ordering::Release);
+        for task in &tasks {
+            self.wake_message_sequence(task);
+        }
+        Ok(())
     }
 
     pub(super) fn wake_message_sequence(&self, task: &str) {
         let Ok(runtime) = tokio::runtime::Handle::try_current() else {
             return;
         };
-        let gate = {
+        {
             let mut tasks = self
                 .message_sequence_tasks
                 .lock()
@@ -438,11 +456,11 @@ impl RuntimeWorkRpcHandler {
                 return;
             }
             wake.running = true;
-            wake.gate.clone()
-        };
+        }
         let handler = self.clone();
         let task = task.to_owned();
         runtime.spawn(async move {
+            let gate = handler.task_send_gate(&task);
             loop {
                 let _guard = gate.lock().await;
                 if let Err(error) = handler.advance_message_sequence(&task).await {
@@ -483,7 +501,10 @@ impl RuntimeWorkRpcHandler {
                 return Ok(());
             };
             let current_session = context.session;
-            if head.stop_reason.is_some()
+            if head
+                .stop_reason
+                .as_deref()
+                .is_some_and(|reason| reason != "recovery_required")
                 || head
                     .session
                     .as_ref()
@@ -498,6 +519,7 @@ impl RuntimeWorkRpcHandler {
                         context.goal_status.as_deref(),
                         head.step.mode,
                         attempt,
+                        current_session,
                     )
                     .await?
                 {
@@ -526,18 +548,34 @@ impl RuntimeWorkRpcHandler {
         goal_status: Option<&str>,
         mode: storage::Mode,
         attempt: String,
+        task_session: Option<String>,
     ) -> Result<bool, AppIpcError> {
-        let state = self
+        let (state, native_session) = self
             .command_journal
             .lock()
             .expect("command journal poisoned")
             .get(&command_journal::key(task, &attempt))
-            .map(|command| command.state.clone());
+            .map(|command| {
+                (
+                    Some(command.state.clone()),
+                    command
+                        .native
+                        .as_ref()
+                        .map(|(_, session, _)| session.clone()),
+                )
+            })
+            .unwrap_or_default();
         match classify_sequence_settlement(mode, state, goal_status) {
             SequenceSettlement::Wait => Ok(false),
-            SequenceSettlement::Complete => self.finish_sequence_head(task, attempt, None).await,
+            SequenceSettlement::Complete => match native_session.or(task_session) {
+                Some(session) => {
+                    self.finish_sequence_head(task, attempt, None, Some(session))
+                        .await
+                }
+                None => Ok(false),
+            },
             SequenceSettlement::Stop(reason) => {
-                self.finish_sequence_head(task, attempt, Some(reason))
+                self.finish_sequence_head(task, attempt, Some(reason), None)
                     .await?;
                 Ok(false)
             }
@@ -549,11 +587,12 @@ impl RuntimeWorkRpcHandler {
         task: &str,
         attempt: String,
         reason: Option<&'static str>,
+        session: Option<String>,
     ) -> Result<bool, AppIpcError> {
         let path = self.turn_queue_path.clone();
         let storage_task = task.to_owned();
         let finished = tokio::task::spawn_blocking(move || {
-            storage::finish_head(&path, &storage_task, &attempt, reason)
+            storage::finish_head(&path, &storage_task, &attempt, reason, session.as_deref())
         })
         .await
         .map_err(queue_error)?
@@ -607,7 +646,7 @@ impl RuntimeWorkRpcHandler {
             // command eligible for a second attempt with a new command ID.
             self.wake_message_sequence(&task);
         } else {
-            self.finish_sequence_head(&task, attempt, Some("dispatch_rejected"))
+            self.finish_sequence_head(&task, attempt, Some("dispatch_rejected"), None)
                 .await?;
         }
         result.map(|_| ())

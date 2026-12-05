@@ -15,10 +15,13 @@ export function ComposerMessageSequenceQueue({
   change,
 }: {
   snapshot: RuntimeMessageSequenceSnapshot
-  change: (change: RuntimeMessageSequenceChange) => Promise<void>
+  change: (change: RuntimeMessageSequenceChange, revision?: number) => Promise<void>
 }) {
   const { t, i18n } = useTranslation('common')
-  const [editing, setEditing] = useState<RuntimeMessageSequenceStep | null>(null)
+  const [editing, setEditing] = useState<{
+    step: RuntimeMessageSequenceStep
+    revision: number
+  } | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const stop = snapshot.stopReason
@@ -82,7 +85,9 @@ export function ComposerMessageSequenceQueue({
             ? undefined
             : id => {
                 const index = positions.get(id)
-                if (index !== undefined) setEditing(snapshot.steps[index])
+                if (index !== undefined) {
+                  setEditing({ step: snapshot.steps[index], revision: snapshot.revision })
+                }
               }
         }
         getQueueMoveActions={id => {
@@ -104,7 +109,7 @@ export function ComposerMessageSequenceQueue({
         open={editing !== null}
         title={t('workbench.message_sequence_edit_pending')}
         label={t('workbench.quick_phrase_content')}
-        initialValue={editing?.content ?? ''}
+        initialValue={editing?.step.content ?? ''}
         confirmLabel={t('common.save', '保存')}
         cancelLabel={t('common.cancel', '取消')}
         failedLabel={t('workbench.message_sequence_submit_failed')}
@@ -112,7 +117,9 @@ export function ComposerMessageSequenceQueue({
         confirmTestId="sequence-queued-edit-submit"
         onClose={() => setEditing(null)}
         onSubmit={async content => {
-          if (editing) await change({ action: 'edit', step: { ...editing, content } })
+          if (editing) {
+            await change({ action: 'edit', step: { ...editing.step, content } }, editing.revision)
+          }
         }}
       />
     </div>
