@@ -1,4 +1,9 @@
-import { readRequestBody as requestBody } from '../modules/response-protocol.mjs'
+import {
+  createSse,
+  readRequestBody as requestBody,
+  streamingTextEvents,
+} from '../modules/response-protocol.mjs'
+import { PORTABLE_TURN_FORMAT } from '../../../dsh/transcript-sync/portable-segment.js'
 import assert from 'node:assert/strict'
 import { createHash, generateKeyPairSync } from 'node:crypto'
 import { mkdirSync, writeFileSync } from 'node:fs'
@@ -36,38 +41,6 @@ const CLOUD_ACCESS_TOKEN = 'wework-desktop-e2e-cloud-token'
 function json(response, status, body) {
   response.writeHead(status, { 'content-type': 'application/json; charset=utf-8' })
   response.end(JSON.stringify(body))
-}
-
-function sse(events) {
-  return events.map(event => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`).join('')
-}
-
-function completedResponse(id, text) {
-  return [
-    { type: 'response.created', response: { id } },
-    {
-      type: 'response.output_item.done',
-      item: {
-        id: `${id}-message`,
-        type: 'message',
-        role: 'assistant',
-        content: [{ type: 'output_text', text, annotations: [] }],
-      },
-    },
-    {
-      type: 'response.completed',
-      response: {
-        id,
-        usage: {
-          input_tokens: 0,
-          input_tokens_details: null,
-          output_tokens: 0,
-          output_tokens_details: null,
-          total_tokens: 0,
-        },
-      },
-    },
-  ]
 }
 
 async function rawBody(request) {
@@ -298,8 +271,25 @@ export function createDesktopScenario({
           transcriptId,
           clientId: body.clientId,
           fencingToken,
-          expiresAt: '2026-09-08T01:00:00.000Z',
+          expiresAt: new Date(Date.now() + (body.ttlSeconds ?? 300) * 1000).toISOString(),
           currentSequence: transcript.currentSequence,
+        })
+        return true
+      }
+      const renewMatch = url.pathname.match(/^\/api\/wework-transcripts\/([^/]+)\/lease\/(\d+)$/u)
+      if (request.method === 'PUT' && renewMatch) {
+        const transcriptId = decodeURIComponent(renewMatch[1])
+        const body = await requestBody(request)
+        const fence = Number(renewMatch[2])
+        assert.deepEqual({ clientId: body.clientId, fencingToken: fence }, leases.get(transcriptId))
+        json(response, 200, {
+          transcriptId,
+          clientId: body.clientId,
+          fencingToken: fence,
+          expiresAt: new Date(Date.now() + (body.ttlSeconds ?? 300) * 1000).toISOString(),
+          currentSequence: transcripts.get(transcriptId).currentSequence,
+          portableTurnFormat: PORTABLE_TURN_FORMAT,
+          portablePreview: true,
         })
         return true
       }
@@ -313,6 +303,15 @@ export function createDesktopScenario({
         )
         const upload = await multipartUpload(request)
         const body = upload.metadata
+        if (body.format === PORTABLE_TURN_FORMAT) {
+          assert.equal(
+            Object.hasOwn(body, 'title'),
+            false,
+            'Portable history must omit the plaintext title'
+          )
+          assert.deepEqual(body.summary, {}, 'Portable history must omit the plaintext summary')
+          assert.equal(upload.file.subarray(0, 4).toString('ascii'), 'WTRN')
+        }
         const transcript = transcripts.get(transcriptId)
         assert.deepEqual(
           { clientId: body.clientId, fencingToken: body.fencingToken },
@@ -470,7 +469,12 @@ export function createDesktopScenario({
         if (!completion) return false
         modelSequence += 1
         response.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8' })
-        response.end(sse(completedResponse(`transcript-sync-${modelSequence}`, completion)))
+        const { start, finish } = streamingTextEvents(
+          `transcript-sync-${modelSequence}`,
+          completion,
+          'final_answer'
+        )
+        response.end(createSse([...start, ...finish]))
         return true
       }
       return false

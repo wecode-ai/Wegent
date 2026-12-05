@@ -498,6 +498,15 @@ impl RuntimeWorkRpcHandler {
         let Some(link) = updated.filter(|_| changed) else {
             return;
         };
+        if !started && link.runtime_handle["portableInitialCodexTurn"].is_object() {
+            log_executor_event(
+                "codex portable terminal admission",
+                &[
+                    ("owned_turn", owned_turn.to_string()),
+                    ("native_result_present", result.is_some().to_string()),
+                ],
+            );
+        }
         let terminal_snapshot = owned_turn.then(|| link.clone());
         self.publish_native_execution(task_id, request, link);
         if let (Some(result), Some(snapshot)) = (result, terminal_snapshot) {

@@ -253,12 +253,30 @@ impl RuntimeWorkRpcHandler {
     ) {
         use super::super::store::PortableTurnStatus;
         use crate::agents::CodexResponseValueOrigin;
-        if result.response_value_origin == CodexResponseValueOrigin::ProcessFallback
-            || link.thread_id.as_deref() != Some(result.thread_id.as_str())
-        {
+        let initial = &link.runtime_handle["portableInitialCodexTurn"];
+        let process_fallback =
+            result.response_value_origin == CodexResponseValueOrigin::ProcessFallback;
+        let matching_thread = link.thread_id.as_deref() == Some(result.thread_id.as_str());
+        if initial.is_object() {
+            log_executor_event(
+                "codex portable terminal provenance",
+                &[
+                    ("process_fallback", process_fallback.to_string()),
+                    ("matching_thread", matching_thread.to_string()),
+                    (
+                        "initial_native_turn_present",
+                        initial["nativeTurnId"].is_string().to_string(),
+                    ),
+                    (
+                        "matching_initial_turn",
+                        (initial["nativeTurnId"] == native_turn).to_string(),
+                    ),
+                ],
+            );
+        }
+        if process_fallback || !matching_thread {
             return;
         }
-        let initial = &link.runtime_handle["portableInitialCodexTurn"];
         let continuation = &link.runtime_handle[CODEX_CONTINUATION];
         let turn = if initial["nativeTurnId"] == native_turn {
             initial["requestTurnId"].as_str().filter(|turn| {
@@ -275,6 +293,18 @@ impl RuntimeWorkRpcHandler {
         } else {
             None
         };
+        if initial.is_object() {
+            log_executor_event(
+                "codex portable terminal eligibility",
+                &[
+                    ("turn_verified", turn.is_some().to_string()),
+                    (
+                        "completed",
+                        matches!(result.outcome, ExecutionOutcome::Completed { .. }).to_string(),
+                    ),
+                ],
+            );
+        }
         let Some(turn) = turn else {
             return;
         };
@@ -282,7 +312,7 @@ impl RuntimeWorkRpcHandler {
             return;
         };
         let timestamp = link.updated_at.max(now_ms());
-        self.store.record_shell_outcome(
+        let persisted = self.store.record_shell_outcome(
             &link.local_task_id,
             turn,
             json!({
@@ -296,6 +326,12 @@ impl RuntimeWorkRpcHandler {
             timestamp,
             Some(PortableTurnStatus::Completed),
         );
+        if initial.is_object() {
+            log_executor_event(
+                "codex portable terminal storage",
+                &[("persisted", persisted.is_some().to_string())],
+            );
+        }
     }
 
     pub(super) fn read_scoped_portable_feed(&self, payload: Value) -> Result<Value, AppIpcError> {
