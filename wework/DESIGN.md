@@ -463,10 +463,12 @@ may reveal on hover/focus but must remain keyboard accessible.
   navigation rows. They use a `48px` minimum height so the title and `12px–14px`
   source metadata remain readable.
 - Hover and active states use subtle neutral surface changes, not colored fills.
-- Running-task indicators use the same neutral `16px` spinner and respect
-  reduced motion.
-  An active goal is distinguished by a small centered dot; do not replace the
-  neutral status with a larger or saturated target glyph.
+- Trailing task status icons use a neutral `16px` footprint. Running tasks
+  show a four-dot chase, active goals add a pulsing center dot, and event
+  waiting uses three fixed points with a clockwise chase. The indicators share
+  a 24-frame cycle and pause offscreen, in a hidden window, or with reduced
+  motion enabled. Keep the queue position readable beside the queue glyph
+  and reserve emphasis for statuses that need user attention.
 - Keep the sidebar base surface stable when the application window gains or
   loses focus. Window focus must not darken the task or work-items sidebar.
 - Sortable sidebar rows must keep the sortable container separate from the
@@ -2328,10 +2330,15 @@ implementation and WCAG conflict.
 
 ## 13. Implementation and review contract
 
-Before adding a component, search `src/components/ui/`,
-`src/components/common/`, and the feature directory. Improve a shared component
-when the recipe is reusable. Do not create a second design system in feature
-code.
+When the same function appears in multiple views, use the same shared control
+in each view. Before adding a component, search `src/components/ui/`,
+`src/components/common/`, and the feature directory. Extend an existing
+shared control if it needs a reusable variant. Do not create a second design
+system in feature code.
+
+Define styles common to multiple controls in a view once at the appropriate
+shared component, container, or view level. Apply the shared rule to all
+affected controls and avoid per-control overrides for those styles.
 
 Use semantic tokens. Literal values are allowed only when defining a token,
 matching a verified one-off Codex recipe, or expressing local data
@@ -2343,6 +2350,8 @@ patch.
 
 For each material UI change, review:
 
+- Do views reuse the same shared control for the same function, and does each
+  view define common control styles in one place?
 - Does it look like Codex rather than a generic SaaS dashboard?
 - Is the normal state grayscale and content-first?
 - Is green/teal absent except for a real success/addition state?
