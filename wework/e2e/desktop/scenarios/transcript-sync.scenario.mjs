@@ -3,7 +3,10 @@ import {
   readRequestBody as requestBody,
   streamingTextEvents,
 } from '../modules/response-protocol.mjs'
-import { PORTABLE_TURN_FORMAT } from '../../../dsh/transcript-sync/portable-segment.js'
+import {
+  PORTABLE_TURN_FORMAT,
+  readPortableSegment,
+} from '../../../dsh/transcript-sync/portable-segment.js'
 import assert from 'node:assert/strict'
 import { createHash, generateKeyPairSync } from 'node:crypto'
 import { mkdirSync, writeFileSync } from 'node:fs'
@@ -164,6 +167,12 @@ export function createDesktopScenario({
   assert.ok(port, 'Transcript sync E2E requires a reserved model server port')
   const origin = `http://127.0.0.1:${port}`
   const apiBaseUrl = `${origin}/api`
+  // The shared desktop fixture authenticates the synthetic owner 9001.
+  const accountScope = createHash('sha256')
+    .update(JSON.stringify(['wework-sync-account-v1', apiBaseUrl, 9001]))
+    .digest('hex')
+  const accountStorage = userData =>
+    join(userData, 'dsh-core', 'wework-transcript-accounts', accountScope)
   seedCloudCredential(electronUserDataDirectory, apiBaseUrl)
 
   const transcripts = new Map()
@@ -544,16 +553,8 @@ export function createDesktopScenario({
         await control.command('click', '[data-testid="settings-back-button"]')
       }
 
-      const deviceAStatePath = join(
-        electronUserDataDirectory,
-        'dsh-core',
-        'wework-transcript-sync.json'
-      )
-      const deviceAOutboxPath = join(
-        electronUserDataDirectory,
-        'dsh-core',
-        'wework-transcript-sync-outbox.sqlite3'
-      )
+      const deviceAStatePath = join(accountStorage(electronUserDataDirectory), 'state.json')
+      const deviceAOutboxPath = join(accountStorage(electronUserDataDirectory), 'outbox.sqlite3')
       await control.command('waitFor', '[data-testid="settings-button"]', {
         timeoutMs: workbenchReadyTimeoutMs,
       })
@@ -584,11 +585,28 @@ export function createDesktopScenario({
         uiTimeoutMs + SYNC_POLL_INTERVAL_MS,
         'Restart did not reconcile the already committed native snapshot'
       )
-      assert.equal(activeTranscript().archives[0].format, 'codex-snapshot.v1.tgz.aes256gcm')
-      assert.equal(activeTranscript().turns[0].payload.assistantMessage, FIRST_COMPLETION)
-      const repairedSnapshotObjectId = activeTranscript().archives[0].objectId
+      const repairedSegment = activeTranscript().archives[0]
+      const repairedSnapshotObjectId = repairedSegment.objectId
       assert.equal(segmentUploadCounts.get(repairedSnapshotObjectId), 2)
-      assert.ok(objects.get(repairedSnapshotObjectId)?.byteLength > 0)
+      const repairedBytes = objects.get(repairedSnapshotObjectId)
+      assert.ok(repairedBytes?.byteLength > 0)
+      assert.equal(createHash('sha256').update(repairedBytes).digest('hex'), repairedSegment.sha256)
+      if (repairedSegment.format === PORTABLE_TURN_FORMAT) {
+        const { turnId, payload } = activeTranscript().turns[0]
+        assert.deepEqual(payload, {})
+        const turn = readPortableSegment({
+          ...repairedSegment,
+          sequence: repairedSegment.toSequence,
+          transcriptId: activeTranscriptId,
+          turnId,
+          bytes: repairedBytes,
+          encryptionKey: TEST_ENCRYPTION_KEY,
+        })
+        assert.equal(turn.userText, FIRST_PROMPT)
+        assert.equal(turn.assistantText, FIRST_COMPLETION)
+      }
+      assert.equal(repairedSegment.format, 'codex-snapshot.v1.tgz.aes256gcm')
+      assert.equal(activeTranscript().turns[0].payload.assistantMessage, FIRST_COMPLETION)
       await captureScreenshot(control, 'transcript-sync-01-device-a-snapshot-uploaded.png', 'body')
       objects.delete(repairedSnapshotObjectId)
 
@@ -633,16 +651,8 @@ export function createDesktopScenario({
       const deviceBExecutorHome = join(deviceBRoot, 'executor-home')
       const deviceBCodexSqliteHome = join(deviceBRoot, 'codex-sqlite')
       const deviceBUserDataDirectory = join(deviceBRoot, 'electron-user-data')
-      const deviceBStatePath = join(
-        deviceBUserDataDirectory,
-        'dsh-core',
-        'wework-transcript-sync.json'
-      )
-      const deviceBOutboxPath = join(
-        deviceBUserDataDirectory,
-        'dsh-core',
-        'wework-transcript-sync-outbox.sqlite3'
-      )
+      const deviceBStatePath = join(accountStorage(deviceBUserDataDirectory), 'state.json')
+      const deviceBOutboxPath = join(accountStorage(deviceBUserDataDirectory), 'outbox.sqlite3')
       await restartDesktopApp({
         afterStop: async () => {
           await Promise.all([
