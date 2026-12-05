@@ -17,7 +17,7 @@ const connection: StandInSourceConnection = {
   policy: { automatic: true, askBeforeAct: true },
 }
 
-function fixture(status: string) {
+function fixture(status: string, options: { staleSource?: boolean; editedName?: string } = {}) {
   const role = {
     ...newStandInRole('source', 'role'),
     enabled: true,
@@ -28,7 +28,13 @@ function fixture(status: string) {
   const target = standInProfile('target', [])
   const save = vi.fn<StandInExecutorApi['personalSave']>(async (_user, profile) => profile)
   const api = {
-    personalGet: async (_user: number, device: string) => (device === 'target' ? target : source),
+    personalGet: async (_user: number, device: string) =>
+      device === 'target'
+        ? target
+        : {
+            ...source,
+            version: options.staleSource ? source.version + 1 : source.version,
+          },
     personalSave: save,
     connectionProviders: async () => ({
       items: [{ id: connection.providerId, availability: { status } }],
@@ -43,6 +49,7 @@ function fixture(status: string) {
       definitionChange: { kind: 'update', roleId: role.id },
       role: {
         ...role,
+        ...(options.editedName !== undefined && { name: options.editedName }),
         executionDeviceId: 'target',
         taskPermissions: { permissionMode: 'full-access' },
       },
@@ -51,6 +58,18 @@ function fixture(status: string) {
 }
 
 describe('moving a role with a bound webhook', () => {
+  it('rejects a stale source before staging any destination settings', async () => {
+    const { move, save } = fixture('ready', { staleSource: true })
+    await expect(move()).rejects.toMatchObject({ code: 'version_conflict' })
+    expect(save).not.toHaveBeenCalled()
+  })
+
+  it('preserves explicit definition edits during activation on the destination', async () => {
+    const { move, save } = fixture('ready', { editedName: 'Edited role' })
+    await expect(move()).resolves.toMatchObject({ name: 'Edited role' })
+    expect(save.mock.calls.at(-1)?.[4]).toEqual({ kind: 'update', roleId: 'role' })
+  })
+
   it('claims the subscription generation after redirecting intake and drops the source cursor', async () => {
     const { move, save } = fixture('ready')
     const moved = await move()

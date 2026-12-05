@@ -20,8 +20,14 @@ export async function saveStandInRoleDevice(
   const targetDevice = role.executionDeviceId
   const previous = source.roles.find(row => row.id === role.id)
   const copying = input.definitionChange?.copyTeam
+  const hasDefinitionEdits =
+    copying ||
+    input.definitionChange?.permissionEdit ||
+    input.definitionChange?.settingsChanged ||
+    previous?.name !== role.name ||
+    previous?.prompt !== role.prompt
   const change =
-    previous && input.definitionChange && !copying
+    previous && input.definitionChange && !hasDefinitionEdits
       ? { ...input.definitionChange, executionDeviceOnly: true }
       : input.definitionChange
   const target = await api.personalGet(userId, targetDevice, { deviceSettingsOnly: true })
@@ -70,10 +76,22 @@ export async function saveStandInRoleDevice(
       }
     )
   }
-  const carriedTeam =
+  const latestSource = await api.personalGet(
+    userId,
+    sourceDevice,
     previous?.teamRef && previous.teamRef === role.teamRef
-      ? (await api.personalGet(userId, sourceDevice, { exportTeamRoleId: role.id })).portableTeam
-      : undefined
+      ? { exportTeamRoleId: role.id }
+      : { deviceSettingsOnly: true }
+  )
+  if (
+    latestSource.version !== source.version ||
+    latestSource.cloudDefinitionRevision !== source.cloudDefinitionRevision
+  ) {
+    throw Object.assign(new Error('The source assistant changed before the move'), {
+      code: 'version_conflict',
+    })
+  }
+  const carriedTeam = latestSource.portableTeam
   const transferred: StandInRole = {
     ...role,
     migrationSource,
@@ -157,14 +175,16 @@ export async function saveStandInRoleDevice(
                 ...row,
                 enabled: role.enabled,
                 connections,
-                ...(previous ? {} : { taskPermissions: role.taskPermissions }),
+                ...(!previous || change?.permissionEdit
+                  ? { taskPermissions: role.taskPermissions }
+                  : {}),
               }
             : row
         ),
       },
       targetDevice,
       undefined,
-      copying ? { kind: 'update', roleId: role.id } : change
+      copying && change ? { ...change, copyTeam: undefined, copyTeamPrompt: undefined } : change
     )
     return result.roles.find(row => row.id === role.id)!
   } catch (cause) {

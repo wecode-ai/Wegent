@@ -119,23 +119,23 @@ export function resolveAssistantExecutionDevice(
 
 function applyPortableSettings<T extends StandInIdentity | StandInRole>(
   assistant: T,
-  settings: PersonalAssistantDefinitionSettings | undefined
+  settings: PersonalAssistantDefinitionSettings | undefined,
+  primary = false
 ): T {
   if (!settings) return assistant
   return {
     ...assistant,
     enabled: settings.enabled ?? false,
-    preferences: settings.preferences ?? '',
+    preferences: settings.preferences ?? (primary ? '' : undefined),
     goalMode: settings.goalMode,
     selfLearningEnabled: settings.selfLearningEnabled,
     model: settings.model,
     modelOptions: settings.modelOptions,
     reviewModel: settings.reviewModel,
     selfLearningModel: settings.selfLearningModel,
-    collaboration: assistant.collaboration && {
-      ...assistant.collaboration,
-      policy: settings.collaborationPolicy,
-    },
+    ...(assistant.collaboration && {
+      collaboration: { ...assistant.collaboration, policy: settings.collaborationPolicy },
+    }),
     calendar: settings.calendarPolicy && { policy: settings.calendarPolicy },
   }
 }
@@ -196,13 +196,13 @@ function applyDefinitionInputs(
               ...settings.primary,
               prompt: primary.prompt,
               taskPermissions: primary.taskPermissions,
-              collaboration:
-                settings.primary?.collaboration ??
-                (primary.settings?.collaborationPolicy
-                  ? newStandInPrimaryRole(settings.executionDeviceId).collaboration
-                  : undefined),
+              ...(primary.settings?.collaborationPolicy &&
+                !settings.primary?.collaboration && {
+                  collaboration: newStandInPrimaryRole(settings.executionDeviceId).collaboration,
+                }),
             },
-            primary.settings
+            primary.settings,
+            true
           )
         : settings.primary && { ...settings.primary, taskPermissions: undefined },
     roles: [...roles.values()],
@@ -344,7 +344,9 @@ function updateDefinitionInputs(
     }
     if (
       role &&
-      (definition || (change.kind === 'create' && !account.retiredRoleIds.includes(role.id)))
+      (definition ||
+        ((change.kind === 'create' || change.permissionEdit) &&
+          !account.retiredRoleIds.includes(role.id)))
     ) {
       definitions.set(role.id, {
         roleId: role.id,
@@ -577,20 +579,21 @@ export function personalAssistantDeviceSettings(
             }
           )
         }
+        let promotedRoleId: string | undefined
         if (definitionChange?.permissionEdit) {
           const { roleId, permissionEdit } = definitionChange
           const baseline = account.definitions.find(role => role.roleId === roleId)
           if (
             permissionEdit.revision !== account.revision ||
-            !baseline ||
-            !dequal(baseline.taskPermissions, permissionEdit.before)
+            !dequal(baseline?.taskPermissions, permissionEdit.before) ||
+            account.retiredRoleIds.includes(roleId)
           ) {
             throw Object.assign(
               new PersonalAssistantSavePreflightError('Assistant permissions changed'),
               { code: 'version_conflict' }
             )
           }
-          if (permissionEdit.only) {
+          if (baseline && permissionEdit.only) {
             const definitions = definitionInputs(account)
             const definition = definitions.get(roleId)!
             const edited =
@@ -600,12 +603,41 @@ export function personalAssistantDeviceSettings(
             definition.taskPermissions = edited?.taskPermissions ?? { permissionMode: 'read-only' }
             return syncDefinitions(account, settings, definitions, undefined, roleId)
           }
+          if (!baseline) promotedRoleId = roleId
         }
         const device = await executor.personalGet(userId, deviceId).catch(cause => {
           throw new PersonalAssistantSavePreflightError('Unable to read the target assistant', {
             cause,
           })
         })
+        if (promotedRoleId && definitionChange) {
+          const verified = device.roles.find(role => role.id === promotedRoleId)
+          if (
+            !verified ||
+            device.userId !== userId ||
+            (verified.executionDeviceId !== deviceId &&
+              verified.executionDeviceId !== device.executionDeviceId)
+          ) {
+            throw Object.assign(
+              new PersonalAssistantSavePreflightError('Unable to verify the device assistant'),
+              {
+                code: 'version_conflict',
+              }
+            )
+          }
+          if (definitionChange.permissionEdit?.only) {
+            const requested = settings.roles.find(role => role.id === promotedRoleId)
+            const definitions = updateDefinitionInputs(
+              account,
+              {
+                ...device,
+                roles: [{ ...verified, taskPermissions: requested?.taskPermissions }],
+              },
+              { ...definitionChange, settingsChanged: false }
+            )
+            return syncDefinitions(account, device, definitions, undefined, promotedRoleId)
+          }
+        }
         await preserveConflictingDefinitions(device, account, backendUrl, userId, isKnownDevice)
         const configured = new Map(device.roles.map(role => [role.id, role]))
         const retired = new Set(account.retiredRoleIds)

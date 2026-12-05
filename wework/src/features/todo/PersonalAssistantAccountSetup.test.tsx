@@ -1113,6 +1113,7 @@ test('ordinary cloud role saves preserve account permissions and explicit change
     goalMode: true,
     workspace: role.workspace,
   })
+  expect(result.current.saved?.roles[0]?.preferences).toBeUndefined()
   act(() => result.current.updateRole(role.id, value => ({ ...value, prompt: 'Rule V2' })))
   await act(async () =>
     expect(await result.current.save(undefined, { kind: 'update', roleId: role.id })).toMatchObject(
@@ -1188,4 +1189,58 @@ test('ordinary cloud role saves preserve account permissions and explicit change
   ).rejects.toMatchObject({ code: 'version_conflict' })
   expect(personalSave).toHaveBeenCalledTimes(1)
   expect(updateDefinitions).toHaveBeenCalledTimes(2)
+})
+
+test('explicit permission edits promote only a verified device role without importing its grant', async () => {
+  const role = {
+    ...newStandInRole('mac', 'device-role'),
+    name: 'Device role',
+    taskPermissions: { permissionMode: 'full-access' } as const,
+  }
+  const grant = { permissionMode: 'workspace-write' } as const
+  const device = { ...blank, roles: [role] }
+  const personalSave = vi.fn()
+  const updateDefinitions = vi.fn(async () => ({
+    ...account,
+    revision: 'promoted',
+    definitions: [
+      {
+        roleId: role.id,
+        bot: { metadata: { ...account.defaultTeamRef, displayName: role.name } },
+        team: makeTeam(role.name),
+        ghost: { spec: { systemPrompt: role.prompt } },
+        taskPermissions: grant,
+      },
+    ],
+  }))
+  const services = {
+    personalAssistantAccountApi: { updateDefinitions },
+    standInApi: { personalGet: async () => device, personalSave },
+  } as unknown as WorkbenchServices
+  const api = personalAssistantDeviceSettings(services, () => account, vi.fn()).standInApi!
+  const settings = await api.personalGet(7, 'mac')
+  expect(settings.roles[0].taskPermissions).toBeUndefined()
+  await expect(
+    api.personalSave(
+      7,
+      { ...settings, roles: [{ ...settings.roles[0], taskPermissions: grant }] },
+      'mac',
+      undefined,
+      {
+        kind: 'update',
+        roleId: role.id,
+        permissionEdit: { revision: account.revision, only: true },
+      }
+    )
+  ).resolves.toMatchObject({ cloudDefinitionRevision: 'promoted' })
+  expect(updateDefinitions).toHaveBeenCalledExactlyOnceWith(account.revision, [
+    {
+      roleId: role.id,
+      name: role.name,
+      prompt: role.prompt,
+      executionDeviceId: 'mac',
+      taskPermissions: grant,
+    },
+  ])
+  expect(personalSave).not.toHaveBeenCalled()
 })

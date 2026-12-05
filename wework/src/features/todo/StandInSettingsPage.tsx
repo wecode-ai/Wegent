@@ -364,7 +364,6 @@ function StandInSettingsEditor({
       return
     }
     const selectedPermissionEdit =
-      !changingDevice &&
       !scopeSettings &&
       savedRole &&
       permissionEdit?.roleId === role.id &&
@@ -374,6 +373,7 @@ function StandInSettingsEditor({
             revision: permissionEdit.revision,
             only:
               !copyTeam &&
+              !changingDevice &&
               dequal(
                 { ...changedRole, taskPermissions: savedRole.taskPermissions },
                 { ...savedRole, taskPermissions: savedRole.taskPermissions }
@@ -385,9 +385,10 @@ function StandInSettingsEditor({
       ...(selectedPermissionEdit && { permissionEdit: selectedPermissionEdit }),
       kind: role.id === createdRoleId ? ('create' as const) : ('update' as const),
       roleId: role.id,
-      settingsChanged:
-        !changingDevice &&
-        !dequal(assistantPortableSettings(savedRole), assistantPortableSettings(changedRole)),
+      settingsChanged: !dequal(
+        assistantPortableSettings(savedRole),
+        assistantPortableSettings(changedRole)
+      ),
     }
     if (changingDevice) {
       if (!services.standInApi || !saved) return
@@ -495,8 +496,10 @@ function StandInSettingsEditor({
           ...current,
           executionDeviceId: value,
           ...(!savedRole && current.teamRef ? { teamRef: null, prompt: '' } : {}),
-          model: undefined,
-          modelOptions: undefined,
+          ...(saved?.cloudDefinitionRevision === undefined && {
+            model: undefined,
+            modelOptions: undefined,
+          }),
           workspace: undefined,
         }))
       }}
@@ -826,11 +829,7 @@ function StandInSettingsEditor({
                   services={services}
                 />
                 <StandInTaskPermissionSettings
-                  value={
-                    changingDevice && previousRole
-                      ? previousRole.taskPermissions
-                      : role.taskPermissions
-                  }
+                  value={role.taskPermissions}
                   disabled={saving || Boolean(changingDevice && previousRole)}
                   onChange={taskPermissions => {
                     setPermissionEdit(current =>

@@ -1497,7 +1497,15 @@ export function StandInOverviewPage({
               if (onSelectLocation) onSelectLocation(device)
               else state.setDeviceId(device)
             },
-        onSave: state.save,
+        onSave: value =>
+          state.save(value, {
+            kind: 'update',
+            roleId: '@primary',
+            settingsChanged: !dequal(
+              assistantPortableSettings(state.saved?.primary),
+              assistantPortableSettings(value.primary)
+            ),
+          }),
         onReload: state.reload,
       }}
       startOnDemand={starterHome}
