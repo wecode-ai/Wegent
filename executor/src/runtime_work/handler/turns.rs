@@ -1920,10 +1920,18 @@ impl RuntimeWorkRpcHandler {
                 })
                 .unwrap_or_default();
             let permissions = if issue {
-                issue_origin.and_then(|origin| {
-                    self.resolve_issue_permissions(&turn.local_task_id, &origin, saved)?
-                        .grant
-                })
+                match issue_origin.and_then(|origin| {
+                    self.resolve_issue_permissions(&turn.local_task_id, &origin, saved)
+                }) {
+                    Some(resolved) => resolved.grant,
+                    None => saved.filter(|permissions| {
+                        matches!(
+                            permissions.permission_mode,
+                            crate::protocol::StandInPermissionMode::ReadOnly
+                                | crate::protocol::StandInPermissionMode::WorkspaceWrite
+                        )
+                    }),
+                }
             } else if use_saved_stand_in_permissions {
                 saved
             } else {

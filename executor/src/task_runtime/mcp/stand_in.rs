@@ -629,7 +629,13 @@ pub(super) async fn call(
         | "close_dingtalk_inquiry"
         | "resolve_dingtalk_inquiry_reply"
         | "resume_dingtalk_inquiry" => {
-            super::stand_in_tasks::call(identity.clone(), name.to_owned(), arguments).await
+            super::stand_in_tasks::call_with_command(
+                identity.clone(),
+                name.to_owned(),
+                arguments,
+                context.stand_in_caller_command.clone(),
+            )
+            .await
         }
         "configure_git_webhook" | "git_webhook_plan" => {
             super::stand_in_tasks::call(identity.clone(), name.to_owned(), arguments).await

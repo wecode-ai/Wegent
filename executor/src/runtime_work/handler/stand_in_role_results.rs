@@ -191,7 +191,13 @@ impl RuntimeWorkRpcHandler {
             .flatten()
             .filter_map(Value::as_str)
             .collect();
-        let processed = |receipt: &Value| receipt.as_str().is_some_and(|id| consumed.contains(id));
+        let processed = |receipt: &Value, metadata: &Value| {
+            receipt.as_str().is_some_and(|id| {
+                consumed.contains(id)
+                    || metadata["resultConsumedReceipt"].as_str() == Some(id)
+                    || matches!(id, "cancelled-request" | "parent-unavailable")
+            })
+        };
         for (id, metadata) in requests {
             if metadata["cancelRequested"] == true && metadata["resultReceipt"].is_null() {
                 return true;
@@ -212,25 +218,42 @@ impl RuntimeWorkRpcHandler {
             let local_stop_settled = metadata["cancelRequested"] == true
                 && metadata["resultReceipt"] == "local-stop-confirmed";
             if intent["sourceRoute"].is_null() {
+                let matching_child = || {
+                    self.local_task_link(&id).filter(|link| {
+                        owned_role_task(link, user, &self.device_id)
+                            && link.runtime_handle["origin"]["roleDelegation"]["root"] == root
+                            && link.runtime_handle["origin"]["sourceTaskId"] == task.local_task_id
+                    })
+                };
                 if metadata["taskAddress"].is_null() {
-                    if !local_stop_settled && !processed(&metadata["resultReceipt"]) {
-                        return true;
+                    if local_stop_settled || processed(&metadata["resultReceipt"], &metadata) {
+                        continue;
                     }
-                    continue;
+                    if !self.is_busy_local_task(&id) {
+                        if let Some(child) = matching_child() {
+                            let local = LocalChildReceipt::from_link(&child);
+                            if (child.status == "archived" && role_attempt(&child) == attempt)
+                                || (local.attempt == attempt
+                                    && processed(&local.receipt, &metadata))
+                            {
+                                continue;
+                            }
+                        }
+                    }
+                    return true;
                 }
                 if self.is_busy_local_task(&id) {
                     return true;
                 }
-                if let Some(child) = self.local_task_link(&id).filter(|link| {
-                    owned_role_task(link, user, &self.device_id)
-                        && link.runtime_handle["origin"]["roleDelegation"]["root"] == root
-                        && link.runtime_handle["origin"]["sourceTaskId"] == task.local_task_id
-                }) {
+                if local_stop_settled {
+                    continue;
+                }
+                if let Some(child) = matching_child() {
                     if child.status == "archived" && role_attempt(&child) == attempt {
                         continue;
                     }
                     let local = LocalChildReceipt::from_link(&child);
-                    if local.attempt != attempt || !processed(&local.receipt) {
+                    if local.attempt != attempt || !processed(&local.receipt, &metadata) {
                         return true;
                     }
                 } else if !self.store.deleted_role_attempt(
@@ -240,12 +263,11 @@ impl RuntimeWorkRpcHandler {
                     root,
                     &task.local_task_id,
                     attempt,
-                ) && !local_stop_settled
-                    && !processed(&metadata["resultReceipt"])
+                ) && !processed(&metadata["resultReceipt"], &metadata)
                 {
                     return true;
                 }
-            } else if !processed(&metadata["resultReceipt"]) {
+            } else if !processed(&metadata["resultReceipt"], &metadata) {
                 return true;
             }
         }

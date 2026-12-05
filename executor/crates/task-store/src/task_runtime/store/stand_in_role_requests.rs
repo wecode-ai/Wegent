@@ -477,7 +477,7 @@ impl LocalTaskStore {
         Ok(json!({"tasks":tasks,"nextCursor":next_cursor}))
     }
 
-    /// Indexed lookup of direct role requests spawned from a parent conversation.
+    /// Indexed lookup of unsettled direct role requests spawned from a parent conversation.
     pub fn direct_role_requests_for_parent(
         &self,
         user: i64,
@@ -491,6 +491,9 @@ impl LocalTaskStore {
              AND json_extract(metadata,'$.userId')=?1
              AND json_extract(metadata,'$.intent.sourceDevice')=?2
              AND json_extract(metadata,'$.intent.sourceTaskId')=?3
+             AND (json_extract(metadata,'$.resultReceipt') IS NULL
+                  OR coalesce(json_extract(metadata,'$.resultConsumedReceipt'),'')
+                     != json_extract(metadata,'$.resultReceipt'))
              ORDER BY created_at DESC,id DESC",
         )?;
         let rows = statement.query_map(params![user, device, parent], |row| {
@@ -503,6 +506,25 @@ impl LocalTaskStore {
             Ok((id, metadata))
         })
         .collect()
+    }
+
+    pub fn mark_stand_in_role_result_consumed(
+        &self,
+        user: i64,
+        device: &str,
+        parent: &str,
+        receipt: &str,
+    ) -> Result<usize, TaskRuntimeError> {
+        Ok(self.connection()?.execute(
+            "UPDATE loop_items SET metadata=json_set(metadata,'$.resultConsumedReceipt',?4),updated_at=?5
+             WHERE resource_type='stand_in_role_request'
+               AND json_valid(metadata)
+               AND json_extract(metadata,'$.userId')=?1
+               AND json_extract(metadata,'$.intent.sourceDevice')=?2
+               AND json_extract(metadata,'$.intent.sourceTaskId')=?3
+               AND json_extract(metadata,'$.resultReceipt')=?4",
+            params![user, device, parent, receipt, now()],
+        )?)
     }
 
     pub fn due_remote_stand_in_role_results(

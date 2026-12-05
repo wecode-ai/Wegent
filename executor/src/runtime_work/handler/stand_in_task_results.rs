@@ -92,6 +92,7 @@ fn has_pending_result_recipient(link: &RuntimeTaskLink) -> bool {
 
 impl RuntimeWorkRpcHandler {
     pub(super) fn record_stand_in_completion_outbox(&self, id: &str, status: &str) {
+        let mut consumed_issue_receipt: Option<(i64, String)> = None;
         self.store.update_task(id, |link| {
             let request = &link.runtime_handle["executionRequest"];
             if has_result_recipient(link)
@@ -100,20 +101,30 @@ impl RuntimeWorkRpcHandler {
             {
                 let generation = completion_generation(&link.runtime_handle);
                 let role_root = &link.runtime_handle["origin"]["roleDelegation"]["root"];
-                if (role_root.is_string() && request["standInRoleResultRoot"] == *role_root)
-                    || (crate::task_runtime::personal_stand_in::supports_issue_role_delegation(
+                let is_issue_parent =
+                    crate::task_runtime::personal_stand_in::supports_issue_role_delegation(
                         &link.runtime_handle["origin"],
-                    ) && request["standInRoleResultRoot"].is_string())
+                    );
+                if (role_root.is_string() && request["standInRoleResultRoot"] == *role_root)
+                    || (is_issue_parent && request["standInRoleResultRoot"].is_string())
                 {
-                    let command = &request["runtime_command_id"];
-                    if is_stand_in_result_command(command) {
+                    let command = request["runtime_command_id"].clone();
+                    if is_stand_in_result_command(&command) {
                         let mut consumed = link.runtime_handle["standInRoleConsumedResults"]
                             .as_array()
                             .cloned()
                             .unwrap_or_default();
-                        if !consumed.contains(command) {
+                        if !consumed.contains(&command) {
                             consumed.push(command.clone());
                             link.runtime_handle["standInRoleConsumedResults"] = json!(consumed);
+                        }
+                        if is_issue_parent {
+                            if let (Some(user), Some(receipt)) = (
+                                link.runtime_handle["origin"]["userId"].as_i64(),
+                                command.as_str(),
+                            ) {
+                                consumed_issue_receipt = Some((user, receipt.to_owned()));
+                            }
                         }
                     }
                 }
@@ -131,6 +142,12 @@ impl RuntimeWorkRpcHandler {
                 });
             }
         });
+        if let Some((user, receipt)) = consumed_issue_receipt {
+            if let Ok(store) = self.issue_store_pool.open(&self.task_store_path) {
+                let _ =
+                    store.mark_stand_in_role_result_consumed(user, &self.device_id, id, &receipt);
+            }
+        }
     }
 
     pub(super) async fn deliver_primary_activity(
@@ -825,6 +842,108 @@ mod tests {
             )
             .unwrap();
         assert!(!handler.issue_task_has_unprocessed_children(&parent_b_link, 7));
+        // A remote result consumed before Issue deletion must not block a reopened Issue link.
+        let branch_b3 = json!({"root":"root-b3","ancestors":[parent_b]});
+        let remote_receipt = "stand-in-role-result:remote-1";
+        store
+            .reserve_stand_in_role_request(
+                "child-b-remote",
+                7,
+                "root-b3",
+                &json!({"sourceDevice":"mac","targetDevice":"win","sourceRoute":"peer-route","sourceTaskId":parent_b,"roleId":"dev","roleDelegation":branch_b3}),
+                3,
+            )
+            .unwrap();
+        store
+            .record_remote_stand_in_role_result(
+                "child-b-remote",
+                7,
+                0,
+                "done",
+                Some(remote_receipt),
+            )
+            .unwrap();
+        assert!(handler.issue_task_has_unprocessed_children(&parent_b_link, 7));
+        handler.store.update_task(parent_b, |link| {
+            link.runtime_handle["executionRequest"]["runtime_command_id"] = json!(remote_receipt);
+            link.runtime_handle["executionRequest"]["standInRoleResultRoot"] = json!("root-b3");
+        });
+        handler.record_stand_in_completion_outbox(parent_b, "done");
+        let reopened_parent_b = RuntimeTaskLink {
+            local_task_id: parent_b.into(),
+            thread_id: Some("reopened-parent-b-thread".into()),
+            status: "done".into(),
+            completed_at: Some(220),
+            runtime_handle: json!({
+                "origin":parent_b_origin,
+                "executionRequest":{
+                    "user_id":7,
+                    "origin":parent_b_origin,
+                    "standInReportTo":{"userId":7,"taskId":role_identity,"resolveIdentityConversation":true}
+                }
+            }),
+            ..Default::default()
+        };
+        handler.upsert_local_task(reopened_parent_b.clone());
+        assert!(!handler.issue_task_has_unprocessed_children(&reopened_parent_b, 7));
+        // A local child accepted without persisted taskAddress still settles once its receipt is consumed.
+        let branch_b4 = json!({"root":"root-b4","ancestors":[parent_b]});
+        let mut child_b4 = RuntimeTaskLink {
+            local_task_id: "child-b-noaddr".into(),
+            runtime: "codex".into(),
+            status: "done".into(),
+            completed_at: Some(225),
+            runtime_handle: json!({
+                "origin":{"type":"stand_in_task","deviceId":"mac","userId":7,"sourceTaskId":parent_b,"standInId":"dev","roleDelegation":branch_b4},
+                "executionRequest":{"user_id":7}
+            }),
+            ..Default::default()
+        };
+        let child_b4_receipt = stand_in_result_command(&child_b4, 225, "done");
+        child_b4.runtime_handle["standInResultReceipt"] = json!(child_b4_receipt);
+        handler.upsert_local_task(child_b4);
+        store
+            .reserve_stand_in_role_request(
+                "child-b-noaddr",
+                7,
+                "root-b4",
+                &json!({"sourceDevice":"mac","targetDevice":"mac","sourceTaskId":parent_b,"roleId":"dev","roleDelegation":branch_b4}),
+                4,
+            )
+            .unwrap();
+        assert!(handler.issue_task_has_unprocessed_children(&reopened_parent_b, 7));
+        handler.store.update_task(parent_b, |link| {
+            link.runtime_handle["standInRoleConsumedResults"] = json!([child_b4_receipt]);
+        });
+        let parent_b_with_b4 = handler.local_task_link(parent_b).unwrap();
+        assert!(!handler.issue_task_has_unprocessed_children(&parent_b_with_b4, 7));
+        // An addressed retry cancelled before starting settles via local-stop-confirmed even if child stays on attempt 0.
+        store
+            .record_stand_in_role_task_address("child-b-noaddr", 7, 0, "mac")
+            .unwrap();
+        assert!(store
+            .retry_stand_in_role_request("child-b-noaddr", 7, 0)
+            .unwrap());
+        store
+            .request_stand_in_role_cancellation(
+                7,
+                "mac",
+                parent_b,
+                "root-b4",
+                Some("child-b-noaddr"),
+            )
+            .unwrap();
+        assert!(handler.issue_task_has_unprocessed_children(&parent_b_with_b4, 7));
+        store
+            .record_remote_stand_in_role_result(
+                "child-b-noaddr",
+                7,
+                1,
+                "cancelled",
+                Some("local-stop-confirmed"),
+            )
+            .unwrap();
+        assert!(!handler.issue_task_has_unprocessed_children(&parent_b_with_b4, 7));
         // Issue A remains ready to report even while Issue B's child is still unconsumed.
         assert_eq!(
             handler.stand_in_result_delivery(&parent_ready).unwrap()["taskId"],

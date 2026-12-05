@@ -83,6 +83,13 @@ impl RuntimeWorkRpcHandler {
                         | "follow_issue"
                         | "unfollow_issue"
                         | "list_followed_issues"
+                        | "resume_issue_feedback"
+                        | "find_dingtalk_inquiry_targets"
+                        | "ask_dingtalk"
+                        | "list_dingtalk_inquiries"
+                        | "close_dingtalk_inquiry"
+                        | "resolve_dingtalk_inquiry_reply"
+                        | "resume_dingtalk_inquiry"
                 ) || caller_command.is_none()
                     || actor.runtime_handle["executionRequest"]["runtime_command_id"].as_str()
                         != caller_command)

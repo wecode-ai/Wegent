@@ -10,8 +10,10 @@ import {
   isCollaborationSubagentRequest,
   nativeSubagentCompletionPayload,
 } from '../modules/subagent-request.mjs'
+import { accountCommandResult } from '../modules/account-auth-command.mjs'
 import { selectedToolCall } from '../modules/model-tool-calls.mjs'
 import { readMcpToolOutput } from '../modules/mcp-tool-results.mjs'
+import { shellCommandPollResponse } from '../modules/shell-command-response.mjs'
 import { openStandInDetails, openStandInSettings } from '../modules/stand-in-profile-navigation.mjs'
 import { verifyStandInRoleDeviceChange } from '../modules/stand-in-role-device-change.mjs'
 import { stopProcessGroup } from '../process-lifecycle.mjs'
@@ -27,6 +29,7 @@ import {
   requestContainsToolOutput,
   responseCompleted,
   responseCreated,
+  selectShellToolCommand,
   selectTool,
   toolOutputText,
 } from '../modules/response-protocol.mjs'
@@ -72,8 +75,9 @@ export function createDesktopScenario({
   let waitCount = 0
   let waitCallId
   let childName
-  let delegatedParent, delegatedTaskId, heldDev
-  let devToolCount = 0
+  let delegatedParent, delegatedTaskId, heldDev, heldDevTool
+  let devExecVerified = false
+  let specialistReleased = false
   let mainChatReportReceived = false
   const waitOutputs = []
   const messageVisibility = []
@@ -150,9 +154,17 @@ export function createDesktopScenario({
         return true
       }
       const input = JSON.stringify(body.input)
-      const latestUserMessage = (Array.isArray(body.input) ? body.input : [])
-        .filter(item => item.role === 'user')
-        .at(-1)
+      const isRecallMessage = item => {
+        const text = modelMessageText(item).trim()
+        return (
+          text.startsWith('<external_wework.stand-in.recall>') &&
+          text.endsWith('</external_wework.stand-in.recall>')
+        )
+      }
+      const userMessages = (Array.isArray(body.input) ? body.input : []).filter(
+        item => item.role === 'user' && !isRecallMessage(item)
+      )
+      const latestUserMessage = userMessages.at(-1)
       const latestUserText = modelMessageText(latestUserMessage)
       const standInTool = (name, id, args = {}) =>
         mcpToolRequestEvents(body, {
@@ -162,21 +174,6 @@ export function createDesktopScenario({
           searchCallId: `${id}-discovery`,
           toolCallId: id,
         }).events
-      const specialistInput = body.input?.some(
-        item =>
-          item.role === 'user' &&
-          JSON.stringify(item).includes(DELEGATED_ISSUE) &&
-          JSON.stringify(item).includes('Implement the requested change')
-      )
-      if (specialistInput) {
-        devToolCount = body.tools?.length ?? 0
-        assert.ok(
-          devToolCount > 0,
-          'Delegated specialist from an Issue must retain its real execution tools'
-        )
-        heldDev = response
-        return true
-      }
       if (
         delegatedTaskId &&
         latestUserText.includes('Wework delegated task result:') &&
@@ -198,6 +195,11 @@ export function createDesktopScenario({
         latestUserText.includes('Wework delegated task result:') &&
         latestUserText.includes(delegatedParent)
       ) {
+        assert.equal(
+          specialistReleased && devExecVerified,
+          true,
+          'The Issue conversation must not report completion to the role main chat before the delegated specialist finishes'
+        )
         if (!requestContainsToolOutput(body, 'issue-report-read')) {
           reply(
             response,
@@ -216,6 +218,36 @@ export function createDesktopScenario({
       const genericResultEvents = delegatedTaskResultEvents(body)
       if (genericResultEvents) {
         reply(response, genericResultEvents)
+        return true
+      }
+      const specialistInput = userMessages.some(item => {
+        const text = modelMessageText(item)
+        return text.includes(DELEGATED_ISSUE) && text.includes('Implement the requested change')
+      })
+      if (specialistInput) {
+        const pendingExec = accountCommandResult(body.input, 'dev-exec-probe')
+        if (pendingExec?.sessionId) {
+          reply(response, shellCommandPollResponse(body, pendingExec.pollId, pendingExec.sessionId))
+          return true
+        }
+        if (requestContainsToolOutput(body, 'dev-exec-probe')) {
+          const output = pendingExec?.output ?? ''
+          assert.ok(
+            output.includes('SPECIALIST_EXEC_OK'),
+            `Delegated specialist shell tool must actually execute: ${output}`
+          )
+          devExecVerified = true
+          reply(response, [assistantMessage(DEV_RESULT)])
+          return true
+        }
+        const command =
+          process.platform === 'win32'
+            ? "Write-Output 'SPECIALIST_EXEC_OK'"
+            : "printf 'SPECIALIST_EXEC_OK'"
+        const tool = selectShellToolCommand(body, command, undefined)
+        tool.arguments.login = false
+        heldDevTool = tool
+        heldDev = response
         return true
       }
       if (input.includes(DELEGATED_ISSUE)) {
@@ -836,11 +868,10 @@ export function createDesktopScenario({
       )
       delegatedParent = delegatedBinding[0].task_id
       await until(
-        () => Promise.resolve(Boolean(heldDev && delegatedTaskId)),
+        () => Promise.resolve(Boolean(heldDev && heldDevTool && delegatedTaskId)),
         Boolean,
         'The specialist delegated from the Issue must start without a whitelist or human approval'
       )
-      assert.ok(devToolCount > 0, 'The specialist must keep its real execution tools')
       await until(
         () => rpc('runtime.tasks.get', { taskId: delegatedParent }),
         value => value.task?.status === 'done',
@@ -857,12 +888,19 @@ export function createDesktopScenario({
       })
       const delegatedBranch = branchBefore.items.find(row => row.taskId === delegatedTaskId)
       assert.ok(delegatedBranch, 'The branch must belong to the original Issue conversation')
-      reply(heldDev, [assistantMessage(DEV_RESULT)])
+      specialistReleased = true
+      reply(heldDev, selectedToolCall('dev-exec-probe', heldDevTool))
       heldDev = null
+      heldDevTool = null
       const delegatedComments = await until(
         () => comments(delegatedIssue),
         rows => rows.some(row => row.body === DELEGATED_PUBLIC),
         'The specialist result must be returned to the Issue'
+      )
+      assert.equal(
+        devExecVerified,
+        true,
+        'The delegated specialist must actually run a native execution tool before returning its result'
       )
       assert.ok(
         delegatedComments.every(row => !row.body.includes(DEV_RESULT)),
