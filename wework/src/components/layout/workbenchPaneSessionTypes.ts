@@ -1,3 +1,5 @@
+import type { RuntimeMessageSequenceBatch } from '@/api/runtimeMessageSequence'
+import type { CodeCommentContext } from '@/types/workspace-files'
 import type {
   Attachment,
   ModelSelectionConfig,
@@ -27,6 +29,11 @@ export interface SendRequestUserInputResponseOptions {
 }
 
 export interface RuntimePaneSendOptions {
+  initialMessageSequence?: RuntimeMessageSequenceBatch
+  initialSequenceCodeComments?: CodeCommentContext[]
+  prepareInitialMessageSequence?: (deviceId: string) => Promise<RuntimeMessageSequenceBatch>
+  sequenceDraftScope?: string
+  onSequenceModelSelection?: (selection: ModelSelectionConfig | null | undefined) => void
   standaloneAttachments?: Attachment[]
   // Identifies the draft attachment whose full UI group belongs to a standalone submission.
   draftAttachmentSourceId?: number
@@ -58,6 +65,7 @@ export interface SendRuntimeMessageOptions {
 export interface RuntimeMessageSendResult {
   accepted: boolean
   queued: boolean
+  sequenceQueued?: boolean
   queuePosition?: number | null
   guidanceTurnId?: string
 }

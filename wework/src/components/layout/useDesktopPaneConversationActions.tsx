@@ -30,6 +30,7 @@ type PaneSubmitOptions = Pick<
   | 'modelSelection'
   | 'wegentTeamId'
   | 'standaloneAttachments'
+  | 'initialMessageSequence'
   | 'draftAttachmentSourceId'
 >
 interface Input {

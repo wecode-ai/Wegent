@@ -34,6 +34,7 @@ const responseEventHandlers = {
   'response.guidance.applied': ['onGuidanceApplied'],
   'runtime.task.title.updated': ['onRuntimeTaskTitleUpdated'],
   'runtime.work.changed': ['onRuntimeWorkChanged'],
+  'runtime.sequence.updated': ['onRuntimeMessageSequenceChanged'],
   'runtime.goal.updated': ['onRuntimeGoalUpdated'],
   'runtime.goal.cleared': ['onRuntimeGoalCleared'],
   'runtime.turn.updated': ['onRuntimeTurnUpdated'],

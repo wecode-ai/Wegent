@@ -580,6 +580,7 @@ function hasLocalExecutorResponseHandlers(handlers: ChatStreamHandlers): boolean
     handlers.onSubagentActivity ||
     handlers.onRuntimeTaskTitleUpdated ||
     handlers.onRuntimeWorkChanged ||
+    handlers.onRuntimeMessageSequenceChanged ||
     handlers.onRuntimeGoalUpdated ||
     handlers.onRuntimeGoalCleared ||
     handlers.onRuntimeSupervisorUpdated ||

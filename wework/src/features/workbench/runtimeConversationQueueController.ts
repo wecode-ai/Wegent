@@ -231,7 +231,10 @@ class RuntimeConversationQueueController {
         queuePosition: result.queuePosition ?? null,
         busyError: isRuntimeTaskBusyError(sendError),
       })
-      if (result.queued) {
+      if (result.sequenceQueued) {
+        this.busyBlocks.delete(message.id)
+        settleRuntimeConversationAcceptedMessage(this.address, message.id)
+      } else if (result.queued) {
         this.busyBlocks.delete(message.id)
         this.log('queue-send-writeback', message, {
           runtimeQueued: true,
