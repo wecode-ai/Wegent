@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { createCloudTeamMemberStory } from '../modules/cloud-team-member-devices.mjs'
 import { openStandInManualCreate } from '../modules/stand-in-profile-navigation.mjs'
-import { readFile } from 'node:fs/promises'
+import { readFile, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { withCloudRuntimeRequest } from '../modules/cloud-runtime-request.mjs'
 import { requestExecutor } from '../modules/executor-rpc.mjs'
@@ -9,7 +9,7 @@ import { ensureExperimentalFeaturesEnabled } from '../modules/preferences-automa
 import { readMcpToolOutput } from '../modules/mcp-tool-results.mjs'
 import { CLOUD_DEVICE_ID, fetchJson, waitForLogPattern } from '../modules/shared.mjs'
 import { storyUntil } from '../modules/stand-in-source-story-evidence.mjs'
-import { standInRemoteFollowup } from '../modules/stand-in-remote-followup.mjs'
+import { standInTaskFollowup } from '../modules/stand-in-task-followup.mjs'
 import {
   assistantMessage,
   createSse,
@@ -60,7 +60,35 @@ export function createDesktopScenario({
   workbenchReadyTimeoutMs,
 }) {
   const cloudTeam = createCloudTeamMemberStory()
-  const remoteFollowup = standInRemoteFollowup(CLOUD_DEVICE_ID)
+  let localDeviceId
+  const localFollowup = standInTaskFollowup({
+    name: 'local',
+    deviceId: () => localDeviceId,
+    first: '在本机执行 pwd，告诉我工作目录。',
+    next: '请在本机原任务继续执行 ls。',
+    matchDelivery: (latest, taskId) =>
+      latest.includes('Wework delegated task result:') &&
+      latest.includes('taskId=' + taskId + ', status=done,'),
+    verifyReceipt: receipt => assert.equal(receipt.success, true),
+  })
+  const remoteFollowup = standInTaskFollowup({
+    name: 'remote',
+    deviceId: () => CLOUD_DEVICE_ID,
+    first: '在云机器上执行 pwd，告诉我工作目录。',
+    next: '再帮我执行下 ls。',
+    matchDelivery: (latest, taskId) =>
+      latest.includes('An assistant task on the selected device has finished.') &&
+      latest.includes(taskId),
+    verifyReceipt: receipt => assert.ok(receipt.conversationId),
+    verifyDelivery: (latest, result) => assert.ok(latest.includes(result)),
+    verifySourceContext: body =>
+      assert.ok(JSON.stringify(body).includes('continues the exact worker taskId')),
+    verifyInitialTask: task =>
+      assert.ok(
+        ['user', 'group', 'public'].includes(task.runtimeHandle.modelSelection?.modelType),
+        'A cloud model must win when the cloud Executor also has a native model'
+      ),
+  })
   let cloud
   let roleId
   let taskId
@@ -102,7 +130,7 @@ export function createDesktopScenario({
       }
       const input = Array.isArray(body.input) ? body.input : []
       const latest = JSON.stringify(input.filter(item => item.role === 'user').at(-1) ?? '')
-      const followupEvents = remoteFollowup.model(body, latest)
+      const followupEvents = localFollowup.model(body, latest) ?? remoteFollowup.model(body, latest)
       if (followupEvents) {
         reply(response, followupEvents)
         return true
@@ -604,8 +632,10 @@ export function createDesktopScenario({
       assert.ok(answers.includes(REWORK_RESULT))
       await expandDelegation()
       await captureScreenshot(control, '08-cross-device-prerequisite-retry-result.png', ROOT)
-      await remoteFollowup.verify({
-        remote,
+      const deviceIdentity = await rpc('runtime.stand_in.device_identity', {})
+      localDeviceId = deviceIdentity.deviceId
+      assert.ok(localDeviceId)
+      const followupControls = {
         async send(value) {
           await control.command('fill', input, { value })
           await control.command('clickWhenEnabled', `${CHAT} ${testId('send-message-button')}`)
@@ -615,7 +645,13 @@ export function createDesktopScenario({
             text,
             timeoutMs: modelResponseTimeoutMs,
           }),
-      })
+      }
+      const localContinuation = await localFollowup.verify({ ...followupControls, rpc })
+      const remoteContinuation = await remoteFollowup.verify({ ...followupControls, rpc: remote })
+      await writeFile(
+        join(resultDir, 'stand-in-task-followup-evidence.json'),
+        JSON.stringify({ local: localContinuation, remote: remoteContinuation }, null, 2)
+      )
       assert.ok(!(await control.command('getText', CHAT)).includes(TEAM_RESULT))
       await click('stand-in-teams-open')
       await click(`stand-in-team-open-${sourceTeam.id}`)

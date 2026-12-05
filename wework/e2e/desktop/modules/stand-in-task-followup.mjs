@@ -8,28 +8,37 @@ import {
 } from './response-protocol.mjs'
 import { readMcpToolOutput } from './mcp-tool-results.mjs'
 
-const first = '在云机器上执行 pwd，告诉我工作目录。'
-const next = '再帮我执行下 ls。'
-const firstWork = 'REMOTE_FOLLOWUP_WORK_PWD'
-const nextWork = 'REMOTE_FOLLOWUP_WORK_LS'
-const firstDone = 'REMOTE_FOLLOWUP_PWD_DONE'
-const nextDone = 'REMOTE_FOLLOWUP_LS_DONE'
-
-/** Drive two real turns and compare the execution address and native thread. */
-export function standInRemoteFollowup(deviceId) {
+export function standInTaskFollowup({
+  name,
+  deviceId,
+  first,
+  next,
+  matchDelivery,
+  verifyReceipt,
+  verifyDelivery,
+  verifySourceContext,
+  verifyInitialTask,
+}) {
+  const firstWork = 'TASK_FOLLOWUP_' + name + '_WORK_PWD'
+  const nextWork = 'TASK_FOLLOWUP_' + name + '_WORK_LS'
+  const firstDone = 'TASK_FOLLOWUP_' + name + '_PWD_DONE'
+  const nextDone = 'TASK_FOLLOWUP_' + name + '_LS_DONE'
+  const initialCall = name + '-followup-pwd'
+  const nextCall = name + '-followup-ls'
   let taskId
   let workingDirectory
   let completed = 0
 
   function model(body, latest) {
-    if (latest.includes('An assistant task on the selected device has finished.')) {
-      if (!taskId || !latest.includes(taskId)) return null
-      assert.match(latest, /REMOTE_FOLLOWUP_(PWD|LS)_DONE/)
-      return [assistantMessage(latest.includes(nextDone) ? nextDone : firstDone)]
+    if (taskId && matchDelivery(latest, taskId)) {
+      assert.ok(completed === 1 || completed === 2, 'A reported task must have executed')
+      const result = completed === 2 ? nextDone : firstDone
+      verifyDelivery?.(latest, result)
+      return [assistantMessage(result)]
     }
     if (latest.includes(firstWork) || latest.includes(nextWork)) {
       const followup = latest.includes(nextWork)
-      const id = followup ? 'remote-ls-shell' : 'remote-pwd-shell'
+      const id = (followup ? nextCall : initialCall) + '-shell'
       if (!requestContainsToolOutput(body, id)) {
         const cmd = followup ? 'pwd && ls' : 'pwd'
         return selectedToolCall(id, selectTool(body, 'exec_command', { cmd }))
@@ -48,18 +57,19 @@ export function standInRemoteFollowup(deviceId) {
     if (!latest.includes(first) && !latest.includes(next)) return null
     const followup = latest.includes(next)
     const toolName = followup ? 'continue_task' : 'create_task'
-    const requestId = followup ? 'remote-followup-ls' : 'remote-followup-pwd'
+    const requestId = followup ? nextCall : initialCall
     if (requestContainsToolOutput(body, requestId)) {
       const receipt = JSON.parse(readMcpToolOutput(body, requestId))
       assert.equal(receipt.accepted, true, JSON.stringify(receipt))
-      assert.equal(receipt.deviceId, deviceId)
-      assert.ok(receipt.conversationId)
+      assert.equal(receipt.deviceId, deviceId())
+      assert.ok(receipt.taskId)
+      verifyReceipt(receipt)
       if (followup) assert.equal(receipt.taskId, taskId)
       else taskId = receipt.taskId
       return [assistantMessage('已安排执行。')]
     }
     if (followup) {
-      assert.ok(JSON.stringify(body).includes('continues the exact worker taskId'))
+      verifySourceContext?.(body)
       assert.ok(taskId)
     }
     return mcpToolRequestEvents(body, {
@@ -69,9 +79,9 @@ export function standInRemoteFollowup(deviceId) {
         ? { requestId, taskId, message: nextWork }
         : {
             requestId,
-            title: 'Cloud shell follow-up',
+            title: name + ' shell follow-up',
             message: firstWork,
-            execution: { deviceId },
+            execution: { deviceId: deviceId() },
           },
       toolCallId: requestId,
       searchCallId: `${requestId}-search`,
@@ -80,26 +90,27 @@ export function standInRemoteFollowup(deviceId) {
 
   return {
     model,
-    async verify({ send, waitForReply, remote }) {
-      const read = async () => (await remote('runtime.tasks.get', { taskId })).task
-      const catalog = await remote('runtime.runner.catalog', {})
+    async verify({ send, waitForReply, rpc }) {
+      const read = async () => (await rpc('runtime.tasks.get', { taskId })).task
+      const catalog = await rpc('runtime.runner.catalog', {})
       assert.ok(
         catalog.models.some(model => model.runtime === 'codex' && model.is_default),
-        'The cloud executor must have a native default to exercise model priority'
+        'The selected Executor must expose a native default Codex model'
       )
       await send(first)
       await waitForReply(firstDone)
       const original = await read()
       assert.equal(original.status, 'done')
-      assert.ok(original.threadId, 'The first cloud shell turn must persist a thread')
-      assert.ok(
-        ['user', 'group', 'public'].includes(original.runtimeHandle.modelSelection?.modelType),
-        'A cloud model must win when the cloud executor also has a native model'
-      )
+      assert.equal(original.taskId, taskId)
+      assert.ok(original.threadId, 'The first shell turn must persist a thread')
+      assert.ok(original.runtimeHandle.lastTurnId)
+      assert.ok(original.workspacePath, 'The first turn must persist its workspace')
+      verifyInitialTask?.(original)
       await send(next)
       await waitForReply(nextDone)
       const resumed = await read()
       assert.equal(resumed.status, 'done')
+      assert.equal(resumed.taskId, taskId)
       assert.ok(resumed.runtimeHandle.lastTurnId)
       assert.notEqual(
         resumed.runtimeHandle.lastTurnId,
@@ -109,6 +120,16 @@ export function standInRemoteFollowup(deviceId) {
       assert.equal(resumed.threadId, original.threadId)
       assert.equal(resumed.workspacePath, original.workspacePath)
       assert.equal(completed, 2, 'Exactly one pwd and one ls turn must execute')
+      return {
+        deviceId: deviceId(),
+        taskId,
+        threadId: original.threadId,
+        workspacePath: original.workspacePath,
+        workingDirectory,
+        turnIds: [original.runtimeHandle.lastTurnId, resumed.runtimeHandle.lastTurnId],
+        executions: completed,
+        modelType: original.runtimeHandle.modelSelection?.modelType,
+      }
     },
   }
 }
