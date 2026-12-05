@@ -6,7 +6,11 @@ import {
   isBundledMarketplacePlugin,
   isBundledPluginIdentity,
   isBundledPluginSource,
+  installedPluginPresentationSource,
+  orderPluginsByPresentationSource,
   pluginCategoryLabel,
+  requiresPluginInstallWarning,
+  type PluginSourcePresentation,
 } from './pluginSourcePresentation'
 import { groupMarketplaceItemsByCategory } from '../../../dsh/ui-plugin-center/src/marketplaceCategorySections'
 
@@ -69,4 +73,62 @@ test('localized category labels neither grant built-in provenance nor change cat
   expect(sections[0]).toMatchObject({ key: 'category-built-in-plugins', title: '内置插件' })
   expect(sections[0].items).toEqual([builtin, user])
   expect(pluginCategoryLabel('Built-in Plugins', (_key, fallback) => fallback)).toBe('内置插件')
+})
+
+test('only declared packages from the initialized bundle source bypass install warnings', () => {
+  const bundled = item({
+    id: 'bundled@wework-personal',
+    name: 'bundled',
+    manifest: { marketplaceId: 'wework-personal', marketplacePath: '/personal' },
+  })
+  expect(requiresPluginInstallWarning(bundled)).toBe(false)
+  expect(
+    requiresPluginInstallWarning({
+      ...bundled,
+      manifest: {
+        ...bundled.manifest,
+        marketplacePath: '/personal/.agents/plugins/marketplace.json',
+      },
+    })
+  ).toBe(false)
+  for (const overrides of [
+    { name: 'third-party' },
+    { id: 42 },
+    { latestReleaseId: 7 },
+    { manifest: { marketplaceId: 'wework-personal' } },
+    { manifest: { ...bundled.manifest, marketplacePath: '' } },
+    { manifest: { ...bundled.manifest, marketplaceId: 'external' } },
+    { manifest: { ...bundled.manifest, marketplacePath: '/personal-copy' } },
+    {
+      manifest: { ...bundled.manifest, marketplacePath: '/third-party' },
+      interface: { category: 'Built-in Plugins' },
+      sourceProvider: 'wegent',
+    },
+  ] satisfies Partial<typeof bundled>[]) {
+    expect(requiresPluginInstallWarning({ ...bundled, ...overrides })).toBe(true)
+  }
+})
+
+test('source buckets retain every item and its source-local rank without mutating inventory', () => {
+  const sources: PluginSourcePresentation[] = [
+    'builtin',
+    'personal',
+    'external',
+    'workspace',
+    'public',
+    'official',
+    'personal',
+    'builtin',
+  ]
+  const items = Object.freeze(sources.map((source, index) => ({ source, index })))
+  const ordered = orderPluginsByPresentationSource(items, item => item.source)
+  expect(ordered.map(item => item.index)).toEqual([5, 4, 3, 1, 6, 0, 7, 2])
+  expect(items.map(item => item.index)).toEqual([0, 1, 2, 3, 4, 5, 6, 7])
+  expect(ordered.every(item => items.includes(item))).toBe(true)
+
+  const bundled = installedItem('bundled@wework-personal', 'wework-personal', 'bundled')
+  const personal = installedItem('personal@wework-personal', 'wework-personal', 'personal')
+  expect(installedPluginPresentationSource(bundled)).toBe('builtin')
+  expect(installedPluginPresentationSource(personal)).toBe('personal')
+  expect(bundled.distribution).toBe('personal')
 })

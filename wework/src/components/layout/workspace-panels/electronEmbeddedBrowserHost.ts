@@ -142,9 +142,11 @@ function createHostedWebview(label: string): HostedElectronWebview {
     pointerEvents: 'none',
     position: 'absolute',
     top: '0px',
-    visibility: 'hidden',
+    opacity: '0',
     width: `${DEFAULT_HIDDEN_WEBVIEW_WIDTH_PX}px`,
   })
+  container.inert = true
+  container.setAttribute('aria-hidden', 'true')
   cursorHost.dataset.testid = 'workspace-browser-agent-cursor-overlay'
   Object.assign(cursorHost.style, {
     inset: '0',
@@ -248,8 +250,21 @@ function applyClaim(host: HostedElectronWebview, claim: HostedElectronWebviewCla
     })
   }
   const visible = claim.active && claim.bounds !== null
-  host.container.style.pointerEvents = visible && !claim.interactionBlocked ? 'auto' : 'none'
-  host.container.style.visibility = visible ? 'visible' : 'hidden'
+  setHostVisibility(host, visible, claim.interactionBlocked)
+}
+
+function setHostVisibility(
+  host: HostedElectronWebview,
+  visible: boolean,
+  interactionBlocked: boolean
+): void {
+  // Keep the guest's compositor timeline alive when the panel is concealed.
+  // A visibility:hidden webview can stop receiving animation frames entirely.
+  host.container.style.opacity = visible ? '1' : '0'
+  host.container.style.pointerEvents = visible && !interactionBlocked ? 'auto' : 'none'
+  host.container.inert = !visible
+  if (visible) host.container.removeAttribute('aria-hidden')
+  else host.container.setAttribute('aria-hidden', 'true')
 }
 
 function resetHostMotion(host: HostedElectronWebview) {
@@ -324,8 +339,7 @@ export function releaseElectronEmbeddedBrowserView(
     publishHost(host)
     return
   }
-  host.container.style.pointerEvents = 'none'
-  host.container.style.visibility = 'hidden'
+  setHostVisibility(host, false, true)
   publishHost(host)
   if (host.retained) return
   queueMicrotask(() => {

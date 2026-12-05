@@ -35,13 +35,16 @@ pub(super) fn snapshot_deleted_issue_wakeups(index: &mut RuntimeWorkIndex, task_
 
 impl RuntimeWorkStore {
     pub(in crate::runtime_work) fn issue_conversation(&self, identity: &str) -> Option<String> {
+        self.read_issue_conversations(|bindings| bindings.get(identity).cloned())
+            .flatten()
+    }
+
+    pub(in crate::runtime_work) fn read_issue_conversations<T>(
+        &self,
+        read: impl FnOnce(&HashMap<String, String>) -> T,
+    ) -> Option<T> {
         self.refresh_index_from_disk_if_changed();
-        self.index
-            .lock()
-            .ok()?
-            .issue_conversations
-            .get(identity)
-            .cloned()
+        Some(read(&self.index.lock().ok()?.issue_conversations))
     }
 
     /// Return None when an old deletion has no recoverable wakeup history.
@@ -111,11 +114,11 @@ impl RuntimeWorkStore {
         &self,
         change: impl FnOnce(&mut RuntimeWorkIndex) -> io::Result<bool>,
     ) -> io::Result<()> {
-        self.refresh_index_from_disk_if_changed();
         let _guard = self
             .write_lock
             .lock()
             .map_err(|_| io::Error::other("Runtime index lock is poisoned"))?;
+        self.refresh_index_with_write_lock(true);
         let mut current = self
             .index
             .lock()
@@ -125,7 +128,7 @@ impl RuntimeWorkStore {
             return Ok(());
         }
         let payload = serialize_index(&mut next)?;
-        atomic_write_file(&self.index_path, &payload)?;
+        self.write_index_payload(&payload)?;
         *current = next;
         drop(current);
         *self

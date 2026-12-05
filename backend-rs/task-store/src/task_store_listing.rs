@@ -197,7 +197,13 @@ pub fn subtask_context_columns() -> String {
         "updated_at",
     ]
     .iter()
-    .map(|column| format!("subtask_contexts.{column} AS subtask_contexts_{column}"))
+    .map(|column| match *column {
+        // Artifact snapshots are only read by the authorized file download endpoint.
+        "binary_data" => "CASE WHEN subtask_contexts.context_type = 'remote_workspace_artifact' \
+                          THEN X'' ELSE subtask_contexts.binary_data END AS subtask_contexts_binary_data"
+            .to_owned(),
+        _ => format!("subtask_contexts.{column} AS subtask_contexts_{column}"),
+    })
     .collect::<Vec<_>>()
     .join(", ")
 }

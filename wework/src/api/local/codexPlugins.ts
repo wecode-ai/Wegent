@@ -12,7 +12,6 @@ export type { CodexPluginSummary } from '@wegent/chat-core/codex-plugin-types'
 import {
   normalizeMarketplaceSource,
   isLocalMarketplacePath,
-  emptyComponents,
   pluginDescription,
   pluginDisplayName,
   pluginComponents,
@@ -1548,39 +1547,26 @@ function toDiskPersonalMarketplaceItem(
   const displayName = plugin.displayName?.trim() || plugin.name
   const description = plugin.description?.trim() || ''
   return {
-    id: `personal-disk:${plugin.name}`,
+    ...toMarketplaceItem(
+      { name: WEWORK_PERSONAL_MARKETPLACE_ID, path: marketplacePath, plugins: [] },
+      {
+        id: `personal-disk:${plugin.name}`,
+        remotePluginId: plugin.name,
+        name: plugin.name,
+        localVersion: plugin.version,
+        source: { source: 'local', path: plugin.pluginPath || `./plugins/${plugin.name}` },
+        installed: false,
+        enabled: false,
+        interface: {
+          displayName,
+          shortDescription: description,
+          logo: plugin.logo ?? null,
+          category: plugin.category ?? null,
+        },
+      }
+    ),
     remotePluginId: plugin.name,
-    name: plugin.name,
-    displayName,
-    description,
-    version: plugin.version ?? null,
-    author: null,
-    visibility: 'personal',
-    featured: false,
-    installed: false,
-    installedPluginId: null,
     installedLocally: false,
-    enabled: false,
-    sourceType: 'marketplace',
-    interface: {
-      displayName,
-      shortDescription: description,
-      logo: plugin.logo ?? null,
-      category: plugin.category ?? null,
-    },
-    components: emptyComponents(),
-    manifest: {
-      name: plugin.name,
-      marketplaceId: WEWORK_PERSONAL_MARKETPLACE_ID,
-      marketplacePath,
-      source: {
-        source: 'local',
-        path: plugin.pluginPath || `./plugins/${plugin.name}`,
-      },
-    },
-    ownerUserId: 0,
-    sourceProvider: 'user',
-    sourceLabel: i18n.t('workbench.plugins_source_personal_share'),
   }
 }
 

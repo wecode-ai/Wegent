@@ -1,0 +1,735 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>联网搜索设置 · Web search settings</title>
+    <style nonce="__NONCE__">
+      :root {
+        color-scheme: light dark;
+        --font-ui: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+        --font-code: ui-monospace, SFMono-Regular, Consolas, monospace;
+        --text-base: 14px;
+        --text-sm: 13px;
+        --heading-medium: 20px;
+        --text-lg: 16px;
+        --canvas: #f7f7f7;
+        --surface: #ffffff;
+        --muted-surface: #f6f6f6;
+        --text: #242424;
+        --muted: #666666;
+        --stroke: #e2e2e2;
+        --control-stroke: #8d8d8d;
+        --focus: #2669b8;
+        --danger: #a32525;
+      }
+      @media (prefers-color-scheme: dark) {
+        :root {
+          --canvas: #181818;
+          --surface: #202020;
+          --muted-surface: #292929;
+          --text: #eeeeee;
+          --muted: #aaaaaa;
+          --stroke: #505050;
+          --control-stroke: #808080;
+          --focus: #89baff;
+          --danger: #ffb0ac;
+        }
+      }
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        background: var(--canvas);
+        color: var(--text);
+        font-family: var(--font-ui);
+        font-size: var(--text-base);
+        line-height: 1.5;
+      }
+      main {
+        width: calc(100% - 48px);
+        max-width: 896px;
+        margin: 32px auto;
+        padding: 32px;
+        background: var(--surface);
+        border: 1px solid var(--stroke);
+        border-radius: 16px;
+      }
+      header {
+        display: flex;
+        gap: 16px;
+        align-items: start;
+        justify-content: space-between;
+        padding-bottom: 24px;
+        margin-bottom: 24px;
+        border-bottom: 1px solid var(--stroke);
+      }
+      h1 {
+        font-size: var(--heading-medium);
+        font-weight: 500;
+        margin: 0 0 8px;
+      }
+      h2,
+      legend {
+        font-size: var(--text-lg);
+        font-weight: 500;
+      }
+      p {
+        margin: 0;
+      }
+      .hint {
+        color: var(--muted);
+        font-size: var(--text-sm);
+        margin-top: 4px;
+        overflow-wrap: anywhere;
+      }
+      .row {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        column-gap: 24px;
+        align-items: start;
+      }
+      .row > .field {
+        min-width: 0;
+      }
+      .field {
+        min-width: 0;
+        margin-bottom: 20px;
+      }
+      label {
+        display: block;
+        margin-bottom: 6px;
+        font-weight: 500;
+      }
+      .language {
+        flex-shrink: 0;
+        min-width: 124px;
+      }
+      .language label {
+        font-size: var(--text-sm);
+      }
+      input,
+      select,
+      textarea,
+      button {
+        font: inherit;
+        color: inherit;
+      }
+      input:not([type='checkbox']),
+      select,
+      textarea {
+        width: 100%;
+        background: var(--surface);
+        border: 1px solid var(--control-stroke);
+        border-radius: 8px;
+        padding: 7px 12px;
+        min-height: 36px;
+      }
+      .select-control {
+        position: relative;
+        min-width: 0;
+      }
+      .select-control::after {
+        content: '';
+        position: absolute;
+        width: 6px;
+        height: 6px;
+        inset-inline-end: 16px;
+        top: calc(50% - 5px);
+        border-inline-end: 1.5px solid currentColor;
+        border-bottom: 1.5px solid currentColor;
+        transform: rotate(45deg);
+        pointer-events: none;
+        color: var(--muted);
+      }
+      select {
+        appearance: none;
+        padding-inline-end: 40px;
+        text-overflow: ellipsis;
+        cursor: pointer;
+      }
+      select option {
+        background: var(--surface);
+        color: var(--text);
+      }
+      textarea {
+        resize: vertical;
+        font-family: var(--font-code);
+        min-height: 96px;
+      }
+      input:focus-visible,
+      select:focus-visible,
+      textarea:focus-visible,
+      button:focus-visible,
+      summary:focus-visible,
+      a:focus-visible {
+        outline: 2px solid var(--focus);
+        outline-offset: 2px;
+      }
+      [aria-invalid='true'] {
+        border-color: var(--danger) !important;
+      }
+      .check {
+        display: flex;
+        gap: 8px;
+        align-items: start;
+      }
+      .check input {
+        flex-shrink: 0;
+        margin-top: 4px;
+        accent-color: var(--text);
+      }
+      .check label {
+        margin: 0;
+      }
+      button {
+        min-height: 36px;
+        border: 1px solid var(--stroke);
+        border-radius: 8px;
+        padding: 7px 12px;
+        background: var(--surface);
+        cursor: pointer;
+        white-space: nowrap;
+      }
+      button:hover:not(:disabled) {
+        background: var(--muted-surface);
+      }
+      button.primary {
+        background: var(--text);
+        color: var(--surface);
+        border-color: var(--text);
+      }
+      button.primary:hover:not(:disabled) {
+        opacity: 0.88;
+        background: var(--text);
+      }
+      button:disabled {
+        opacity: 0.5;
+        cursor: default;
+      }
+      fieldset {
+        min-width: 0;
+        border: 0;
+        padding: 0;
+        margin: 28px 0 0;
+      }
+      legend {
+        padding: 0;
+        margin-bottom: 20px;
+      }
+      details {
+        margin: 4px 0 24px;
+        border: 1px solid var(--stroke);
+        border-radius: 10px;
+        background: var(--muted-surface);
+      }
+      summary {
+        display: flex;
+        align-items: center;
+        gap: 12px;
+        cursor: pointer;
+        padding: 12px 16px;
+        font-weight: 500;
+        list-style: none;
+        border-radius: 10px;
+      }
+      summary::-webkit-details-marker {
+        display: none;
+      }
+      summary::before {
+        content: '';
+        width: 6px;
+        height: 6px;
+        flex-shrink: 0;
+        border-inline-end: 1.5px solid currentColor;
+        border-bottom: 1.5px solid currentColor;
+        transform: rotate(-45deg);
+        color: var(--muted);
+      }
+      details[open] summary::before {
+        transform: translateY(-2px) rotate(45deg);
+      }
+      .advanced {
+        padding: 20px 16px 0;
+        border-top: 1px solid var(--stroke);
+      }
+      #generic-fields > .hint {
+        margin: 0 0 16px;
+      }
+      .mapping-fields {
+        margin: 0;
+      }
+      .mapping-replacement {
+        margin-bottom: 16px;
+      }
+      .actions {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px;
+        align-items: center;
+      }
+      .profile-row {
+        grid-template-columns: minmax(0, 1fr) auto;
+        align-items: end;
+        gap: 12px;
+      }
+      .profile-section {
+        padding: 16px;
+        background: var(--muted-surface);
+        border-radius: 10px;
+      }
+      .profile-row > .field,
+      .test-row > .field {
+        margin: 0;
+      }
+      #profile-status {
+        margin-top: 8px;
+      }
+      .status {
+        padding: 12px 16px;
+        margin: 20px 0 0;
+        background: var(--muted-surface);
+        border-radius: 8px;
+        overflow-wrap: anywhere;
+      }
+      .status:empty {
+        display: none;
+      }
+      .status[data-error='true'] {
+        color: var(--danger);
+      }
+      .test-section {
+        margin: 28px 0;
+        border-top: 1px solid var(--stroke);
+        padding-top: 24px;
+      }
+      .test-section h2 {
+        margin: 0 0 8px;
+      }
+      .results {
+        margin: 20px 0 0;
+        padding-left: 20px;
+      }
+      .results:empty {
+        display: none;
+      }
+      .test-row {
+        grid-template-columns: minmax(0, 1fr) auto;
+        align-items: end;
+        gap: 12px;
+        margin-top: 16px;
+      }
+      .results li {
+        margin-bottom: 12px;
+        overflow-wrap: anywhere;
+      }
+      .results a {
+        color: var(--focus);
+      }
+      footer {
+        display: flex;
+        justify-content: space-between;
+        gap: 12px;
+        border-top: 1px solid var(--stroke);
+        padding-top: 20px;
+      }
+      [hidden] {
+        display: none !important;
+      }
+      @media (max-width: 767px) {
+        main {
+          width: 100%;
+          margin: 0;
+          padding: 20px 16px;
+          border: 0;
+          border-radius: 0;
+        }
+        header {
+          flex-wrap: wrap;
+        }
+        .row {
+          grid-template-columns: minmax(0, 1fr);
+          gap: 0;
+        }
+        .profile-row,
+        .test-row {
+          gap: 12px;
+        }
+        input:not([type='checkbox']),
+        select,
+        button {
+          min-height: 44px;
+        }
+        .check {
+          min-height: 44px;
+          align-items: center;
+        }
+        .check input {
+          width: 20px;
+          height: 20px;
+          margin: 0;
+        }
+        .actions button {
+          flex-grow: 1;
+        }
+        footer {
+          flex-wrap: wrap;
+        }
+        footer button {
+          flex-grow: 1;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <header>
+        <div>
+          <h1 data-i18n="title">联网搜索设置</h1>
+          <p class="hint" data-i18n="intro">选择搜索服务并保存到本机，供智能体查询实时信息。</p>
+        </div>
+        <div class="language">
+          <label for="language" data-i18n="language">语言</label>
+          <div class="select-control">
+            <select id="language" data-testid="search-settings-language">
+              <option value="zh-CN">简体中文</option>
+              <option value="en">English</option>
+            </select>
+          </div>
+        </div>
+      </header>
+      <section class="profile-section" aria-labelledby="profile-label">
+        <div class="row profile-row">
+          <div class="field">
+            <label id="profile-label" for="profile" data-i18n="profile">服务配置</label>
+            <div class="select-control">
+              <select id="profile" data-testid="search-settings-profile"></select>
+            </div>
+          </div>
+          <div class="field">
+            <button id="add" type="button" data-testid="search-settings-add" data-i18n="add">
+              添加服务
+            </button>
+          </div>
+        </div>
+        <p id="profile-status" class="hint" aria-live="polite"></p>
+      </section>
+      <form id="provider-form" data-testid="search-settings-form">
+        <fieldset id="editor">
+          <legend data-i18n="connection">连接设置</legend>
+          <div class="row">
+            <div class="field">
+              <label for="name" data-i18n="name">显示名称</label
+              ><input
+                id="name"
+                required
+                maxlength="128"
+                autocomplete="off"
+                data-testid="search-settings-name"
+              />
+            </div>
+            <div class="field">
+              <label for="id" data-i18n="id">配置标识</label
+              ><input
+                id="id"
+                required
+                maxlength="128"
+                autocomplete="off"
+                spellcheck="false"
+                data-testid="search-settings-id"
+              />
+              <p class="hint" data-i18n="id_hint">用于在多个搜索服务间选择。</p>
+            </div>
+          </div>
+          <div class="field">
+            <label for="adapter" data-i18n="adapter">接口类型</label>
+            <div class="select-control">
+              <select id="adapter" data-testid="search-settings-adapter">
+                <option value="searxng">SearXNG</option>
+                <option value="generic_json" data-i18n="generic">通用 JSON 搜索 API</option>
+              </select>
+            </div>
+          </div>
+          <div class="field">
+            <label for="base_url" data-i18n="base_url">完整搜索接口地址</label
+            ><input
+              id="base_url"
+              required
+              type="url"
+              autocomplete="off"
+              spellcheck="false"
+              aria-describedby="url-hint"
+              data-testid="search-settings-base-url"
+            />
+            <p id="url-hint" class="hint" data-i18n="url_hint">
+              包含搜索路径，例如
+              https://search.example.com/search。不要包含账号、密码、查询参数或片段。
+            </p>
+          </div>
+          <div class="field check">
+            <input id="allow_http" type="checkbox" data-testid="search-settings-allow-http" /><label
+              for="allow_http"
+              data-i18n="allow_http"
+              >允许此服务使用 HTTP（非回环地址将明文传输搜索词和凭据）</label
+            >
+          </div>
+          <div class="field">
+            <label for="auth_mode" data-i18n="auth_mode">认证方式</label>
+            <div class="select-control">
+              <select id="auth_mode" data-testid="search-settings-auth-mode">
+                <option value="none" data-i18n="auth_none">无需认证</option>
+                <option value="bearer">Bearer API key</option>
+                <option value="header" data-i18n="auth_header">自定义认证请求头</option>
+              </select>
+            </div>
+            <p class="hint" data-i18n="auth_hint">
+              SearXNG 默认无需 API key。网关认证由部署方提供。
+            </p>
+          </div>
+          <div id="header-field" class="field" hidden>
+            <label for="auth_header" data-i18n="header_name">请求头名称</label
+            ><input
+              id="auth_header"
+              value="Authorization"
+              autocomplete="off"
+              spellcheck="false"
+              data-testid="search-settings-auth-header"
+            />
+            <p class="hint" data-i18n="header_hint">自定义模式按原值发送，不自动添加 Bearer。</p>
+          </div>
+          <div id="key-field" class="field" hidden>
+            <label for="api_key" data-i18n="api_key">API key 或完整认证头值</label
+            ><input
+              id="api_key"
+              type="password"
+              autocomplete="new-password"
+              spellcheck="false"
+              aria-describedby="key-hint"
+              data-testid="search-settings-api-key"
+            />
+            <p id="key-hint" class="hint" data-i18n="key_hint">
+              写入独立的本机私有文件；留空保留已保存的凭据。
+            </p>
+            <p id="credential-status" class="hint"></p>
+          </div>
+          <details id="advanced" data-testid="search-settings-advanced">
+            <summary data-i18n="advanced" data-testid="search-settings-advanced-toggle">
+              高级设置
+            </summary>
+            <div class="advanced">
+              <div class="row">
+                <div class="field">
+                  <label for="timeout_seconds" data-i18n="timeout_label">请求超时（秒）</label
+                  ><input
+                    id="timeout_seconds"
+                    type="number"
+                    min="0.001"
+                    step="any"
+                    value="30"
+                    required
+                    data-testid="search-settings-timeout"
+                  />
+                </div>
+                <div class="field">
+                  <label for="max_results" data-i18n="max_results">单次结果上限</label
+                  ><input
+                    id="max_results"
+                    type="number"
+                    min="1"
+                    max="100"
+                    step="1"
+                    value="10"
+                    required
+                    data-testid="search-settings-max-results"
+                  />
+                  <p class="hint" data-i18n="max_results_hint">
+                    未指定数量时也使用此值；单次请求可以减少返回数量。
+                  </p>
+                </div>
+              </div>
+              <div id="generic-fields" hidden>
+                <p class="hint" data-i18n="generic_hint">
+                  适配 GET JSON 搜索接口。字段映射使用点分隔路径。
+                </p>
+                <p id="mapping-warning" class="hint" hidden data-i18n="mapping_warning">
+                  现有映射包含私密字段，未修改高级映射时会保留原配置。
+                </p>
+                <label id="replace-request-field" class="check mapping-replacement" hidden>
+                  <input
+                    id="replace_request"
+                    type="checkbox"
+                    data-testid="search-settings-replace-request"
+                    aria-describedby="mapping-warning"
+                  />
+                  <span data-i18n="replace_request">替换请求映射</span>
+                </label>
+                <fieldset id="request-mapping" class="mapping-fields">
+                  <div class="row">
+                    <div class="field">
+                      <label for="query_param" data-i18n="query_param">搜索词参数名</label
+                      ><input
+                        id="query_param"
+                        value="q"
+                        data-testid="search-settings-query-param"
+                      />
+                    </div>
+                    <div class="field">
+                      <label for="limit_param" data-i18n="limit_param">数量参数名（可留空）</label
+                      ><input
+                        id="limit_param"
+                        value="limit"
+                        data-testid="search-settings-limit-param"
+                      />
+                    </div>
+                  </div>
+                  <div class="field">
+                    <label for="extra_params" data-i18n="extra_params"
+                      >额外公开参数（JSON 对象）</label
+                    ><textarea
+                      id="extra_params"
+                      spellcheck="false"
+                      data-testid="search-settings-extra-params"
+                    >
+{}</textarea
+                    >
+                    <p class="hint" data-i18n="extra_hint">
+                      搜索参数放在这里，凭据使用上面的认证设置。
+                    </p>
+                  </div>
+                </fieldset>
+                <label id="replace-response-field" class="check mapping-replacement" hidden>
+                  <input
+                    id="replace_response"
+                    type="checkbox"
+                    data-testid="search-settings-replace-response"
+                    aria-describedby="mapping-warning"
+                  />
+                  <span data-i18n="replace_response">替换响应映射</span>
+                </label>
+                <fieldset id="response-mapping" class="mapping-fields">
+                  <div class="field">
+                    <label for="items_path" data-i18n="items_path">结果数组路径（根数组留空）</label
+                    ><input
+                      id="items_path"
+                      value="results"
+                      data-testid="search-settings-items-path"
+                    />
+                  </div>
+                  <div class="row">
+                    <div class="field">
+                      <label for="title_field" data-i18n="title_field">标题字段</label
+                      ><input
+                        id="title_field"
+                        value="title"
+                        data-testid="search-settings-title-field"
+                      />
+                    </div>
+                    <div class="field">
+                      <label for="url_field" data-i18n="url_field">链接字段</label
+                      ><input id="url_field" value="url" data-testid="search-settings-url-field" />
+                    </div>
+                  </div>
+                  <div class="field">
+                    <label for="snippet_field" data-i18n="snippet_field">摘要字段</label
+                    ><input
+                      id="snippet_field"
+                      value="snippet"
+                      data-testid="search-settings-snippet-field"
+                    />
+                  </div>
+                  <div class="row">
+                    <div class="field">
+                      <label for="content_field" data-i18n="content_field">正文字段（可留空）</label
+                      ><input id="content_field" data-testid="search-settings-content-field" />
+                    </div>
+                    <div class="field">
+                      <label for="published_at_field" data-i18n="published_at_field"
+                        >发布日期字段（可留空）</label
+                      ><input
+                        id="published_at_field"
+                        data-testid="search-settings-published-field"
+                      />
+                    </div>
+                  </div>
+                </fieldset>
+              </div>
+            </div>
+          </details>
+          <div class="actions">
+            <button
+              id="save"
+              class="primary"
+              type="submit"
+              data-testid="search-settings-save"
+              data-i18n="save"
+            >
+              保存配置</button
+            ><button
+              id="set-default"
+              type="button"
+              data-testid="search-settings-set-default"
+              data-i18n="set_default"
+            >
+              设为默认</button
+            ><button
+              id="discard"
+              type="button"
+              data-testid="search-settings-discard"
+              data-i18n="discard"
+            >
+              放弃当前更改
+            </button>
+          </div>
+        </fieldset>
+      </form>
+      <p
+        id="status"
+        class="status"
+        role="status"
+        aria-live="polite"
+        data-testid="search-settings-status"
+      ></p>
+      <section class="test-section" aria-labelledby="test-heading">
+        <h2 id="test-heading" data-i18n="test_heading">测试已保存的搜索服务</h2>
+        <p class="hint" data-i18n="test_hint">点击后将向当前已保存的服务发送此搜索词。</p>
+        <div class="row test-row">
+          <div class="field">
+            <label for="test_query" data-i18n="test_query">测试搜索词</label
+            ><input
+              id="test_query"
+              value="SearXNG"
+              autocomplete="off"
+              data-testid="search-settings-test-query"
+            />
+          </div>
+          <div class="field">
+            <button id="test" type="button" data-testid="search-settings-test" data-i18n="test">
+              测试搜索
+            </button>
+          </div>
+        </div>
+        <ol
+          id="results"
+          class="results"
+          aria-live="polite"
+          data-testid="search-settings-test-results"
+        ></ol>
+      </section>
+      <footer>
+        <button id="cancel" type="button" data-testid="search-settings-cancel" data-i18n="cancel">
+          取消并关闭设置</button
+        ><button
+          id="finish"
+          class="primary"
+          type="button"
+          data-testid="search-settings-finish"
+          data-i18n="finish"
+        >
+          完成设置
+        </button>
+      </footer>
+    </main>
+    <script type="module" src="/settings-client.mjs" nonce="__NONCE__"></script>
+  </body>
+</html>

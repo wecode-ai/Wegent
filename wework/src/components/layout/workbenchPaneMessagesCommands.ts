@@ -99,21 +99,27 @@ type ContinuationOptions = Pick<RuntimePaneQueuedMessage, 'displayContent' | 'at
 
 export function createPaneMessagesCommands(sessionOwner: PaneCommandContext) {
   const getRuntimeModelFields = (modelOptionsOverride?: ModelOptions) => {
-    const { currentRuntimeTask, projectChat } = sessionOwner.frame
+    const { currentRuntimeTask, inputScopeKey, projectId, projectChat } = sessionOwner.frame
 
     // A pane renders one conversation, which may differ from the provider's
-    // active pane in a split layout. Resolve against this pane's address.
+    // active pane in a split layout. Resolve against this pane's address or blank scope.
     const taskModelSelection = currentRuntimeTask
       ? projectChat.resolveRuntimeTaskModelSelection?.(currentRuntimeTask)
       : null
+    const blankModelSelection = !currentRuntimeTask
+      ? projectChat.resolveBlankPaneModelSelection?.(inputScopeKey, projectId)
+      : null
     const selectedModel = currentRuntimeTask
       ? (taskModelSelection?.selectedModel ?? null)
-      : (projectChat.getSelectedModel?.() ??
+      : (blankModelSelection?.selectedModel ??
+        projectChat.getSelectedModel?.() ??
         projectChat.selectedModel ??
         resolveAutomaticModel(projectChat.models))
     const selectedModelOptions = currentRuntimeTask
       ? (taskModelSelection?.selectedModelOptions ?? {})
-      : (projectChat.getSelectedModelOptions?.() ?? projectChat.selectedModelOptions)
+      : (blankModelSelection?.selectedModelOptions ??
+        projectChat.getSelectedModelOptions?.() ??
+        projectChat.selectedModelOptions)
     const fields = selectedModelExecutionFields(selectedModel, {
       ...selectedModelOptions,
       ...modelOptionsOverride,
@@ -123,9 +129,14 @@ export function createPaneMessagesCommands(sessionOwner: PaneCommandContext) {
         taskId: currentRuntimeTask?.taskId ?? null,
         modelFingerprint: modelSelectionScopeFingerprint(fields.modelId ?? ''),
         modelType: fields.modelType ?? null,
-        selectionReady: taskModelSelection?.selectionReady ?? null,
+        selectionReady:
+          taskModelSelection?.selectionReady ?? blankModelSelection?.selectionReady ?? null,
         composerModelFingerprint: modelSelectionScopeFingerprint(
-          projectChat.getSelectedModel?.()?.name ?? projectChat.selectedModel?.name ?? ''
+          (
+            blankModelSelection?.selectedModel ??
+            projectChat.getSelectedModel?.() ??
+            projectChat.selectedModel
+          )?.name ?? ''
         ),
       })
     }
@@ -764,13 +775,22 @@ export function createPaneMessagesCommands(sessionOwner: PaneCommandContext) {
   }
 
   const setDefaultCollaborationMode = () => {
-    const { currentRuntimeTask, projectChat } = sessionOwner.frame
+    const { currentRuntimeTask, inputScopeKey, projectId, projectChat } = sessionOwner.frame
 
     if (currentRuntimeTask) {
       projectChat.setRuntimeTaskSelectedModelOption(
         currentRuntimeTask,
         'collaborationMode',
         'default'
+      )
+      return
+    }
+    if (projectChat.setBlankPaneSelectedModelOption) {
+      projectChat.setBlankPaneSelectedModelOption(
+        inputScopeKey,
+        'collaborationMode',
+        'default',
+        projectId
       )
       return
     }

@@ -35,6 +35,7 @@ import {
   assistantMessage,
   codexRequestKind,
   createSse,
+  delegatedTaskResultEvents,
   latestModelInputText,
   readRequestBody,
   responseCompleted,
@@ -183,6 +184,15 @@ export function createDesktopScenario({
       if (request.method !== 'POST' || !['/responses', '/v1/responses'].includes(url.pathname))
         return false
       const body = await readRequestBody(request)
+      const resultEvents = delegatedTaskResultEvents(body)
+      if (resultEvents) {
+        const resultId = `${MARKER}-result-${Date.now()}`
+        response.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8' })
+        response.end(
+          createSse([responseCreated(resultId), ...resultEvents, responseCompleted(resultId)])
+        )
+        return true
+      }
       const text = JSON.stringify(body)
       if (text.includes(MARKER) && !['prewarm', 'compaction'].includes(codexRequestKind(body)))
         requests += 1
@@ -880,9 +890,18 @@ export function createDesktopScenario({
         await control.command('waitFor', '[data-testid="stand-in-dialog"] [role="alert"]', {
           timeoutMs: uiTimeoutMs,
         })
-        await control.command('waitFor', '[data-testid="stand-in-reload"]', {
-          timeoutMs: uiTimeoutMs,
-        })
+        try {
+          await control.command('waitFor', '[data-testid="stand-in-reload"]', {
+            timeoutMs: uiTimeoutMs,
+          })
+        } catch (error) {
+          const alert = await control
+            .command('getText', '[data-testid="stand-in-dialog"] [role="alert"]')
+            .catch(() => 'no alert present')
+          throw new Error(`Project assistant retry control missing; alert: ${alert}`, {
+            cause: error,
+          })
+        }
         assert.equal(
           await control.command(
             'getElementCount',

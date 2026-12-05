@@ -71,6 +71,43 @@ impl RuntimeWorkRpcHandler {
         args: Value,
         caller_command: Option<&str>,
     ) -> Result<Value, AppIpcError> {
+        if let Some(actor) = self.local_task_link(&identity.task_id) {
+            let origin = &actor.runtime_handle["origin"];
+            if crate::task_runtime::personal_stand_in::supports_issue_role_delegation(origin)
+                && (!matches!(
+                    name,
+                    "list_delegate_roles"
+                        | "delegate_role_task"
+                        | "list_role_tasks"
+                        | "read_task"
+                        | "follow_issue"
+                        | "unfollow_issue"
+                        | "list_followed_issues"
+                        | "resume_issue_feedback"
+                        | "find_dingtalk_inquiry_targets"
+                        | "ask_dingtalk"
+                        | "list_dingtalk_inquiries"
+                        | "close_dingtalk_inquiry"
+                        | "resolve_dingtalk_inquiry_reply"
+                        | "resume_dingtalk_inquiry"
+                ) || caller_command.is_none()
+                    || actor.runtime_handle["executionRequest"]["runtime_command_id"].as_str()
+                        != caller_command)
+            {
+                return Err(super::stand_in_role_delegation::denied());
+            }
+            if crate::task_runtime::personal_stand_in::supports_issue_role_delegation(origin)
+                && matches!(name, "list_role_tasks" | "read_task")
+            {
+                let mut request: ExecutionRequest =
+                    serde_json::from_value(actor.runtime_handle["executionRequest"].clone())
+                        .map_err(|_| super::stand_in_role_delegation::denied())?;
+                request.extra.insert("origin".into(), origin.clone());
+                self.validate_stand_in_issue_request(&request)
+                    .await
+                    .map_err(|_| super::stand_in_role_delegation::denied())?;
+            }
+        }
         if matches!(
             name,
             "list_delegate_roles" | "delegate_role_task" | "list_role_tasks"
@@ -521,7 +558,8 @@ impl RuntimeWorkRpcHandler {
         }
         let attempt = delegation["attempt"].as_u64().unwrap_or(0);
         let command = role_attempt_command(id, attempt);
-        let input = json!({"taskId":id,"title":required(args,"title")?,"message":required(args,"message")?,
+        let message = required(args, "message")?.to_owned();
+        let input = json!({"taskId":id,"title":required(args,"title")?,"message":message,
             "origin":origin,"commandId":command,"automaticStandIn":true});
         let mut selected_config = config.clone();
         if let Some(model) = args["execution"].get("modelName") {

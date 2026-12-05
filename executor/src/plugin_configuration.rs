@@ -4,7 +4,9 @@ use crate::{local::app_ipc::AppIpcError, runtime_work::local_connector_auth};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::path::Path;
-use wegent_plugin_packages::plugin_configuration::{read_configuration, PluginConfiguration};
+use wegent_plugin_packages::plugin_configuration::{
+    read_configuration, PluginConfiguration, PluginConfigurationMode,
+};
 
 pub(crate) const REQUEST_TIMEOUT_SECONDS: u64 =
     crate::python_runtime::PYTHON_RUNTIME_ENSURE_TIMEOUT_SECONDS
@@ -29,55 +31,105 @@ pub(crate) fn open(
         drop(crate::services::capability_activation::begin_execution().await);
         let client =
             crate::agents::CodexAppServerClient::new(crate::agents::resolve_codex_binary());
-        let configuration = client
-            .request("config/read", json!({"includeLayers":false}))
-            .await
-            .map_err(|_| {
-                AppIpcError::new(
-                    "plugin_configuration_unavailable",
-                    "Cannot read installed plugins",
-                )
-            })?;
-        open_installed(
-            &payload,
-            &configuration,
-            &crate::agents::wework_codex_home(),
-        )
-        .await
+        let home = crate::agents::wework_codex_home();
+        loop {
+            let generation = local_connector_auth::configuration_generation();
+            let configuration = client
+                .request("config/read", json!({"includeLayers":false}))
+                .await
+                .map_err(|_| {
+                    AppIpcError::new(
+                        "plugin_configuration_unavailable",
+                        "Cannot read installed plugins",
+                    )
+                })?;
+            if let Some(result) =
+                open_installed_at_generation(&payload, &configuration, &home, generation).await?
+            {
+                return Ok(result);
+            }
+        }
     })
 }
 
+#[cfg(test)]
 async fn open_installed(
     payload: &Value,
     installation: &Value,
     home: &Path,
 ) -> Result<Value, AppIpcError> {
-    let root = local_connector_auth::resolve_installed_plugin_root(payload, installation, home)?;
-    let declaration = read_configuration(&root)
-        .map_err(|_| {
+    loop {
+        let generation = local_connector_auth::configuration_generation();
+        if let Some(result) =
+            open_installed_at_generation(payload, installation, home, generation).await?
+        {
+            return Ok(result);
+        }
+    }
+}
+
+async fn open_installed_at_generation(
+    payload: &Value,
+    installation: &Value,
+    home: &Path,
+    generation: u64,
+) -> Result<Option<Value>, AppIpcError> {
+    if local_connector_auth::configuration_generation() != generation {
+        return Ok(None);
+    }
+    let selection = (|| {
+        let root =
+            local_connector_auth::resolve_installed_plugin_root(payload, installation, home)?;
+        let declaration = read_configuration(&root)
+            .map_err(|_| {
+                AppIpcError::new(
+                    "plugin_configuration_invalid",
+                    "Cannot read plugin configuration declaration",
+                )
+            })?
+            .ok_or_else(|| {
+                AppIpcError::new(
+                    "plugin_configuration_missing",
+                    "This plugin has no configuration interface",
+                )
+            })?;
+        let descriptor = PluginConfiguration::parse(declaration).map_err(|_| {
             AppIpcError::new(
                 "plugin_configuration_invalid",
-                "Cannot read plugin configuration declaration",
-            )
-        })?
-        .ok_or_else(|| {
-            AppIpcError::new(
-                "plugin_configuration_missing",
-                "This plugin has no configuration interface",
+                "Invalid plugin configuration declaration",
             )
         })?;
-    let descriptor = PluginConfiguration::parse(declaration).map_err(|_| {
-        AppIpcError::new(
-            "plugin_configuration_invalid",
-            "Invalid plugin configuration declaration",
-        )
-    })?;
-    let result = local_connector_auth::run_configuration_command(
-        &root,
-        &descriptor.command,
-        descriptor.timeout_seconds,
-    )
-    .await
+        Ok::<_, AppIpcError>((root, descriptor))
+    })();
+    if local_connector_auth::configuration_generation() != generation {
+        return Ok(None);
+    }
+    let (root, descriptor) = selection?;
+    let result = match descriptor.mode {
+        PluginConfigurationMode::Command => {
+            local_connector_auth::run_configuration_command(
+                &root,
+                &descriptor.command,
+                descriptor.timeout_seconds,
+            )
+            .await
+        }
+        PluginConfigurationMode::Interactive => {
+            match local_connector_auth::open_selected_interactive_configuration(
+                &root,
+                &descriptor.command,
+                descriptor.timeout_seconds,
+                generation,
+            )
+            .await
+            {
+                Ok(Some(result)) => Ok(result),
+                // Normal closure and package mutations both require a fresh declaration.
+                Ok(None) => return Ok(None),
+                Err(error) => Err(error),
+            }
+        }
+    }
     .map_err(|_| {
         AppIpcError::new(
             "plugin_configuration_failed",
@@ -85,9 +137,12 @@ async fn open_installed(
         )
     })?;
     match result["status"].as_str() {
-        Some("configured") => Ok(json!({"status":"configured"})),
-        Some("cancelled") => Ok(json!({"status":"cancelled"})),
-        Some("expired") => Ok(json!({"status":"expired"})),
+        Some("opened") if descriptor.mode == PluginConfigurationMode::Interactive => {
+            Ok(Some(json!({"status":"opened"})))
+        }
+        Some("configured") => Ok(Some(json!({"status":"configured"}))),
+        Some("cancelled") => Ok(Some(json!({"status":"cancelled"}))),
+        Some("expired") => Ok(Some(json!({"status":"expired"}))),
         _ => Err(AppIpcError::new(
             "plugin_configuration_failed",
             "The plugin configuration interface returned an invalid result",
@@ -188,6 +243,16 @@ mod tests {
             .unwrap_err();
         assert_eq!(error.code, "plugin_configuration_failed");
         assert!(!error.message.contains("synthetic-private"));
+
+        fs::write(
+            root.join("settings.sh"),
+            "printf '{\"status\":\"opened\"}\\n'\n",
+        )
+        .unwrap();
+        let error = open_installed(&target, &installation, temp.path())
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "plugin_configuration_failed");
     }
 
     #[cfg(unix)]

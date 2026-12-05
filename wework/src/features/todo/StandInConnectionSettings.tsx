@@ -422,12 +422,34 @@ export function StandInConnectionSettings({
               />
             ) : provider && api ? (
               <>
+                {matches &&
+                  state.installed &&
+                  !['ready', 'auth_required'].includes(provider.availability.status) && (
+                    <p
+                      role="status"
+                      data-testid="stand-in-connection-installed"
+                      className="px-2 text-xs text-text-secondary"
+                    >
+                      {t('standIn.workspace.connection_dependency_installed')}
+                    </p>
+                  )}
+                {matches && state.accountLoading && (
+                  <p
+                    role="status"
+                    data-testid="stand-in-connection-account-checking"
+                    className="px-2 text-xs text-text-secondary"
+                  >
+                    {t('standIn.workspace.connection_checking_account')}
+                  </p>
+                )}
                 <ConnectionProviderStatus
                   provider={provider}
                   disabled={disabled || loading}
                   onInstall={() => void install(provider)}
                 />
-                {provider.id === EMAIL_PROVIDER ? (
+                {state.detailResolved &&
+                ['unchecked', 'ready', 'auth_required'].includes(provider.availability.status) &&
+                provider.id === EMAIL_PROVIDER ? (
                   <StandInEmailConnections
                     ownerApi={api}
                     userId={scheduling?.userId}
@@ -441,7 +463,9 @@ export function StandInConnectionSettings({
                     disabled={disabled || loading}
                     onChange={onChange}
                   />
-                ) : provider.id.startsWith(GIT_CONNECTION_PREFIX) ? (
+                ) : state.detailResolved &&
+                  ['unchecked', 'ready', 'auth_required'].includes(provider.availability.status) &&
+                  provider.id.startsWith(GIT_CONNECTION_PREFIX) ? (
                   <StandInGitConnections
                     userId={scheduling?.userId}
                     key={`${deviceId}:${role.id}:${provider.id}`}
@@ -574,7 +598,7 @@ function ConnectionProviderStatus({
   const { t } = useTranslation('common')
   return (
     <>
-      {!['ready', 'auth_required'].includes(provider.availability.status) && (
+      {!['unchecked', 'ready', 'auth_required'].includes(provider.availability.status) && (
         <p className="px-2 text-xs text-text-secondary">
           {provider.availability.code
             ? getStandInErrorMessage({ code: provider.availability.code })

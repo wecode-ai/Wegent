@@ -61,6 +61,7 @@ export const HOST_CAPABILITIES = [
   'browser.pauseDownload',
   'browser.relabel',
   'browser.reload',
+  'browser.agentApprovalStates',
   'browser.resolveAgentApproval',
   'browser.resumeDownload',
   'browser.removeRequestHeaderRule',

@@ -24,7 +24,10 @@ pub use connections::{
     source_provider, stand_in_collection_connection, stand_in_connection, training_memory_scope,
     training_source_granted,
 };
-pub use teams::{stand_in_team, supports_role_delegation, team_scope_id, StandInTeam};
+pub use teams::{
+    stand_in_team, supports_issue_role_delegation, supports_role_delegation, team_scope_id,
+    StandInTeam,
+};
 
 pub const DINGTALK_PROVIDER: &str = "@wegent/dsh-connection-dingtalk/dingtalk";
 pub const EMAIL_PROVIDER: &str = "@wegent/dsh-connection-runtime/email";

@@ -110,13 +110,15 @@ export interface EmbeddedBrowserLocalFilePreviewEvent {
 
 export interface EmbeddedBrowserAgentStateEvent {
   label: string
-  status: 'idle' | 'running' | 'paused' | 'needs_user' | 'error'
+  status: 'idle' | 'running' | 'paused' | 'needs_user' | 'error' | 'closed'
   action: string | null
   target: string | null
   message: string | null
   errorCode: string | null
   approval: EmbeddedBrowserAgentApproval | null
   createdAtUnixMs: number
+  // Original target of a newly dispatched operation, excluding approved continuations.
+  startedOperation?: { action: string; target: string | null }
 }
 
 export interface EmbeddedBrowserAgentCursorEvent {
@@ -135,6 +137,8 @@ export interface EmbeddedBrowserAgentApproval {
   actionKind: string
   reason: string
   target: unknown | null
+  pageUrl?: string | null
+  pageTitle?: string | null
   expiresAtUnixMs: number
 }
 
@@ -297,6 +301,10 @@ export async function resolveEmbeddedBrowserAgentApproval(
     approvalId,
     approved,
   })
+}
+
+export function getEmbeddedBrowserAgentApprovalStates(): Promise<EmbeddedBrowserAgentStateEvent[]> {
+  return invokeDesktopHost('browser.agentApprovalStates')
 }
 
 export function listenEmbeddedBrowserDownloads(

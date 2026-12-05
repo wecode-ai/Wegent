@@ -152,12 +152,9 @@ pub(super) fn stand_in_mcp_approval_overrides(
         // The task permission determines native approval. The live browser preference
         // belongs exclusively to the host browser's per-operation confirmation policy.
         // A mutable preference must not authorize a native session for future calls.
-        let is_browser = name == crate::browser_mcp::WEWORK_BROWSER_MCP_SERVER_NAME
-            && request
-                .extra
-                .get("origin")
-                .is_none_or(|origin| origin["type"] != "issue_dispatch");
+        let is_browser = name == crate::browser_mcp::WEWORK_BROWSER_MCP_SERVER_NAME;
         let browser_owner_approved = is_browser
+            && !super::external_work::git_work(request)
             && request
                 .stand_in_task_permissions
                 .is_some_and(|permissions| {
@@ -213,6 +210,16 @@ fn stand_in_tool_modes(
 ) -> impl Iterator<Item = (&'static str, &'static str)> {
     let origin = request.extra.get("origin").unwrap_or(&Value::Null);
     let scoped: &[(&str, &str)] = match origin["type"].as_str() {
+        Some("issue_dispatch")
+            if crate::task_runtime::personal_stand_in::supports_issue_role_delegation(origin) =>
+        {
+            &[
+                ("list_delegate_roles", "approve"),
+                ("list_role_tasks", "approve"),
+                ("read_task", "approve"),
+                ("delegate_role_task", "approve"),
+            ]
+        }
         Some("stand_in_coordinator") => &[
             ("read_intake", "approve"),
             ("read_work", "approve"),
@@ -595,6 +602,51 @@ CONNECTOR_SECRET_TOKEN = "do-not-leak"
             "mcp_servers.wework_browser.tools.browser_open.approval_mode=\"prompt\"".into(),
             "mcp_servers.business.default_tools_approval_mode=\"approve\"".into(),
         ];
+
+        for (origin, mode, expected_browser) in [
+            (
+                json!({"type":"issue_dispatch","initiatedBy":"stand_in","publicConversation":true,"askBeforeAct":true}),
+                StandInPermissionMode::FullAccess,
+                "approve",
+            ),
+            (
+                json!({"type":"issue_dispatch","initiatedBy":"stand_in","publicConversation":true,"askBeforeAct":false}),
+                StandInPermissionMode::FullAccess,
+                "approve",
+            ),
+            (
+                json!({"type":"issue_dispatch","initiatedBy":"stand_in","publicConversation":true,"askBeforeAct":false}),
+                StandInPermissionMode::WorkspaceWrite,
+                "writes",
+            ),
+            (
+                json!({"type":"issue_dispatch","initiatedBy":"stand_in","publicConversation":true,"askBeforeAct":true}),
+                StandInPermissionMode::ReadOnly,
+                "writes",
+            ),
+            (
+                json!({"type":"connection_work","initiatedBy":"stand_in","sourceProvider":"@wegent/dsh-connection-git/github","askBeforeAct":false}),
+                StandInPermissionMode::FullAccess,
+                "writes",
+            ),
+        ] {
+            let mut request: ExecutionRequest =
+                serde_json::from_value(json!({"origin":origin})).unwrap();
+            request.stand_in_task_permissions = Some(StandInTaskPermissions {
+                permission_mode: mode,
+                command_approval: None,
+            });
+            let result =
+                stand_in_mcp_approval_overrides(&request, root.path(), &overrides, &Map::new())
+                    .unwrap();
+            assert_eq!(native_reviewer(&request), Some("user"));
+            assert!(result.contains(&format!(
+                "mcp_servers.wework_browser.default_tools_approval_mode=\"{expected_browser}\""
+            )));
+            assert!(result.contains(&format!(
+                "mcp_servers.wework_browser.tools.browser_open.approval_mode=\"{expected_browser}\""
+            )));
+        }
 
         for (mode, ask_before_act, expected_browser) in [
             (StandInPermissionMode::ReadOnly, true, "writes"),

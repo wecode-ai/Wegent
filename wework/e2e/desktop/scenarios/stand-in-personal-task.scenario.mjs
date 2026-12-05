@@ -11,6 +11,7 @@ import {
   assistantMessage,
   codexRequestKind,
   createSse,
+  delegatedTaskResultEvents,
   isReplyPredictionRequest,
   mcpToolRequestEvents,
   readRequestBody,
@@ -216,6 +217,15 @@ export function createDesktopScenario({ uiTimeoutMs, modelResponseTimeoutMs }) {
         return false
       const body = await readRequestBody(req)
       if (isReplyPredictionRequest(body)) return false
+      const resultEvents = delegatedTaskResultEvents(body)
+      if (resultEvents) {
+        const resultId = `personal-stand-in-result-${Date.now()}`
+        response.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8' })
+        response.end(
+          createSse([responseCreated(resultId), ...resultEvents, responseCompleted(resultId)])
+        )
+        return true
+      }
       const kind = codexRequestKind(body)
       const input = JSON.stringify(body.input ?? [])
       const collaborationIssue = ['prewarm', 'compaction'].includes(kind)

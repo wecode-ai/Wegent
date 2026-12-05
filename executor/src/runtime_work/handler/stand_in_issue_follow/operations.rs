@@ -47,7 +47,11 @@ impl RuntimeWorkRpcHandler {
                     && self.stand_in_role_runs_here(role)
             })
             .ok_or_else(|| denied("The calling assistant is disabled or moved"))?;
-        if identity.work.is_some() {
+        if identity.work.is_some()
+            || crate::task_runtime::personal_stand_in::supports_issue_role_delegation(
+                &link.runtime_handle["origin"],
+            )
+        {
             self.validate_followup_role(store, identity.user, &role, &link)
                 .await?;
         }
@@ -221,6 +225,15 @@ impl RuntimeWorkRpcHandler {
                 && project["store"] == source["store"]
                 && project["itemId"] == source["id"]
         });
+        if !bound_issue
+            && self.local_task_link(&identity.task_id).is_some_and(|link| {
+                crate::task_runtime::personal_stand_in::supports_issue_role_delegation(
+                    &link.runtime_handle["origin"],
+                )
+            })
+        {
+            return Err(denied("Issue work can follow only its own Issue"));
+        }
         if scoped && !bound_issue {
             let project = source["projectId"].as_str().unwrap_or_default();
             let kind = source["store"].as_str().unwrap_or_default();

@@ -23,6 +23,7 @@ import { isImeComposingEvent } from '@wegent/chat-core/ime'
 import { onLayoutResizingSettled } from './layoutResizing'
 export { focusEditorTarget } from './editorFocus'
 export type { EditorFocusTarget, EditorFocusGuard } from './editorFocus'
+export { createBodyFlagRef, createScopedFlagRef } from './domFlagRefs'
 
 /** Schedule a one-shot callback when a host clears `data-layout-resizing="true"`, retargeting safely to the latest callback. */
 export function useLayoutResizingSettle(onSettle: () => void) {
@@ -47,26 +48,6 @@ export function useLayoutResizingSettle(onSettle: () => void) {
     })
     pendingRef.current = { host, cancel }
   }, [])
-}
-
-/** Keep a document-level style flag for the lifetime of each mounted owner. */
-export function createBodyFlagRef(attribute: string) {
-  const ownersByBody = new WeakMap<HTMLElement, number>()
-  return (element: HTMLElement | null) => {
-    if (!element) return
-    const body = element.ownerDocument.body
-    const owners = ownersByBody.get(body) ?? 0
-    ownersByBody.set(body, owners + 1)
-    if (owners === 0) body.setAttribute(attribute, '')
-    return () => {
-      const remaining = (ownersByBody.get(body) ?? 1) - 1
-      if (remaining > 0) ownersByBody.set(body, remaining)
-      else {
-        ownersByBody.delete(body)
-        body.removeAttribute(attribute)
-      }
-    }
-  }
 }
 
 export interface DomEventOptions extends AddEventListenerOptions {

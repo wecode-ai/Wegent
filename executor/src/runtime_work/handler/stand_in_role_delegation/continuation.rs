@@ -33,11 +33,12 @@ pub(super) fn matches_delegation_command(
         return !requires_owner_message;
     };
     let request = &actor.runtime_handle["executionRequest"];
+    let origin = &actor.runtime_handle["origin"];
     request["runtime_command_id"] == command
         && (!requires_owner_message
-            || (supports_role_delegation(&actor.runtime_handle["origin"])
-                && request[OWNER]["commandId"] == command
-                && request["standInRoleResultRoot"].is_null()))
+            || (request["standInRoleResultRoot"].is_null()
+                && ((supports_role_delegation(origin) && request[OWNER]["commandId"] == command)
+                    || supports_issue_role_delegation(origin))))
 }
 
 impl RuntimeWorkRpcHandler {
@@ -49,12 +50,13 @@ impl RuntimeWorkRpcHandler {
         operation: impl FnOnce() -> Result<T, TaskRuntimeError>,
     ) -> Result<T, AppIpcError> {
         let owner = supports_role_delegation(&actor.runtime_handle["origin"]);
-        let _queue = if owner {
+        let issue = supports_issue_role_delegation(&actor.runtime_handle["origin"]);
+        let _queue = if owner || issue {
             Some(self.turn_queue_operation.lock().await)
         } else {
             None
         };
-        let _lifecycle = owner.then(|| {
+        let _lifecycle = (owner || issue).then(|| {
             self.stand_in_lifecycle_gate
                 .lock()
                 .expect("stand-in lifecycle gate poisoned")
@@ -92,6 +94,7 @@ impl RuntimeWorkRpcHandler {
         let intent = &saved["intent"];
         if intent["roleId"] != "@primary"
             || intent["sourceRoute"].is_null()
+            || !supports_role_delegation(&actor.runtime_handle["origin"])
             || !matches_delegation_command(actor, caller_command, true)
         {
             return Err(denied());
@@ -296,5 +299,39 @@ impl RuntimeWorkRpcHandler {
             response["alreadyExists"] = json!(true);
         }
         response
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn issue_followup_matches_delegation_command_for_conversation_history_and_continuation() {
+        let origin = json!({
+            "type": "issue_dispatch",
+            "initiatedBy": "stand_in",
+            "publicConversation": true,
+            "userId": 7,
+            "deviceId": "mac",
+            "standInId": "dispatcher",
+            "runtimeTaskId": "issue-1",
+            "projectStore": "cloud",
+            "cloudProjectId": "project",
+            "loopItemId": "item-1"
+        });
+        let mut actor = RuntimeTaskLink::new_pending("issue-1".into(), "".into(), "Issue".into());
+        actor.runtime_handle = json!({
+            "origin": origin,
+            "executionRequest": {
+                "user_id": 7,
+                "runtime_command_id": "cmd-2"
+            }
+        });
+        assert!(matches_delegation_command(&actor, Some("cmd-2"), true));
+        assert!(!matches_delegation_command(&actor, Some("cmd-1"), true));
+        actor.runtime_handle["executionRequest"]["standInRoleResultRoot"] = json!("root-1");
+        assert!(!matches_delegation_command(&actor, Some("cmd-2"), true));
+        assert!(matches_delegation_command(&actor, Some("cmd-2"), false));
     }
 }

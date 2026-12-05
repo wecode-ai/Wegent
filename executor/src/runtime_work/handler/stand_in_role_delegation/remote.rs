@@ -197,10 +197,10 @@ impl RuntimeWorkRpcHandler {
                     "Role is no longer enabled on this execution device",
                 )
             })?;
+        let args = with_prerequisite_results(intent, &verified["dependencyEvidence"]);
         reserve()?;
         role["userId"] = json!(user);
         role["handlingPolicy"] = json!({"automatic":true,"askBeforeAct":true});
-        let args = with_prerequisite_results(intent, &verified["dependencyEvidence"]);
         let mut delegation = json!({
             "userId":user,"sourceTaskId":intent["sourceTaskId"],"sourceDeviceId":intent["sourceDevice"],
             "sourceRoute":intent["sourceRoute"],"askBeforeAct":true,"readSources":[],
@@ -306,6 +306,11 @@ impl RuntimeWorkRpcHandler {
         {
             return Ok(json!({"verified":false}));
         }
+        let issue_delegation = supports_issue_role_delegation(&actor.runtime_handle["origin"]);
+        if issue_delegation {
+            self.validate_issue_delegation_context(&store, &actor, &settings, user)
+                .await?;
+        }
         if intent["roleId"] == "@primary" {
             let owner_authorized = if intent["followupRequestId"].is_string() {
                 let admitted = &intent["followupOwnerRequest"];
@@ -339,7 +344,8 @@ impl RuntimeWorkRpcHandler {
             &settings,
             &actor.runtime_handle["executionRequest"]["standInDelegation"]["roleDirectory"],
         );
-        if (intent["followupRequestId"].is_string()
+        if (issue_delegation
+            || intent["followupRequestId"].is_string()
             || team_scope_id(&actor.runtime_handle["origin"]["conversationScope"]).is_some())
             && !directory.iter().any(|role| {
                 role["id"] == intent["roleId"]

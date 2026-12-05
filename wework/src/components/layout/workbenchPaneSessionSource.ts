@@ -9,7 +9,6 @@ import { createPaneSessionDiagnostics } from './workbenchPaneSessionDiagnostics'
 import { logRuntimeTaskCreateStage } from '@/lib/runtime-create-diagnostics'
 import type { SetStateAction } from 'react'
 import type { RuntimeTranscriptLoader } from '@/types/workbench'
-import { getRuntimeTaskChatScopeKey } from '@/features/workbench/workbenchProviderHelpers'
 import { getRuntimeTaskLifecycleKey } from '@/features/workbench/runtimeTaskLifecycle/RuntimeTaskMachine'
 import {
   getRuntimeConversationMessages,
@@ -133,10 +132,7 @@ export function createWorkbenchPaneSessionSource(
   let reconciling = false
 
   const isActive = () => listeners.size > 0
-  const currentInputScope = () =>
-    external.currentRuntimeTask
-      ? getRuntimeTaskChatScopeKey(external.currentRuntimeTask)
-      : external.workbench.projectChat.scopeKey
+  const currentInputScope = () => external.inputScopeKey
   const target = () => {
     const current = external.currentRuntimeTask
       ? runtimeTaskLoadTargetFromAddress(external.currentRuntimeTask)
@@ -693,7 +689,12 @@ export function createWorkbenchPaneSessionSource(
       external = next
       accountId ??= next.workbench.state.user?.id
       listeners.add(listener)
-      if (previousInputScope !== currentInputScope()) live.inputRevision += 1
+      if (previousInputScope !== currentInputScope()) {
+        live.inputRevision += 1
+        if (state.draftMessages.length > 0) {
+          state = { ...state, draftMessages: [] }
+        }
+      }
       const chat = next.workbench.projectChat
       const inputScope = currentInputScope()
       const signature = [
@@ -703,6 +704,7 @@ export function createWorkbenchPaneSessionSource(
         next.currentRuntimeTask?.workspacePath,
         next.workbench.state.runtimeWork,
         inputScope,
+        next.projectId,
         chat.draftStore,
         chat.setInputForScope,
         chat.composerErrorByScope?.[inputScope],

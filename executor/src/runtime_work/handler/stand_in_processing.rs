@@ -1087,98 +1087,114 @@ impl RuntimeWorkRpcHandler {
                 }
             }
         } else {
-            let project = origin["cloudProjectId"].as_str().unwrap_or_default();
-            let kind = origin["projectStore"].as_str().unwrap_or_default();
-            let issue_id = origin["loopItemId"].as_str().unwrap_or_default();
-            let independent = kind == super::stand_in_personal_issues::INDEPENDENT;
-            let trigger = match origin["trigger"].as_str() {
-                Some("mention") => Some(IssueIntakeTrigger::Mention),
-                Some("assignment") => Some(IssueIntakeTrigger::Assignment),
-                _ => None,
-            };
-            let config = if independent {
-                super::stand_in_personal_issues::personal_issue_followup_role(role, user)
+            self.validated_issue_followup(store, user, role, origin, require_active_issue, false)
+                .await?;
+        }
+        Ok(())
+    }
+
+    pub(super) async fn validated_issue_followup(
+        &self,
+        store: &LocalTaskStore,
+        user: i64,
+        role: &Value,
+        origin: &Value,
+        require_active_issue: bool,
+        require_assignment_intake: bool,
+    ) -> Result<(Value, Value), AppIpcError> {
+        let project = origin["cloudProjectId"].as_str().unwrap_or_default();
+        let kind = origin["projectStore"].as_str().unwrap_or_default();
+        let issue_id = origin["loopItemId"].as_str().unwrap_or_default();
+        let independent = kind == super::stand_in_personal_issues::INDEPENDENT;
+        let trigger = match origin["trigger"].as_str() {
+            Some("mention") => Some(IssueIntakeTrigger::Mention),
+            Some("assignment") => Some(IssueIntakeTrigger::Assignment),
+            _ => None,
+        };
+        let config = if independent {
+            if require_assignment_intake {
+                super::stand_in_personal_issues::personal_issue_role(role, user)
             } else {
-                self.issue_intake_roles(
-                    std::slice::from_ref(role),
-                    user,
-                    project,
-                    kind,
-                    issue_id,
-                    trigger,
-                )
-                .await?
-                .into_iter()
-                .next()
+                super::stand_in_personal_issues::personal_issue_followup_role(role, user)
             }
-            .ok_or_else(|| {
-                let message = if independent {
-                    "Independent Issue work is no longer connected"
-                } else {
-                    "Work project is no longer connected"
-                };
-                AppIpcError::new("permission_denied", message)
-            })?;
-            let mut issue = self.read_stand_in_issue(store, user, origin).await?;
-            validate_followup_issue_lifecycle(&issue, require_active_issue)?;
-            if kind == "local" {
-                issue["tags"] = issue["metadata"]["tags"].clone();
-            }
-            if (independent
-                && !super::stand_in_personal_issues::personal_assignment_after_enable(
-                    &issue, &config,
-                ))
-                || super::personal_stand_in::matching_personal_roles(
-                    std::slice::from_ref(&config),
-                    &issue,
-                )
-                .is_empty()
-            {
-                return Err(AppIpcError::new(
-                    "permission_denied",
-                    "Issue no longer matches this role",
-                ));
-            }
-            let mention = matches!(trigger, Some(IssueIntakeTrigger::Mention));
-            if mention {
-                self.read_stand_in_issue_mention(origin).await?;
-            }
-            if !mention && issue["assignee_user_id"] != user {
-                return Err(AppIpcError::new(
-                    "permission_denied",
-                    "Issue is no longer assigned to you",
-                ));
-            }
-            if config["handlingPolicy"]["automatic"] == false {
-                return Err(AppIpcError::new(
-                    "permission_denied",
-                    "Automatic project handling is disabled",
-                ));
-            }
-            if !mention
-                && kind == "cloud"
-                && issue["human_task_binding"]["humanAssignmentId"] != origin["humanAssignmentId"]
-            {
+        } else {
+            self.issue_intake_roles(
+                std::slice::from_ref(role),
+                user,
+                project,
+                kind,
+                issue_id,
+                trigger,
+            )
+            .await?
+            .into_iter()
+            .next()
+        }
+        .ok_or_else(|| {
+            let message = if independent {
+                "Independent Issue work is no longer connected"
+            } else {
+                "Work project is no longer connected"
+            };
+            AppIpcError::new("permission_denied", message)
+        })?;
+        let mut issue = self.read_stand_in_issue(store, user, origin).await?;
+        validate_followup_issue_lifecycle(&issue, require_active_issue)?;
+        if kind == "local" {
+            issue["tags"] = issue["metadata"]["tags"].clone();
+        }
+        if (independent
+            && !super::stand_in_personal_issues::personal_assignment_after_enable(&issue, &config))
+            || super::personal_stand_in::matching_personal_roles(
+                std::slice::from_ref(&config),
+                &issue,
+            )
+            .is_empty()
+        {
+            return Err(AppIpcError::new(
+                "permission_denied",
+                "Issue no longer matches this role",
+            ));
+        }
+        let mention = matches!(trigger, Some(IssueIntakeTrigger::Mention));
+        if mention {
+            self.read_stand_in_issue_mention(origin).await?;
+        }
+        if !mention && issue["assignee_user_id"] != user {
+            return Err(AppIpcError::new(
+                "permission_denied",
+                "Issue is no longer assigned to you",
+            ));
+        }
+        if config["handlingPolicy"]["automatic"] == false {
+            return Err(AppIpcError::new(
+                "permission_denied",
+                "Automatic project handling is disabled",
+            ));
+        }
+        if !mention
+            && kind == "cloud"
+            && issue["human_task_binding"]["humanAssignmentId"] != origin["humanAssignmentId"]
+        {
+            return Err(AppIpcError::new(
+                "invalid_assignment",
+                "Work assignment changed",
+            ));
+        }
+        if !mention && kind == "local" {
+            let history = issue["metadata"]["assignment_history"]
+                .as_array()
+                .ok_or_else(|| {
+                    AppIpcError::new("invalid_assignment", "Missing assignment history")
+                })?;
+            if origin["humanAssignmentId"] != format!("{issue_id}-{}", history.len()) {
                 return Err(AppIpcError::new(
                     "invalid_assignment",
                     "Work assignment changed",
                 ));
             }
-            if !mention && kind == "local" {
-                let history = issue["metadata"]["assignment_history"]
-                    .as_array()
-                    .ok_or_else(|| {
-                        AppIpcError::new("invalid_assignment", "Missing assignment history")
-                    })?;
-                if origin["humanAssignmentId"] != format!("{issue_id}-{}", history.len()) {
-                    return Err(AppIpcError::new(
-                        "invalid_assignment",
-                        "Work assignment changed",
-                    ));
-                }
-            }
         }
-        Ok(())
+        Ok((issue, config))
     }
 
     async fn dispatch_intake_events(

@@ -26,9 +26,12 @@ import type { StandInSettingsHandle } from './StandInSettingsPage'
 function openPrimaryProfile(
   selfLearningEnabled?: boolean,
   cloudDefinitionRevision?: string,
-  teamRef?: string
+  teamRef?: string,
+  routineRoleEnabled = false
 ) {
   const { settings } = personalStandInFixture()
+  if (routineRoleEnabled)
+    settings.roles[0] = { ...settings.roles[0], enabled: true, name: 'Summary specialist' }
   settings.cloudDefinitionRevision = cloudDefinitionRevision
   const { services } = standInOverviewFixture().props
   const model: RunnerModel = {
@@ -58,7 +61,7 @@ function openPrimaryProfile(
   const onSave = vi
     .fn<(value: PersonalStandInSettings) => Promise<void>>()
     .mockResolvedValue(undefined)
-  render(
+  const profile = (value: PersonalStandInSettings) => (
     <AppPreferencesContext.Provider
       value={{
         preferences: { ...defaultAppPreferences, experimentalFeaturesEnabled: true },
@@ -66,7 +69,7 @@ function openPrimaryProfile(
       }}
     >
       <StandInPrimaryProfile
-        settings={settings}
+        settings={value}
         saving={false}
         error={null}
         onSave={onSave}
@@ -79,9 +82,12 @@ function openPrimaryProfile(
       />
     </AppPreferencesContext.Provider>
   )
+  const view = render(profile(settings))
   return {
     model,
     onSave,
+    settings,
+    refresh: (value: PersonalStandInSettings) => view.rerender(profile(value)),
     save: () => {
       fireEvent.click(screen.getByTestId('stand-in-primary-save'))
       return onSave.mock.calls[0]?.[0].primary

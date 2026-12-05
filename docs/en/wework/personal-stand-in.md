@@ -96,6 +96,8 @@ Work that depends on earlier results shows **Waiting for prerequisites**. When t
 
 Choose **Cancel branch** to stop one branch and its subtasks while the other branches continue. Choose **Cancel delegation** to stop every unfinished branch in the request. Completed results remain available. If the execution device is offline, the card shows **Waiting for device to confirm cancellation**.
 
+Connected board and independent Issues run in their own Issue conversations using each assistant's configured **Default task permissions** and workspace, and can delegate work directly to other enabled assistants. Delegated results return to the originating Issue conversation, and once all branches settle, a summary reports to the owning assistant's main conversation. Open the associated Issue conversation from **Tasks and delegations** to see progress and results.
+
 <a id="role-execution-device"></a>
 
 ## Assistant settings

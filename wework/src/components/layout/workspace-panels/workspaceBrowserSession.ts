@@ -14,6 +14,7 @@ import {
   hasEmbeddedBrowserOverlayConflict,
 } from '@/lib/embedded-browser-overlay'
 import { BROWSER_ZOOM_DEFAULT_PERCENT } from '@/lib/browser-zoom'
+import { browserAgentApprovalSource } from '@/features/notifications/browserAgentApprovalSource'
 import { createBrowserDownloads } from './workspaceBrowserDownloads'
 import { createBrowserNavigation } from './workspaceBrowserNavigation'
 import { createBrowserViewport } from './workspaceBrowserViewport'
@@ -54,6 +55,29 @@ export function createWorkspaceBrowserSession(
   let scheduled = false
   let previousState: BrowserSessionState | null = null
   let previousOptions: BrowserSessionOptions | null = null
+  let registeredVisibleLabel: string | null = null
+  let observedAgentLabel: string | null = null
+  let stopAgentState: (() => void) | null = null
+  const syncAgentStateObservation = (label: string | null) => {
+    if (observedAgentLabel === label) return
+    stopAgentState?.()
+    observedAgentLabel = label
+    stopAgentState = label
+      ? browserAgentApprovalSource.subscribeAgentState(label, event =>
+          model.set('agentState', event)
+        )
+      : null
+  }
+  const syncVisibleBrowserLabel = (nextLabel: string | null) => {
+    if (registeredVisibleLabel === nextLabel) return
+    if (registeredVisibleLabel) {
+      browserAgentApprovalSource.unregisterVisibleBrowserLabel(registeredVisibleLabel)
+    }
+    registeredVisibleLabel = nextLabel
+    if (registeredVisibleLabel) {
+      browserAgentApprovalSource.registerVisibleBrowserLabel(registeredVisibleLabel)
+    }
+  }
   const callbacks = {
     onAddCodeComment: (
       ...args: Parameters<NonNullable<BrowserSessionOptions['onAddCodeComment']>>
@@ -359,6 +383,8 @@ export function createWorkspaceBrowserSession(
   }
 
   function stopObservation() {
+    syncVisibleBrowserLabel(null)
+    syncAgentStateObservation(null)
     stopEvents?.()
     stopEvents = null
     releaseViewportObservation()
@@ -464,6 +490,9 @@ export function createWorkspaceBrowserSession(
             })
           }
           observeViewport(options.label)
+          // Restore the shared approval before hiding the floating notice.
+          syncAgentStateObservation(options.label)
+          syncVisibleBrowserLabel(options.active ? options.label : null)
           scheduleReconciliation()
           return () => {
             listeners.delete(listener)

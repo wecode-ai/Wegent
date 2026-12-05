@@ -30,6 +30,7 @@ import {
   assistantMessage,
   codexRequestKind,
   createSse,
+  delegatedTaskResultEvents,
   mcpToolRequestEvents,
   modelMessageText,
   readRequestBody,
@@ -137,6 +138,15 @@ export async function createDesktopScenario({
       if (request.method !== 'POST' || !['/responses', '/v1/responses'].includes(url.pathname))
         return false
       const body = await readRequestBody(request)
+      const resultEvents = delegatedTaskResultEvents(body)
+      if (resultEvents) {
+        const resultId = `stand-in-result-${Date.now()}`
+        response.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8' })
+        response.end(
+          createSse([responseCreated(resultId), ...resultEvents, responseCompleted(resultId)])
+        )
+        return true
+      }
       const text = JSON.stringify(body)
       const id = `stand-in-${Date.now()}`
       const kind = codexRequestKind(body)
@@ -158,7 +168,9 @@ export async function createDesktopScenario({
         }
         const followOutput = toolOutputText(body, FOLLOW_CALL)
         if (!followReceipt && followOutput) {
-          followReceipt = JSON.parse(followOutput).follow
+          assert.doesNotThrow(() => {
+            followReceipt = JSON.parse(followOutput).follow
+          }, `The native follow tool must return a receipt after approval: ${followOutput}`)
           assert.ok(
             followReceipt?.id,
             `The native follow tool must persist its receipt: ${followOutput}`
@@ -994,13 +1006,16 @@ export async function createDesktopScenario({
       await control.command('clickWhenEnabled', `${form} [data-testid="send-message-button"]`)
       const directRows = await untilComment(
         FOLLOW_REGISTERED,
-        'Local reply without @ did not return to the assigned assistant'
+        'The automatic assistant did not register the Issue follow after a local reply without @'
       )
       const direct = directRows.find(row => row.content === DIRECT_FEEDBACK)
       assert.equal(direct.reply_to_message_id, publicResult.message_id)
       assert.deepEqual(direct.metadata.mentions, [])
       assert.equal(directCalls, 1)
       assert.equal(followReceipt.taskId, feedbackTask.taskId)
+      await control.command('openWeworkScheme', 'body', {
+        value: `wework://boards/local/${encodeURIComponent(project.id)}/issues/${encodeURIComponent(singleIssue.id)}`,
+      })
       await control.command('waitFor', replyComposer, {
         visible: false,
       })

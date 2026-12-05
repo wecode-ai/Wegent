@@ -1893,48 +1893,51 @@ impl RuntimeWorkRpcHandler {
             return None;
         }
         let permission_source = StandInPermissionSource::from_queued_request(&turn.request);
-        let use_saved_stand_in_permissions = permission_source
-            != StandInPermissionSource::SourcePolicy
-            && !turn.request.extra.contains_key("resource_event_keys");
-        let (saved_permissions, private_chat) = if use_saved_stand_in_permissions {
-            let direct_issue_turn = permission_source == StandInPermissionSource::OwnerTurn
-                && !super::automatic_turns::is_automatic_input(&turn.request)
-                && !turn.request.extra.contains_key("standInSchedule")
-                && turn.send_payload.as_ref().is_some_and(|payload| {
-                    payload["source"]["source"] != "im" && payload.get("issueCommentId").is_none()
-                });
+        let resource_event_turn = turn.request.extra.contains_key("resource_event_keys");
+        let use_saved_stand_in_permissions =
+            permission_source != StandInPermissionSource::SourcePolicy && !resource_event_turn;
+        let (saved_permissions, private_chat) = {
             let (saved, private, issue, issue_origin) = self
                 .store
                 .read_task(&turn.local_task_id, |link| {
                     let origin = &link.runtime_handle["origin"];
-                    let issue =
-                        super::super::conversation_sessions::is_stand_in_issue_origin(origin);
-                    let saved = (!issue || direct_issue_turn)
+                    let issue = !resource_event_turn
+                        && super::super::conversation_sessions::is_stand_in_issue_origin(origin);
+                    let saved = (issue || use_saved_stand_in_permissions)
                         .then(|| super::stand_in_task_permissions::task_permissions(link))
                         .flatten();
-                    let issue_origin = direct_issue_turn
+                    let issue_origin = issue
                         .then(|| self.owned_issue_origin(link).cloned())
                         .flatten();
                     (
                         saved,
-                        super::super::util::runtime_origin(&link.runtime_handle)
-                            .is_some_and(super::super::util::private_stand_in_chat),
+                        use_saved_stand_in_permissions
+                            && super::super::util::runtime_origin(&link.runtime_handle)
+                                .is_some_and(super::super::util::private_stand_in_chat),
                         issue,
                         issue_origin,
                     )
                 })
                 .unwrap_or_default();
             let permissions = if issue {
-                issue_origin.and_then(|origin| {
-                    self.resolve_issue_permissions(&turn.local_task_id, &origin, saved)?
-                        .grant
-                })
-            } else {
+                match issue_origin.and_then(|origin| {
+                    self.resolve_issue_permissions(&turn.local_task_id, &origin, saved)
+                }) {
+                    Some(resolved) => resolved.grant,
+                    None => saved.filter(|permissions| {
+                        matches!(
+                            permissions.permission_mode,
+                            crate::protocol::StandInPermissionMode::ReadOnly
+                                | crate::protocol::StandInPermissionMode::WorkspaceWrite
+                        )
+                    }),
+                }
+            } else if use_saved_stand_in_permissions {
                 saved
+            } else {
+                None
             };
             (permissions, private)
-        } else {
-            (None, false)
         };
         turn.request.stand_in_task_permissions = saved_permissions;
         turn.request.owner_stand_in_chat = private_chat
@@ -2227,7 +2230,6 @@ impl RuntimeWorkRpcHandler {
                         completion.settle(command_journal::CommandState::Failed);
                         return;
                     }
-                    handler.ensure_notification_router().await;
                     let (notification_tx, mut notification_rx) =
                         mpsc::unbounded_channel::<CodexNotification>();
                     let mapper_handler = handler.clone();
@@ -2317,12 +2319,14 @@ impl RuntimeWorkRpcHandler {
                             );
                             *route_hook_request.lock().expect("hook request lock") =
                                 Arc::clone(&resolved);
-                            if !route_handler
-                                .record_local_task_thread(&route_local_task_id, &thread_id)
-                                && route_request.extra.get("origin").is_some_and(
-                                    super::super::conversation_sessions::is_stand_in_issue_origin,
-                                )
-                            {
+                            if !route_handler.register_thread_event_route(
+                                &thread_id,
+                                route_local_task_id.clone(),
+                                route_request.clone(),
+                                true,
+                            ) && route_request.extra.get("origin").is_some_and(
+                                super::super::conversation_sessions::is_stand_in_issue_origin,
+                            ) {
                                 return Err(
                                     "Could not bind the Issue task to its native thread".into()
                                 );
@@ -2452,11 +2456,10 @@ impl RuntimeWorkRpcHandler {
                                 event_request.extra.remove("clientUserMessageId");
                                 event_request.extra.remove("runtime_generated_user_message");
                             }
-                            active_turn_handler.register_thread_event_route(
+                            active_turn_handler.update_thread_event_route_request(
                                 &thread_id,
-                                active_turn_local_task_id.clone(),
+                                &active_turn_local_task_id,
                                 event_request.clone(),
-                                true,
                             );
                             active_turn_handler.emit_task_response(
                                 "response.created",
@@ -2497,6 +2500,7 @@ impl RuntimeWorkRpcHandler {
                         });
                     let mut result = async {
                         let _ = execution_context?;
+                        handler.try_ensure_notification_router().await?;
                         let mut request = request.clone();
                         handler.recall_stand_in_context(&mut request).await;
                         handler
@@ -2527,7 +2531,7 @@ impl RuntimeWorkRpcHandler {
                                 resume_goal_only,
                             )
                             .await?;
-                        crate::agents::CodexTurnConnection::Shared(&handler.codex_app_server)
+                        crate::agents::CodexTurnConnection::Routed(&handler.codex_app_server)
                             .run(
                                 request.clone(),
                                 CodexAppServerTurnOptions {

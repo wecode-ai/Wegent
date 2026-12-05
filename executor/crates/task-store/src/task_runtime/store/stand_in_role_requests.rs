@@ -164,8 +164,23 @@ impl LocalTaskStore {
         root: &str,
         branch: Option<&str>,
     ) -> Result<Vec<String>, TaskRuntimeError> {
-        let connection = self.connection()?;
-        let mut statement = connection.prepare(
+        let mut connection = self.connection()?;
+        let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if branch.is_none() {
+            // Preserve terminal results, but latch group cancellation for future admission.
+            tx.execute(
+                "UPDATE loop_items SET metadata=json_set(metadata,'$.cancelGroup',json('true')), updated_at=?5
+                  WHERE resource_type='stand_in_role_request'
+                    AND json_extract(metadata,'$.userId')=?1
+                    AND json_extract(metadata,'$.intent.sourceDevice')=?2
+                    AND json_extract(metadata,'$.intent.roleDelegation.ancestors[0]')=?3
+                    AND json_extract(metadata,'$.root')=?4
+                    AND (json_extract(metadata,'$.terminalError') IS NOT NULL OR json_extract(metadata,'$.resultReceipt') IS NOT NULL)
+                    AND coalesce(json_extract(metadata,'$.cancelGroup'),0)=0",
+                params![user, device, conversation, root, now()],
+            )?;
+        }
+        let mut statement = tx.prepare(
             "UPDATE loop_items SET metadata=json_remove(CASE WHEN ?5 IS NULL
                     THEN json_set(metadata,'$.cancelRequested',json('true'),'$.cancelGroup',json('true'))
                     ELSE json_set(metadata,'$.cancelRequested',json('true')) END,'$.retryAt'),
@@ -188,7 +203,10 @@ impl LocalTaskStore {
             params![user, device, conversation, root, branch, now()],
             |row| row.get::<_, String>(0),
         )?;
-        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+        let cancelled = rows.collect::<Result<Vec<_>, _>>()?;
+        drop(statement);
+        tx.commit()?;
+        Ok(cancelled)
     }
 
     pub fn owns_stand_in_role_branch(
@@ -457,6 +475,58 @@ impl LocalTaskStore {
             tasks.push(task);
         }
         Ok(json!({"tasks":tasks,"nextCursor":next_cursor}))
+    }
+
+    /// Indexed lookup of unsettled direct role requests spawned from a parent conversation.
+    pub fn direct_role_requests_for_parent(
+        &self,
+        user: i64,
+        device: &str,
+        parent: &str,
+    ) -> Result<Vec<(String, Value)>, TaskRuntimeError> {
+        let connection = self.connection()?;
+        let mut statement = connection.prepare(
+            "SELECT id,metadata FROM loop_items WHERE resource_type='stand_in_role_request'
+             AND json_valid(metadata)
+             AND json_extract(metadata,'$.userId')=?1
+             AND json_extract(metadata,'$.intent.sourceDevice')=?2
+             AND json_extract(metadata,'$.intent.sourceTaskId')=?3
+             AND (json_extract(metadata,'$.resultReceipt') IS NULL
+                  OR coalesce(json_extract(metadata,'$.resultConsumedReceipt'),'')
+                     != json_extract(metadata,'$.resultReceipt'))
+             ORDER BY created_at DESC,id DESC",
+        )?;
+        let rows = statement.query_map(params![user, device, parent], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })?;
+        rows.map(|item| {
+            let (id, raw) = item?;
+            let metadata = serde_json::from_str(&raw)
+                .map_err(|error| TaskRuntimeError::Invalid(error.to_string()))?;
+            Ok((id, metadata))
+        })
+        .collect()
+    }
+
+    pub fn mark_stand_in_role_result_consumed(
+        &self,
+        user: i64,
+        device: &str,
+        parent: &str,
+        child: Option<&str>,
+        receipt: &str,
+    ) -> Result<usize, TaskRuntimeError> {
+        Ok(self.connection()?.execute(
+            "UPDATE loop_items SET metadata=json_set(metadata,'$.resultConsumedReceipt',?5),updated_at=?6
+             WHERE resource_type='stand_in_role_request'
+               AND json_valid(metadata)
+               AND json_extract(metadata,'$.userId')=?1
+               AND json_extract(metadata,'$.intent.sourceDevice')=?2
+               AND json_extract(metadata,'$.intent.sourceTaskId')=?3
+               AND ((?4 IS NOT NULL AND id=?4)
+                    OR json_extract(metadata,'$.resultReceipt')=?5)",
+            params![user, device, parent, child, receipt, now()],
+        )?)
     }
 
     pub fn due_remote_stand_in_role_results(
@@ -914,6 +984,31 @@ mod tests {
         assert_eq!(requests[0].1["resultReceipt"], "first");
         assert!(requests[0].1["pendingResult"].is_null());
         assert_eq!(requests[0].1["resolvedResult"], result);
+    }
+
+    #[test]
+    fn cancelled_group_preserves_terminal_result_and_refuses_retry() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("tasks.sqlite");
+        let store = LocalTaskStore::open(&path).unwrap();
+        let intent = json!({"sourceDevice":"desktop","targetDevice":"cloud","roleDelegation":{"ancestors":["conversation"]}});
+        store
+            .reserve_stand_in_role_request("failed", 7, "root", &intent, 2)
+            .unwrap();
+        store
+            .record_remote_stand_in_role_result("failed", 7, 0, "failed", Some("receipt"))
+            .unwrap();
+        assert!(store
+            .request_stand_in_role_cancellation(7, "desktop", "conversation", "root", None)
+            .unwrap()
+            .is_empty());
+        let row = store.stand_in_role_request("failed", 7).unwrap().unwrap();
+        assert_eq!(row["resultReceipt"], "receipt");
+        assert_eq!(row["cancelGroup"], true);
+        assert!(matches!(
+            store.retry_stand_in_role_request("failed", 7, 0),
+            Err(TaskRuntimeError::StandInRoleRequestCancelled)
+        ));
     }
 
     #[test]

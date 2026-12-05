@@ -1,3 +1,4 @@
+import { chatGptTimeoutUrl } from './chatgpt-timeout.mjs'
 import {
   RealCloudEnvironment,
   verifyLocalExecutorUsesCloudSocketUrl,
@@ -1419,10 +1420,16 @@ async function main() {
       const modelRoutingConfigToml = usesModelRoutingSubscription
         ? `openai_base_url = "${control.url}/backend-api/codex"\nchatgpt_base_url = "${control.url}/backend-api/"`
         : ''
+      // The proxy isolation checkpoints assert the original CONNECT destination.
+      const chatGptBaseUrl =
+        DESKTOP_SEGMENT === 'plugin-collaboration-composer-isolation'
+          ? 'https://chatgpt.com/backend-api/'
+          : chatGptTimeoutUrl(control.url)
+      const chatGptConfig = `chatgpt_base_url = ${JSON.stringify(chatGptBaseUrl)}`
       await writeCodexConfig(
         codexFixtureHome,
         desktopScenario?.modelServerUrl ?? control.url,
-        `${desktopScenario?.codexConfigToml ?? ''}\n${modelRoutingConfigToml}\n${
+        `${modelRoutingConfigToml || chatGptConfig}\n${desktopScenario?.codexConfigToml ?? ''}\n${
           shouldConfigureToolDetailsMcp() ? toolDetailsMcpConfigToml() : ''
         }\n${
           DESKTOP_SEGMENT === 'permission-modes'
@@ -1893,7 +1900,8 @@ async function main() {
         writeCodexConfig(
           codexHome,
           control.url,
-          `[features]
+          `${shouldRunPluginSegment('plugin-composer-network-isolation') ? 'chatgpt_base_url = "https://chatgpt.com/backend-api/"\n' : ''}
+[features]
 plugins = true
 
 [marketplaces.${STARTUP_NETWORK_PROBE_MARKETPLACE_NAME}]
