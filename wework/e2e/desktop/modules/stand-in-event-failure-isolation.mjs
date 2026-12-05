@@ -163,6 +163,20 @@ export function createEventFailureIsolation({ executorHome, uiTimeoutMs, modelRe
           'The independent source must complete its real native turn'
         )
         assert.ok(modelCalls > 0, 'The independent event must reach the native model')
+        // Keep the temporary source authorized until the role reports the child result.
+        await storyUntil(
+          () =>
+            rpc('runtime.tasks.transcript', {
+              taskId: `stand-in-chat-${userId}-role-${roleId}`,
+              limit: 100,
+            }),
+          transcript =>
+            transcript.messages?.some(
+              message => message.role === 'assistant' && message.content?.includes(RESULT)
+            ),
+          modelResponseTimeoutMs,
+          'The role must report the independent source result before its settings are restored'
+        )
       } finally {
         database.close()
         await rpc('runtime.stand_in.personal.save', {

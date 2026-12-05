@@ -1102,6 +1102,12 @@ impl RuntimeWorkRpcHandler {
                 if !self.use_stand_in_issue_reservation(&config, issue, &tasks)? {
                     return Ok(false);
                 }
+                config["projectName"] = self
+                    .stand_in_cloud_project_name(
+                        source["projectId"].as_str().unwrap_or_default(),
+                        &event["projectName"],
+                    )
+                    .await;
             }
             self.execute_stand_in_task(&config, issue, &binding).await?;
         }
