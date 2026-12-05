@@ -12,6 +12,7 @@ import { createDesktopScenario as createGoalNativeCommand } from '../scenarios/g
 import { createDesktopScenario as createMcpResumeRecovery } from '../scenarios/mcp-resume-recovery.scenario.mjs'
 import { createDesktopScenario as createMcpApps } from '../scenarios/mcp-apps.scenario.mjs'
 import { createDesktopScenario as createInputAnswerPersistence } from '../scenarios/runtime-input-answer-persistence.scenario.mjs'
+import { createDesktopScenario as createPlatformTaskContinuation } from '../scenarios/platform-task-continuation.scenario.mjs'
 import { createLoadedCompactionProfileVerification } from '../scenarios/loaded-compaction-profile.mjs'
 import { createInterruptedCompactionScenario } from '../scenarios/interrupted-context-compaction.mjs'
 import { createDesktopScenario as createOverloadRecovery } from '../scenarios/model-overload-recovery.scenario.mjs'
@@ -1467,6 +1468,25 @@ async function verifyCloudCheckpoint({
       } finally {
         control.setDesktopScenario(desktopScenario)
       }
+      setPhase('cloud-follow-up-visibility')
+      const { createCloudFollowUpVisibility } =
+        await import('../scenarios/follow-up-message-visibility.scenario.mjs')
+      const followUpVisibility = createCloudFollowUpVisibility(
+        {
+          uiTimeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+          modelResponseTimeoutMs: WORKBENCH_READY_TIMEOUT_MS,
+          resultDir,
+        },
+        {
+          cloudEnvironment,
+          async openConversation() {
+            await control.command('clickWhenEnabled', newChatSelector)
+            await selectE2EModel(control)
+          },
+          readAddress: verifySubmittedTask,
+        }
+      )
+      await withScenario(followUpVisibility, () => followUpVisibility.verify(control))
       setPhase('cloud-project-history-search')
       assert.ok(cloudHistorySearch, 'Cloud history search fixture was not prepared')
       await cloudHistorySearch.verify({
@@ -1579,6 +1599,27 @@ async function verifyCloudCheckpoint({
           })
         )
       )
+      setPhase('cloud-platform-task-continuation')
+      const platform = createPlatformTaskContinuation({
+        captureScreenshot: captureVerificationScreenshot,
+        uiTimeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+        workbenchReadyTimeoutMs: WORKBENCH_READY_TIMEOUT_MS,
+        selectDevice: async environment => {
+          const device = await environment.device(CLOUD_DEVICE_ID)
+          assert.ok(device && device.device_type === 'cloud' && device.status === 'online')
+          return device
+        },
+        async verifyCurrentTask() {
+          const snapshot = await waitForWorkbenchDebugState(
+            control,
+            value => currentRuntimeTaskFromDebugSnapshot(value)?.deviceId === CLOUD_DEVICE_ID,
+            'The platform task did not open on the selected cloud Executor'
+          )
+          return currentRuntimeTaskFromDebugSnapshot(snapshot)
+        },
+      })
+      platform.setCloudEnvironment(cloudEnvironment)
+      await withScenario(platform, () => platform.verify(control))
       return
     }
     case 'workspace-attachments': {
