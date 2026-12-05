@@ -12,6 +12,7 @@ import {
   findRuntimeWorkTask,
   waitForCompletedRuntimeTaskThread,
 } from '../modules/runtime-task-evidence.mjs'
+import { waitForComposerFocus } from '../modules/conversation-layout.mjs'
 import { waitForWorkbenchDebugState } from '../modules/workspace-flows.mjs'
 import { selectE2EModel } from '../modules/shared.mjs'
 
@@ -116,6 +117,8 @@ export function createDesktopScenario({ captureScreenshot, uiTimeoutMs }) {
         timeoutMs: uiTimeoutMs,
       })
       const primaryOption = testId(`model-option-${PRIMARY_MODEL_ID}`)
+      await control.command('waitFor', primaryOption, { visible: true, timeoutMs: uiTimeoutMs })
+      await control.command('focus', primaryOption)
       await control.command('clickWhenEnabled', primaryOption, {
         visible: true,
         timeoutMs: uiTimeoutMs,
@@ -230,6 +233,14 @@ export function createDesktopScenario({ captureScreenshot, uiTimeoutMs }) {
       )
       await captureScreenshot(control, 'parallel-models-04-independent-follow-up.png', 'body')
 
+      const reopen = testId(`runtime-local-task-open-${rightId}`)
+      await control.command('focus', reopen)
+      await control.command('clickWhenEnabled', reopen, { timeoutMs: uiTimeoutMs })
+      await waitForComposerFocus(
+        control,
+        uiTimeoutMs,
+        'Reopening the selected task must focus its composer'
+      )
       await control.command('contextMenu', taskRow(rightId))
       const archive = testId(`runtime-local-task-menu-archive-${rightId}`)
       await control.command('waitFor', archive, { visible: true, timeoutMs: uiTimeoutMs })
@@ -260,6 +271,11 @@ export function createDesktopScenario({ captureScreenshot, uiTimeoutMs }) {
       await control.command('navigate', 'body', { value: '/settings/archived-conversations' })
       const archivedSuffix = `${rightDeviceId}-${rightId}`.replace(/[^a-zA-Z0-9_-]/g, '-')
       await control.command('waitFor', testId(`archived-unarchive-button-${archivedSuffix}`), {
+        visible: true,
+        timeoutMs: uiTimeoutMs,
+      })
+      await control.command('waitFor', testId(`archived-item-${archivedSuffix}`), {
+        text: SECOND_MODEL_ID,
         visible: true,
         timeoutMs: uiTimeoutMs,
       })

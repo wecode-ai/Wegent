@@ -4,6 +4,7 @@ import { includeDraftAttachmentGroup } from '@wegent/collaboration/composer'
 
 import i18n from '@/i18n'
 
+import { isRuntimeConversationArchived } from '@/features/workbench/runtimeConversationCacheStore'
 import { isRuntimeTaskBusyError } from '@/features/workbench/runtimePaneStatus'
 import { runtimeTaskLifecycleTransitionChanged } from '@/features/workbench/runtimeTaskLifecycle'
 
@@ -667,17 +668,17 @@ export function createPaneSubmissionCommands(sessionOwner: PaneCommandContext) {
       }
       if (parallelLaunches.length) {
         const outcomes = await Promise.all(parallelLaunches)
+        const secondaryAddresses = outcomes.flatMap(({ address }) =>
+          address && !isRuntimeConversationArchived(address) ? [address] : []
+        )
         const addresses = [
-          ...(isRuntimeTaskAddress(sent) ? [sent] : []),
-          ...outcomes.flatMap(outcome => (outcome.address ? [outcome.address] : [])),
+          ...(isRuntimeTaskAddress(sent) && !isRuntimeConversationArchived(sent) ? [sent] : []),
+          ...secondaryAddresses,
         ]
-        for (const outcome of outcomes) {
-          if (outcome.address) {
-            const address = outcome.address
-            options.onParallelTaskReady?.(address, error => {
-              reportScopeError(getRuntimeTaskChatScopeKey(address), error)
-            })
-          }
+        for (const address of secondaryAddresses) {
+          options.onParallelTaskReady?.(address, error => {
+            reportScopeError(getRuntimeTaskChatScopeKey(address), error)
+          })
         }
         if (addresses[0]) {
           options.onParallelTasksReady?.(addresses)

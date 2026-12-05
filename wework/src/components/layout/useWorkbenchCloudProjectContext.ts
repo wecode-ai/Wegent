@@ -63,6 +63,10 @@ export function useWorkbenchCloudProjectContext(options: UseWorkbenchCloudProjec
       local: catalogs.local.every(api => projectCatalog.settled.has(api)),
       backend: catalogs.backend.every(api => projectCatalog.settled.has(api)),
     },
+    catalogFailedByStore: {
+      local: catalogs.local.some(api => projectCatalog.failed.has(api)),
+      backend: catalogs.backend.some(api => projectCatalog.failed.has(api)),
+    },
     t,
     tabs,
   }
@@ -148,8 +152,18 @@ export function useWorkbenchCloudProjectContext(options: UseWorkbenchCloudProjec
   const mentionScope = workbenchCloudMentionScope(composerCloudProject, composerTodoItem)
   const mutationError = (sameTask ? snapshot.todoBindingError : null) ?? primaryBindingError
   const contextError = sameTask ? snapshot.contextAvailabilityError : null
+  const deferredBinding = currentRuntimeTask && registry.getDeferredAutoJoin(currentRuntimeTask)
+  const targetStore = deferredBinding && deferredBinding.projectSpace?.projectStore
+  const retryCatalog = useCallback(
+    () => projectCatalog.retryFailed(targetStore ? catalogs[targetStore] : undefined),
+    [catalogs, projectCatalog.retryFailed, targetStore]
+  )
   const retryProjectSpaceContext =
-    !mutationError && contextError ? source.retryProjectSpaceContext : undefined
+    primaryBindingError && deferredBinding
+      ? retryCatalog
+      : !mutationError && contextError
+        ? source.retryProjectSpaceContext
+        : undefined
   const projectSpaceContextRetryAction = useMemo(
     () =>
       retryProjectSpaceContext

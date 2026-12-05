@@ -515,6 +515,7 @@ class ArchivedConversationItem(BaseModel):
     )
     thread_id: Optional[str] = Field(default=None, alias="threadId")
     title: str
+    model_name: Optional[str] = Field(default=None, alias="modelName")
     project_id: Optional[int] = Field(default=None, alias="projectId")
     project_key: Optional[str] = Field(default=None, alias="projectKey")
     project_name: Optional[str] = Field(default=None, alias="projectName")

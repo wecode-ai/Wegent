@@ -7,12 +7,6 @@ import type { WorkbenchServices } from './workbenchServices'
 import { RuntimeTaskLifecycleStore, useRuntimeTaskSummaryResolver } from './runtimeTaskLifecycle'
 import { useWorkbenchRuntimeTasks } from './useWorkbenchRuntimeTasks'
 import { useRuntimeTaskModelSelection } from './useRuntimeTaskModelSelection'
-import {
-  consumeWorkbenchComposerFocusRequest,
-  WORKBENCH_COMPOSER_FOCUS_EVENT,
-  type WorkbenchComposerFocusDetail,
-} from '@/lib/workbenchComposerFocus'
-import { getRuntimeTaskChatScopeKey } from './workbenchProviderHelpers'
 
 vi.mock('@/lib/navigation', async importOriginal => ({
   ...(await importOriginal<typeof import('@/lib/navigation')>()),
@@ -101,32 +95,6 @@ describe('opening an unlisted original task', () => {
       address,
       project: null,
     })
-  })
-
-  it('lets the current task composer consume its scoped focus request on reopen', async () => {
-    const { result, state, rerender } = setup()
-    state.currentRuntimeTask = address
-    state.runtimeWork = {
-      projects: [],
-      chats: [{ deviceId: address.deviceId, workspacePath: task.workspacePath!, tasks: [task] }],
-      totalTasks: 1,
-    }
-    rerender()
-    const scope = getRuntimeTaskChatScopeKey(address)
-    const received = new Promise<boolean>(resolve => {
-      window.addEventListener(
-        WORKBENCH_COMPOSER_FOCUS_EVENT,
-        event => {
-          const { detail } = event as CustomEvent<WorkbenchComposerFocusDetail>
-          resolve(
-            detail.scopeKey === scope && consumeWorkbenchComposerFocusRequest(scope, Symbol())
-          )
-        },
-        { once: true }
-      )
-    })
-    await act(() => result.current.actions.openRuntimeTask(address))
-    await expect(received).resolves.toBe(true)
   })
 
   it('preserves the exact popup file owner address when its task is already listed', async () => {

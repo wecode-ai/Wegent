@@ -27,6 +27,7 @@ export interface PendingAutoJoinResolution {
   description: string
   binding?: PendingTodoBinding | null
   error?: Error
+  catalogError?: string
   abandonedPrimary?: boolean
   parallelTracking: Map<
     string,

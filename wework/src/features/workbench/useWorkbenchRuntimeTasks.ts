@@ -11,7 +11,6 @@ import { track } from '@/telemetry/client'
 import { buildRuntimeTaskRoute, navigateTo, parseRuntimeTaskRoute } from '@/lib/navigation'
 import { runtimeProjectToProject, runtimeProjectUiId } from '@/lib/runtime-project'
 import { getErrorMessage } from '@/lib/error-message'
-import { requestWorkbenchComposerFocus } from '@/lib/workbenchComposerFocus'
 import { logRuntimeTaskCreateStage } from '@/lib/runtime-create-diagnostics'
 import type {
   RuntimeTaskSummary,
@@ -219,7 +218,6 @@ export function useWorkbenchRuntimeTasks({
       const listed = findRuntimeTask(state.runtimeWork, address)
       const cached = listed ?? lifecycleStore.getTask(address)?.task
 
-      const reopeningCurrentTask = isCurrentRuntimeTask(address)
       writeLastProjectId(ownershipKey, project?.id ?? null)
       openRuntimeTaskView(
         !listed && cached ? taskAddressWithMetadata(address, cached) : address,
@@ -229,15 +227,6 @@ export function useWorkbenchRuntimeTasks({
           navigate: true,
         }
       )
-      if (reopeningCurrentTask) {
-        window.requestAnimationFrame(() => {
-          if (isHeld() && isCurrentRuntimeTask(address)) {
-            requestWorkbenchComposerFocus(getRuntimeTaskChatScopeKey(address), {
-              retryUntilMounted: false,
-            })
-          }
-        })
-      }
       if (listed) return
       const stillOpening = () => {
         const route = parseRuntimeTaskRoute(

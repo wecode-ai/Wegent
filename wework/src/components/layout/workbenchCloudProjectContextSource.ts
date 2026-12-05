@@ -56,11 +56,13 @@ import {
 import type { WorkbenchCloudPendingBindings } from './workbenchCloudProjectPendingBindings'
 import { loadWorkbenchCloudMentions } from './workbenchCloudProjectMentions'
 import type { useProjectSpaceProjects } from './useProjectSpaceProjects'
+import { isRuntimeConversationArchived } from '@/features/workbench/runtimeConversationCacheStore'
 
 export interface CloudProjectContextObservation extends UseWorkbenchCloudProjectContextOptions {
   taskOwnerKey?: string | null
   projectCatalog: ReturnType<typeof useProjectSpaceProjects>
   catalogCompleteByStore: Record<RuntimeProjectSpaceRef['projectStore'], boolean>
+  catalogFailedByStore: Record<RuntimeProjectSpaceRef['projectStore'], boolean>
   t: ReturnType<typeof useTranslation>['t']
   tabs: WorkspaceTabsContextValue | null
 }
@@ -348,22 +350,26 @@ export function createWorkbenchCloudProjectContextSource(
       frame.t('workbench.untitled_task', '未命名任务')
     return registry.bind(value, address, api, title)
   }
-  const bindPrimary = (
+  const bindPendingTask = (
     value: PendingTodoBinding,
     address: RuntimeTaskAddress,
-    taskTitle?: string | null
+    frame: CloudProjectContextObservation,
+    taskTitle?: string | null,
+    onError?: (error: unknown) => void
   ) => {
-    const request = bindProjectTask(value, address, input, taskTitle)
+    const request = bindProjectTask(value, address, frame, taskTitle)
     if (!request) return
     void request.catch(cause => {
       if (registry.get(address, value.paneKey) !== value) return
       registry.clear(value)
-      registry.setBindingError(
-        address,
-        cause instanceof Error
-          ? cause.message
-          : input.t('workbench.cloud_project_bind_failed', '关联项目空间失败')
-      )
+      if (onError) onError(cause)
+      else
+        registry.setBindingError(
+          runtimeTaskKey(address),
+          cause instanceof Error
+            ? cause.message
+            : frame.t('workbench.cloud_project_bind_failed', '关联项目空间失败')
+        )
     })
     return request
   }
@@ -378,9 +384,10 @@ export function createWorkbenchCloudProjectContextSource(
       value === binding
     )
       return
-    const request = bindPrimary(
+    const request = bindPendingTask(
       value,
       runtimeTaskAddressForBinding(address, task(), input.devices),
+      input,
       input.runtimeTaskTitle
     )
     if (request) binding = value
@@ -400,12 +407,18 @@ export function createWorkbenchCloudProjectContextSource(
       : defaultWorkbenchCloudProject(input, snapshot)
     if (!project) {
       if (!address || !deferred) return
-      if (
-        deferred.projectSpace
-          ? !input.catalogCompleteByStore[deferred.projectSpace.projectStore]
-          : !input.projectCatalog.complete
-      )
+      const store = deferred.projectSpace?.projectStore
+      if (store ? !input.catalogCompleteByStore[store] : !input.projectCatalog.complete) return
+      if (store ? input.catalogFailedByStore[store] : input.projectCatalog.failed.size > 0) {
+        if (!deferred.catalogError) {
+          deferred.catalogError = input.t('workbench.cloud_project_context_load_failed')
+          if (deferred.target)
+            registry.setBindingError(runtimeTaskKey(deferred.target), deferred.catalogError)
+          for (const taskKey of deferred.parallelTracking.keys())
+            registry.setBindingError(taskKey, deferred.catalogError)
+        }
         return
+      }
     }
     const selected = project
       ? {
@@ -423,9 +436,14 @@ export function createWorkbenchCloudProjectContextSource(
         deferred.error = new Error(
           input.t('workbench.cloud_project_bind_failed', '关联项目空间失败')
         )
-      if (deferred.target) registry.clearDeferredAutoJoin(runtimeTaskKey(deferred.target), deferred)
+      if (deferred.target) {
+        const taskKey = runtimeTaskKey(deferred.target)
+        registry.clearDeferredAutoJoin(taskKey, deferred)
+        registry.setBindingError(taskKey, deferred.error?.message ?? null)
+      }
       for (const [taskKey, tracking] of deferred.parallelTracking) {
         registry.clearDeferredAutoJoin(taskKey, deferred)
+        registry.setBindingError(taskKey, null)
         if (selected) tracking.bind(selected)
         else if (deferred.error) tracking.onError(deferred.error)
       }
@@ -436,9 +454,8 @@ export function createWorkbenchCloudProjectContextSource(
       publish({ pendingCloudProject: project, pendingTodoItem: null })
     else if (selected?.target) {
       // Secondary tasks are registered only after the primary launch has settled.
-      bindPrimary(selected, selected.target)
-    } else if (deferred?.error && deferred.target)
-      registry.setBindingError(deferred.target, deferred.error.message)
+      bindPendingTask(selected, selected.target, input)
+    }
   }
   const mentions = () => {
     const project = task() ? snapshot.boundCloudProject : snapshot.pendingCloudProject
@@ -666,12 +683,12 @@ export function createWorkbenchCloudProjectContextSource(
             }
           : undefined,
       onParallelTaskReady(address, onError) {
+        if (isRuntimeConversationArchived(address)) return
         const track = (selected: PendingTodoBinding) => {
-          const parallelBinding = { ...selected, target: address, description }
-          const request = bindProjectTask(parallelBinding, address, frame)
-          if (!request) return
-          registry.store(parallelBinding)
-          void request.catch(onError)
+          if (isRuntimeConversationArchived(address)) return
+          const parallelBinding = registry.store({ ...selected, target: address, description })
+          if (!bindPendingTask(parallelBinding, address, frame, null, onError))
+            registry.clear(parallelBinding)
         }
         const selected = preparedBinding ?? lateDefault?.binding
         if (selected) track(selected)
@@ -679,6 +696,8 @@ export function createWorkbenchCloudProjectContextSource(
         else if (lateDefault && awaitingDefault(lateDefault)) {
           lateDefault.parallelTracking.set(runtimeTaskKey(address), { bind: track, onError })
           registry.storeDeferredAutoJoin(address, lateDefault)
+          if (lateDefault.catalogError)
+            registry.setBindingError(runtimeTaskKey(address), lateDefault.catalogError)
         }
       },
       onRuntimeTaskCreationAbandoned(address) {
@@ -740,7 +759,7 @@ export function createWorkbenchCloudProjectContextSource(
     },
     clearTodoBindingError() {
       const address = task()
-      if (address) registry.setBindingError(address, null)
+      if (address) registry.setBindingError(runtimeTaskKey(address), null)
       publish({ todoBindingError: null })
     },
     clearContextAvailabilityError() {

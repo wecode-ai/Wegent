@@ -50,10 +50,11 @@ test('retains unchanged sources while removing a replaced source and ignoring it
 })
 
 test('inactive lists do no IO and reactivation refreshes the current sources', async () => {
+  const refreshed = Promise.withResolvers<{ items: CloudProject[] }>()
   const list = vi
     .fn()
     .mockResolvedValueOnce({ items: [project('first')] })
-    .mockResolvedValueOnce({ items: [project('second')] })
+    .mockReturnValueOnce(refreshed.promise)
   const api = source(list)
   const { result, rerender } = renderHook(({ active }) => useProjectSpaceProjects(active, [api]), {
     initialProps: { active: false },
@@ -64,5 +65,8 @@ test('inactive lists do no IO and reactivation refreshes the current sources', a
   rerender({ active: false })
   expect(result.current.projects).toEqual([project('first')])
   rerender({ active: true })
-  await waitFor(() => expect(result.current.projects).toEqual([project('second')]))
+  expect(result.current.projects).toEqual([project('first')])
+  expect(result.current.byKey.has('local:first')).toBe(false)
+  await act(async () => refreshed.resolve({ items: [project('second')] }))
+  expect(result.current.byKey.get('local:second')).toEqual(project('second'))
 })

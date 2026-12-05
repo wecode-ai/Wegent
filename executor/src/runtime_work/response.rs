@@ -1017,6 +1017,13 @@ pub(crate) fn local_task_json(mut link: RuntimeTaskLink) -> Value {
 fn archived_conversation_item(link: &RuntimeTaskLink, device_id: &str) -> Value {
     let project_key = archived_conversation_project_key(link);
     let project_name = workspace_label(&project_key);
+    let model_name = link
+        .runtime_handle
+        .get("modelSelection")
+        .or_else(|| link.runtime_handle.get("model_selection"))
+        .and_then(|selection| {
+            string_field(selection, "modelName").or_else(|| string_field(selection, "model_name"))
+        });
     json!({
         "id": link.local_task_id,
         "taskId": link.local_task_id,
@@ -1027,6 +1034,7 @@ fn archived_conversation_item(link: &RuntimeTaskLink, device_id: &str) -> Value 
         "workspacePath": link.workspace_path,
         "workspaceKind": link.workspace_kind(),
         "runtimeHandle": archived_cleanup_runtime_handle(link),
+        "modelName": model_name,
         "deviceId": device_id,
         "deviceName": device_id,
         "source": "local",

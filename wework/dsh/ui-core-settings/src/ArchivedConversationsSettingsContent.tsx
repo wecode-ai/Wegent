@@ -352,6 +352,14 @@ export function ArchivedConversationGroups({
                       {item.title}
                     </div>
                     <div className="mt-1 flex min-w-0 items-center gap-1.5 text-xs text-text-muted">
+                      {item.modelName && (
+                        <>
+                          <span className="truncate" title={item.modelName}>
+                            {item.modelName}
+                          </span>
+                          <span aria-hidden="true">•</span>
+                        </>
+                      )}
                       <span className="truncate">
                         {formatArchivedTime(item.updatedAt || item.createdAt)}
                       </span>

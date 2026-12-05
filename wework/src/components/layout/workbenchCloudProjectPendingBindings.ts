@@ -34,15 +34,14 @@ function createPendingBindings() {
   const listeners = new Set<(update: BoundProjectSpaceContextUpdate) => void>()
   const confirmed = new WeakSet<BoundProjectSpaceContextUpdate>()
   let publication: ProjectSpaceTaskBindingChange | null = null
-  const setBindingError = (address: RuntimeTaskAddress, message: string | null) => {
-    const key = runtimeTaskKey(address)
+  const setBindingError = (key: string, message: string | null) => {
     if ((bindingErrors.get(key) ?? null) === message) return
     if (message === null) bindingErrors.delete(key)
     else bindingErrors.set(key, message)
     bindingErrorListeners.get(key)?.forEach(listener => listener())
   }
   const publishBound = (update: BoundProjectSpaceContextUpdate) => {
-    setBindingError(update.task, null)
+    setBindingError(runtimeTaskKey(update.task), null)
     listeners.forEach(listener => listener(update))
   }
   const operations = new WeakMap<ProjectTaskRuntimeApi, Map<string, Promise<CloudLoopItem>>>()
@@ -109,7 +108,7 @@ function createPendingBindings() {
     },
     discardDeferredAutoJoin(address: RuntimeTaskAddress) {
       const key = runtimeTaskKey(address)
-      setBindingError(address, null)
+      setBindingError(key, null)
       tasks.delete(key)
       const pending = deferredAutoJoins.get(key)
       if (!pending) return

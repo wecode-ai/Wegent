@@ -78,27 +78,14 @@ export function requestNewChatComposerFocus(workspaceTabId?: string) {
   })
 }
 
-export function requestWorkbenchComposerFocus(
-  scopeKey: string,
-  { retryUntilMounted = true }: { retryUntilMounted?: boolean } = {}
-) {
-  const previous = getPendingWorkbenchComposerFocus()
-  if (!retryUntilMounted && previous?.scopeKey === scopeKey) {
-    dispatchPendingWorkbenchComposerFocusRequest()
-    return
-  }
+export function requestWorkbenchComposerFocus(scopeKey: string) {
   const pending: PendingWorkbenchComposerFocus = {
     scopeKey,
     consumers: new Set<symbol>(),
     expiresAt: Date.now() + WORKBENCH_COMPOSER_FOCUS_TTL_MS,
   }
   pendingWorkbenchComposerFocus = pending
-  if (retryUntilMounted) {
-    dispatchUntilWorkbenchComposerFocusConsumed(pending)
-  } else {
-    dispatchPendingWorkbenchComposerFocusRequest()
-    if (pendingWorkbenchComposerFocus === pending) pendingWorkbenchComposerFocus = previous
-  }
+  dispatchUntilWorkbenchComposerFocusConsumed(pending)
 }
 
 export function dispatchPendingWorkbenchComposerFocusRequest() {
