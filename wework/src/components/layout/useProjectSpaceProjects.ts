@@ -1,7 +1,12 @@
 import { useCallback, useMemo, useState, useSyncExternalStore } from 'react'
 import { createAsyncResource } from '@wegent/chat-core/async-resource'
 import type { CloudProject } from '@/api/deliveries'
-import type { ProjectSpaceApi } from '@/features/todo/projectSpaceSelection'
+import {
+  isDefaultWorkItemProject,
+  projectSpaceKey,
+  projectSpaceRef,
+  type ProjectSpaceApi,
+} from '@/features/todo/projectSpaceSelection'
 
 const EMPTY_PROJECTS: CloudProject[] = []
 
@@ -19,7 +24,10 @@ function createProjectsStore(
       ),
     ])
   )
-  let snapshot = new Map(apis.map(api => [api, initial.get(api) ?? EMPTY_PROJECTS]))
+  let snapshot = {
+    items: new Map(apis.map(api => [api, initial.get(api) ?? EMPTY_PROJECTS])),
+    settled: new Set<ProjectSpaceApi>(),
+  }
   const listeners = new Set<() => void>()
   let disconnect: Array<() => void> = []
   const publish = () => {
@@ -31,8 +39,22 @@ function createProjectsStore(
           : (resource.getSnapshot().data ?? EMPTY_PROJECTS),
       ])
     )
-    if ([...next].every(([api, items]) => snapshot.get(api) === items)) return
-    snapshot = next
+    let settled = new Set(
+      [...resources].flatMap(([api, resource]) => {
+        const { status } = resource.getSnapshot()
+        return status === 'ready' || status === 'error' ? [api] : []
+      })
+    )
+    if (
+      snapshot.settled.size === settled.size &&
+      [...settled].every(api => snapshot.settled.has(api))
+    )
+      settled = snapshot.settled
+    const items = [...next].every(([api, projects]) => snapshot.items.get(api) === projects)
+      ? snapshot.items
+      : next
+    if (items === snapshot.items && settled === snapshot.settled) return
+    snapshot = { items, settled }
     listeners.forEach(listener => listener())
   }
   return {
@@ -64,19 +86,24 @@ export function useProjectSpaceProjects(active: boolean, apis: ProjectSpaceApi[]
   const store = owner.store
   if (!Object.is(owner.scope, scope)) setOwner({ scope, store: createProjectsStore(owners) })
   else if (store.apis.length !== owners.length || owners.some(api => !store.apis.includes(api)))
-    setOwner({ scope, store: createProjectsStore(owners, store.getSnapshot()) })
+    setOwner({ scope, store: createProjectsStore(owners, store.getSnapshot().items) })
   const subscribe = useCallback(
     (listener: () => void) => (active ? store.subscribe(listener) : noSubscription()),
     [active, store]
   )
-  const projectsByApi = useSyncExternalStore(subscribe, store.getSnapshot, store.getSnapshot)
-  return useMemo(() => {
-    const projects = apis.flatMap(api => projectsByApi.get(api) ?? [])
-    return projects.filter(
-      (project, index) =>
-        projects.findIndex(
-          other => other.id === project.id && other.project_store === project.project_store
-        ) === index
-    )
-  }, [apis, projectsByApi])
+  const { items, settled } = useSyncExternalStore(subscribe, store.getSnapshot, store.getSnapshot)
+  const catalog = useMemo(() => {
+    const byKey = new Map<string, CloudProject>()
+    let defaultProject: CloudProject | null = null
+    for (const api of apis) {
+      for (const project of items.get(api) ?? []) {
+        const key = projectSpaceKey(projectSpaceRef(project))
+        if (byKey.has(key)) continue
+        byKey.set(key, project)
+        if (!defaultProject && isDefaultWorkItemProject(project)) defaultProject = project
+      }
+    }
+    return { projects: [...byKey.values()], byKey, defaultProject }
+  }, [apis, items])
+  return { ...catalog, settled, complete: owners.length > 0 && settled.size === owners.length }
 }

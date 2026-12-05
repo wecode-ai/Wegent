@@ -13,10 +13,14 @@ import {
   useSyncExternalStore,
   type ReactNode,
 } from 'react'
+import { ModelSelectorDesktopSources } from './ModelSelectorDesktopSources'
 import { ModelSelectorEmptyState } from './ModelSelectorEmptyState'
 import { ModelSelectorMobileControl } from './ModelSelectorMobileControl'
 import { Radio, RadioGroup } from './RadioGroup'
-import { ParallelModelModeAction, ParallelModelOption } from './ModelSelectorParallelOptions'
+import {
+  ParallelModelModeAction,
+  ParallelModelOption,
+} from './ModelSelectorParallelOptions'
 
 import type { UnifiedModel } from '@wegent/chat-core/models'
 import type { CollaborationTranslate } from '../i18n'
@@ -346,13 +350,16 @@ export function ModelSelector({
     modelSelectionMode === 'model' &&
     (reasoningControl?.options.length ?? 0) >= 2
   const parallelCount = parallelSelection?.selectedKeys.size ?? 0
-  const parallelActive = Boolean(parallelSelection) && (desktopMenuView === 'parallel' || parallelCount > 0)
+  const parallelActive =
+    Boolean(parallelSelection) &&
+    (desktopMenuView === 'parallel' ||
+      (desktopMenuView === 'initial' && parallelCount > 0))
   const singleModelMenuView = advancedReasoningAvailable ? 'simple' : 'advanced'
   const resolvedDesktopMenuView = parallelActive
     ? 'parallel'
-    : desktopMenuView === 'simple'
-      ? singleModelMenuView
-      : 'advanced'
+    : desktopMenuView === 'advanced'
+      ? 'advanced'
+      : singleModelMenuView
   const selectedButtonLabel =
     open && resolvedDesktopMenuView === 'simple'
       ? showExplicitEffortSelection
@@ -401,6 +408,10 @@ export function ModelSelector({
     resolveControlLabel,
     selectedModelOptions,
   ])
+
+  const isVisibleParallelModel = (model: UnifiedModel) =>
+    isSameModelSelection(model, selectedModel) ||
+    Boolean(parallelSelection?.eligibleKeys.has(modelSelectionKey(model)))
 
   function renderParallelModelOption(model: UnifiedModel, unavailable = false) {
     if (!parallelSelection) return null
@@ -499,6 +510,14 @@ export function ModelSelector({
     )
   }
 
+  function focusPrimaryModelControl() {
+    return (
+      simplePanelRef.current?.querySelector<HTMLElement>(
+        'button:not([disabled]), input:not([disabled])',
+      ) ?? focusAdvancedChoice()
+    )
+  }
+
   function openAdvancedModels() {
     setDesktopMenuView('advanced')
     keepFocus(focusAdvancedChoice)
@@ -551,69 +570,17 @@ export function ModelSelector({
       })
   }
 
-  function renderAdvancedModelSource(
-    testId: string,
-    label: string,
-    groups: typeof desktopModelGroups,
-    showFamilyLabels: boolean,
-  ) {
-    const visibleGroups = parallelActive
-      ? groups.flatMap((group) => {
-          const eligible = group.models.filter(
-            (model) =>
-              isSameModelSelection(model, selectedModel) ||
-              parallelSelection?.eligibleKeys.has(modelSelectionKey(model)),
-          )
-          return eligible.length ? [{ ...group, models: eligible }] : []
-        })
-      : groups
-    if (!visibleGroups.length) return null
-    return (
-      <div data-testid={testId}>
-        <div className={styles.groupLabel}>{label}</div>
-        {!parallelActive &&
-          renderPowerPresetOptions(
-            visibleGroups.flatMap((group) => group.models),
-          )}
-        {visibleGroups.map((group) => (
-          <div
-            key={group.config.id}
-            data-testid={`model-group-${group.config.id}`}
-          >
-            {showFamilyLabels ? (
-              <div className={styles.subgroupLabel}>{group.config.label}</div>
-            ) : null}
-            {renderDesktopModelOptions(group.models)}
-          </div>
-        ))}
-      </div>
-    )
-  }
-
-  function renderModelSources() {
-    return (
-      <>
-        {renderAdvancedModelSource(
-          'model-source-local-chatgpt',
-          t('workbench.model_source_local_chatgpt', '本机 ChatGPT 账户'),
-          localChatGptModelGroups,
-          false,
-        )}
-        {renderAdvancedModelSource(
-          'model-source-cloud',
-          t('workbench.model_source_cloud', '云端模型'),
-          cloudDesktopModelGroups,
-          true,
-        )}
-        {renderAdvancedModelSource(
-          'model-source-custom',
-          t('workbench.model_source_custom', '自定义模型'),
-          customDesktopModelGroups,
-          true,
-        )}
-      </>
-    )
-  }
+  const desktopSources = (
+    <ModelSelectorDesktopSources
+      translate={t}
+      local={localChatGptModelGroups}
+      cloud={cloudDesktopModelGroups}
+      custom={customDesktopModelGroups}
+      isVisible={parallelActive ? isVisibleParallelModel : undefined}
+      renderPresets={parallelActive ? undefined : renderPowerPresetOptions}
+      renderOptions={renderDesktopModelOptions}
+    />
+  )
 
   function renderMobileControlSection(control: ModelControlConfig) {
     return (
@@ -655,12 +622,7 @@ export function ModelSelector({
       return false
     }
     setDesktopMenuView('simple')
-    keepFocus(
-      () =>
-        simplePanelRef.current?.querySelector<HTMLElement>(
-          'button:not([disabled]), input:not([disabled])',
-        ) ?? undefined,
-    )
+    keepFocus(focusPrimaryModelControl)
     return true
   }
 
@@ -709,12 +671,7 @@ export function ModelSelector({
       handleSelectModelOption(MODEL_SELECTION_OPTION, preset.key)
     selectPresetMode(preset)
     setDesktopMenuView('simple')
-    keepFocus(
-      () =>
-        simplePanelRef.current?.querySelector<HTMLElement>(
-          'button:not([disabled]), input:not([disabled])',
-        ) ?? undefined,
-    )
+    keepFocus(focusPrimaryModelControl)
   }
 
   function selectDefaultModel() {
@@ -831,7 +788,6 @@ export function ModelSelector({
                 <div
                   className={styles.viewContainer}
                   data-model-picker-view={resolvedDesktopMenuView}
-                  style={{}}
                 >
                   {advancedReasoningAvailable ? (
                     <div
@@ -900,7 +856,7 @@ export function ModelSelector({
                           <p className="text-xs text-text-secondary">
                             {t(
                               'workbench.parallel_models_description',
-                              'Sending creates one task per model in split view.',
+                              'Send once to open one task per model in split view.',
                             )}
                           </p>
                         )}
@@ -913,7 +869,7 @@ export function ModelSelector({
                             'Select multiple models',
                           )}
                         >
-                          {renderModelSources()}
+                          {desktopSources}
                           {parallelSelection?.unavailableModels.map((model) =>
                             renderParallelModelOption(model, true),
                           )}
@@ -957,28 +913,31 @@ export function ModelSelector({
                             '选择模型',
                           )}
                         >
-                          {renderModelSources()}
+                          {desktopSources}
                         </RadioGroup>
                       )}
                     </div>
                   </div>
                 </div>
               ) : null}
-              {parallelSelection && (desktopModels.length > 0 || parallelActive) && (
-                <ParallelModelModeAction
-                  translate={t}
-                  active={parallelActive}
-                  onToggle={() => {
-                    if (parallelActive) {
-                      parallelSelection.onClear()
-                      setDesktopMenuView('advanced')
-                    } else {
-                      setDesktopMenuView('parallel')
-                      keepFocus(focusAdvancedChoice)
-                    }
-                  }}
-                />
-              )}
+              {parallelSelection &&
+                (desktopModels.length > 0 ||
+                  parallelActive ||
+                  parallelCount > 0) && (
+                  <ParallelModelModeAction
+                    translate={t}
+                    active={parallelActive}
+                    onToggle={() => {
+                      if (parallelActive) {
+                        setDesktopMenuView(singleModelMenuView)
+                        keepFocus(focusPrimaryModelControl)
+                      } else {
+                        setDesktopMenuView('parallel')
+                        keepFocus(focusAdvancedChoice)
+                      }
+                    }}
+                  />
+                )}
             </div>
           </PopoverContent>
         )}
@@ -1000,10 +959,13 @@ export function ModelSelector({
           }
           highlightedLabel={isMobile ? undefined : ultraLabel}
           shortcut={modelSelectorShortcut}
-          ariaLabel={
-            [t('workbench.model_selector'), parallelLabel, fastModeState.enabled ? t('workbench.speed_fast', '快速') : null]
-              .filter(Boolean).join(', ')
-          }
+          ariaLabel={[
+            t('workbench.model_selector'),
+            parallelLabel,
+            fastModeState.enabled ? t('workbench.speed_fast', '快速') : null,
+          ]
+            .filter(Boolean)
+            .join(', ')}
           tooltipLabel={t('workbench.model_picker_title', '选择模型')}
           modelProviderId={codexProviderId(selectedModel)}
           buttonClassName={buttonClassName}
@@ -1015,8 +977,9 @@ export function ModelSelector({
               closeMenu()
               return
             }
-            // Preserve the panel opened before asynchronous reasoning controls arrive.
-            setDesktopMenuView(singleModelMenuView)
+            setDesktopMenuView(
+              parallelCount > 0 ? 'parallel' : singleModelMenuView,
+            )
             setPowerSliderInteracting(false)
             popover.open()
           }}

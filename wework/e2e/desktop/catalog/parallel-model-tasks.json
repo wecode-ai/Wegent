@@ -12,6 +12,7 @@
   },
   "paths": [
     "packages/collaboration/src/controls/ModelSelector.tsx",
+    "packages/collaboration/src/controls/ModelSelectorDesktopSources.tsx",
     "packages/collaboration/src/controls/ModelSelectorParallelOptions.tsx",
     "packages/collaboration/src/controls/modelSelectorPopover.ts",
     "wework/src/components/layout/DesktopSidebar.tsx",

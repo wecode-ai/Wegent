@@ -202,7 +202,7 @@ test('does not migrate a split host through an ambiguous executor alias', () => 
   expect(screen.getByText('Picker closed')).toBeInTheDocument()
 })
 
-test('reveals the existing focused split pane when reopening its task from the sidebar', () => {
+test('reveals the focused split pane when its composer focus is requested', () => {
   const current = pane('electron-local')
   const store = new RuntimeTaskLifecycleStore('split-reveal')
   render(

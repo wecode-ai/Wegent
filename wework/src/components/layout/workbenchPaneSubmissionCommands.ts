@@ -361,7 +361,7 @@ export function createPaneSubmissionCommands(sessionOwner: PaneCommandContext) {
       let errorScopeKey = inputScopeKey
       let submissionScopeKey = inputScopeKey
       let reportedError = false
-      let sent: boolean | RuntimeTaskAddress
+      let sent: boolean | RuntimeTaskAddress = false
       try {
         sent = await sendCurrentInput(goalMessage.content, {
           forceNewTask: true,
@@ -432,6 +432,8 @@ export function createPaneSubmissionCommands(sessionOwner: PaneCommandContext) {
           reportScopeError(errorScopeKey, error)
         }
         throw error
+      } finally {
+        if (!sent && seededGoalAddress) options.onRuntimeTaskCreationAbandoned?.(seededGoalAddress)
       }
       if (sent) {
         clearSubmittedInput()
@@ -599,8 +601,9 @@ export function createPaneSubmissionCommands(sessionOwner: PaneCommandContext) {
         return { error: `${label} · ${error || i18n.t('workbench.project_chat_send_failed')}` }
       }
       let parallelLaunches: ReturnType<typeof launchParallelModel>[] = []
-      let sent: boolean | RuntimeTaskAddress
+      let sent: boolean | RuntimeTaskAddress = false
       let primaryError = ''
+      let primaryAddress: RuntimeTaskAddress | undefined
       try {
         const primaryLaunch = sendCurrentInput(messageInput, {
           ...launchOptions,
@@ -610,6 +613,7 @@ export function createPaneSubmissionCommands(sessionOwner: PaneCommandContext) {
             else setErrorForScope(errorScopeKey, nextError)
           },
           onRuntimeTaskOptimisticOpen: (address, context) => {
+            primaryAddress = address
             errorScopeKey = getRuntimeTaskChatScopeKey(address)
             submissionScopeKey = errorScopeKey
             restoreRevisions.set(submissionScopeKey, {
@@ -657,7 +661,8 @@ export function createPaneSubmissionCommands(sessionOwner: PaneCommandContext) {
         }
         primaryError =
           error instanceof Error ? error.message : i18n.t('workbench.project_chat_send_failed')
-        sent = false
+      } finally {
+        if (!sent && primaryAddress) options.onRuntimeTaskCreationAbandoned?.(primaryAddress)
       }
       if (parallelLaunches.length) {
         const outcomes = await Promise.all(parallelLaunches)

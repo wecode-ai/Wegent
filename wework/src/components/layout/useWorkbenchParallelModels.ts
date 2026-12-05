@@ -66,7 +66,6 @@ export function useWorkbenchParallelModels({
       return next
     })
   }, [])
-  const clear = useCallback(() => setSelection(new Map()), [])
   const submitSelected = async (value?: string, options?: ChatSubmitOptions) => {
     if (!enabled || !selected.size) return submit(value, options)
     const policy = Object.fromEntries(
@@ -113,10 +112,9 @@ export function useWorkbenchParallelModels({
               available.has(key) ? [] : [model]
             ),
             onToggle: toggle,
-            onClear: clear,
           }
         : undefined,
-    [available, enabled, selected, toggle, clear]
+    [available, enabled, selected, toggle]
   )
   return { submit: submitSelected, selection: selectionControl }
 }

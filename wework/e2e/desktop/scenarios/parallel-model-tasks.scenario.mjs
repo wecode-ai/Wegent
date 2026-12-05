@@ -98,12 +98,15 @@ export function createDesktopScenario({ captureScreenshot, uiTimeoutMs }) {
         0
       )
       await control.command('clickWhenEnabled', picker, { timeoutMs: uiTimeoutMs })
+      await control.command('waitFor', modeToggle, { visible: true, timeoutMs: uiTimeoutMs })
+      await captureScreenshot(control, 'parallel-models-00-entry.png', 'body')
       await control.command('clickWhenEnabled', modeToggle, { timeoutMs: uiTimeoutMs })
       await control.command('waitFor', `${alternateModel}[aria-checked="false"]`, {
         visible: true,
         timeoutMs: uiTimeoutMs,
       })
       await captureScreenshot(control, 'parallel-models-01-picker.png', 'body')
+      await control.command('focus', alternateModel)
       await control.command('clickWhenEnabled', alternateModel, { timeoutMs: uiTimeoutMs })
       await control.command('waitFor', `${alternateModel}[aria-checked="true"]`, {
         visible: true,
@@ -111,6 +114,19 @@ export function createDesktopScenario({ captureScreenshot, uiTimeoutMs }) {
       })
       assert.match(await control.command('getText', picker), /2 (?:个模型|models)/)
       await captureScreenshot(control, 'parallel-models-02-selection.png', 'body')
+      const menu = testId('model-selector-menu')
+      await control.command('clickWhenEnabled', modeToggle, { timeoutMs: uiTimeoutMs })
+      await control.command('waitFor', `${menu}:not([data-panel="parallel"])`, {
+        visible: true,
+        timeoutMs: uiTimeoutMs,
+      })
+      assert.match(await control.command('getText', picker), /2 (?:个模型|models)/)
+      await captureScreenshot(control, 'parallel-models-02-primary-settings.png', 'body')
+      await control.command('clickWhenEnabled', modeToggle, { timeoutMs: uiTimeoutMs })
+      await control.command('waitFor', `${alternateModel}[aria-checked="true"]`, {
+        visible: true,
+        timeoutMs: uiTimeoutMs,
+      })
       await control.command('press', alternateModel, { key: 'Escape' })
       await control.command('waitFor', alternateModel, {
         visible: false,
@@ -126,7 +142,17 @@ export function createDesktopScenario({ captureScreenshot, uiTimeoutMs }) {
       await control.command('waitFor', alternateModel, { visible: false, timeoutMs: uiTimeoutMs })
 
       // A single submission creates two task panes with separate persisted Codex threads.
-      await submit(control, 'body', FIRST_PROMPT)
+      await control.command('fill', composer, { value: FIRST_PROMPT })
+      await control.command(
+        'waitFor',
+        `${sendButton}:not([disabled]):not([aria-disabled="true"])`,
+        {
+          visible: true,
+          timeoutMs: uiTimeoutMs,
+        }
+      )
+      await captureScreenshot(control, 'parallel-models-02-ready-to-send.png', 'body')
+      await control.command('clickWhenEnabled', sendButton, { timeoutMs: uiTimeoutMs })
       const started = await waitForWorkbenchDebugState(
         control,
         snapshot => Boolean(snapshot.workbench?.currentRuntimeTask?.taskId),
@@ -190,7 +216,10 @@ export function createDesktopScenario({ captureScreenshot, uiTimeoutMs }) {
       await captureScreenshot(control, 'parallel-models-04-independent-follow-up.png', 'body')
 
       await control.command('hover', taskRow(rightId))
-      await control.command('clickWhenEnabled', testId(`runtime-local-task-archive-${rightId}`), {
+      const archive = testId(`runtime-local-task-archive-${rightId}`)
+      await control.command('waitFor', archive, { visible: true, timeoutMs: uiTimeoutMs })
+      await captureScreenshot(control, 'parallel-models-04-archive-action.png', 'body')
+      await control.command('clickWhenEnabled', archive, {
         timeoutMs: uiTimeoutMs,
       })
       await control.command('waitFor', taskRow(rightId), { visible: false, timeoutMs: uiTimeoutMs })

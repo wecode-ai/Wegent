@@ -47,6 +47,7 @@ export interface RuntimePaneSendOptions {
   initialSupervisor?: RuntimeSupervisorCreateInput | null
   wegentTeamId?: number
   onRuntimeTaskCreated?: (address: RuntimeTaskAddress) => void
+  onRuntimeTaskCreationAbandoned?: (address: RuntimeTaskAddress) => void
   onRuntimeTaskReady?: (address: RuntimeTaskAddress) => void
 }
 

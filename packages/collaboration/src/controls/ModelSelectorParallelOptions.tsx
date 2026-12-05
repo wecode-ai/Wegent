@@ -71,7 +71,7 @@ export function ParallelModelModeAction({
       >
         <Columns2 size={16} aria-hidden="true" />
         {active
-          ? t('workbench.parallel_models_single', 'Switch to one model')
+          ? t('workbench.parallel_models_primary_settings', 'Primary model settings')
           : t('workbench.parallel_models', 'Select multiple models')}
       </Button>
     </div>

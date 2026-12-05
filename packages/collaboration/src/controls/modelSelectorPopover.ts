@@ -1,6 +1,6 @@
 import type { ModelSelectorCloseReason } from './model-selector-types'
 
-export type DesktopModelMenuView = 'simple' | 'advanced' | 'parallel'
+export type DesktopModelMenuView = 'initial' | 'simple' | 'advanced' | 'parallel'
 interface PopoverInput {
   isMobile: boolean
   disabled?: boolean
@@ -16,7 +16,7 @@ export function createModelSelectorPopover() {
     open: false,
     closeReason: 'dismiss' as ModelSelectorCloseReason,
     mobileQuery: '',
-    desktopView: 'simple' as DesktopModelMenuView,
+    desktopView: 'initial' as DesktopModelMenuView,
   }
   let input: PopoverInput | undefined
   let handledSignal: number | undefined
@@ -55,7 +55,13 @@ export function createModelSelectorPopover() {
     getSnapshot: () => state,
     open,
     close(reason: ModelSelectorCloseReason = 'dismiss') {
-      update({ ...state, open: false, closeReason: reason, mobileQuery: '', desktopView: 'simple' })
+      update({
+        ...state,
+        open: false,
+        closeReason: reason,
+        mobileQuery: '',
+        desktopView: 'initial',
+      })
     },
     setMobileQuery(value: string | ((current: string) => string)) {
       update({

@@ -572,6 +572,126 @@ test('tracks accepted parallel tasks separately while the primary has no task ad
   expect(onError).not.toHaveBeenCalled()
 })
 
+test.each([
+  {
+    name: 'binds both accepted tasks after the blank pane becomes a task',
+    primaryAbandoned: false,
+    available: true,
+    configured: true,
+  },
+  {
+    name: 'binds accepted secondary tasks when the provisional primary is abandoned',
+    primaryAbandoned: true,
+    available: true,
+    configured: true,
+  },
+  {
+    name: 'binds the primary when only the secondary pane has loaded the project catalog',
+    primaryAbandoned: false,
+    secondaryActive: true,
+    available: true,
+    configured: true,
+  },
+  {
+    name: 'reports missing configured projects to each accepted task',
+    primaryAbandoned: false,
+    available: false,
+    configured: true,
+  },
+  {
+    name: 'leaves standalone launches alone when the catalog contains no default',
+    primaryAbandoned: false,
+    available: false,
+    configured: false,
+  },
+])('$name', async ({ primaryAbandoned, secondaryActive, available, configured }) => {
+  const board = project('late-parallel-board')
+  const catalog = Promise.withResolvers<{ items: (typeof board)[] }>()
+  const error = new Error('Tracking failed')
+  const onError = vi.fn()
+  const trackProjectTask = vi.fn(async (projectId: string, task: RuntimeTaskAddress) => {
+    if (task.taskId === 'late-failure') throw error
+    return { item: { ...loopItem(projectId), id: task.taskId } }
+  })
+  const services = {
+    deliveryApi: {
+      listCloudProjects: () => catalog.promise,
+      listLoopItems: async () => ({ items: [] }),
+    } as unknown as DeliveryApi,
+    workspaceRuntimePort: cloudRuntimePort({ trackProjectTask }),
+  }
+  const primary = { deviceId: 'local', taskId: 'late-primary' }
+  const secondary = { deviceId: 'local', taskId: 'late-secondary' }
+  const failure = { deviceId: 'local', taskId: 'late-failure' }
+  const { result, rerender } = renderHook(
+    ({ submitted }: { submitted: boolean }) => {
+      const options = {
+        active: true,
+        defaultProjectSpace: configured ? projectSpaceRef(board) : null,
+        runtimeTaskTitle: null,
+        services,
+        userId: 1,
+      }
+      const source = useWorkbenchCloudProjectContext({
+        ...options,
+        active: !submitted || !(primaryAbandoned || secondaryActive),
+        currentRuntimeTask: submitted ? primary : null,
+        paneKey: submitted ? 'runtime:late-primary' : 'blank:late-parallel',
+      })
+      const second = useWorkbenchCloudProjectContext({
+        ...options,
+        active: submitted && Boolean(primaryAbandoned || secondaryActive),
+        currentRuntimeTask: submitted ? secondary : null,
+        paneKey: 'runtime:late-secondary',
+      })
+      const failed = useWorkbenchCloudProjectContext({
+        ...options,
+        active: false,
+        currentRuntimeTask: submitted ? failure : null,
+        paneKey: 'runtime:late-failure',
+      })
+      return { source, second, failed }
+    },
+    { initialProps: { submitted: false } }
+  )
+  let onParallelTaskReady: ReturnType<
+    typeof result.current.source.prepareSubmission
+  >['onParallelTaskReady']
+  act(() => {
+    const submission = result.current.source.prepareSubmission('Compare models')
+    submission.onRuntimeTaskCreated(primary)
+    if (primaryAbandoned) submission.onRuntimeTaskCreationAbandoned?.(primary)
+    onParallelTaskReady = submission.onParallelTaskReady
+  })
+  rerender({ submitted: true })
+  act(() => {
+    onParallelTaskReady?.(secondary, onError)
+    onParallelTaskReady?.(failure, onError)
+  })
+  expect(trackProjectTask).not.toHaveBeenCalled()
+
+  await act(async () => catalog.resolve({ items: available ? [board] : [] }))
+  if (!available) {
+    expect(trackProjectTask).not.toHaveBeenCalled()
+    if (configured) {
+      expect(result.current.source.todoBindingError).toBeTruthy()
+      expect(onError).toHaveBeenCalledTimes(2)
+    } else {
+      expect(result.current.source.todoBindingError).toBeNull()
+      expect(onError).not.toHaveBeenCalled()
+    }
+    return
+  }
+  await waitFor(() => {
+    expect(result.current.source.boundCloudItem?.id).toBe(
+      primaryAbandoned ? undefined : primary.taskId
+    )
+    expect(result.current.second.boundCloudItem?.id).toBe(secondary.taskId)
+    expect(onError).toHaveBeenCalledExactlyOnceWith(error)
+  })
+  expect(trackProjectTask).toHaveBeenCalledTimes(primaryAbandoned ? 2 : 3)
+})
+
 test('completes task association when the board items load during tracking', async () => {
   const board = project('tracking-board')
   const item = loopItem(board.id)

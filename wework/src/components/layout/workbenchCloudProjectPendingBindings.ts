@@ -7,6 +7,7 @@ import type { CloudLoopItem } from '@/api/deliveries'
 import type { WorkbenchServices } from '@/features/workbench/workbenchServices'
 import type { RuntimeTaskAddress } from '@/types/api'
 import type {
+  PendingAutoJoinResolution,
   PendingTodoBinding,
   BoundProjectSpaceContextUpdate,
 } from './workbenchCloudProjectContextModel'
@@ -27,6 +28,7 @@ const identity = (value: object | undefined) => {
 function createPendingBindings() {
   const panes = new Map<string, PendingTodoBinding>()
   const tasks = new Map<string, PendingTodoBinding>()
+  const deferredAutoJoins = new Map<string, PendingAutoJoinResolution>()
   const listeners = new Set<(update: BoundProjectSpaceContextUpdate) => void>()
   const confirmed = new WeakSet<BoundProjectSpaceContextUpdate>()
   let publication: ProjectSpaceTaskBindingChange | null = null
@@ -68,6 +70,26 @@ function createPendingBindings() {
       return binding
     },
     clear,
+    getDeferredAutoJoin(task: RuntimeTaskAddress) {
+      return deferredAutoJoins.get(runtimeTaskKey(task))
+    },
+    storeDeferredAutoJoin(task: RuntimeTaskAddress, pending: PendingAutoJoinResolution) {
+      deferredAutoJoins.set(runtimeTaskKey(task), pending)
+    },
+    clearDeferredAutoJoin(key: string, pending: PendingAutoJoinResolution) {
+      if (deferredAutoJoins.get(key) === pending) deferredAutoJoins.delete(key)
+    },
+    discardDeferredAutoJoin(address: RuntimeTaskAddress) {
+      const key = runtimeTaskKey(address)
+      const pending = deferredAutoJoins.get(key)
+      if (!pending) return
+      deferredAutoJoins.delete(key)
+      if (pending.target && runtimeTaskKey(pending.target) === key) {
+        pending.target = null
+        pending.abandonedPrimary = true
+      }
+      pending.parallelTracking.delete(key)
+    },
     has(task: RuntimeTaskAddress) {
       return tasks.has(runtimeTaskKey(task))
     },

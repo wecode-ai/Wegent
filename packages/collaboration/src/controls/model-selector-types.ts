@@ -7,7 +7,6 @@ export interface ParallelModelSelection {
   selectedKeys: ReadonlySet<string>;
   unavailableModels: readonly UnifiedModel[];
   onToggle(model: UnifiedModel, checked: boolean): void;
-  onClear(): void;
 }
 
 export interface ModelSelectorProps {

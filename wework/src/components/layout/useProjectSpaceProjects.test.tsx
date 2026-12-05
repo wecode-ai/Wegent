@@ -20,9 +20,9 @@ test('merges arriving sources and deduplicates by project and storage identity',
       })
   )
   const { result } = renderHook(() => useProjectSpaceProjects(true, [local, cloud]))
-  await waitFor(() => expect(result.current).toEqual([project('A')]))
+  await waitFor(() => expect(result.current.projects).toEqual([project('A')]))
   await act(async () => resolve({ items: [project('A'), project('A', 'backend')] }))
-  expect(result.current).toEqual([project('A'), project('A', 'backend')])
+  expect(result.current.projects).toEqual([project('A'), project('A', 'backend')])
   expect(local.listCloudProjects).toHaveBeenCalledTimes(1)
   expect(cloud.listCloudProjects).toHaveBeenCalledTimes(1)
 })
@@ -40,11 +40,13 @@ test('retains unchanged sources while removing a replaced source and ignoring it
   const { result, rerender } = renderHook(({ apis }) => useProjectSpaceProjects(true, apis), {
     initialProps: { apis: [stable, old] },
   })
-  await waitFor(() => expect(result.current).toEqual([project('stable')]))
+  await waitFor(() => expect(result.current.projects).toEqual([project('stable')]))
   rerender({ apis: [stable, fresh] })
-  expect(result.current).toEqual([project('stable')])
+  expect(result.current.projects).toEqual([project('stable')])
   await act(async () => finish({ items: [project('old')] }))
-  await waitFor(() => expect(result.current).toEqual([project('stable'), project('fresh')]))
+  await waitFor(() =>
+    expect(result.current.projects).toEqual([project('stable'), project('fresh')])
+  )
 })
 
 test('inactive lists do no IO and reactivation refreshes the current sources', async () => {
@@ -58,9 +60,9 @@ test('inactive lists do no IO and reactivation refreshes the current sources', a
   })
   expect(list).not.toHaveBeenCalled()
   rerender({ active: true })
-  await waitFor(() => expect(result.current).toEqual([project('first')]))
+  await waitFor(() => expect(result.current.projects).toEqual([project('first')]))
   rerender({ active: false })
-  expect(result.current).toEqual([project('first')])
+  expect(result.current.projects).toEqual([project('first')])
   rerender({ active: true })
-  await waitFor(() => expect(result.current).toEqual([project('second')]))
+  await waitFor(() => expect(result.current.projects).toEqual([project('second')]))
 })

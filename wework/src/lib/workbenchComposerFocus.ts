@@ -88,14 +88,17 @@ export function requestWorkbenchComposerFocus(scopeKey: string) {
   dispatchUntilWorkbenchComposerFocusConsumed(pending)
 }
 
-export function dispatchPendingWorkbenchComposerFocusRequest() {
-  const pending = getPendingWorkbenchComposerFocus()
-  if (!pending) return
+export function dispatchWorkbenchComposerFocusRequest(scopeKey: string) {
   window.dispatchEvent(
     new CustomEvent<WorkbenchComposerFocusDetail>(WORKBENCH_COMPOSER_FOCUS_EVENT, {
-      detail: { scopeKey: pending.scopeKey },
+      detail: { scopeKey },
     })
   )
+}
+
+export function dispatchPendingWorkbenchComposerFocusRequest() {
+  const pending = getPendingWorkbenchComposerFocus()
+  if (pending) dispatchWorkbenchComposerFocusRequest(pending.scopeKey)
 }
 
 export function consumeWorkbenchComposerFocusRequest(scopeKey: string, consumerId: symbol) {

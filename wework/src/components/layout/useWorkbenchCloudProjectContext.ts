@@ -41,11 +41,12 @@ export function useWorkbenchCloudProjectContext(options: UseWorkbenchCloudProjec
       (api, index): api is ProjectSpaceApi => Boolean(api) && entries.indexOf(api) === index
     )
   }, [local, cloud, delivery])
-  const cloudProjects = useProjectSpaceProjects(active, apis, userId)
+  const projectCatalog = useProjectSpaceProjects(active, apis, userId)
+  const cloudProjects = projectCatalog.projects
   const observation: CloudProjectContextObservation = {
     ...options,
     taskOwnerKey,
-    projects: cloudProjects,
+    projectCatalog,
     t,
     tabs,
   }
