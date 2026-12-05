@@ -6,7 +6,6 @@ import { useIssueActivityHistory } from './useIssueActivityHistory'
 import { isPublicStandInMessage } from './issueActivityRole'
 import { useActivityExecutionBinding } from './useActivityExecutionStatus'
 import { useNotificationEntity } from '@/features/notifications/NotificationEntityContext'
-import { notificationCommentFocus } from '@/features/notifications/notificationCommentFocus'
 import { useIssueActivityScroll } from '@wegent/collaboration/issue-detail/useIssueActivityScroll'
 import { useTaskActivityState } from './useTaskActivityState'
 import { useFocusRequest } from '@wegent/collaboration/dom-events'
@@ -460,13 +459,11 @@ export function useTaskActivityController({
     notificationEntity?.projectId === project.id &&
     notificationEntity?.issueId === task.id &&
     notificationEntity?.store === project.project_store
+  const notificationFocus = activitySnapshot.notificationFocus
   const notificationCommentId = ownsNotification
-    ? notificationCommentFocus(
-        threadMessages,
-        notificationEntity?.address,
-        notificationEntity?.sourceMessageIds,
-        state.devices
-      )
+    ? notificationFocus?.requestId === notificationEntity.id
+      ? notificationFocus.commentId
+      : null
     : undefined
   const flashedCommentId = useFocusedComment(
     listRef,
