@@ -150,7 +150,7 @@ function rendererInitiatorLocation(args, rendererOrigin) {
 async function startIdleGcTrace(client, command, target, pids) {
   const { cursor: after } = await collectProtocolEvents(client, target)
   await command('Tracing.start', {
-    categories: 'v8,blink.user_timing',
+    categories: 'v8,disabled-by-default-v8.gc,blink.user_timing',
     transferMode: 'ReturnAsStream',
   })
   return async () => {
