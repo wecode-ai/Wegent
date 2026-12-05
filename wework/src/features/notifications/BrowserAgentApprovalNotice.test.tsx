@@ -1,4 +1,4 @@
-import { act, render, screen } from '@testing-library/react'
+import { act, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import type { EmbeddedBrowserAgentStateEvent } from '@/lib/embedded-browser'
@@ -91,6 +91,9 @@ describe('BrowserAgentApprovalNotice', () => {
     const notice = screen.getByTestId('browser-agent-approval-notice')
     expect(notice).toHaveAttribute('data-notice-kind', 'pending')
     expect(notice).toHaveAttribute('data-approval-id', 'browser-approval-1')
+    const title = notice.querySelector('#browser-agent-approval-title')!.textContent!
+    expect(screen.getByRole('complementary', { name: title })).toBe(notice)
+    expect(within(notice).getByRole('status')).toHaveTextContent(title)
     expect(notice).toHaveTextContent('monitor.example.test/login')
     expect(screen.getByTitle('Password')).toBeInTheDocument()
 

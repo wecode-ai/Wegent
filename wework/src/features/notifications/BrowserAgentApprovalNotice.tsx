@@ -120,11 +120,13 @@ function BrowserAgentApprovalNoticeCard({ item }: { item: BrowserAgentApprovalNo
       data-notice-kind="pending"
       data-approval-id={approval.approvalId}
       data-embedded-browser-occlusion
-      role="alertdialog"
       aria-labelledby="browser-agent-approval-title"
       aria-describedby="browser-agent-approval-desc"
       className="fixed right-4 top-24 z-popover w-96 max-w-[calc(100vw-2rem)] rounded-xl border border-border bg-background p-4 text-text-primary shadow-lg"
     >
+      <span className="sr-only" role="status">
+        {title}. {reason}
+      </span>
       <div className="flex items-start gap-2.5">
         <ShieldAlert
           className="mt-0.5 h-4 w-4 shrink-0 text-warning wework:text-amber-600"
