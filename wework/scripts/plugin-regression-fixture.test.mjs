@@ -130,7 +130,16 @@ test.each(['home', 'marketplace', 'detail'])(
 function controlFixture({ present, managerIds }) {
   const calls = []
   const pickerButton = '[data-testid="composer-plugin-picker-button"]'
+  const picker = '[data-testid="composer-plugin-picker"]'
+  const pickerSearch = `${picker} [data-testid="composer-plugin-picker-search"]`
+  const pickerEntryPrefix = `${picker} [data-testid="composer-plugin-picker-item-plugin:`
+  const installed = present ? ['unrelated-retained', plugin.slug] : ['unrelated-retained']
   let pickerExpanded = false
+  let search = ''
+  const visiblePlugins = () => {
+    assert.ok(pickerExpanded, 'Plugin rows can only be queried in the open picker')
+    return installed.filter(slug => slug.includes(search))
+  }
   return {
     calls,
     async command(action, selector, options) {
@@ -141,23 +150,40 @@ function controlFixture({ present, managerIds }) {
         return String(pickerExpanded)
       }
       if (action === 'click' && selector === pickerButton) pickerExpanded = !pickerExpanded
+      if (action === 'fill' && selector === pickerSearch) {
+        assert.ok(pickerExpanded, 'Plugin search belongs to the open picker')
+        search = options.value
+      }
       if (action === 'getComposerPluginInventoryDiagnostics') {
-        const plugins = present ? [{ pluginKey: plugin.slug, enabled: true, isEnabled: true }] : []
         return JSON.stringify({
-          sharedInventory: { installedPlugins: plugins },
-          composerApps: plugins,
+          sharedInventory: {
+            installedPlugins: installed.map(pluginKey => ({ pluginKey, enabled: true })),
+          },
+          composerApps: [],
         })
+      }
+      if (selector.startsWith(pickerEntryPrefix)) {
+        const slug = selector.slice(pickerEntryPrefix.length, -2)
+        const matches = visiblePlugins().filter(pluginKey => pluginKey === slug)
+        assert.equal(search, slug, 'The picker must search for the exact fixture plugin')
+        assert.equal(options.visible, true)
+        if (action === 'getElementCount') return String(matches.length)
+        assert.equal(action, 'waitFor')
+        assert.equal(options.enabled, true)
+        assert.equal(matches.length, 1, 'The current picker must offer exactly one target plugin')
+        return ''
       }
       if (action === 'snapshot') {
+        if (selector.includes('plugin-management-page-content')) {
+          return JSON.stringify({ testIds: managerIds.map(id => `installed-plugin-row-${id}`) })
+        }
+        assert.equal(selector, picker)
+        const plugins = visiblePlugins()
         return JSON.stringify({
-          testIds: selector.includes('plugin-management-page-content')
-            ? managerIds.map(id => `installed-plugin-row-${id}`)
-            : present
-              ? [`composer-plugin-picker-item-plugin:${plugin.slug}`]
-              : [],
+          text: plugins.length ? plugins.join(' ') : '当前账号没有已安装且启用的匹配插件。',
+          testIds: plugins.map(slug => `composer-plugin-picker-item-plugin:${slug}`),
         })
       }
-      if (action === 'getText') return `${plugin.slug}-retained`
       if (['click', 'clickWhenEnabled', 'clickIfPresent', 'waitFor', 'fill'].includes(action))
         return ''
       throw new Error(`Unexpected control command: ${action}`)
