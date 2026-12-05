@@ -222,15 +222,17 @@ impl RuntimeWorkRpcHandler {
             }
         }
         let prepared = if intent["sourceRoute"].is_null() && intent["dependsOn"].is_null() {
-            role["handlingPolicy"] = json!({"automatic":true,"askBeforeAct":true});
-            let delegation = json!({
-                "userId":user,"sourceTaskId":source,
-                "askBeforeAct":true,"readSources":[],"roleDelegation":branch,
-                "roleDirectory":actor.runtime_handle["executionRequest"]["standInDelegation"]["roleDirectory"],
-                "attempt":next,"followupRequestId":intent["followupRequestId"],"retrying":false
-            });
+            let attempt = RoleAttemptInput {
+                user,
+                attempt: Some(next),
+                retrying: false,
+                role_directory: &actor.runtime_handle["executionRequest"]["standInDelegation"]
+                    ["roleDirectory"],
+                evidence: &Value::Null,
+            }
+            .prepare(&intent, role);
             Some(
-                self.prepare_delegated_turn(&intent, id, role, delegation)
+                self.prepare_delegated_turn(attempt.args.as_ref(), id, role, attempt.delegation)
                     .await?,
             )
         } else {

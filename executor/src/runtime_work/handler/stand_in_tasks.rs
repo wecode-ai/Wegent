@@ -376,20 +376,14 @@ impl RuntimeWorkRpcHandler {
         {
             return Ok(json!({"success":true,"taskId":id,"alreadyAccepted":true}));
         }
-        let mut request = link.runtime_handle["executionRequest"].clone();
-        request["prompt"] = json!(message);
-        // Source-driven orchestration never elevates an existing conversation.
-        let mut delegation = if request["standInDelegation"]["sourceMessageId"].is_string() {
+        let saved_delegation = &link.runtime_handle["executionRequest"]["standInDelegation"];
+        let delegation = if saved_delegation["sourceMessageId"].is_string() {
             self.source_task_parent(&link)?;
-            request["standInDelegation"].clone()
+            saved_delegation.clone()
         } else {
             json!({"sourceTaskId":identity.task_id,"userId":identity.user})
         };
-        delegation["askBeforeAct"] = json!(
-            link.runtime_handle["origin"]["askBeforeAct"] == true
-                || request["standInDelegation"]["askBeforeAct"] == true
-        );
-        request["standInDelegation"] = delegation;
+        let request = resume_saved_stand_in_request(&link, &json!(message), delegation);
         use sha2::{Digest, Sha256};
         let command = format!("stand-in-task:{:x}", Sha256::digest(client.as_bytes()));
         Box::pin(self.send_message(json!({"taskId":id,"message":message,"executionRequest":request,"clientUserMessageId":client,"commandId":command,"queueIfBusy":true,"automaticStandIn":true}))).await
@@ -546,6 +540,23 @@ impl RuntimeWorkRpcHandler {
         config: &Value,
         delegation: Value,
     ) -> Result<Value, AppIpcError> {
+        let attempt = delegation["attempt"].as_u64().unwrap_or(0);
+        let command = role_attempt_command(id, attempt);
+        let message = required(args, "message")?;
+        if config["id"] == "@primary" && args["followupRequestId"].is_string() {
+            // The accepted task owns its model, workspace and approval requirement.
+            // Attempt admission has already checked this task in the loaded index.
+            let request = self
+                .store
+                .read_loaded_task(id, |task| {
+                    resume_saved_stand_in_request(task, &json!(message), delegation)
+                })
+                .ok_or_else(super::stand_in_role_delegation::denied)?;
+            return Ok(json!({
+                "taskId":id,"message":message,"executionRequest":request,
+                "commandId":command,"automaticStandIn":true
+            }));
+        }
         let ask = delegation["askBeforeAct"] == true;
         let mut origin = json!({"type":"stand_in_task","initiatedBy":"stand_in","standInId":"@primary","userId":delegation["userId"],"deviceId":self.device_id,"sourceTaskId":delegation["sourceTaskId"],"askBeforeAct":ask});
         if delegation["roleDelegation"].is_object() {
@@ -556,9 +567,6 @@ impl RuntimeWorkRpcHandler {
                 origin["sourceDeviceId"] = device.clone();
             }
         }
-        let attempt = delegation["attempt"].as_u64().unwrap_or(0);
-        let command = role_attempt_command(id, attempt);
-        let message = required(args, "message")?.to_owned();
         let input = json!({"taskId":id,"title":required(args,"title")?,"message":message,
             "origin":origin,"commandId":command,"automaticStandIn":true});
         let mut selected_config = config.clone();
@@ -630,6 +638,23 @@ impl RuntimeWorkRpcHandler {
     }
 }
 
+pub(super) fn resume_saved_stand_in_request(
+    link: &RuntimeTaskLink,
+    message: &Value,
+    mut delegation: Value,
+) -> Value {
+    let mut request = link.runtime_handle["executionRequest"].clone();
+    // A continuation cannot relax the original approval requirement.
+    delegation["askBeforeAct"] = json!(
+        delegation["askBeforeAct"] == true
+            || link.runtime_handle["origin"]["askBeforeAct"] == true
+            || request["standInDelegation"]["askBeforeAct"] == true
+    );
+    request["prompt"] = message.clone();
+    request["standInDelegation"] = delegation;
+    request
+}
+
 pub(super) fn primary_task_id(user: i64, conversation: &str, request: &str) -> String {
     use sha2::{Digest, Sha256};
 
@@ -670,6 +695,37 @@ pub(super) fn validate_task_execution_selection(args: &Value) -> Result<(), AppI
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn primary_followup_preserves_saved_execution_and_requires_review_from_either_source() {
+        let mut link = RuntimeTaskLink::new_pending("task".into(), "".into(), "Task".into());
+        for (origin_required, saved_required, requested) in [
+            (true, false, false),
+            (false, true, false),
+            (false, false, true),
+            (false, false, false),
+        ] {
+            link.runtime_handle = json!({
+                "origin":{"askBeforeAct":origin_required},
+                "executionRequest":{
+                    "prompt":"First turn","model":"original-model","working_directory":"/original",
+                    "standInDelegation":{"askBeforeAct":saved_required}
+                }
+            });
+            let request = resume_saved_stand_in_request(
+                &link,
+                &json!("Continue"),
+                json!({"attempt":2,"askBeforeAct":requested}),
+            );
+            assert_eq!(
+                request,
+                json!({
+                    "prompt":"Continue","model":"original-model","working_directory":"/original",
+                    "standInDelegation":{"attempt":2,"askBeforeAct":origin_required || saved_required || requested}
+                })
+            );
+        }
+    }
+
     #[test]
     fn task_access_requires_recorded_owner_and_excludes_private_sessions() {
         let mut link =
