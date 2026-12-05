@@ -85,18 +85,6 @@ pub async fn remove(
     Ok(removed.rows_affected > 0)
 }
 
-pub(crate) async fn mark_for_orphan_cleanup<T: MysqlTransaction>(
-    transaction: &mut T,
-    id: i64,
-    owner: i64,
-) -> brz_mysql::MysqlResult<()> {
-    transaction.execute(
-        "UPDATE subtask_contexts SET type_data=JSON_SET(COALESCE(type_data,JSON_OBJECT()),'$.lifecycle_owner','external_wiki_sync'),updated_at=NOW() WHERE id=? AND user_id=? AND context_type='attachment' AND subtask_id=0",
-        (id, owner),
-    ).await?;
-    Ok(())
-}
-
 pub async fn cleanup_replaced(
     state: &wegent_attachments::UploadServices<'_>,
     owner: i64,
@@ -105,13 +93,13 @@ pub async fn cleanup_replaced(
     for id in ids {
         if let Err(error) = remove(state, id, owner).await {
             tracing::warn!(attachment_id=id, %error, "refresh attachment retained for orphan cleanup");
-            if let Err(mark_error) = state
-                .mysql
-                .with_transaction(async |transaction| {
-                    mark_for_orphan_cleanup(transaction, id, owner).await
-                })
-                .await
-            {
+            if let Err(mark_error) = state.mysql.with_transaction(async |transaction| {
+                transaction.execute(
+                    "UPDATE subtask_contexts SET type_data=JSON_SET(COALESCE(type_data,JSON_OBJECT()),'$.lifecycle_owner','external_wiki_sync'),updated_at=NOW() WHERE id=? AND user_id=? AND context_type='attachment' AND subtask_id=0",
+                    (id, owner),
+                ).await?;
+                Ok(())
+            }).await {
                 tracing::error!(attachment_id=id, %mark_error, "failed to retain attachment cleanup ownership");
             }
         }

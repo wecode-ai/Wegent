@@ -353,7 +353,6 @@ wait_for_http "Knowledge Runtime" "$KNOWLEDGE_RUNTIME_URL/internal/rag/health" 6
 # ========================================
 echo "[3/8] Starting Backend (port ${BACKEND_PORT})..."
 PYTHON_UPSTREAM_PORT=${WEGENT_PYTHON_UPSTREAM_PORT:-8004}
-export KNOWLEDGE_INDEX_RUNTIME_CALLBACK_ENABLED="${KNOWLEDGE_INDEX_RUNTIME_CALLBACK_ENABLED:-true}"
 uvicorn app.main:app \
     --host 127.0.0.1 \
     --port "$PYTHON_UPSTREAM_PORT" \

@@ -475,6 +475,16 @@ def _cleanup_external_refresh_attachments(
         )
 
 
+def _matches_locked_attempt(
+    document: KnowledgeDocument, document_id: int, generation: int
+) -> bool:
+    return document.id == document_id and _index_snapshot(
+        document
+    ) == IndexStateSnapshot(
+        status=DocumentIndexStatus.INDEXING.value, generation=generation
+    )
+
+
 @trace_sync(
     span_name="knowledge.mark_document_index_succeeded",
     tracer_name="knowledge.state_machine",
@@ -491,18 +501,25 @@ def mark_document_index_succeeded(
     *,
     chunks: Optional[dict] = None,
     chunk_storage_enabled: bool = False,
+    locked_document: KnowledgeDocument | None = None,
 ) -> bool:
     """Persist a successful indexing result for the active generation.
 
     For an external document, success records source accessibility and the
     latest successful import time.
     """
-    document = (
-        db.query(KnowledgeDocument)
-        .filter(KnowledgeDocument.id == document_id)
-        .with_for_update()
-        .first()
-    )
+    document = locked_document
+    if document is None:
+        document = (
+            db.query(KnowledgeDocument)
+            .filter(KnowledgeDocument.id == document_id)
+            .with_for_update()
+            .populate_existing()
+            .first()
+        )
+    elif not _matches_locked_attempt(document, document_id, generation):
+        db.rollback()
+        return False
     decision = decide_index_transition(
         _index_snapshot(document), event="success", generation=generation
     )
@@ -522,7 +539,8 @@ def mark_document_index_succeeded(
     )
     document.index_status = DocumentIndexStatus(decision.next_status)
     # A previously indexed document can be disabled while Runtime is working.
-    document.status = DocumentStatus.ENABLED
+    if locked_document is None or not document.is_active:
+        document.status = DocumentStatus.ENABLED
     document.is_active = True
     if chunk_storage_enabled:
         document.chunks = chunks
@@ -657,6 +675,7 @@ def mark_document_index_failed(
     error: Optional[DocumentProcessingError] = None,
     preserve_active_sync_index: bool = False,
     stale_status: DocumentIndexStatus | None = None,
+    locked_document: KnowledgeDocument | None = None,
 ) -> bool:
     """Persist a failed processing result for the active generation.
 
@@ -666,7 +685,12 @@ def mark_document_index_failed(
     and a copy whose last successful body is still attached keeps that body's
     index while only the source's own health moves.
     """
-    document = _load_active_index_attempt(db, document_id, generation)
+    document = locked_document
+    if document is None:
+        document = _load_active_index_attempt(db, document_id, generation)
+    elif not _matches_locked_attempt(document, document_id, generation):
+        db.rollback()
+        return False
     if document is None:
         return False
     # A scanner's snapshot may expire before a worker advances this attempt.
@@ -680,7 +704,7 @@ def mark_document_index_failed(
         stage=DocumentProcessingStage.SYSTEM,
     )
     preserve_disabled = (
-        stale_status == DocumentIndexStatus.INDEXING
+        (locked_document is not None or stale_status == DocumentIndexStatus.INDEXING)
         and document.is_active
         and document.status == DocumentStatus.DISABLED
     )

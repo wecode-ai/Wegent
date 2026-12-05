@@ -39,7 +39,6 @@ use wegent_mcp_providers::mcp_providers;
 use wegent_network_policy::http_trust;
 
 pub use index::{NAME as INDEX_JOB, dispatch_failed};
-pub mod index_result;
 
 pub struct KnowledgeJobState {
     pub mysql: brz_mysql::MysqlService,
@@ -127,13 +126,13 @@ async fn scan_stale(
             document.index_generation,
             Utc::now(),
         );
-        let transition = store::fail_stale(
+        let transition = store::fail(
             &state.mysql,
-            state.redis.as_ref(),
             document.id,
             document.index_generation,
-            &document.index_status,
             error,
+            false,
+            true,
         )
         .await?;
         if transition.accepted {

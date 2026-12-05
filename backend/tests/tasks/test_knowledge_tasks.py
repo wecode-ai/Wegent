@@ -114,9 +114,7 @@ def test_index_document_task_retries_when_lock_is_held(
 
 def test_index_document_task_can_succeed_after_duplicate_exhausts_lock_retries(
     test_db: Session,
-    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(settings, "KNOWLEDGE_INDEX_RUNTIME_CALLBACK_ENABLED", True)
     task_kwargs = _task_kwargs()
     document = KnowledgeDocument(
         kind_id=int(task_kwargs["knowledge_base_id"]),
@@ -270,9 +268,7 @@ def test_index_document_task_marks_skip_result_as_failed():
 def test_index_document_task_keeps_current_generation_after_interruption(
     test_db: Session,
     interruption: Exception,
-    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(settings, "KNOWLEDGE_INDEX_RUNTIME_CALLBACK_ENABLED", True)
     task_kwargs = _task_kwargs()
     document = KnowledgeDocument(
         kind_id=int(task_kwargs["knowledge_base_id"]),

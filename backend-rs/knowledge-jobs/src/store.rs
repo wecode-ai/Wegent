@@ -6,22 +6,19 @@
 use std::collections::BTreeSet;
 
 use brz_mysql::{FromMysqlRow, Json, Mysql, MysqlResult, MysqlService, MysqlTransaction};
-use brz_redis::Redis as _;
 use chrono::{DateTime, Utc};
 use serde_json::{Map, Value};
-use std::time::Duration;
 
 use super::{
     snapshot::Document,
     state::{self, Event, Snapshot, StaleThresholds},
 };
 
-const COLUMNS: &str = "d.id,d.kind_id,d.user_id,d.attachment_id,d.file_extension,d.file_size,d.is_active,d.status,d.index_status,d.index_generation,COALESCE(NULLIF(d.source_config,CAST('null' AS JSON)),JSON_OBJECT()) AS source_config,TIMESTAMPDIFF(SECOND,d.updated_at,NOW()) AS age_seconds,EXISTS(SELECT 1 FROM knowledge_document_external_sources e WHERE e.document_id=d.id) AS external_identity";
+const COLUMNS: &str = "d.id,d.user_id,d.attachment_id,d.file_extension,d.file_size,d.is_active,d.status,d.index_status,d.index_generation,COALESCE(NULLIF(d.source_config,CAST('null' AS JSON)),JSON_OBJECT()) AS source_config,d.chunks,TIMESTAMPDIFF(SECOND,d.updated_at,NOW()) AS age_seconds,EXISTS(SELECT 1 FROM knowledge_document_external_sources e WHERE e.document_id=d.id) AS external_identity";
 
 #[derive(FromMysqlRow)]
 struct DocumentRow {
     id: i64,
-    kind_id: i64,
     user_id: i64,
     attachment_id: i64,
     file_extension: String,
@@ -86,7 +83,7 @@ impl Transition {
 pub async fn load<M: Mysql>(mysql: &M, id: i64) -> MysqlResult<Option<Document>> {
     let row: Option<DocumentRow> = mysql
         .fetch_optional(
-            &format!("SELECT {COLUMNS}, d.chunks FROM knowledge_documents d WHERE d.id=?"),
+            &format!("SELECT {COLUMNS} FROM knowledge_documents d WHERE d.id=?"),
             (id,),
         )
         .await?;
@@ -99,28 +96,18 @@ async fn locked<T: MysqlTransaction>(
 ) -> MysqlResult<Option<DocumentRow>> {
     transaction
         .fetch_optional(
-            &format!(
-                "SELECT {COLUMNS}, d.chunks FROM knowledge_documents d WHERE d.id=? FOR UPDATE"
-            ),
+            &format!("SELECT {COLUMNS} FROM knowledge_documents d WHERE d.id=? FOR UPDATE"),
             (id,),
         )
         .await
 }
 
 async fn save<T: MysqlTransaction>(transaction: &mut T, doc: &Document) -> MysqlResult<()> {
-    save_with_chunks(transaction, doc, true).await
-}
-
-async fn save_with_chunks<T: MysqlTransaction>(
-    transaction: &mut T,
-    doc: &Document,
-    replace_chunks: bool,
-) -> MysqlResult<()> {
     transaction.execute(
-        "UPDATE knowledge_documents SET attachment_id=?,file_extension=?,file_size=?,is_active=?,status=?,index_status=?,index_generation=?,source_config=?,chunks=IF(?, ?, chunks),updated_at=NOW() WHERE id=?",
+        "UPDATE knowledge_documents SET attachment_id=?,file_extension=?,file_size=?,is_active=?,status=?,index_status=?,index_generation=?,source_config=?,chunks=?,updated_at=NOW() WHERE id=?",
         (doc.attachment_id, doc.file_extension.as_str(), doc.file_size, doc.active,
          doc.status.as_str(), doc.index_status.as_str(), doc.generation,
-         Json(&doc.source_config), replace_chunks, doc.chunks.as_ref().map(Json), doc.id),
+         Json(&doc.source_config), doc.chunks.as_ref().map(Json), doc.id),
     ).await?;
     Ok(())
 }
@@ -283,119 +270,6 @@ pub async fn enqueue(
         .await
 }
 
-pub async fn complete_runtime_attempt(
-    mysql: &MysqlService,
-    kb_id: i64,
-    id: i64,
-    generation: i64,
-    result: super::index_result::ResultBody,
-    keep_chunks: bool,
-) -> MysqlResult<Transition> {
-    use super::index_result::ResultBody;
-
-    mysql
-        .with_transaction(async |transaction| {
-            let row: Option<DocumentRow> = transaction.fetch_optional(
-                &format!("SELECT {COLUMNS}, NULL AS chunks FROM knowledge_documents d WHERE d.id=? FOR UPDATE"),
-                (id,),
-            ).await?;
-            let Some(row) = row else {
-                return Ok(Transition::skipped("missing"));
-            };
-            let failed = matches!(result, ResultBody::Failed { .. });
-            if let Err(reason) = runtime_callback_eligible(&row, kb_id, generation, failed) {
-                return Ok(Transition::skipped(reason));
-            }
-            let mut doc = row.into_document();
-            let cleanup = match result {
-                ResultBody::Success { chunks_data, .. } => apply_index_success(
-                    &mut doc,
-                    generation,
-                    chunks_data.map(Value::Object),
-                    keep_chunks,
-                    true,
-                ),
-                ResultBody::Failed {
-                    error_code,
-                    error_model,
-                } => {
-                    let code = error_code.unwrap_or_default();
-                    let timeout = code == "indexing_timeout";
-                    let error = anyhow::Error::new(super::gateway::RuntimeError {
-                        code,
-                        timeout,
-                        details: serde_json::json!({"model": error_model}),
-                    });
-                    let preserve_disabled = doc.active && doc.status == "disabled";
-                    let restored = doc.restore(generation);
-                    if preserve_disabled {
-                        doc.status = "disabled".into();
-                    }
-                    doc.source_config.remove(IMPORT_CLAIM);
-                    apply_failure(
-                        &mut doc,
-                        super::gateway::processing_error(&error, generation),
-                        false,
-                        restored.is_some(),
-                    );
-                    restored.unwrap_or_default()
-                }
-            };
-            save_with_chunks(transaction, &doc, !failed).await?;
-            // Existing orphan cleanup verifies references and removes remote objects outside this callback.
-            for id in cleanup {
-                super::cleanup::mark_for_orphan_cleanup(transaction, id, doc.user_id).await?;
-            }
-            Ok(Transition {
-                accepted: true,
-                reason: "applied",
-                previous_status: None,
-                document: Some(doc),
-                cleanup: BTreeSet::new(),
-            })
-        })
-        .await
-}
-
-fn runtime_callback_eligible(
-    row: &DocumentRow,
-    kb_id: i64,
-    generation: i64,
-    failed: bool,
-) -> Result<(), &'static str> {
-    if row.kind_id != kb_id || row.index_generation != generation {
-        return Err("superseded");
-    }
-    if row.index_status == "success" || (failed && row.index_status == "failed") {
-        return Err("duplicate");
-    }
-    if row.index_status != "indexing" {
-        return Err("superseded");
-    }
-    Ok(())
-}
-
-fn apply_index_success(
-    doc: &mut Document,
-    generation: i64,
-    chunks: Option<Value>,
-    keep_chunks: bool,
-    preserve_disabled: bool,
-) -> BTreeSet<i64> {
-    let cleanup = doc.finalize(generation).unwrap_or_default();
-    doc.source_config.remove(IMPORT_CLAIM);
-    doc.index_status = "success".into();
-    if !preserve_disabled || !doc.active {
-        doc.status = "enabled".into();
-    }
-    doc.active = true;
-    doc.chunks = selected_chunks(chunks, keep_chunks);
-    if doc.external_identity {
-        finalize_external_success(doc, Utc::now());
-    }
-    cleanup
-}
-
 pub async fn succeed(
     mysql: &MysqlService,
     id: i64,
@@ -403,6 +277,7 @@ pub async fn succeed(
     chunks: Option<Value>,
     keep_chunks: bool,
 ) -> MysqlResult<Transition> {
+    let now = Utc::now();
     mysql
         .with_transaction(async |transaction| {
             let row = locked(transaction, id).await?;
@@ -417,7 +292,15 @@ pub async fn succeed(
             let mut doc = row
                 .expect("accepted decision requires a document")
                 .into_document();
-            let cleanup = apply_index_success(&mut doc, generation, chunks, keep_chunks, false);
+            let cleanup = doc.finalize(generation).unwrap_or_default();
+            doc.source_config.remove(IMPORT_CLAIM);
+            doc.index_status = "success".into();
+            doc.active = true;
+            doc.status = "enabled".into();
+            doc.chunks = selected_chunks(chunks.clone(), keep_chunks);
+            if doc.external_identity {
+                finalize_external_success(&mut doc, now);
+            }
             save(transaction, &doc).await?;
             Ok(Transition {
                 accepted: true,
@@ -487,7 +370,6 @@ pub async fn fail(
         preserve_served,
         require_stale,
         false,
-        None,
     )
     .await
 }
@@ -498,28 +380,7 @@ pub async fn fail_import(
     generation: i64,
     error: Value,
 ) -> MysqlResult<Transition> {
-    fail_with(mysql, id, generation, error, true, false, true, None).await
-}
-
-pub async fn fail_stale(
-    mysql: &MysqlService,
-    redis: Option<&brz_redis::RedisService>,
-    id: i64,
-    generation: i64,
-    status: &str,
-    error: Value,
-) -> MysqlResult<Transition> {
-    fail_with(
-        mysql,
-        id,
-        generation,
-        error,
-        false,
-        true,
-        false,
-        Some((status, redis)),
-    )
-    .await
+    fail_with(mysql, id, generation, error, true, false, true).await
 }
 
 async fn fail_with(
@@ -530,7 +391,6 @@ async fn fail_with(
     preserve_served: bool,
     require_stale: bool,
     import_failure: bool,
-    stale_heartbeat: Option<(&str, Option<&brz_redis::RedisService>)>,
 ) -> MysqlResult<Transition> {
     let thresholds = StaleThresholds::from_env();
     mysql
@@ -547,31 +407,6 @@ async fn fail_with(
             let row = row.expect("accepted decision requires a document");
             if require_stale && !thresholds.expired(&row.index_status, row.age_seconds) {
                 return Ok(Transition::skipped("no_longer_stale"));
-            }
-            if let Some((status, redis)) = stale_heartbeat {
-                if row.index_status != status {
-                    return Ok(Transition::skipped("no_longer_stale"));
-                }
-                if status == "indexing" {
-                    let Some(redis) = redis else {
-                        return Ok(Transition::skipped("heartbeat_lookup_unavailable"));
-                    };
-                    let key = format!("knowledge:index:heartbeat:{id}:{generation}");
-                    let heartbeat: Result<Result<Option<String>, _>, _> =
-                        tokio::time::timeout(Duration::from_secs(2), redis.get(key.as_str())).await;
-                    match heartbeat {
-                        Ok(Ok(None)) => {}
-                        Ok(Ok(Some(_))) => return Ok(Transition::skipped("heartbeat_live")),
-                        _ => {
-                            tracing::warn!(
-                                document_id = id,
-                                generation,
-                                "index heartbeat lookup failed"
-                            );
-                            return Ok(Transition::skipped("heartbeat_lookup_unavailable"));
-                        }
-                    }
-                }
             }
             let mut doc = row.into_document();
             let restored = doc.restore(generation);
@@ -721,49 +556,6 @@ pub async fn active_attempts<M: Mysql>(mysql: &M) -> MysqlResult<Vec<ActiveAttem
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn runtime_callback_requires_current_indexing_generation() {
-        let mut row = DocumentRow {
-            id: 1,
-            kind_id: 2,
-            index_generation: 3,
-            index_status: "indexing".into(),
-            user_id: 4,
-            attachment_id: 5,
-            file_extension: "txt".into(),
-            file_size: 1,
-            is_active: 0,
-            status: "disabled".into(),
-            source_config: Json(Map::new()),
-            chunks: None,
-            age_seconds: None,
-            external_identity: 0,
-        };
-        assert_eq!(runtime_callback_eligible(&row, 2, 3, false), Ok(()));
-        assert_eq!(
-            runtime_callback_eligible(&row, 2, 2, false),
-            Err("superseded")
-        );
-        assert_eq!(
-            runtime_callback_eligible(&row, 1, 3, false),
-            Err("superseded")
-        );
-        row.index_status = "failed".into();
-        assert_eq!(
-            runtime_callback_eligible(&row, 2, 3, false),
-            Err("superseded")
-        );
-        assert_eq!(
-            runtime_callback_eligible(&row, 2, 3, true),
-            Err("duplicate")
-        );
-        row.index_status = "success".into();
-        assert_eq!(
-            runtime_callback_eligible(&row, 2, 3, false),
-            Err("duplicate")
-        );
-    }
 
     #[test]
     fn chunk_storage_disabled_retains_qa_metadata_without_chunk_bodies() {

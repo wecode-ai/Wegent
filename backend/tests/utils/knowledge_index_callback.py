@@ -2,15 +2,17 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 
-"""Model the Rust result callback when a Python unit test fakes Runtime."""
+"""Let HTTP Runtime doubles deliver a real index result to Backend."""
 
 from sqlalchemy.orm import Session
 
-from app.services.knowledge.index_state_machine import (
-    mark_document_index_failed,
-    mark_document_index_succeeded,
+from app.services.knowledge.index_result import commit_runtime_index_result
+from shared.models import (
+    RemoteIndexFailure,
+    RemoteIndexRequest,
+    RemoteIndexResult,
+    RemoteIndexSuccess,
 )
-from shared.models import RemoteIndexFailure, RemoteIndexRequest, RemoteIndexSuccess
 
 
 def deliver_index_success(db: Session, request: RemoteIndexRequest) -> None:
@@ -22,9 +24,17 @@ def deliver_index_result(
     request: RemoteIndexRequest,
     result: RemoteIndexSuccess | RemoteIndexFailure,
 ) -> None:
-    assert request.document_id is not None and request.attempt is not None
-    args = db, request.document_id, request.attempt.generation
-    if isinstance(result, RemoteIndexSuccess):
-        assert mark_document_index_succeeded(*args, chunks=result.chunks_data)
-    else:
-        assert mark_document_index_failed(*args)
+    assert request.document_id is not None
+    assert request.attempt is not None
+    assert (
+        commit_runtime_index_result(
+            db,
+            RemoteIndexResult(
+                knowledge_base_id=request.knowledge_base_id,
+                document_id=request.document_id,
+                generation=request.attempt.generation,
+                result=result,
+            ),
+        )
+        == "applied"
+    )

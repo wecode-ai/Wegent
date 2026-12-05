@@ -341,9 +341,8 @@ def index_document_task(
         get_document_index_lock_name,
         mark_document_index_failed,
         mark_document_index_started,
-        mark_document_index_succeeded,
     )
-    from app.services.knowledge.indexing import get_kb_index_info, run_document_indexing
+    from app.services.knowledge.indexing import run_document_indexing
     from app.services.rag.remote_gateway import RemoteIndexWaitInterrupted
 
     task_id = getattr(self.request, "id", "unknown")
@@ -482,7 +481,6 @@ def index_document_task(
             document_id,
             index_generation,
         )
-        callback_enabled = settings.KNOWLEDGE_INDEX_RUNTIME_CALLBACK_ENABLED
         try:
             from app.services.rag.reporting import index_execution_context
 
@@ -505,11 +503,7 @@ def index_document_task(
                     splitter_config_dict=splitter_config_dict,
                     document_id=document_id,
                     trigger_summary=trigger_summary,
-                    **(
-                        {"index_generation": index_generation}
-                        if callback_enabled
-                        else {}
-                    ),
+                    index_generation=index_generation,
                 )
 
             if result.get("status") == "skipped":
@@ -529,58 +523,6 @@ def index_document_task(
                 if not finalized:
                     result["reason"] = "stale_skip_result"
 
-            elif not callback_enabled:
-                with SessionLocal() as finalize_db:
-                    finalized = mark_document_index_succeeded(
-                        db=finalize_db,
-                        document_id=document_id,
-                        generation=index_generation,
-                        chunks=result.get("chunks_data"),
-                        chunk_storage_enabled=settings.CHUNK_STORAGE_ENABLED,
-                    )
-
-                if not finalized:
-                    deleted = _cleanup_late_index_or_retry(
-                        self,
-                        document_id=document_id,
-                        knowledge_base_id=knowledge_base_id,
-                        user_id=user_id,
-                    )
-                    logger.info(
-                        f"[Celery RAG Indexing] Task completed but finalization was skipped: "
-                        f"task_id={task_id}, document_id={document_id}, "
-                        f"index_generation={index_generation}, "
-                        f"reason=stale_or_already_finalized, deleted_late_index={deleted}"
-                    )
-                    return {
-                        "status": "skipped",
-                        "reason": "stale_or_already_finalized",
-                        "document_id": document_id,
-                        "knowledge_base_id": knowledge_base_id,
-                        "index_generation": index_generation,
-                    }
-
-                if trigger_summary:
-                    try:
-                        with SessionLocal() as summary_db:
-                            kb_info = get_kb_index_info(
-                                db=summary_db,
-                                knowledge_base_id=knowledge_base_id,
-                                current_user_id=user_id,
-                            )
-                        if settings.SUMMARY_ENABLED and kb_info.summary_enabled:
-                            _enqueue_document_summary_task(
-                                document_id=document_id,
-                                user_id=user_id,
-                                user_name=user_name,
-                            )
-                    except Exception as summary_error:
-                        logger.warning(
-                            f"[Celery RAG Indexing] Failed to prepare document summary "
-                            f"for document {document_id}: {summary_error}",
-                            exc_info=True,
-                        )
-
             result["index_generation"] = index_generation
             return result
 
@@ -589,23 +531,21 @@ def index_document_task(
             # must reach Celery instead of being read as an indexing failure and
             # running the removal a second time.
             raise
+        except (RemoteIndexWaitInterrupted, SoftTimeLimitExceeded):
+            logger.info(
+                "Runtime index callback pending: task_id=%s document_id=%s generation=%s",
+                task_id,
+                document_id,
+                index_generation,
+            )
+            return {
+                "status": "pending",
+                "reason": "runtime_wait_interrupted",
+                "document_id": document_id,
+                "knowledge_base_id": knowledge_base_id,
+                "index_generation": index_generation,
+            }
         except Exception as exc:
-            if callback_enabled and isinstance(
-                exc, (RemoteIndexWaitInterrupted, SoftTimeLimitExceeded)
-            ):
-                logger.info(
-                    "Runtime index callback pending: task_id=%s document_id=%s generation=%s",
-                    task_id,
-                    document_id,
-                    index_generation,
-                )
-                return {
-                    "status": "pending",
-                    "reason": "runtime_wait_interrupted",
-                    "document_id": document_id,
-                    "knowledge_base_id": knowledge_base_id,
-                    "index_generation": index_generation,
-                }
             with SessionLocal() as finalize_db:
                 finalized = mark_document_index_failed(
                     db=finalize_db,

@@ -1337,7 +1337,6 @@ jobs:
           EMBEDDED_CELERY_ENABLED: "false"
           RAG_RUNTIME_MODE: remote
           KNOWLEDGE_RUNTIME_URL: http://localhost:8200
-          KNOWLEDGE_INDEX_RUNTIME_CALLBACK_ENABLED: "true"
           KNOWLEDGE_CONVERSION_ENABLED: "true"
           KNOWLEDGE_CONVERSION_FILE_TYPES: "pdf"
           CHUNK_STORAGE_ENABLED: "true"

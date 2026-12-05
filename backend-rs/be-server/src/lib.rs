@@ -134,7 +134,6 @@ mod incoming_hooks;
 pub(crate) use wegent_identity::internal_auth;
 mod internal_callback;
 mod internal_conversion_callback;
-mod internal_index_result;
 mod internal_robot_queue;
 mod internal_services;
 pub(crate) use wegent_identity::jwt_compat;
