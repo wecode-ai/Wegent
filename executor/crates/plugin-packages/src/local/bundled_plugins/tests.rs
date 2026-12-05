@@ -463,3 +463,80 @@ fn rejects_mismatched_codex_and_claude_marketplaces() {
     assert_eq!(error, "Bundled Codex and Claude plugin names must match");
     assert!(!destination.exists());
 }
+
+#[test]
+fn configures_bundled_image_mcp_inside_plugin_cache_without_referencing_source_slot() {
+    let root = tempfile::tempdir().unwrap();
+    let slot_root = root
+        .path()
+        .join("releases/slots/1.2.11-beta.4/bundledPlugins");
+    let source = slot_root.join("wework-personal");
+    let destination = root
+        .path()
+        .join("capabilities/bundled-marketplaces/wework-personal");
+    let codex_home = root.path().join("codex");
+    let binary_name = format!("wegent-image-mcp{}", env::consts::EXE_SUFFIX);
+
+    fs::create_dir_all(slot_root.join("bin")).unwrap();
+    fs::write(slot_root.join("bin").join(&binary_name), b"relay-v1").unwrap();
+    fs::create_dir_all(source.join(".agents/plugins")).unwrap();
+    fs::create_dir_all(source.join(".claude-plugin")).unwrap();
+    let plugin_source = source.join("plugins/wework-image-generation-builtin");
+    fs::create_dir_all(plugin_source.join(".codex-plugin")).unwrap();
+    fs::create_dir_all(plugin_source.join("mcp")).unwrap();
+    fs::write(
+        source.join(".agents/plugins/marketplace.json"),
+        r#"{"plugins":[{"name":"wework-image-generation-builtin","policy":{"installation":"INSTALLED_BY_DEFAULT"}}]}"#,
+    )
+    .unwrap();
+    fs::write(
+        source.join(".claude-plugin/marketplace.json"),
+        r#"{"plugins":[{"name":"wework-image-generation-builtin"}]}"#,
+    )
+    .unwrap();
+    fs::write(
+        plugin_source.join(".codex-plugin/plugin.json"),
+        r#"{"name":"wework-image-generation-builtin","version":"0.2.0"}"#,
+    )
+    .unwrap();
+    fs::write(plugin_source.join("mcp/discovery.json"), r#"{"tools":[]}"#).unwrap();
+    fs::write(
+        plugin_source.join(".mcp.json"),
+        r#"{"mcpServers":{"wework-image-generation-builtin":{"command":"node","args":["./mcp/wework-image-generation.mjs"],"cwd":"."}}}"#,
+    )
+    .unwrap();
+
+    let first = initialize_bundled_plugin_marketplace_from_paths_with_codex_home(
+        &source,
+        &destination,
+        Some(&codex_home),
+    )
+    .unwrap();
+
+    let staged_plugin = destination.join("plugins/wework-image-generation-builtin");
+    let staged_binary = staged_plugin.join("bin").join(&binary_name);
+    assert_eq!(fs::read(&staged_binary).unwrap(), b"relay-v1");
+
+    let mcp_manifest: Value =
+        serde_json::from_slice(&fs::read(staged_plugin.join(".mcp.json")).unwrap()).unwrap();
+    let command = PathBuf::from(
+        mcp_manifest["mcpServers"]["wework-image-generation-builtin"]["command"]
+            .as_str()
+            .unwrap(),
+    );
+    let expected_command = codex_home
+        .join("plugins/cache/wework-personal/wework-image-generation-builtin/0.2.0/bin")
+        .join(&binary_name);
+    assert_eq!(command, expected_command);
+    assert!(!command.starts_with(&slot_root));
+
+    fs::write(slot_root.join("bin").join(&binary_name), b"relay-v2").unwrap();
+    let second = initialize_bundled_plugin_marketplace_from_paths_with_codex_home(
+        &source,
+        &destination,
+        Some(&codex_home),
+    )
+    .unwrap();
+    assert_ne!(second.content_hash, first.content_hash);
+    assert_eq!(fs::read(&staged_binary).unwrap(), b"relay-v2");
+}
