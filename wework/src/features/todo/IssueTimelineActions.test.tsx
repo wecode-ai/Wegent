@@ -1,5 +1,4 @@
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
-import userEvent from '@testing-library/user-event'
+import { act, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { IssueTimelineActions } from './IssueTimelineActions'
 
@@ -31,22 +30,38 @@ describe('IssueTimelineActions', () => {
   })
 
   it('shows a failure and permits a retry', async () => {
-    const user = userEvent.setup()
+    vi.useFakeTimers()
     const copyText = vi
       .fn()
       .mockRejectedValueOnce(new Error('denied'))
       .mockResolvedValueOnce(undefined)
     render(<IssueTimelineActions rootId="reply" copy={{ ...copy, copyText }} />)
 
-    await user.click(screen.getByRole('button', { name: 'Copy Markdown' }))
-    await waitFor(() =>
-      expect(screen.getByRole('button', { name: 'Copy Markdown' })).toHaveTextContent('Copy failed')
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Copy Markdown' }))
+    })
+    const failed = screen.getByRole('button', { name: 'Copy failed' })
+    expect(failed).toHaveTextContent('Copy failed')
+    expect(failed).toHaveAttribute('title', 'Copy failed')
+
+    await act(async () => fireEvent.click(failed))
+    expect(copyText).toHaveBeenCalledTimes(2)
+    expect(screen.getByRole('button', { name: 'Copied' })).toHaveTextContent('Copied')
+  })
+
+  it('keeps copy and child-Issue actions in one action row', () => {
+    render(
+      <IssueTimelineActions
+        rootId="reply"
+        copy={{ ...copy, copyText: vi.fn().mockResolvedValue(undefined) }}
+      >
+        <button type="button">Create child Issue</button>
+      </IssueTimelineActions>
     )
 
-    await user.click(screen.getByRole('button', { name: 'Copy Markdown' }))
-    expect(copyText).toHaveBeenCalledTimes(2)
-    await waitFor(() =>
-      expect(screen.getByRole('button', { name: 'Copied' })).toHaveTextContent('Copied')
-    )
+    const actions = screen.getByRole('button', { name: 'Create child Issue' }).parentElement
+    expect(actions).toHaveClass('task-detail-thread-actions')
+    expect(actions?.querySelectorAll('button')).toHaveLength(2)
+    expect(actions).toContainElement(screen.getByRole('button', { name: 'Copy Markdown' }))
   })
 })

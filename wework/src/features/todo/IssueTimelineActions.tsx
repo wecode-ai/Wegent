@@ -1,8 +1,6 @@
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
-import { useDeadlineExpired } from '@wegent/collaboration/clock'
-import { useRef, useState, type ReactNode } from 'react'
-
-const COPY_FEEDBACK_DURATION_MS = 1500
+import { useCopyFeedback } from '@wegent/collaboration/useCopyFeedback'
+import type { ReactNode } from 'react'
 
 interface IssueTimelineActionsProps {
   rootId: string
@@ -22,14 +20,14 @@ interface IssueTimelineActionsProps {
 }
 
 export function IssueTimelineActions({ rootId, reply, copy, children }: IssueTimelineActionsProps) {
-  const [copyReceipt, setCopyReceipt] = useState<{
-    status: 'copied' | 'failed'
-    deadline?: number
-  } | null>(null)
-  const copiedExpired = useDeadlineExpired(copyReceipt?.deadline)
-  const copyState = copiedExpired ? null : (copyReceipt?.status ?? null)
-  const copyRequest = useRef(0)
+  const copyFeedback = useCopyFeedback(copy?.copyText ?? (() => Promise.resolve()))
   if (!reply && !copy && !children) return null
+  const copyLabel =
+    copyFeedback.status === 'copied'
+      ? copy?.copiedLabel
+      : copyFeedback.status === 'failed'
+        ? copy?.failedLabel
+        : copy?.label
   return (
     <div className="task-detail-thread-actions">
       {children}
@@ -38,34 +36,16 @@ export function IssueTimelineActions({ rootId, reply, copy, children }: IssueTim
           variant="unstyled"
           type="button"
           data-testid={`cloud-task-activity-copy-markdown-${rootId}`}
-          title={copy.label}
-          aria-label={copyState === 'copied' ? copy.copiedLabel : copy.label}
+          title={copyLabel}
+          aria-label={copyLabel}
           aria-live="polite"
           onClick={() => {
-            const content = copy.getContent()
-            if (!content.trim()) return
-            const request = ++copyRequest.current
-            void copy.copyText(content).then(
-              () => {
-                if (request === copyRequest.current) {
-                  setCopyReceipt({
-                    status: 'copied',
-                    deadline: Date.now() + COPY_FEEDBACK_DURATION_MS,
-                  })
-                }
-              },
-              error => {
-                console.error('[Wework] Failed to copy message Markdown', error)
-                if (request === copyRequest.current) setCopyReceipt({ status: 'failed' })
-              }
-            )
+            void copyFeedback.copy(copy.getContent()).catch(error => {
+              console.error('[Wework] Failed to copy message Markdown', error)
+            })
           }}
         >
-          {copyState === 'copied'
-            ? copy.copiedLabel
-            : copyState === 'failed'
-              ? copy.failedLabel
-              : copy.label}
+          {copyLabel}
         </ControlButton>
       ) : null}
       {reply ? (

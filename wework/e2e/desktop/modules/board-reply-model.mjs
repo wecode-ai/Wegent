@@ -267,6 +267,36 @@ async function verifyExecutionDetail(control, scope, run, expectedText, timeoutM
   return badge
 }
 
+async function readPersistedMessage({ backendUrl, authToken, projectId }, issueId, messageId) {
+  const { io } = createRequire(
+    new URL('../../../../packages/chat-core/package.json', import.meta.url)
+  )(process.env.WEWORK_E2E_SOCKET_IO_CLIENT || 'socket.io-client')
+  const socket = io(`${backendUrl}/wework-runtime`, {
+    path: '/socket.io',
+    transports: ['websocket'],
+    auth: { token: authToken },
+    autoConnect: false,
+    forceNew: true,
+    reconnection: false,
+  })
+  try {
+    await new Promise((resolve, reject) => {
+      socket.once('connect', resolve)
+      socket.once('connect_error', reject)
+      socket.connect()
+    })
+    const ack = await socket.timeout(10_000).emitWithAck('wework:project_chat:subscribe', {
+      projectId,
+      taskId: issueId,
+      afterSequence: 0,
+    })
+    assert.equal(ack.ok, true, 'A client must be able to read the copied Issue reply')
+    return ack.result.messages.find(message => message.messageId === messageId)
+  } finally {
+    socket.disconnect()
+  }
+}
+
 export function createBoardReplyModelRegression({
   executorHome,
   uiTimeoutMs,
@@ -433,6 +463,28 @@ export function createBoardReplyModelRegression({
           initialRun,
           `${INITIAL}_DONE`,
           uiTimeoutMs
+        )
+        const initialMessage = scope(
+          `[data-testid="cloud-task-activity-message-${initialRun.messageId}"]`
+        )
+        const copyMarkdown = scope(
+          `[data-testid="cloud-task-activity-copy-markdown-${initialRun.messageId}"]`
+        )
+        await control.command('scrollIntoView', initialMessage)
+        await control.command('waitFor', initialMessage, {
+          text: `${INITIAL}_DONE`,
+          timeoutMs: uiTimeoutMs,
+        })
+        await control.command('waitFor', copyMarkdown, { visible: true, timeoutMs: uiTimeoutMs })
+        const expectedMarkdown = (await readPersistedMessage(cloud, issue.id, initialRun.messageId))
+          ?.content
+        assert.ok(expectedMarkdown, 'The persisted agent reply has no Markdown content')
+        await control.command('clickWhenEnabled', copyMarkdown, { timeoutMs: uiTimeoutMs })
+        await control.command('waitFor', copyMarkdown, { text: '已复制', timeoutMs: uiTimeoutMs })
+        assert.equal(
+          await control.command('getClipboardText', ''),
+          expectedMarkdown,
+          'Issue reply copy did not send the complete agent Markdown through the Electron clipboard'
         )
 
         const readTask = async taskId => {

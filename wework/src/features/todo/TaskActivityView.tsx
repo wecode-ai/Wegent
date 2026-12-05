@@ -210,7 +210,7 @@ function TaskActivityContent(props: TaskActivityViewProps) {
           onStopExecution={address ? () => void stopRuntimeTask(message) : undefined}
           stopping={cancellingMessageId === message.messageId}
         />
-        {copyMarkdown ? (
+        {copyMarkdown && !isRoot ? (
           <IssueTimelineActions
             rootId={message.messageId}
             copy={{
@@ -220,9 +220,10 @@ function TaskActivityContent(props: TaskActivityViewProps) {
               getContent: () => copyMarkdown,
               copyText: copyTextToClipboard,
             }}
-          />
+          >
+            {renderCommentChildAction(message)}
+          </IssueTimelineActions>
         ) : null}
-        {!eventOnly && !isRoot && renderCommentChildAction(message)}
       </div>
     )
   }
@@ -448,6 +449,7 @@ function TaskActivityContent(props: TaskActivityViewProps) {
               const executions = [card.root, ...card.replies].filter(
                 message => message.sender.type === 'agent'
               )
+              const rootCopyMarkdown = issueMessageMarkdownForCopy(card.root)
               return (
                 <IssueActivityThread
                   key={rootId}
@@ -471,6 +473,17 @@ function TaskActivityContent(props: TaskActivityViewProps) {
                             active: replyTarget?.root.messageId === rootId,
                             onClick: () => beginReply(card),
                           }}
+                          copy={
+                            rootCopyMarkdown
+                              ? {
+                                  label: t('workbench.task_activity_copy_markdown'),
+                                  copiedLabel: t('workbench.task_activity_copied'),
+                                  failedLabel: t('workbench.task_activity_copy_failed'),
+                                  getContent: () => rootCopyMarkdown,
+                                  copyText: copyTextToClipboard,
+                                }
+                              : undefined
+                          }
                         >
                           {renderCommentChildAction(card.root)}
                         </IssueTimelineActions>
