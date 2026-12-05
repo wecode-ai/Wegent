@@ -2330,10 +2330,15 @@ implementation and WCAG conflict.
 
 ## 13. Implementation and review contract
 
-Before adding a component, search `src/components/ui/`,
-`src/components/common/`, and the feature directory. Improve a shared component
-when the recipe is reusable. Do not create a second design system in feature
-code.
+When the same function appears in multiple views, use the same shared control
+in each view. Before adding a component, search `src/components/ui/`,
+`src/components/common/`, and the feature directory. Extend an existing
+shared control if it needs a reusable variant. Do not create a second design
+system in feature code.
+
+Define styles common to multiple controls in a view once at the appropriate
+shared component, container, or view level. Apply the shared rule to all
+affected controls and avoid per-control overrides for those styles.
 
 Use semantic tokens. Literal values are allowed only when defining a token,
 matching a verified one-off Codex recipe, or expressing local data
@@ -2345,6 +2350,8 @@ patch.
 
 For each material UI change, review:
 
+- Do views reuse the same shared control for the same function, and does each
+  view define common control styles in one place?
 - Does it look like Codex rather than a generic SaaS dashboard?
 - Is the normal state grayscale and content-first?
 - Is green/teal absent except for a real success/addition state?
