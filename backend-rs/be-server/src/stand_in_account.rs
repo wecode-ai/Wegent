@@ -5,6 +5,7 @@ use brz_http_server::StatusCode;
 use brz_mysql::{FromMysqlRow, Json, MysqlError, MysqlResult, MysqlTransaction};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use wegent_protocol::StandInTaskPermissions;
 
 use crate::{
     attachments::upload::Param,
@@ -32,6 +33,7 @@ struct Definition {
     role_id: String,
     name: String,
     prompt: String,
+    task_permissions: Option<StandInTaskPermissions>,
 }
 
 #[derive(Deserialize)]
@@ -179,6 +181,16 @@ pub(crate) async fn owns_role_team(
     Ok(identity.is_some())
 }
 
+fn definition_generation(spec: &Value) -> MysqlResult<Option<u64>> {
+    spec.get("definitionGeneration")
+        .map(|value| {
+            value.as_u64().ok_or_else(|| MysqlError::InvalidQuery {
+                reason: "Invalid personal assistant definition generation".into(),
+            })
+        })
+        .transpose()
+}
+
 fn view(rows: &[Row]) -> MysqlResult<Value> {
     let resources: HashMap<_, _> = rows
         .iter()
@@ -209,14 +221,27 @@ fn view(rows: &[Row]) -> MysqlResult<Value> {
             let primary = members.iter().find(|entry| entry["member"]["role"] == "leader").or_else(|| members.first()).ok_or(MysqlError::RowNotFound)?;
             let bot = &primary["bot"];
             let ghost = &primary["ghost"];
-            Ok(json!({"roleId":identity["roleId"],"bot":bot,"ghost":ghost,"team":team,"members":members}))
+            let mut definition = json!({"roleId":identity["roleId"],"bot":bot,"ghost":ghost,"team":team,"members":members});
+            if let Some(value) = identity.get("taskPermissions") {
+                let permissions = StandInTaskPermissions::deserialize(value).map_err(|_| {
+                    MysqlError::InvalidQuery {
+                        reason: "Invalid personal assistant task permissions".into(),
+                    }
+                })?;
+                definition["taskPermissions"] = json!(permissions);
+            }
+            Ok(definition)
         })
         .collect::<MysqlResult<Vec<_>>>()?;
     let retired = spec["retiredRoleIds"]
         .as_array()
         .cloned()
         .unwrap_or_default();
-    let revision = crate::hex_sha256(json!([definitions, retired]).to_string().as_bytes());
+    let revision_document = match definition_generation(spec)? {
+        Some(generation) => json!([definitions, retired, generation]),
+        None => json!([definitions, retired]),
+    };
+    let revision = crate::hex_sha256(revision_document.to_string().as_bytes());
     let mut result = json!({"assistant":{"defaultTeamRef":spec["defaultTeamRef"],"revision":revision,"definitions":definitions,"retiredRoleIds":retired}});
     let states = stop_intent_states(spec)?;
     if !states.is_empty() {
@@ -262,6 +287,14 @@ fn solo_team(bot: &Value, reference: &Value) -> Value {
     )
 }
 
+fn definition_identity(role_id: String, team_ref: Value, permissions: Option<Value>) -> Value {
+    let mut identity = json!({"roleId":role_id,"teamRef":team_ref});
+    if let Some(permissions) = permissions {
+        identity["taskPermissions"] = permissions;
+    }
+    identity
+}
+
 fn definition_documents(definition: Definition) -> (Value, [Value; 3]) {
     let name = if definition.role_id == "@primary" {
         DEFAULT_NAME.to_string()
@@ -290,7 +323,13 @@ fn definition_documents(definition: Definition) -> (Value, [Value; 3]) {
     }
     let team = solo_team(&bot, &reference);
     (
-        json!({"roleId":definition.role_id,"teamRef":reference}),
+        definition_identity(
+            definition.role_id,
+            reference,
+            definition
+                .task_permissions
+                .map(|permissions| json!(permissions)),
+        ),
         [ghost, bot, team],
     )
 }
@@ -717,10 +756,13 @@ async fn replace_definitions(
                 if ghost != entry["ghost"] {
                     update_document(tx, user, &ghost).await?;
                 }
-                identities.push(json!({
-                    "roleId":desired.role_id,
-                    "teamRef":{"name":team["metadata"]["name"],"namespace":NAMESPACE}
-                }));
+                let permissions = desired.task_permissions.map(|permissions| json!(permissions))
+                    .or_else(|| entry.get("taskPermissions").cloned());
+                identities.push(definition_identity(
+                    desired.role_id,
+                    json!({"name":team["metadata"]["name"],"namespace":NAMESPACE}),
+                    permissions,
+                ));
             } else {
                 let (identity, documents) = definition_documents(desired);
                 identities.push(identity);
@@ -751,8 +793,16 @@ async fn replace_definitions(
         }
         let account = rows.iter_mut().find(|row| row.kind == ACCOUNT_KIND && row.name == DEFAULT_NAME)
             .ok_or(MysqlError::RowNotFound)?;
-        account.document.0["spec"]["identities"] = json!(identities);
-        account.document.0["spec"]["retiredRoleIds"] = json!(retired);
+        let spec = &mut account.document.0["spec"];
+        let generation = definition_generation(spec)?
+            .unwrap_or(0)
+            .checked_add(1)
+            .ok_or_else(|| MysqlError::InvalidQuery {
+                reason: "Personal assistant definition generation exhausted".into(),
+            })?;
+        spec["identities"] = json!(identities);
+        spec["retiredRoleIds"] = json!(retired);
+        spec["definitionGeneration"] = json!(generation);
         update_document(tx, user, &account.document.0).await?;
         view(&tx.fetch_all(SELECT, (user, NAMESPACE)).await?).map(Some)
     }).await

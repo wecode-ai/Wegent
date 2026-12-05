@@ -8,6 +8,10 @@ pub(crate) async fn verify_concurrent_initialization(
         "INSERT INTO users (id,user_name,password_hash,role,auth_source,preferences,is_active) VALUES (?,'personal-assistant-test','fixture','user','local','{}',true)",
         (user,),
     ).await?;
+    let full_access = StandInTaskPermissions {
+        permission_mode: wegent_protocol::StandInPermissionMode::FullAccess,
+        command_approval: Some(wegent_protocol::StandInCommandApproval::Ai),
+    };
     let request = |prompt: &str| Initialize {
         definitions: vec![
             Definition {
@@ -15,12 +19,14 @@ pub(crate) async fn verify_concurrent_initialization(
                 role_id: "@primary".into(),
                 name: "Assistant".into(),
                 prompt: prompt.into(),
+                task_permissions: Some(full_access),
             },
             Definition {
                 execution_device_id: None,
                 role_id: "support".into(),
                 name: "Support".into(),
                 prompt: "Help".into(),
+                task_permissions: Some(full_access),
             },
         ],
     };
@@ -33,6 +39,16 @@ pub(crate) async fn verify_concurrent_initialization(
         first["assistant"]["definitions"].as_array().unwrap().len(),
         2
     );
+    for definition in first["assistant"]["definitions"].as_array().unwrap() {
+        assert_eq!(definition["taskPermissions"], json!(full_access));
+        for resource in ["bot", "ghost", "team"] {
+            assert!(
+                definition[resource]["spec"]
+                    .get("taskPermissions")
+                    .is_none()
+            );
+        }
+    }
     let rows: Vec<Row> = mysql.fetch_all(SELECT, (user, NAMESPACE)).await?;
     assert_eq!(rows.len(), 7);
     let assistant = &first["assistant"];
@@ -78,6 +94,17 @@ pub(crate) async fn verify_concurrent_initialization(
         .await?;
     let snapshot = view(&mysql.fetch_all(SELECT, (user, NAMESPACE)).await?)?;
     let revision = snapshot["assistant"]["revision"].as_str().unwrap();
+    assert_eq!(
+        revision,
+        crate::hex_sha256(
+            json!([
+                snapshot["assistant"]["definitions"],
+                snapshot["assistant"]["retiredRoleIds"]
+            ])
+            .to_string()
+            .as_bytes()
+        )
+    );
     let foreign = user + 1;
     mysql.execute(
         "INSERT INTO users (id,user_name,password_hash,role,auth_source,preferences,is_active) VALUES (?,'personal-assistant-foreign','fixture','user','local','{}',true)",
@@ -158,7 +185,9 @@ pub(crate) async fn verify_concurrent_initialization(
     let changes = || {
         let mut desired = request("updated on the second device");
         desired.definitions[0].execution_device_id = Some("device-2".into());
+        desired.definitions[0].task_permissions = None;
         desired.definitions[1].role_id = "operations".into();
+        desired.definitions[1].task_permissions = None;
         DefinitionChange {
             revision: revision.to_owned(),
             desired,
@@ -173,6 +202,15 @@ pub(crate) async fn verify_concurrent_initialization(
     assert_eq!(
         updated["assistant"]["retiredRoleIds"],
         json!(["legacy", "support"])
+    );
+    assert_eq!(
+        updated["assistant"]["definitions"][0]["taskPermissions"],
+        json!(full_access)
+    );
+    assert!(
+        updated["assistant"]["definitions"][1]
+            .get("taskPermissions")
+            .is_none()
     );
     let roster: Vec<(String, String, i64)> = mysql.fetch_all(
         "SELECT id,status,version FROM loop_items WHERE id IN ('retired-support','retired-legacy','retained-project-agent','retained-foreign-support') ORDER BY id",
@@ -287,6 +325,51 @@ pub(crate) async fn verify_concurrent_initialization(
         final_account["assistant"]["revision"],
         updated["assistant"]["revision"]
     );
+    let change_permissions = |account: &Value, permissions| {
+        let mut desired = request("updated on the second device");
+        desired.definitions[0].execution_device_id = Some("device-2".into());
+        desired.definitions[0].task_permissions = Some(permissions);
+        desired.definitions[1].role_id = "operations".into();
+        desired.definitions[1].task_permissions = None;
+        DefinitionChange {
+            revision: account["assistant"]["revision"].as_str().unwrap().into(),
+            desired,
+            retire_role_id: None,
+        }
+    };
+    let read_only = StandInTaskPermissions::default();
+    let revoked = replace_definitions(mysql, user, change_permissions(&final_account, read_only))
+        .await?
+        .unwrap();
+    assert_ne!(
+        revoked["assistant"]["revision"],
+        final_account["assistant"]["revision"]
+    );
+    assert_eq!(
+        revoked["assistant"]["definitions"][0]["taskPermissions"],
+        json!({"permissionMode":"read-only"})
+    );
+    let granted = replace_definitions(mysql, user, change_permissions(&revoked, full_access))
+        .await?
+        .unwrap();
+    let revoked_again = replace_definitions(mysql, user, change_permissions(&granted, read_only))
+        .await?
+        .unwrap();
+    assert_eq!(
+        revoked_again["assistant"]["definitions"],
+        revoked["assistant"]["definitions"]
+    );
+    assert_ne!(
+        revoked_again["assistant"]["revision"],
+        revoked["assistant"]["revision"]
+    );
+    assert!(
+        replace_definitions(mysql, user, change_permissions(&revoked, full_access))
+            .await?
+            .is_none(),
+        "Replaying a grant after permissions return to the original value must conflict"
+    );
+    assert_eq!(read_account(mysql, user).await?, revoked_again);
     verify_legacy_stop_intent_migrates_account(mysql, user + 2).await?;
     Ok(())
 }
@@ -309,6 +392,7 @@ async fn verify_legacy_stop_intent_migrates_account(
             role_id: "@primary".into(),
             name: "Legacy assistant".into(),
             prompt: "Keep my original prompt".into(),
+            task_permissions: None,
         }],
     };
     let (_, [ghost, bot, _]) = definition_documents(request().definitions.remove(0));
