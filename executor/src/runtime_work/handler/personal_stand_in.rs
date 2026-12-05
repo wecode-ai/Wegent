@@ -119,17 +119,19 @@ impl RuntimeWorkRpcHandler {
     pub(super) async fn request_cloud_assistant_account(
         connection: &ConnectionConfig,
         path: &str,
-        allow_unsupported: bool,
+        legacy_account_response: bool,
     ) -> Result<Option<Value>, AppIpcError> {
         let response =
             Self::runtime_request_on(connection, reqwest::Method::GET, path, None).await?;
-        if allow_unsupported && matches!(response.status().as_u16(), 404 | 405) {
+        if legacy_account_response && matches!(response.status().as_u16(), 404 | 405) {
             return Ok(None);
         }
         if !response.status().is_success() {
             let status = response.status();
             return Err(AppIpcError::new(
-                if status.is_server_error() || status == reqwest::StatusCode::REQUEST_TIMEOUT {
+                if !legacy_account_response
+                    && (status.is_server_error() || status == reqwest::StatusCode::REQUEST_TIMEOUT)
+                {
                     "cloud_unavailable"
                 } else {
                     "cloud_request_failed"
