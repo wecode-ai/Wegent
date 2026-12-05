@@ -289,6 +289,12 @@ impl RuntimeWorkRpcHandler {
         turn: SpawnTurnRequest,
         execution: Option<u64>,
     ) -> Result<bool, AppIpcError> {
+        let issue_send =
+            if execution.is_none() && self.issue_grant_preparation_cancelled(&turn).is_some() {
+                Some(self.task_send_gate(&turn.local_task_id).lock_owned().await)
+            } else {
+                None
+            };
         let operation = self.turn_queue_operation.clone().lock_owned().await;
         if self
             .turn_scheduler
@@ -316,6 +322,13 @@ impl RuntimeWorkRpcHandler {
                     CODEX_APP_SERVER_TURN_CANCELLED,
                 ));
             }
+            if issue_send.is_some() {
+                self.cancel_preparing_turn(&turn.local_task_id);
+                drop(operation);
+                drop(issue_send);
+                self.finish_cancelled_issue_grant(&turn).await;
+                return Ok(true);
+            }
             self.preparing_turns
                 .lock()
                 .expect("preparation map poisoned")
@@ -332,6 +345,19 @@ impl RuntimeWorkRpcHandler {
                 .await;
             return Ok(true);
         }
+        let issue_preparation = if issue_send.is_some() {
+            match self.claim_issue_grant_parking(&turn) {
+                Ok(preparation) => preparation,
+                Err(()) => {
+                    drop(operation);
+                    drop(issue_send);
+                    self.finish_cancelled_issue_grant(&turn).await;
+                    return Ok(true);
+                }
+            }
+        } else {
+            None
+        };
         let (previous, ready, queued) = {
             let mut scheduler = self.turn_scheduler.lock().expect("turn scheduler poisoned");
             let previous = scheduler.clone();
@@ -348,6 +374,12 @@ impl RuntimeWorkRpcHandler {
             .await
         {
             *self.turn_scheduler.lock().expect("turn scheduler poisoned") = previous;
+            if let Some(preparation) = issue_preparation {
+                self.preparing_turns
+                    .lock()
+                    .expect("preparation map poisoned")
+                    .insert(turn.local_task_id.clone(), preparation);
+            }
             return Err(error);
         }
         if let Some(execution) = execution {

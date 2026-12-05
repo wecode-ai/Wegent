@@ -1683,9 +1683,7 @@ impl RuntimeWorkRpcHandler {
                 if let Some(permit) = permit {
                     handler.start_turn_with_restore_permit(turn, Some(permit));
                 } else if waits_for_issue {
-                    handler
-                        .finish_prepared_command(&turn, command_journal::CommandState::Cancelled)
-                        .await;
+                    handler.finish_cancelled_issue_grant(&turn).await;
                 }
             });
             return;
@@ -1833,9 +1831,7 @@ impl RuntimeWorkRpcHandler {
         if self.issue_grant_preparation_cancelled(&turn) == Some(true) {
             let handler = self.clone();
             tokio::spawn(async move {
-                handler
-                    .finish_prepared_command(&turn, command_journal::CommandState::Cancelled)
-                    .await;
+                handler.finish_cancelled_issue_grant(&turn).await;
             });
             return;
         }
@@ -1883,11 +1879,11 @@ impl RuntimeWorkRpcHandler {
                 let send = gate.lock().await;
                 // Cancel and replacement use the same task gate. Fence the
                 // unowned native-idle callback while no shell is registered.
-                let handing_off = grant.is_some()
-                    && handler
-                        .set_issue_reservation_handoff(&task, owner, true)
-                        .await;
+                let handing_off = handler
+                    .set_issue_reservation_handoff(&task, owner, true)
+                    .await;
                 let cancelled = handler.take_issue_grant_preparation(&turn);
+                let mut cancelled_projection = None;
                 let (state, failed_revision) = match grant
                     .filter(|_| handing_off && cancelled == Some(false))
                 {
@@ -1911,11 +1907,17 @@ impl RuntimeWorkRpcHandler {
                             .and_then(|link| link.snapshot_revision);
                         (command_journal::CommandState::Failed, revision)
                     }
-                    None => (command_journal::CommandState::Cancelled, None),
+                    None => {
+                        if handing_off && cancelled == Some(true) {
+                            cancelled_projection = handler.settle_unlaunched_issue_grant(&task);
+                        }
+                        (command_journal::CommandState::Cancelled, None)
+                    }
                 };
                 drop(send);
                 drop(restore_permit);
                 handler.finish_prepared_command(&turn, state).await;
+                handler.publish_cancelled_issue_grant(cancelled_projection);
                 if let Some(revision) = failed_revision.as_deref() {
                     handler.record_stand_in_completion_outbox_at_revision(
                         &turn.local_task_id,
@@ -1931,7 +1933,64 @@ impl RuntimeWorkRpcHandler {
         }
     }
 
-    fn issue_grant_preparation_cancelled(&self, turn: &SpawnTurnRequest) -> Option<bool> {
+    pub(super) async fn finish_cancelled_issue_grant(&self, turn: &SpawnTurnRequest) {
+        let task = &turn.local_task_id;
+        let gate = self.task_send_gate(task);
+        let send = gate.lock().await;
+        let handing_off = self
+            .set_issue_reservation_handoff(task, turn.reservation_owner(), true)
+            .await;
+        let preparation = self.take_issue_grant_preparation(turn);
+        let projection = if handing_off && preparation.is_some() {
+            self.settle_unlaunched_issue_grant(task)
+        } else {
+            None
+        };
+        drop(send);
+        self.finish_prepared_command(turn, command_journal::CommandState::Cancelled)
+            .await;
+        self.publish_cancelled_issue_grant(projection);
+    }
+
+    fn settle_unlaunched_issue_grant(&self, task: &str) -> Option<(RuntimeTaskLink, i64)> {
+        if self.is_active_local_task(task) {
+            return None;
+        }
+        let observed_at = super::robot_queue_rpc::next_runtime_status_observation();
+        let mut settled = false;
+        let link = self.store.update_task(task, |link| {
+            use crate::runtime_work::lifecycle::{native_execution_state, NativeExecutionPhase};
+            if native_execution_state(link).is_some_and(|state| {
+                state.awaits_admission()
+                    || (state.phase == NativeExecutionPhase::Starting
+                        && state.process_generation.is_none()
+                        && state.request_turn_id.is_none())
+            }) {
+                super::execution_control::settle_local_execution_link(link, None, "cancelled");
+                settled = true;
+            }
+        })?;
+        settled.then_some((link, observed_at))
+    }
+
+    fn publish_cancelled_issue_grant(&self, projection: Option<(RuntimeTaskLink, i64)>) {
+        if let Some((link, observed_at)) = projection {
+            self.project_runtime_link_status_at(&link, observed_at);
+            if let Some(revision) = link.snapshot_revision.as_deref() {
+                self.record_stand_in_completion_outbox_at_revision(
+                    &link.local_task_id,
+                    "cancelled",
+                    Some(revision),
+                );
+            }
+            emit_runtime_work_changed(&self.event_tx, &self.device_id, &link.local_task_id);
+        }
+    }
+
+    pub(super) fn issue_grant_preparation_cancelled(
+        &self,
+        turn: &SpawnTurnRequest,
+    ) -> Option<bool> {
         let owner = turn.reservation_owner()?;
         self.preparing_turns
             .lock()
@@ -1964,6 +2023,26 @@ impl RuntimeWorkRpcHandler {
             preparing.remove(&turn.local_task_id);
         }
         Some(cancelled)
+    }
+
+    pub(super) fn claim_issue_grant_parking(
+        &self,
+        turn: &SpawnTurnRequest,
+    ) -> Result<Option<PreparingTurn>, ()> {
+        let mut preparing = self
+            .preparing_turns
+            .lock()
+            .expect("preparation map poisoned");
+        if let Some(pending) = preparing.get(&turn.local_task_id).filter(|pending| {
+            pending.issue_grant_owner.is_some()
+                && pending.issue_grant_owner == turn.reservation_owner()
+        }) {
+            if pending.cancellation_requested {
+                return Err(());
+            }
+            return Ok(preparing.remove(&turn.local_task_id));
+        }
+        Ok(None)
     }
 
     async fn set_issue_reservation_handoff(
@@ -3798,6 +3877,7 @@ mod tests {
             },
             "executionRequest": {"user_id": 7},
         });
+        crate::runtime_work::lifecycle::begin_native_request(&mut link);
         handler.store.upsert_task(link);
         let reserve = || {
             let turn = handler
@@ -3819,7 +3899,18 @@ mod tests {
             .unwrap();
         assert_eq!(receipt["accepted"], true);
         handler.wait_for_issue_grant_cancellation(&first).await;
-        assert_eq!(handler.take_issue_grant_preparation(&first), Some(true));
+        handler.park_waiting_automatic_turn(first.clone()).await;
+        assert_eq!(handler.take_issue_grant_preparation(&first), None);
+        assert_eq!(handler.get_runtime_capacity().await.unwrap()["active"], 0);
+        assert!(!handler.is_queued_local_task("issue"));
+        let settled = handler.local_task_link("issue").unwrap();
+        assert_eq!(settled.status, "cancelled");
+        assert!(!settled.running);
+        let state = crate::runtime_work::lifecycle::native_execution_state(&settled).unwrap();
+        assert_eq!(
+            state.phase,
+            crate::runtime_work::lifecycle::NativeExecutionPhase::Idle
+        );
 
         let replacement = reserve();
         assert_eq!(handler.take_issue_grant_preparation(&first), None);
