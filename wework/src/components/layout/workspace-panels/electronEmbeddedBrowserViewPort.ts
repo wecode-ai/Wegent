@@ -14,6 +14,7 @@ import {
   getPanelSlideTransition,
   mirrorPanelSlide,
   readRightWorkspacePanelGeometry,
+  RIGHT_PANEL_TRANSITION_FALLBACK_MS,
 } from './rightWorkspacePanelGeometry'
 
 interface ViewMetadata {
@@ -77,15 +78,27 @@ function followNativePanelMotion(
     if (slide) {
       setElectronEmbeddedBrowserViewClipping(host, owner, true)
       let active = true
+      let fallbackTimer: number | null = null
+      const clearFallbackTimer = () => {
+        if (fallbackTimer !== null && typeof window !== 'undefined') {
+          window.clearTimeout(fallbackTimer)
+        }
+        fallbackTimer = null
+      }
       const finish = () => {
         if (!active) return
         active = false
+        clearFallbackTimer()
         slide.cancel()
         onSettle(placeholder.isConnected)
+      }
+      if (typeof window !== 'undefined') {
+        fallbackTimer = window.setTimeout(finish, RIGHT_PANEL_TRANSITION_FALLBACK_MS)
       }
       void widthTransition.finished.then(finish, finish)
       return () => {
         active = false
+        clearFallbackTimer()
         slide.cancel()
       }
     }
@@ -96,15 +109,27 @@ function followNativePanelMotion(
   if (!slide) return null
   setElectronEmbeddedBrowserViewClipping(host, owner, true)
   let active = true
+  let fallbackTimer: number | null = null
+  const clearFallbackTimer = () => {
+    if (fallbackTimer !== null && typeof window !== 'undefined') {
+      window.clearTimeout(fallbackTimer)
+    }
+    fallbackTimer = null
+  }
   const finish = () => {
     if (!active) return
     active = false
+    clearFallbackTimer()
     slide.cancel()
     onSettle(placeholder.isConnected)
+  }
+  if (typeof window !== 'undefined') {
+    fallbackTimer = window.setTimeout(finish, RIGHT_PANEL_TRANSITION_FALLBACK_MS)
   }
   void transition.finished.then(finish, finish)
   return () => {
     active = false
+    clearFallbackTimer()
     slide.cancel()
   }
 }

@@ -4,7 +4,11 @@ import {
   RIGHT_PANEL_FLOW_TRANSITION_CLASS,
   RIGHT_PANEL_SHELL_TRANSITION_CLASS,
 } from '../desktopWorkbenchMainHelpers'
-import { findPanelSlideTransition, getPanelSlideTransition } from './rightWorkspacePanelGeometry'
+import {
+  findPanelSlideTransition,
+  getPanelSlideTransition,
+  RIGHT_PANEL_TRANSITION_FALLBACK_MS,
+} from './rightWorkspacePanelGeometry'
 import { RightWorkspacePanelOpenContext } from './rightWorkspacePanelContext'
 
 interface Props {
@@ -26,8 +30,6 @@ interface Props {
   onExitComplete: () => void
   children: ReactNode
 }
-
-const RIGHT_PANEL_TRANSITION_FALLBACK_MS = 900
 
 /** An in-flow clipping shell expands smoothly while keeping its inner panel at fixed width. */
 export function RightWorkspacePanelMotion({

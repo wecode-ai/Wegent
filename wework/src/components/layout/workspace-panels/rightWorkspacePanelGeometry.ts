@@ -1,3 +1,5 @@
+export const RIGHT_PANEL_TRANSITION_FALLBACK_MS = 900
+
 export function findRightWorkspacePanelMotion(element: HTMLElement): HTMLElement | null {
   return element.closest<HTMLElement>('[data-testid="right-workspace-panel-motion"]')
 }

@@ -238,3 +238,92 @@ test('keeps native viewport unclipped at rest and clips only during workspace pa
   await Promise.resolve()
   expect(viewport.isConnected).toBe(false)
 })
+
+test('releases native slide gate and restores unclipped fixed layout when a transition stalls', async () => {
+  vi.useFakeTimers()
+  try {
+    class StalledEffect {
+      getTiming() {
+        return { duration: 400, delay: 0, easing: 'ease' }
+      }
+      getKeyframes() {
+        return [{ '--right-panel-w': '0px' }, { '--right-panel-w': '400px' }]
+      }
+    }
+    class StalledTransition {
+      transitionProperty = '--right-panel-w'
+      playState: AnimationPlayState = 'running'
+      startTime = 0
+      currentTime = 0
+      effect = new StalledEffect()
+      ready = Promise.resolve()
+      finished = new Promise<void>(() => {})
+    }
+
+    vi.stubGlobal('KeyframeEffect', StalledEffect)
+    vi.stubGlobal('CSSTransition', StalledTransition)
+
+    const shell = document.createElement('div')
+    const track = document.createElement('div')
+    track.dataset.testid = 'right-workspace-panel-motion'
+    const placeholder = document.createElement('div')
+    track.append(placeholder)
+    shell.append(track)
+    document.body.append(shell)
+    let left = 510
+    let activeTransition: StalledTransition | null = null
+    shell.getAnimations = () => (activeTransition ? [activeTransition as unknown as Animation] : [])
+    Object.defineProperty(shell, 'clientLeft', { configurable: true, value: 1 })
+    vi.spyOn(shell, 'getBoundingClientRect').mockReturnValue(new DOMRect(500, 40, 400, 400))
+    vi.spyOn(track, 'getBoundingClientRect').mockReturnValue(new DOMRect(501, 40, 399, 400))
+    vi.spyOn(placeholder, 'getBoundingClientRect').mockImplementation(
+      () => new DOMRect(left, 80, 380, 300)
+    )
+
+    const port = createElectronEmbeddedBrowserViewPort()
+    const metadata = {
+      active: true,
+      interactionBlocked: false,
+      panelOpen: true,
+      panelSlideOpen: false,
+      label: 'stalled-slide-contract',
+    }
+    let release = port.bind(placeholder, metadata)
+    const native = document.querySelector<HTMLElement>(
+      '[data-wework-browser-webview="stalled-slide-contract"]'
+    )!
+    const viewport = native.parentElement!.parentElement!
+    const cancelAnimation = vi.fn()
+    viewport.animate = vi.fn(
+      () =>
+        ({
+          playState: 'running',
+          startTime: null,
+          cancel: cancelAnimation,
+        }) as unknown as Animation
+    )
+
+    activeTransition = new StalledTransition()
+    release()
+    release = port.bind(placeholder, { ...metadata, panelSlideOpen: true })
+    expect(viewport.style.overflow).toBe('hidden')
+    expect(native.style.position).toBe('absolute')
+
+    left = 540
+    port.measure()
+    // Gated while the native slide animation is active.
+    expect(native.style.left).toBe('10px')
+
+    vi.advanceTimersByTime(900)
+    expect(cancelAnimation).toHaveBeenCalledOnce()
+    expect(viewport.style.overflow).toBe('visible')
+    expect(native.style.position).toBe('fixed')
+    expect(native.style.left).toBe('540px')
+
+    release()
+    await Promise.resolve()
+    await Promise.resolve()
+  } finally {
+    vi.useRealTimers()
+  }
+})
