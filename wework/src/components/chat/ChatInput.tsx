@@ -495,16 +495,19 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
     listLocalApps: async () => [],
   }
   const planModeActive = controls.selectedModelOptions.collaborationMode === 'plan'
-  const clearSequenceDraft = useStableEvent((scope: string, expected: string, ids: number[]) => {
-    for (const id of ids) controls.releaseAttachmentForScope?.(scope, id)
-    if (
-      messageSequenceTarget?.scope !== scope ||
-      (composerRef.current?.getValue() ?? value) !== expected
-    )
-      return
-    composerRef.current?.setValue('', 0)
-    onChange('')
-  })
+  const clearSequenceDraft = useStableEvent(
+    (scope: string, expected: string, ids: number[], revision: number) => {
+      for (const id of ids) controls.releaseAttachmentForScope?.(scope, id)
+      if (
+        messageSequenceTarget?.scope !== scope ||
+        messageSequenceTarget.draftOwner.read(scope).revision !== revision ||
+        (composerRef.current?.getValue() ?? value) !== expected
+      )
+        return
+      composerRef.current?.setValue('', 0)
+      onChange('')
+    }
+  )
   const messageSequence = useComposerMessageSequence({
     target: variant === 'desktop' ? messageSequenceTarget : undefined,
     disabled,

@@ -186,6 +186,12 @@ impl RuntimeWorkRpcHandler {
                 return task_action_failure(link, error);
             }
         }
+        if let Err(error) = self
+            .delete_archived_message_sequence(&link.local_task_id)
+            .await
+        {
+            return task_action_failure(link, error.message);
+        }
         if let Err(error) = self.mark_archived_link_deleted(link) {
             return task_action_failure(link, error.to_string());
         }
@@ -377,6 +383,8 @@ impl RuntimeWorkRpcHandler {
         let link = self.task_link_from_payload(&payload, false).await?;
         let gate = self.task_send_gate(&format!("goal-status:{}", link.local_task_id));
         let _guard = gate.lock().await;
+        let sequence_gate = self.task_send_gate(&link.local_task_id);
+        let _sequence_guard = sequence_gate.lock().await;
         let _mutation = self.begin_goal_status_mutation(&link.local_task_id);
         let link = self
             .store
@@ -511,14 +519,19 @@ impl RuntimeWorkRpcHandler {
         completed_sequence_goal: bool,
     ) -> Result<Value, AppIpcError> {
         let link = self.task_link_from_payload(&payload, false).await?;
+        // The sequence driver already holds both gates in this order.
+        let goal_gate = (!completed_sequence_goal)
+            .then(|| self.task_send_gate(&format!("goal-status:{}", link.local_task_id)));
+        let _goal_guard = match goal_gate.as_ref() {
+            Some(gate) => Some(gate.lock().await),
+            None => None,
+        };
         let sequence_gate =
             (!completed_sequence_goal).then(|| self.task_send_gate(&link.local_task_id));
         let _sequence_guard = match sequence_gate.as_ref() {
             Some(gate) => Some(gate.lock().await),
             None => None,
         };
-        let gate = self.task_send_gate(&format!("goal-status:{}", link.local_task_id));
-        let _guard = gate.lock().await;
         let _mutation = self.begin_goal_status_mutation(&link.local_task_id);
         if is_claude_runtime(&link.runtime) {
             let cleared = self.clear_claude_goal(&link);

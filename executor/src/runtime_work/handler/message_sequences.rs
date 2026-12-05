@@ -57,13 +57,18 @@ fn queued_model_selection(payload: &Value) -> Result<Option<Value>, AppIpcError>
                             | "weworkCloudModelResourceUserId"
                             | "weworkCloudModelUpstreamApiFormat"
                             | "reasoning"
+                            | "summary"
                             | "speed"
                             | "permissionMode"
                             | "collaborationMode"
                     ) && (value.is_string() || value.is_number())
                 })
                 .collect();
-            Ok(json!({"modelName":name,"modelType":kind,"options":options}))
+            let mut selection = json!({"modelName":name,"modelType":kind,"options":options});
+            if let Some(mode) = string_field(payload, "runtimePermissionMode") {
+                selection["runtimePermissionMode"] = json!(mode);
+            }
+            Ok(selection)
         })
         .transpose()
 }
@@ -344,6 +349,9 @@ impl RuntimeWorkRpcHandler {
         if self.message_sequence_absent(&task) {
             return Ok(None);
         }
+        if let Some(receipt) = self.consume_cancelled_pending_send(&task, payload) {
+            return Ok(Some(receipt));
+        }
         let Ok(context) = self.sequence_context(&task) else {
             return Ok(None);
         };
@@ -397,9 +405,12 @@ impl RuntimeWorkRpcHandler {
         batch.validate()?;
         let path = self.turn_queue_path.clone();
         let id = task.clone();
+        let check_owner = !self
+            .message_sequence_restored
+            .load(std::sync::atomic::Ordering::Acquire);
         let result = tokio::task::spawn_blocking(move || {
             if let Some(receipt) =
-                storage::read_followup(&path, &id, &batch, !context.waiting_for_user)?
+                storage::read_followup(&path, &id, &batch, !context.waiting_for_user, check_owner)?
             {
                 return Ok(receipt);
             }
@@ -497,16 +508,16 @@ impl RuntimeWorkRpcHandler {
 
     async fn restore_message_sequences(&self) -> Result<(), AppIpcError> {
         let path = self.turn_queue_path.clone();
-        let tasks = tokio::task::spawn_blocking(move || storage::recoverable_tasks(&path))
+        let recovery = tokio::task::spawn_blocking(move || storage::recoverable_tasks(&path))
             .await
             .map_err(queue_error)?
             .map_err(queue_error)?;
-        for (task, pending, has_followups) in &tasks {
+        for (task, pending, has_followups) in &recovery.tasks {
             self.register_message_sequence(task, *pending, *has_followups);
         }
         self.message_sequence_restored
-            .store(true, std::sync::atomic::Ordering::Release);
-        for (task, _, _) in &tasks {
+            .store(recovery.complete, std::sync::atomic::Ordering::Release);
+        for (task, _, _) in &recovery.tasks {
             self.wake_message_sequence(task);
         }
         Ok(())
@@ -536,8 +547,10 @@ impl RuntimeWorkRpcHandler {
         let handler = self.clone();
         let task = task.to_owned();
         runtime.spawn(async move {
+            let goal_gate = handler.task_send_gate(&format!("goal-status:{task}"));
             let gate = handler.task_send_gate(&task);
             loop {
+                let _goal_guard = goal_gate.lock().await;
                 let _guard = gate.lock().await;
                 if let Err(error) = handler.advance_message_sequence(&task).await {
                     log_sequence_failure(&task, &error);
@@ -633,6 +646,7 @@ impl RuntimeWorkRpcHandler {
         attempt: String,
         task_session: Option<String>,
     ) -> Result<bool, AppIpcError> {
+        let commit = self.turn_queue_operation.lock().await;
         let (state, native_session) = self
             .command_journal
             .lock()
@@ -648,6 +662,7 @@ impl RuntimeWorkRpcHandler {
                 )
             })
             .unwrap_or_default();
+        drop(commit);
         match classify_sequence_settlement(mode, state, goal_status) {
             SequenceSettlement::Wait => Ok(false),
             SequenceSettlement::Complete => match native_session.or(task_session) {
@@ -770,6 +785,27 @@ impl RuntimeWorkRpcHandler {
             .runtime_handle
             .get("modelSelection")
             .or_else(|| link.runtime_handle.get("model_selection"));
+        let selection = step.model_selection.as_ref().or(inherited_selection);
+        if let Some(override_selection) = &step.model_selection {
+            if inherited_selection.is_none()
+                || super::tasks::runtime_model_selection_changed(
+                    link,
+                    &json!({"modelSelection": override_selection}),
+                )
+            {
+                request.model_config = self
+                    .creation_model_config(&link.runtime, override_selection, &Value::Null)
+                    .await?;
+            }
+            let mut options = json!({
+                "modelSelection": override_selection,
+                "modelOptions": override_selection["options"],
+            });
+            if let Some(mode) = override_selection.get("runtimePermissionMode") {
+                options["runtimePermissionMode"] = mode.clone();
+            }
+            super::creation::apply_creation_options(&mut request, &options)?;
+        }
         let mut payload = json!({
             "taskId":task,
             "runtime":link.runtime,
@@ -781,22 +817,12 @@ impl RuntimeWorkRpcHandler {
             "attachments":step.attachments,
             "attachmentIds":step.attachment_ids,
             "additionalContext":step.additional_context,
-            "modelSelection":step.model_selection.as_ref().or(inherited_selection),
+            "modelSelection":selection,
             "collaborationMode":if step.mode == storage::Mode::Plan { "plan" } else { "default" },
             "executionRequest":request,
         });
         if step.mode == storage::Mode::Goal {
             payload["initialGoal"] = json!({"objective":step.content,"status":"active"});
-        }
-        if let Some(selection) = step.model_selection {
-            if inherited_selection.is_none()
-                || super::tasks::runtime_model_selection_changed(link, &payload)
-            {
-                let config = self
-                    .creation_model_config(&link.runtime, &selection, &Value::Null)
-                    .await?;
-                payload["executionRequest"]["model_config"] = config;
-            }
         }
         self.refresh_persisted_model_credentials(&mut payload)
             .await?;

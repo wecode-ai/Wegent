@@ -500,7 +500,12 @@ export function createPaneSubmissionCommands(sessionOwner: PaneCommandContext) {
         ? runtimeGoalCreateInput(pendingGoalState.goal)
         : null)
     const effectiveSubmittedInput = submittedInput || pendingInitialGoal?.objective.trim() || ''
-    if (!effectiveSubmittedInput && currentAttachments.length === 0 && !hasCodeComments) {
+    if (
+      !effectiveSubmittedInput &&
+      currentAttachments.length === 0 &&
+      !firstSequenceStep?.attachmentIds?.length &&
+      !hasCodeComments
+    ) {
       void sendCurrentInput('', {
         ...(!currentRuntimeTask ? { forceNewTask: true } : {}),
         attachments: [],

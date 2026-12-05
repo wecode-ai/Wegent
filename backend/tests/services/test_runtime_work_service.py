@@ -3230,6 +3230,56 @@ def test_team_create_v3_keeps_executor_wire_protocol_at_v2(
     assert "wegentTeamId" not in payload
 
 
+def test_runtime_create_resolves_owned_attachments_for_all_sequence_steps(monkeypatch):
+    from app.schemas.runtime_work import RuntimeTaskCreateRequest
+    from app.services import runtime_work_service
+
+    resolve = Mock(return_value=[{"id": 17, "original_filename": "verification.txt"}])
+    monkeypatch.setattr(runtime_work_service, "_runtime_attachment_payloads", resolve)
+    request = RuntimeTaskCreateRequest(
+        runtime="codex",
+        message="Start",
+        initialMessageSequence={
+            "id": "batch",
+            "steps": [
+                {"id": "first", "mode": "normal", "content": "Start"},
+                {
+                    "id": "second",
+                    "mode": "normal",
+                    "content": "Review",
+                    "attachmentIds": [17],
+                },
+                {
+                    "id": "third",
+                    "mode": "normal",
+                    "content": "Summarize",
+                    "attachmentIds": [17],
+                },
+            ],
+        },
+    )
+    db = Mock()
+    payload = runtime_work_service._runtime_task_create_payload(
+        db=db,
+        user_id=9,
+        request=request,
+        target=runtime_work_service.RuntimeTaskTarget(
+            device_id="cloud-device", workspace_path=None
+        ),
+        execution_request=SimpleNamespace(attachments=[], to_dict=lambda: {}),
+    )
+
+    resolve.assert_called_once_with(db, 9, [17])
+    assert [
+        step.get("attachments", [])
+        for step in payload["initialMessageSequence"]["steps"]
+    ] == [
+        [],
+        resolve.return_value,
+        resolve.return_value,
+    ]
+
+
 @pytest.mark.parametrize(
     ("requested_runtime", "shell_type", "expected_runtime"),
     [("claude_code", "Codex", "codex"), ("codex", "ClaudeCode", "claude_code")],

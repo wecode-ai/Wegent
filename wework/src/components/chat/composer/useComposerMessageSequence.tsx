@@ -35,7 +35,8 @@ interface SequenceDraft {
   open: boolean
   steps: ComposerMessageStep[]
   prepared?: RuntimeMessageSequenceBatch
-  source?: { id: string; content: string; attachmentIds: number[] }
+  submitting?: boolean
+  source?: { id: string; content: string; attachmentIds: number[]; revision: number }
 }
 
 type DraftListener = () => void
@@ -102,19 +103,19 @@ export function useComposerMessageSequence({
   target?: ComposerMessageSequenceTarget
   disabled: boolean
   readDraft: () => string
-  clearDraft: (scope: string, expected: string, attachmentIds: number[]) => void
+  clearDraft: (scope: string, expected: string, attachmentIds: number[], revision: number) => void
   mode: QuickPhraseMode
   attachments: Attachment[]
 }) {
   const { t } = useTranslation('common')
   const panelId = useId()
   const [draft, setDraft] = useSequenceDraft(target?.draftOwner, target?.scope ?? '')
-  const [busy, setBusy] = useState(false)
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const visible = target && draft?.scope === target.scope ? draft : null
+  const busy = Boolean(visible?.submitting)
   if (!target) return null
-  const { scope } = target
+  const { scope, draftOwner } = target
 
   function updateSteps(steps: ComposerMessageStep[]) {
     setDraft(current =>
@@ -138,13 +139,19 @@ export function useComposerMessageSequence({
     const first = { ...newMessage(content, mode), attachments }
     const source =
       content.trim() || attachments.length
-        ? { id: first.id, content, attachmentIds: attachments.map(attachment => attachment.id) }
+        ? {
+            id: first.id,
+            content,
+            attachmentIds: attachments.map(attachment => attachment.id),
+            revision: draftOwner.read(scope).revision,
+          }
         : undefined
     setDraft({ scope, id: crypto.randomUUID(), open: true, steps: [first], source })
     setError(null)
   }
 
   function onSelectGroup(group: QuickPhraseGroup) {
+    if (busy) return
     const incoming = group.steps.map(step => ({ ...step, id: crypto.randomUUID() }))
     setError(null)
     setDraft({
@@ -158,7 +165,7 @@ export function useComposerMessageSequence({
 
   async function submit(next: SequenceDraft) {
     if (!target || busy) return
-    setBusy(true)
+    setDraft(current => (current?.id === next.id ? { ...current, submitting: true } : current))
     setError(null)
     try {
       let prepared = next.prepared
@@ -185,7 +192,8 @@ export function useComposerMessageSequence({
         clearDraft(
           scope,
           source.content,
-          source.attachmentIds.filter(id => admittedIds.has(id))
+          source.attachmentIds.filter(id => admittedIds.has(id)),
+          source.revision
         )
       }
       setDraft(current => (current?.id === next.id ? null : current))
@@ -194,7 +202,7 @@ export function useComposerMessageSequence({
         cause instanceof Error ? cause.message : t('workbench.message_sequence_submit_failed')
       )
     } finally {
-      setBusy(false)
+      setDraft(current => (current?.id === next.id ? { ...current, submitting: false } : current))
     }
   }
 
@@ -216,7 +224,12 @@ export function useComposerMessageSequence({
     </Button>
   )
   const panel = visible?.open ? (
-    <section id={panelId} className="w-full min-w-0 border-b border-border pb-2" aria-label={label}>
+    <section
+      id={panelId}
+      className="w-full min-w-0 border-b border-border pb-2"
+      aria-label={label}
+      aria-busy={busy}
+    >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h2 className="text-sm font-semibold">
           {t('workbench.message_sequence_group')}{' '}

@@ -1452,6 +1452,10 @@ export function useWorkbenchRuntimeMessaging({
             ? selectedProjectWorkspace?.workspaceSource
             : undefined,
       })
+      const sequence = options?.initialMessageSequence
+      const createMessage =
+        runtimeCreateMessage(intent) ||
+        (sequence?.steps[0]?.attachmentIds?.length ? 'Attached files' : '')
       const createRequest: RuntimeTaskCreateRequest = {
         schemaVersion: 2,
         ...(options?.taskCreateRequest
@@ -1465,7 +1469,7 @@ export function useWorkbenchRuntimeMessaging({
           ? { runtimePermissionMode: options.runtimePermissionMode }
           : {}),
         ...(options?.wegentTeamId ? { wegentTeamId: options.wegentTeamId } : {}),
-        message: runtimeCreateMessage(intent),
+        message: createMessage,
         clientUserMessageId,
         title:
           options?.taskCreateRequest?.title ?? buildRuntimeTaskTitle(displayMessage, intent.title),
@@ -1496,8 +1500,15 @@ export function useWorkbenchRuntimeMessaging({
         ...(options?.ephemeral ? { ephemeral: true } : {}),
         ...(options?.sideSource ? { sideSource: options.sideSource } : {}),
         ...(options?.initialGoal ? { initialGoal: options.initialGoal } : {}),
-        ...(options?.initialMessageSequence
-          ? { initialMessageSequence: options.initialMessageSequence }
+        ...(sequence
+          ? {
+              initialMessageSequence: {
+                ...sequence,
+                steps: sequence.steps.map((step, index) =>
+                  index === 0 ? { ...step, content: createMessage } : step
+                ),
+              },
+            }
           : {}),
         ...(options?.initialSupervisor ? { initialSupervisor: options.initialSupervisor } : {}),
         ...(options?.deliveryId ? { deliveryId: options.deliveryId } : {}),
@@ -1915,7 +1926,8 @@ export function useWorkbenchRuntimeMessaging({
       const trimmedMessage = rawInput.trim()
       const effectiveCodeCommentContexts = options?.codeCommentContexts ?? []
       const selectedAttachments = options?.attachments ?? attachmentSelection.attachments
-      const hasAttachments = selectedAttachments.length > 0
+      const sequenceAttachmentIds = options?.initialMessageSequence?.steps[0]?.attachmentIds ?? []
+      const hasAttachments = selectedAttachments.length > 0 || sequenceAttachmentIds.length > 0
       const hasCodeComments = effectiveCodeCommentContexts.length > 0
       if (!trimmedMessage && !hasAttachments && !hasCodeComments) {
         reportSendBlocked('请输入内容或添加附件后再发送', undefined, options)
@@ -1970,6 +1982,11 @@ export function useWorkbenchRuntimeMessaging({
         options?.forceNewTask || !isOptionsLocked,
         options?.additionalSkills
       )
+      if (sequenceAttachmentIds.length) {
+        prepared.intent.attachmentIds = [
+          ...new Set([...(prepared.intent.attachmentIds ?? []), ...sequenceAttachmentIds]),
+        ]
+      }
       const sent = await sendPreparedRuntimeMessage(
         message,
         prepared.intent,

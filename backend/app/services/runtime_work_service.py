@@ -1709,6 +1709,16 @@ def _compile_runtime_task_create(
         request = request.model_copy(
             update={"cloud_project_id": space.space_id, "origin": origin}
         )
+    if request.initial_message_sequence:
+        first = request.initial_message_sequence.steps[0]
+        request = request.model_copy(
+            update={
+                "attachment_ids": list(
+                    dict.fromkeys([*request.attachment_ids, *first.attachment_ids])
+                ),
+                "attachments": request.attachments or first.attachments,
+            }
+        )
 
     identity_request = request
     if request.compile_on_device and request.model_type == RUNTIME_MODEL_TYPE:
@@ -1812,9 +1822,28 @@ def _runtime_task_create_payload(
             exclude_none=True,
         )
     if request.initial_message_sequence:
-        payload["initialMessageSequence"] = request.initial_message_sequence.model_dump(
-            by_alias=True,
-        )
+        sequence = request.initial_message_sequence.model_dump(by_alias=True)
+        ids = {
+            context_id
+            for step in sequence["steps"]
+            for context_id in step["attachmentIds"]
+        }
+        by_id = {
+            attachment["id"]: attachment
+            for attachment in _runtime_attachment_payloads(db, user_id, sorted(ids))
+        }
+        if ids - by_id.keys():
+            raise HTTPException(
+                status_code=404, detail="Message group attachment is unavailable"
+            )
+        for step in sequence["steps"]:
+            present = {attachment.get("id") for attachment in step["attachments"]}
+            step["attachments"].extend(
+                by_id[context_id]
+                for context_id in dict.fromkeys(step["attachmentIds"])
+                if context_id not in present
+            )
+        payload["initialMessageSequence"] = sequence
     if request.initial_supervisor:
         payload["initialSupervisor"] = (
             request.initial_supervisor.model_dump(by_alias=True, exclude_none=True)

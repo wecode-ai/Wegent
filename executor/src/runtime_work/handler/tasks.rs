@@ -1323,7 +1323,8 @@ impl RuntimeWorkRpcHandler {
         let local_task_id = runtime_task_id(&payload)
             .ok_or_else(|| AppIpcError::new("bad_request", "taskId is required"))?;
         let prepared = self.prepare_question_reply(&payload).await?;
-        let gate = self.task_send_gate(&self.canonical_local_task_id(&local_task_id));
+        let task = self.canonical_local_task_id(&local_task_id);
+        let gate = self.task_send_gate(&task);
         let _guard = gate.lock().await;
         if !from_event && prepared.is_none() {
             if let Some(receipt) = self
@@ -1343,6 +1344,34 @@ impl RuntimeWorkRpcHandler {
             None,
         )
         .await
+    }
+
+    pub(super) fn consume_cancelled_pending_send(
+        &self,
+        task: &str,
+        payload: &Value,
+    ) -> Option<Value> {
+        let id = string_field(payload, "clientUserMessageId")
+            .or_else(|| string_field(payload, "client_user_message_id"))?;
+        let mut pending = self
+            .cancelled_pending_sends
+            .lock()
+            .expect("cancelled pending sends lock should not be poisoned");
+        let messages = pending.get_mut(task)?;
+        if !messages.remove(&id) {
+            return None;
+        }
+        if messages.is_empty() {
+            pending.remove(task);
+        }
+        Some(json!({
+            "success": false,
+            "accepted": false,
+            "taskId": task,
+            "runtime": "codex",
+            "code": "cancelled",
+            "error": "send was cancelled before executor dispatch",
+        }))
     }
 
     pub(super) async fn send_sequence_step_under_gate(
@@ -1521,32 +1550,8 @@ impl RuntimeWorkRpcHandler {
                 ],
             );
         }
-        if let Some(client_user_message_id) = string_field(&payload, "clientUserMessageId")
-            .or_else(|| string_field(&payload, "client_user_message_id"))
-        {
-            let cancelled = {
-                let mut pending = self
-                    .cancelled_pending_sends
-                    .lock()
-                    .expect("cancelled pending sends lock should not be poisoned");
-                let cancelled = pending
-                    .get_mut(&local_task_id)
-                    .is_some_and(|message_ids| message_ids.remove(&client_user_message_id));
-                if cancelled && pending.get(&local_task_id).is_some_and(HashSet::is_empty) {
-                    pending.remove(&local_task_id);
-                }
-                cancelled
-            };
-            if cancelled {
-                return Ok(MessageDispatch::Completed(json!({
-                    "success": false,
-                    "accepted": false,
-                    "taskId": local_task_id,
-                    "runtime": "codex",
-                    "code": "cancelled",
-                    "error": "send was cancelled before executor dispatch",
-                })));
-            }
+        if let Some(receipt) = self.consume_cancelled_pending_send(&local_task_id, &payload) {
+            return Ok(MessageDispatch::Completed(receipt));
         }
         self.bind_stand_in_owner_command(&mut payload, activity);
         normalize_user_message_presentation(&mut payload)?;
