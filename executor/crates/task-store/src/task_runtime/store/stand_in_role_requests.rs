@@ -513,17 +513,19 @@ impl LocalTaskStore {
         user: i64,
         device: &str,
         parent: &str,
+        child: Option<&str>,
         receipt: &str,
     ) -> Result<usize, TaskRuntimeError> {
         Ok(self.connection()?.execute(
-            "UPDATE loop_items SET metadata=json_set(metadata,'$.resultConsumedReceipt',?4),updated_at=?5
+            "UPDATE loop_items SET metadata=json_set(metadata,'$.resultConsumedReceipt',?5),updated_at=?6
              WHERE resource_type='stand_in_role_request'
                AND json_valid(metadata)
                AND json_extract(metadata,'$.userId')=?1
                AND json_extract(metadata,'$.intent.sourceDevice')=?2
                AND json_extract(metadata,'$.intent.sourceTaskId')=?3
-               AND json_extract(metadata,'$.resultReceipt')=?4",
-            params![user, device, parent, receipt, now()],
+               AND ((?4 IS NOT NULL AND id=?4)
+                    OR json_extract(metadata,'$.resultReceipt')=?5)",
+            params![user, device, parent, child, receipt, now()],
         )?)
     }
 

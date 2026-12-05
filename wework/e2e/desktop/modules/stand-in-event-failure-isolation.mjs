@@ -8,6 +8,7 @@ import { storyUntil } from './stand-in-source-story-evidence.mjs'
 import {
   assistantMessage,
   createSse,
+  delegatedTaskResultEvents,
   isReplyPredictionRequest,
   readRequestBody,
   responseCompleted,
@@ -27,6 +28,15 @@ export function createEventFailureIsolation({ executorHome, uiTimeoutMs, modelRe
         return false
       }
       const body = await readRequestBody(request)
+      const resultEvents = delegatedTaskResultEvents(body)
+      if (resultEvents) {
+        const resultId = `event-failure-isolation-result-${Date.now()}`
+        response.writeHead(200, { 'content-type': 'text/event-stream' })
+        response.end(
+          createSse([responseCreated(resultId), ...resultEvents, responseCompleted(resultId)])
+        )
+        return true
+      }
       if (isReplyPredictionRequest(body) || !JSON.stringify(body.input ?? []).includes(MESSAGE)) {
         return false
       }
