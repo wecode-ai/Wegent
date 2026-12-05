@@ -221,6 +221,8 @@ export function DesktopWorkbenchConversationView({
             let address: RuntimeTaskAddress | undefined
             await submitWorkbenchInput(first.content, {
               initialMessageSequence: batch,
+              initialSequenceCodeComments:
+                first.mode === 'goal' ? undefined : paneSession.codeCommentContexts,
               prepareInitialMessageSequence: prepare,
               sequenceDraftScope: paneSession.scopeKey,
               standaloneAttachments: first.attachments ?? [],

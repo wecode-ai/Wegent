@@ -4305,6 +4305,7 @@
     "message_sequence_original_device_required": "Select the original device to retry this message group.",
     "message_sequence_edit_pending": "Edit queued message",
     "message_sequence_retry": "Retry current message",
+    "message_sequence_cancel_group": "Cancel entire message group",
     "message_sequence_stopped": "The message queue is paused",
     "message_sequence_stale": "The queue changed in another window. Try again.",
     "message_sequence_edit_reopen": "This queued message changed. Reopen it to review the latest text.",

@@ -1106,6 +1106,7 @@ export function useWorkbenchRuntimeMessaging({
         | 'initialGoal'
         | 'initialMessageSequence'
         | 'prepareInitialMessageSequence'
+        | 'codeCommentContexts'
         | 'initialSupervisor'
         | 'onError'
         | 'onRuntimeTaskOptimisticOpen'
@@ -1613,7 +1614,15 @@ export function useWorkbenchRuntimeMessaging({
         if (options.prepareInitialMessageSequence) {
           const batch = await options.prepareInitialMessageSequence(optimisticDeviceId)
           const [first, ...remaining] = batch.steps
-          const message = first.content || i18n.t('workbench.message_sequence_attached_files')
+          const message = appendCodeCommentContexts(
+            first.content ||
+              i18n.t(
+                options.codeCommentContexts?.length
+                  ? 'workbench.code_comment_fallback'
+                  : 'workbench.message_sequence_attached_files'
+              ),
+            options.codeCommentContexts ?? []
+          )
           createRequest.message = message
           createRequest.attachmentIds = first.attachmentIds
           createRequest.attachments = first.attachments
@@ -2017,6 +2026,7 @@ export function useWorkbenchRuntimeMessaging({
           initialGoal: options?.initialGoal,
           initialMessageSequence: options?.initialMessageSequence,
           prepareInitialMessageSequence: options?.prepareInitialMessageSequence,
+          codeCommentContexts: effectiveCodeCommentContexts,
           initialSupervisor: options?.initialSupervisor,
           onError: options?.onError,
           onRuntimeTaskOptimisticOpen: options?.onRuntimeTaskOptimisticOpen,

@@ -95,10 +95,12 @@ export function enqueueSequenceFollower(
 
 export function cancelSequenceAdmissionMessage(owner: ScopedDraftStore, key: string, id: string) {
   const admission = readSequenceAdmission(owner, key)
-  if (!admission) return
-  if (admission.followers.delete(id)) {
-    publish(owner, admission)
-  } else if (admission.error && !admission.followers.size && admission.steps[0]?.id === id) {
+  if (admission?.followers.delete(id)) publish(owner, admission)
+}
+
+export function cancelFailedSequenceAdmission(owner: ScopedDraftStore, key: string) {
+  const admission = readSequenceAdmission(owner, key)
+  if (admission?.error && !admission.followers.size) {
     clearAdmission(owner, admission)
   }
 }

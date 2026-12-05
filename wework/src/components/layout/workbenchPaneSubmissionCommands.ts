@@ -147,7 +147,8 @@ export function createPaneSubmissionCommands(sessionOwner: PaneCommandContext) {
 
     const input = getInput()
     const standalone = options.standaloneAttachments !== undefined
-    const codeCommentContexts = standalone ? [] : draftCodeComments
+    const codeCommentContexts =
+      options.initialSequenceCodeComments ?? (standalone ? [] : draftCodeComments)
     const resetAttachments = () => {
       if (!standalone) resetDraftAttachments()
     }
@@ -232,6 +233,19 @@ export function createPaneSubmissionCommands(sessionOwner: PaneCommandContext) {
       : captureAttachments()
     const hasCodeComments = codeCommentContexts.length > 0
     const paneIsBusy = readCurrentPaneBusy()
+    // Guidance and interruption deliberately address an active turn.
+    const ordinarySubmission =
+      !currentRuntimeTask || !paneIsBusy || (!options.interruptWhenBusy && !options.guideWhenBusy)
+    const followsSequence =
+      ordinarySubmission && currentRuntimeTask && hasWaitingSequenceFollowers(currentRuntimeTask)
+    const enqueueFollower = (message: RuntimePaneQueuedMessage) =>
+      ordinarySubmission &&
+      enqueueSequenceFollower(draftStore, inputScopeKey, message, address =>
+        getRuntimeConversationQueueController(address).attach({
+          lifecycleStore,
+          sendRuntimePaneMessage,
+        })
+      )
     debugComposerEvent('pane-send-called', {
       hasSubmittedValue: inputOverride !== undefined,
       submittedValue: textMetrics(inputOverride),
@@ -264,9 +278,9 @@ export function createPaneSubmissionCommands(sessionOwner: PaneCommandContext) {
       )
       // Errors belong to the previous action; a new goal submission starts fresh.
       setError(null)
-      if (currentRuntimeTask) {
-        const draftGoal = createPendingRuntimeGoal(submittedInput)
-        const initialGoal = runtimeGoalCreateInput(draftGoal)
+      const draftGoal = createPendingRuntimeGoal(submittedInput)
+      const initialGoal = runtimeGoalCreateInput(draftGoal)
+      if (currentRuntimeTask || readSequenceAdmission(draftStore, inputScopeKey)) {
         const baseMessage: RuntimePaneQueuedMessage = {
           id: `queued-runtime-pane-${crypto.randomUUID()}`,
           content: goalMessage.content,
@@ -285,6 +299,17 @@ export function createPaneSubmissionCommands(sessionOwner: PaneCommandContext) {
 
         resetAttachments()
         clearSubmittedInput()
+        const queuedMessage: RuntimePaneQueuedMessage = { ...baseMessage, initialGoal }
+        if (enqueueFollower(queuedMessage)) {
+          setGoalDraftActive(false)
+          return true
+        }
+        if (!currentRuntimeTask) return false
+        if (followsSequence) {
+          setGoalDraftActive(false)
+          setQueuedMessages(messages => [...messages, { ...queuedMessage, sequenceFollower: true }])
+          return true
+        }
         if (paneIsBusy && options.guideWhenBusy) {
           setQueuedMessages(messages => [...messages, { ...baseMessage, status: 'sending' }])
           const response = await setRuntimeGoal({
@@ -312,10 +337,6 @@ export function createPaneSubmissionCommands(sessionOwner: PaneCommandContext) {
           return true
         }
 
-        const queuedMessage: RuntimePaneQueuedMessage = {
-          ...baseMessage,
-          initialGoal,
-        }
         if (paneIsBusy) {
           syncRuntimeGoal(lifecycleStore, currentRuntimeTask, draftGoal)
           setGoalDraftActive(false)
@@ -347,8 +368,6 @@ export function createPaneSubmissionCommands(sessionOwner: PaneCommandContext) {
         return result.accepted
       }
 
-      const draftGoal = createPendingRuntimeGoal(submittedInput)
-      const initialGoal = runtimeGoalCreateInput(draftGoal)
       const optimisticMessage = createRuntimeUserMessage(
         goalMessage.content,
         goalMessage.attachments,
@@ -576,20 +595,13 @@ export function createPaneSubmissionCommands(sessionOwner: PaneCommandContext) {
       ...getRuntimeModelFields(),
     })
     if (
-      !standalone &&
-      !options.interruptWhenBusy &&
-      !options.guideWhenBusy &&
+      !sequenceAdmission &&
       readSequenceAdmission(draftStore, inputScopeKey) &&
-      enqueueSequenceFollower(draftStore, inputScopeKey, makeQueuedMessage(), address =>
-        getRuntimeConversationQueueController(address).attach({
-          lifecycleStore,
-          sendRuntimePaneMessage,
-        })
-      )
+      enqueueFollower(makeQueuedMessage())
     ) {
       resetAttachments()
       clearSubmittedInput()
-      clearCodeCommentsAfterCommit('send_success', codeCommentContexts)
+      if (!standalone) clearCodeCommentsAfterCommit('send_success', codeCommentContexts)
       return true
     }
     if (!currentRuntimeTask || sequenceAdmission) {
@@ -608,6 +620,9 @@ export function createPaneSubmissionCommands(sessionOwner: PaneCommandContext) {
       )
       // Record the local message synchronously before any async model/workspace preparation.
       draftMessage.admit()
+      if (sequenceAdmission && codeCommentContexts.length) {
+        clearCodeCommentsAfterCommit('send_success', codeCommentContexts)
+      }
       clearSubmittedInput()
       resetAttachments()
       let sent: boolean | RuntimeTaskAddress
@@ -709,7 +724,7 @@ export function createPaneSubmissionCommands(sessionOwner: PaneCommandContext) {
             )
           }
         }
-        clearCodeCommentsAfterCommit('send_success', codeCommentContexts)
+        if (!sequenceAdmission) clearCodeCommentsAfterCommit('send_success', codeCommentContexts)
       } else {
         draftMessage.remove()
         restoreSubmittedInput(submissionScopeKey, visibleSubmittedInput)
@@ -722,13 +737,8 @@ export function createPaneSubmissionCommands(sessionOwner: PaneCommandContext) {
 
     resetAttachments()
     clearSubmittedInput()
-    const followsSequence =
-      currentRuntimeTask &&
-      !options.interruptWhenBusy &&
-      !options.guideWhenBusy &&
-      hasWaitingSequenceFollowers(currentRuntimeTask)
     if (paneIsBusy || followsSequence) {
-      if (options.interruptWhenBusy) {
+      if (paneIsBusy && options.interruptWhenBusy) {
         const sent = await interruptAndSendQueuedMessage(queuedMessage)
         if (!sent) {
           restoreSubmittedInput(inputScopeKey, submittedInput)
@@ -743,7 +753,7 @@ export function createPaneSubmissionCommands(sessionOwner: PaneCommandContext) {
         followsSequence ? { ...queuedMessage, sequenceFollower: true } : queuedMessage,
       ])
       clearCodeCommentsAfterCommit('send_success', codeCommentContexts)
-      if (options.guideWhenBusy) {
+      if (paneIsBusy && options.guideWhenBusy) {
         await sendQueuedMessageAsGuidance(queuedMessage)
       }
       return true

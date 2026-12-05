@@ -15,6 +15,7 @@ import { useTranslation } from '@/hooks/useTranslation'
 import type { ScopedDraftStore } from '@/features/workbench/scopedDraftStore'
 import {
   admitSequence,
+  cancelFailedSequenceAdmission,
   cancelSequenceAdmissionMessage,
   readSequenceAdmission,
   readSequenceAdmissionMessages,
@@ -369,13 +370,19 @@ export function useComposerMessageSequence({
         onResumeQueue={admission?.retry}
         resumeQueueLabel={t('workbench.message_sequence_retry')}
         onCancelQueuedMessage={id => cancelSequenceAdmissionMessage(draftOwner, scope, id)}
-        canCancelQueuedMessage={id =>
-          Boolean(
-            admission?.followers.has(id) ||
-            (admission?.error && !admission.followers.size && admission.steps[0]?.id === id)
-          )
-        }
+        canCancelQueuedMessage={id => admission?.followers.has(id) ?? false}
       />
+      {admission?.error && !admission.followers.size && (
+        <Button
+          type="button"
+          variant="ghost"
+          size="sm"
+          data-testid="cancel-failed-message-sequence"
+          onClick={() => cancelFailedSequenceAdmission(draftOwner, scope)}
+        >
+          {t('workbench.message_sequence_cancel_group')}
+        </Button>
+      )}
     </div>
   ) : null
   return { action, panel, pending, draftOpen: Boolean(visible?.open), onSelectGroup }

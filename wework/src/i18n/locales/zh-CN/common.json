@@ -4295,6 +4295,7 @@
     "message_sequence_original_device_required": "请选择原设备后重试这组消息。",
     "message_sequence_edit_pending": "编辑待发送消息",
     "message_sequence_retry": "重试当前消息",
+    "message_sequence_cancel_group": "取消整组消息",
     "message_sequence_stopped": "消息队列已暂停",
     "message_sequence_stale": "队列已在其他窗口更新，请重试",
     "message_sequence_edit_reopen": "这条排队消息已更新，请重新打开查看最新内容。",
