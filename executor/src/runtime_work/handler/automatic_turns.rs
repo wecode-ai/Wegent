@@ -374,11 +374,11 @@ impl RuntimeWorkRpcHandler {
             .await
         {
             *self.turn_scheduler.lock().expect("turn scheduler poisoned") = previous;
-            if let Some(preparation) = issue_preparation {
-                self.preparing_turns
-                    .lock()
-                    .expect("preparation map poisoned")
-                    .insert(turn.local_task_id.clone(), preparation);
+            if issue_preparation.is_some() {
+                // This preparation has no worker once parking fails.
+                drop(operation);
+                self.finish_prepared_command(&turn, command_journal::CommandState::Failed)
+                    .await;
             }
             return Err(error);
         }

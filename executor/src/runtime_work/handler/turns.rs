@@ -1960,12 +1960,14 @@ impl RuntimeWorkRpcHandler {
         let mut settled = false;
         let link = self.store.update_task(task, |link| {
             use crate::runtime_work::lifecycle::{native_execution_state, NativeExecutionPhase};
-            if native_execution_state(link).is_some_and(|state| {
-                state.awaits_admission()
-                    || (state.phase == NativeExecutionPhase::Starting
-                        && state.process_generation.is_none()
-                        && state.request_turn_id.is_none())
-            }) {
+            if link.interaction_status.is_none()
+                && native_execution_state(link).is_some_and(|state| {
+                    state.awaits_admission()
+                        || (state.phase == NativeExecutionPhase::Starting
+                            && state.process_generation.is_none()
+                            && state.request_turn_id.is_none())
+                })
+            {
                 super::execution_control::settle_local_execution_link(link, None, "cancelled");
                 settled = true;
             }
@@ -3918,6 +3920,27 @@ mod tests {
             handler.issue_grant_preparation_cancelled(&replacement),
             Some(false)
         );
+        handler.store.update_task("issue", |link| {
+            link.status = "running".into();
+            link.interaction_status = Some("waitingForUserInput".into());
+            crate::runtime_work::lifecycle::begin_native_request(link);
+        });
+        assert_eq!(
+            handler
+                .cancel_task(json!({"taskId": "issue"}))
+                .await
+                .unwrap()["accepted"],
+            true
+        );
+        handler.park_waiting_automatic_turn(replacement).await;
+        assert_eq!(handler.get_runtime_capacity().await.unwrap()["active"], 0);
+        let waiting = handler.local_task_link("issue").unwrap();
+        assert_eq!(waiting.status, "running");
+        assert_eq!(
+            waiting.interaction_status.as_deref(),
+            Some("waitingForUserInput")
+        );
+        assert!(!handler.is_queued_local_task("issue"));
         fs::remove_dir_all(root).unwrap();
     }
 
