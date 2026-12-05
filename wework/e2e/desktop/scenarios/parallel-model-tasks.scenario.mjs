@@ -89,9 +89,16 @@ export function createDesktopScenario({ captureScreenshot, uiTimeoutMs }) {
         timeoutMs: uiTimeoutMs,
       })
 
-      const picker = testId('workbench-parallel-models')
+      const picker = testId('model-selector-button')
       const alternateModel = testId(`workbench-parallel-model-${SECOND_MODEL_ID}`)
+      const modeToggle = testId('model-selector-parallel-toggle')
+      assert.equal(Number(await control.command('getElementCount', picker)), 1)
+      assert.equal(
+        Number(await control.command('getElementCount', testId('workbench-parallel-models'))),
+        0
+      )
       await control.command('clickWhenEnabled', picker, { timeoutMs: uiTimeoutMs })
+      await control.command('clickWhenEnabled', modeToggle, { timeoutMs: uiTimeoutMs })
       await control.command('waitFor', `${alternateModel}[aria-checked="false"]`, {
         visible: true,
         timeoutMs: uiTimeoutMs,
@@ -102,12 +109,21 @@ export function createDesktopScenario({ captureScreenshot, uiTimeoutMs }) {
         visible: true,
         timeoutMs: uiTimeoutMs,
       })
+      assert.match(await control.command('getText', picker), /2 (?:个模型|models)/)
       await captureScreenshot(control, 'parallel-models-02-selection.png', 'body')
       await control.command('press', alternateModel, { key: 'Escape' })
       await control.command('waitFor', alternateModel, {
         visible: false,
         timeoutMs: uiTimeoutMs,
       })
+
+      await control.command('clickWhenEnabled', picker, { timeoutMs: uiTimeoutMs })
+      await control.command('waitFor', `${alternateModel}[aria-checked="true"]`, {
+        visible: true,
+        timeoutMs: uiTimeoutMs,
+      })
+      await control.command('press', alternateModel, { key: 'Escape' })
+      await control.command('waitFor', alternateModel, { visible: false, timeoutMs: uiTimeoutMs })
 
       // A single submission creates two task panes with separate persisted Codex threads.
       await submit(control, 'body', FIRST_PROMPT)

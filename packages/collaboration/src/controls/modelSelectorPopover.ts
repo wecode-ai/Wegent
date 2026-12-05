@@ -1,6 +1,6 @@
 import type { ModelSelectorCloseReason } from './model-selector-types'
 
-export type DesktopModelMenuView = 'simple' | 'advanced'
+export type DesktopModelMenuView = 'simple' | 'advanced' | 'parallel'
 interface PopoverInput {
   isMobile: boolean
   disabled?: boolean

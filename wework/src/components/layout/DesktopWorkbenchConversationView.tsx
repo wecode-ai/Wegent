@@ -210,6 +210,13 @@ export function DesktopWorkbenchConversationView({
     submit: submitWorkbenchInput,
     setError: paneSession.setError,
   })
+  const newTaskChat = useMemo(
+    () =>
+      parallelComposer.selection
+        ? { ...projectChatWithModelSelectorSignal, parallelSelection: parallelComposer.selection }
+        : projectChatWithModelSelectorSignal,
+    [parallelComposer.selection, projectChatWithModelSelectorSignal]
+  )
   const composerContextHeader = useMemo(
     () =>
       (projectSpaceContext || hasTask) && (
@@ -837,7 +844,6 @@ export function DesktopWorkbenchConversationView({
                         setCentralHarnessError(null)
                       }}
                       onSubmit={parallelComposer.submit}
-                      toolbarLeadingContext={parallelComposer.picker}
                       disabled={
                         centralHarnessStarting ||
                         ((activeNewChatRuntime === 'codex' ||
@@ -870,7 +876,7 @@ export function DesktopWorkbenchConversationView({
                           : t('workbench.input_placeholder', '随心输入')
                       }
                       variant="desktop"
-                      projectChat={projectChatWithModelSelectorSignal}
+                      projectChat={newTaskChat}
                       projectWork={emptyProjectWork}
                       projectWorkBarMiddleContext={projectSpaceContext}
                       projectWorkBarTrailingContext={

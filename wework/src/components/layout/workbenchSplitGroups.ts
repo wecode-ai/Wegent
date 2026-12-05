@@ -125,6 +125,13 @@ function removeGroup(
   }
 }
 
+function normalizedSplitGroup(group: WorkbenchSplitGroup): WorkbenchSplitGroup | null {
+  if (group.layout.root.type === 'pane') return null
+  const memberCount = runtimePaneKeys(group.layout).length
+  if (!group.draft && memberCount < 2) return null
+  return group.draft && memberCount >= 2 ? { ...group, draft: false } : group
+}
+
 function normalizeGroup(
   state: WorkbenchSplitGroupsState,
   groupId: string,
@@ -132,15 +139,11 @@ function normalizeGroup(
 ): WorkbenchSplitGroupsState {
   const group = state.groups.find(candidate => candidate.id === groupId)
   if (!group) return state
-  const panes = collectWorkbenchPanes(group.layout.root)
-  const memberKeys = runtimePaneKeys(group.layout)
-  if (panes.length <= 1 || (!group.draft && memberKeys.length < 2)) {
-    return removeGroup(state, groupId, fallbackPaneKey)
-  }
-  if (group.draft && memberKeys.length >= 2) {
-    return updateGroup(state, groupId, current => ({ ...current, draft: false }))
-  }
-  return state
+  const normalized = normalizedSplitGroup(group)
+  if (normalized === group) return state
+  return normalized
+    ? updateGroup(state, groupId, () => normalized)
+    : removeGroup(state, groupId, fallbackPaneKey)
 }
 
 function detachPaneKey(
@@ -352,46 +355,94 @@ export function placeActiveWorkbenchTask(
   return normalizeGroup(next, groupId, fallbackPaneKey)
 }
 
+function detachLaunchedTasks(
+  state: WorkbenchSplitGroupsState,
+  launchedKeys: ReadonlySet<string>,
+  destinationId: string | undefined,
+  fallbackPaneKey: string
+): WorkbenchSplitGroupsState {
+  let changed = false
+  let activeView = state.activeView
+  const groups = state.groups.flatMap(group => {
+    if (group.id === destinationId) return [group]
+    const keys = collectWorkbenchPaneKeys(group.layout.root)
+    const remaining = keys.filter(key => !launchedKeys.has(key))
+    if (remaining.length === keys.length) return [group]
+    changed = true
+    const layout = pruneWorkbenchLayout(group.layout, new Set(remaining))
+    const normalized = layout && normalizedSplitGroup({ ...group, layout })
+    if (normalized) return [normalized]
+    if (activeView.type === 'group' && activeView.groupId === group.id) {
+      const focused = layout && findWorkbenchPane(layout.root, layout.focusedPaneId)
+      activeView = {
+        type: 'single',
+        layout: createWorkbenchLayout(focused?.paneKey ?? fallbackPaneKey),
+      }
+    }
+    return []
+  })
+  return changed ? { ...state, groups, activeView } : state
+}
+
 export function groupLaunchedWorkbenchTasks(
   state: WorkbenchSplitGroupsState,
   paneKeys: readonly string[],
   sourcePaneKey: string
 ): WorkbenchSplitGroupsState {
-  const [first] = paneKeys
+  const launchedKeys = new Set(paneKeys)
+  const [first] = launchedKeys
   if (!first) return state
+
   const activeLayout = getActiveWorkbenchLayout(state)
   const activePane = findWorkbenchPane(activeLayout.root, activeLayout.focusedPaneId)
+  const activePaneKey = activePane?.paneKey ?? ''
+  const activate = launchedKeys.has(activePaneKey) || activePaneKey === sourcePaneKey
   const active = activeGroup(state)
-  const targetKey = activePane?.paneKey === sourcePaneKey ? sourcePaneKey : first
-  for (const group of state.groups) {
-    const pane = collectWorkbenchPanes(group.layout.root).find(
-      node => node.paneKey === first || (group === active && node.paneKey === targetKey)
-    )
-    if (!pane) continue
-    if (paneKeys.length === 1 && pane.paneKey === first) return state
-    return normalizeGroup(
-      updateGroup(state, group.id, current => ({
-        ...current,
-        layout: replaceWorkbenchPaneWithTasks(current.layout, pane.id, paneKeys),
-      })),
-      group.id,
-      first
-    )
+  const destination =
+    (activate ? active : null) ??
+    state.groups.find(group => collectWorkbenchPaneKeys(group.layout.root).includes(first))
+
+  let next = detachLaunchedTasks(state, launchedKeys, destination?.id, first)
+
+  if (destination) {
+    const layout = destination.layout
+    const panes = collectWorkbenchPanes(layout.root)
+    const existing = new Set(panes.map(pane => pane.paneKey))
+    const anchor =
+      panes.find(pane => pane.paneKey === first) ??
+      panes.find(pane => pane.id === layout.focusedPaneId)
+    const missing = [...launchedKeys].filter(key => !existing.has(key))
+    if (anchor && missing.length) {
+      const keys =
+        anchor.paneKey && launchedKeys.has(anchor.paneKey) ? [anchor.paneKey, ...missing] : missing
+      next = normalizeGroup(
+        updateGroup(next, destination.id, group => ({
+          ...group,
+          layout: replaceWorkbenchPaneWithTasks(layout, anchor.id, keys),
+        })),
+        destination.id,
+        first
+      )
+    }
+    if (activate && destination !== active) {
+      return activateWorkbenchPane(next, activePaneKey === sourcePaneKey ? first : activePaneKey)
+    }
+    return next
   }
 
-  const activate = activePane?.paneKey === first || activePane?.paneKey === sourcePaneKey
-  if (paneKeys.length === 1) return activate ? activateWorkbenchPane(state, first) : state
+  if (launchedKeys.size === 1) return activate ? activateWorkbenchPane(next, first) : next
   const base = createWorkbenchLayout(first)
-  const next: WorkbenchSplitGroup = {
+  const layout = replaceWorkbenchPaneWithTasks(base, base.focusedPaneId, [...launchedKeys])
+  const group: WorkbenchSplitGroup = {
     id: createGroupId(),
-    displayNumber: nextDisplayNumber(state.groups),
+    displayNumber: nextDisplayNumber(next.groups),
     draft: false,
-    layout: replaceWorkbenchPaneWithTasks(base, base.focusedPaneId, paneKeys),
+    layout: focusWorkbenchTask(layout, activePaneKey) ?? layout,
   }
   return {
-    ...state,
-    groups: [...state.groups, next],
-    activeView: activate ? { type: 'group', groupId: next.id } : state.activeView,
+    ...next,
+    groups: [...next.groups, group],
+    activeView: activate ? { type: 'group', groupId: group.id } : next.activeView,
   }
 }
 

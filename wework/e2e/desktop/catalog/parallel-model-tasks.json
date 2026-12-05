@@ -11,13 +11,15 @@
     }
   },
   "paths": [
+    "packages/collaboration/src/controls/ModelSelector.tsx",
+    "packages/collaboration/src/controls/ModelSelectorParallelOptions.tsx",
+    "packages/collaboration/src/controls/modelSelectorPopover.ts",
     "wework/src/components/layout/DesktopSidebar.tsx",
     "wework/src/components/layout/DesktopSidebarTaskRow.tsx",
     "wework/e2e/desktop/scenarios/parallel-model-tasks.scenario.mjs",
     "wework/src/components/layout/DesktopWorkbenchConversationView.tsx",
     "wework/src/components/layout/DesktopWorkbenchMain.tsx",
-    "wework/src/components/layout/WorkbenchParallelModelPicker.tsx",
-    "wework/src/components/layout/useWorkbenchParallelModels.tsx",
+    "wework/src/components/layout/useWorkbenchParallelModels.ts",
     "wework/src/components/layout/useWorkbenchSplitGroups.ts",
     "wework/src/components/layout/workbenchPaneIdentity.ts",
     "wework/src/components/layout/workbenchPaneStack.tsx",

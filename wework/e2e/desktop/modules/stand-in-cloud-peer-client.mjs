@@ -144,7 +144,9 @@ export function createStandInCloudPeerClient({
         })
         await observeStandInReloadNetwork(resultDir, uiTimeoutMs, async () => {
           await reloadMainWindow(control)
-          await control.command('waitFor', testId('stand-in-overview'))
+          await control.command('waitFor', testId('stand-in-overview'), {
+            timeoutMs: workbenchReadyTimeoutMs,
+          })
         })
         assert.equal(await readPrimaryDevice(), localDevice)
         // Both current sha256 and legacy UUID desktop electron-* IDs from another client must fall back

@@ -1,0 +1,79 @@
+import { Columns2 } from 'lucide-react'
+import type { UnifiedModel } from '@wegent/chat-core/models'
+import type { CollaborationTranslate } from '../i18n'
+import { activityClassNames as cn } from '../issue-detail/activityClassNames'
+import { Button } from '../markdown/Button'
+import { Checkbox } from './Checkbox'
+import { controlOption } from './recipes'
+
+export function ParallelModelOption({
+  model,
+  testId,
+  label,
+  primary,
+  selected,
+  unavailable,
+  translate: t,
+  onToggle,
+}: {
+  model: UnifiedModel
+  testId: string
+  label: string
+  primary: boolean
+  selected: boolean
+  unavailable: boolean
+  translate: CollaborationTranslate
+  onToggle: (model: UnifiedModel, checked: boolean) => void
+}) {
+  return (
+    <label className={cn(controlOption, 'shrink-0 text-text-primary hover:bg-muted')}>
+      <Checkbox
+        checked={primary || selected}
+        disabled={primary}
+        data-testid={testId}
+        onCheckedChange={checked => onToggle(model, checked === true)}
+      />
+      <span className="min-w-0 flex-1 truncate" title={label}>
+        {unavailable
+          ? t('workbench.parallel_model_unavailable', '{{model}} is no longer available', {
+              model: label,
+            })
+          : label}
+      </span>
+      {primary && (
+        <span className="shrink-0 text-xs text-text-secondary">
+          {t('workbench.parallel_model_primary_label', 'Primary model')}
+        </span>
+      )}
+    </label>
+  )
+}
+
+export function ParallelModelModeAction({
+  active,
+  translate: t,
+  onToggle,
+}: {
+  active: boolean
+  translate: CollaborationTranslate
+  onToggle: () => void
+}) {
+  return (
+    <div className="border-t border-border/50 p-1">
+      <Button
+        variant="unstyled"
+        data-testid="model-selector-parallel-toggle"
+        className={cn(
+          controlOption,
+          'w-full justify-start gap-2 px-2 text-text-secondary hover:bg-muted hover:text-text-primary'
+        )}
+        onClick={onToggle}
+      >
+        <Columns2 size={16} aria-hidden="true" />
+        {active
+          ? t('workbench.parallel_models_single', 'Switch to one model')
+          : t('workbench.parallel_models', 'Select multiple models')}
+      </Button>
+    </div>
+  )
+}

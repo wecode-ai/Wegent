@@ -47,7 +47,10 @@ import { PluginTrialSelectionContext } from '@wegent/collaboration/composer/Plug
 import { PluginTrialTemplateStrip } from '@wegent/collaboration/composer/PluginTrialTemplateStrip'
 import { DialogSurface } from '@wegent/collaboration/controls/DialogSurface'
 import type { ProjectWorkBarProps } from '@wegent/collaboration/controls/ProjectWorkBar'
-import type { ModelSelectorCloseReason } from '@wegent/collaboration/controls/model-selector-types'
+import type {
+  ModelSelectorCloseReason,
+  ParallelModelSelection,
+} from '@wegent/collaboration/controls/model-selector-types'
 import {
   forwardRef,
   useCallback,
@@ -104,6 +107,7 @@ export interface ProjectChatControls {
   errors: Map<string, string>
   contextUsage?: RuntimeContextUsage
   isOptionsLocked: boolean
+  parallelSelection?: ParallelModelSelection
   modelSelectorOpenSignal?: number
   onModelSelectorOpenChange?: (open: boolean, closeReason?: ModelSelectorCloseReason) => void
   setSelectedModel: (model: UnifiedModel | null) => void
@@ -773,6 +777,7 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
             activeModel={controls.activeModel}
             selectedModelOptions={controls.selectedModelOptions}
             permissionControls={controls.permissionControls}
+            parallelSelection={controls.parallelSelection}
             modelSelectorOpenSignal={controls.modelSelectorOpenSignal}
             onModelSelectorOpenChange={controls.onModelSelectorOpenChange}
             isModelSelectionReady={controls.isModelSelectionReady ?? true}

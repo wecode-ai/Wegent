@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useCallback, useMemo, useState } from 'react'
 import {
   RUNTIME_COMMAND_APPROVAL_OPTION,
   RUNTIME_PERMISSION_MODE_OPTION,
@@ -15,7 +15,7 @@ import { toSelectionConfig } from '@/features/workbench/workbenchModelSelection'
 import { useTranslation } from '@/hooks/useTranslation'
 import type { UnifiedModel } from '@/types/api'
 import type { RuntimePaneSendOptions } from './workbenchPaneSessionTypes'
-import { WorkbenchParallelModelPicker } from './WorkbenchParallelModelPicker'
+import type { ParallelModelSelection } from '@wegent/collaboration/controls/model-selector-types'
 
 export function useWorkbenchParallelModels({
   enabled,
@@ -47,13 +47,17 @@ export function useWorkbenchParallelModels({
         : [],
     [enabled, projectChat.models, primaryKey]
   )
+  const available = useMemo(
+    () => new Map(choices.map(model => [modelSelectionKey(model), model])),
+    [choices]
+  )
   const selected = useMemo(() => {
     if (!primaryKey || !selection.has(primaryKey)) return selection
     const next = new Map(selection)
     next.delete(primaryKey)
     return next
   }, [selection, primaryKey])
-  const toggle = (model: UnifiedModel, checked: boolean) => {
+  const toggle = useCallback((model: UnifiedModel, checked: boolean) => {
     setSelection(current => {
       const next = new Map(current)
       const key = modelSelectionKey(model)
@@ -61,10 +65,10 @@ export function useWorkbenchParallelModels({
       else next.delete(key)
       return next
     })
-  }
+  }, [])
+  const clear = useCallback(() => setSelection(new Map()), [])
   const submitSelected = async (value?: string, options?: ChatSubmitOptions) => {
     if (!enabled || !selected.size) return submit(value, options)
-    const available = new Map(choices.map(model => [modelSelectionKey(model), model]))
     const policy = Object.fromEntries(
       [
         RUNTIME_PERMISSION_MODE_OPTION,
@@ -99,16 +103,20 @@ export function useWorkbenchParallelModels({
     if (accepted) setSelection(current => (current === selection ? new Map() : current))
     return accepted
   }
-  return {
-    submit: submitSelected,
-    picker:
-      enabled && (choices.length > 0 || selected.size > 0) ? (
-        <WorkbenchParallelModelPicker
-          models={choices}
-          primaryModel={primaryModel}
-          selected={selected}
-          onToggle={toggle}
-        />
-      ) : undefined,
-  }
+  const selectionControl = useMemo<ParallelModelSelection | undefined>(
+    () =>
+      enabled && (available.size > 0 || selected.size > 0)
+        ? {
+            eligibleKeys: new Set(available.keys()),
+            selectedKeys: new Set(selected.keys()),
+            unavailableModels: [...selected].flatMap(([key, model]) =>
+              available.has(key) ? [] : [model]
+            ),
+            onToggle: toggle,
+            onClear: clear,
+          }
+        : undefined,
+    [available, enabled, selected, toggle, clear]
+  )
+  return { submit: submitSelected, selection: selectionControl }
 }

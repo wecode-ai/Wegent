@@ -98,6 +98,7 @@ export function useDesktopPaneConversationActions({
       try {
         const accepted = await sendPaneInput(value, {
           ...options,
+          onParallelTaskReady: cloudSubmission.onParallelTaskReady,
           onParallelTasksReady: onParallelTasksReady
             ? addresses => onParallelTasksReady(sourcePaneKey, addresses)
             : undefined,

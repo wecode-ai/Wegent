@@ -32,7 +32,10 @@ import {
   type ComposerExternalMentionCandidate,
   type ComposerFollowUpBehavior,
 } from './composerTextareaTypes'
-import type { ModelSelectorCloseReason } from '@wegent/collaboration/controls/model-selector-types'
+import type {
+  ModelSelectorCloseReason,
+  ParallelModelSelection,
+} from '@wegent/collaboration/controls/model-selector-types'
 import type { ComposerPermissionControls } from '@wegent/collaboration/controls'
 import { applyWorkspacePathTransfer } from './composerPathTransfer'
 import { applyQuickPhrase } from '@wegent/collaboration/composer/applyQuickPhrase'
@@ -73,6 +76,7 @@ interface ProjectChatComposerProps {
   activeModel?: UnifiedModel | null
   selectedModelOptions: ModelOptions
   permissionControls?: ComposerPermissionControls | null
+  parallelSelection?: ParallelModelSelection
   modelSelectorOpenSignal?: number
   onModelSelectorOpenChange?: (open: boolean, closeReason?: ModelSelectorCloseReason) => void
   isModelSelectionReady: boolean
@@ -167,6 +171,7 @@ export const ProjectChatComposer = forwardRef<ComposerTextareaHandle, ProjectCha
       activeModel,
       selectedModelOptions,
       permissionControls,
+      parallelSelection,
       modelSelectorOpenSignal,
       onModelSelectorOpenChange,
       isModelSelectionReady,
@@ -451,6 +456,7 @@ export const ProjectChatComposer = forwardRef<ComposerTextareaHandle, ProjectCha
               selectedModel={selectedModel}
               activeModel={activeModel}
               selectedModelOptions={selectedModelOptions}
+              parallelSelection={parallelSelection}
               modelSelectorOpenSignal={modelSelector.openSignal}
               onModelSelectorOpenChange={modelSelector.onOpenChange}
               isModelSelectionReady={isModelSelectionReady}

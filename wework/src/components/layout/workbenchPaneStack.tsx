@@ -5,6 +5,11 @@ import { WorkbenchSplitActionsPortal } from '@/components/topnav/TitlebarActions
 import { TitlebarTooltip } from '@/components/topnav/TitlebarTooltip'
 import { useRuntimeTaskLifecycle } from '@/features/workbench/runtimeTaskLifecycle'
 import { truncateRuntimeTaskTitle } from '@/features/workbench/workbenchRuntimeHelpers'
+import { getRuntimeTaskChatScopeKey } from '@/features/workbench/workbenchProviderHelpers'
+import {
+  WORKBENCH_COMPOSER_FOCUS_EVENT,
+  type WorkbenchComposerFocusDetail,
+} from '@/lib/workbenchComposerFocus'
 import { useTranslation } from '@/hooks/useTranslation'
 import { cn } from '@/lib/utils'
 import type { DeviceInfo, RuntimeWorkListResponse } from '@/types/api'
@@ -239,6 +244,20 @@ export function SplitWorkbenchPaneStack({
       hosts: new Map([...paneResources.hosts].filter(([key]) => retainedKeys.has(key))),
     })
   }
+
+  useDOMEvent<CustomEvent<WorkbenchComposerFocusDetail>>(
+    'window',
+    WORKBENCH_COMPOSER_FOCUS_EVENT,
+    event => {
+      const address = activePane.currentRuntimeTask
+      if (!address || event.detail?.scopeKey !== getRuntimeTaskChatScopeKey(address)) return
+      paneResources.hosts
+        .get(activeKey)
+        ?.closest<HTMLElement>('section[data-focused="true"]')
+        ?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' })
+    },
+    { enabled: workbenchVisible && splitMode }
+  )
 
   useWindowEvent(
     'keydown',

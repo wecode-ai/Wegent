@@ -338,7 +338,9 @@ export function createWorkbenchRuntimeOperations({
     ) => {
       const submittedInput = inputOverride ?? draftStore.read(projectChatScopeKey).value
       const sent = await runtimeMessaging.sendCurrentInput(submittedInput, options)
-      if (sent && options?.openInMainPane !== false) {
+      const batch = options?.launchBatch
+      if (sent && !batch?.pluginUsageRecorded) {
+        if (batch) batch.pluginUsageRecorded = true
         recordPluginUsageFromInput(submittedInput)
       }
       return sent

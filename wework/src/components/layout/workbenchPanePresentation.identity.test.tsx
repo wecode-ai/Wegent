@@ -1,12 +1,26 @@
 import { act, fireEvent, render, screen } from '@testing-library/react'
 import { useState } from 'react'
-import { expect, test } from 'vitest'
+import { expect, test, vi } from 'vitest'
 import type { DeviceInfo } from '@/types/api'
 import { SingleWorkbenchPane } from './workbenchPanePresentation'
 import { getWorkbenchPaneKey, type WorkbenchPaneIdentity } from './workbenchPaneIdentity'
 import { SplitWorkbenchPaneStack } from './workbenchPaneStack'
 import { createDesktopPaneContextSource } from './desktopPaneContextSource'
-import { createWorkbenchLayout, splitWorkbenchPane } from './workbenchSplitLayout'
+import {
+  collectWorkbenchPaneKeys,
+  createWorkbenchLayout,
+  focusWorkbenchPane,
+  splitWorkbenchPane,
+} from './workbenchSplitLayout'
+import {
+  activateWorkbenchPane,
+  createWorkbenchSplitGroupsState,
+  getActiveWorkbenchLayout,
+  groupLaunchedWorkbenchTasks,
+  placeActiveWorkbenchTask,
+} from './workbenchSplitGroups'
+import { WORKBENCH_COMPOSER_FOCUS_EVENT } from '@/lib/workbenchComposerFocus'
+import { getRuntimeTaskChatScopeKey } from '@/features/workbench/workbenchProviderHelpers'
 import { WORKBENCH_SPLIT_ACTIONS_PORTAL_ID } from '@/components/topnav/TitlebarActionsPortal'
 import {
   RuntimeTaskLifecycleProvider,
@@ -81,20 +95,23 @@ function Split({
   pane: current,
   devices: knownDevices = [],
   showSplit = false,
+  focusCurrent = false,
 }: {
   pane: WorkbenchPaneIdentity
   devices?: DeviceInfo[]
   showSplit?: boolean
+  focusCurrent?: boolean
 }) {
   const key = getWorkbenchPaneKey(current)
-  const layout = createWorkbenchLayout(key)
+  const base = createWorkbenchLayout(key)
+  const layout = showSplit ? splitWorkbenchPane(base, base.focusedPaneId, 'right') : base
   return (
     <>
       <div id={WORKBENCH_SPLIT_ACTIONS_PORTAL_ID} />
       <SplitWorkbenchPaneStack
         activePane={current}
         devices={knownDevices}
-        layout={showSplit ? splitWorkbenchPane(layout, layout.focusedPaneId, 'right') : layout}
+        layout={focusCurrent ? focusWorkbenchPane(layout, base.focusedPaneId) : layout}
         showWorkbenchBackground={false}
         validRuntimeKeys={[key]}
         activeTestId="active"
@@ -183,4 +200,61 @@ test('does not migrate a split host through an ambiguous executor alias', () => 
   fireEvent.click(screen.getByText('Picker closed'))
   rerender(<Split pane={pane('electron-local')} devices={[...devices, other]} />)
   expect(screen.getByText('Picker closed')).toBeInTheDocument()
+})
+
+test('reveals the existing focused split pane when reopening its task from the sidebar', () => {
+  const current = pane('electron-local')
+  const store = new RuntimeTaskLifecycleStore('split-reveal')
+  render(
+    <RuntimeTaskLifecycleProvider store={store}>
+      <Split pane={current} showSplit focusCurrent />
+    </RuntimeTaskLifecycleProvider>
+  )
+  const focused = screen
+    .getByTestId('workbench-split-layout')
+    .querySelector('section[data-focused="true"]')
+  expect(focused).not.toBeNull()
+  const reveal = vi.fn()
+  Object.defineProperty(focused, 'scrollIntoView', { value: reveal })
+
+  const requestFocus = (scopeKey: string) =>
+    fireEvent(window, new CustomEvent(WORKBENCH_COMPOSER_FOCUS_EVENT, { detail: { scopeKey } }))
+
+  requestFocus('another-task')
+  expect(reveal).not.toHaveBeenCalled()
+
+  requestFocus(getRuntimeTaskChatScopeKey(current.currentRuntimeTask!))
+  expect(reveal).toHaveBeenCalledExactlyOnceWith({ block: 'nearest', inline: 'nearest' })
+})
+
+test('batch grouping reuses a task pane opened while another launch was pending', () => {
+  const [first, second, third, fourth, unrelated, neighbor] = ['a', 'b', 'c', 'd', 'x', 'y'].map(
+    id => 'runtime:device:' + id
+  )
+  let state = createWorkbenchSplitGroupsState(first)
+  const placeRight = (key: string) => {
+    state = placeActiveWorkbenchTask(
+      state,
+      key,
+      getActiveWorkbenchLayout(state).focusedPaneId,
+      'right',
+      first
+    )
+  }
+  placeRight(second)
+  state = activateWorkbenchPane(state, unrelated)
+  placeRight(third)
+  placeRight(neighbor)
+  state = activateWorkbenchPane(state, second)
+  const focus = getActiveWorkbenchLayout(state).focusedPaneId
+
+  const grouped = groupLaunchedWorkbenchTasks(state, [first, second, third, fourth], 'blank:0')
+
+  const active = getActiveWorkbenchLayout(grouped)
+  expect(collectWorkbenchPaneKeys(active.root)).toEqual([first, third, fourth, second])
+  expect(active.focusedPaneId).toBe(focus)
+  expect(grouped.groups.map(group => collectWorkbenchPaneKeys(group.layout.root))).toEqual([
+    [first, third, fourth, second],
+    [unrelated, neighbor],
+  ])
 })

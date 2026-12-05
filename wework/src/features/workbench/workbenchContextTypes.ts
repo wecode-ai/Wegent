@@ -109,6 +109,7 @@ export interface RuntimeAttachmentTransport {
 
 export interface RuntimeTaskLaunchBatch {
   attachmentsByDevice: Map<string, Promise<RuntimeAttachmentTransport>>
+  pluginUsageRecorded?: boolean
   reconcile?: (address: RuntimeTaskAddress) => void
 }
 

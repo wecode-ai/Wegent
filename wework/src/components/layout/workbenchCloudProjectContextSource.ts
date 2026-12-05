@@ -320,6 +320,28 @@ export function createWorkbenchCloudProjectContextSource(
       )
     }
   }
+  const bindProjectTask = (
+    value: PendingTodoBinding,
+    address: RuntimeTaskAddress,
+    frame: CloudProjectContextObservation,
+    taskTitle?: string | null
+  ) => {
+    const project = value.project
+    if (
+      address.projectSession &&
+      (project.project_store !== 'backend' ||
+        String(project.id) !== String(address.projectSession.projectId) ||
+        (value.item && String(value.item.id) !== String(address.projectSession.issueId)))
+    )
+      return
+    const api = projectTaskRuntimeApiForProject(frame.services, project)
+    if (!api || (isDefaultWorkItemProject(project) && !value.item)) return
+    const title =
+      taskTitle ||
+      truncateRuntimeTaskTitle(value.description) ||
+      frame.t('workbench.untitled_task', '未命名任务')
+    return registry.bind(value, address, api, title)
+  }
   const bindPending = () => {
     const address = task()
     const value = registry.get(address, input.paneKey)
@@ -330,33 +352,24 @@ export function createWorkbenchCloudProjectContextSource(
       value === binding
     )
       return
-    const project = value.project
-    if (
-      address.projectSession &&
-      (project.project_store !== 'backend' ||
-        String(project.id) !== String(address.projectSession.projectId) ||
-        (value.item && String(value.item.id) !== String(address.projectSession.issueId)))
-    )
-      return
-    const api = projectTaskRuntimeApiForProject(input.services, project)
-    if (!api || (isDefaultWorkItemProject(project) && !value.item)) return
-    binding = value
     const scope = contextIdentity(address)
-    const title =
-      input.runtimeTaskTitle ||
-      truncateRuntimeTaskTitle(value.description) ||
-      input.t('workbench.untitled_task', '未命名任务')
-    void registry
-      .bind(value, runtimeTaskAddressForBinding(address, task(), input.devices), api, title)
-      .catch(cause => {
-        if (current(scope) && binding === value)
-          publish({
-            todoBindingError:
-              cause instanceof Error
-                ? cause.message
-                : input.t('workbench.cloud_project_bind_failed', '关联项目空间失败'),
-          })
-      })
+    const request = bindProjectTask(
+      value,
+      runtimeTaskAddressForBinding(address, task(), input.devices),
+      input,
+      input.runtimeTaskTitle
+    )
+    if (!request) return
+    binding = value
+    void request.catch(cause => {
+      if (current(scope) && binding === value)
+        publish({
+          todoBindingError:
+            cause instanceof Error
+              ? cause.message
+              : input.t('workbench.cloud_project_bind_failed', '关联项目空间失败'),
+        })
+    })
   }
   const autoJoin = () => {
     const project = defaultWorkbenchCloudProject(input, snapshot)
@@ -380,7 +393,10 @@ export function createWorkbenchCloudProjectContextSource(
       target: pendingAutoJoin?.target ?? null,
       description: pendingAutoJoin?.description ?? '',
     })
-    if (pendingAutoJoin) pendingAutoJoin.binding = selected
+    if (pendingAutoJoin) {
+      pendingAutoJoin.binding = selected
+      pendingAutoJoin.parallelTracking?.forEach(track => track(selected))
+    }
     pendingAutoJoin = null
     publish({ pendingCloudProject: project, pendingTodoItem: null })
   }
@@ -601,6 +617,22 @@ export function createWorkbenchCloudProjectContextSource(
               loopItemId: itemId,
             }
           : undefined,
+      onParallelTaskReady(address, onError) {
+        const track = (selected: PendingTodoBinding) => {
+          const parallelBinding = { ...selected, target: address, description }
+          const request = bindProjectTask(parallelBinding, address, frame)
+          if (!request) return
+          registry.store(parallelBinding)
+          void request.catch(onError)
+        }
+        const selected = preparedBinding ?? lateDefault?.binding
+        if (selected) track(selected)
+        else if (lateDefault && pendingAutoJoin === lateDefault) {
+          lateDefault.target ??= address
+          const tracking = (lateDefault.parallelTracking ??= [])
+          tracking.push(track)
+        }
+      },
       onRuntimeTaskCreated(address) {
         const selected = preparedBinding ?? lateDefault?.binding
         if (

@@ -24,12 +24,14 @@ export interface PendingTodoBinding {
 export interface PendingAutoJoinResolution {
   target: RuntimeTaskAddress | null
   description: string
+  parallelTracking?: Array<(binding: PendingTodoBinding) => void>
 }
 export interface CloudSubmissionContext {
   additionalContext: RuntimeAdditionalContext | undefined
   cloudProjectId: string | undefined
   origin: RuntimeTaskCreateRequest['origin']
   onRuntimeTaskCreated: (address: RuntimeTaskAddress) => void
+  onParallelTaskReady?: (address: RuntimeTaskAddress, onError: (error: unknown) => void) => void
 }
 export interface UseWorkbenchCloudProjectContextOptions {
   active: boolean

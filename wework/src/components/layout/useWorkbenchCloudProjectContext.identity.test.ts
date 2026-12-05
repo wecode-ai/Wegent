@@ -529,6 +529,49 @@ test.each(['local', 'backend'] as const)(
   }
 )
 
+test('tracks accepted parallel tasks separately while the primary has no task address', async () => {
+  const board = project('parallel-tracking')
+  const tracked = new Map<string, string>()
+  const services = {
+    deliveryApi: { listLoopItems: async () => ({ items: [] }) } as DeliveryApi,
+    workspaceRuntimePort: cloudRuntimePort({
+      trackProjectTask: async (projectId, task) => {
+        tracked.set(task.taskId, projectId)
+        return { item: { ...loopItem(projectId), id: task.taskId } }
+      },
+    }),
+  }
+  const { result } = renderHook(() =>
+    useWorkbenchCloudProjectContext({
+      active: true,
+      currentRuntimeTask: null,
+      defaultProjectSpace: null,
+      paneKey: 'blank:parallel-tracking',
+      runtimeTaskTitle: null,
+      services,
+      userId: 1,
+    })
+  )
+  act(() => result.current.handleSelectCloudProject(board))
+  await waitFor(() => expect(result.current.taskBoardAssociation?.loading).toBe(false))
+  act(() => result.current.associateRuntimeTaskWithNewItem())
+  expect(result.current.pendingCloudProject?.id).toBe(board.id)
+  const onError = vi.fn()
+  await act(async () => {
+    const submission = result.current.prepareSubmission('Compare models')
+    expect(submission.cloudProjectId).toBe(board.id)
+    submission.onParallelTaskReady?.({ deviceId: 'local', taskId: 'secondary-a' }, onError)
+    submission.onParallelTaskReady?.({ deviceId: 'local', taskId: 'secondary-b' }, onError)
+  })
+  expect(tracked).toEqual(
+    new Map([
+      ['secondary-a', board.id],
+      ['secondary-b', board.id],
+    ])
+  )
+  expect(onError).not.toHaveBeenCalled()
+})
+
 test('completes task association when the board items load during tracking', async () => {
   const board = project('tracking-board')
   const item = loopItem(board.id)

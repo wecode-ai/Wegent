@@ -665,6 +665,14 @@ export function createPaneSubmissionCommands(sessionOwner: PaneCommandContext) {
           ...(isRuntimeTaskAddress(sent) ? [sent] : []),
           ...outcomes.flatMap(outcome => (outcome.address ? [outcome.address] : [])),
         ]
+        for (const outcome of outcomes) {
+          if (outcome.address) {
+            const address = outcome.address
+            options.onParallelTaskReady?.(address, error => {
+              reportScopeError(getRuntimeTaskChatScopeKey(address), error)
+            })
+          }
+        }
         if (addresses[0]) {
           options.onParallelTasksReady?.(addresses)
           launchBatch?.reconcile?.(addresses[0])
