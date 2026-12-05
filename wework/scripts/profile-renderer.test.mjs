@@ -2,7 +2,12 @@
 import { runInNewContext } from 'node:vm'
 import { expect, test } from 'vitest'
 import { formatRendererThreadTiming, installTurnUpdateProbe } from './profile-renderer.mjs'
-import { concurrentPercent, parseCpuCounters, peakTenSecondCpu } from './profile-renderer-cpu.mjs'
+import {
+  concurrentPercent,
+  parseCpuCounters,
+  peakTenSecondCpu,
+  peakTenSecondCpuWindow,
+} from './profile-renderer-cpu.mjs'
 import {
   formatIdleGcTrace,
   readRendererCatalogActivity,
@@ -237,6 +242,7 @@ test('separates executor CPU from multiple renderers regardless of ps row order'
     seconds: 3.5,
     userSeconds: 2.5,
     systemSeconds: 1,
+    rendererSecondsByPid: { 10: 1.5, 20: 2 },
     executorSeconds: 60.25,
   })
   expect(() => parseCpuCounters(rows.slice(1).join('\n'), [10, 20], 30)).toThrow(
@@ -261,14 +267,14 @@ test('measures executor concurrency against the same windows as the renderer', (
 })
 
 test('uses full ten-second windows to measure the concurrent CPU peak', () => {
-  expect(
-    peakTenSecondCpu([
-      { time: 0, seconds: 10 },
-      { time: 5_000, seconds: 12.5 },
-      { time: 10_000, seconds: 13 },
-      { time: 15_000, seconds: 17.5 },
-    ])
-  ).toBe(50)
+  const samples = [
+    { time: 0, seconds: 10 },
+    { time: 5_000, seconds: 12.5 },
+    { time: 10_000, seconds: 13 },
+    { time: 15_000, seconds: 17.5 },
+  ]
+  expect(peakTenSecondCpu(samples)).toBe(50)
+  expect(peakTenSecondCpuWindow(samples)).toEqual({ startIndex: 1, endIndex: 3, percent: 50 })
   expect(() => peakTenSecondCpu([{ time: 0, seconds: 10 }])).toThrow('ten-second CPU window')
 })
 

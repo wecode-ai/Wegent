@@ -42,7 +42,12 @@ import {
 } from './renderer-profile-diagnostics.mjs'
 
 import { measureBoundRefresh, seedIssueHistory } from './profile-renderer-bound-refresh.mjs'
-import { concurrentPercent, cpuPercent, cpuSnapshot } from './profile-renderer-cpu.mjs'
+import {
+  concurrentPercent,
+  cpuPercent,
+  cpuSnapshot,
+  peakTenSecondCpuWindow,
+} from './profile-renderer-cpu.mjs'
 import {
   executorHistoryHandle,
   measureDeferredPluginSync,
@@ -545,7 +550,7 @@ async function measureConcurrentTasks({
   }
   for (const piece of foregroundCpuSamplePieces) {
     assert.ok(await streamMilestones.get(piece).promise, `Foreground stream missed piece ${piece}`)
-    foregroundSamples.push(await sampleCpu())
+    foregroundSamples.push({ ...(await sampleCpu()), streamPiece: piece })
   }
   await observeForegroundText('Streaming item 45')
   foregroundSamples.push(await sampleCpu())
@@ -952,8 +957,13 @@ export function createDesktopScenario({
         assert.ok(!exceptionDetails, result.description ?? 'Renderer evaluation failed')
         return result.value
       }
-      const mark = phase =>
-        capture && evaluate(`performance.mark(${JSON.stringify(`wework-profile:${phase}`)})`)
+      const markerHostTimes = {}
+      const mark = async phase => {
+        if (!capture) return
+        const before = performance.now()
+        await evaluate(`performance.mark(${JSON.stringify(`wework-profile:${phase}`)})`)
+        markerHostTimes[phase] = { before, after: performance.now() }
+      }
       const windowState = () =>
         evaluate(`(async () => ({
           activity: await window.weworkElectronLifecycle.getWorkbenchActivity(),
@@ -974,6 +984,7 @@ export function createDesktopScenario({
         threadTiming ? 'renderer-performance-timing.json' : 'renderer-performance.json'
       )
       let concurrentCpuEvidence = null
+      let foregroundPeakCpuWindow = null
       const finishRecording = () =>
         stopPerformanceRecording(
           client,
@@ -984,6 +995,9 @@ export function createDesktopScenario({
             ? (trace, profile) => ({
                 ...formatRendererThreadTiming(trace, pids, profile, rendererOrigin),
                 concurrentCpuSamples: concurrentCpuEvidence,
+                foregroundPeakCpuWindow,
+                markerHostTimesMonotonicMs: markerHostTimes,
+                rendererPids: pids,
               })
             : undefined
         )
@@ -1279,6 +1293,7 @@ export function createDesktopScenario({
             measuredReasoningTasks.size * measuredToolPieces.length * measuredReasoningPieces
         )
         const concurrentCpuPercent = concurrentPercent(concurrentCpuSamples)
+        foregroundPeakCpuWindow = peakTenSecondCpuWindow(concurrentCpuSamples.foreground)
         const executorConcurrentCpuPercent = concurrentPercent(
           concurrentCpuSamples,
           'executorSeconds'
@@ -1324,6 +1339,7 @@ export function createDesktopScenario({
           concurrentCpuPercent,
           executorConcurrentCpuPercent,
           concurrentCpuSamples,
+          foregroundPeakCpuWindow,
           foregroundRendererMetrics,
           pendingRendererMetrics,
           turnUpdates,

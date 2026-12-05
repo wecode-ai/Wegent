@@ -7,7 +7,7 @@ const run = promisify(execFile)
 export function parseCpuCounters(stdout, rendererPids, executorPid) {
   const remaining = new Set([...rendererPids, executorPid])
   assert.equal(remaining.size, rendererPids.length + 1, 'Measured PIDs must be distinct')
-  const renderer = { seconds: 0, userSeconds: 0, systemSeconds: 0 }
+  const renderer = { seconds: 0, userSeconds: 0, systemSeconds: 0, rendererSecondsByPid: {} }
   let executorSeconds
   for (const row of stdout.trim().split('\n')) {
     const [pidText, ...counters] = row.trim().split(/\s+/)
@@ -23,6 +23,7 @@ export function parseCpuCounters(stdout, rendererPids, executorPid) {
     if (pid === executorPid) {
       executorSeconds = seconds
     } else {
+      renderer.rendererSecondsByPid[pid] = seconds
       renderer.seconds += seconds
       renderer.userSeconds += userSeconds
       renderer.systemSeconds += systemSeconds
@@ -47,16 +48,21 @@ export function cpuPercent(before, after, counter = 'seconds') {
   return ((after[counter] - before[counter]) * 100_000) / (after.time - before.time)
 }
 
-export function peakTenSecondCpu(samples, counter = 'seconds') {
+export function peakTenSecondCpuWindow(samples, counter = 'seconds') {
   let peak
-  let end = 1
-  for (const start of samples) {
-    while (end < samples.length && samples[end].time - start.time < 10_000) end++
-    if (end === samples.length) break
-    peak = Math.max(peak ?? 0, cpuPercent(start, samples[end], counter))
+  let endIndex = 1
+  for (const [startIndex, start] of samples.entries()) {
+    while (endIndex < samples.length && samples[endIndex].time - start.time < 10_000) endIndex++
+    if (endIndex === samples.length) break
+    const percent = cpuPercent(start, samples[endIndex], counter)
+    if (!peak || percent > peak.percent) peak = { startIndex, endIndex, percent }
   }
-  assert.notEqual(peak, undefined, 'Concurrent phase did not yield a ten-second CPU window')
+  assert.ok(peak, 'Concurrent phase did not yield a ten-second CPU window')
   return peak
+}
+
+export function peakTenSecondCpu(samples, counter = 'seconds') {
+  return peakTenSecondCpuWindow(samples, counter).percent
 }
 
 export function concurrentPercent({ foreground, pending }, counter = 'seconds') {
