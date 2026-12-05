@@ -239,7 +239,8 @@ impl RuntimeWorkRpcHandler {
         } else {
             None
         };
-        // Finish durable admission and release its guards before entering the scheduler.
+        // Release the queue and lifecycle guards before entering the scheduler.
+        // The local delegation caller retains its processing guard through the outcome write.
         let (row, replayed) = self
             .with_current_delegation_command(actor, caller_command, later_message, || {
                 store.continue_stand_in_role_request(
@@ -252,26 +253,21 @@ impl RuntimeWorkRpcHandler {
             })
             .await?;
         if let Some(payload) = prepared.filter(|_| !replayed) {
-            match self
+            let result = self
                 .send_prepared_role_attempt(&row["intent"], payload, next)
-                .await
-            {
-                Ok(_) => store
-                    .record_stand_in_role_task_address(id, user, next, &self.device_id)
-                    .map_err(settings_error)?,
-                Err(error) => {
-                    store
-                        .record_stand_in_role_route_failure(
-                            id,
-                            user,
-                            next,
-                            &error.code,
-                            retryable_role_dispatch(&error.code),
-                        )
-                        .map_err(settings_error)?;
-                    return Err(error);
-                }
-            }
+                .await;
+            self.record_local_role_attempt_outcome(
+                store,
+                id,
+                user,
+                next,
+                &row["intent"],
+                result
+                    .as_ref()
+                    .map(|_| ())
+                    .map_err(|error| error.code.as_str()),
+            )?;
+            result?;
         }
         Ok(self.role_submission_response(user, id, &row, replayed))
     }

@@ -276,7 +276,7 @@ impl RuntimeWorkRpcHandler {
         }
         let gate = self.task_send_gate(&format!("stand-in-processing:{}", identity.user));
         let creates_branch = name == "delegate_role_task";
-        let _guard = if creates_branch {
+        let mut guard = if creates_branch {
             Some(gate.lock().await)
         } else {
             None
@@ -464,29 +464,16 @@ impl RuntimeWorkRpcHandler {
                     intent,
                     settings_version: &settings["version"],
                     processing: &gate,
-                    guard: _guard.ok_or_else(denied)?,
+                    guard: &mut guard,
                 },
             )
             .await;
-        match &result {
-            Ok(result) if result["accepted"] == true => {
-                store.record_stand_in_role_task_address(&id, identity.user, 0, &self.device_id)
-            }
-            outcome => {
-                let code = match outcome {
-                    Err(error) => &error.code,
-                    Ok(result) => result["code"].as_str().unwrap_or("dispatch_rejected"),
-                };
-                store.record_stand_in_role_route_failure(
-                    &id,
-                    identity.user,
-                    0,
-                    code,
-                    retryable_role_dispatch(code),
-                )
-            }
-        }
-        .map_err(super::stand_in::settings_error)?;
+        let outcome = match &result {
+            Ok(result) if result["accepted"] == true => Ok(()),
+            Ok(result) => Err(result["code"].as_str().unwrap_or("dispatch_rejected")),
+            Err(error) => Err(error.code.as_str()),
+        };
+        self.record_local_role_attempt_outcome(&store, &id, identity.user, 0, intent, outcome)?;
         result
     }
 

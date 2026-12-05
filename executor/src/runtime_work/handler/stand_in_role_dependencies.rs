@@ -23,12 +23,12 @@ pub(super) struct PreparedRoleAttempt<'a> {
     pub delegation: Value,
 }
 
-pub(super) struct RoleAttemptAdmission<'a> {
+pub(super) struct RoleAttemptAdmission<'a, 'guard> {
     pub(super) store: &'a LocalTaskStore,
     pub(super) intent: &'a Value,
     pub(super) settings_version: &'a Value,
     pub(super) processing: &'a tokio::sync::Mutex<()>,
-    pub(super) guard: tokio::sync::MutexGuard<'a, ()>,
+    pub(super) guard: &'guard mut Option<tokio::sync::MutexGuard<'a, ()>>,
 }
 
 impl RoleAttemptInput<'_> {
@@ -69,7 +69,7 @@ impl PreparedRoleAttempt<'_> {
         role: &Value,
         owner_request: Option<&RuntimeTaskLink>,
         authority: AssistantPermissionAuthority,
-        admission: RoleAttemptAdmission<'_>,
+        admission: RoleAttemptAdmission<'_, '_>,
     ) -> Result<Value, AppIpcError> {
         let RoleAttemptAdmission {
             store,
@@ -78,34 +78,43 @@ impl PreparedRoleAttempt<'_> {
             processing,
             guard,
         } = admission;
+        guard.as_ref().ok_or_else(denied)?;
         let user = self.delegation["userId"].as_i64().ok_or_else(denied)?;
         let attempt = self.delegation["attempt"].as_u64().unwrap_or(0);
         let continuing = attempt > 0
             && (self.args["followupRequestId"].is_string()
                 || handler.local_task_link(id).is_some());
-        let (authority, _guard) = if user > 0
+        let authority = if user > 0
             && !continuing
             && self.args["execution"].get("projectSpace").is_none()
             && matches!(authority, AssistantPermissionAuthority::LocalRoleGrant)
         {
             let connection = handler.require_runtime_connection()?;
-            drop(guard);
-            let grant = handler
-                .assistant_creation_permissions(Some(user), role, authority)
-                .await;
-            let actor = required_source_actor(handler, intent, user)?;
-            if grant.is_ok() && supports_issue_role_delegation(&actor.runtime_handle["origin"]) {
-                let settings = store
-                    .read_personal_stand_in(user, &handler.device_id)
-                    .map_err(settings_error)?;
-                if settings["version"] != *settings_version {
-                    return Err(role_settings_changed());
+            // The account lookup can call through the current Executor. Release
+            // processing for it, then restore the caller's guard before adjudicating
+            // the outcome or updating the durable attempt.
+            drop(guard.take());
+            let lookup = async {
+                let grant = handler
+                    .assistant_creation_permissions(Some(user), role, authority)
+                    .await;
+                let actor = required_source_actor(handler, intent, user)?;
+                if grant.is_ok() && supports_issue_role_delegation(&actor.runtime_handle["origin"])
+                {
+                    let settings = store
+                        .read_personal_stand_in(user, &handler.device_id)
+                        .map_err(settings_error)?;
+                    if settings["version"] != *settings_version {
+                        return Err(role_settings_changed());
+                    }
+                    handler
+                        .validate_issue_delegation_context(store, &actor, &settings, user)
+                        .await?;
                 }
-                handler
-                    .validate_issue_delegation_context(store, &actor, &settings, user)
-                    .await?;
+                Ok::<_, AppIpcError>((actor, grant))
             }
-            let guard = processing.lock().await;
+            .await;
+            *guard = Some(processing.lock().await);
             let row = store
                 .matching_stand_in_role_request(id, user, intent, Some(false))
                 .map_err(settings_error)?
@@ -117,6 +126,7 @@ impl PreparedRoleAttempt<'_> {
             if handler.backend_connection_snapshot()?.as_ref() != Some(&connection) {
                 return Err(denied());
             }
+            let (actor, grant) = lookup?;
             let current_actor = required_source_actor(handler, intent, user)?;
             let settings = store
                 .read_personal_stand_in(user, &handler.device_id)
@@ -146,9 +156,9 @@ impl PreparedRoleAttempt<'_> {
             } else {
                 None
             };
-            (AssistantPermissionAuthority::Resolved(grant), guard)
+            AssistantPermissionAuthority::Resolved(grant)
         } else {
-            (authority, guard)
+            authority
         };
         handler
             .start_delegated_task(
@@ -186,6 +196,39 @@ fn required_source_actor(
 }
 
 impl RuntimeWorkRpcHandler {
+    pub(super) fn record_local_role_attempt_outcome(
+        &self,
+        store: &LocalTaskStore,
+        id: &str,
+        user: i64,
+        attempt: u64,
+        intent: &Value,
+        outcome: Result<(), &str>,
+    ) -> Result<(), AppIpcError> {
+        if let Err(code) = outcome {
+            // An attempt may have changed while account permissions were read.
+            if store
+                .matching_stand_in_role_request(id, user, intent, Some(false))
+                .map_err(settings_error)?
+                .is_some_and(|row| row["attempt"].as_u64().unwrap_or(0) == attempt)
+            {
+                store
+                    .record_stand_in_role_route_failure(
+                        id,
+                        user,
+                        attempt,
+                        code,
+                        retryable_role_dispatch(code),
+                    )
+                    .map_err(settings_error)?;
+            }
+            return Ok(());
+        }
+        store
+            .record_stand_in_role_task_address(id, user, attempt, &self.device_id)
+            .map_err(settings_error)
+    }
+
     pub(super) fn role_attempt_is_admitted(
         &self,
         link: &RuntimeTaskLink,
@@ -315,7 +358,7 @@ impl RuntimeWorkRpcHandler {
         let user = request["userId"].as_i64().ok_or_else(denied)?;
         let attempt = request["attempt"].as_u64().unwrap_or(0);
         let gate = self.task_send_gate(&format!("stand-in-processing:{user}"));
-        let _guard = gate.lock().await;
+        let mut guard = Some(gate.lock().await);
         let request = store
             .stand_in_role_request(id, user)
             .map_err(settings_error)?
@@ -382,7 +425,7 @@ impl RuntimeWorkRpcHandler {
         if !intent["sourceRoute"].is_null() {
             return Ok(());
         }
-        match self
+        let result = self
             .start_local_role_request(
                 id,
                 &request,
@@ -394,21 +437,21 @@ impl RuntimeWorkRpcHandler {
                     intent,
                     settings_version: &settings["version"],
                     processing: &gate,
-                    guard: _guard,
+                    guard: &mut guard,
                 },
             )
-            .await
-        {
-            Ok(()) => store.record_stand_in_role_task_address(id, user, attempt, &self.device_id),
-            Err(error) => store.record_stand_in_role_route_failure(
-                id,
-                user,
-                attempt,
-                &error.code,
-                retryable_role_dispatch(&error.code),
-            ),
-        }
-        .map_err(settings_error)
+            .await;
+        self.record_local_role_attempt_outcome(
+            store,
+            id,
+            user,
+            attempt,
+            intent,
+            result
+                .as_ref()
+                .copied()
+                .map_err(|error| error.code.as_str()),
+        )
     }
 
     async fn start_local_role_request(
@@ -418,7 +461,7 @@ impl RuntimeWorkRpcHandler {
         actor: &RuntimeTaskLink,
         settings: &Value,
         evidence: &Value,
-        admission: RoleAttemptAdmission<'_>,
+        admission: RoleAttemptAdmission<'_, '_>,
     ) -> Result<(), AppIpcError> {
         let intent = &request["intent"];
         let user = request["userId"].as_i64().ok_or_else(denied)?;

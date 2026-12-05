@@ -146,7 +146,7 @@ impl RuntimeWorkRpcHandler {
             return Err(denied());
         }
         let gate = self.task_send_gate(&format!("stand-in-processing:{user}"));
-        let _guard = gate.lock().await;
+        let mut guard = Some(gate.lock().await);
         if self.backend_connection_snapshot()?.as_ref() != Some(&connection) {
             return Err(denied());
         }
@@ -240,7 +240,7 @@ impl RuntimeWorkRpcHandler {
                     intent,
                     settings_version: &settings["version"],
                     processing: &gate,
-                    guard: _guard,
+                    guard: &mut guard,
                 },
             )
             .await?;
