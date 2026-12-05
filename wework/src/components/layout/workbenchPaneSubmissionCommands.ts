@@ -9,7 +9,7 @@ import {
   enqueueSequenceFollower,
   readSequenceAdmission,
 } from '@/features/workbench/runtimeMessageSequenceAdmission'
-import { getRuntimeConversationQueuedMessages } from '@/features/workbench/runtimeConversationCache'
+import { hasWaitingSequenceFollowers } from '@/features/workbench/runtimeConversationCache'
 import { getRuntimeConversationQueueController } from '@/features/workbench/runtimeConversationQueueController'
 import { runtimeTaskLifecycleTransitionChanged } from '@/features/workbench/runtimeTaskLifecycle'
 
@@ -722,12 +722,12 @@ export function createPaneSubmissionCommands(sessionOwner: PaneCommandContext) {
 
     resetAttachments()
     clearSubmittedInput()
-    const hasLocalMessages =
+    const followsSequence =
       currentRuntimeTask &&
       !options.interruptWhenBusy &&
       !options.guideWhenBusy &&
-      getRuntimeConversationQueuedMessages(currentRuntimeTask).length > 0
-    if (paneIsBusy || hasLocalMessages) {
+      hasWaitingSequenceFollowers(currentRuntimeTask)
+    if (paneIsBusy || followsSequence) {
       if (options.interruptWhenBusy) {
         const sent = await interruptAndSendQueuedMessage(queuedMessage)
         if (!sent) {
@@ -738,7 +738,10 @@ export function createPaneSubmissionCommands(sessionOwner: PaneCommandContext) {
         }
         return sent
       }
-      setQueuedMessages(messages => [...messages, queuedMessage])
+      setQueuedMessages(messages => [
+        ...messages,
+        followsSequence ? { ...queuedMessage, sequenceFollower: true } : queuedMessage,
+      ])
       clearCodeCommentsAfterCommit('send_success', codeCommentContexts)
       if (options.guideWhenBusy) {
         await sendQueuedMessageAsGuidance(queuedMessage)

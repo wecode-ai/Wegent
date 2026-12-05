@@ -2,8 +2,10 @@ import { afterEach, expect, test, vi } from 'vitest'
 import type { RuntimeTaskAddress } from '@/types/api'
 import type { RuntimePaneQueuedMessage } from '@/types/workbench'
 import {
+  cacheRuntimeConversationQueuePaused,
   clearRuntimeConversationCacheForTests,
   getRuntimeConversationQueuedMessages,
+  hasWaitingSequenceFollowers,
 } from './runtimeConversationCache'
 import {
   admitSequence,
@@ -57,7 +59,17 @@ test('admits later sends during preparation and releases them in order after cre
   expect(getRuntimeConversationQueuedMessages(task)).toEqual([])
 
   receipt.resolve(task)
-  await vi.waitFor(() => expect(getRuntimeConversationQueuedMessages(task)).toEqual([early, late]))
+  await vi.waitFor(() =>
+    expect(getRuntimeConversationQueuedMessages(task)).toEqual([
+      { ...early, sequenceFollower: true },
+      { ...late, sequenceFollower: true },
+    ])
+  )
+  expect(hasWaitingSequenceFollowers(task)).toBe(true)
+  cacheRuntimeConversationQueuePaused(task, true)
+  expect(hasWaitingSequenceFollowers(task)).toBe(false)
+  cacheRuntimeConversationQueuePaused(task, false)
+  expect(hasWaitingSequenceFollowers(task)).toBe(true)
   expect(readSequenceAdmissionMessages(owner, blank)).toEqual([])
   expect(readSequenceAdmissionMessages(owner, taskScope)).toEqual([])
 })
@@ -94,7 +106,11 @@ test('keeps accepted local messages and their identities when preparation fails'
   expect(getRuntimeConversationQueuedMessages(task)).toEqual([])
 
   readSequenceAdmission(owner, scope)?.retry()
-  await vi.waitFor(() => expect(getRuntimeConversationQueuedMessages(task)).toEqual([follower]))
+  await vi.waitFor(() =>
+    expect(getRuntimeConversationQueuedMessages(task)).toEqual([
+      { ...follower, sequenceFollower: true },
+    ])
+  )
   expect(readSequenceAdmissionMessages(owner, scope)).toEqual([])
   expect(send).toHaveBeenCalledTimes(2)
 })

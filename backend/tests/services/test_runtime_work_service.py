@@ -3312,7 +3312,9 @@ def test_runtime_create_preserves_inline_attachments_from_both_sources(monkeypat
         )
 
     monkeypatch.setattr(
-        runtime_work_service, "_build_runtime_execution_request", build_execution_request
+        runtime_work_service,
+        "_build_runtime_execution_request",
+        build_execution_request,
     )
     compiled = runtime_work_service._compile_runtime_task_create(
         db=Mock(),

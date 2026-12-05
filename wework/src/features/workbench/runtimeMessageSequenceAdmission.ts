@@ -144,7 +144,10 @@ export function admitSequence(
           const releaseQueue = admission.retainQueue?.(address)
           cacheRuntimeConversationQueuedMessages(address, [
             ...getRuntimeConversationQueuedMessages(address),
-            ...admission.followers.values(),
+            ...Array.from(admission.followers.values(), message => ({
+              ...message,
+              sequenceFollower: true,
+            })),
           ])
           releaseQueue?.()
         }
