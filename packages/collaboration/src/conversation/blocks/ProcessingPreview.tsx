@@ -1,5 +1,5 @@
 import { ChevronDown, FileText, Pencil, Search, SquareTerminal, Wrench } from 'lucide-react'
-import type { ReactNode, TransitionEvent } from 'react'
+import type { ReactElement, ReactNode, TransitionEvent } from 'react'
 import { memo, useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { CompositedSpinner } from '../../issue-detail/CompositedSpinner'
 import { Button as ControlButton } from '../../markdown/Button'
@@ -184,6 +184,40 @@ export function LiveProcessingPreview({
     return () => cancelAnimationFrame(frame)
   }, [rows.length, showThinking, hasExpandedDetail])
 
+  const renderBlock = useMemo(() => {
+    const elements = new WeakMap<ProcessingBlock, ReactElement>()
+    return (
+      block: ProcessingBlock,
+      fileEditDurations?: FileEditDurationsByBlock,
+    ) => {
+      const cached = elements.get(block)
+      if (cached) return cached
+      const element = (
+        <LiveProcessingPreviewRow
+          key={block.id}
+          block={block}
+          onOpenWorkspaceFile={onOpenWorkspaceFile}
+          fileEditDurations={fileEditDurations}
+          onExpandedChange={updateExpandedRow}
+          stateKey={
+            detailStateScopeKey
+              ? getProcessingDetailStateKey(detailStateScopeKey, block.id)
+              : undefined
+          }
+          onOpenSubagent={onOpenSubagent}
+        />
+      )
+      // Historical tools retain their block identity when another tool streams.
+      if (block.type !== 'file_changes') elements.set(block, element)
+      return element
+    }
+  }, [
+    onOpenWorkspaceFile,
+    detailStateScopeKey,
+    updateExpandedRow,
+    onOpenSubagent,
+  ])
+
   // Reasoning deltas update the footer without reconciling the tool history.
   const toolRows = useMemo(
     () =>
@@ -197,29 +231,13 @@ export function LiveProcessingPreview({
             />
           </div>
         ) : (
-          <LiveProcessingPreviewRow
-            key={row.id}
-            block={row.block}
-            onOpenWorkspaceFile={onOpenWorkspaceFile}
-            fileEditDurations={row.block.type === 'file_changes' ? fileEditDurations : undefined}
-            onExpandedChange={updateExpandedRow}
-            stateKey={
-              detailStateScopeKey
-                ? getProcessingDetailStateKey(detailStateScopeKey, row.id)
-                : undefined
-            }
-            onOpenSubagent={onOpenSubagent}
-          />
-        )
+          renderBlock(
+            row.block,
+            row.block.type === 'file_changes' ? fileEditDurations : undefined,
+          )
+        ),
       ),
-    [
-      rows,
-      onOpenWorkspaceFile,
-      fileEditDurations,
-      detailStateScopeKey,
-      updateExpandedRow,
-      onOpenSubagent,
-    ]
+    [rows, renderBlock, fileEditDurations, onOpenWorkspaceFile],
   )
 
   return (

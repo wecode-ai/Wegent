@@ -91,8 +91,10 @@ const limits = {
   executorTenTaskCpuPercent: 10,
   boundRefreshSqliteVmSteps: 1024,
   boundRefreshBatchSqliteVmSteps: 12_288,
-  boundRefreshSqliteStatements: 6,
-  boundRefreshTaskStoreSqliteStatements: 15,
+  boundRefreshSqliteStatements: 2,
+  boundRefreshTaskStoreSqliteStatements: 6,
+  // The original refresh executes 14,774 VM steps on the same board and binding fixture.
+  boundRefreshTaskStoreSqliteVmSteps: 2_954,
   maxTurnUpdateLongTaskMs: 100,
   peakObservedJsHeapBytes: 200_000_000,
 }
@@ -945,6 +947,8 @@ export function createDesktopScenario({
             0,
             'The ordinary task inventory must not execute statements on the local Issue store'
           )
+          assert.equal(pluginSync.taskStoreSqliteStatements.vmSteps, 0)
+          assert.equal(taskList.taskStoreSqliteStatements.vmSteps, 0)
           assert.ok(
             pluginSync.cpuMs < pluginSyncExecutorCpuBudgetMs,
             `Executor deferred plugin sync exceeded CPU budget: ${pluginSync.cpuMs} ms (limit ${pluginSyncExecutorCpuBudgetMs} ms)`
@@ -1346,6 +1350,9 @@ export function createDesktopScenario({
           boundRefreshTaskStoreSqliteStatements: Math.max(
             ...boundRefresh.refreshes.map(refresh => refresh.taskStoreSqliteStatements)
           ),
+          boundRefreshTaskStoreSqliteVmSteps: Math.max(
+            ...boundRefresh.refreshes.map(refresh => refresh.taskStoreSqliteVmSteps)
+          ),
           executorIdleCpuPercent: cpuPercent(idleStart, idleEnd, 'executorSeconds'),
           executorSingleTaskCpuPercent: cpuPercent(start, end, 'executorSeconds'),
           executorTenTaskCpuPercent: Math.max(...Object.values(executorConcurrentCpuPercent)),
@@ -1362,7 +1369,8 @@ export function createDesktopScenario({
         const exceededLimits = Object.entries(limits)
           .filter(([metric, limit]) =>
             metric === 'boundRefreshSqliteStatements' ||
-            metric === 'boundRefreshTaskStoreSqliteStatements'
+            metric === 'boundRefreshTaskStoreSqliteStatements' ||
+            metric === 'boundRefreshTaskStoreSqliteVmSteps'
               ? !(measurements[metric] <= limit)
               : !(measurements[metric] < limit)
           )

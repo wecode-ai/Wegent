@@ -3,9 +3,11 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use serde_json::Value;
-use std::{future::Future, pin::Pin};
+use std::{collections::HashSet, future::Future, pin::Pin};
 
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+
+pub type BoundTaskStatus = (String, &'static str, i64);
 
 pub type TurnObserver = std::sync::Arc<dyn Fn(&crate::emitter::EventEnvelope) + Send + Sync>;
 
@@ -108,8 +110,15 @@ pub trait RuntimeWorkHandler: Send + Sync {
         })
     }
 
-    fn reconcile_bound_task_statuses<'a>(&'a self) -> BoxFuture<'a, ()> {
-        Box::pin(async {})
+    fn bound_task_status_device_id(&self) -> Option<&str> {
+        None
+    }
+
+    fn observe_bound_task_statuses<'a>(
+        &'a self,
+        _bound_ids: &'a HashSet<String>,
+    ) -> BoxFuture<'a, Vec<BoundTaskStatus>> {
+        Box::pin(async { Vec::new() })
     }
 
     fn handle_codex_app_server_rpc<'a>(

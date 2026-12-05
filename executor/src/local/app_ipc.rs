@@ -63,8 +63,8 @@ use crate::{
         execute_workspace_file_command_with_input, is_workspace_file_command,
     },
     logging::{
-        format_executor_log, reserve_executor_stdout_for_protocol, write_executor_error_line,
-        write_executor_log_line,
+        format_executor_log, log_executor_event, reserve_executor_stdout_for_protocol,
+        write_executor_error_line, write_executor_log_line,
     },
     runtime_work::{RuntimeWorkRpcHandler, CONTEXT_COMPACTION_ACTION_BUDGET_SECONDS},
     task_runtime::{
@@ -519,14 +519,15 @@ impl AppIpcServer {
         {
             return dispatch.await;
         }
-        let (result, statements) =
+        let (result, work) =
             profile_sqlite_request(request_id.unwrap_or_default().to_owned(), dispatch).await;
-        crate::logging::log_executor_event(
+        log_executor_event(
             "app IPC local Issue SQLite profile",
             &[
                 ("request_id", request_id.unwrap_or_default().to_owned()),
                 ("method", method.to_owned()),
-                ("sqlite_statements", statements.to_string()),
+                ("sqlite_statements", work.statements.to_string()),
+                ("sqlite_vm_steps", work.vm_steps.to_string()),
             ],
         );
         result
@@ -1028,23 +1029,21 @@ impl AppIpcServer {
             || method.starts_with("chat_agents.")
             || method.starts_with("executions.")
         {
-            let should_reconcile_before = method == "todos.list";
+            let path = LocalTaskStore::default_path();
+            let should_reconcile_before = method == "todos.list" && path.exists();
             let should_reconcile_after = matches!(method, "todos.bind" | "projects.bind_task");
-            if should_reconcile_before {
-                if let Some(handler) = &self.runtime_work_handler {
-                    handler.reconcile_bound_task_statuses().await;
-                }
-            }
             let store = self
                 .task_store_pool
-                .open(&LocalTaskStore::default_path())
+                .open(&path)
                 .map_err(task_runtime_error)?;
+            if should_reconcile_before {
+                self.reconcile_bound_task_statuses(&store).await;
+            }
+            let store_for_reconciliation = should_reconcile_after.then(|| store.clone());
             let runtime = TaskRuntime::new(store).map_err(task_runtime_error)?;
             let result = handle_task_runtime_request(&runtime, method, params).await?;
-            if should_reconcile_after {
-                if let Some(handler) = &self.runtime_work_handler {
-                    handler.reconcile_bound_task_statuses().await;
-                }
+            if let Some(store) = store_for_reconciliation {
+                self.reconcile_bound_task_statuses(&store).await;
             }
             return Ok(result);
         }
@@ -2234,6 +2233,46 @@ fn app_ipc_event_data(message: &Value) -> Option<&Value> {
     message
         .get("payload")
         .and_then(|payload| payload.get("data"))
+}
+
+impl AppIpcServer {
+    async fn reconcile_bound_task_statuses(&self, store: &LocalTaskStore) {
+        let Some(handler) = &self.runtime_work_handler else {
+            return;
+        };
+        let Some(device_id) = handler.bound_task_status_device_id() else {
+            return;
+        };
+        let bound_ids = match store.bound_runtime_task_ids(device_id) {
+            Ok(ids) => ids,
+            Err(error) => {
+                log_executor_event(
+                    "runtime task Issue status reconciliation unavailable",
+                    &[("error", error.to_string())],
+                );
+                return;
+            }
+        };
+        if bound_ids.is_empty() {
+            return;
+        }
+        let observations = handler.observe_bound_task_statuses(&bound_ids).await;
+        let observations = observations
+            .iter()
+            .map(|(id, status, at)| (id.as_str(), *status, *at))
+            .collect::<Vec<_>>();
+        match store.project_bound_task_statuses(device_id, &observations) {
+            Ok(0) => {}
+            Ok(changed) => log_executor_event(
+                "runtime task Issue statuses reconciled",
+                &[("changed", changed.to_string())],
+            ),
+            Err(error) => log_executor_event(
+                "runtime task Issue status reconciliation failed",
+                &[("error", error.to_string())],
+            ),
+        }
+    }
 }
 
 async fn handle_task_runtime_request(

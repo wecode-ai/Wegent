@@ -223,20 +223,27 @@ pub(super) struct ExecutionProjection {
     completed_at: Option<String>,
 }
 
-fn execution_projection(row: &Row<'_>) -> rusqlite::Result<ExecutionProjection> {
+pub(super) fn execution_projection(
+    row: &Row<'_>,
+    offset: usize,
+) -> rusqlite::Result<ExecutionProjection> {
     let metadata: Value = row
-        .get::<_, Option<String>>(6)?
+        .get::<_, Option<String>>(offset + 6)?
         .and_then(|value| serde_json::from_str(&value).ok())
         .unwrap_or(Value::Null);
     Ok(ExecutionProjection {
-        id: row.get(0)?,
+        id: row.get(offset)?,
         state: local_execution_display_state(
-            &row.get::<_, String>(1)?,
-            &row.get::<_, String>(2)?,
-            &row.get::<_, String>(3)?,
+            &row.get::<_, String>(offset + 1)?,
+            &row.get::<_, String>(offset + 2)?,
+            &row.get::<_, String>(offset + 3)?,
         ),
-        agent_name: super::record_rows::execution_agent_name(&metadata, row.get(4)?, row.get(5)?),
-        completed_at: row.get(7)?,
+        agent_name: super::record_rows::execution_agent_name(
+            &metadata,
+            row.get(offset + 4)?,
+            row.get(offset + 5)?,
+        ),
+        completed_at: row.get(offset + 7)?,
     })
 }
 
@@ -254,7 +261,7 @@ pub(super) fn latest_execution(
              ORDER BY e.id DESC
              LIMIT 1",
             params![item_id],
-            execution_projection,
+            |row| execution_projection(row, 0),
         )
         .optional()
         .map_err(TaskRuntimeError::from)
@@ -278,35 +285,12 @@ pub(super) fn latest_executions_for_items(
          WHERE e.loop_item_id IN ({placeholders}) ORDER BY e.id DESC"
     ))?;
     let rows = statement.query_map(params_from_iter(item_ids), |row| {
-        Ok((row.get::<_, String>(8)?, execution_projection(row)?))
+        Ok((row.get::<_, String>(8)?, execution_projection(row, 0)?))
     })?;
     let mut executions = HashMap::new();
     for row in rows {
         let (item_id, projection) = row?;
         executions.entry(item_id).or_insert(projection);
-    }
-    Ok(executions)
-}
-
-pub(super) fn latest_executions_for_project(
-    connection: &Connection,
-    project_id: &str,
-) -> Result<HashMap<String, ExecutionProjection>, TaskRuntimeError> {
-    let mut statement = connection.prepare(
-        "SELECT e.id, e.status, e.observed_state, e.sync_state, a.name, a.title, a.metadata, e.completed_at, e.loop_item_id
-         FROM loop_item_executions e
-         JOIN loop_items t ON t.id = e.loop_item_id
-         LEFT JOIN loop_items a ON a.id=e.agent_id AND a.resource_type='chat_agent' AND (a.cloud_project_id=e.cloud_project_id OR EXISTS (SELECT 1 FROM loop_items b WHERE b.resource_type='project_team_binding' AND b.id='project-team:' || json_array(e.cloud_project_id,a.id)))
-         WHERE t.cloud_project_id = ?1 AND t.resource_type = 'task'
-         ORDER BY e.id DESC",
-    )?;
-    let rows = statement.query_map(params![project_id], |row| {
-        Ok((row.get::<_, String>(8)?, execution_projection(row)?))
-    })?;
-    let mut executions = HashMap::new();
-    for row in rows {
-        let (item_id, pair) = row?;
-        executions.entry(item_id).or_insert(pair);
     }
     Ok(executions)
 }

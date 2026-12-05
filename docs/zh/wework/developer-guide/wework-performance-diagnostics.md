@@ -76,11 +76,11 @@ Cargo target 按组件和 worktree 隔离，编译缓存通过 sccache 共享。
 
 `node wework/scripts/profile-renderer.mjs --check` 记录空闲、单任务和十任务并发场景的进程 CPU。Renderer 上限分别为 1.5%、7.5%、10%，同场景 Executor 上限分别为 1.5%、5%、10%。
 
-绑定 Issue 刷新的状态投影最多执行 6 条 SQLite 语句。门禁按 RPC 请求 ID 统计整次刷新在 Executor 本地 Issue 存储执行的语句，合计最多 15 条，覆盖存储就绪检查、状态投影和列表查询。事务控制语句不计入。Codex 子进程使用的数据库独立于这个计数。
+绑定 Issue 刷新的状态投影最多执行 2 条 SQLite 语句。门禁按 RPC 请求 ID 测量整次刷新，覆盖存储就绪检查、状态投影和看板查询。原实现针对 2,633 条 Issue 和 12 个已绑定任务的同一负载执行 30 条语句、14,774 条 SQLite 虚拟机指令。门禁上限分别为 6 条语句和 2,954 条指令。SQLite 通过完成语句的虚拟机计数报告实际执行的指令，事务控制语句和 Codex 子进程的数据库不计入。
 
 `node wework/scripts/profile-renderer.mjs --check --executor-only` 使用已构建的桌面应用和 Executor 运行隔离的性能场景。可用 `WEWORK_E2E_APP_BIN`、`WEWORK_E2E_EXECUTOR_BIN` 和 `WEWORK_E2E_CODEX_BIN` 指定二进制，在同一台机器上对比两个 Executor 版本。
 
-场景保留 156 个有历史记录的会话，并在真实 Codex 回合运行期间发出 48 次内置插件同步请求。每次都必须返回 `deferred`，这批请求的 Executor 进程 CPU 时间必须低于 125 毫秒。随后发出 12 次任务列表请求，并验证初始响应超过 1 MiB，覆盖本地 IPC 的 gzip 路径。12 次请求的 Executor 进程 CPU 时间必须低于 195 毫秒。结果分别写入 `executor-plugin-sync-performance.json` 和 `executor-task-list-performance.json`，同时记录 CPU 时间、耗时和每批请求的本地 Issue SQLite 语句数。macOS CI 用同一构建产物分别运行 `--check` 和 `--check --executor-only`，因此 Renderer 门禁继续使用原有的轻量任务列表。
+场景保留 156 个有历史记录的会话，并在真实 Codex 回合运行期间发出 48 次内置插件同步请求。每次都必须返回 `deferred`，这批请求的 Executor 进程 CPU 时间必须低于 125 毫秒。随后发出 12 次任务列表请求，并验证初始响应超过 1 MiB，覆盖本地 IPC 的 gzip 路径。12 次请求的 Executor 进程 CPU 时间必须低于 195 毫秒。结果分别写入 `executor-plugin-sync-performance.json` 和 `executor-task-list-performance.json`，同时记录 CPU 时间、耗时和每批请求的本地 Issue SQLite 语句数及虚拟机指令数。两个 SQLite 指标在这两条路径上均须为零。macOS CI 用同一构建产物分别运行 `--check` 和 `--check --executor-only`，因此 Renderer 门禁继续使用原有的轻量任务列表。
 
 ## Runtime 任务创建诊断
 

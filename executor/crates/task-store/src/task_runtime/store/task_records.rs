@@ -2,37 +2,75 @@ use super::*;
 
 impl LocalTaskStore {
     pub fn list_tasks(&self, project_id: &str) -> Result<Vec<LoopItem>, TaskRuntimeError> {
-        let project = self.get_project(project_id)?;
-        let provider = task_provider(&project)?;
+        self.list_project_tasks(&self.get_project(project_id)?)
+    }
+
+    pub fn list_project_tasks(
+        &self,
+        project: &LoopItem,
+    ) -> Result<Vec<LoopItem>, TaskRuntimeError> {
+        let provider = task_provider(project)?;
         if provider != TaskProviderKind::Local {
             return Err(TaskRuntimeError::UnsupportedProvider(format!(
                 "{provider:?}"
             )));
         }
         let connection = self.connection()?;
-        let mut statement = connection.prepare(
-            "SELECT id, resource_type, project_space, cloud_project_id, parent_id,
-                    public_id, project_key, name, title, description, sequence_number,
-                    next_item_number, status, priority, sort_order, current_delivery_id,
-                    metadata, version, created_at, updated_at, completed_at,
-                    assignee_agent_id, created_by_user_id, assignee_user_id
-             FROM loop_items
-             WHERE resource_type = 'task' AND cloud_project_id = ?1
-               AND deleted_at IS NULL
-             ORDER BY sort_order, updated_at DESC, id",
+        let mut statement = connection.prepare_cached(
+            "SELECT t.id, t.resource_type, t.project_space, t.cloud_project_id, t.parent_id,
+                    t.public_id, t.project_key, t.name, t.title, t.description, t.sequence_number,
+                    t.next_item_number, t.status, t.priority, t.sort_order, t.current_delivery_id,
+                    t.metadata, t.version, t.created_at, t.updated_at, t.completed_at,
+                    t.assignee_agent_id, t.created_by_user_id, t.assignee_user_id,
+                    e.id, e.status, e.observed_state, e.sync_state, a.name, a.title, a.metadata,
+                    e.completed_at,
+                    CASE WHEN CASE WHEN json_valid(t.metadata)
+                                   THEN json_type(t.metadata, '$.runner_binding') END IS NULL THEN
+                        CASE WHEN e.id IS NULL THEN (
+                            SELECT json_group_array(DISTINCT device_id) FROM loop_items
+                            WHERE loop_item_id=t.id AND resource_type='execution' AND device_id!=''
+                        ) ELSE (
+                        SELECT json_group_array(device)
+                        FROM (
+                            SELECT runtime_device_id AS device FROM loop_item_executions
+                            WHERE loop_item_id=t.id AND runtime_device_id!=''
+                            UNION SELECT device_id FROM loop_items
+                            WHERE loop_item_id=t.id AND resource_type='execution' AND device_id!=''
+                        )
+                        ) END
+                    END
+             FROM loop_items t
+             LEFT JOIN loop_item_executions e ON e.id = (
+                 SELECT id FROM loop_item_executions WHERE loop_item_id=t.id ORDER BY id DESC LIMIT 1
+             )
+             LEFT JOIN loop_items a ON a.id=e.agent_id AND a.resource_type='chat_agent'
+                 AND (a.cloud_project_id=e.cloud_project_id OR EXISTS (
+                     SELECT 1 FROM loop_items b WHERE b.resource_type='project_team_binding'
+                       AND b.id='project-team:' || json_array(e.cloud_project_id,a.id)
+                 ))
+             WHERE t.resource_type='task' AND t.cloud_project_id=?1 AND t.deleted_at IS NULL
+             ORDER BY t.sort_order, t.updated_at DESC, t.id",
         )?;
-        let rows = statement.query_map([project_id], projections::map_loop_item_fields)?;
-        let mut items = collect_items(rows)?;
-        drop(statement);
-        crate::task_runtime::runner_history::enrich_tasks(&connection, items.iter_mut())?;
-        let executions = latest_executions_for_project(&connection, project_id)?;
-        Ok(items
-            .into_iter()
-            .map(|item| {
-                let projection = executions.get(&item.id).cloned();
-                attach_execution(item, projection)
-            })
-            .collect())
+        let rows = statement.query_map([&project.id], |row| {
+            let mut item = projections::map_loop_item_fields(row)?;
+            if let Some(devices) = row.get::<_, Option<String>>(32)? {
+                let devices = serde_json::from_str(&devices).map_err(|error| {
+                    rusqlite::Error::FromSqlConversionFailure(
+                        32,
+                        rusqlite::types::Type::Text,
+                        Box::new(error),
+                    )
+                })?;
+                crate::task_runtime::runner_history::apply_devices(&mut item.metadata, devices);
+            }
+            let execution = if row.get::<_, Option<i64>>(24)?.is_some() {
+                Some(projections::execution_projection(row, 24)?)
+            } else {
+                None
+            };
+            Ok(attach_execution(item, execution))
+        })?;
+        collect_items(rows)
     }
 
     pub fn get_task(&self, project_id: &str, task_id: &str) -> Result<LoopItem, TaskRuntimeError> {

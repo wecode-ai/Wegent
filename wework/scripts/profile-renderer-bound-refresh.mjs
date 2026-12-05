@@ -50,17 +50,21 @@ export function summarizeTaskStoreSqlite(contents, requestIds) {
   const profiles = new Map(
     [
       ...contents.matchAll(
-        /app IPC local Issue SQLite profile request_id=(\S+) method=\S+ sqlite_statements=(\d+)/g
+        /app IPC local Issue SQLite profile request_id=(\S+) method=\S+ sqlite_statements=(\d+) sqlite_vm_steps=(\d+)/g
       ),
-    ].map(([, requestId, statements]) => [requestId, Number(statements)])
+    ].map(([, requestId, statements, vmSteps]) => [
+      requestId,
+      { statements: Number(statements), vmSteps: Number(vmSteps) },
+    ])
   )
-  const counts = requestIds.map(requestId => {
-    assert.ok(profiles.has(requestId), `Missing SQLite statement profile for ${requestId}`)
+  const work = requestIds.map(requestId => {
+    assert.ok(profiles.has(requestId), `Missing SQLite profile for ${requestId}`)
     return profiles.get(requestId)
   })
   return {
-    total: counts.reduce((sum, count) => sum + count, 0),
-    maxPerRequest: Math.max(...counts),
+    total: work.reduce((sum, request) => sum + request.statements, 0),
+    maxPerRequest: Math.max(...work.map(request => request.statements)),
+    vmSteps: work.reduce((sum, request) => sum + request.vmSteps, 0),
   }
 }
 
@@ -74,7 +78,9 @@ export async function measureBoundRefresh(rpc, projectId, taskIds, issueIds, exe
     'Refresh did not return the running bound Issues'
   )
   const events = await text(createReadStream(executorLog, { start }))
-  const taskStoreSqliteStatements = summarizeTaskStoreSqlite(events, [requestId]).total
+  const { total: taskStoreSqliteStatements, vmSteps: taskStoreSqliteVmSteps } =
+    summarizeTaskStoreSqlite(events, [requestId])
+  assert.ok(taskStoreSqliteVmSteps > 0, 'Refresh must execute SQLite instructions')
   const batchPattern =
     /bound task status observation batch request_id=(\S+) sqlite_statements=(\d+) sqlite_vm_steps=(\d+) running_task_ids=(\S*)/g
   const batches = [...events.matchAll(batchPattern)].filter(([, batchId]) => batchId === requestId)
@@ -88,6 +94,7 @@ export async function measureBoundRefresh(rpc, projectId, taskIds, issueIds, exe
     )
     return {
       taskStoreSqliteStatements,
+      taskStoreSqliteVmSteps,
       runningBindings: taskIds.length,
       sqliteStatements: Number(statements),
       batchSqliteVmSteps: Number(vmSteps),
@@ -116,6 +123,7 @@ export async function measureBoundRefresh(rpc, projectId, taskIds, issueIds, exe
   assert.equal(byTask.size, taskIds.length, 'Refresh must reconcile every running task binding')
   return {
     taskStoreSqliteStatements,
+    taskStoreSqliteVmSteps,
     runningBindings: byTask.size,
     sqliteStatements,
     maxSqliteVmSteps: Math.max(...byTask.values()),

@@ -231,25 +231,52 @@ impl LocalTaskStorePool {
 }
 
 fn store_is_current(connection: &Connection) -> Result<bool, rusqlite::Error> {
+    use rusqlite::StatementStatus::{RePrepare, Run};
     use std::sync::LazyLock;
 
-    // A fresh database has no project table until the base migration runs.
-    if !schema_is_current(connection)? {
-        return Ok(false);
-    }
     static CURRENT_SQL: LazyLock<String> = LazyLock::new(|| {
         format!(
-            "SELECT ({}) AND ({}) AND ({}) AND ({})",
+            "SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE version = ?3)
+                    AND ({})
+                    AND CASE WHEN ?4 THEN ({}) AND ({}) AND ({}) ELSE 1 END",
             schema::DEFAULT_WORK_ITEM_PROJECT_IS_CURRENT_SQL,
             stand_in_history_index::SCHEMA_IS_CURRENT_SQL,
-            schema::RUNTIME_QUERY_INDEXES_ARE_CURRENT_SQL,
+            schema::RUNTIME_QUERY_SCHEMA_IS_CURRENT_SQL,
             issue_comment_feed::SCHEMA_IS_CURRENT_SQL,
         )
     });
-    connection.prepare_cached(&CURRENT_SQL)?.query_row(
-        params![DEFAULT_WORK_ITEM_PROJECT_ID, DEFAULT_WORK_ITEM_PROJECT_KEY],
-        |row| row.get(0),
-    )
+    let mut statement = match connection.prepare_cached(&CURRENT_SQL) {
+        Ok(statement) => statement,
+        // Fresh and legacy databases may lack tables referenced by the readiness query.
+        Err(_) if !schema_is_current(connection)? => return Ok(false),
+        Err(error) => return Err(error),
+    };
+    let verify_schema = statement.get_status(Run) == 0;
+    let prior_reprepares = statement.get_status(RePrepare);
+    let check = |statement: &mut rusqlite::Statement<'_>, verify_schema| {
+        statement.query_row(
+            params![
+                DEFAULT_WORK_ITEM_PROJECT_ID,
+                DEFAULT_WORK_ITEM_PROJECT_KEY,
+                LOCAL_SCHEMA_VERSION,
+                verify_schema,
+            ],
+            |row| row.get::<_, bool>(0),
+        )
+    };
+    let mut current = check(&mut statement, verify_schema);
+    // SQLite invalidates prepared statements when the schema changes. Recheck
+    // the indexes and triggers then, while checking board data on every open.
+    if !verify_schema
+        && matches!(current, Ok(true))
+        && statement.get_status(RePrepare) != prior_reprepares
+    {
+        current = check(&mut statement, true);
+    }
+    if !matches!(current, Ok(true)) {
+        statement.reset_status(Run);
+    }
+    current
 }
 
 impl LocalTaskStore {
@@ -500,7 +527,6 @@ use projections::attach_execution;
 use projections::collect_items;
 pub(super) use projections::get_item_from;
 use projections::latest_execution;
-use projections::latest_executions_for_project;
 use projections::map_loop_item;
 pub(super) use projections::refresh_runtime_projection_additional_context;
 pub use projections::task_provider;

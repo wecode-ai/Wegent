@@ -3,7 +3,7 @@ use super::*;
 pub(super) fn migrate(connection: &Connection) -> Result<(), TaskRuntimeError> {
     if schema_is_current(connection)? {
         stand_in_history_index::ensure_schema(connection)?;
-        ensure_runtime_query_indexes(connection)?;
+        ensure_runtime_query_schema(connection)?;
         issue_comment_feed::ensure_schema(connection)?;
         ensure_default_work_item_project(connection)?;
         return Ok(());
@@ -298,7 +298,7 @@ pub(super) fn migrate(connection: &Connection) -> Result<(), TaskRuntimeError> {
     )?;
     stand_in_telemetry::migrate(connection)?;
     stand_in_history_index::ensure_schema(connection)?;
-    ensure_runtime_query_indexes(connection)?;
+    ensure_runtime_query_schema(connection)?;
     ensure_default_work_item_project(connection)?;
     local_execution_activity::repair_missing_execution_activity(connection)?;
     issue_comment_feed::ensure_schema(connection)?;
@@ -309,14 +309,29 @@ pub(super) fn migrate(connection: &Connection) -> Result<(), TaskRuntimeError> {
     Ok(())
 }
 
-pub(super) const RUNTIME_QUERY_INDEXES_ARE_CURRENT_SQL: &str = "SELECT count(*) = 7 FROM sqlite_master WHERE type = 'index'
+pub(super) const RUNTIME_QUERY_SCHEMA_IS_CURRENT_SQL: &str = "SELECT count(*) = 11 FROM sqlite_master
+         WHERE (type='table' AND name='binding_runtime_observations')
+            OR (type = 'index'
          AND name IN ('ix_loop_items_bound_runtime_task', 'ix_loop_items_unfinished_arrangement_user',
                       'ix_coordination_assignment_attempt', 'ix_stand_in_role_request_root', 'ix_stand_in_role_request_parent',
-                      'ix_loop_items_git_sent_event', 'ix_issue_feedback_owner')";
+                      'ix_loop_items_git_sent_event', 'ix_issue_feedback_owner', 'ix_exec_item_latest',
+                      'ix_loop_items_board_order', 'ix_loop_items_runner_history'))";
 
-fn ensure_runtime_query_indexes(connection: &Connection) -> Result<(), rusqlite::Error> {
+fn ensure_runtime_query_schema(connection: &Connection) -> Result<(), rusqlite::Error> {
     connection.execute_batch(
-        "CREATE INDEX IF NOT EXISTS ix_loop_items_bound_runtime_task
+        "CREATE TABLE IF NOT EXISTS binding_runtime_observations (
+             binding_id TEXT PRIMARY KEY REFERENCES loop_items(id) ON DELETE CASCADE,
+             observed_at_ms INTEGER NOT NULL
+         ) WITHOUT ROWID;
+         CREATE INDEX IF NOT EXISTS ix_exec_item_latest
+            ON loop_item_executions(loop_item_id, id DESC);
+         CREATE INDEX IF NOT EXISTS ix_loop_items_board_order
+            ON loop_items(cloud_project_id, sort_order, updated_at DESC, id)
+            WHERE resource_type='task' AND deleted_at IS NULL;
+         CREATE INDEX IF NOT EXISTS ix_loop_items_runner_history
+            ON loop_items(loop_item_id, device_id)
+            WHERE resource_type='execution' AND device_id!='';
+         CREATE INDEX IF NOT EXISTS ix_loop_items_bound_runtime_task
             ON loop_items(device_id, task_id)
             WHERE resource_type = 'execution' AND unlinked_at IS NULL AND loop_item_id IS NOT NULL;
          CREATE INDEX IF NOT EXISTS ix_loop_items_unfinished_arrangement_user

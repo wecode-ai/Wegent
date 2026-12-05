@@ -6,42 +6,53 @@ import type {
 
 import type { ChatStreamHandlers } from "./runtime-stream-types";
 
-export const RESPONSE_API_STREAM_EVENTS = [
-  "response.created",
-  "response.in_progress",
-  "response.completed",
-  "response.failed",
-  "response.incomplete",
-  "response.recovered",
-  "response.reasoning_summary_text.delta",
-  "response.output_item.added",
-  "response.output_item.done",
-  "response.output_text.delta",
-  "response.output_text.done",
-  "response.refusal.delta",
-  "response.refusal.done",
-  "response.function_call_arguments.delta",
-  "response.function_call_arguments.done",
-  "response.mcp_call_arguments.delta",
-  "response.mcp_call_arguments.done",
-  "response.mcp_call.completed",
-  "response.mcp_call.failed",
-  "image_generation.partial_image",
-  "response.block.created",
-  "response.block.updated",
-  "response.subagent.activity",
-  "response.guidance.applied",
-  "runtime.task.title.updated",
-  "runtime.work.changed",
-  "runtime.goal.updated",
-  "runtime.goal.cleared",
-  "runtime.turn.updated",
-  "runtime.supervisor.updated",
-  "runtime.plan.updated",
-  "thread/tokenUsage/updated",
-  "thread.tokenUsage.updated",
-  "error",
-] as const;
+const blockStateHandlers = ['onBlockCreated', 'onBlockUpdated'] as const
+const responseEventHandlers = {
+  'response.created': ['onChatStart', ...blockStateHandlers],
+  'response.in_progress': ['onChatStart'],
+  'response.completed': ['onChatDone', ...blockStateHandlers],
+  'response.failed': ['onChatError', ...blockStateHandlers],
+  'response.incomplete': ['onChatError', ...blockStateHandlers],
+  'response.recovered': ['onChatRecovered', ...blockStateHandlers],
+  'response.reasoning_summary_text.delta': ['onChatChunk'],
+  'response.output_item.added': blockStateHandlers,
+  'response.output_item.done': blockStateHandlers,
+  'response.output_text.delta': ['onChatChunk'],
+  'response.output_text.done': ['onChatChunk'],
+  'response.refusal.delta': ['onChatChunk'],
+  'response.refusal.done': ['onChatChunk'],
+  'response.function_call_arguments.delta': blockStateHandlers,
+  'response.function_call_arguments.done': blockStateHandlers,
+  'response.mcp_call_arguments.delta': blockStateHandlers,
+  'response.mcp_call_arguments.done': blockStateHandlers,
+  'response.mcp_call.completed': blockStateHandlers,
+  'response.mcp_call.failed': blockStateHandlers,
+  'image_generation.partial_image': ['onBlockUpdated'],
+  'response.block.created': ['onBlockCreated'],
+  'response.block.updated': blockStateHandlers,
+  'response.subagent.activity': ['onSubagentActivity'],
+  'response.guidance.applied': ['onGuidanceApplied'],
+  'runtime.task.title.updated': ['onRuntimeTaskTitleUpdated'],
+  'runtime.work.changed': ['onRuntimeWorkChanged'],
+  'runtime.goal.updated': ['onRuntimeGoalUpdated'],
+  'runtime.goal.cleared': ['onRuntimeGoalCleared'],
+  'runtime.turn.updated': ['onRuntimeTurnUpdated'],
+  'runtime.supervisor.updated': ['onRuntimeSupervisorUpdated'],
+  'runtime.plan.updated': ['onRuntimePlanUpdated'],
+  'thread/tokenUsage/updated': ['onChatChunk'],
+  'thread.tokenUsage.updated': ['onChatChunk'],
+  error: ['onChatError', ...blockStateHandlers],
+} as const satisfies Record<string, readonly (keyof ChatStreamHandlers)[]>
+
+type ResponseApiEventName = keyof typeof responseEventHandlers
+export const RESPONSE_API_STREAM_EVENTS = Object.keys(
+  responseEventHandlers,
+) as ResponseApiEventName[]
+
+export function handlesResponseApiEvent(handlers: ChatStreamHandlers, event: string): boolean {
+  if (!Object.hasOwn(responseEventHandlers, event)) return false
+  return responseEventHandlers[event as ResponseApiEventName].some((handler) => handlers[handler])
+}
 
 export interface ResponseApiStreamState {
   toolContexts: Map<string, { name?: string; input?: Record<string, unknown> }>;

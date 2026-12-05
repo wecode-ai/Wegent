@@ -9,7 +9,9 @@ import {
 } from '@/stream/runtimeStreamDiagnostics'
 import {
   createResponseApiStreamState,
-  emitResponseApiEvent,
+  decodeResponseApiPayload,
+  emitDecodedResponseApiEvent,
+  handlesResponseApiEvent,
   RESPONSE_API_STREAM_EVENTS,
 } from '@/stream/responseApiStream'
 
@@ -81,11 +83,14 @@ export function createRuntimeChatStream(deps: RuntimeChatStreamDeps) {
       (debugEnabled || import.meta.env.VITE_WEWORK_E2E === 'true') &&
       shouldLogRuntimeChatStreamEvent(event.event)
     ) {
-      const matchedSubscriptionCount = subscriptionEntries.filter(([, subscription]) =>
-        isLocalExecutorEventInScope(event, subscription.handlers.scope)
+      const matchedSubscriptionCount = subscriptionEntries.filter(
+        ([, { handlers }]) =>
+          isLocalExecutorEventInScope(event, handlers.scope) &&
+          handlesResponseApiEvent(handlers, event.event)
       ).length
       logRuntimeChatTerminalEvent(event, matchedSubscriptionCount, subscriptionEntries.length)
     }
+    let decodedPayload: ReturnType<typeof decodeResponseApiPayload> | undefined
     for (const [subscriptionId, subscription] of subscriptionEntries) {
       if (event.event === 'wework.notification.created') {
         const { id, stored, standInStartFailure } = event.payload
@@ -165,17 +170,19 @@ export function createRuntimeChatStream(deps: RuntimeChatStreamDeps) {
           subscription.eventCount,
           subscription.textDeltaCount
         )
+      if (!handlesResponseApiEvent(subscription.handlers, event.event)) continue
       const measureHandler =
         import.meta.env.VITE_WEWORK_E2E === 'true' &&
         (event.event === 'runtime.turn.updated' || event.event === 'response.created')
       const startedAt = measureHandler ? performance.now() : 0
       try {
         measureRuntimeStreamEvent(event.event, () => {
-          emitResponseApiEvent(
+          emitDecodedResponseApiEvent(
             subscription.handlers,
             event.event,
-            event.payload,
-            subscription.state
+            (decodedPayload ??= decodeResponseApiPayload(event.payload)),
+            subscription.state,
+            { isDevelopment: import.meta.env.DEV }
           )
         })
       } catch (error) {
