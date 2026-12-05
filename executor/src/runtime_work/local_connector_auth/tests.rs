@@ -230,13 +230,35 @@ async fn marketplace_uninstall_cancels_and_blocks_auth_only_in_that_market() {
         .expect("the other market's session")
     };
     assert_eq!(active.lock().await["sessionId"], other_id);
-    let _removal = MarketplaceRemoval::begin(removing_market).unwrap();
+    let _removal = MarketplaceRemoval::begin(removing_market.clone()).unwrap();
+    assert!(MarketplaceRemoval::cleaning_marketplaces(home.path()).is_empty());
+    _removal.begin_cleanup(home.path());
+    _removal.begin_cleanup(home.path());
+    assert_eq!(
+        MarketplaceRemoval::cleaning_marketplaces(home.path()),
+        ["custom"]
+    );
+    assert!(MarketplaceRemoval::cleaning_marketplaces(&other_root).is_empty());
+    {
+        let auth = marketplace_auth().lock().unwrap();
+        for root in [&removing_market, &removed_package, &current_root] {
+            assert_eq!(
+                auth.check_removal(root).unwrap_err().code,
+                "marketplace_removal_in_progress"
+            );
+        }
+        for root in [&cache, &other_root, &cache.join("custom-peer")] {
+            assert!(auth.check_removal(root).is_ok());
+        }
+    }
     cancel_marketplace_plugin_sessions(&removed_package).await;
 
     let blocked = start(payload(&current_root)).await.unwrap_err();
     assert_eq!(blocked.code, "marketplace_removal_in_progress");
     let unaffected = start(payload(&other_root)).await.unwrap();
     assert_eq!(unaffected["sessionId"], other_id);
+    drop(_removal);
+    assert!(MarketplaceRemoval::cleaning_marketplaces(home.path()).is_empty());
 
     let mut sessions = browser_auth_sessions().lock().await;
     assert!(!sessions.contains_key(&old_id));

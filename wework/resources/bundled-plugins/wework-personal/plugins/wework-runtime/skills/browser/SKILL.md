@@ -1,6 +1,6 @@
 ---
 name: browser
-description: 'Use the Wework built-in browser to open, inspect, navigate, interact with, test, verify, or QA-check web pages and URLs (including intranet/CI pages accessible from this machine).'
+description: Browse, inspect, interact with and test web pages in Wework's built-in browser, including intranet and CI URLs accessible on this device.
 ---
 
 Wework 内置浏览器 routing:

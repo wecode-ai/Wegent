@@ -174,6 +174,8 @@ DingTalk group chats and message delivery do not require real external E2E tests
 
 DingTalk document testing exception: CI may simulate external OAuth, MCP, and file downloads for document import and refresh without real accounts. Keep Wegent internals real except model services, and reuse existing suites and CI jobs. Reports and PR descriptions must label these as protocol integration tests and state that real DingTalk compatibility remains unverified.
 
+Bundled web-search protocol testing exception: the `builtin-web-search` desktop checkpoint may simulate the external search HTTP API through the shared desktop E2E server. Keep Electron, Codex, MCP, plugin configuration, HTTP transport, model-context delivery, and assistant/source-link rendering real. Preserve configuration-failure and same-task/thread continuation coverage. Label this as a protocol integration test and state that compatibility with real SearXNG deployments remains unverified. Reuse the existing checkpoint and CI jobs without adding a search-engine download or service process.
+
 ```bash
 cd backend && uv run pytest
 cd executor && uv run pytest

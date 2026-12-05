@@ -4,6 +4,7 @@ import { createPortal } from 'react-dom'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import {
+  createScopedFlagRef,
   useDOMEvent,
   useEscapeKey,
   useIntersectionEvent,
@@ -39,6 +40,44 @@ function Probe({
   useDOMEvent(target, 'native-probe', listener, options)
   return null
 }
+
+test('scopes overlapping mounted flags to each workbench and releases the last owner', () => {
+  const attribute = 'data-test-dialog-open'
+  const attach = createScopedFlagRef(attribute, element =>
+    element.closest<HTMLElement>('[data-workbench]')
+  )
+  const render = (first: number, second: boolean) =>
+    act(() =>
+      root.render(
+        <>
+          <section data-workbench="first" inert>
+            {first > 0 && <div key="one" ref={attach} />}
+            {first > 1 && <div key="two" ref={attach} />}
+          </section>
+          <section data-workbench="second">{second && <div ref={attach} />}</section>
+          <div ref={attach} />
+        </>
+      )
+    )
+  render(2, true)
+  const first = container.querySelector('[data-workbench="first"]')!
+  const second = container.querySelector('[data-workbench="second"]')!
+  expect(first.hasAttribute(attribute)).toBe(true)
+  expect(second.hasAttribute(attribute)).toBe(true)
+  expect(document.body.hasAttribute(attribute)).toBe(false)
+
+  render(1, true)
+  expect(first.hasAttribute(attribute)).toBe(true)
+  render(0, true)
+  expect(first.hasAttribute(attribute)).toBe(false)
+  expect(second.hasAttribute(attribute)).toBe(true)
+  render(1, false)
+  expect(first.hasAttribute(attribute)).toBe(true)
+  expect(second.hasAttribute(attribute)).toBe(false)
+  act(() => root.render(null))
+  expect(first.hasAttribute(attribute)).toBe(false)
+  expect(second.hasAttribute(attribute)).toBe(false)
+})
 
 test('updated callbacks retain native listener ordering; disabling and unmounting detach them', () => {
   const calls: string[] = []

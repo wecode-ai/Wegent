@@ -3,6 +3,7 @@
 @import './content-themes.css';
 @import './wework-theme.css';
 @import './dsh-voice-input.css';
+@import '../components/common/SteppedDotSpinner.css';
 
 @tailwind base;
 @tailwind components;
@@ -83,9 +84,7 @@ body[data-wework-debug-panel-expanded] .electron-titlebar-drag-region {
 
 /* Chromium can omit promoted sidebar overlays from the active dialog's backdrop filter. */
 [data-workspace-tab-content]:not([inert])
-  [data-testid='desktop-workbench-surface']:not([aria-hidden='true']):has(
-    [data-collaboration-issue-create-dialog]
-  )
+  [data-collaboration-workbench][data-collaboration-issue-create-open]:not([aria-hidden='true'])
   :is([data-testid='desktop-sidebar'], [data-testid='collaboration-platform-sidebar'])
   svg {
   filter: blur(2px);

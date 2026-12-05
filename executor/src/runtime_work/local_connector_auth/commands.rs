@@ -68,14 +68,24 @@ async fn run_package_command(
     result
 }
 
-async fn run_plugin_command_inner(
+pub(super) struct PackageProcess {
+    pub(super) child: tokio::process::Child,
+    pub(super) tree: Option<wegent_subprocess::ProcessTreeGuard>,
+}
+
+pub(super) struct InteractiveProcess {
+    pub(super) package: PackageProcess,
+    #[cfg(unix)]
+    pub(super) group: super::interactive_configuration::ProcessGroup,
+}
+
+fn prepare_package_command(
     plugin_root: &Path,
     args: &[String],
     options: &CommandOptions<'_>,
     requires_python: bool,
     selected: Option<&crate::python_runtime::PluginPythonInterpreter>,
-    invocation: &diagnostics::Invocation,
-) -> Result<Value, AppIpcError> {
+) -> Result<Command, AppIpcError> {
     if args.is_empty() {
         return Err(AppIpcError::new(
             "local_auth_invalid",
@@ -121,6 +131,7 @@ async fn run_plugin_command_inner(
             "WEGENT_PLUGIN_AUTH_BROKER",
             "WEGENT_PLUGIN_AUTH_BROKER_TOKEN",
             "WEGENT_PLUGIN_AUTH_MODE",
+            "WEWORK_PLUGIN_CONFIGURATION_SESSION",
         ] {
             command.env_remove(name);
         }
@@ -140,7 +151,14 @@ async fn run_plugin_command_inner(
     if let Some(tool) = options.tool {
         command.env("WEGENT_LOCAL_AUTH_TOOL", tool);
     }
-    let mut tree = if options.configuration {
+    Ok(command)
+}
+
+async fn spawn_package_command(
+    mut command: Command,
+    configuration: bool,
+) -> Result<PackageProcess, AppIpcError> {
+    let mut tree = if configuration {
         Some(
             wegent_subprocess::ProcessTreeGuard::prepare_child(&mut command).map_err(|_| {
                 AppIpcError::new(
@@ -165,6 +183,67 @@ async fn run_plugin_command_inner(
             ));
         }
     }
+    Ok(PackageProcess { child, tree })
+}
+
+pub(super) async fn prepare_interactive_configuration(
+    plugin_root: &Path,
+    args: &[String],
+    timeout_seconds: u64,
+) -> Result<Command, AppIpcError> {
+    let (requires_python, selected) = python::prepare_command(plugin_root, args, None).await?;
+    let options = CommandOptions {
+        tool: None,
+        timeout_seconds,
+        configuration: true,
+    };
+    let mut command = prepare_package_command(
+        plugin_root,
+        args,
+        &options,
+        requires_python,
+        selected.as_ref(),
+    )?;
+    command
+        .stdin(Stdio::piped())
+        .env("WEWORK_PLUGIN_CONFIGURATION_SESSION", "1");
+    Ok(command)
+}
+
+pub(super) async fn spawn_configuration_command(
+    command: Command,
+) -> Result<InteractiveProcess, AppIpcError> {
+    // Only interactive sessions own a Unix group; one-shot command lifetimes
+    // and Windows job containment keep their existing behavior.
+    #[cfg(unix)]
+    {
+        let mut command = command;
+        let (child, group) = super::interactive_configuration::spawn_unix_process(&mut command)
+            .map_err(|error| AppIpcError::new("plugin_configuration_failed", error.to_string()))?;
+        Ok(InteractiveProcess {
+            package: PackageProcess { child, tree: None },
+            group,
+        })
+    }
+    #[cfg(not(unix))]
+    Ok(InteractiveProcess {
+        package: spawn_package_command(command, true).await?,
+    })
+}
+
+async fn run_plugin_command_inner(
+    plugin_root: &Path,
+    args: &[String],
+    options: &CommandOptions<'_>,
+    requires_python: bool,
+    selected: Option<&crate::python_runtime::PluginPythonInterpreter>,
+    invocation: &diagnostics::Invocation,
+) -> Result<Value, AppIpcError> {
+    let command = prepare_package_command(plugin_root, args, options, requires_python, selected)?;
+    let PackageProcess {
+        mut child,
+        mut tree,
+    } = spawn_package_command(command, options.configuration).await?;
     let mut stdout_pipe = child.stdout.take().expect("piped stdout");
     let stderr_pipe = child.stderr.take().expect("piped stderr");
     let collect = async {

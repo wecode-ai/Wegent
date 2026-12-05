@@ -257,6 +257,57 @@ pub fn replace_cache<F>(source: &Path, destination: &Path, commit: F) -> Result<
 where
     F: FnOnce() -> Result<(), String>,
 {
+    prepare_cache_replacement(source, destination)?.commit(commit)
+}
+
+pub struct PreparedCacheReplacement {
+    destination: PathBuf,
+    staging: PathBuf,
+    backup: PathBuf,
+}
+
+impl Drop for PreparedCacheReplacement {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.staging);
+    }
+}
+
+impl PreparedCacheReplacement {
+    pub fn commit<F>(self, commit: F) -> Result<(), String>
+    where
+        F: FnOnce() -> Result<(), String>,
+    {
+        let destination = &self.destination;
+        if destination.exists() {
+            reject_symlink(destination)?;
+        }
+        let had_destination = destination.exists();
+        let result = (|| {
+            if had_destination {
+                fs::rename(destination, &self.backup).map_err(|error| error.to_string())?;
+            }
+            fs::rename(&self.staging, destination).map_err(|error| error.to_string())?;
+            commit()
+        })();
+        if result.is_err() && self.backup.exists() {
+            let _ = fs::remove_dir_all(destination);
+            fs::rename(&self.backup, destination)
+                .map_err(|error| format!("Plugin cache rollback failed: {error}"))?;
+        } else if result.is_err() && !had_destination && destination.exists() {
+            let _ = fs::remove_dir_all(destination);
+        }
+        if result.is_ok() {
+            let _ = fs::remove_dir_all(&self.backup);
+        }
+        result
+    }
+}
+
+/// Copy and validate without changing the active cache; dropping preparation removes staging.
+pub fn prepare_cache_replacement(
+    source: &Path,
+    destination: &Path,
+) -> Result<PreparedCacheReplacement, String> {
     reject_symlink(source)?;
     if destination.exists() {
         reject_symlink(destination)?;
@@ -264,39 +315,16 @@ where
     let parent = destination.parent().ok_or("Plugin cache has no parent")?;
     fs::create_dir_all(parent).map_err(|error| error.to_string())?;
     let id = uuid::Uuid::new_v4();
-    let staging = parent.join(format!(".wework-install-{id}"));
-    let backup = parent.join(format!(".wework-backup-{id}"));
-    let prepared = copy_directory(source, &staging).and_then(|_| {
-        if cache_matches_source(source, &staging)? {
-            Ok(())
-        } else {
-            Err("Plugin source changed while preparing its cache".to_owned())
-        }
-    });
-    if let Err(error) = prepared {
-        let _ = fs::remove_dir_all(&staging);
-        return Err(error);
+    let prepared = PreparedCacheReplacement {
+        destination: destination.to_path_buf(),
+        staging: parent.join(format!(".wework-install-{id}")),
+        backup: parent.join(format!(".wework-backup-{id}")),
+    };
+    copy_directory(source, &prepared.staging)?;
+    if !cache_matches_source(source, &prepared.staging)? {
+        return Err("Plugin source changed while preparing its cache".to_owned());
     }
-    let had_destination = destination.exists();
-    let result = (|| {
-        if had_destination {
-            fs::rename(destination, &backup).map_err(|error| error.to_string())?;
-        }
-        fs::rename(&staging, destination).map_err(|error| error.to_string())?;
-        commit()
-    })();
-    if result.is_err() && backup.exists() {
-        let _ = fs::remove_dir_all(destination);
-        fs::rename(&backup, destination)
-            .map_err(|error| format!("Plugin cache rollback failed: {error}"))?;
-    } else if result.is_err() && !had_destination && destination.exists() {
-        let _ = fs::remove_dir_all(destination);
-    }
-    let _ = fs::remove_dir_all(&staging);
-    if result.is_ok() {
-        let _ = fs::remove_dir_all(&backup);
-    }
-    result
+    Ok(prepared)
 }
 
 fn reject_symlink(path: &Path) -> Result<(), String> {
@@ -499,6 +527,15 @@ mod tests {
         fs::create_dir_all(&cache).unwrap();
         fs::write(source.join("tool.js"), "new").unwrap();
         fs::write(cache.join("tool.js"), "old").unwrap();
+        let prepared = prepare_cache_replacement(&source, &cache).unwrap();
+        assert!(prepared.staging.exists());
+        assert_eq!(fs::read_to_string(cache.join("tool.js")).unwrap(), "old");
+        let staging = prepared.staging.clone();
+        drop(prepared);
+        assert!(
+            !staging.exists(),
+            "Abandoned preparation must clean its staging directory"
+        );
         assert!(replace_cache(&source, &cache, || Err("config locked".to_owned())).is_err());
         assert_eq!(fs::read_to_string(cache.join("tool.js")).unwrap(), "old");
     }
