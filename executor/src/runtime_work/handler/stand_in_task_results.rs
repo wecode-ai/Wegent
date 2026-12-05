@@ -118,8 +118,22 @@ pub(super) fn stand_in_result_activity(
 
 impl RuntimeWorkRpcHandler {
     pub(super) fn record_stand_in_completion_outbox(&self, id: &str, status: &str) {
+        self.record_stand_in_completion_outbox_at_revision(id, status, None);
+    }
+
+    pub(super) fn record_stand_in_completion_outbox_at_revision(
+        &self,
+        id: &str,
+        status: &str,
+        revision: Option<&str>,
+    ) {
         let mut consumed_issue_receipt: Option<(i64, Option<String>, String)> = None;
-        self.store.update_task(id, |link| {
+        let mut new_result = false;
+        let updated = self.store.update_task(id, |link| {
+            if revision.is_some_and(|revision| link.snapshot_revision.as_deref() != Some(revision))
+            {
+                return;
+            }
             let request = &link.runtime_handle["executionRequest"];
             if has_result_recipient(link)
                 && link.interaction_status.is_none()
@@ -164,6 +178,7 @@ impl RuntimeWorkRpcHandler {
                 if recorded["generation"] == generation && recorded["status"] == status {
                     return;
                 }
+                new_result = true;
                 link.runtime_handle["standInResult"] = json!({
                     "status":status,"completedAt":link.completed_at.unwrap_or_else(now_ms),
                     "turnId":link.runtime_handle["lastTurnId"],
@@ -182,6 +197,9 @@ impl RuntimeWorkRpcHandler {
                     &receipt,
                 );
             }
+        }
+        if let Some(link) = updated.filter(|_| new_result) {
+            self.report_remote_role_result_ready(&link);
         }
     }
 

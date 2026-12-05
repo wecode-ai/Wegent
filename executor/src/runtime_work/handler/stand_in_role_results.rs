@@ -13,6 +13,15 @@ use sha2::{Digest, Sha256};
 type RequestsByParent = HashMap<String, Vec<(String, Value)>>;
 type RequestsByRoot = HashMap<String, RequestsByParent>;
 
+pub(super) struct RemoteRoleResultHint {
+    pub(super) binding: wegent_execution_contracts::ipc::SocketConnectionBinding,
+    pub(super) connection: ConnectionConfig,
+    pub(super) user: i64,
+    pub(super) sender: [String; 2],
+    pub(super) task: String,
+    pub(super) attempt: u64,
+}
+
 struct LocalChildReceipt {
     attempt: u64,
     receipt: Value,
@@ -299,6 +308,87 @@ impl RuntimeWorkRpcHandler {
                 store.role_completion_requests_for_roots(user, &self.device_id, &[root])
             })
         })
+    }
+
+    pub(super) fn report_remote_role_result_ready(&self, link: &RuntimeTaskLink) {
+        let delegation = &link.runtime_handle["executionRequest"]["standInDelegation"];
+        let (Some(source_route), Some(backend), Some(user), Some(events)) = (
+            delegation["sourceRoute"].as_str(),
+            delegation["sourceBackendUrl"].as_str(),
+            delegation["userId"].as_i64(),
+            &self.event_tx,
+        ) else {
+            return;
+        };
+        if !matches!(
+            self.role_execution_status(link, false),
+            "done" | "failed" | "cancelled"
+        ) || self.role_task_has_unprocessed_children(link, user)
+        {
+            return;
+        }
+        let _ = events.send(json!({
+            "type": "event",
+            "event": "runtime.stand_in.role_task.result_ready",
+            "sourceBackendUrl":backend,
+            "payload": {"sourceRoute":source_route,"userId":user,"taskId":link.local_task_id,"attempt":role_attempt(link)}
+        }));
+    }
+
+    pub(super) fn wake_remote_role_result(
+        &self,
+        payload: &Value,
+        binding: wegent_execution_contracts::ipc::SocketConnectionBinding,
+    ) -> Result<Value, AppIpcError> {
+        use super::stand_in_tasks::required;
+        const MAX_PENDING_ROLE_RESULT_HINTS: usize = 8;
+
+        let connection = self.require_runtime_connection()?;
+        if !binding() {
+            return Err(denied());
+        }
+        let user = super::runtime_owner::runtime_user(payload)?;
+        let [device, logical_device] = payload["sender"]
+            .as_array()
+            .map(Vec::as_slice)
+            .ok_or_else(denied)?
+        else {
+            return Err(denied());
+        };
+        let sender = [
+            device.as_str().ok_or_else(denied)?.to_owned(),
+            logical_device.as_str().ok_or_else(denied)?.to_owned(),
+        ];
+        let task = required(payload, "taskId")?.to_owned();
+        let attempt = payload["attempt"].as_u64().ok_or_else(denied)?;
+        let hint = RemoteRoleResultHint {
+            binding,
+            connection,
+            user,
+            sender,
+            task,
+            attempt,
+        };
+        let mut pending = self
+            .remote_role_result_hints
+            .lock()
+            .expect("role result hints lock");
+        if !(hint.binding)() {
+            return Err(denied());
+        }
+        pending.retain(|hint| (hint.binding)());
+        let duplicated = pending.iter().any(|queued| {
+            queued.task == hint.task
+                && queued.attempt == hint.attempt
+                && queued.user == hint.user
+                && queued.sender == hint.sender
+                && queued.connection == hint.connection
+        });
+        if !duplicated && pending.len() < MAX_PENDING_ROLE_RESULT_HINTS {
+            pending.push_back(hint);
+            self.remote_role_result_wakeup.notify_one();
+        }
+        Ok(json!({"success":true}))
     }
 
     pub(super) async fn remote_role_task_status(

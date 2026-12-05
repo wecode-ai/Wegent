@@ -19,6 +19,14 @@ fn bind_personal_runtime_token(payload: &mut Value, token: &str) {
 }
 
 impl RuntimeWorkHandler for RuntimeWorkRpcHandler {
+    fn handle_socket_role_result_ready(
+        &self,
+        payload: Value,
+        binding: wegent_execution_contracts::ipc::SocketConnectionBinding,
+    ) -> Result<Value, AppIpcError> {
+        self.wake_remote_role_result(&payload, binding)
+    }
+
     fn running_platform_task_ids(&self, scope: &str) -> Vec<String> {
         self.active_platform_tasks(scope)
     }
@@ -117,6 +125,12 @@ impl RuntimeWorkHandler for RuntimeWorkRpcHandler {
                         method.ends_with(".resolve"),
                     )
                     .await;
+            }
+            if method == "runtime.stand_in.role_task.result_ready" {
+                return Err(AppIpcError::new(
+                    "permission_denied",
+                    "A current device connection is required",
+                ));
             }
             if matches!(
                 method.as_str(),

@@ -36,7 +36,21 @@ pub trait PlatformTurn: Send + Sync {
     ) -> BoxFuture<'_, Result<(), String>>;
 }
 
+/// Native transport guard. It is never carried in a Runtime RPC payload.
+pub type SocketConnectionBinding = std::sync::Arc<dyn Fn() -> bool + Send + Sync>;
+
 pub trait RuntimeWorkHandler: Send + Sync {
+    fn handle_socket_role_result_ready(
+        &self,
+        _payload: Value,
+        _binding: SocketConnectionBinding,
+    ) -> Result<Value, AppIpcError> {
+        Err(AppIpcError::new(
+            "permission_denied",
+            "A current device connection is required",
+        ))
+    }
+
     fn handle_runtime_rpc<'a>(&'a self, data: Value) -> BoxFuture<'a, Result<Value, AppIpcError>>;
 
     fn running_platform_task_ids(&self, _scope: &str) -> Vec<String> {

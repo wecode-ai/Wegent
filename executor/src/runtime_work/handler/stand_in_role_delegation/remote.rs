@@ -9,7 +9,29 @@ use super::*;
 impl RuntimeWorkRpcHandler {
     pub(in crate::runtime_work::handler) async fn flush_remote_stand_in_role_requests(
         &self,
+        periodic: bool,
     ) -> Result<(), AppIpcError> {
+        const ROLE_RESULTS_PER_PASS: usize = 4;
+        let hints = {
+            let mut pending = self
+                .remote_role_result_hints
+                .lock()
+                .expect("role result hints lock");
+            let hint_limit = if periodic {
+                ROLE_RESULTS_PER_PASS - 1
+            } else {
+                ROLE_RESULTS_PER_PASS
+            };
+            let budget = pending.len().min(hint_limit);
+            let hints = pending.drain(..budget).collect::<Vec<_>>();
+            if !pending.is_empty() {
+                self.remote_role_result_wakeup.notify_one();
+            }
+            hints
+        };
+        if !periodic && hints.is_empty() {
+            return Ok(());
+        }
         let Some(connection) = self.backend_connection_snapshot()? else {
             return Ok(());
         };
@@ -19,13 +41,62 @@ impl RuntimeWorkRpcHandler {
         let user = Self::connected_runtime_user(&connection).await?;
         let gate = self.task_send_gate(&format!("stand-in-role-relay:{user}"));
         let _guard = gate.lock().await;
+        if self.backend_connection_snapshot()?.as_ref() != Some(&connection) {
+            return Ok(());
+        }
         let store = LocalTaskStore::open(self.task_store_path.as_ref()).map_err(settings_error)?;
-        let pending = store
-            .pending_remote_stand_in_role_requests(user, &self.device_id, &connection.backend_url)
-            .map_err(settings_error)?;
-        let results = store
-            .due_remote_stand_in_role_results(user, &self.device_id, &connection.backend_url)
-            .map_err(settings_error)?;
+        // Keep the oldest due request ahead of hints, before a hint clears its backoff.
+        let due = if periodic {
+            store
+                .due_remote_stand_in_role_results(user, &self.device_id, &connection.backend_url)
+                .map_err(settings_error)?
+        } else {
+            Vec::new()
+        };
+        let mut due = due.into_iter();
+        let mut results: Vec<_> = due.next().into_iter().collect();
+        for hint in hints
+            .into_iter()
+            .filter(|hint| hint.user == user && hint.connection == connection && (hint.binding)())
+        {
+            if results.iter().any(|(claimed, _)| claimed == &hint.task) {
+                continue;
+            }
+            // A status read started before completion may return running. A terminal hint
+            // can bring forward the next read once per attempt.
+            if let Some(row) = store
+                .wake_remote_stand_in_role_result(
+                    &hint.task,
+                    user,
+                    &self.device_id,
+                    &connection.backend_url,
+                    [&hint.sender[0], &hint.sender[1]],
+                    hint.attempt,
+                )
+                .map_err(settings_error)?
+            {
+                results.push((hint.task, row));
+            }
+        }
+        for (id, row) in due {
+            if results.len() == ROLE_RESULTS_PER_PASS {
+                break;
+            }
+            if !results.iter().any(|(claimed, _)| claimed == &id) {
+                results.push((id, row));
+            }
+        }
+        let pending = if periodic {
+            store
+                .pending_remote_stand_in_role_requests(
+                    user,
+                    &self.device_id,
+                    &connection.backend_url,
+                )
+                .map_err(settings_error)?
+        } else {
+            Vec::new()
+        };
         if pending.is_empty() && results.is_empty() {
             return Ok(());
         }
@@ -224,6 +295,7 @@ impl RuntimeWorkRpcHandler {
         .prepare(intent, &mut role);
         prepared.delegation["sourceDeviceId"] = intent["sourceDevice"].clone();
         prepared.delegation["sourceRoute"] = intent["sourceRoute"].clone();
+        prepared.delegation["sourceBackendUrl"] = json!(connection.backend_url);
         let result = prepared
             .start(
                 self,

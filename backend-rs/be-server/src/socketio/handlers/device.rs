@@ -164,6 +164,7 @@ const _: () = {
                     // not allocate per frame.
                     let session: Arc<str> = socket.id.to_string().into();
                     let cache = Arc::new(device_runtime_event::MirrorCache::default());
+                    let role_result_in_flight = Arc::new(tokio::sync::Semaphore::new(1));
                     socket.on(
                         device_runtime_event::RUNTIME_EVENT,
                         move |socket: SocketRef<LocalAdapter>,
@@ -176,27 +177,48 @@ const _: () = {
                             // still run its business effects after that disconnect;
                             // framework ACK/room mutations stay guarded by
                             // `complete_event`/`apply_reply`.
-                            let turn = dependencies
-                                .runtime
-                                .runtime_event_order()
-                                .enter(&session);
+                            let role_result = raw.0.as_ref().is_ok_and(|data| {
+                                data["event"] == device_runtime_event::ROLE_RESULT_READY_EVENT
+                            });
+                            let turn = (!role_result).then(|| {
+                                dependencies.runtime.runtime_event_order().enter(&session)
+                            });
                             let cache = cache.clone();
                             let accepted_session = brz_socket_io::__private::session::<
                                 DeviceSession,
                                 _,
                             >(&socket);
+                            let role_result = role_result.then(|| {
+                                // Drop overload before any owned-device route query.
+                                static ROLE_RESULT_LIMIT: tokio::sync::Semaphore =
+                                    tokio::sync::Semaphore::const_new(32);
+                                let scoped = role_result_in_flight.clone().try_acquire_owned().ok()?;
+                                let global = ROLE_RESULT_LIMIT.try_acquire().ok()?;
+                                let snapshot = accepted_session.as_ref().ok()?.snapshot();
+                                Some((snapshot, scoped, global))
+                            });
                             let dependencies = dependencies.clone();
                             async move {
                                 let observation = metrics.handler.start();
                                 let result: Result<Reply<Value>, ClientError> = async {
                                     let session = accepted_session?;
                                     let data = brz_socket_io::__private::payload(raw.0)?;
+                                    if let Some(role_result) = role_result {
+                                        if let Some((snapshot, _scoped, _global)) = role_result
+                                            && let Value::Object(data) = data
+                                        {
+                                            device_runtime_event::forward_role_result_ready(
+                                                &dependencies.app, &snapshot, &data,
+                                            ).await;
+                                        }
+                                        return Ok(Reply::payload(json!({"success":true})));
+                                    }
                                     runtime_event(
                                         data,
                                         &session,
                                         &dependencies.app,
                                         &dependencies.runtime,
-                                        turn,
+                                        turn.expect("ordinary Runtime event has a turn"),
                                         &cache,
                                     )
                                     .await

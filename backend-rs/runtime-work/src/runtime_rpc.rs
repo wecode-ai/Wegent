@@ -421,6 +421,31 @@ pub(super) async fn call_with_device_read(
     .map_err(|error| CallFailure::Rpc(*error))
 }
 
+/// Forward a scheduling hint received on an authenticated device session.
+/// Ordinary account Runtime requests cannot invoke this method.
+pub async fn relay_role_result_ready(
+    app: &RuntimeRequestServices<'_>,
+    user: i64,
+    sender: [&str; 2],
+    source_route: &str,
+    task: &str,
+    attempt: u64,
+) -> Result<(), CallFailure> {
+    let route = resolve_route(app, user, source_route).await?;
+    let payload = json!({"taskId": task, "userId": user, "attempt": attempt, "sender": sender});
+    let method = runtime_rpc_policy::STAND_IN_ROLE_RESULT_READY_METHOD;
+    let mut request = runtime_request_envelope(method, payload, user, &route.runtime_device_id)
+        .map_err(|message| CallFailure::Rpc(rpc_error("bad_request", message)))?;
+    request["appTaskAccessScope"] = json!("stand-in-role-result-ready");
+    let timeout = 3;
+    call_runtime_method_envelope(app.transport, user, &route.socket_id, request, timeout)
+        .await
+        .map_err(|error| {
+            CallFailure::Rpc(classify_call_error(error, method, &route, timeout as i64))
+        })?;
+    Ok(())
+}
+
 fn stand_in_owner_payload(method: &str, user_id: i64, payload: &Value) -> bool {
     match method {
         "runtime.stand_in.device_identity" => true,

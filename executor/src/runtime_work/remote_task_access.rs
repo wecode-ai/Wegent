@@ -127,6 +127,8 @@ impl RemoteTaskAccess {
             || (access_scope == Some("project-session") && project_method)
             || (access_scope == Some("stand-in-conversation")
                 && method == "runtime.stand_in.conversation")
+            || (access_scope == Some("stand-in-role-result-ready")
+                && method == "runtime.stand_in.role_task.result_ready")
             || (access_scope == Some("stand-in-role-task")
                 && matches!(
                     method,

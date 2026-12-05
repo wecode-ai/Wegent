@@ -20,6 +20,7 @@ use tf_rust_socketio::{
     Event, Payload, TransportType,
 };
 use tokio::sync::oneshot;
+use wegent_execution_contracts::ipc::SocketConnectionBinding;
 
 use crate::logging::{format_executor_log, write_executor_log_line};
 
@@ -90,6 +91,24 @@ where
     } else {
         future.await;
     }
+}
+
+tokio::task_local! {
+    static INBOUND_SOCKET_BINDING: SocketConnectionBinding;
+}
+
+pub(super) fn inbound_socket_binding() -> Option<SocketConnectionBinding> {
+    INBOUND_SOCKET_BINDING.try_with(Arc::clone).ok()
+}
+
+fn socket_binding(
+    generation: u64,
+    active: Arc<AtomicU64>,
+    closed: Arc<AtomicBool>,
+) -> SocketConnectionBinding {
+    Arc::new(move || {
+        active.load(Ordering::Acquire) == generation && !closed.load(Ordering::Acquire)
+    })
 }
 
 #[derive(Clone)]
@@ -229,10 +248,16 @@ impl SocketIoTransport {
             let run_in_background = event == DEVICE_SYNC_CAPABILITIES_EVENT;
             let handler_event = event.clone();
             let ack_transport = self.clone();
+            let binding = socket_binding(
+                generation,
+                Arc::clone(&self.generation),
+                Arc::clone(&closed),
+            );
             builder = builder.on(event, move |payload: Payload, socket: Client| {
                 let handler = Arc::clone(&handler);
                 let handler_event = handler_event.clone();
                 let ack_transport = ack_transport.clone();
+                let binding = Arc::clone(&binding);
                 async move {
                     dispatch_handler(run_in_background, async move {
                         let ack_id = payload.ack_id();
@@ -242,7 +267,15 @@ impl SocketIoTransport {
                             .and_then(Value::as_str)
                             .unwrap_or("-")
                             .to_owned();
-                        let ack_payload = handler(value).await;
+                        let ack_payload = if handler_event == RUNTIME_RPC_EVENT
+                            && value["method"] == "runtime.stand_in.role_task.result_ready"
+                        {
+                            INBOUND_SOCKET_BINDING
+                                .scope(binding, async move { handler(value).await })
+                                .await
+                        } else {
+                            handler(value).await
+                        };
                         if handler_event == RUNTIME_RPC_EVENT {
                             write_executor_log_line(&format_executor_log(
                                 "runtime:rpc ack prepared",
@@ -465,6 +498,25 @@ mod tests {
 
             assert_eq!(connected.load(Ordering::Acquire), expected_connected);
         }
+    }
+
+    #[test]
+    fn inbound_binding_expires_even_if_the_backend_url_and_account_are_reused() {
+        use std::sync::{
+            atomic::{AtomicBool, AtomicU64, Ordering},
+            Arc,
+        };
+
+        let generation = Arc::new(AtomicU64::new(1));
+        let old = super::socket_binding(1, generation.clone(), Arc::new(AtomicBool::new(false)));
+        assert!(old());
+        generation.store(2, Ordering::Release);
+        assert!(!old());
+        let closed = Arc::new(AtomicBool::new(false));
+        let current = super::socket_binding(2, generation, closed.clone());
+        assert!(current());
+        closed.store(true, Ordering::Release);
+        assert!(!current());
     }
 
     #[derive(Debug, thiserror::Error)]

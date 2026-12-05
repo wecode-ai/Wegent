@@ -563,6 +563,36 @@ impl LocalTaskStore {
         .collect()
     }
 
+    pub fn wake_remote_stand_in_role_result(
+        &self,
+        id: &str,
+        user: i64,
+        source: &str,
+        backend: &str,
+        target: [&str; 2],
+        attempt: u64,
+    ) -> Result<Option<Value>, TaskRuntimeError> {
+        let row: Option<String> = self.connection()?.query_row(
+            "UPDATE loop_items SET metadata=json_remove(json_set(metadata,'$.wokenResultAttempt',?7),'$.retryAt')
+             WHERE id=?1 AND resource_type='stand_in_role_request'
+               AND json_extract(metadata,'$.userId')=?2
+               AND json_extract(metadata,'$.intent.sourceDevice')=?3
+               AND json_extract(metadata,'$.intent.backendUrl')=?4
+               AND json_extract(metadata,'$.intent.sourceRoute') IS NOT NULL
+               AND json_extract(metadata,'$.intent.targetDevice') IN (?5,?6)
+               AND json_extract(metadata,'$.taskAddress.deviceId')=json_extract(metadata,'$.intent.targetDevice')
+               AND coalesce(json_extract(metadata,'$.attempt'),0)=?7
+               AND coalesce(json_extract(metadata,'$.wokenResultAttempt'),-1)<>?7
+               AND coalesce(json_extract(metadata,'$.cancelRequested'),0)=0
+               AND json_extract(metadata,'$.resultReceipt') IS NULL RETURNING metadata",
+            params![id, user, source, backend, target[0], target[1], attempt],
+            |row| row.get(0),
+        ).optional()?;
+        row.map(|raw| serde_json::from_str(&raw))
+            .transpose()
+            .map_err(|error| TaskRuntimeError::Invalid(error.to_string()))
+    }
+
     pub fn record_remote_stand_in_role_result(
         &self,
         id: &str,
@@ -960,6 +990,80 @@ mod tests {
         assert_eq!(recovered.len(), 1);
         assert_eq!(recovered[0].0, "local-account-outage");
         assert!(recovered[0].1["terminalError"].is_null());
+    }
+
+    #[test]
+    fn result_ready_wakes_only_the_matching_remote_attempt() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = LocalTaskStore::open(directory.path().join("tasks.sqlite")).unwrap();
+        let backend = "https://192.0.2.1";
+        let intent = json!({"sourceDevice":"desktop","sourceRoute":"desktop-route",
+            "targetDevice":"cloud","backendUrl":backend});
+        for id in ["task", "other"] {
+            store
+                .reserve_stand_in_role_request(id, 7, "root", &intent, 2)
+                .unwrap();
+            store
+                .record_stand_in_role_task_address(id, 7, 0, "cloud")
+                .unwrap();
+            store
+                .record_remote_stand_in_role_result(id, 7, 0, "running", None)
+                .unwrap();
+        }
+        assert!(!store
+            .wake_remote_stand_in_role_result(
+                "task",
+                7,
+                "desktop",
+                backend,
+                ["peer-instance", "peer"],
+                0,
+            )
+            .unwrap()
+            .is_some());
+        assert!(!store
+            .wake_remote_stand_in_role_result(
+                "task",
+                7,
+                "desktop",
+                backend,
+                ["cloud-instance", "cloud"],
+                1,
+            )
+            .unwrap()
+            .is_some());
+        assert!(store
+            .due_remote_stand_in_role_results(7, "desktop", backend)
+            .unwrap()
+            .is_empty());
+        assert!(store
+            .wake_remote_stand_in_role_result(
+                "task",
+                7,
+                "desktop",
+                backend,
+                ["cloud-instance", "cloud"],
+                0,
+            )
+            .unwrap()
+            .is_some());
+        assert!(!store
+            .wake_remote_stand_in_role_result(
+                "task",
+                7,
+                "desktop",
+                backend,
+                ["cloud-instance", "cloud"],
+                0,
+            )
+            .unwrap()
+            .is_some());
+        let due = store
+            .due_remote_stand_in_role_results(7, "desktop", backend)
+            .unwrap();
+        assert_eq!(due.len(), 1);
+        assert_eq!(due[0].0, "task");
+        assert!(due[0].1["pendingResult"].is_null());
     }
 
     #[test]

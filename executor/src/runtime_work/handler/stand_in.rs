@@ -485,20 +485,25 @@ impl RuntimeWorkRpcHandler {
             let mut interval = tokio::time::interval(poll_interval);
             interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
             loop {
-                interval.tick().await;
-                if let Err(error) = handler.flush_local_role_cancellations().await {
-                    log_executor_event(
-                        "Specialist cancellation reconciliation failed",
-                        &[("code", error.code)],
-                    );
+                let periodic = tokio::select! {
+                    _ = interval.tick() => true,
+                    _ = handler.remote_role_result_wakeup.notified() => false,
+                };
+                if periodic {
+                    if let Err(error) = handler.flush_local_role_cancellations().await {
+                        log_executor_event(
+                            "Specialist cancellation reconciliation failed",
+                            &[("code", error.code)],
+                        );
+                    }
+                    if let Err(error) = handler.flush_stand_in_role_dependencies().await {
+                        log_executor_event(
+                            "Specialist prerequisite dispatch failed",
+                            &[("code", error.code)],
+                        );
+                    }
                 }
-                if let Err(error) = handler.flush_stand_in_role_dependencies().await {
-                    log_executor_event(
-                        "Specialist prerequisite dispatch failed",
-                        &[("code", error.code)],
-                    );
-                }
-                if let Err(error) = handler.flush_remote_stand_in_role_requests().await {
+                if let Err(error) = handler.flush_remote_stand_in_role_requests(periodic).await {
                     log_executor_event(
                         "Specialist dispatch reconciliation failed",
                         &[("code", error.code)],
