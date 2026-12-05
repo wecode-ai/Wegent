@@ -1,0 +1,19 @@
+{
+  "resourceBudget": "local",
+  "order": 149200,
+  "scenario": "./scenarios/message-sequence.scenario.mjs",
+  "scenarioOnly": true,
+  "ci": {
+    "core": {
+      "order": 92200,
+      "shard": 1,
+      "position": 7200
+    }
+  },
+  "paths": [
+    "executor/src/runtime_work/handler/message_sequences.rs",
+    "executor/src/runtime_work/handler/message_sequence_store.rs",
+    "wework/src/components/chat/composer/ComposerMessageSequenceEditor.tsx",
+    "wework/src/api/runtimeMessageSequence.ts"
+  ]
+}
