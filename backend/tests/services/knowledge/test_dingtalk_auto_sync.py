@@ -221,6 +221,29 @@ def test_timed_out_copy_only_refreshes_after_a_source_change(
         assert imported_copy.index_status == DocumentIndexStatus.FAILED
 
 
+def test_timed_out_copy_without_baseline_refreshes_after_later_change(
+    test_db, imported_copy, live_update_time, import_dispatches
+) -> None:
+    from app.services.knowledge.dingtalk_auto_sync import refresh_dingtalk_copy
+
+    imported_copy.index_status = DocumentIndexStatus.FAILED
+    imported_copy.update_external_source_config(source_update_time=None)
+    imported_copy.set_processing_error_payload({"code": "indexing_timeout"})
+    generation = imported_copy.index_generation
+    test_db.commit()
+
+    for update_time in (None, 1789562644000, 1789562644000):
+        live_update_time.return_value = update_time
+        assert not refresh_dingtalk_copy(test_db, imported_copy.id, generation)
+    assert not import_dispatches
+    assert imported_copy.index_generation == generation
+    assert imported_copy.external_source_config.get("source_update_time") is None
+
+    live_update_time.return_value = 1789562645000
+    assert refresh_dingtalk_copy(test_db, imported_copy.id, generation)
+    assert [entry["document_id"] for entry in import_dispatches] == [imported_copy.id]
+
+
 def test_missing_live_timestamp_keeps_an_available_copy(
     test_db: Session,
     imported_copy: KnowledgeDocument,

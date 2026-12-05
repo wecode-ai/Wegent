@@ -149,6 +149,13 @@ def _log_skipped_copy(
     )
 
 
+def _index_timed_out(document: KnowledgeDocument) -> bool:
+    return (
+        document.index_status == DocumentIndexStatus.FAILED
+        and (document.processing_error_payload or {}).get("code") == "indexing_timeout"
+    )
+
+
 def _is_unchanged(
     document: KnowledgeDocument, baseline: int | None, update_time: int | None
 ) -> bool:
@@ -161,10 +168,7 @@ def _is_unchanged(
     no_evidence_of_change = (
         baseline is not None if update_time is None else baseline == update_time
     )
-    if (
-        document.index_status == DocumentIndexStatus.FAILED
-        and (document.processing_error_payload or {}).get("code") == "indexing_timeout"
-    ):
+    if _index_timed_out(document):
         # Only a confirmed source change can start an automatic refresh after timeout.
         return baseline is None or no_evidence_of_change
     return bool(
@@ -206,9 +210,10 @@ def _sync_check_metadata(document: KnowledgeDocument) -> dict:
     return sync
 
 
-def _mark_source_accessible(db: Session, document: KnowledgeDocument) -> None:
+def _mark_source_accessible(
+    db: Session, document: KnowledgeDocument, sync: dict
+) -> None:
     """Record a probe that reached the source, clearing a recorded warning."""
-    sync = _sync_check_metadata(document)
     sync.pop("last_error_code", None)
     document.update_external_source_config(
         status="accessible", last_error=None, sync=sync
@@ -343,8 +348,25 @@ def refresh_dingtalk_copy(
         )
         return False
     baseline = document.external_source_config.get("source_update_time")
+    sync = _sync_check_metadata(document)
+    observation = sync.get("index_timeout_probe")
+    if baseline is None and _index_timed_out(document):
+        if (
+            isinstance(observation, dict)
+            and observation.get("generation") == expected_generation
+            and isinstance(observation.get("update_time"), int)
+        ):
+            baseline = observation["update_time"]
+        elif update_time is not None:
+            # Capture a source observation without treating this version as indexed.
+            sync["index_timeout_probe"] = {
+                "generation": expected_generation,
+                "update_time": update_time,
+            }
+    else:
+        sync.pop("index_timeout_probe", None)
     unchanged = _is_unchanged(document, baseline, update_time)
-    _mark_source_accessible(db, document)
+    _mark_source_accessible(db, document, sync)
     if unchanged:
         logger.info(
             "[DingTalk Sync] unchanged document_id=%s generation=%s "

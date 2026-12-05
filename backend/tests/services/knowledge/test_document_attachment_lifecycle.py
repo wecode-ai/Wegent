@@ -466,97 +466,81 @@ def test_staged_attachment_edit_is_discarded_if_indexing_starts(
     assert set(bodies[1]) == {source.storage_key, old_key}
 
 
-@pytest.mark.parametrize("starts_during_scrape", [False, True])
-def test_web_refresh_rejects_indexing_document_without_overwriting_body(
-    test_client,
-    test_token,
-    test_db,
-    test_user,
-    kb,
-    bodies,
-    monkeypatch,
-    starts_during_scrape,
+@pytest.mark.asyncio
+@pytest.mark.parametrize("commit_applied", [False, True])
+async def test_web_refresh_commit_error_preserves_the_referenced_external_body(
+    test_db, test_user, kb, bodies, monkeypatch, commit_applied
 ) -> None:
-    from app.services.web_scraper import ScrapedContent
-
-    body = attachment(test_db, test_user.id, bodies)
+    storage, objects = bodies
+    storage.backend_type = "s3"
+    old_body = attachment(test_db, test_user.id, bodies)
+    old_body.type_data = {**old_body.type_data, "storage_backend": "s3"}
     document = KnowledgeDocument(
         user_id=test_user.id,
         kind_id=kb.id,
-        attachment_id=body.id,
+        attachment_id=old_body.id,
         name="page.md",
         file_extension="md",
         source_type="web",
         source_config={"url": "https://example.com/page"},
-        index_status="success" if starts_during_scrape else "indexing",
-        index_generation=6,
+        index_status="success",
+        is_active=True,
     )
     test_db.add(document)
     test_db.commit()
-
-    async def scrape(_url):
-        document.index_status = "indexing"
-        test_db.commit()
-        return ScrapedContent(
-            success=True,
-            content="replacement",
-            url="https://example.com/page",
-            title="Page",
-            description=None,
-            scraped_at=datetime.now(timezone.utc),
+    document_id, attachment_id, old_key = document.id, old_body.id, old_body.storage_key
+    scraper = SimpleNamespace(
+        scrape_url=AsyncMock(
+            return_value=SimpleNamespace(
+                success=True,
+                content="replacement",
+                url="https://example.com/page",
+                title="Page",
+                description=None,
+                scraped_at=datetime.now(timezone.utc),
+            )
         )
-
-    scraper = SimpleNamespace(scrape_url=AsyncMock(side_effect=scrape))
+    )
     monkeypatch.setattr(
         "app.services.web_scraper.get_web_scraper_service", lambda: scraper
     )
 
-    response = test_client.post(
-        "/api/web-scraper/refresh-document",
-        headers={"Authorization": f"Bearer {test_token}"},
-        json={"document_id": document.id},
+    commit = test_db.commit
+    staged_keys = []
+
+    def fail_commit():
+        test_db.flush()
+        assert objects[old_key] == b"original"
+        assert objects[old_body.storage_key] == b"replacement"
+        assert old_body.storage_key != old_key
+        staged_keys.append(old_body.storage_key)
+        if commit_applied:
+            commit()
+        raise RuntimeError("SQL commit failed")
+
+    monkeypatch.setattr(test_db, "commit", fail_commit)
+    result = await knowledge_orchestrator.refresh_web_document(
+        test_db, test_user, document_id, trigger_indexing=False
     )
 
-    assert response.status_code == 409
-    assert response.json()["error_code"] == "document_index_in_progress"
-    assert scraper.scrape_url.await_count == int(starts_during_scrape)
-    assert context_service.get_attachment_binary_data(test_db, body) == b"original"
-    bodies[0].save.assert_not_called()
-    test_db.refresh(document)
-    assert document.index_generation == 6 and document.index_status == "indexing"
-
-
-def test_staged_attachment_edit_is_discarded_if_indexing_starts(
-    test_db,
-    test_user,
-    kb,
-    bodies,
-) -> None:
-    from app.core.exceptions import CustomHTTPException
-
-    source = attachment(test_db, test_user.id, bodies)
-    document = create(test_db, test_user, kb, source.id)
-    row = test_db.get(KnowledgeDocument, document.id)
-    body = test_db.get(SubtaskContext, row.attachment_id)
-    old_key = body.storage_key
-
-    def start_indexing_during_upload(key, data, metadata):
-        assert key != old_key
-        bodies[1][key] = data
-        row.index_status = "indexing"
-        test_db.commit()
-
-    bodies[0].save.side_effect = start_indexing_during_upload
-
-    with pytest.raises(CustomHTTPException) as blocked:
-        KnowledgeService.update_document_content(
-            test_db, row.id, "edited", test_user.id
+    assert not result["success"] and result["error_code"] == "REFRESH_FAILED"
+    persisted = test_db.get(KnowledgeDocument, document_id)
+    assert persisted.attachment_id == attachment_id
+    (staged_key,) = staged_keys
+    if commit_applied:
+        assert old_body.storage_key == staged_key
+        assert (
+            context_service.get_attachment_binary_data(test_db, old_body)
+            == b"replacement"
         )
-
-    assert blocked.value.status_code == 409
-    assert body.storage_key == old_key
-    assert context_service.get_attachment_binary_data(test_db, body) == b"original"
-    assert set(bodies[1]) == {source.storage_key, old_key}
+        storage.delete.assert_not_called()
+    else:
+        assert persisted.index_status == "success" and persisted.is_active
+        assert old_body.storage_key == old_key
+        assert (
+            context_service.get_attachment_binary_data(test_db, old_body) == b"original"
+        )
+        storage.delete.assert_called_once_with(staged_key)
 
 
 @pytest.mark.asyncio
@@ -612,8 +596,8 @@ async def test_manager_web_refresh_preserves_document_attachment_ownership(
     if existing == "overwrite_failure":
         monkeypatch.setattr(
             context_service,
-            "overwrite_attachment_internal",
-            MagicMock(side_effect=RuntimeError("overwrite unavailable")),
+            "prepare_attachment_overwrite",
+            MagicMock(side_effect=RuntimeError("staging unavailable")),
         )
     scraped_content = "# Refreshed page\n\nNew body."
     scraper = SimpleNamespace(

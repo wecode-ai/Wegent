@@ -3147,7 +3147,10 @@ class KnowledgeOrchestrator:
         Raises:
             ValueError: If document not found, not a web document, or refresh fails
         """
+        from sqlalchemy.orm import defer, lazyload, load_only
+
         from app.core.exceptions import CustomHTTPException
+        from app.models.subtask_context import ContextType, SubtaskContext
         from app.schemas.knowledge import DocumentSourceType
         from app.services.context import context_service
         from app.services.knowledge.index_state_machine import (
@@ -3219,21 +3222,40 @@ class KnowledgeOrchestrator:
 
         original_kb_id = document.kind_id
         original_owner_id = document.user_id
+        original_attachment_id = document.attachment_id
+        original_generation = document.index_generation
 
-        def lock_refresh_document() -> KnowledgeDocument:
-            locked = KnowledgeService._lock_document_row(db, document_id)
+        def current_refresh_document(*, lock: bool) -> KnowledgeDocument:
+            if lock:
+                current = KnowledgeService._lock_document_row(db, document_id)
+            else:
+                current = db.get(
+                    KnowledgeDocument,
+                    document_id,
+                    options=(
+                        defer(KnowledgeDocument.chunks),
+                        lazyload(KnowledgeDocument.external_source),
+                    ),
+                    populate_existing=True,
+                )
             if (
-                locked is None
-                or locked.kind_id != original_kb_id
-                or locked.user_id != original_owner_id
-                or locked.source_type != DocumentSourceType.WEB.value
-                or (locked.source_config or {}).get("url") != url
+                current is None
+                or current.kind_id != original_kb_id
+                or current.user_id != original_owner_id
+                or current.source_type != DocumentSourceType.WEB.value
+                or (current.source_config or {}).get("url") != url
             ):
                 db.rollback()
                 raise CustomHTTPException(409, "Document changed. Please retry.")
-            assert_index_mutation_allowed(db, locked, edits_body=True)
-            assert_user_content_is_mutable(getattr(locked, "origin", "user"))
-            return locked
+            assert_index_mutation_allowed(db, current, edits_body=True)
+            if (
+                current.attachment_id != original_attachment_id
+                or current.index_generation != original_generation
+            ):
+                db.rollback()
+                raise CustomHTTPException(409, "Document changed. Please retry.")
+            assert_user_content_is_mutable(getattr(current, "origin", "user"))
+            return current
 
         # Re-scrape the web page (async)
         service = get_web_scraper_service()
@@ -3250,39 +3272,44 @@ class KnowledgeOrchestrator:
                 "error_message": result.error_message,
             }
 
-        # Update or create attachment using context_service
         content_bytes = result.content.encode("utf-8")
         content_size = len(content_bytes)
 
-        document = lock_refresh_document()
-        if document.attachment_id:
-            # Try to overwrite existing attachment
+        # Scraping may outlive the original database snapshot.
+        db.rollback()
+        document = current_refresh_document(lock=False)
+        prepared = None
+        old_storage_key = None
+        old_storage_backend = None
+        original_type_data = None
+        if original_attachment_id:
             try:
                 # A legacy reference does not authorize modifying another owner's body.
-                context_service.get_context(
-                    db=db,
-                    context_id=document.attachment_id,
-                    user_id=document.user_id,
+                existing = context_service.get_context(
+                    db, original_attachment_id, document.user_id
                 )
-                attachment, _ = context_service.overwrite_attachment_internal(
-                    db=db,
-                    context_id=document.attachment_id,
-                    filename=document.name,
-                    reason="web_refresh",
-                    binary_data=content_bytes,
-                    commit=False,
-                )
-                logger.info(
-                    f"[Orchestrator] Updated attachment {attachment.id} for web document"
-                )
-            except Exception as e:
+                if existing.context_type == ContextType.ATTACHMENT.value:
+                    original_type_data = dict(existing.type_data or {})
+                    old_storage_key = existing.storage_key
+                    old_storage_backend = existing.storage_backend
+                    prepared = context_service.prepare_attachment_overwrite(
+                        db, existing, document.name, content_bytes
+                    )
+                    if prepared.parse_error is not None:
+                        prepared.delete_unreferenced_body(prepared.body.storage_key)
+                        prepared = None
+            except Exception:
                 logger.warning(
-                    f"[Orchestrator] Failed to overwrite attachment {document.attachment_id}: {e}, "
-                    f"creating new one"
+                    "Failed to prepare web attachment for document %s",
+                    document_id,
+                    exc_info=True,
                 )
-                # Create new attachment if overwrite fails
+                # Retain the existing fallback to a dedicated attachment.
                 db.rollback()
-                document = lock_refresh_document()
+
+        try:
+            document = current_refresh_document(lock=True)
+            if prepared is None:
                 attachment, _ = context_service.upload_attachment(
                     db=db,
                     user_id=document.user_id,
@@ -3292,23 +3319,36 @@ class KnowledgeOrchestrator:
                     commit=False,
                 )
                 document.attachment_id = attachment.id
-                logger.info(
-                    f"[Orchestrator] Created new attachment {attachment.id} for web document"
+            else:
+                attachment = (
+                    db.query(SubtaskContext)
+                    .options(
+                        load_only(
+                            SubtaskContext.context_type,
+                            SubtaskContext.user_id,
+                            SubtaskContext.type_data,
+                        )
+                    )
+                    .filter(SubtaskContext.id == original_attachment_id)
+                    .with_for_update()
+                    .populate_existing()
+                    .first()
                 )
-        else:
-            # Create new attachment if no attachment_id exists
-            attachment, _ = context_service.upload_attachment(
-                db=db,
-                user_id=document.user_id,
-                filename=document.name,
-                binary_data=content_bytes,
-                subtask_id=0,
-                commit=False,
-            )
-            document.attachment_id = attachment.id
-            logger.info(
-                f"[Orchestrator] Created new attachment {attachment.id} for web document"
-            )
+                if (
+                    attachment is None
+                    or attachment.user_id != original_owner_id
+                    or attachment.context_type != ContextType.ATTACHMENT.value
+                    or (attachment.type_data or {}) != original_type_data
+                ):
+                    raise CustomHTTPException(
+                        409, "Document attachment changed. Please retry."
+                    )
+                prepared.apply(attachment)
+        except Exception:
+            db.rollback()
+            if prepared is not None:
+                prepared.delete_unreferenced_body(prepared.body.storage_key)
+            raise
 
         old_converted_id = document.converted_attachment_id
         document.converted_attachment_id = None
@@ -3329,8 +3369,16 @@ class KnowledgeOrchestrator:
         document.is_active = False
         expected_generation = document.index_generation
 
+        committed = False
         try:
             db.commit()
+            committed = True
+            if (
+                prepared is not None
+                and old_storage_backend == prepared.body.storage_backend
+                and old_storage_key != prepared.body.storage_key
+            ):
+                prepared.delete_unreferenced_body(old_storage_key)
             db.refresh(document)
             if old_converted_id:
                 delete_attachment_best_effort(db, document.user_id, old_converted_id)
@@ -3380,6 +3428,34 @@ class KnowledgeOrchestrator:
 
         except Exception as e:
             db.rollback()
+            if (
+                not committed
+                and prepared is not None
+                and prepared.external_storage is not None
+            ):
+                # A lost commit response is ambiguous. Use a current, locking
+                # read before deleting an object that may have been published.
+                discard_staged = False
+                try:
+                    type_data = (
+                        db.query(SubtaskContext.type_data)
+                        .filter(SubtaskContext.id == original_attachment_id)
+                        .with_for_update()
+                        .scalar()
+                    )
+                    discard_staged = (type_data or {}).get(
+                        "storage_key"
+                    ) != prepared.body.storage_key
+                except Exception:
+                    logger.warning(
+                        "Could not confirm staged attachment state for document %s",
+                        document_id,
+                        exc_info=True,
+                    )
+                finally:
+                    db.rollback()
+                if discard_staged:
+                    prepared.delete_unreferenced_body(prepared.body.storage_key)
             logger.error(f"[Orchestrator] Failed to refresh web document: {e}")
             return {
                 "success": False,
