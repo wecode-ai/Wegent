@@ -1301,7 +1301,7 @@ mod tests {
             .iter()
             .find(|item| item["taskId"] == work_id)
             .unwrap();
-        assert_eq!(item["title"], "current mailbox content");
+        assert_eq!(item["title"], "Mailbox");
         assert!(!page.to_string().contains("old private title"));
         assert!(!page.to_string().contains("hidden old-account"));
     }
@@ -1370,7 +1370,7 @@ mod tests {
         assert!(handler.conversation_visible(&actor, &primary, &scope, &store));
         assert_eq!(
             handler.conversation_title(&actor, &primary, &scope, &store),
-            "current mailbox content"
+            "Mailbox"
         );
         assert!(handler
             .context_search_candidates(&primary)
@@ -1396,7 +1396,7 @@ mod tests {
         assert!(handler.conversation_visible(&actor, &primary, &scope, &store));
         assert_eq!(
             handler.conversation_title(&actor, &primary, &scope, &store),
-            "current mailbox content"
+            "Mailbox"
         );
         assert!(handler
             .context_search_candidates(&primary)

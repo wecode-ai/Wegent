@@ -950,7 +950,7 @@ mod tests {
         assert_eq!(visible.messages, vec![email_message]);
         assert_eq!(visible.work["latestMessage"]["recordId"], "mail-record");
         assert_eq!(visible.work["messageCount"], 1);
-        assert_eq!(visible.work["title"], "email content");
+        assert_eq!(visible.work["title"], "Connected work");
         assert!(!visible.work.to_string().contains("old-account"));
 
         let hidden = json!({
@@ -1010,7 +1010,7 @@ mod tests {
             .list_connection_stand_in_work(json!({"userId":7}))
             .unwrap();
         let task = &result["items"][0]["task"];
-        assert_eq!(task["title"], "current mailbox content");
+        assert_eq!(task["title"], "Mailbox");
         assert_eq!(task["runtimeHandle"]["origin"]["workId"], work["id"]);
         assert!(task["runtimeHandle"].get("executionRequest").is_none());
         assert!(task.get("executionState").is_none());
@@ -1081,7 +1081,7 @@ mod tests {
             .ingest_stand_in_message(
                 7,
                 "review",
-                &json!({"id":"group","kind":"group","profile":"corp:user"}),
+                &json!({"id":"group","kind":"group","profile":"corp:user","name":"Review group"}),
                 &json!({"id":"one","text":"Review"}),
                 None,
             )
@@ -1101,7 +1101,7 @@ mod tests {
             reads,
             "Polling must not clone the full task history"
         );
-        assert_eq!(result["items"][0]["task"]["title"], "Review");
+        assert_eq!(result["items"][0]["task"]["title"], "Review group");
         assert_eq!(
             result["items"][0]["task"]["runtimeHandle"]["origin"]["standInId"],
             "review"
