@@ -10,6 +10,7 @@ use super::BackgroundJobRegistry;
 use crate::AppState;
 
 const ISSUE_SHARE_CLEANUP: &str = "issue_share_cleanup";
+pub(super) const ISSUE_REPLY_CHANGES: &str = "issue_reply_changes";
 pub(super) const COMMENT_RETENTION: &str = "stand_in_comment_retention";
 const REPOSITORY_UPDATE: &str = "repository_update";
 const USERS: &str = "SELECT id, user_name, git_info FROM users WHERE is_active = true";
@@ -28,6 +29,22 @@ pub(super) fn register(registry: &mut BackgroundJobRegistry, state: Arc<AppState
         async move { crate::personal_issues::share::retry_deleted_shares(&state).await }
     })?;
     registry.interval(ISSUE_SHARE_CLEANUP, Duration::from_secs(600), false)?;
+    let reply_state = state.clone();
+    registry.register(ISSUE_REPLY_CHANGES, move |context, _| {
+        let state = reply_state.clone();
+        async move {
+            Ok(super::with_lock_watchdog(
+                &state.background_jobs,
+                &context,
+                "wegent:lock:issue_reply_changes",
+                Duration::from_secs(30),
+                crate::socketio::project_chat_snapshot::publish_reopened_replies(&state, &context),
+            )
+            .await?
+            .unwrap_or_else(|| json!({"skipped":"lock_busy"})))
+        }
+    })?;
+    registry.interval(ISSUE_REPLY_CHANGES, Duration::from_secs(15), true)?;
     let retention_state = state.clone();
     registry.register(COMMENT_RETENTION, move |context, _| {
         let state = retention_state.clone();

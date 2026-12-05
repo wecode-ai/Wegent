@@ -237,7 +237,13 @@ impl RuntimeWorkRpcHandler {
                 }
                 Ok(response) => {
                     let error = format!("Runtime rejected local Issue dispatch: {response}");
-                    let _ = store.reject_runtime_dispatch(execution.id, &error);
+                    if !is_reply
+                        || wegent_protocol::collaboration::issue_reply_explicitly_refused(&response)
+                    {
+                        let _ = store.reject_runtime_dispatch(execution.id, &error);
+                    } else {
+                        let _ = store.fail_execution(execution.id, &error, false);
+                    }
                     return;
                 }
                 Err(error) => {

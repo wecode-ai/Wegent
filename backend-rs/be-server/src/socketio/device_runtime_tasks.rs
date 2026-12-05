@@ -19,6 +19,8 @@ use std::sync::Arc;
 use brz_mysql::MysqlTransaction as _;
 use brz_socket_io::ClientError;
 use serde_json::{Value, json};
+use wegent_project_coordination::{project_chat_message, project_store};
+use wegent_runtime_execution::runtime_projection::persisted_human_reply;
 
 use crate::socketio::device_lifecycle::publish_room_event;
 use crate::socketio::device_runtime_event::{
@@ -92,7 +94,9 @@ pub(crate) async fn accept(
     let accepted = payload.get("accepted").is_some_and(python_truthy);
     let error = payload.get("error").and_then(Value::as_str);
 
-    let Some(row) = execution_identity(state, execution_id).await? else {
+    let explicit_rejection = payload.get("accepted").and_then(Value::as_bool) == Some(false)
+        && payload.get("explicit_rejection").and_then(Value::as_bool) == Some(true);
+    let Some(row) = execution_identity(state, execution_id, explicit_rejection).await? else {
         return Ok(identity_mismatch());
     };
     if row.executor_owner_user_id != user_id
@@ -108,12 +112,15 @@ pub(crate) async fn accept(
         }
         return accept_claimed(state, runtime, &row).await;
     }
-    reject_claimed(state, &row, error).await
+    reject_claimed(state, &row, explicit_rejection, error).await
 }
 
 /// One `loop_item_executions` identity row.
 struct ExecutionRow {
     id: i64,
+    loop_item_id: Option<String>,
+    cloud_project_id: Option<String>,
+    execution_payload: Option<String>,
     executor_owner_user_id: i64,
     runtime_device_id: String,
     runtime_instance_id: String,
@@ -126,10 +133,14 @@ struct ExecutionRow {
 async fn execution_identity(
     state: &AppState,
     execution_id: i64,
+    include_reply_intent: bool,
 ) -> Result<Option<ExecutionRow>, ClientError> {
     #[derive(brz_mysql::FromMysqlRow)]
     struct Row {
         id: i64,
+        loop_item_id: Option<String>,
+        cloud_project_id: Option<String>,
+        execution_payload: Option<String>,
         executor_owner_user_id: i64,
         runtime_device_id: String,
         runtime_instance_id: String,
@@ -140,9 +151,10 @@ async fn execution_identity(
     let row: Option<Row> = state
         .mysql
         .fetch_optional(
-            "SELECT id, executor_owner_user_id, runtime_device_id, runtime_instance_id, \
+            "SELECT id, loop_item_id, cloud_project_id, CASE WHEN ? THEN execution_payload END AS execution_payload, \
+             executor_owner_user_id, runtime_device_id, runtime_instance_id, \
              runtime_task_id, status, version FROM loop_item_executions WHERE id = ?",
-            (execution_id,),
+            (include_reply_intent, execution_id),
         )
         .await
         .map_err(|error| {
@@ -151,6 +163,9 @@ async fn execution_identity(
         })?;
     Ok(row.map(|row| ExecutionRow {
         id: row.id,
+        loop_item_id: row.loop_item_id,
+        cloud_project_id: row.cloud_project_id,
+        execution_payload: row.execution_payload,
         executor_owner_user_id: row.executor_owner_user_id,
         runtime_device_id: row.runtime_device_id,
         runtime_instance_id: row.runtime_instance_id,
@@ -205,21 +220,34 @@ async fn accept_claimed(
 async fn reject_claimed(
     state: &AppState,
     row: &ExecutionRow,
+    explicit_rejection: bool,
     error: Option<&str>,
 ) -> Result<Value, ClientError> {
     let message = error
         .filter(|value| !value.is_empty())
         .unwrap_or("Executor rejected runtime task creation");
+    if row.status != "claimed" {
+        return Ok(json!({"success": false}));
+    }
+    let reply = explicit_rejection
+        .then(|| persisted_human_reply(row.execution_payload.as_deref()))
+        .flatten();
     let now = utc_now();
-    let executed = state
+    let rejected = state
         .mysql
         .with_transaction(async |transaction| {
-            transaction
+            // Answer submission and delivery both lock the Issue before the execution.
+            let issue = match row.loop_item_id.as_deref().zip(reply.as_ref()) {
+                Some((id, _)) => project_store::locked_existing(transaction, "task", id).await?,
+                None => None,
+            };
+            let executed = transaction
                 .execute(
                     "UPDATE loop_item_executions SET status='failed', error_message=?, \
                      execution_note='runtime_start_rejected', \
                      termination_reason='runtime_start_rejected', completed_at=?, version=?, \
-                     updated_at=? WHERE id = ? AND version = ?",
+                     updated_at=? WHERE id = ? AND version = ? AND status = 'claimed' \
+                     AND COALESCE(observed_state,'') <> 'accepted'",
                     (
                         message.to_string(),
                         now.clone(),
@@ -229,14 +257,38 @@ async fn reject_claimed(
                         row.version,
                     ),
                 )
-                .await
+                .await?;
+            if executed.rows_affected != 1 {
+                return Ok(false);
+            }
+            let Some((issue, (request, answer))) = issue
+                .filter(|issue| {
+                    Some(issue.cloud_project_id.as_str()) == row.cloud_project_id.as_deref()
+                })
+                .zip(reply.as_ref())
+            else {
+                return Ok(true);
+            };
+            let issue_id = issue.id.clone();
+            let version = issue.version + 1;
+            if project_chat_message::reject_human_reply(transaction, issue, request, answer).await?
+            {
+                super::project_chat_snapshot::record_reopened_reply(
+                    transaction,
+                    &issue_id,
+                    version,
+                    row.executor_owner_user_id,
+                )
+                .await?;
+            }
+            Ok(true)
         })
         .await
         .map_err(|error| {
             tracing::error!(%error, execution_id = row.id, "runtime task rejection failed");
             internal_error()
         })?;
-    Ok(json!({"success": executed.rows_affected > 0}))
+    Ok(json!({"success": rejected}))
 }
 
 /// `on_runtime_task_updated`.
@@ -418,4 +470,147 @@ fn utc_now() -> String {
         .naive_utc()
         .format("%Y-%m-%d %H:%M:%S%.6f")
         .to_string()
+}
+
+#[cfg(test)]
+pub(crate) async fn verify_reply_rejection_ack(
+    mysql: &brz_mysql::MysqlService,
+) -> anyhow::Result<()> {
+    use crate::socketio::session::DeviceSessionState;
+    use brz_mysql::Json;
+
+    let state = crate::app_test_support::app(mysql.clone());
+    let (runtime, _workers) = SocketRuntime::new();
+    let mut device = DeviceSessionState::default();
+    device.device_id = Some("reply-ack-device".to_owned());
+    device.runtime_instance_id = Some("reply-ack-instance".to_owned());
+    let session = SessionSnapshot {
+        user_id: 7,
+        user_name: "fixture".to_owned(),
+        auth_type: "jwt",
+        client_ip: None,
+        device,
+    };
+    let question = |reply: &str, version: i64| {
+        Json(json!({"human_requests":[{
+            "id":"question","status":"answering","answer_message_id":reply,
+            "version":version,"events":[]
+        }]}))
+    };
+    mysql
+        .execute(
+            "INSERT INTO loop_items (id,resource_type,description,created_at,updated_at)
+         VALUES ('reply-ack-project','project','',NOW(),NOW())",
+            (),
+        )
+        .await?;
+    mysql.execute(
+        "INSERT INTO loop_items (id,resource_type,cloud_project_id,description,metadata,created_at,updated_at)
+         VALUES ('reply-ack-issue','task','reply-ack-project','',?,NOW(),NOW())",
+        (question("first", 2),),
+    ).await?;
+    let intent = json!({"origin_context":{
+        "human_request_id":"question","comment_trigger_message_id":"first"
+    }})
+    .to_string();
+    let execution = mysql
+        .execute(
+            "INSERT INTO loop_item_executions
+         (loop_item_id,cloud_project_id,executor_owner_user_id,status,runtime_device_id,
+          runtime_instance_id,runtime_task_id,execution_payload,error_message)
+         VALUES ('reply-ack-issue','reply-ack-project',7,'claimed','reply-ack-device',
+          'reply-ack-instance','reply-ack-task',?,'')",
+            (intent,),
+        )
+        .await?
+        .last_insert_id as i64;
+    let packet = json!({
+        "execution_id":execution,"runtime_task_id":"reply-ack-task",
+        "accepted":false,"explicit_rejection":true
+    });
+    let send = |session: SessionSnapshot| {
+        let state = &state;
+        let runtime = &runtime;
+        let packet = &packet;
+        async move {
+            accept(state, runtime, &session, packet)
+                .await
+                .map_err(|error| anyhow::anyhow!("{error:?}"))
+        }
+    };
+    let mut replaced = session.clone();
+    replaced.device.runtime_instance_id = Some("replaced-instance".to_owned());
+    assert_eq!(
+        send(replaced).await?["error"],
+        "Execution identity mismatch"
+    );
+    let (before,): (i64,) = mysql
+        .fetch_one(
+            "SELECT COUNT(*) FROM loop_items WHERE resource_type='issue_reply_change'
+         AND loop_item_id='reply-ack-issue'",
+            (),
+        )
+        .await?;
+    assert_eq!(before, 0);
+
+    assert_eq!(send(session.clone()).await?["success"], true);
+    let reopened = project_store::get(mysql, "task", "reply-ack-issue")
+        .await?
+        .expect("Issue");
+    assert_eq!(
+        reopened.metadata.0["human_requests"][0]["status"],
+        "pending"
+    );
+    assert_eq!(
+        reopened.metadata.0["human_requests"][0]["events"]
+            .as_array()
+            .map(Vec::len),
+        Some(1)
+    );
+    let (committed_version,): (i64,) = mysql
+        .fetch_one(
+            "SELECT version FROM loop_items WHERE resource_type='issue_reply_change'
+         AND loop_item_id='reply-ack-issue'",
+            (),
+        )
+        .await?;
+    assert_eq!(committed_version, reopened.version);
+    assert_eq!(send(session.clone()).await?["success"], false);
+    mysql
+        .execute(
+            "UPDATE loop_items SET metadata=?,version=version+1 WHERE id='reply-ack-issue'",
+            (question("second", 4),),
+        )
+        .await?;
+    assert_eq!(send(session).await?["success"], false);
+    let latest = project_store::get(mysql, "task", "reply-ack-issue")
+        .await?
+        .expect("Issue");
+    assert_eq!(latest.metadata.0, question("second", 4).0);
+    let (version_after_replay,): (i64,) = mysql
+        .fetch_one(
+            "SELECT version FROM loop_items WHERE resource_type='issue_reply_change'
+         AND loop_item_id='reply-ack-issue'",
+            (),
+        )
+        .await?;
+    assert_eq!(version_after_replay, committed_version);
+    assert_eq!(
+        execution_identity(&state, execution, false)
+            .await
+            .map_err(|error| anyhow::anyhow!("{error:?}"))?
+            .expect("execution")
+            .status,
+        "failed"
+    );
+    mysql
+        .execute("DELETE FROM loop_item_executions WHERE id=?", (execution,))
+        .await?;
+    mysql
+        .execute(
+            "DELETE FROM loop_items WHERE id IN ('reply-ack-issue','reply-ack-project')",
+            (),
+        )
+        .await?;
+    Ok(())
 }

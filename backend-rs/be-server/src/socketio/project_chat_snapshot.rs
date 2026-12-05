@@ -16,6 +16,9 @@ use serde_json::{Map, Value, json};
 
 use crate::background_jobs::project::completion::Message;
 use crate::device_identity::{device_identity_ids, resolve_owned_device_alias_on};
+use wegent_runtime_execution::runtime_projection::{
+    lock_execution_for_projection, lock_human_reply_issue,
+};
 use wegent_runtime_work::require_project_chat_scope;
 
 use super::device_reconcile::apply_snapshot;
@@ -465,7 +468,7 @@ async fn persist_outcome(
     let execution_id = execution_identity(metadata.get("execution_id"));
     // Use the same aggregate-before-activity lock order as Runtime events.
     let execution: Option<ExecutionRow> = match execution_id {
-        Some(execution_id) => reload_execution(transaction, execution_id).await?,
+        Some(execution_id) => lock_execution_for_projection(transaction, execution_id).await?,
         None if metadata
             .get("execution_id")
             .is_some_and(|value| !value.is_null()) =>
@@ -483,7 +486,10 @@ async fn persist_outcome(
             )
             .await?;
             match candidate {
-                Some(execution) => reload_execution(transaction, execution.id).await?,
+                Some(execution) => {
+                    lock_human_reply_issue(transaction, &execution).await?;
+                    reload_execution(transaction, execution.id).await?
+                }
                 None => None,
             }
         }
@@ -975,7 +981,10 @@ pub(crate) async fn handle(
 
 #[path = "project_chat_snapshot_publication.rs"]
 mod publication;
+#[cfg(test)]
+pub(crate) use publication::verify_reopened_reply_backlog;
 pub(super) use publication::{publish_item_change, publish_item_change_with_reason};
+pub(crate) use publication::{publish_reopened_replies, record_reopened_reply};
 
 #[cfg(test)]
 #[path = "project_chat_snapshot_tests.rs"]

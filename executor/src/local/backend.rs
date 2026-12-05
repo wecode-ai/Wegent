@@ -776,19 +776,30 @@ async fn drain_available_runtime_work<T>(
             } else {
                 "runtime.tasks.create"
             };
-        let response = match handler
+        let result = handler
             .handle_runtime_rpc(json!({
                 "method": method,
                 "payload": payload,
             }))
-            .await
-        {
-            Ok(response) => response,
-            Err(error) => runtime_error_response(error),
+            .await;
+        let (accepted, explicit_rejection, response) = match result {
+            Ok(response) if method == "runtime.tasks.send" => {
+                let accepted = response["accepted"] == true;
+                let rejected =
+                    wegent_protocol::collaboration::issue_reply_explicitly_refused(&response);
+                (accepted, rejected, response)
+            }
+            Ok(response) => (response["success"] == true, false, response),
+            Err(error) => (false, false, runtime_error_response(error)),
         };
-        let accepted = response.get("success").and_then(Value::as_bool) == Some(true);
         if let Err(error) = client
-            .acknowledge_runtime_task(&task, accepted, &response, client.config.heartbeat_timeout)
+            .acknowledge_runtime_task(
+                &task,
+                accepted,
+                explicit_rejection,
+                &response,
+                client.config.heartbeat_timeout,
+            )
             .await
         {
             write_executor_error_line(&format_executor_log(

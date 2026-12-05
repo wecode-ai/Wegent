@@ -55,6 +55,8 @@ pub mod handlers;
 pub(crate) mod issue_discussion;
 mod issue_room_access;
 mod project_chat_comment;
+#[cfg(test)]
+pub(crate) use project_chat_comment::verify_reply_uses_bound_activity;
 pub mod project_chat_events;
 mod project_chat_mentions;
 pub(crate) mod project_chat_messages;
