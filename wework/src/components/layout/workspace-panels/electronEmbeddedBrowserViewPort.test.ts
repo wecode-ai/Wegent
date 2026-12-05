@@ -53,7 +53,9 @@ test('retains native ownership while coalescing metadata binds and cancels relea
   placeholder.remove()
   release()
   release = port.bind(placeholder, { ...metadata, active: false })
-  expect(native.style.visibility).toBe('hidden')
+  expect(native.style.opacity).toBe('0')
+  expect(native.inert).toBe(true)
+  expect(native.style.pointerEvents).toBe('none')
   expect(port.getSnapshot()).toBe(cursorHost)
   expect(port.getOwnership()).toBe(ownership)
   document.body.append(placeholder)
@@ -80,7 +82,9 @@ test('initializes hidden background webviews with a desktop viewport before firs
   const native = document.querySelector<HTMLElement>(
     '[data-testid="workspace-browser-electron-webview"]'
   )!
-  expect(native.style.visibility).toBe('hidden')
+  expect(native.style.opacity).toBe('0')
+  expect(native.inert).toBe(true)
+  expect(native).toHaveAttribute('aria-hidden', 'true')
   expect(native.style.pointerEvents).toBe('none')
   expect(native.style.width).toBe('1280px')
   expect(native.style.height).toBe('800px')

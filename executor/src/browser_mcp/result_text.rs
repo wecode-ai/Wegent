@@ -55,11 +55,16 @@ fn batch_text_result_with_options(data: &Value, include_json: bool) -> Option<St
             sections.push(summary_lines.join("\n"));
         }
     }
+    let control_guidance =
+        approval_error_guidance(data.pointer("/error/code").and_then(Value::as_str));
     if let Some(error) = data.get("error") {
         sections.push(format!(
             "Error: {}",
             serde_json::to_string(error).unwrap_or_default()
         ));
+        if let Some(guidance) = control_guidance {
+            sections.push(guidance.to_owned());
+        }
     }
     let inspect_text = data
         .pointer("/inspect/inspectText")
@@ -80,12 +85,10 @@ fn batch_text_result_with_options(data: &Value, include_json: bool) -> Option<St
         });
     if let Some(inspect_text) = inspect_text.filter(|text| !text.trim().is_empty()) {
         let mut section = format!("Inspect:\n{inspect_text}");
-        if let Some(hint) = login_wall_hint(inspect_text) {
+        if control_guidance.is_none() {
             section.push_str("\n\n");
-            section.push_str(hint);
+            section.push_str(login_wall_hint(inspect_text).unwrap_or_else(action_guidance_text));
         }
-        section.push_str("\n\n");
-        section.push_str(action_guidance_text());
         sections.push(section);
     }
     if include_json {
@@ -144,11 +147,18 @@ fn combined_text_result_with_options(data: &Value, include_json: bool) -> Option
         let wait_ok = wait.get("ok").and_then(Value::as_bool).unwrap_or(false);
         sections.push(format!("Wait: {reason} ok={wait_ok}"));
     }
+    let control_guidance =
+        approval_error_guidance(data.pointer("/error/code").and_then(Value::as_str)).or_else(
+            || approval_error_guidance(data.pointer("/action/error/code").and_then(Value::as_str)),
+        );
     if let Some(error) = data.get("error") {
         sections.push(format!(
             "Error: {}",
             serde_json::to_string(error).unwrap_or_default()
         ));
+    }
+    if let Some(guidance) = control_guidance {
+        sections.push(guidance.to_owned());
     }
     if let Some(inspect_text) = data
         .pointer("/inspect/inspectText")
@@ -156,12 +166,10 @@ fn combined_text_result_with_options(data: &Value, include_json: bool) -> Option
         .filter(|text| !text.trim().is_empty())
     {
         let mut section = format!("Inspect:\n{inspect_text}");
-        if let Some(hint) = login_wall_hint(inspect_text) {
+        if control_guidance.is_none() {
             section.push_str("\n\n");
-            section.push_str(hint);
+            section.push_str(login_wall_hint(inspect_text).unwrap_or_else(action_guidance_text));
         }
-        section.push_str("\n\n");
-        section.push_str(action_guidance_text());
         sections.push(section);
     }
     if include_json {
@@ -213,10 +221,11 @@ pub(crate) fn inspect_text_result_with_options(data: &Value, include_json: bool)
         )
     };
     let mut sections = vec![inspect_text.to_owned()];
-    if let Some(hint) = login_wall_hint(inspect_text) {
-        sections.push(hint.to_owned());
-    }
-    sections.push(action_guidance_text().to_owned());
+    sections.push(
+        login_wall_hint(inspect_text)
+            .unwrap_or_else(action_guidance_text)
+            .to_owned(),
+    );
     sections.push(suffix);
     Some(sections.join("\n\n"))
 }
@@ -244,6 +253,7 @@ fn action_text_result_with_options(data: &Value, include_json: bool) -> Option<S
             serde_json::to_string(error).unwrap_or_default()
         ));
     }
+    let error_code = data.pointer("/error/code").and_then(Value::as_str);
     let next = if ok && matches!(action, "fill" | "type" | "typeText") {
         "Next: Continue any remaining requested action and reuse known targets without another inspect."
     } else if ok && action == "click" && outcome == Some("dispatched_unverified") {
@@ -251,7 +261,9 @@ fn action_text_result_with_options(data: &Value, include_json: bool) -> Option<S
     } else if ok && action == "click" {
         "Next: The click succeeded. Continue any remaining user-requested actions. If none remain and the task needs final-page understanding, call browser_inspect once, summarize that page, and stop."
     } else if !ok {
-        "Recovery: Call browser_inspect and retry this same direct action once with a fresh index/ref/selector. Do not reopen an already available page."
+        approval_error_guidance(error_code).unwrap_or(
+            "Recovery: Call browser_inspect and retry this same direct action once with a fresh index/ref/selector. Do not reopen an already available page.",
+        )
     } else {
         "Next action: Continue any remaining requested browser actions."
     };
@@ -263,6 +275,27 @@ fn action_text_result_with_options(data: &Value, include_json: bool) -> Option<S
         ));
     }
     Some(sections.join("\n\n"))
+}
+
+pub(crate) fn approval_error_guidance(error_code: Option<&str>) -> Option<&'static str> {
+    match error_code {
+        Some("approval_expired") => Some(
+            "Next: This sensitive browser action timed out waiting for per-action user confirmation. Report that the action was not executed. Do not retry automatically; wait for the user to request a new attempt and follow the native approval flow.",
+        ),
+        Some("approval_rejected" | "approval_cancelled") => Some(
+            "Next: Approval was rejected or cancelled. Report that the action was not approved and wait for the user's instruction. Do not retry automatically.",
+        ),
+        Some("approval_required") => Some(
+            "Next: This action requires native user confirmation. Wait for the approval result before continuing.",
+        ),
+        Some("approval_target_changed") => Some(
+            "Next: The approved browser document or target changed. The action was stopped. Report the failure and inspect the current target before any newly authorized attempt.",
+        ),
+        Some("user_control") => Some(
+            "Next: The user is currently controlling the built-in browser. Pause browser actions and wait for the user to return control.",
+        ),
+        _ => None,
+    }
 }
 
 fn action_guidance_text() -> &'static str {
@@ -286,11 +319,11 @@ fn login_wall_hint(inspect_text: &str) -> Option<&'static str> {
         .any(|marker| url.contains(marker))
     {
         return Some(
-            "Auth warning: the current page looks like a login or sign-in page. If the user's \
-             task needs authenticated content, stop further browser actions, tell the user the \
-             page requires login in the Wework built-in browser panel, and wait for their \
-             confirmation. After the user confirms login, reopen the target page, retry the \
-             failed step, and continue the remaining steps.",
+            "Auth warning: the current page looks like a login or sign-in page. Read the current \
+             Wework browser skill's sign-in rules before taking further actions, and follow existing \
+             browser permissions and sensitive-action approvals. When those rules require user \
+             verification, ask the user to complete sign-in in the Wework built-in browser panel \
+             and wait for their confirmation. Continue authenticated work only after sign-in succeeds.",
         );
     }
     None
