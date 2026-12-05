@@ -383,6 +383,7 @@ class RuntimeRpcService:
         if method == "runtime.tasks.send" and via_control_task:
             # Keep the authenticated control origin outside client-supplied payloads.
             request["personalRuntimeControl"] = True
+            request["personalRuntimeContinuationUserId"] = user_id
         request_id = uuid4().hex
         request["request_id"] = request_id
         socket_ref = hashlib.sha256(route.socket_id.encode()).hexdigest()[:12]

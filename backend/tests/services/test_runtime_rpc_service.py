@@ -135,11 +135,18 @@ async def test_runtime_envelope_only_carries_verified_personal_control(
             user_id=7,
             device_id="device-1",
             method="runtime.tasks.send",
-            payload={"taskId": "task-1", "personalRuntimeControl": True},
+            payload={
+                "taskId": "task-1",
+                "personalRuntimeControl": True,
+                "personalRuntimeContinuationUserId": 9,
+            },
             via_control_task=via_control_task,
         )
         envelope = sio_call.await_args.args[1]
         assert (envelope.get("personalRuntimeControl") is True) is via_control_task
+        assert envelope.get("personalRuntimeContinuationUserId") == (
+            7 if via_control_task else None
+        )
 
 
 @pytest.mark.asyncio
