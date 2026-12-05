@@ -190,10 +190,10 @@ async fn read_reconciliation_rows(
              AND status IN ('running','claimed','cancel_requested') AND runtime_task_id<>''
              AND CAST(COALESCE(JSON_UNQUOTE(
                  CASE WHEN JSON_TYPE(JSON_EXTRACT(IF(JSON_VALID(execution_payload),
-                     execution_payload,'{}'),'$.runtime_selection'))='OBJECT'
-                 THEN JSON_EXTRACT(IF(JSON_VALID(execution_payload),execution_payload,'{}'),
+                     execution_payload,'{{}}'),'$.runtime_selection'))='OBJECT'
+                 THEN JSON_EXTRACT(IF(JSON_VALID(execution_payload),execution_payload,'{{}}'),
                      '$.runtime_selection.executor_kind')
-                 ELSE JSON_EXTRACT(IF(JSON_VALID(execution_payload),execution_payload,'{}'),
+                 ELSE JSON_EXTRACT(IF(JSON_VALID(execution_payload),execution_payload,'{{}}'),
                      '$.executor_kind') END),'') AS BINARY) <> CAST('collaboration_group_dispatch' AS BINARY)
              {confirmation} ORDER BY id LIMIT {RECONCILE_LIMIT}"
         ),
