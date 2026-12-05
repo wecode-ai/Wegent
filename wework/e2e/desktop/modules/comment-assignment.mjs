@@ -140,9 +140,16 @@ export async function verifyCommentAssignment(
   )
 
   // Story: a visible user thread reply retains its own child-Issue action.
-  const beforeThreadReply = await readProjectChatMessages(projectChat, issue.id, uiTimeoutMs)
-  const threadRoot = beforeThreadReply.find(
-    message => message.sender.type === 'user' && message.content === childBody
+  const threadRoot = await until(
+    async () => {
+      const messages = await readProjectChatMessages(projectChat, issue.id, uiTimeoutMs)
+      return messages.find(
+        message => message.sender.type === 'user' && message.content === childBody
+      )
+    },
+    Boolean,
+    'The parent comment did not persist as a thread root',
+    uiTimeoutMs
   )
   assert.ok(threadRoot, 'The parent comment must exist as the thread root')
   const threadReplyBody = `线程用户回复保留子事项入口-${process.pid}`
