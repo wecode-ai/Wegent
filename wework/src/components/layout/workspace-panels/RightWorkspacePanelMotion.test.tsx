@@ -208,3 +208,44 @@ test('prepares a closed panel offscreen for two animation frames, preserves clos
   expect(shell.dataset.panelPresent).toBe('false')
   expect(spacer.style.width).toBe('0px')
 })
+
+test('settles stalled transitions via fallback timer when compositor frames are frozen', async () => {
+  vi.useFakeTimers()
+  try {
+    vi.stubGlobal('CSSTransition', ControlledTransition)
+    let transition: ControlledTransition | null = null
+    Element.prototype.getAnimations = () => (transition ? [transition as unknown as Animation] : [])
+
+    const { rerender } = render(<Panel open={false} />)
+    const shell = screen.getByTestId('right-workspace-panel-shell')
+
+    // Simulate an occluded window where enter transition stays running indefinitely.
+    const stalledEnter = new ControlledTransition()
+    transition = stalledEnter
+    rerender(<Panel open />)
+    expect(shell.dataset.panelSettled).toBe('false')
+    expect(shell.style.willChange).toBe('width')
+
+    await act(async () => {
+      vi.advanceTimersByTime(900)
+    })
+    expect(shell.dataset.panelSettled).toBe('true')
+    expect(shell.style.willChange).toBe('')
+
+    // Simulate an occluded window where exit transition stays running indefinitely.
+    const stalledExit = new ControlledTransition()
+    transition = stalledExit
+    rerender(<Panel open={false} />)
+    expect(shell.dataset.panelPresent).toBe('true')
+    expect(shell.style.willChange).toBe('width')
+
+    await act(async () => {
+      vi.advanceTimersByTime(900)
+    })
+    expect(shell.dataset.panelPresent).toBe('false')
+    expect(shell.dataset.panelSettled).toBe('true')
+    expect(shell.style.willChange).toBe('')
+  } finally {
+    vi.useRealTimers()
+  }
+})

@@ -17,6 +17,7 @@ export interface ElectronEmbeddedBrowserBounds {
 
 export interface HostedElectronWebview {
   claims: HostedElectronWebviewClaim[]
+  clipping: boolean
   viewport: HTMLDivElement
   motion: HTMLDivElement
   container: HTMLDivElement
@@ -126,7 +127,7 @@ function createHostedWebview(label: string): HostedElectronWebview {
     top: '0px',
     width: '100%',
     height: '100%',
-    overflow: 'hidden',
+    overflow: 'visible',
     pointerEvents: 'none',
     position: 'fixed',
   })
@@ -140,7 +141,7 @@ function createHostedWebview(label: string): HostedElectronWebview {
     left: '0px',
     overflow: 'hidden',
     pointerEvents: 'none',
-    position: 'absolute',
+    position: 'fixed',
     top: '0px',
     opacity: '0',
     width: `${DEFAULT_HIDDEN_WEBVIEW_WIDTH_PX}px`,
@@ -160,6 +161,7 @@ function createHostedWebview(label: string): HostedElectronWebview {
   getWebviewHostRoot().append(viewport)
   return {
     claims: [],
+    clipping: false,
     viewport,
     motion,
     container,
@@ -235,19 +237,38 @@ function currentClaim(host: HostedElectronWebview): HostedElectronWebviewClaim |
 
 function applyClaim(host: HostedElectronWebview, claim: HostedElectronWebviewClaim): void {
   if (claim.bounds) {
-    const viewport = claim.viewportBounds
-    Object.assign(host.viewport.style, {
-      left: `${viewport?.left ?? 0}px`,
-      top: `${viewport?.top ?? 0}px`,
-      width: viewport ? `${viewport.width}px` : '100%',
-      height: viewport ? `${viewport.height}px` : '100%',
-    })
-    Object.assign(host.container.style, {
-      height: `${claim.bounds.height}px`,
-      left: `${claim.bounds.left - (viewport?.left ?? 0)}px`,
-      top: `${claim.bounds.top - (viewport?.top ?? 0)}px`,
-      width: `${claim.bounds.width}px`,
-    })
+    const viewport = host.clipping ? claim.viewportBounds : null
+    if (viewport) {
+      Object.assign(host.viewport.style, {
+        left: `${viewport.left}px`,
+        top: `${viewport.top}px`,
+        width: `${viewport.width}px`,
+        height: `${viewport.height}px`,
+        overflow: 'hidden',
+      })
+      Object.assign(host.container.style, {
+        position: 'absolute',
+        height: `${claim.bounds.height}px`,
+        left: `${claim.bounds.left - viewport.left}px`,
+        top: `${claim.bounds.top - viewport.top}px`,
+        width: `${claim.bounds.width}px`,
+      })
+    } else {
+      Object.assign(host.viewport.style, {
+        left: '0px',
+        top: '0px',
+        width: '100%',
+        height: '100%',
+        overflow: 'visible',
+      })
+      Object.assign(host.container.style, {
+        position: 'fixed',
+        height: `${claim.bounds.height}px`,
+        left: `${claim.bounds.left}px`,
+        top: `${claim.bounds.top}px`,
+        width: `${claim.bounds.width}px`,
+      })
+    }
   }
   const visible = claim.active && claim.bounds !== null
   setHostVisibility(host, visible, claim.interactionBlocked)
@@ -270,6 +291,15 @@ function setHostVisibility(
 function resetHostMotion(host: HostedElectronWebview) {
   host.viewport.getAnimations?.().forEach(animation => animation.cancel())
   host.motion.getAnimations?.().forEach(animation => animation.cancel())
+  host.clipping = false
+  Object.assign(host.viewport.style, {
+    left: '0px',
+    top: '0px',
+    width: '100%',
+    height: '100%',
+    overflow: 'visible',
+  })
+  host.container.style.position = 'fixed'
   host.motion.style.transform = 'none'
   host.motion.inert = false
 }
@@ -379,6 +409,17 @@ export function positionElectronEmbeddedBrowserView(
   claim.bounds = bounds
   claim.viewportBounds = viewportBounds
   if (host.owner === owner) applyClaim(host, claim)
+}
+
+export function setElectronEmbeddedBrowserViewClipping(
+  host: HostedElectronWebview,
+  owner: symbol,
+  clipping: boolean
+): void {
+  if (host.owner !== owner || host.clipping === clipping) return
+  host.clipping = clipping
+  const claim = claimForOwner(host, owner)
+  if (claim) applyClaim(host, claim)
 }
 
 export function syncElectronEmbeddedBrowserView(

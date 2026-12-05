@@ -72,14 +72,15 @@ export function mirrorPanelSlide(
 export function readRightWorkspacePanelGeometry(element: HTMLElement) {
   const bounds = element.getBoundingClientRect()
   const motion = findRightWorkspacePanelMotion(element)
-  const viewport = motion?.parentElement?.getBoundingClientRect() ?? null
-  if (!motion || !viewport) return { bounds, viewport }
+  const shell = motion?.parentElement ?? null
+  const viewport = shell?.getBoundingClientRect() ?? null
+  if (!motion || !shell || !viewport) return { bounds, viewport }
   const motionBounds = motion.getBoundingClientRect()
   const layoutPixel = (value: number) => Math.round(value * 64) / 64
   return {
     bounds: new DOMRect(
-      layoutPixel(bounds.left + viewport.left - motionBounds.left),
-      layoutPixel(bounds.top + viewport.top - motionBounds.top),
+      layoutPixel(bounds.left + viewport.left + shell.clientLeft - motionBounds.left),
+      layoutPixel(bounds.top + viewport.top + shell.clientTop - motionBounds.top),
       layoutPixel(bounds.width),
       layoutPixel(bounds.height)
     ),

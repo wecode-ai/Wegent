@@ -3,6 +3,7 @@ import {
   positionElectronEmbeddedBrowserView,
   relabelElectronEmbeddedBrowserView,
   releaseElectronEmbeddedBrowserView,
+  setElectronEmbeddedBrowserViewClipping,
   subscribeElectronEmbeddedBrowserView,
   syncElectronEmbeddedBrowserView,
   type HostedElectronWebview,
@@ -34,9 +35,10 @@ function parsePixelValue(value: unknown): number | null {
 // Keep the native webview's clipping viewport locked to the right-panel CSS transition clock.
 function followNativePanelMotion(
   host: HostedElectronWebview,
+  owner: symbol,
   track: HTMLElement,
   placeholder: HTMLElement,
-  onSettle: () => void
+  onSettle: (shouldMeasure: boolean) => void
 ) {
   const shell = track.parentElement
   const widthTransition = shell ? findPanelSlideTransition(shell) : undefined
@@ -73,12 +75,13 @@ function followNativePanelMotion(
       sourceStartWidth !== null
     )
     if (slide) {
+      setElectronEmbeddedBrowserViewClipping(host, owner, true)
       let active = true
       const finish = () => {
         if (!active) return
         active = false
         slide.cancel()
-        if (placeholder.isConnected) onSettle()
+        onSettle(placeholder.isConnected)
       }
       void widthTransition.finished.then(finish, finish)
       return () => {
@@ -91,8 +94,19 @@ function followNativePanelMotion(
   if (!transition) return null
   const slide = mirrorPanelSlide(host.motion, transition)
   if (!slide) return null
-  void transition.finished.then(slide.cancel, slide.cancel)
-  return slide.cancel
+  setElectronEmbeddedBrowserViewClipping(host, owner, true)
+  let active = true
+  const finish = () => {
+    if (!active) return
+    active = false
+    slide.cancel()
+    onSettle(placeholder.isConnected)
+  }
+  void transition.finished.then(finish, finish)
+  return () => {
+    active = false
+    slide.cancel()
+  }
 }
 
 // The port owns one actual native webview claim across callback metadata changes.
@@ -193,12 +207,22 @@ export function createElectronEmbeddedBrowserViewPort() {
           host.motion.style.transform = 'none'
           host.motion.inert = !nextPanelOpen
           if (metadata.active && track) {
-            cancelSlide = followNativePanelMotion(host, track, element, () => {
+            cancelSlide = followNativePanelMotion(host, owner, track, element, shouldMeasure => {
               cancelSlide = null
-              measure()
+              if (host) {
+                setElectronEmbeddedBrowserViewClipping(
+                  host,
+                  owner,
+                  active && (!panelOpen || !panelSlideOpen)
+                )
+              }
+              if (shouldMeasure) measure()
             })
           }
         }
+        const shouldClip =
+          metadata.active && (Boolean(cancelSlide) || !nextPanelOpen || !nextPanelSlideOpen)
+        setElectronEmbeddedBrowserViewClipping(host, owner, shouldClip)
       } else if (metadata.active) {
         scheduleMeasurement()
       }

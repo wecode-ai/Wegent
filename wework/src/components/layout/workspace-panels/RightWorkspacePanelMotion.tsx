@@ -27,6 +27,8 @@ interface Props {
   children: ReactNode
 }
 
+const RIGHT_PANEL_TRANSITION_FALLBACK_MS = 900
+
 /** An in-flow clipping shell expands smoothly while keeping its inner panel at fixed width. */
 export function RightWorkspacePanelMotion({
   open,
@@ -132,6 +134,21 @@ export function RightWorkspacePanelMotion({
         }
       }
       let current = true
+      let fallbackTimer: number | null = null
+      const clearFallbackTimer = () => {
+        if (fallbackTimer !== null && typeof window !== 'undefined') {
+          window.clearTimeout(fallbackTimer)
+        }
+        fallbackTimer = null
+      }
+      const settle = () => {
+        if (!current) return
+        current = false
+        clearFallbackTimer()
+        element.style.willChange = ''
+        if (open) onEnterComplete?.()
+        else onExitComplete()
+      }
       const followTransition = async () => {
         const readTransition = () =>
           findPanelSlideTransition(element) ??
@@ -139,20 +156,25 @@ export function RightWorkspacePanelMotion({
             ? getPanelSlideTransition(element.firstElementChild)
             : undefined)
         let transition = readTransition()
-        if (transition) element.style.willChange = 'width'
+        if (transition) {
+          element.style.willChange = 'width'
+          if (typeof window !== 'undefined') {
+            // Occluded secondary Electron windows can freeze compositor frames so
+            // transition.finished never resolves; bound the wait so layout settles.
+            fallbackTimer = window.setTimeout(settle, RIGHT_PANEL_TRANSITION_FALLBACK_MS)
+          }
+        }
         while (transition) {
           await transition.finished.catch(() => undefined)
           if (!current) return
           transition = readTransition()
         }
-        element.style.willChange = ''
-        if (!current) return
-        if (open) onEnterComplete?.()
-        else onExitComplete()
+        settle()
       }
       void followTransition()
       return () => {
         current = false
+        clearFallbackTimer()
       }
     },
     [
