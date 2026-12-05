@@ -423,6 +423,16 @@ export function createHybridWorkbenchServices(
     apiKey: options.token,
     ...(options.backendUrl ? { backendUrl: options.backendUrl } : {}),
   }
+  const materializeRuntimeTask = async (request: RuntimeTaskCreateRequest) => {
+    try {
+      return await cloudServices.runtimeWorkApi!.materializeRuntimeTask(request)
+    } catch (error) {
+      if (isUnsupportedRuntimeMaterialization(error)) {
+        throw new Error(REMOTE_TEAM_BACKEND_UNSUPPORTED, { cause: error })
+      }
+      throw error
+    }
+  }
   const localProjectServices = createLocalAppServices({
     cloudModelGateway,
     listCloudModels: () => cloudServices.agentResourceApi!.listModels(),
@@ -460,16 +470,7 @@ export function createHybridWorkbenchServices(
     resolveCloudModel: (name, type) =>
       cloudServices.modelApi.getModel!(name, type, 'wework', 'llm'),
     user: options.user,
-    materializeRuntimeTask: async request => {
-      try {
-        return await cloudServices.runtimeWorkApi!.materializeRuntimeTask(request)
-      } catch (error) {
-        if (isUnsupportedRuntimeMaterialization(error)) {
-          throw new Error(REMOTE_TEAM_BACKEND_UNSUPPORTED, { cause: error })
-        }
-        throw error
-      }
-    },
+    materializeRuntimeTask,
   })
   const cloudRuntimeApis = new Map<
     string,
@@ -698,6 +699,7 @@ export function createHybridWorkbenchServices(
         transportLabel: 'Cloud',
         syncConfiguredModelCatalog: true,
         requestModelCatalogSync: requestCloudModelCatalogSync,
+        materializeRuntimeTask,
         resolveDeviceName: deviceId =>
           rememberedCloudDevices.find(device => device.device_id === deviceId)?.name,
       }
@@ -735,6 +737,14 @@ export function createHybridWorkbenchServices(
   const deviceApi = (deviceId?: string | null) =>
     isLocalDeviceId(deviceId) ? localServices.deviceApi : cloudServices.deviceApi
   const routeByAddress = (address: RuntimeTaskAddress) => runtimeApi(address.deviceId)
+  const runtimeApiForMessage = (data: RuntimeSendRequest) => {
+    const { address, origin } = data
+    const savedOrigin = address.runtimeHandle?.origin as { projectStore?: string } | undefined
+    return isLocalDeviceId(address.deviceId) &&
+      (origin?.projectStore === 'local' || savedOrigin?.projectStore === 'local')
+      ? localProjectServices.runtimeWorkApi!
+      : routeByAddress(address)
+  }
 
   const fetchLocalDevices = async (signal?: AbortSignal) => {
     const devices = signal
@@ -1262,26 +1272,10 @@ export function createHybridWorkbenchServices(
       return routeByAddress(data.address).revertRuntimeFileChanges(data)
     },
     sendRuntimeMessage(data: RuntimeSendRequest) {
-      if (
-        isLocalDeviceId(data.address.deviceId) &&
-        (data.origin?.projectStore === 'local' ||
-          (data.address.runtimeHandle?.origin as { projectStore?: string } | undefined)
-            ?.projectStore === 'local')
-      ) {
-        return localProjectServices.runtimeWorkApi!.sendRuntimeMessage(data)
-      }
-      return routeByAddress(data.address).sendRuntimeMessage(data)
+      return runtimeApiForMessage(data).sendRuntimeMessage(data)
     },
     interruptAndSendRuntimeMessage(data) {
-      if (
-        isLocalDeviceId(data.address.deviceId) &&
-        (data.origin?.projectStore === 'local' ||
-          (data.address.runtimeHandle?.origin as { projectStore?: string } | undefined)
-            ?.projectStore === 'local')
-      ) {
-        return localProjectServices.runtimeWorkApi!.interruptAndSendRuntimeMessage(data)
-      }
-      return routeByAddress(data.address).interruptAndSendRuntimeMessage(data)
+      return runtimeApiForMessage(data).interruptAndSendRuntimeMessage(data)
     },
     rollbackRuntimeTask(data: RuntimeRollbackRequest) {
       return routeByAddress(data.address).rollbackRuntimeTask(data)
