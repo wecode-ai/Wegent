@@ -309,6 +309,7 @@ fn deferred_worktree_preparation_can_be_cancelled_before_runtime_start() {
             .expect("preparing turn map lock should not be poisoned")
             .get("task-1"),
         Some(&PreparingTurn {
+            client_user_message_id: None,
             owner_request: None,
             quota_recheck_key: None,
             issue_grant_owner: None,

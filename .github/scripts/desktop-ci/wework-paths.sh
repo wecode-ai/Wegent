@@ -196,6 +196,7 @@ classify_wework_path() {
     wework/e2e/utils/mcp-elicitation-server.mjs | \
       wework/scripts/mcp-elicitation-server.test.mjs)
       select_target "core:permission-modes"
+      select_target "cloud:permission-modes"
       return
       ;;
 

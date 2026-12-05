@@ -3371,9 +3371,15 @@ impl RuntimeWorkRpcHandler {
         let requested_task_id = runtime_task_id(&payload)
             .ok_or_else(|| AppIpcError::new("bad_request", "taskId is required"))?;
         let local_task_id = self.canonical_local_task_id(&requested_task_id);
+        let pending_client_user_message_id = string_field(&payload, "clientUserMessageId")
+            .or_else(|| string_field(&payload, "client_user_message_id"));
         // A preparation can own the send gate while awaiting cancellable provider I/O.
         let stopped_preparation = self
-            .stop_preparing_turn_before_send_gate(&local_task_id, role_attempt)
+            .stop_preparing_turn_before_send_gate(
+                &local_task_id,
+                role_attempt,
+                pending_client_user_message_id.as_deref(),
+            )
             .await?;
         if stopped_preparation {
             // The notified owner cleans up its own preparation and queue reservation.
@@ -3391,14 +3397,17 @@ impl RuntimeWorkRpcHandler {
         let send_gate = self.task_send_gate(&local_task_id);
         let _send_guard = send_gate.lock().await;
         self.check_role_stop_attempt(&local_task_id, role_attempt)?;
+        if let Some(message_id) = pending_client_user_message_id {
+            return self
+                .cancel_client_message(&local_task_id, &message_id, role_attempt, stop_timeout)
+                .await;
+        }
         if let Err(error) = self.invalidate_stand_in_owner_request(&local_task_id) {
             self.cancel_preparing_turn(&local_task_id);
             self.request_active_turn_stop(&local_task_id);
             self.resolve_pending_request_user_input_for_stop(&local_task_id);
             return Err(error);
         }
-        let pending_client_user_message_id = string_field(&payload, "clientUserMessageId")
-            .or_else(|| string_field(&payload, "client_user_message_id"));
         let link = self.local_task_link(&local_task_id);
         let thread_id = link.as_ref().and_then(runtime_session_id_from_link);
         let is_codex = link
@@ -3421,7 +3430,7 @@ impl RuntimeWorkRpcHandler {
                 }),
             });
         }
-        if !had_active_local_execution && pending_client_user_message_id.is_none() {
+        if !had_active_local_execution {
             if let Some(waiting) = link
                 .as_ref()
                 .filter(|link| personal_pipeline::waiting_project_pipeline(link))
@@ -3454,23 +3463,9 @@ impl RuntimeWorkRpcHandler {
                 }),
             });
         }
-        let cancels_pending_send = pending_client_user_message_id.is_some()
-            && !had_active_local_execution
-            && !removed_queued
-            && !cancelled_preparing_turn;
-        if let (true, Some(client_user_message_id)) =
-            (cancels_pending_send, pending_client_user_message_id)
-        {
-            self.cancelled_pending_sends
-                .lock()
-                .expect("cancelled pending sends lock should not be poisoned")
-                .entry(local_task_id.clone())
-                .or_default()
-                .insert(client_user_message_id);
-        }
         let had_active_local_execution =
             self.request_active_turn_stop(&local_task_id) || had_active_local_execution;
-        if is_codex && !had_active_local_execution && !cancels_pending_send {
+        if is_codex && !had_active_local_execution {
             if let Some(thread_id) = thread_id.as_deref() {
                 if self
                     .settle_local_execution_from_terminal_codex_turn(
@@ -3495,14 +3490,8 @@ impl RuntimeWorkRpcHandler {
         }
         let local_stop = self.abort_active_turn_with_timeout(&local_task_id, stop_timeout);
         let provider_stop = async {
-            match (
-                is_codex,
-                had_active_local_execution,
-                cancels_pending_send,
-                thread_id.as_deref(),
-            ) {
-                (_, _, true, _) => true,
-                (true, false, false, Some(thread_id)) => tokio::time::timeout(
+            match (is_codex, had_active_local_execution, thread_id.as_deref()) {
+                (true, false, Some(thread_id)) => tokio::time::timeout(
                     stop_timeout,
                     self.interrupt_provider_active_turn(thread_id),
                 )
@@ -3513,10 +3502,6 @@ impl RuntimeWorkRpcHandler {
         };
         let (local_stopped, provider_stopped) = tokio::join!(local_stop, provider_stop);
         let cleanup_pending = !local_stopped || !provider_stopped;
-
-        if cancels_pending_send {
-            self.settle_cancelled_idle_task(&local_task_id, thread_id.clone());
-        }
 
         Ok(match self.local_task_link(&local_task_id).or(link) {
             Some(link) => {
@@ -3532,6 +3517,61 @@ impl RuntimeWorkRpcHandler {
                 "cleanupPending": cleanup_pending,
             }),
         })
+    }
+
+    async fn cancel_client_message(
+        &self,
+        task_id: &str,
+        message_id: &str,
+        role_attempt: Option<u64>,
+        stop_timeout: Duration,
+    ) -> Result<Value, AppIpcError> {
+        let mut cleanup_pending = false;
+        if !self
+            .remove_queued_turn_for_client_message(task_id, message_id)
+            .await?
+            && !self
+                .stop_preparing_turn_before_send_gate(task_id, role_attempt, Some(message_id))
+                .await?
+        {
+            let execution_id = self
+                .active_local_executions
+                .lock()
+                .expect("active local execution map lock should not be poisoned")
+                .get(task_id)
+                .filter(|active| {
+                    active.request.as_ref().and_then(|request| {
+                        request
+                            .extra
+                            .get("client_user_message_id")
+                            .and_then(Value::as_str)
+                    }) == Some(message_id)
+                })
+                .map(|active| active.execution_id);
+            if let Some(execution_id) = execution_id {
+                cleanup_pending = !self
+                    .abort_local_task_execution_with_timeout(task_id, execution_id, stop_timeout)
+                    .await;
+            } else {
+                self.cancelled_pending_sends
+                    .lock()
+                    .expect("cancelled pending sends lock should not be poisoned")
+                    .entry(task_id.to_owned())
+                    .or_default()
+                    .insert(message_id.to_owned());
+            }
+        }
+        let mut response = self
+            .local_task_link(task_id)
+            .as_ref()
+            .map(task_action_success)
+            .unwrap_or_else(|| {
+                json!({
+                    "success": true, "accepted": true, "taskId": task_id, "runtime": "codex",
+                })
+            });
+        response["cleanupPending"] = Value::Bool(cleanup_pending);
+        Ok(response)
     }
 
     pub(super) async fn force_start_task(&self, payload: Value) -> Result<Value, AppIpcError> {

@@ -216,6 +216,7 @@ classify_path() {
       packages/collaboration/src/conversation/RequestUserInputCard* | \
       wework/src/components/chat/RequestUserInputCard*)
       select_target "core:permission-modes"
+      select_target "cloud:permission-modes"
       ;;
   esac
   case "$path" in

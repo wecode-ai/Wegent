@@ -41,6 +41,9 @@ const CHAT = `${ROOT} ${testId('stand-in-conversation')}`
 const CARD = `${CHAT} ${testId('stand-in-delegated-work')}`
 const TOGGLE = `${CARD} [data-testid="stand-in-delegated-work-toggle"]`
 const ROW = `${CARD} ${testId('stand-in-delegated-work-open')}`
+const REVERSE_REQUEST = '在云端发起跨设备反向验收。'
+const REVERSE_WORKER_RESULT = '本机核验完成，云端清单与复核均通过。'
+const REVERSE_FINAL = '云端原会话已收到反向验收结果。'
 const CANCEL_REQUEST = '请交给跨设备发布工程，核对下周一的发布窗口。'
 const CANCEL_BRIEF = '核对下周一的独立排期。'
 const DEPENDENCY_REQUEST = '先准备一份记录，再复核其内容，并将复核意见交回原任务。'
@@ -63,6 +66,15 @@ export function createDesktopScenario({
 }) {
   const cloudTeam = createCloudTeamMemberStory()
   const reciprocal = createReciprocalDelegation(RESULT, FINAL)
+  const reverseReciprocal = createReciprocalDelegation(REVERSE_WORKER_RESULT, REVERSE_FINAL, {
+    owner: { roleId: 'reciprocal-cloud-owner', title: '云端验收发起人' },
+    worker: {
+      roleId: 'reciprocal-desktop-worker',
+      title: '本机反向验收',
+      message: '请在本机执行反向验收，并委派给云端整理与复核。',
+    },
+    message: REVERSE_REQUEST,
+  })
   let localDeviceId
   const localFollowup = standInTaskFollowup({
     name: 'local',
@@ -121,6 +133,7 @@ export function createDesktopScenario({
       work.resolve()
       releaseReview.resolve()
       reciprocal.release()
+      reverseReciprocal.release()
     },
     async handleHttp(request, response, url) {
       if (request.method !== 'POST' || !['/responses', '/v1/responses'].includes(url.pathname)) {
@@ -181,7 +194,9 @@ export function createDesktopScenario({
         reply(response, [assistantMessage(TEAM_RESULT)])
         return true
       }
-      const reciprocalEvents = await reciprocal.handleModel(body, latest)
+      const reciprocalEvents =
+        (await reciprocal.handleModel(body, latest)) ??
+        (await reverseReciprocal.handleModel(body, latest))
       if (reciprocalEvents) {
         reply(response, reciprocalEvents)
         return true
@@ -477,6 +492,13 @@ export function createDesktopScenario({
         account: body => accountRequest('', body),
         userId,
       }
+      const reciprocalVerification = {
+        accountGrant: roleId => accountRequest(`?roleId=${encodeURIComponent(roleId)}`),
+        userId,
+        localLogPath: join(resultDir, 'executor.log'),
+        remoteLogPath: cloud.remoteExecutorRuntimeLogPath,
+        timeoutMs: modelResponseTimeoutMs,
+      }
       let reciprocalVerified = false
       try {
         await reciprocal.prepare(reciprocalFixture)
@@ -518,20 +540,16 @@ export function createDesktopScenario({
         } finally {
           work.resolve()
         }
+        await reciprocal.waitForDispatch(modelResponseTimeoutMs)
+        await reciprocal.waitForBranchResults(modelResponseTimeoutMs)
         await control.command('waitFor', CHAT, { text: FINAL, timeoutMs: modelResponseTimeoutMs })
         assert.equal(workerTurns, 1)
         assert.equal(deliveries, 1)
         const reciprocalEvidence = await reciprocal.verify({
-          local: rpc,
-          cloud: remote,
-          accountGrant: roleId => accountRequest(`?roleId=${encodeURIComponent(roleId)}`),
+          ...reciprocalVerification,
           parent: `stand-in-chat-${userId}-primary`,
           intermediate: taskId,
-          cloudRoleId: roleId,
-          userId,
-          localLogPath: join(resultDir, 'executor.log'),
-          remoteLogPath: cloud.remoteExecutorRuntimeLogPath,
-          timeoutMs: modelResponseTimeoutMs,
+          workerRoleId: roleId,
         })
         await writeFile(
           join(resultDir, 'stand-in-reciprocal-delegation-evidence.json'),
@@ -542,6 +560,30 @@ export function createDesktopScenario({
         await reciprocal.cleanup(reciprocalFixture).catch(error => {
           if (reciprocalVerified) throw error
           console.error('Reciprocal delegation fixture cleanup also failed', error)
+        })
+      }
+      let reverseVerified = false
+      try {
+        await reverseReciprocal.prepare(reciprocalFixture)
+        const address = await reverseReciprocal.startOwner(userId)
+        assert.equal(address.deviceId, CLOUD_DEVICE_ID)
+        assert.ok(address.taskId)
+        await reverseReciprocal.waitForDispatch(modelResponseTimeoutMs)
+        await reverseReciprocal.waitForBranchResults(modelResponseTimeoutMs)
+        await reverseReciprocal.waitForOwnerResult(modelResponseTimeoutMs)
+        const evidence = await reverseReciprocal.verify({
+          ...reciprocalVerification,
+          parent: address.taskId,
+        })
+        await writeFile(
+          join(resultDir, 'stand-in-reverse-reciprocal-delegation-evidence.json'),
+          JSON.stringify(evidence, null, 2)
+        )
+        reverseVerified = true
+      } finally {
+        await reverseReciprocal.cleanup(reciprocalFixture).catch(error => {
+          if (reverseVerified) throw error
+          console.error('Reverse reciprocal delegation fixture cleanup also failed', error)
         })
       }
       await control.command('waitFor', `${row}:enabled`, {

@@ -10,6 +10,73 @@ use crate::task_runtime::personal_stand_in::stand_in_identities;
 use crate::task_runtime::personal_stand_in::supports_issue_role_delegation;
 use std::borrow::Cow;
 
+pub(super) fn role_attempt_waits_for_first_command(link: &RuntimeTaskLink, attempt: u64) -> bool {
+    let command = super::stand_in_tasks::role_attempt_command(&link.local_task_id, attempt);
+    role_attempt(link) == attempt
+        && link.status == "active"
+        && !link.running
+        && link.thread_id.is_none()
+        && link.execution_state.is_none()
+        && link.runtime_handle["executionRequest"]["runtime_command_id"].as_str()
+            == Some(command.as_str())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn reopened_primary_materialization_needs_the_durable_command() {
+        let (mut handler, root) =
+            super::super::tests::isolated_runtime_work_handler("role-first-admission");
+        let id = "primary-work";
+        let command = super::super::stand_in_tasks::role_attempt_command(id, 0);
+        let ancestry = json!({"root":"root","branch":"worker"});
+        let delegation =
+            json!({"userId":7,"sourceTaskId":"owner","roleDelegation":ancestry,"attempt":0});
+        let intent = json!({"roleId":"@primary","sourceTaskId":"owner","roleDelegation":ancestry});
+        let mut link = RuntimeTaskLink::new_pending(id.into(), "/tmp/role".into(), "Role".into());
+        link.runtime_handle = json!({
+            "origin":{"type":"stand_in_task","standInId":"@primary","sourceTaskId":"owner",
+                "deviceId":handler.device_id,"userId":7,"roleDelegation":ancestry},
+            "executionRequest":{"user_id":7,"runtime_command_id":command,"standInDelegation":delegation}
+        });
+        handler.store.try_upsert_task(link).unwrap();
+        handler.store = RuntimeWorkStore::new(handler.store.index_path().to_path_buf());
+        let link = handler.local_task_link(id).unwrap();
+        assert!(!handler.role_attempt_is_admitted(&link, 7, 0));
+        handler
+            .validate_local_role_attempt_binding(&link, &intent, 7)
+            .unwrap();
+        handler
+            .validate_role_attempt_state(Some(&link), &intent, 7, 0, false)
+            .unwrap();
+
+        let mut request = ExecutionRequest::default();
+        request.extra.extend([
+            ("runtime_command_id".into(), json!(command)),
+            (
+                "runtime_command_input".into(),
+                json!({"message":"Start work"}),
+            ),
+            ("user_id".into(), json!(7)),
+            ("standInDelegation".into(), delegation),
+        ]);
+        let turn = SpawnTurnRequest::new(id.into(), "codex".into(), request);
+        handler
+            .persist_turn_queue(std::collections::VecDeque::from([turn]), None, &[])
+            .await
+            .unwrap();
+        *handler.command_journal.lock().unwrap() =
+            super::super::turns::read_runtime_turn_state(handler.turn_queue_path.as_ref())
+                .unwrap()
+                .commands;
+        assert!(handler.role_attempt_is_admitted(&link, 7, 0));
+        assert!(!handler.role_attempt_is_admitted(&link, 8, 0));
+        fs::remove_dir_all(root).unwrap();
+    }
+}
+
 pub(super) struct RoleAttemptInput<'a> {
     pub user: i64,
     pub attempt: Option<u64>,
@@ -81,12 +148,9 @@ impl PreparedRoleAttempt<'_> {
         guard.as_ref().ok_or_else(denied)?;
         let user = self.delegation["userId"].as_i64().ok_or_else(denied)?;
         let attempt = self.delegation["attempt"].as_u64().unwrap_or(0);
-        let continuing = attempt > 0
-            && (self.args["followupRequestId"].is_string()
-                || handler.local_task_link(id).is_some());
+        let continuing = handler.is_role_attempt_continuation(id, attempt, &self.args);
         let authority = if user > 0
             && !continuing
-            && self.args["execution"].get("projectSpace").is_none()
             && matches!(authority, AssistantPermissionAuthority::LocalRoleGrant)
         {
             let connection = handler.require_runtime_connection()?;
@@ -96,8 +160,13 @@ impl PreparedRoleAttempt<'_> {
             drop(guard.take());
             let lookup = async {
                 let grant = handler
-                    .assistant_creation_permissions(Some(user), role, authority)
-                    .await;
+                    .account_role_permissions_for_user(
+                        &connection,
+                        user,
+                        role["id"].as_str().unwrap_or("@primary"),
+                    )
+                    .await
+                    .map(|grant| Some(grant.unwrap_or_default()));
                 let actor = required_source_actor(handler, intent, user)?;
                 if grant.is_ok() && supports_issue_role_delegation(&actor.runtime_handle["origin"])
                 {
@@ -140,7 +209,8 @@ impl PreparedRoleAttempt<'_> {
                 || !stand_in_identities(&settings).iter().any(|current| {
                     current["id"] == role["id"]
                         && current["enabled"] == true
-                        && current["executionDeviceId"] == handler.device_id
+                        && (current["id"] == "@primary"
+                            || current["executionDeviceId"] == handler.device_id)
                 })
             {
                 return Err(AppIpcError::new(
@@ -153,6 +223,8 @@ impl PreparedRoleAttempt<'_> {
             }
             let grant = if handler.role_grant_is_authorized(&current_actor, intent) {
                 grant?
+            } else if role["id"] == "@primary" {
+                return Err(denied());
             } else {
                 None
             };
@@ -235,12 +307,19 @@ impl RuntimeWorkRpcHandler {
         user: i64,
         attempt: u64,
     ) -> bool {
-        match role_attempt(link).cmp(&attempt) {
-            std::cmp::Ordering::Equal => return true,
-            std::cmp::Ordering::Greater => return false,
-            std::cmp::Ordering::Less => {}
+        if !owned_role_task(link, user, &self.device_id) {
+            return false;
         }
-        // A queued command is durable before its attempt is visible on the task.
+        let persisted_attempt = role_attempt(link);
+        match persisted_attempt.cmp(&attempt) {
+            std::cmp::Ordering::Equal if !role_attempt_waits_for_first_command(link, attempt) => {
+                return true;
+            }
+            std::cmp::Ordering::Greater => return false,
+            _ => {}
+        }
+        // A new task can be materialized before its first command is committed.
+        // For a subsequent attempt the queue commit can precede its projection.
         let id = &link.local_task_id;
         let command = super::stand_in_tasks::role_attempt_command(id, attempt);
         self.command_journal
@@ -256,12 +335,26 @@ impl RuntimeWorkRpcHandler {
                     && delegation["sourceTaskId"] == link.runtime_handle["origin"]["sourceTaskId"]
                     && delegation["roleDelegation"]
                         == link.runtime_handle["origin"]["roleDelegation"]
-                    && matches!(
-                        command.state,
-                        super::command_journal::CommandState::Queued
-                            | super::command_journal::CommandState::Dispatching
-                    )
+                    && (persisted_attempt == attempt
+                        || matches!(
+                            command.state,
+                            super::command_journal::CommandState::Queued
+                                | super::command_journal::CommandState::Dispatching
+                        ))
             })
+    }
+
+    pub(super) fn is_role_attempt_continuation(
+        &self,
+        id: &str,
+        attempt: u64,
+        args: &Value,
+    ) -> bool {
+        attempt > 0
+            && (args["followupRequestId"].is_string()
+                || self
+                    .local_task_link(id)
+                    .is_some_and(|link| !role_attempt_waits_for_first_command(&link, attempt)))
     }
 
     pub(super) fn validate_local_role_attempt_binding(
@@ -303,6 +396,13 @@ impl RuntimeWorkRpcHandler {
                 "conflict",
                 "The specialist conversation is unavailable",
             ));
+        }
+        if !followup
+            && role_attempt_waits_for_first_command(link, attempt)
+            && link.interaction_status.is_none()
+            && !self.is_busy_local_task(&link.local_task_id)
+        {
+            return Ok(());
         }
         let completed = followup
             && link.status == "done"
@@ -349,7 +449,7 @@ impl RuntimeWorkRpcHandler {
         Ok(())
     }
 
-    async fn release_dependent_role(
+    pub(super) async fn release_dependent_role(
         &self,
         store: &LocalTaskStore,
         id: &str,
@@ -475,7 +575,7 @@ impl RuntimeWorkRpcHandler {
         let Some(mut role) = stand_in_identities(settings).into_iter().find(|role| {
             role["id"] == intent["roleId"]
                 && role["enabled"] == true
-                && role["executionDeviceId"] == self.device_id
+                && (role["id"] == "@primary" || role["executionDeviceId"] == self.device_id)
         }) else {
             return Err(AppIpcError::new(
                 "role_unavailable",
@@ -491,7 +591,13 @@ impl RuntimeWorkRpcHandler {
         }
         let retrying = role_request_is_retry(request);
         self.validate_role_attempt_state(link.as_ref(), intent, user, attempt, retrying)?;
-        let prepared = RoleAttemptInput {
+        if role["id"] == "@primary"
+            && intent["followupRequestId"].is_null()
+            && !self.role_grant_is_authorized(actor, intent)
+        {
+            return Err(denied());
+        }
+        let mut prepared = RoleAttemptInput {
             user,
             attempt: Some(attempt),
             retrying,
@@ -500,12 +606,17 @@ impl RuntimeWorkRpcHandler {
             evidence,
         }
         .prepare(intent, &mut role);
+        if role["id"] == "@primary" {
+            prepared.delegation["readSources"] = intent["readSources"].clone();
+        }
+        let owner_request =
+            (role["id"] == "@primary" && intent["followupRequestId"].is_null()).then_some(actor);
         let response = prepared
             .start(
                 self,
                 id,
                 &role,
-                None,
+                owner_request,
                 self.local_role_permission_authority(actor, intent),
                 admission,
             )

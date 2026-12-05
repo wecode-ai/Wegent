@@ -16,7 +16,7 @@ from sqlalchemy import (
     union_all,
 )
 from sqlalchemy.orm import Query, Session
-from sqlalchemy.sql import Select
+from sqlalchemy.sql import CTE, Select
 
 from app.models.cloud_project import CloudProject
 from app.models.delivery import project_parent_relationships
@@ -92,9 +92,8 @@ def workspace_project_ids(workspace_id: int) -> Select:
     return select(CloudProject.id).where(CloudProject.workspace_id == workspace_id)
 
 
-def _inherited_project_grants(user_id: int) -> Select:
+def _inherited_project_grants(user_id: int, parents: CTE) -> Select:
     members = user_memberships(user_id, ResourceType.WORKSPACE.value).subquery()
-    parents = project_parent_relationships().subquery()
     is_admin = or_(Kind.user_id == user_id, members.c.role == BaseRole.Maintainer.value)
     return (
         select(
@@ -136,11 +135,17 @@ def project_access_query(
         ResourceMember.status == MemberStatus.APPROVED.value,
         ResourceMember.role.in_((BaseRole.Viewer.value, BaseRole.Developer.value)),
     )
-    inherited = _inherited_project_grants(user_id)
+    parents_query = project_parent_relationships()
     if project_id is not None:
         direct = direct.where(ResourceMember.resource_id == int(project_id))
-        inherited = inherited.where(CloudProject.id == str(project_id))
         public = public.where(ResourceMember.resource_id == int(project_id))
+        parents_query = parents_query.where(
+            ResourceMember.resource_id == int(project_id)
+        )
+    parents = parents_query.cte()
+    inherited = _inherited_project_grants(user_id, parents)
+    if project_id is not None:
+        inherited = inherited.where(CloudProject.id == str(project_id))
     grants = union_all(
         direct.add_columns(literal(1).label("authority")),
         inherited.add_columns(
@@ -155,7 +160,6 @@ def project_access_query(
         ),
         public.add_columns(literal(3).label("authority")),
     ).subquery()
-    parents = project_parent_relationships().subquery()
     priority = func.coalesce(
         *(
             func.min(case((grants.c.authority == authority, grants.c.priority)))

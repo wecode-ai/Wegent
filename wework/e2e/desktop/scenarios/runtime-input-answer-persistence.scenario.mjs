@@ -69,7 +69,7 @@ function hasAcceptedQuestionAnswer(messages) {
         Array.isArray(payload.questions) &&
         payload.questions.length > 0 &&
         Array.isArray(audienceAnswers) &&
-        audienceAnswers.includes('owner')
+        audienceAnswers.some(answer => answer === ANSWER_TEXT || answer === 'owner')
       )
     })
   )
@@ -262,11 +262,7 @@ async function verifyAnswerWhileWorkListRefreshIsHeld(
     timeoutMs,
   })
   await assertAnswerSummary(control, scope)
-  assert.equal(
-    await transport.released(),
-    false,
-    earlyRefreshMessage
-  )
+  assert.equal(await transport.released(), false, earlyRefreshMessage)
   await transport.release(timeoutMs)
   await control.command('waitFor', `${scope} [data-testid="request-user-input-summary"]`, {
     text: ANSWER_TEXT,
@@ -350,7 +346,7 @@ function createPersistenceScenario({ resultDir, uiTimeoutMs, modelResponseTimeou
     async verify(control, cloudProject) {
       const taskTimeoutMs = Math.max(uiTimeoutMs, modelResponseTimeoutMs, 30_000)
       const transport = cloudProject
-        ? remoteInputAnswerTransport(control, cloudProject)
+        ? remoteInputAnswerTransport(control, { ...cloudProject, answerLabel: ANSWER_TEXT })
         : localInputAnswerTransport(control)
       const open =
         cloudProject?.open ?? (() => control.command('click', '[data-testid="new-chat-button"]'))
@@ -387,7 +383,8 @@ function createPersistenceScenario({ resultDir, uiTimeoutMs, modelResponseTimeou
         timeoutMs: taskTimeoutMs,
         transport,
         taskId: mainAddress.taskId,
-        earlyRefreshMessage: 'The terminal history was asserted after the work-list refresh completed',
+        earlyRefreshMessage:
+          'The terminal history was asserted after the work-list refresh completed',
       })
 
       const sideGate = nextContinuationGate()

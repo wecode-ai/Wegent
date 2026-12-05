@@ -77,7 +77,7 @@ impl RuntimeWorkRpcHandler {
         operation().map_err(reservation_error)
     }
 
-    pub(in crate::runtime_work::handler) async fn continue_remote_primary_task(
+    pub(in crate::runtime_work::handler) async fn continue_owner_primary_task(
         &self,
         identity: &StandInMcpIdentity,
         actor: &RuntimeTaskLink,
@@ -93,11 +93,15 @@ impl RuntimeWorkRpcHandler {
             .ok_or_else(denied)?;
         let intent = &saved["intent"];
         if intent["roleId"] != "@primary"
-            || intent["sourceRoute"].is_null()
             || !supports_role_delegation(&actor.runtime_handle["origin"])
             || !matches_delegation_command(actor, caller_command, true)
         {
             return Err(denied());
+        }
+        if intent["sourceRoute"].is_null() {
+            let link = self.local_task_link(id).ok_or_else(denied)?;
+            self.validate_local_role_attempt_binding(&link, intent, identity.user)?;
+            self.validate_continued_read_sources(identity, &link, args)?;
         }
         let mut role = json!({"id":"@primary","executionDeviceId":intent["targetDevice"]});
         let message = required(args, "message")?;
@@ -223,7 +227,7 @@ impl RuntimeWorkRpcHandler {
             }
         }
         let prepared = if intent["sourceRoute"].is_null() && intent["dependsOn"].is_null() {
-            let attempt = RoleAttemptInput {
+            let mut attempt = RoleAttemptInput {
                 user,
                 attempt: Some(next),
                 retrying: false,
@@ -232,6 +236,9 @@ impl RuntimeWorkRpcHandler {
                 evidence: &Value::Null,
             }
             .prepare(&intent, role);
+            if role["id"] == "@primary" {
+                attempt.delegation["readSources"] = intent["readSources"].clone();
+            }
             Some(
                 self.prepare_delegated_turn(attempt.args.as_ref(), id, role, attempt.delegation)
                     .await?,

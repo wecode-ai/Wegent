@@ -106,6 +106,7 @@ impl RuntimeWorkRpcHandler {
         &self,
         task_id: &str,
         role_attempt: Option<u64>,
+        client_user_message_id: Option<&str>,
     ) -> Result<bool, AppIpcError> {
         let (owner, recheck) = {
             let mut preparing = self
@@ -115,13 +116,27 @@ impl RuntimeWorkRpcHandler {
             let Some(preparation) = preparing.get_mut(task_id) else {
                 return Ok(false);
             };
+            if client_user_message_id.is_some()
+                && preparation.client_user_message_id.as_deref() != client_user_message_id
+            {
+                return Ok(false);
+            }
             self.check_role_stop_attempt(task_id, role_attempt)?;
             let mut active = self
                 .active_local_executions
                 .lock()
                 .expect("active local execution map poisoned");
             preparation.cancellation_requested = true;
-            if let Some(control) = active.get_mut(task_id) {
+            if let Some(control) = active.get_mut(task_id).filter(|control| {
+                client_user_message_id.is_none_or(|id| {
+                    control.request.as_ref().and_then(|request| {
+                        request
+                            .extra
+                            .get("client_user_message_id")
+                            .and_then(Value::as_str)
+                    }) == Some(id)
+                })
+            }) {
                 request_execution_stop(control);
             }
             (

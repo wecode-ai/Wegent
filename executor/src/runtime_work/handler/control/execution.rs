@@ -182,6 +182,24 @@ impl RuntimeWorkRpcHandler {
                 payload["resourceEventKeys"] = keys.clone();
             }
         }
+        let continuation_user = if !use_backend && !from_event {
+            let connected_user = self
+                .backend_connection_snapshot()?
+                .and_then(|connection| connection.authenticated_user_id);
+            context
+                .task_authority
+                .filter(|authority| !authority.delegated)
+                .and_then(|authority| authority.user_id)
+                .filter(|user| {
+                    Some(*user) == connected_user
+                        && context.request.extra["user_id"].as_i64() == Some(*user)
+                        && super::super::stand_in_task_permissions::control_target_saved_permissions(
+                            &link, *user, device,
+                        )
+                })
+        } else {
+            None
+        };
         let mut receipt = json!({"operation_id":operation_id,"conversation_id":args["conversation_id"],
             "device_id":device,"task_id":link.local_task_id,"fingerprint":fingerprint,"delivery_status":"pending","created_at":now_ms()});
         let raced = workbench_control::journal::transact(&path, |state| {
@@ -209,6 +227,8 @@ impl RuntimeWorkRpcHandler {
                 .await
         } else if from_event {
             self.send_message_from_event(payload).await
+        } else if let Some(user) = continuation_user {
+            self.send_control_continuation(payload, user).await
         } else {
             self.send_message(payload).await
         };

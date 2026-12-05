@@ -2312,6 +2312,9 @@ jobs:
           # Sandbox veth changes must not invalidate the browser's network stack.
           repository_name="${GITHUB_REPOSITORY##*/}"
           container_workspace="/__w/$repository_name/$repository_name"
+          # Browser fixtures use an isolated Python environment, sharing only
+          # the dependency cache populated by the runner's uv sync.
+          uv_cache_dir="$(uv cache dir)"
           playwright_status=0
           spec_arguments=()
           if [[ -n "$E2E_EXECUTOR_SPEC_FILTER" ]]; then
@@ -2324,6 +2327,9 @@ jobs:
             --ipc host \
             --volume "$GITHUB_WORKSPACE:$GITHUB_WORKSPACE" \
             --volume "$GITHUB_WORKSPACE:$container_workspace" \
+            --volume "$uv_cache_dir:/opt/e2e-uv-cache" \
+            --env UV_CACHE_DIR=/opt/e2e-uv-cache \
+            --env UV_LINK_MODE=copy \
             --workdir "$container_workspace/frontend" \
             --env E2E_INTERNAL_SERVICE_TOKEN \
             --env INTERNAL_SERVICE_TOKEN \

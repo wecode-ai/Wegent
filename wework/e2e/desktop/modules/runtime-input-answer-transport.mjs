@@ -42,7 +42,7 @@ export function localInputAnswerTransport(control) {
   }
 }
 
-export function remoteInputAnswerTransport(control, { deviceId, rpc }) {
+export function remoteInputAnswerTransport(control, { deviceId, rpc, answerLabel }) {
   const gates = runtimeTransportGates(control)
   let active
   let activeTaskId
@@ -51,10 +51,14 @@ export function remoteInputAnswerTransport(control, { deviceId, rpc }) {
   const where = [{ path: 'deviceId', equals: deviceId }]
   const answerWhere = taskId => {
     assert.ok(taskId, 'The remote answer gate requires its task ID')
+    // The Executor maps the displayed label to the MCP enum value after dispatch.
     return [
       ...where,
       { path: 'params.taskId', equals: taskId },
-      { path: 'params.requestUserInputResponse.answers.audience.answers.*', equals: 'owner' },
+      {
+        path: 'params.requestUserInputResponse.answers.audience.answers.*',
+        equals: answerLabel,
+      },
     ]
   }
 

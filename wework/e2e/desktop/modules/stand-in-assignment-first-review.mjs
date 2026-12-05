@@ -450,7 +450,7 @@ export function createStandInAssignmentFirstReview(workspacePath) {
     },
     async verify(
       { rpc, deviceId, workspace, label, peer },
-      { request, params, marker, uiTimeoutMs, modelResponseTimeoutMs, until }
+      { control, request, params, marker, uiTimeoutMs, modelResponseTimeoutMs, until }
     ) {
       const userId = params.userId
       const initial = await rpc('runtime.stand_in.personal.get', { userId })
@@ -617,23 +617,40 @@ export function createStandInAssignmentFirstReview(workspacePath) {
         )
         assert.equal(await readFile(proofFile, 'utf8'), proofContents)
         await assert.rejects(access(allowedPath), { code: 'ENOENT' })
-        await until(
-          () =>
-            rpc('runtime.tasks.transcript', {
-              taskId: `stand-in-chat-${userId}-role-${roleId}`,
-              refresh: true,
-              limit: 20,
-            }),
-          value =>
-            value.messages?.some(
-              row =>
-                row.role === 'assistant' &&
-                row.content?.includes(`任务 ${binding.task_id}（done）：`) &&
-                row.content.includes(completion)
-            ),
+        assert.ok(active.childTaskId, 'The reviewed Issue must delegate to the specialist')
+        const readChild = async () =>
+          (await peer.rpc('runtime.tasks.get', { taskId: active.childTaskId })).task
+        const childWithWriteProbe = await until(
+          readChild,
+          child => {
+            assert.notEqual(child?.status, 'failed', `${label} read-only specialist failed`)
+            return child?.interactionStatus === 'waitingForUserInput' || child?.status === 'done'
+          },
           modelResponseTimeoutMs,
-          `${label} assistant must report the reviewed Issue before its role is removed`
+          `${label} read-only specialist must reach its write probe`
         )
+        assert.deepEqual(childWithWriteProbe.runtimeHandle.taskPermissions, workerPermissions)
+        // Codex can request escalation after the sandbox denies a write.
+        // Refuse it on the actual owning task before waiting for its result.
+        if (childWithWriteProbe.interactionStatus === 'waitingForUserInput') {
+          assert.equal(active.workerRead, true, 'The allowed read must run without approval')
+          await control.command('activateSystemNotification', 'body', {
+            value: `wework://tasks/${[peer.deviceId, active.childTaskId].map(encodeURIComponent).join('/')}`,
+          })
+          await control.command(
+            'waitFor',
+            '[data-testid="request-user-input-question-__codex_approval"]',
+            {
+              text: basename(active.workerForbiddenFile),
+              timeoutMs: uiTimeoutMs,
+            }
+          )
+          await control.command(
+            'clickElementWithText',
+            '[data-testid^="request-user-input-option-__codex_approval-"]',
+            { text: '拒绝', visible: true, timeoutMs: uiTimeoutMs }
+          )
+        }
         const resultTranscript = await until(
           () =>
             rpc('runtime.tasks.transcript', { taskId: binding.task_id, refresh: true, limit: 30 }),
@@ -652,6 +669,23 @@ export function createStandInAssignmentFirstReview(workspacePath) {
         assert.ok(reports[0].turnId)
         assert.notEqual(reports[0].turnId, turnId)
         assert.equal(active.deliveredResult, true)
+        await until(
+          () =>
+            rpc('runtime.tasks.transcript', {
+              taskId: `stand-in-chat-${userId}-role-${roleId}`,
+              refresh: true,
+              limit: 20,
+            }),
+          value =>
+            value.messages?.some(
+              row =>
+                row.role === 'assistant' &&
+                row.content?.includes(`任务 ${binding.task_id}（done）：`) &&
+                row.content.includes(completion)
+            ),
+          modelResponseTimeoutMs,
+          `${label} assistant must report the reviewed Issue before its role is removed`
+        )
         assert.ok(active.createDenial, 'The specialist model must receive the real creation denial')
         const { task: child } = await peer.rpc('runtime.tasks.get', { taskId: active.childTaskId })
         const childOrigin = child.runtimeHandle.origin

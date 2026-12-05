@@ -4,6 +4,7 @@ import { requestExecutor } from './executor-rpc.mjs'
 import { openStandInSettings } from './stand-in-profile-navigation.mjs'
 import { openConnectionTypePicker } from './stand-in-flows.mjs'
 import { reloadMainWindow } from './workspace-flows.mjs'
+import { fixtureAssistantRequest } from './stand-in-onboarding-fixture.mjs'
 
 const id = testId => `[data-testid="${testId}"]`
 const dingtalk = name => id(`stand-in-dingtalk-${name}`)
@@ -47,17 +48,13 @@ async function verifyScheduleEditor(control, userId, options) {
   const rpc = (method, params) => requestExecutor(control, method, params, options.uiTimeoutMs)
   const name = 'Review open project work'
   const accountRequest = async (method, body) => {
-    const response = await fetch(`${options.cloud.backendUrl}/api/v1/personal-assistant`, {
+    const response = await fixtureAssistantRequest(options.cloud, options.assistantOwnerToken, {
       method,
-      headers: {
-        Authorization: `Bearer ${options.cloud.authToken}`,
-        'Content-Type': 'application/json',
-      },
-      body: body === undefined ? undefined : JSON.stringify(body),
-      signal: AbortSignal.timeout(options.uiTimeoutMs),
+      body,
+      timeoutMs: options.uiTimeoutMs,
     })
-    assert.ok(response.ok, `Assistant calendar setup: HTTP ${response.status}`)
-    return (await response.json()).assistant
+    assert.ok(response.assistant, 'Assistant calendar setup requires the fixture owner account')
+    return response.assistant
   }
   const calendarPolicy = account =>
     account.definitions.find(definition => definition.roleId === '@primary').settings.calendarPolicy

@@ -100,7 +100,8 @@ impl LocalTaskStore {
                AND json_extract(metadata,'$.intent.sourceDevice')=?1
                AND (json_array_length(metadata,'$.intent.dependsOn')>0
                     OR (json_extract(metadata,'$.intent.sourceRoute') IS NULL
-                        AND (json_extract(metadata,'$.attempt')>0 OR json_extract(metadata,'$.lastError') IS NOT NULL
+                        AND (json_extract(metadata,'$.intent.roleId')='@primary'
+                            OR json_extract(metadata,'$.attempt')>0 OR json_extract(metadata,'$.lastError') IS NOT NULL
                             OR json_extract(metadata,'$.terminalError') IS NOT NULL)))
                AND (json_extract(metadata,'$.intent.sourceRoute') IS NULL
                     OR json_type(metadata,'$.dependencyEvidence') IS NULL)
@@ -990,6 +991,28 @@ mod tests {
         assert_eq!(recovered.len(), 1);
         assert_eq!(recovered[0].0, "local-account-outage");
         assert!(recovered[0].1["terminalError"].is_null());
+
+        let primary = json!({
+            "sourceDevice":"desktop","targetDevice":"desktop","roleId":"@primary"
+        });
+        store
+            .reserve_stand_in_role_request("primary-before-dispatch", 7, "local", &primary, 4)
+            .unwrap();
+        let recovered = store.pending_stand_in_role_dependencies("desktop").unwrap();
+        let (_, pending) = recovered
+            .iter()
+            .find(|(id, _)| id == "primary-before-dispatch")
+            .expect("a durable primary intent must be dispatchable after restart");
+        assert_eq!(pending["intent"], primary);
+        assert!(pending["taskAddress"].is_null());
+        store
+            .record_stand_in_role_task_address("primary-before-dispatch", 7, 0, "desktop")
+            .unwrap();
+        assert!(!store
+            .pending_stand_in_role_dependencies("desktop")
+            .unwrap()
+            .iter()
+            .any(|(id, _)| id == "primary-before-dispatch"));
     }
 
     #[test]

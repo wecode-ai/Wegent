@@ -19,7 +19,7 @@ function waitForStartedTurn(story, modelRequests, reason, requireNativeReceiptEv
     receipt =>
       receipt.state === 'started' &&
       story.plan.count === modelRequests &&
-      (!requireNativeReceiptEvidence || receipt.native?.[2]),
+      (!requireNativeReceiptEvidence || Boolean(receipt.native?.[2])),
     reason,
     DEFAULT_STEP_TIMEOUT_MS
   )

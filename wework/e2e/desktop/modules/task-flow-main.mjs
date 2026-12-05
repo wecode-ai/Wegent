@@ -29,7 +29,9 @@ import { nativeCloudAuthorizationFixture } from './native-cloud-authorization-cl
 import { readInspectorEndpoint } from './inspect-before-start.mjs'
 
 import { submitBlockedPermanentWorktree } from './cloud-permanent-worktree-flow.mjs'
-import { verifyCloudCheckpoint } from './cloud-checkpoint-flows.mjs'
+import { createCloudProjectFixture, verifyCloudCheckpoint } from './cloud-checkpoint-flows.mjs'
+import { withCloudRuntimeRequest } from './cloud-runtime-request.mjs'
+import { localPermissionModeRuntime, remotePermissionModeRuntime } from './permission-mode-runtime.mjs'
 import { createCloudHistorySearchVerification } from './cloud-history-search.mjs'
 import { verifyLocalBoardUnread } from './local-board-unread.mjs'
 import { verifyRiskyCommandApproval } from './risky-command-approval-flow.mjs'
@@ -183,6 +185,7 @@ import {
   CANCELLATION_RUNNING_PROMPT,
   CHECKPOINT_TASK_COMPLETION_TEXT,
   CHECKPOINT_TASK_PROMPT,
+  CLOUD_DEVICE_ID,
   CLOUD_FEATURES_ONLY,
   CLOUD_ONLY,
   CLOUD_DEVICE_LIFECYCLE_LATEST_VERSION,
@@ -1141,6 +1144,15 @@ async function main() {
   const realModel =
     DESKTOP_SEGMENT === 'model-compatibility' ? process.env.WEWORK_E2E_REAL_MODEL : undefined
   const runsProjectPluginE2E = DESKTOP_SEGMENT === 'project-ai-settings'
+  const permissionModes = DESKTOP_SEGMENT === 'permission-modes'
+  const permissionEnvironment = permissionModes
+    ? {
+        WEGENT_CODEX_MCP_URL_TIMEOUT_MS: String(MCP_URL_TIMEOUT_MS),
+        WEGENT_CODEX_MCP_FORM_TIMEOUT_MS: String(MCP_FORM_TIMEOUT_MS),
+        WEWORK_E2E_UNANSWERED_MCP_APPROVAL_SERVER: UNANSWERED_MCP_APPROVAL_SERVER,
+        VITE_WEWORK_E2E: 'true',
+      }
+    : {}
   await mkdir(resultDir, { recursive: true })
   await markDesktopE2EResultActive(resultDir, { ownerProcessId: process.pid })
   console.log(`[desktop-e2e] ${realModel ? 'temporary ' : ''}result directory: ${resultDir}`)
@@ -1367,6 +1379,9 @@ async function main() {
         modelCatalogOverrides: desktopScenario?.cloudModelCatalogOverrides ?? [],
         remoteExecutorType: desktopScenario?.remoteExecutorType,
         scenarioConfigToml: [
+          permissionModes
+            ? mcpElicitationConfigToml(join(resultDir, 'mcp-elicitation-result.jsonl'))
+            : '',
           SELECTED_DESKTOP_SEGMENT === 'resilience'
             ? toolDetailsMcpConfigToml('prompt')
             : shouldConfigureToolDetailsMcp()
@@ -1411,12 +1426,17 @@ async function main() {
                 desktopScenario?.prepareRemoteExecutor
                   ? await desktopScenario.prepareRemoteExecutor(executorBinary)
                   : executorBinary,
-                desktopScenario?.prepareRemoteEnvironment
+                permissionModes
+                  ? ({ appEnvironment }) => Object.assign(appEnvironment, permissionEnvironment)
+                  : desktopScenario?.prepareRemoteEnvironment
               ),
             ])
           )[0]
         : await desktopAppPromise
-    desktopScenario?.setCloudEnvironment?.(cloudEnvironment)
+    desktopScenario?.setCloudEnvironment?.(
+      cloudEnvironment,
+      assistantFixtureToken ?? cloudEnvironment?.authToken
+    )
     const appBinary = desktopApp.binaryPath
     appBundlePath = desktopApp.appBundlePath
     const resolvedAppCodexBinary = desktopApp.codexBinaryPath ?? codexBinary
@@ -1516,13 +1536,7 @@ async function main() {
       WEGENT_STANDALONE_WORKSPACE_ROOT: join(homePath, 'Documents', 'Codex'),
       WEGENT_CODEX_HOME: codexHome,
       WEGENT_EXECUTOR_HOME: executorHome,
-      ...(DESKTOP_SEGMENT === 'permission-modes'
-        ? {
-            WEGENT_CODEX_MCP_URL_TIMEOUT_MS: String(MCP_URL_TIMEOUT_MS),
-            WEGENT_CODEX_MCP_FORM_TIMEOUT_MS: String(MCP_FORM_TIMEOUT_MS),
-            WEWORK_E2E_UNANSWERED_MCP_APPROVAL_SERVER: UNANSWERED_MCP_APPROVAL_SERVER,
-          }
-        : {}),
+      ...permissionEnvironment,
       WEWORK_EXECUTOR_ISOLATION_OVERRIDE: 'false',
       WEGENT_EXECUTOR_LOG_DIR: resultDir,
       WEGENT_EXECUTOR_LOG_FILE: 'executor.log',
@@ -2061,6 +2075,20 @@ source = ${JSON.stringify(staleBundledMarketplacePath)}`
       return
     }
 
+    if (CLOUD_ONLY && permissionModes) {
+      phase = 'cloud-permission-modes'
+      await createCloudProjectFixture(control, workspacePath)
+      await withCloudRuntimeRequest(cloudEnvironment, async (request, requestAck) => {
+        const runtime = remotePermissionModeRuntime(
+          (method, params) => request(method, params, CLOUD_DEVICE_ID),
+          (method, params) => requestAck(method, params, CLOUD_DEVICE_ID)
+        )
+        await verifyPermissionModeCheckpoint(control, workspacePath, runtime)
+      })
+      console.log(`Wework desktop cloud permission-modes checkpoint passed. Evidence: ${resultDir}`)
+      return
+    }
+
     if (CLOUD_ONLY || CLOUD_FEATURES_ONLY || CLOUD_VISION_ONLY) {
       if (CLOUD_ONLY && SELECTED_DESKTOP_SEGMENT) {
         phase = `cloud-${SELECTED_DESKTOP_SEGMENT}`
@@ -2590,10 +2618,9 @@ source = ${JSON.stringify(staleBundledMarketplacePath)}`
       return
     }
 
-    if (DESKTOP_SEGMENT === 'permission-modes') {
+    if (permissionModes) {
       phase = 'permission-modes'
-      await verifyPermissionModes(control)
-      await verifyRiskyCommandApproval(control, workspacePath)
+      await verifyPermissionModeCheckpoint(control, workspacePath, localPermissionModeRuntime(control))
       console.log(`Wework desktop permission-modes checkpoint passed. Evidence: ${resultDir}`)
       return
     }
@@ -5272,7 +5299,7 @@ source = ${JSON.stringify(staleBundledMarketplacePath)}`
   }
 }
 
-async function verifyPermissionModes(control) {
+async function verifyPermissionModes(control, runtime) {
   const trigger = '[data-testid="permission-mode-menu-button"]'
   const getPermissionModeLabel = () =>
     control.command('getAttribute', trigger, { value: 'aria-label' })
@@ -5355,7 +5382,7 @@ async function verifyPermissionModes(control) {
   )
   await captureVerificationScreenshot(control, 'permission-06-full-access-enabled.png')
 
-  await verifyMcpElicitationInFullAccess(control)
+  await verifyMcpElicitationInFullAccess(control, runtime)
 
   await control.command('click', trigger)
   await control.command('waitFor', '[data-testid="permission-mode-read-only"]', {
@@ -5385,6 +5412,13 @@ async function verifyPermissionModes(control) {
     /Workspace|工作区/,
     'Restoring workspace mode did not update the permission mode'
   )
+}
+
+async function verifyPermissionModeCheckpoint(control, workspacePath, runtime) {
+  await verifyPermissionModes(control, runtime)
+  await verifyRiskyCommandApproval(control, workspacePath, async taskId => {
+    assert.equal((await runtime.readTask(taskId))?.taskId, taskId)
+  })
 }
 
 export { main }

@@ -1422,6 +1422,12 @@ impl RuntimeWorkRpcHandler {
             .insert(
                 turn.local_task_id.clone(),
                 PreparingTurn {
+                    client_user_message_id: turn
+                        .request
+                        .extra
+                        .get("client_user_message_id")
+                        .and_then(Value::as_str)
+                        .map(str::to_owned),
                     quota_recheck_key: quota_recovery::recheck_key(turn),
                     issue_grant_owner,
                     owner_request: turn
@@ -1882,9 +1888,9 @@ impl RuntimeWorkRpcHandler {
                 let handing_off = handler
                     .set_issue_reservation_handoff(&task, owner, true)
                     .await;
-                let cancelled = handler.take_issue_grant_preparation(&turn);
+                let cancelled = handler.issue_grant_preparation_cancelled(&turn);
                 let mut cancelled_projection = None;
-                let (state, failed_revision) = match grant
+                let (state, failed_projection) = match grant
                     .filter(|_| handing_off && cancelled == Some(false))
                 {
                     Some(Ok(grant)) => {
@@ -1899,13 +1905,10 @@ impl RuntimeWorkRpcHandler {
                         return;
                     }
                     Some(Err(error)) => {
-                        let revision = handler
-                            .store
-                            .update_task(&turn.local_task_id, |link| {
-                                apply_local_task_failure(link, &error);
-                            })
-                            .and_then(|link| link.snapshot_revision);
-                        (command_journal::CommandState::Failed, revision)
+                        let projection = handler.store.update_task(&task, |link| {
+                            apply_local_task_failure(link, &error);
+                        });
+                        (command_journal::CommandState::Failed, projection)
                     }
                     None => {
                         if handing_off && cancelled == Some(true) {
@@ -1914,16 +1917,13 @@ impl RuntimeWorkRpcHandler {
                         (command_journal::CommandState::Cancelled, None)
                     }
                 };
+                handler.take_issue_grant_preparation(&turn);
                 drop(send);
                 drop(restore_permit);
                 handler.finish_prepared_command(&turn, state).await;
-                handler.publish_cancelled_issue_grant(cancelled_projection);
-                if let Some(revision) = failed_revision.as_deref() {
-                    handler.record_stand_in_completion_outbox_at_revision(
-                        &turn.local_task_id,
-                        "failed",
-                        Some(revision),
-                    );
+                handler.publish_cancelled_issue_grant(&turn, cancelled_projection);
+                if let Some(link) = failed_projection {
+                    handler.record_unlaunched_stand_in_completion(&turn, &link, "failed");
                 }
             });
         } else {
@@ -1949,7 +1949,7 @@ impl RuntimeWorkRpcHandler {
         drop(send);
         self.finish_prepared_command(turn, command_journal::CommandState::Cancelled)
             .await;
-        self.publish_cancelled_issue_grant(projection);
+        self.publish_cancelled_issue_grant(turn, projection);
     }
 
     fn settle_unlaunched_issue_grant(&self, task: &str) -> Option<(RuntimeTaskLink, i64)> {
@@ -1975,16 +1975,14 @@ impl RuntimeWorkRpcHandler {
         settled.then_some((link, observed_at))
     }
 
-    fn publish_cancelled_issue_grant(&self, projection: Option<(RuntimeTaskLink, i64)>) {
+    fn publish_cancelled_issue_grant(
+        &self,
+        turn: &SpawnTurnRequest,
+        projection: Option<(RuntimeTaskLink, i64)>,
+    ) {
         if let Some((link, observed_at)) = projection {
             self.project_runtime_link_status_at(&link, observed_at);
-            if let Some(revision) = link.snapshot_revision.as_deref() {
-                self.record_stand_in_completion_outbox_at_revision(
-                    &link.local_task_id,
-                    "cancelled",
-                    Some(revision),
-                );
-            }
+            self.record_unlaunched_stand_in_completion(turn, &link, "cancelled");
             emit_runtime_work_changed(&self.event_tx, &self.device_id, &link.local_task_id);
         }
     }
@@ -2148,7 +2146,10 @@ impl RuntimeWorkRpcHandler {
             .lock()
             .expect("stand-in lifecycle gate poisoned");
         let shell = match self.delivery_for_turn(&turn) {
-            Some(binding) => Some(self.prepare_delivery_shell(turn, binding)),
+            Some(binding) => {
+                self.take_issue_grant_preparation(&turn);
+                Some(self.prepare_delivery_shell(turn, binding))
+            }
             None => self.prepare_session_shell(turn, restore_permit, issue_grant.as_ref()),
         };
         shell.map(|shell| self.register_shell_turn(shell))
@@ -2197,6 +2198,7 @@ impl RuntimeWorkRpcHandler {
             });
             return None;
         }
+        self.take_issue_grant_preparation(&turn);
         if !self.stand_in_owner_request_matches(&turn.request, &turn.local_task_id) {
             let handler = self.clone();
             tokio::spawn(async move {
@@ -3115,6 +3117,44 @@ impl RuntimeWorkRpcHandler {
         command_id: Option<&str>,
         match_local_session: bool,
     ) -> Result<Option<RemovedTurn>, AppIpcError> {
+        self.remove_queued_turn_matching(session, match_local_session, |turn| {
+            command_id.is_none_or(|id| {
+                turn.request
+                    .extra
+                    .get("runtime_command_id")
+                    .and_then(Value::as_str)
+                    == Some(id)
+            })
+        })
+        .await
+    }
+
+    pub(super) async fn remove_queued_turn_for_client_message(
+        &self,
+        task_id: &str,
+        message_id: &str,
+    ) -> Result<bool, AppIpcError> {
+        let _operation = self.turn_queue_operation.lock().await;
+        let removed = self
+            .remove_queued_turn_matching(task_id, false, |turn| {
+                turn.platform_command.is_none()
+                    && turn
+                        .request
+                        .extra
+                        .get("client_user_message_id")
+                        .and_then(Value::as_str)
+                        == Some(message_id)
+            })
+            .await?;
+        Ok(removed.is_some())
+    }
+
+    async fn remove_queued_turn_matching(
+        &self,
+        session: &str,
+        match_local_session: bool,
+        matches: impl Fn(&SpawnTurnRequest) -> bool,
+    ) -> Result<Option<RemovedTurn>, AppIpcError> {
         let (previous, remaining_turns, delivery) = {
             let mut scheduler = self
                 .turn_scheduler
@@ -3129,14 +3169,7 @@ impl RuntimeWorkRpcHandler {
                             .and_then(|binding| binding.local_session.as_deref())
                             == Some(session)
                     });
-                (turn.local_task_id == session || bound)
-                    && command_id.is_none_or(|id| {
-                        turn.request
-                            .extra
-                            .get("runtime_command_id")
-                            .and_then(Value::as_str)
-                            == Some(id)
-                    })
+                (turn.local_task_id == session || bound) && matches(turn)
             }) else {
                 return Ok(None);
             };

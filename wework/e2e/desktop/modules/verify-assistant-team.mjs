@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { verifyAssistantTeamCreation } from './assistant-team-creation.mjs'
 import { requestExecutor } from './executor-rpc.mjs'
 import { openStandInSettings } from './stand-in-profile-navigation.mjs'
+import { fixtureAssistantRequest } from './stand-in-onboarding-fixture.mjs'
 
 import {
   assistantMessage,
@@ -33,19 +34,16 @@ export async function handleAssistantReviewRequest(req, res, url) {
 
 export async function verifyAssistantTeam(
   control,
-  { uiTimeoutMs, modelResponseTimeoutMs, captureScreenshot, cloud }
+  { uiTimeoutMs, modelResponseTimeoutMs, captureScreenshot, cloud, assistantOwnerToken }
 ) {
   const userId = 9001
   const rpc = (method, params) => requestExecutor(control, method, params, uiTimeoutMs)
   const settings = await rpc('runtime.stand_in.personal.get', { userId })
   const readPermissions = async roleId => {
-    const query = new URLSearchParams({ roleId })
-    const response = await fetch(`${cloud.backendUrl}/api/v1/personal-assistant?${query}`, {
-      headers: { Authorization: `Bearer ${cloud.authToken}` },
-      signal: AbortSignal.timeout(uiTimeoutMs),
+    const projection = await fixtureAssistantRequest(cloud, assistantOwnerToken, {
+      roleId,
+      timeoutMs: uiTimeoutMs,
     })
-    assert.ok(response.ok, `Could not read assistant permissions: HTTP ${response.status}`)
-    const projection = await response.json()
     assert.equal(projection.roleId, roleId)
     return projection.taskPermissions
   }

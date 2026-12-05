@@ -91,12 +91,15 @@ for consent_path in \
   "packages/collaboration/src/conversation/McpUrlAuthorizationCard.tsx" \
   "packages/collaboration/src/conversation/RequestUserInputCard.tsx" \
   "wework/src/components/chat/RequestUserInputCard.tsx" \
+  "wework/e2e/desktop/modules/permission-mode-runtime.mjs" \
   "wework/scripts/mcp-elicitation-server.test.mjs"; do
   consent_output="$(GITHUB_OUTPUT=/dev/stdout "$desktop_classifier" "$consent_path")"
-  if [[ "$consent_output" != *permission-modes* ]]; then
-    printf 'MCP consent path did not select permission-modes: %s\n' "$consent_path" >&2
-    exit 1
-  fi
+  for suite in core cloud; do
+    if ! grep -Eq "^wework_desktop_${suite}_e2e_matrix=.*permission-modes" <<<"$consent_output"; then
+      printf 'MCP consent path did not select %s permission-modes: %s\n' "$suite" "$consent_path" >&2
+      exit 1
+    fi
+  done
 done
 
 personal_board_expected='wework_desktop_e2e=true

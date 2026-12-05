@@ -591,6 +591,7 @@ export function createDesktopScenario({
           language: 'zh-CN',
         })
         const context = {
+          control,
           request,
           params: settingsParams(),
           marker: MARKER,
@@ -751,8 +752,8 @@ export function createDesktopScenario({
           JSON.stringify(assignmentFirstReviews, null, 2)
         )
         const commandModes = {
-          local: await assignmentFirstReview.verifyCommandModes(localExecutor, { ...context, control }),
-          cloud: await assignmentFirstReview.verifyCommandModes(cloudExecutor, { ...context, control }),
+          local: await assignmentFirstReview.verifyCommandModes(localExecutor, context),
+          cloud: await assignmentFirstReview.verifyCommandModes(cloudExecutor, context),
         }
         await writeFile(
           join(resultDir, 'stand-in-assignment-command-modes-evidence.json'),

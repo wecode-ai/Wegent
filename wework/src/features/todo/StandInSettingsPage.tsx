@@ -414,7 +414,9 @@ function StandInSettingsEditor({
     }
     const result = await state.save(value, definitionChange)
     if (!result) return
-    if (definitionChange.permissionEdit) setPermissionEdit(undefined)
+    if (!scopeSettings || dequal(permissionEdit?.before, role.taskPermissions)) {
+      setPermissionEdit(undefined)
+    }
     const savedRootView: View =
       initialCreate && result.roles.some(row => row.id === role.id) ? 'main' : rootView
     setCreatedRoleId(undefined)

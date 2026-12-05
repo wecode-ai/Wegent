@@ -169,10 +169,14 @@ export function createDesktopScenario({ uiTimeoutMs, modelResponseTimeoutMs }) {
       timeoutMs: uiTimeoutMs,
     })
     await control.command(
-      'clickWhenEnabled',
+      'clickElementWithText',
       '[data-testid="project-work-menu"] [data-testid^="project-option-"]:not([data-testid^="project-option-detail-"])',
-      { text: project.name, timeoutMs: uiTimeoutMs }
+      { text: project.name, timeoutMs: uiTimeoutMs, visible: true }
     )
+    await control.command('waitFor', `${panel} [data-testid="project-work-button"]`, {
+      text: project.name,
+      timeoutMs: uiTimeoutMs,
+    })
     await selectE2EModel(
       control,
       CLOUD_PUBLIC_MODEL_NAME,
@@ -198,6 +202,7 @@ export function createDesktopScenario({ uiTimeoutMs, modelResponseTimeoutMs }) {
     )
     const taskId = binding.task_id
     assert.ok(taskId)
+    assert.equal(binding.device_id, deviceId, label + ': Issue must bind the selected Executor')
     const address = { deviceId, taskId, workspacePath: project.workspace_path }
     const readTask = async () => {
       const snapshot = await rpc('runtime.tasks.get', { taskId, address })

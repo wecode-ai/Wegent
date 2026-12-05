@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { fixtureAssistantRequest } from '../modules/stand-in-onboarding-fixture.mjs'
 import { mkdir, readFile, realpath, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { accountCommandResult } from '../modules/account-auth-command.mjs'
@@ -177,7 +178,13 @@ export function createDesktopScenario({
       })
     )
 
+  let cloud
+  let assistantOwnerToken
   return {
+    setCloudEnvironment(environment, token) {
+      cloud = environment
+      assistantOwnerToken = token
+    },
     // The permission probes need an actual filesystem sandbox. Without a
     // Windows backend, Codex asks for approval before running the probe.
     codexConfigToml: process.platform === 'win32' ? '[windows]\nsandbox = "unelevated"\n' : '',
@@ -942,9 +949,11 @@ export function createDesktopScenario({
             })
           },
         })
-        const saved = await rpc('runtime.stand_in.personal.get', { userId: USER })
+        const saved = await fixtureAssistantRequest(cloud, assistantOwnerToken, {
+          roleId: roles[1].id,
+        })
         assert.equal(
-          saved.roles.find(role => role.id === roles[1].id)?.taskPermissions?.permissionMode,
+          saved.taskPermissions?.permissionMode,
           'workspace-write',
           'Changing one task must leave its role default intact'
         )

@@ -692,6 +692,7 @@ struct ActiveLocalExecution {
 
 #[derive(Debug, PartialEq, Eq)]
 struct PreparingTurn {
+    client_user_message_id: Option<String>,
     owner_request: Option<Value>,
     quota_recheck_key: Option<String>,
     issue_grant_owner: Option<ReservationOwner>,

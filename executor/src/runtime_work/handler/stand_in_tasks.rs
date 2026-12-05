@@ -337,11 +337,18 @@ impl RuntimeWorkRpcHandler {
         let link = self.local_task_link(id);
         if name == "continue_task"
             && actor.runtime_handle["origin"]["type"] == "stand_in_identity"
-            && link.is_none()
+            && link.as_ref().is_none_or(|link| {
+                link.runtime_handle["origin"]["standInId"] == "@primary"
+                    && link.runtime_handle["origin"]["roleDelegation"].is_object()
+            })
         {
-            return self
-                .continue_remote_primary_task(&identity, &actor, &args, caller_command)
-                .await;
+            return Box::pin(self.continue_owner_primary_task(
+                &identity,
+                &actor,
+                &args,
+                caller_command,
+            ))
+            .await;
         }
         let link = link
             .filter(|link| owns_task(link, identity.user))
@@ -444,37 +451,39 @@ impl RuntimeWorkRpcHandler {
         );
         let gate = self.task_send_gate(&format!("stand-in-task-operation:{id}"));
         let _guard = gate.lock().await;
-        if let Some(link) = self.local_task_link(&id) {
-            if owns_task(&link, identity.user) {
-                return Ok(json!({"success":true,"taskId":id,"alreadyExists":true}));
-            }
-            return Err(AppIpcError::new(
-                "permission_denied",
-                "Task ID is unavailable",
-            ));
-        }
         let store = LocalTaskStore::open(self.task_store_path.as_ref())
             .map_err(super::stand_in::settings_error)?;
-        if args["execution"]["deviceId"]
-            .as_str()
-            .is_some_and(|device| !self.stand_in_device_runs_here(device))
-        {
-            return self
-                .queue_remote_primary_task(
-                    identity,
-                    args,
-                    owner_request.ok_or_else(super::stand_in_role_delegation::denied)?,
-                    caller_command,
-                    &id,
-                    &store,
-                )
-                .await;
-        }
-        if let Some(row) = store
+        let has_delegation = store
             .stand_in_role_request(&id, identity.user)
             .map_err(super::stand_in::settings_error)?
-        {
-            return Ok(self.role_submission_response(identity.user, &id, &row, true));
+            .is_some();
+        if let Some(link) = self.local_task_link(&id) {
+            if !owns_task(&link, identity.user) {
+                return Err(AppIpcError::new(
+                    "permission_denied",
+                    "Task ID is unavailable",
+                ));
+            }
+            if !has_delegation && !link.runtime_handle["origin"]["roleDelegation"].is_object() {
+                return Ok(json!({"success":true,"taskId":id,"alreadyExists":true}));
+            }
+            if !has_delegation {
+                return Err(super::stand_in_role_delegation::denied());
+            }
+        }
+        if let Some(owner_request) = owner_request {
+            return Box::pin(self.submit_owner_primary_task(
+                identity,
+                args,
+                owner_request,
+                caller_command,
+                &id,
+                &store,
+            ))
+            .await;
+        }
+        if has_delegation {
+            return Err(super::stand_in_role_delegation::denied());
         }
         store
             .materialize_implicit_primary(identity.user, &self.device_id)
@@ -484,20 +493,15 @@ impl RuntimeWorkRpcHandler {
             .map_err(super::stand_in::settings_error)?;
         let mut config = settings["primary"].clone();
         config["userId"] = json!(identity.user);
-        let owner_task = owner_request.is_some();
-        config["handlingPolicy"] = json!({"automatic":true,"askBeforeAct":owner_task});
+        config["handlingPolicy"] = json!({"automatic":true,"askBeforeAct":false});
         let sources = self.capture_delegated_read_sources(identity, args)?;
         self.start_delegated_task(
             args,
             &id,
             &config,
-            json!({"userId":identity.user,"sourceTaskId":identity.task_id,"askBeforeAct":owner_task,"readSources":sources}),
-            if owner_task {
-                AssistantPermissionAuthority::LocalRoleGrant
-            } else {
-                AssistantPermissionAuthority::SourcePolicy
-            },
-            owner_request,
+            json!({"userId":identity.user,"sourceTaskId":identity.task_id,"askBeforeAct":false,"readSources":sources}),
+            AssistantPermissionAuthority::SourcePolicy,
+            None,
         )
         .await
     }
@@ -517,22 +521,25 @@ impl RuntimeWorkRpcHandler {
             self.prepare_delegated_turn(args, id, config, delegation)
         })
         .await?;
-        if attempt > 0
-            && (args["followupRequestId"].is_string() || self.local_task_link(id).is_some())
-        {
+        if self.is_role_attempt_continuation(id, attempt, args) {
             return self
                 .send_prepared_role_attempt(args, payload, attempt)
                 .await;
         }
-        if let Some(project) = args["execution"].get("projectSpace") {
-            return super::dispatch::boxed_rpc(|| {
-                self.start_assistant_project_task(payload, project, owner_request)
-            })
-            .await;
-        }
         let initial_permissions = self
             .assistant_creation_permissions(user, config, authority)
             .await?;
+        if let Some(project) = args["execution"].get("projectSpace") {
+            return super::dispatch::boxed_rpc(|| {
+                self.start_assistant_project_task(
+                    payload,
+                    project,
+                    initial_permissions,
+                    owner_request,
+                )
+            })
+            .await;
+        }
         Box::pin(self.create_task_with_initial_permissions(
             payload,
             super::tasks::TaskStartInput::Other,
@@ -707,6 +714,55 @@ pub(super) fn validate_task_execution_selection(args: &Value) -> Result<(), AppI
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn primary_task_replay_requires_owner_admission_for_reserved_tasks() {
+        let (handler, root) =
+            super::super::tests::isolated_runtime_work_handler("primary-task-replay");
+        let identity = StandInMcpIdentity {
+            task_id: "source".into(),
+            user: 7,
+            device: handler.device_id.clone(),
+            role: None,
+            work: None,
+            ask_before_act: false,
+            coordinator_batch: None,
+            project: None,
+            review: false,
+            memory_review: false,
+            readonly_worker: false,
+        };
+        let id = primary_task_id(identity.user, &identity.task_id, "replay");
+        let mut link = RuntimeTaskLink::new_pending(id.clone(), "/tmp/role".into(), "Task".into());
+        link.runtime_handle = json!({"executionRequest":{"user_id":7}});
+        handler.store.try_upsert_task(link).unwrap();
+        let args = json!({"requestId":"replay"});
+        assert_eq!(
+            handler
+                .create_primary_task(&identity, &args, None, None)
+                .await
+                .unwrap()["alreadyExists"],
+            true
+        );
+
+        let store = LocalTaskStore::open(handler.task_store_path.as_ref()).unwrap();
+        store
+            .reserve_stand_in_role_request(
+                &id,
+                7,
+                "root",
+                &json!({"sourceDevice":handler.device_id,"targetDevice":handler.device_id,"roleId":"@primary"}),
+                4,
+            )
+            .unwrap();
+        let error = handler
+            .create_primary_task(&identity, &args, None, None)
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "permission_denied");
+        fs::remove_dir_all(root).unwrap();
+    }
+
     #[test]
     fn primary_followup_preserves_saved_execution_and_requires_review_from_either_source() {
         let mut link = RuntimeTaskLink::new_pending("task".into(), "".into(), "Task".into());

@@ -336,7 +336,7 @@ impl RuntimeWorkRpcHandler {
             .await
     }
 
-    async fn account_role_permissions_for_user(
+    pub(super) async fn account_role_permissions_for_user(
         &self,
         connection: &ConnectionConfig,
         user: i64,
@@ -565,16 +565,21 @@ impl RuntimeWorkRpcHandler {
 
         let grant = saved.or_else(|| match user {
             0 => self.stored_assistant_issue_permissions(user, origin["standInId"].as_str()?),
-            _ => account
-                .filter(|account| {
-                    account.identity == identity
-                        && (origin["projectStore"] == "local"
-                            || issue_source_backend(origin)
-                                == Some(account.connection.backend_url.as_str()))
-                        && self.backend_connection_snapshot().ok().flatten().as_ref()
-                            == Some(&account.connection)
-                })
-                .and_then(|account| account.permissions),
+            _ => account.and_then(|account| {
+                let current = account.identity == identity
+                    && (origin["projectStore"] == "local"
+                        || issue_source_backend(origin)
+                            == Some(account.connection.backend_url.as_str()))
+                    && self.backend_connection_snapshot().ok().flatten().as_ref()
+                        == Some(&account.connection);
+                if current {
+                    account.permissions
+                } else {
+                    // A fetched grant that lost its authority must not fall
+                    // back to a potentially broader source policy.
+                    Some(StandInTaskPermissions::default())
+                }
+            }),
         });
         Some(issue_task_permissions(
             grant,
@@ -883,7 +888,7 @@ mod tests {
                 .project_issue_account_permissions(&task, &cloud_grant)
                 .unwrap()
                 .permission_mode,
-            StandInPermissionMode::WorkspaceWrite
+            StandInPermissionMode::ReadOnly
         );
         assert_eq!(
             handler
@@ -904,7 +909,7 @@ mod tests {
                 .project_issue_account_permissions(&legacy_task, &cloud_grant)
                 .unwrap()
                 .permission_mode,
-            StandInPermissionMode::WorkspaceWrite
+            StandInPermissionMode::ReadOnly
         );
         assert_eq!(
             json!(handler.owner_issue_permissions(&task)),
