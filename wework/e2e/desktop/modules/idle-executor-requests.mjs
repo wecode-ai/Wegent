@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 
 const EXECUTOR_PATH = '/wework/executor/v1'
 const READ_PLUGIN_MANIFEST = 'executor.plugins.manifest.read'
+const READ_COMPOSER_CATALOG = 'runtime.composer.catalog.read'
 const BOOTSTRAP_REQUESTS = new Set([
   'runtime.keybindings.get',
   'executor.backend.configure',
@@ -11,6 +12,7 @@ const BOOTSTRAP_REQUESTS = new Set([
   'runtime.models.sync_creation_profiles',
   'runtime.codex.models.list',
   'runtime.runner.catalog',
+  READ_COMPOSER_CATALOG,
   'executor.plugins.initialize_bundled_marketplace',
   'runtime.codex.plugin.reconcile_bundled_marketplace',
   'runtime.codex.plugin.sync_bundled',
@@ -138,6 +140,7 @@ export function assertIdleExecutorTraffic(rows, windows) {
   assert.equal(count('executor.events'), 1, 'Renderer subscribers opened duplicate SSE streams')
   assert.equal(count('todos.my_work'), 1, 'Pending Issues must load once at startup')
   assert.ok(count('runtime.runner.catalog') <= 2, 'Startup reloaded the execution tool catalog')
+  assert.ok(count(READ_COMPOSER_CATALOG) <= 1, 'Startup reloaded the composer catalog')
   const consent = rows.find(row => row.method === 'runtime.stand_in.telemetry.configure')
   assert.equal(consent.consentEnabled, false, 'The isolated fixture must decline telemetry')
   assert.equal(consent.status, 200, 'Consent synchronization did not succeed')
@@ -191,6 +194,7 @@ export function assertIdleExecutorTraffic(rows, windows) {
           'executor.events',
           'todos.my_work',
           'runtime.runner.catalog',
+          READ_COMPOSER_CATALOG,
         ].includes(row.method)
       ),
       `${window.name} repeated startup configuration or discovery`

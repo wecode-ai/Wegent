@@ -6,6 +6,7 @@ import { createComposerPluginAssetReader } from '@wegent/collaboration/composer/
 import type { ComposerCatalogBinding } from '@/components/chat/composer/ComposerCatalogContext'
 import type { WorkbenchServices } from '@/features/workbench/workbenchServices'
 import { LOCAL_PLUGIN_SKILLS_CHANGED_EVENT } from '@/features/plugins/pluginTrial'
+import { beginPluginRefreshDiagnostics } from '@/lib/plugin-refresh-diagnostics'
 import type {
   RuntimeComposerCatalogTarget,
   RuntimeComposerCommand,
@@ -43,7 +44,15 @@ export function useRuntimeComposerCatalog(
     const source = createRuntimeComposerPluginSource(
       async (target, refresh) => {
         if (!readCatalog) throw new Error('Composer catalog service is unavailable')
-        const snapshot = await readCatalog(target, refresh)
+        const finishObservation = beginPluginRefreshDiagnostics('catalog')
+        let snapshot
+        try {
+          snapshot = await readCatalog(target, refresh)
+        } catch (error) {
+          finishObservation?.('failed')
+          throw error
+        }
+        finishObservation?.()
         nativeCommandsStore.replace(snapshot.nativeCommands ?? [])
         if (import.meta.env.VITE_WEWORK_E2E === 'true') {
           console.debug(
