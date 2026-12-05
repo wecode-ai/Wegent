@@ -2328,6 +2328,7 @@ function filterRuntimeChatStreamHandlers(
       : route(handlers.onRuntimeWorkChanged),
     onRuntimeGoalUpdated: route(handlers.onRuntimeGoalUpdated),
     onRuntimeGoalCleared: route(handlers.onRuntimeGoalCleared),
+    onRuntimeMessageSequenceChanged: route(handlers.onRuntimeMessageSequenceChanged),
     onRuntimeSupervisorUpdated: route(handlers.onRuntimeSupervisorUpdated),
     onRuntimeTurnUpdated: route(handlers.onRuntimeTurnUpdated),
     onRuntimePlanUpdated: route(handlers.onRuntimePlanUpdated),

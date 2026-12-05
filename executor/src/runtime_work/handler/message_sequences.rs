@@ -624,9 +624,7 @@ impl RuntimeWorkRpcHandler {
             && is_codex_runtime(&link.runtime)
             && link.goal_status.as_deref() == Some("complete")
         {
-            let result = self
-                .clear_task_goal(json!({"taskId":task,"onlyCompletedGoal":true}))
-                .await?;
+            let result = self.clear_completed_sequence_goal(task).await?;
             if result["accepted"] != true {
                 return Err(AppIpcError::new(
                     "goal_changed",

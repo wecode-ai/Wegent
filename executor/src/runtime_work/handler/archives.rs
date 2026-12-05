@@ -493,7 +493,30 @@ impl RuntimeWorkRpcHandler {
     }
 
     pub(super) async fn clear_task_goal(&self, payload: Value) -> Result<Value, AppIpcError> {
+        self.clear_task_goal_with_sequence_gate(payload, false)
+            .await
+    }
+
+    pub(super) async fn clear_completed_sequence_goal(
+        &self,
+        task: &str,
+    ) -> Result<Value, AppIpcError> {
+        self.clear_task_goal_with_sequence_gate(json!({"taskId":task}), true)
+            .await
+    }
+
+    async fn clear_task_goal_with_sequence_gate(
+        &self,
+        payload: Value,
+        completed_sequence_goal: bool,
+    ) -> Result<Value, AppIpcError> {
         let link = self.task_link_from_payload(&payload, false).await?;
+        let sequence_gate =
+            (!completed_sequence_goal).then(|| self.task_send_gate(&link.local_task_id));
+        let _sequence_guard = match sequence_gate.as_ref() {
+            Some(gate) => Some(gate.lock().await),
+            None => None,
+        };
         let gate = self.task_send_gate(&format!("goal-status:{}", link.local_task_id));
         let _guard = gate.lock().await;
         let _mutation = self.begin_goal_status_mutation(&link.local_task_id);
@@ -512,7 +535,7 @@ impl RuntimeWorkRpcHandler {
             return Ok(task_goal_missing_session(&link));
         };
 
-        if payload["onlyCompletedGoal"] == true {
+        if completed_sequence_goal {
             let current = self
                 .call_codex_thread_method("thread/goal/get", json!({"threadId": thread_id}))
                 .await
@@ -530,7 +553,7 @@ impl RuntimeWorkRpcHandler {
             .await
         {
             Ok(result) => {
-                if result["cleared"] == true && payload["onlyCompletedGoal"] != true {
+                if result["cleared"] == true && !completed_sequence_goal {
                     self.pause_message_sequence_for_cleared_goal(&link.local_task_id)
                         .await?;
                 }

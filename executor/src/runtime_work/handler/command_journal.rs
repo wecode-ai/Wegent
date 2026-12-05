@@ -938,6 +938,7 @@ impl RuntimeWorkRpcHandler {
             operation,
         )
         .await;
+        self.wake_message_sequence(&turn.local_task_id);
     }
 }
 

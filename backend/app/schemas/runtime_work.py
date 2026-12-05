@@ -1251,6 +1251,10 @@ class RuntimeTaskCreatePayload(BaseModel):
         default=None,
         alias="initialSupervisor",
     )
+    initial_message_sequence: Optional[RuntimeMessageSequenceBatch] = Field(
+        default=None,
+        alias="initialMessageSequence",
+    )
     ephemeral: Optional[bool] = None
     side_source: Optional[RuntimeTaskAddress] = Field(
         default=None,

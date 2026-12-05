@@ -13,6 +13,7 @@ from app.schemas.runtime_work import (
     LocalTaskSummary,
     RuntimeGuidanceRequest,
     RuntimeTaskAddress,
+    RuntimeTaskCreatePayload,
     RuntimeTaskCreateRequest,
     RuntimeTaskMaterializeRequest,
 )
@@ -305,6 +306,17 @@ def test_runtime_task_create_preserves_ordered_message_group() -> None:
     )
 
     assert request.model_dump(by_alias=True)["initialMessageSequence"] == batch
+    payload = RuntimeTaskCreatePayload(
+        schemaVersion=2,
+        runtime=request.runtime,
+        taskId=request.local_task_id,
+        message=request.message,
+        title="Verify message group",
+        executionRequest={},
+        clientUserMessageId=request.client_user_message_id,
+        initialMessageSequence=request.initial_message_sequence,
+    )
+    assert payload.model_dump(by_alias=True)["initialMessageSequence"] == batch
 
 
 def test_runtime_task_create_v2_accepts_input_composer_capabilities() -> None:

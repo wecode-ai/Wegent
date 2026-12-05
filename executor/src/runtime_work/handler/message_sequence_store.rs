@@ -356,6 +356,12 @@ pub(in crate::runtime_work::handler) fn pause_sequence(
         return Ok(false);
     }
     let owner = codec.id(SEQUENCE_ID, task);
+    let header = read_header(&tx, &owner)?;
+    if header.attempt.is_some()
+        && select_head(&tx, &codec, task, &owner)?.is_some_and(|step| step.mode != Mode::Goal)
+    {
+        return Ok(false);
+    }
     let changed = tx.execute(
         "UPDATE message_sequences SET stop_reason=?,revision=revision+1
          WHERE owner=? AND pending_count>0 AND stop_reason IS NULL",
@@ -380,12 +386,19 @@ pub(in crate::runtime_work::handler) fn pending_tasks(path: &Path) -> StoreResul
     let mut rows = statement.query([])?;
     let mut tasks = Vec::new();
     while let Some(row) = rows.next()? {
-        let owner: Vec<u8> = row.get(0)?;
-        let nonce: Vec<u8> = row.get(1)?;
-        let data: Vec<u8> = row.get(2)?;
-        tasks.push(decode_owner(&codec, &owner, &nonce, &data)?.task);
+        match pending_task(&codec, row) {
+            Ok(task) => tasks.push(task),
+            Err(_) => log_executor_event("pending message sequence owner is unreadable", &[]),
+        }
     }
     Ok(tasks)
+}
+
+fn pending_task(codec: &Codec, row: &rusqlite::Row<'_>) -> StoreResult<String> {
+    let owner: Vec<u8> = row.get(0)?;
+    let nonce: Vec<u8> = row.get(1)?;
+    let data: Vec<u8> = row.get(2)?;
+    Ok(decode_owner(codec, &owner, &nonce, &data)?.task)
 }
 
 pub(in crate::runtime_work::handler) fn read_sequence(
