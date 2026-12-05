@@ -355,6 +355,7 @@ export function DesktopWorkbenchPaneView({
           <aside
             data-testid="environment-info-panel-container"
             data-docked={environmentInfoDocked}
+            inert={environmentInfoPanelVisible && !environmentInfoPanelExpanded}
             className={cn(
               'absolute inset-y-0 flex w-0 flex-col overflow-hidden transition-none',
               environmentInfoPanelExpanded && rightPanelTargetPx ? 'right-full' : 'right-0',
@@ -549,6 +550,8 @@ export function DesktopWorkbenchPaneView({
                   })
                 }}
               />
+            ) : rightPanelPresent ? (
+              <div className="h-full w-full" aria-hidden="true" />
             ) : null}
           </RightWorkspacePanelMotion>
         </div>

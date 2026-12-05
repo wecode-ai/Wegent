@@ -250,7 +250,7 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
       return workspaceTargets.activeBottomPanelContext
     },
     get environmentInfoLayoutRightPanelOpen() {
-      return panelSnapshot.rightPanelOpen
+      return paneLayout.rightPanelPresent
     },
     get environmentInfoDocked() {
       return paneLayout.environmentInfoDocked

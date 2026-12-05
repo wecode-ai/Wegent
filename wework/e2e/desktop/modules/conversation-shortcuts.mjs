@@ -80,6 +80,11 @@ async function verifyBrowserPanelToggle(control, composerSelector) {
         element => element.testId === 'right-workspace-panel-motion'
       )
       assert.ok(initial && chat && panel && track, 'The conversation and panel must remain mounted')
+      assert.equal(
+        chat.identity,
+        initial.identity,
+        'The conversation must not remount during panel motion'
+      )
       assert.ok(
         Math.abs(chat.left - initial.left) <= 2,
         'The conversation left edge must remain anchored during panel motion'

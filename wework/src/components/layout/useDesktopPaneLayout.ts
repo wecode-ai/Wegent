@@ -209,12 +209,17 @@ export function useDesktopPaneLayout({
     (!workItemContextAvailable && rightPanelView === 'work-item')
       ? 'launcher'
       : rightPanelView
+  const [lastOpenPanelView, setLastOpenPanelView] = useState(effectiveRightPanelView)
+  if (rightPanelOpen && lastOpenPanelView !== effectiveRightPanelView) {
+    setLastOpenPanelView(effectiveRightPanelView)
+  }
   const environmentInfoDockActive =
     Boolean(currentRuntimeTask) &&
     workbenchContentWidth - DOCKED_ENVIRONMENT_INFO_WIDTH >=
       MIN_CHAT_COLUMN_WIDTH_FOR_DOCKED_ENVIRONMENT_INFO
   const environmentInfoDockOpen = environmentInfoDockActive && environmentInfoPinned
   const rightPanelTransitionDisabled =
+    sidebarResizing ||
     rightSplitResizing ||
     !paneVisible ||
     !workbenchVisible ||
@@ -305,13 +310,13 @@ export function useDesktopPaneLayout({
     rightPanelEnvFlowRatio > 0 ? Math.max(0, 1 - rightPanelEnvFlowRatio) : 0
   const setEnvironmentInfoOpen = useCallback(
     (open: boolean) => {
-      if (environmentInfoDocked) {
+      if (environmentInfoDocked || (environmentInfoPanelVisible && !open)) {
         onEnvironmentInfoVisibilityChange(paneId, { pinned: open })
         return
       }
       onEnvironmentInfoVisibilityChange(paneId, { overlayOpen: open })
     },
-    [environmentInfoDocked, onEnvironmentInfoVisibilityChange, paneId]
+    [environmentInfoDocked, environmentInfoPanelVisible, onEnvironmentInfoVisibilityChange, paneId]
   )
   const openSupervisorDialog = useCallback(() => {
     setSupervisorDialogTaskKey(supervisorDialogScopeKey)
@@ -339,17 +344,25 @@ export function useDesktopPaneLayout({
   const rightPanelTabBarWidth = `calc(${rightPanelWidth} - 7rem)`
   const temporaryChatExpanded =
     temporaryChatAvailable && rightPanelExpanded && rightPanelView.startsWith('chat:')
-  const shouldRenderRightPanel = rightPanelPresent || effectiveRightPanelTabs.length > 0
-  // Lock the scroller viewport to its settled open width while the panel slides so the
+  const suppressLauncherOnExit =
+    !rightPanelOpen &&
+    rightPanelPresent &&
+    lastOpenPanelView !== 'launcher' &&
+    effectiveRightPanelView === 'launcher' &&
+    effectiveRightPanelTabs.length === 0
+  const shouldRenderRightPanel =
+    (rightPanelPresent && !suppressLauncherOnExit) || effectiveRightPanelTabs.length > 0
+  // Lock the scroller viewport to the narrowest endpoint width while the panel slides so the
   // conversation commits its width atomically without intermediate reflows or scroll drift.
+  const rightPanelLockedReservedPx =
+    rightPanelTargetPx !== null ? Math.max(rightPanelTargetPx, dockedEnvFlowPx) : null
   const chatViewportLockedWidth =
     rightPanelPresent &&
     !rightPanelLayoutExpanded &&
     !rightPanelSettled &&
-    rightPanelTargetPx !== null &&
-    rightPanelTargetPx >= dockedEnvFlowPx &&
-    workbenchContentWidth > rightPanelTargetPx
-      ? workbenchContentWidth - rightPanelTargetPx
+    rightPanelLockedReservedPx !== null &&
+    workbenchContentWidth > rightPanelLockedReservedPx
+      ? workbenchContentWidth - rightPanelLockedReservedPx
       : null
   const chatContentResizing = sidebarResizing || rightSplitResizing
   return {
