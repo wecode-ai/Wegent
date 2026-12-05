@@ -1,4 +1,5 @@
 //! Specialist tasks share the existing stand-in task lifecycle.
+use super::stand_in_role_dependencies::RoleAttemptInput;
 use super::stand_in_task_results::completion_generation;
 use super::*;
 use crate::protocol::StandInTaskPermissions;
@@ -393,19 +394,21 @@ impl RuntimeWorkRpcHandler {
                 .map_err(super::stand_in::settings_error)?;
             return Ok(json!({"taskId":id,"status":link.status,"alreadyExists":true}));
         }
-        role["handlingPolicy"] = json!({"automatic":true,"askBeforeAct":true});
-        let result = self
-            .start_delegated_task(
-                intent,
+        let prepared = RoleAttemptInput {
+            user: identity.user,
+            attempt: None,
+            retrying: false,
+            role_directory: &delegation["roleDirectory"],
+            evidence: &Value::Null,
+        }
+        .prepare(intent, &mut role);
+        let result = prepared
+            .start(
+                self,
                 &id,
                 &role,
-                json!({
-                    "userId": identity.user, "sourceTaskId": identity.task_id,
-                    "askBeforeAct": true, "readSources": [], "roleDelegation": metadata,
-                    "roleDirectory": delegation["roleDirectory"],
-                }),
-                Some(StandInTaskPermissions::from_role(&role)),
                 identity_conversation.then_some(&actor),
+                StandInTaskPermissions::from_role(&role),
             )
             .await;
         match &result {
