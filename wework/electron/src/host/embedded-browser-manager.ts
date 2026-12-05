@@ -197,7 +197,7 @@ export class EmbeddedBrowserManager {
   private readonly agentActive = new Set<string>()
   private readonly expiredAgentOperations = new Map<
     string,
-    { action: string; target: string | null }
+    { action: string; target: string | null; message: string | null; createdAtUnixMs: number }
   >()
   private readonly agentApprovals = new BrowserAgentApprovals(label =>
     this.emitAgentState(label, 'idle')
@@ -1301,14 +1301,31 @@ export class EmbeddedBrowserManager {
 
   agentApprovalStates() {
     const approvals = this.agentApprovals.activeByLabel()
-    const labels = new Set([...approvals.keys(), ...this.agentControlPaused])
+    const labels = new Set([
+      ...approvals.keys(),
+      ...this.agentControlPaused,
+      ...this.expiredAgentOperations.keys(),
+    ])
     return [...labels].map(label => {
       const paused = this.agentControlPaused.has(label)
       const pending = paused ? undefined : approvals.get(label)
       const approval = pending?.approval ?? null
+      const expired = !paused && !approval ? this.expiredAgentOperations.get(label) : undefined
+      if (expired) {
+        return {
+          label,
+          status: 'needs_user' as const,
+          action: expired.action,
+          target: expired.target,
+          message: expired.message,
+          errorCode: 'approval_expired',
+          approval: null,
+          createdAtUnixMs: expired.createdAtUnixMs,
+        }
+      }
       return {
         label,
-        status: paused ? 'paused' : 'needs_user',
+        status: paused ? ('paused' as const) : ('needs_user' as const),
         action: approval?.actionKind ?? null,
         target: null,
         message: approval?.reason ?? null,
@@ -1351,10 +1368,13 @@ export class EmbeddedBrowserManager {
     ) {
       this.expiredAgentOperations.delete(normalizedLabel)
     }
+    const createdAtUnixMs = Date.now()
     if (status === 'needs_user' && detail.errorCode === 'approval_expired' && detail.action) {
       this.expiredAgentOperations.set(normalizedLabel, {
         action: detail.action,
         target: detail.target ?? null,
+        message: detail.message ?? null,
+        createdAtUnixMs,
       })
     }
     const approval = status === 'paused' ? null : this.agentApprovals.latest(normalizedLabel)
@@ -1377,7 +1397,7 @@ export class EmbeddedBrowserManager {
       message: awaitingApproval ? approval.reason : (detail.message ?? null),
       errorCode: awaitingApproval ? 'approval_required' : (detail.errorCode ?? null),
       approval: approval ?? null,
-      createdAtUnixMs: Date.now(),
+      createdAtUnixMs,
       ...(detail.startedOperation ? { startedOperation: detail.startedOperation } : {}),
     })
   }

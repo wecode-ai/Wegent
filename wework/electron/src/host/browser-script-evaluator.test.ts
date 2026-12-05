@@ -412,17 +412,34 @@ test.each(['restore', 'cleanup'] as const)(
     const first = await capture('first')
     try {
       vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] })
-      const rejected = expect(
-        evaluator.evaluate(expression, {
-          awaitPromise: false,
-          approvedDomTarget: first,
-          timeoutMs: 100,
-          signal: controller.signal,
-        })
-      ).rejects.toThrow(stalled === 'restore' ? 'Timed out' : 'Browser operation cancelled')
-      await held
+      const replay = evaluator.evaluate(expression, {
+        awaitPromise: false,
+        approvedDomTarget: first,
+        timeoutMs: 100,
+        signal: controller.signal,
+      })
+      let settledEarly = false
+      const replayRace = replay.then(
+        value => {
+          settledEarly = true
+          throw new Error(
+            `Replay resolved before debugger reply was held: ${JSON.stringify(value)}`
+          )
+        },
+        error => {
+          settledEarly = true
+          throw error
+        }
+      )
+      await Promise.race([held, replayRace])
+      expect(settledEarly).toBe(false)
+      const rejected = expect(replay).rejects.toThrow(
+        stalled === 'restore' ? 'Timed out' : 'Browser operation cancelled'
+      )
       await vi.advanceTimersByTimeAsync(101)
       await rejected
+      // Avoid an unhandled rejection from the race wrapper once replay rejects as expected.
+      await replayRace.catch(() => undefined)
       await expect(evaluator.afterActions(async () => 'ready')).resolves.toBe('ready')
       expect(Reflect.get(globalThis, marker)).toBeUndefined()
       first.release()
@@ -452,6 +469,50 @@ test.each(['restore', 'cleanup'] as const)(
     }
   }
 )
+
+test('aborts approved DOM replay without executing when beforeApprovedReplay throws user_control', async () => {
+  const contents = new FakeWebContents()
+  const session = new InspectorSession()
+  session.connect()
+  contents.debugger.isAttached.mockReturnValue(true)
+  contents.debugger.sendCommand.mockImplementation(
+    (method, params) =>
+      new Promise((resolve, reject) => {
+        session.post(method, params, (error, result) => {
+          if (error) return reject(error)
+          resolve(result)
+        })
+      })
+  )
+  const marker = '__weworkApprovalPauseGuardTest'
+  const evaluator = new BrowserScriptEvaluator(contents as unknown as WebContents)
+  const captured = takeDomApprovalTarget(
+    (await evaluator.evaluate(
+      `({ok:false,error:{code:'approval_required'},approvalTarget:{name:'guarded'}})`,
+      { awaitPromise: false, captureDomApproval: true, timeoutMs: 1_000 }
+    )) as Record<string, unknown>
+  )!
+  try {
+    const pauseError = Object.assign(new Error('User is controlling the embedded browser.'), {
+      code: 'user_control',
+    })
+    await expect(
+      evaluator.evaluate(`globalThis.${marker} = __WEWORK_APPROVED_DOM_TARGET__.name`, {
+        awaitPromise: false,
+        approvedDomTarget: captured,
+        timeoutMs: 1_000,
+        beforeApprovedReplay: () => {
+          throw pauseError
+        },
+      })
+    ).rejects.toMatchObject({ code: 'user_control' })
+    expect(Reflect.get(globalThis, marker)).toBeUndefined()
+  } finally {
+    captured.release()
+    Reflect.deleteProperty(globalThis, marker)
+    session.disconnect()
+  }
+})
 
 test('embedded_browser_wait.js guarded probe passes V8 throwOnSideEffect read-only check', async () => {
   // Node's C++ performance.now() is not Blink-whitelisted; replace only the clock call.

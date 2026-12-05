@@ -219,18 +219,37 @@ describe('EmbeddedBrowserManager lifecycle', () => {
     const label = 'workspace-browser'
     const operation = { action: 'fill', target: '#editor' }
     try {
-      manager.emitAgentState(label, 'needs_user', { ...operation, errorCode: 'approval_expired' })
+      manager.emitAgentState(label, 'needs_user', {
+        ...operation,
+        message: 'Browser action approval was expired.',
+        errorCode: 'approval_expired',
+      })
+      const expiredEvent = events.at(-1)?.payload
+      expect(manager.agentApprovalStates()).toEqual([
+        {
+          label,
+          status: 'needs_user',
+          action: operation.action,
+          target: operation.target,
+          message: 'Browser action approval was expired.',
+          errorCode: 'approval_expired',
+          approval: null,
+          createdAtUnixMs: expiredEvent?.createdAtUnixMs,
+        },
+      ])
       manager.emitAgentState(label, 'running', { action: 'batch', target: null })
       const count = events.length
       manager.emitAgentStepStarted(label, { action: 'inspect', target: '#editor' })
       manager.emitAgentStepStarted(label, { action: 'fill', target: '#other' })
       expect(events).toHaveLength(count)
+      expect(manager.agentApprovalStates()).toHaveLength(1)
       manager.emitAgentStepStarted(label, operation)
       expect(events.at(-1)?.payload).toMatchObject({
         label,
         status: 'running',
         startedOperation: operation,
       })
+      expect(manager.agentApprovalStates()).toEqual([])
       expect(events).toHaveLength(count + 1)
       manager.emitAgentStepStarted(label, operation)
       expect(events).toHaveLength(count + 1)

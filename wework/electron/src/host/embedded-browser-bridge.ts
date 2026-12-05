@@ -1135,7 +1135,24 @@ export class EmbeddedBrowserBridge {
         script,
         // This script returns synchronously. A Promise callback can be destroyed by
         // the navigation that the action itself dispatched.
-        { awaitPromise: false, captureDomApproval, approvedDomTarget: approvedTarget?.target },
+        {
+          awaitPromise: false,
+          captureDomApproval,
+          approvedDomTarget: approvedTarget?.target,
+          ...(approvedTarget
+            ? {
+                beforeApprovedReplay: () => {
+                  this.assertApprovedDispatch(baseLabel, label, signal, request.expectedGuestId)
+                  if (!this.approvalPageMatches(label, approvedTarget.page)) {
+                    throw Object.assign(
+                      new Error('The approved browser document changed before execution.'),
+                      { code: 'approval_target_changed' }
+                    )
+                  }
+                },
+              }
+            : {}),
+        },
         remainingTimeoutMs,
         signal,
         undefined,
@@ -1149,6 +1166,9 @@ export class EmbeddedBrowserBridge {
       }
       return result
     } catch (error) {
+      if ((error as { code?: unknown })?.code === 'user_control') {
+        return agentControlPausedResult(request.action)
+      }
       if ((error as { code?: unknown })?.code === 'approval_target_changed') {
         return approvalTargetChangedResult(request.action, errorMessage(error))
       }

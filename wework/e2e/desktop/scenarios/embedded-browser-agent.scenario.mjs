@@ -888,6 +888,14 @@ async function verifyHiddenApprovalHandoff(
     )
     assert.equal(expired.error?.code, 'approval_expired')
     const settingsButton = `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="workspace-browser-agent-settings-button"]`
+    await control.command('waitFor', BROWSER_AGENT_APPROVE_SELECTOR, {
+      visible: false,
+      timeoutMs,
+    })
+    await control.command('waitFor', BROWSER_AGENT_REJECT_SELECTOR, {
+      visible: false,
+      timeoutMs,
+    })
     await control.command('waitFor', settingsButton, { timeoutMs })
     assert.deepEqual(await readEditor(), { text, edits: 1 })
     const retried = await beginBrowserApproval(
@@ -2760,7 +2768,7 @@ export function createDesktopScenario({
                 textVisible: 'Browser ready text',
                 expression: 'document.readyState === "complete"',
               },
-              timeoutMs: 500,
+              timeoutMs: 2_000,
             },
             true
           )
@@ -2786,7 +2794,7 @@ export function createDesktopScenario({
               'browser_wait_for',
               {
                 condition: { textVisible, expression: 'document.readyState === "complete"' },
-                timeoutMs: hidden ? 500 : 2_000,
+                timeoutMs: 2_000,
               },
               hidden
             )

@@ -235,9 +235,11 @@ describe('EmbeddedBrowserBridge', () => {
         expect.objectContaining({ startedOperation: operation })
       )
       browser.evaluate.mockResolvedValueOnce({ ok: true })
+      vi.mocked(browser.manager.emitAgentStepStarted).mockClear()
       await expect(
         post({ action: 'batch', steps: [{ action: 'fill', selector: '#editor', text: 'fixture' }] })
       ).resolves.toMatchObject({ ok: true, data: { ok: true } })
+      expect(browser.manager.emitAgentStepStarted).toHaveBeenCalledTimes(1)
       expect(browser.manager.emitAgentStepStarted).toHaveBeenCalledWith(
         'workspace-browser',
         operation

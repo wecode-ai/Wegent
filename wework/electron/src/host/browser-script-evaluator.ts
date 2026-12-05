@@ -24,6 +24,7 @@ export interface BrowserScriptEvaluationOptions {
   signal?: AbortSignal
   captureDomApproval?: boolean
   approvedDomTarget?: BrowserDomApprovalTarget
+  beforeApprovedReplay?: () => void
 }
 
 const DOM_APPROVAL_TARGET = Symbol('domApprovalTarget')
@@ -115,7 +116,14 @@ export class BrowserScriptEvaluator {
       // Ordinary action results remain a single round-trip. Only a result
       // requiring approval retains a remote object with actual DOM references.
       const evaluated = approved
-        ? await this.evaluateApproved(target, approved, actionExpression, timeoutMs, options.signal)
+        ? await this.evaluateApproved(
+            target,
+            approved,
+            actionExpression,
+            timeoutMs,
+            options.signal,
+            options.beforeApprovedReplay
+          )
         : await target.sendCommand('Runtime.evaluate', {
             expression: capture
               ? `(() => { const result = (${actionExpression}); return result.approvalTarget ? result : JSON.stringify(result) })()`
@@ -201,7 +209,8 @@ export class BrowserScriptEvaluator {
     approved: BrowserDomApprovalTarget,
     expression: string,
     timeoutMs?: number,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    beforeApprovedReplay?: () => void
   ) {
     const deadline = timeoutMs === undefined ? Infinity : performance.now() + timeoutMs
     const preceding = this.approvedTail
@@ -273,6 +282,7 @@ export class BrowserScriptEvaluator {
       }
       const timeout = remainingTimeout()
       approved.assertCurrent(this.contents)
+      beforeApprovedReplay?.()
       const evaluated = await target.sendCommand('Runtime.evaluate', {
         expression: `(() => { 'use strict'; const envelope = typeof ${slot} === 'undefined' ? null : ${slot}; if (!envelope || envelope.sequence !== ${sequence} || envelope.nonce !== ${nonce} || !envelope.target) return { approvalReplayUnavailable: true }; const __WEWORK_APPROVED_DOM_TARGET__ = envelope.target; envelope.target = null; return (${expression}) })()`,
         returnByValue: true,
