@@ -29,7 +29,9 @@ import { waitForValue } from '../e2e/desktop/modules/workspace-agent-setup.mjs'
 import { waitForClosedStartupSplash } from '../e2e/desktop/modules/native-window-state.mjs'
 import { waitForLogPattern, withTimeout } from '../e2e/desktop/modules/shared.mjs'
 import {
+  collectProtocolEvents,
   createDevtoolsClient,
+  readCompletedPerformanceTrace,
   startPerformanceRecording,
   stopPerformanceRecording,
   writeDiagnosticFile,
@@ -119,6 +121,25 @@ const rendererTimingMarkers = new Set([
 ])
 const rendererThreadName =
   /^(?:CrRendererMain|Compositor|CompositorTileWorker\d*|ThreadPool(?:Foreground|Background)Worker|V8Worker|DedicatedWorker thread|ServiceWorkerThread|Chrome_ChildIOThread)$/
+
+async function startIdleGcTrace(client, command, target, pids) {
+  const { cursor: after } = await collectProtocolEvents(client, target)
+  await command('Tracing.start', {
+    categories: 'v8,blink.user_timing',
+    transferMode: 'ReturnAsStream',
+  })
+  return async () => {
+    await command('Tracing.end')
+    const { trace, traceDataLoss, lost } = await readCompletedPerformanceTrace(
+      client,
+      command,
+      target,
+      { after }
+    )
+    const { idleWindowUs, traceEvents } = formatRendererThreadTiming(trace, pids)
+    return { idleWindowUs, traceEvents, traceDataLoss, lostEvents: lost }
+  }
+}
 
 // Export only renderer timing and static asset locations. The source trace and CDP events can
 // contain request headers, application data, and arbitrary script arguments.
@@ -700,8 +721,6 @@ export function createDesktopScenario({
   const countReasoningDelta = () => reasoningDeltasSent++
   const measuredBatches = new Map()
   return {
-    // Capture GC timings from the processes whose CPU is measured in this run.
-    electronLaunchArguments: enforceBudgets && !onlyExecutor ? ['--js-flags=--trace-gc'] : [],
     async prepareApp() {
       const runtimeWork = join(executorHome, 'runtime-work')
       await mkdir(runtimeWork, { recursive: true })
@@ -952,7 +971,8 @@ export function createDesktopScenario({
         return result.value
       }
       const mark = phase =>
-        capture && evaluate(`performance.mark(${JSON.stringify(`wework-profile:${phase}`)})`)
+        (capture || (enforceBudgets && phase.startsWith('idle-'))) &&
+        evaluate(`performance.mark(${JSON.stringify(`wework-profile:${phase}`)})`)
       const windowState = () =>
         evaluate(`(async () => ({
           activity: await window.weworkElectronLifecycle.getWorkbenchActivity(),
@@ -1099,19 +1119,35 @@ export function createDesktopScenario({
           await command('Performance.enable', { timeDomain: 'timeTicks' })
           performanceMetricsEnabled = true
         }
-        const idleStartMetrics = await readRendererMetrics?.()
         const executorPid = await currentExecutorPid(control)
         assert.ok(executorPid, 'The isolated executor did not report its PID')
         sampleCpu = () => cpuSnapshot(pids, executorPid)
-        await mark('idle-start')
-        const idleStart = await sampleCpu()
-        for (let i = 0; i < idleSamples; i++) {
-          await sampleHeap('idle')
-          await delay(sampleIntervalMs)
+        let idleGcTrace
+        const stopIdleGcTrace = enforceBudgets
+          ? await startIdleGcTrace(client, command, target, pids).catch(error => {
+              console.warn('[renderer-profile] Idle GC trace could not start:', error.message)
+            })
+          : undefined
+        let idleStart
+        let idleStartMetrics
+        let idleEnd
+        let idleEndMetrics
+        try {
+          idleStartMetrics = await readRendererMetrics?.()
+          await mark('idle-start')
+          idleStart = await sampleCpu()
+          for (let i = 0; i < idleSamples; i++) {
+            await sampleHeap('idle')
+            await delay(sampleIntervalMs)
+          }
+          idleEnd = await sampleCpu()
+          await mark('idle-end')
+          idleEndMetrics = await readRendererMetrics?.()
+        } finally {
+          idleGcTrace = await stopIdleGcTrace?.().catch(error => {
+            console.warn('[renderer-profile] Idle GC trace could not finish:', error.message)
+          })
         }
-        const idleEnd = await sampleCpu()
-        await mark('idle-end')
-        const idleEndMetrics = await readRendererMetrics?.()
         const idleMaintenanceEnd = await readStartupMaintenance(control, readCatalogActivity)
         if (measureProcesses) await sampleProcesses('idle')
         assert.ok(
@@ -1306,6 +1342,7 @@ export function createDesktopScenario({
           idleWindow: {
             start: { ...idleStart, ...idleStartMetrics },
             end: { ...idleEnd, ...idleEndMetrics },
+            gcTrace: idleGcTrace,
           },
           singleTaskWindow: {
             start: { ...start, ...singleTaskStartMetrics },
