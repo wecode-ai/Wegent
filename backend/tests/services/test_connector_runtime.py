@@ -224,6 +224,61 @@ async def test_lazy_apps_are_hidden_from_the_unscoped_surface(
     assert [tool.name for tool in scoped] == ["lazy__search"]
 
 
+def test_tool_directory_returns_grants_for_visible_scoped_oauth_apps_only(
+    test_db: Session, test_admin_user: User, test_user: User
+) -> None:
+    _create_app(test_db, test_admin_user, slug="public", name="Public")
+    _create_app(
+        test_db, test_admin_user, slug="static", name="Static", auth_type="oauth2"
+    )
+    _create_app(
+        test_db,
+        test_admin_user,
+        slug="lazy",
+        name="Lazy",
+        auth_type="oauth2",
+        tool_loading_mode="lazy",
+    )
+    connector_app_service.create_app(
+        test_db,
+        ConnectorAppWrite(
+            slug="hidden",
+            name="Hidden",
+            auth_type="oauth2",
+            mcp_url="https://mcp.example.test/hidden",
+            visibility="roles",
+            allowed_roles=["admin"],
+        ),
+        test_admin_user,
+    )
+    for slug in ("public", "static", "lazy", "hidden", "historical"):
+        connector_connection_service.save_oauth_connection(
+            test_db,
+            slug=slug,
+            user_id=test_user.id,
+            access_token="token",
+            refresh_token=None,
+            token_type="bearer",
+            granted_scopes=[],
+            external_account_name=None,
+            expires_at=None,
+        )
+
+    apps, grants = ConnectorRuntimeService._connected_apps(test_db, test_user)
+    assert [app.slug for app in apps] == ["public", "static"]
+    assert set(grants) == {"static"}
+
+    apps, grants = ConnectorRuntimeService._connected_apps(
+        test_db, test_user, app_slug="lazy"
+    )
+    assert [app.slug for app in apps] == ["lazy"]
+    assert set(grants) == {"lazy"}
+
+    assert ConnectorRuntimeService._connected_apps(
+        test_db, test_user, app_slug="hidden"
+    ) == ([], {})
+
+
 @pytest.mark.asyncio
 async def test_expired_grant_stays_connected_while_it_can_be_refreshed(
     test_db: Session,
