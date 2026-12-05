@@ -508,28 +508,6 @@ body[data-wework-panel-resizing] [data-testid='workspace-browser-frame'] {
   height: 54px;
 }
 
-.sidebar-connection-event-status[data-state='waiting'] circle:first-of-type {
-  opacity: 0.45;
-}
-
-@media (prefers-reduced-motion: no-preference) {
-  .sidebar-connection-event-status[data-state='waiting'] circle:first-of-type {
-    animation: sidebar-event-listening 3.6s ease-in-out infinite;
-  }
-}
-
-@keyframes sidebar-event-listening {
-  0%,
-  50%,
-  100% {
-    opacity: 0.45;
-  }
-
-  25% {
-    opacity: 0.85;
-  }
-}
-
 @keyframes runtime-task-title-sheen {
   0% {
     opacity: 0;

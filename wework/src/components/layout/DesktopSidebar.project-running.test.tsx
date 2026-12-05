@@ -129,25 +129,27 @@ describe('DesktopSidebar running projects', () => {
       value(this: Element) {
         let animations = animationsByOwner.get(this)
         if (!animations) {
-          animations = Array.from(this.querySelectorAll('[data-stepped-dot]')).map(target => {
-            const animation = {
-              animationName: 'wework-stepped-dot-opacity',
-              effect: { target },
-              currentTime: 0,
-              startTime: null,
-              playState: 'paused',
-              play() {
-                this.playState = 'running'
-              },
-              pause() {
-                this.playState = 'paused'
-              },
-              cancel() {
-                this.playState = 'idle'
-              },
+          animations = Array.from(this.querySelectorAll('[data-stepped-dot-frames]')).map(
+            target => {
+              const animation = {
+                animationName: 'wework-stepped-dot-frames',
+                effect: { target },
+                currentTime: 0,
+                startTime: null,
+                playState: 'paused',
+                play() {
+                  this.playState = 'running'
+                },
+                pause() {
+                  this.playState = 'paused'
+                },
+                cancel() {
+                  this.playState = 'idle'
+                },
+              }
+              return animation as unknown as Animation
             }
-            return animation as unknown as Animation
-          })
+          )
           animationsByOwner.set(this, animations)
         }
         return animations.filter(animation => animation.playState !== 'idle')
@@ -166,7 +168,7 @@ describe('DesktopSidebar running projects', () => {
       try {
         const animations = owner.getAnimations({ subtree: true })
         expect(owner).toHaveAttribute('data-animation-running', 'true')
-        expect(animations).toHaveLength(4)
+        expect(animations).toHaveLength(1)
         expect(animations.every(animation => animation.playState === 'running')).toBe(true)
       } finally {
         view.unmount()

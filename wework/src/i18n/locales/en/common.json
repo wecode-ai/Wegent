@@ -1657,6 +1657,8 @@
     "output_summary_title": "Outputs",
     "output_summary_empty": "No outputs to open from this summary yet. View workspace files in the Files panel.",
     "output_summary_sources": "Sources",
+    "output_summary_show_more": "Show {{count}} more",
+    "output_summary_show_less": "Show less",
     "environment_summary_title": "Environment",
     "environment_changes": "Changes",
     "environment_local": "Local",

@@ -14,18 +14,19 @@ import { SidebarConnectionEventStatus } from './SidebarConnectionEventStatus'
 import { SteppedDotSpinner } from '@/components/common/SteppedDotSpinner'
 import { TextInputDialog } from '@/components/common/TextInputDialog'
 import {
-  AlarmClock,
   Archive,
   ArrowDown,
   ArrowUp,
-  CircleHelp,
+  CirclePause,
   Columns2,
   Edit3,
   FolderOpen,
+  Hourglass,
   Laptop,
+  List,
   MessageCircle,
   MessageCircleOff,
-  Pause,
+  MessageCircleQuestionMark,
   Pin,
   RotateCw,
   Sparkles,
@@ -578,7 +579,10 @@ export const RuntimeTaskRow = memo(function RuntimeTaskRow({
                     }
                     className="flex h-[30px] min-w-[30px] items-center justify-center gap-0.5"
                   >
-                    <AlarmClock className="h-3.5 w-3.5 text-[rgb(var(--color-sidebar-text-muted))]" />
+                    <List
+                      className="h-4 w-4 text-[rgb(var(--color-sidebar-text-muted))]"
+                      aria-hidden="true"
+                    />
                     {queuePosition ? (
                       <span
                         data-testid={`runtime-local-task-queue-position-${task.taskId}`}
@@ -596,8 +600,8 @@ export const RuntimeTaskRow = memo(function RuntimeTaskRow({
                     aria-label={t('workbench.runtime_task_queue_paused')}
                     className="flex h-[30px] w-[30px] items-center justify-center"
                   >
-                    <Pause
-                      className="h-3.5 w-3.5 text-[rgb(var(--color-sidebar-text-muted))]"
+                    <CirclePause
+                      className="h-4 w-4 text-[rgb(var(--color-sidebar-text-muted))]"
                       aria-hidden="true"
                     />
                   </span>
@@ -613,7 +617,7 @@ export const RuntimeTaskRow = memo(function RuntimeTaskRow({
                       aria-label={t('workbench.priority_filter_waiting')}
                       className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-primary/10 text-[rgb(var(--color-sidebar-attention))]"
                     >
-                      <CircleHelp className="h-4 w-4" aria-hidden="true" />
+                      <MessageCircleQuestionMark className="h-4 w-4" aria-hidden="true" />
                     </span>
                   </Tooltip>
                 ) : eventSubscription ? (
@@ -629,7 +633,7 @@ export const RuntimeTaskRow = memo(function RuntimeTaskRow({
                     aria-label={t('workbench.runtime_task_rate_limit_wait')}
                     className="flex h-[30px] w-[30px] items-center justify-center"
                   >
-                    <AlarmClock
+                    <Hourglass
                       className="h-4 w-4 text-[rgb(var(--color-sidebar-text-muted))]"
                       aria-hidden="true"
                     />
@@ -657,13 +661,14 @@ export const RuntimeTaskRow = memo(function RuntimeTaskRow({
                       className="relative inline-flex h-4 w-4 items-center justify-center text-[rgb(var(--color-sidebar-text-muted))]"
                       aria-hidden="true"
                     >
-                      <SteppedDotSpinner className="h-full w-full" />
-                      {hasActiveGoal && (
-                        <span
-                          data-testid={`runtime-local-task-goal-center-${task.taskId}`}
-                          className="absolute inset-0 m-auto h-1 w-1 rounded-full bg-current"
-                        />
-                      )}
+                      <SteppedDotSpinner
+                        className="h-full w-full"
+                        goalCenterTestId={
+                          hasActiveGoal
+                            ? `runtime-local-task-goal-center-${task.taskId}`
+                            : undefined
+                        }
+                      />
                     </span>
                   </span>
                 ) : unread ? (

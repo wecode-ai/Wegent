@@ -1,26 +1,103 @@
 import {
   WEWORK_HOST_SERVICES,
-  type ConversationOutputKind,
+  type ConversationOutput,
+  type ConversationOutputSource,
   type ConversationOutputsHostService,
-  type ConversationOutputSourceKind,
 } from '@/features/dsh-runtime/conversationHostServices'
 import type { ConversationSummarySurfaceProps } from '@/features/dsh-runtime/conversationSummarySurface'
 import { useTranslation } from '@/hooks/useTranslation'
+import { cn } from '@/lib/utils'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
-import { FileText, Globe2, Image, Paperclip, ScrollText } from 'lucide-react'
-import type { ComponentType } from 'react'
+import {
+  ChevronDown,
+  ChevronUp,
+  FileText,
+  Globe2,
+  Image,
+  Paperclip,
+  ScrollText,
+} from 'lucide-react'
+import { useId, useState } from 'react'
 
-const OUTPUT_ICONS: Record<ConversationOutputKind, ComponentType<{ className?: string }>> = {
+const SUMMARY_PREVIEW_SIZE = 3
+
+const ITEM_ICONS = {
   file: FileText,
   image: Image,
   website: Globe2,
-}
-
-const SOURCE_ICONS: Record<ConversationOutputSourceKind, ComponentType<{ className?: string }>> = {
-  file: FileText,
   attachment: Paperclip,
   memory: ScrollText,
-  website: Globe2,
+}
+
+function SummaryList({
+  items,
+  group,
+  openResource,
+}: {
+  items: readonly (ConversationOutputSource | ConversationOutput)[]
+  group: 'output' | 'source'
+  openResource: ConversationSummarySurfaceProps['services']['openResource']
+}) {
+  const { t } = useTranslation('common')
+  const [expanded, setExpanded] = useState(false)
+  const listId = useId()
+  const hiddenCount = items.length - SUMMARY_PREVIEW_SIZE
+  const visibleItems = expanded ? items : items.slice(0, SUMMARY_PREVIEW_SIZE)
+  const Chevron = expanded ? ChevronUp : ChevronDown
+  const listTestId = group === 'output' ? 'conversation-output-list' : 'conversation-source-items'
+
+  return (
+    <div data-testid={listTestId}>
+      <div id={listId} className="space-y-0.5">
+        {visibleItems.map(({ id, kind, resource, title }) => {
+          const Icon = ITEM_ICONS[kind]
+          const rowProps = {
+            title,
+            'data-testid': `conversation-${group}-item-${id}`,
+            className: 'flex h-9 w-full min-w-0 items-center gap-3 text-sm text-text-primary',
+          }
+          const content = (
+            <>
+              <Icon aria-hidden="true" className="h-4 w-4 shrink-0 text-text-secondary" />
+              <span className="min-w-0 flex-1 truncate">{title}</span>
+            </>
+          )
+          return resource ? (
+            <ControlButton
+              {...rowProps}
+              key={id}
+              variant="unstyled"
+              type="button"
+              className={cn(rowProps.className, 'rounded-md text-left hover:bg-hover')}
+              onClick={() => void openResource(resource)}
+            >
+              {content}
+            </ControlButton>
+          ) : (
+            <div {...rowProps} key={id}>
+              {content}
+            </div>
+          )
+        })}
+      </div>
+      {hiddenCount > 0 && (
+        <ControlButton
+          variant="unstyled"
+          type="button"
+          data-testid={`${listTestId}-toggle`}
+          aria-expanded={expanded}
+          aria-controls={listId}
+          onClick={() => setExpanded(value => !value)}
+          className="mt-0.5 flex min-h-11 w-full items-center gap-2 rounded-md text-left text-sm text-text-secondary hover:bg-hover md:min-h-8"
+        >
+          <Chevron aria-hidden="true" className="h-4 w-4 shrink-0" />
+          {expanded
+            ? t('workbench.output_summary_show_less')
+            : t('workbench.output_summary_show_more', { count: hiddenCount })}
+        </ControlButton>
+      )}
+    </div>
+  )
 }
 
 export default function OutputsConversationSummary({ services }: ConversationSummarySurfaceProps) {
@@ -37,25 +114,7 @@ export default function OutputsConversationSummary({ services }: ConversationSum
       </h2>
 
       {summary.outputs.length > 0 ? (
-        <div className="space-y-0.5" data-testid="conversation-output-list">
-          {summary.outputs.map(output => {
-            const Icon = OUTPUT_ICONS[output.kind]
-            return (
-              <ControlButton
-                variant="unstyled"
-                key={output.id}
-                type="button"
-                data-testid={`conversation-output-item-${output.id}`}
-                onClick={() => void services.openResource(output.resource)}
-                className="flex h-9 w-full min-w-0 items-center gap-3 rounded-md text-left text-sm text-text-primary hover:bg-hover"
-                title={output.title}
-              >
-                <Icon className="h-4 w-4 shrink-0 text-text-secondary" />
-                <span className="min-w-0 flex-1 truncate">{output.title}</span>
-              </ControlButton>
-            )
-          })}
-        </div>
+        <SummaryList items={summary.outputs} group="output" openResource={services.openResource} />
       ) : (
         <p className="text-sm text-text-muted" data-testid="conversation-output-empty">
           {t(
@@ -73,39 +132,11 @@ export default function OutputsConversationSummary({ services }: ConversationSum
           <h3 className="mb-2 text-xs font-medium text-text-secondary">
             {t('workbench.output_summary_sources', '来源')}
           </h3>
-          <div className="space-y-0.5">
-            {summary.sources.map(source => {
-              const Icon = SOURCE_ICONS[source.kind]
-              const content = (
-                <>
-                  <Icon className="h-4 w-4 shrink-0 text-text-secondary" />
-                  <span className="min-w-0 flex-1 truncate">{source.title}</span>
-                </>
-              )
-              return source.resource ? (
-                <ControlButton
-                  variant="unstyled"
-                  key={source.id}
-                  type="button"
-                  data-testid={`conversation-source-item-${source.id}`}
-                  onClick={() => void services.openResource(source.resource!)}
-                  className="flex h-9 w-full min-w-0 items-center gap-3 rounded-md text-left text-sm text-text-primary hover:bg-hover"
-                  title={source.title}
-                >
-                  {content}
-                </ControlButton>
-              ) : (
-                <div
-                  key={source.id}
-                  data-testid={`conversation-source-item-${source.id}`}
-                  className="flex h-9 w-full min-w-0 items-center gap-3 text-sm text-text-primary"
-                  title={source.title}
-                >
-                  {content}
-                </div>
-              )
-            })}
-          </div>
+          <SummaryList
+            items={summary.sources}
+            group="source"
+            openResource={services.openResource}
+          />
         </section>
       )}
     </section>
