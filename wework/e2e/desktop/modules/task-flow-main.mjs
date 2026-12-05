@@ -1277,11 +1277,16 @@ async function main() {
   const stopAsyncDiagnostics = startAsyncResourceDiagnostics(
     join(resultDir, 'node-async-resource-diagnostics.jsonl')
   )
-  const interrupt = () => control.fail(new Error('Real model compatibility test interrupted'))
-  if (realModel) {
-    process.on('SIGINT', interrupt)
-    process.on('SIGTERM', interrupt)
-  }
+  const interrupt = () =>
+    control.fail(
+      new Error(
+        realModel
+          ? 'Real model compatibility test interrupted'
+          : 'Desktop E2E checkpoint interrupted'
+      )
+    )
+  process.on('SIGINT', interrupt)
+  process.on('SIGTERM', interrupt)
   try {
     await control.start()
     // Publish bound ports for scenarios without releasing the listening sockets.
@@ -1372,7 +1377,10 @@ async function main() {
         ].join('\n'),
         workspacePath: desktopScenario?.remoteWorkspacePath ?? workspacePath,
       })
-      const [builtExecutor] = await Promise.all([buildExecutor(), cloudEnvironment.startBackend()])
+      const [builtExecutor] = await Promise.all([
+        control.guard(buildExecutor()),
+        control.guard(cloudEnvironment.startBackend()),
+      ])
       executorBinary = builtExecutor
       if (localAssistantStory)
         assistantFixtureToken = await createStandInFixtureSession(cloudEnvironment)
@@ -1392,7 +1400,7 @@ async function main() {
         setFrontendUrl: frontendUrl => cloudEnvironment.restartBackendWithFrontendUrl(frontendUrl),
       })
     } else {
-      executorBinary = await buildExecutor()
+      executorBinary = await control.guard(buildExecutor())
     }
     desktopScenario?.setExecutorBinary?.(executorBinary)
     const desktopAppPromise = buildDesktopApp(appIdentifier, codexBinary, Boolean(realModel))
@@ -1626,7 +1634,11 @@ async function main() {
     if (DESKTOP_SEGMENT === 'remote-device-onboarding') {
       await prepareRemoteDeviceConversationModel(electronUserDataDirectory, control.url)
     }
-    await desktopScenario?.prepareApp?.({ appBinary, appEnvironment, codexHome, control })
+    await control.guard(
+      Promise.resolve(
+        desktopScenario?.prepareApp?.({ appBinary, appEnvironment, codexHome, control })
+      )
+    )
     await desktopScenario?.prepareUserDataLaunch?.()
     const usesNativeCloudInspector =
       cloudEnvironment && (!desktopScenario || desktopScenario.requiresNativeCloudAuthorization)
@@ -5205,6 +5217,9 @@ source = ${JSON.stringify(staleBundledMarketplacePath)}`
     })
     process.off('SIGINT', interrupt)
     process.off('SIGTERM', interrupt)
+    if (control.fatalError) {
+      teardownFailures.push({ error: control.fatalError, label: 'controller fatal error' })
+    }
     let cleanupError
     if (teardownFailures.length === 0) {
       try {
