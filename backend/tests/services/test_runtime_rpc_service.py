@@ -472,6 +472,48 @@ async def test_runtime_rpc_service_allows_app_device_task_message_when_explicit(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("protocol_version", [None, True, "1", 1, 2])
+async def test_runtime_rpc_sends_background_continuation_only_to_capable_socket(
+    monkeypatch, protocol_version
+):
+    from app.schemas.device import RuntimeFeatures
+    from app.services.device import runtime_rpc_service as module
+
+    advertisement = {"schemaVersion": 4}
+    if protocol_version is not None:
+        advertisement["backgroundContinuation"] = {"protocolVersion": protocol_version}
+    features = RuntimeFeatures.model_validate(advertisement).model_dump(
+        by_alias=True, exclude_none=True
+    )
+    route = _runtime_route(runtime_features=features)
+    monkeypatch.setattr(
+        module.runtime_route_resolver, "resolve", AsyncMock(return_value=route)
+    )
+    sio_call = AsyncMock(return_value={"accepted": True})
+    monkeypatch.setattr(module, "get_sio", lambda: _socketio_with_call(sio_call))
+
+    rpc = module.RuntimeRpcService().call(
+        user_id=7,
+        device_id=route.logical_device_id,
+        method="runtime.tasks.send",
+        payload={
+            "taskId": "task-1",
+            "message": "continue",
+            "backgroundContinuation": True,
+        },
+    )
+    if type(protocol_version) is int and protocol_version == 1:
+        assert await rpc == {"accepted": True}
+        assert sio_call.await_args.kwargs["to"] == route.socket_id
+        assert sio_call.await_args.args[1]["payload"]["backgroundContinuation"] is True
+    else:
+        with pytest.raises(module.RuntimeRpcError) as error:
+            await rpc
+        assert error.value.code == "unsupported_background_continuation"
+        sio_call.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_runtime_rpc_service_keeps_other_app_device_methods_disabled(
     monkeypatch,
 ):

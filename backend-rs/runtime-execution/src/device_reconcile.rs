@@ -354,7 +354,9 @@ async fn reconcile_one(
     state
         .mysql
         .with_transaction(async |transaction| {
-            let Some(row) = runtime_projection::reload_execution(transaction, execution_id).await?
+            let Some(row) =
+                runtime_projection::lock_execution_for_projection(transaction, execution_id)
+                    .await?
             else {
                 return Ok(None);
             };

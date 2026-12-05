@@ -37,7 +37,10 @@ use crate::{
         format_executor_log, log_executor_event, write_executor_error_line, write_executor_log_line,
     },
     protocol::ExecutionRequest,
-    runtime_work::RuntimeWorkRpcHandler,
+    runtime_work::{
+        project_queue::{dispatch_project_task, ProjectDispatchError},
+        RuntimeWorkRpcHandler,
+    },
     server::TaskRunner,
 };
 
@@ -723,27 +726,37 @@ async fn drain_available_runtime_work<T>(
             write_executor_error_line("runtime task pull returned no payload");
             return;
         };
-        let method =
-            if payload.get("dispatchKind").and_then(Value::as_str) == Some("collaboration_group") {
-                "runtime.collaboration.dispatch"
-            } else if payload.get("runtimeAction").and_then(Value::as_str) == Some("send") {
-                "runtime.tasks.send"
-            } else {
-                "runtime.tasks.create"
-            };
-        let response = match handler
-            .handle_runtime_rpc(json!({
-                "method": method,
-                "payload": payload,
-            }))
-            .await
-        {
-            Ok(response) => response,
-            Err(error) => runtime_error_response(error),
+        let dispatch = |method, payload| {
+            handler.handle_runtime_rpc(json!({ "method": method, "payload": payload }))
         };
-        let accepted = response.get("success").and_then(Value::as_bool) == Some(true);
+        let (accepted, explicit_rejection, response) =
+            if payload["dispatchKind"] == "collaboration_group" {
+                let response = match dispatch("runtime.collaboration.dispatch", payload).await {
+                    Ok(response) => response,
+                    Err(error) => runtime_error_response(error),
+                };
+                (response["success"] == true, false, response)
+            } else {
+                let claimed_task_id = task["runtime_task_id"].as_str().unwrap_or_default();
+                match dispatch_project_task(payload, claimed_task_id, dispatch).await {
+                    Ok(response) => (true, false, response),
+                    Err(ProjectDispatchError::Rejected {
+                        response,
+                        explicit_reply_rejection,
+                    }) => (false, explicit_reply_rejection, response),
+                    Err(ProjectDispatchError::Runtime(error)) => {
+                        (false, false, runtime_error_response(error))
+                    }
+                }
+            };
         if let Err(error) = client
-            .acknowledge_runtime_task(&task, accepted, &response, client.config.heartbeat_timeout)
+            .acknowledge_runtime_task(
+                &task,
+                accepted,
+                explicit_rejection,
+                &response,
+                client.config.heartbeat_timeout,
+            )
             .await
         {
             write_executor_error_line(&format_executor_log(

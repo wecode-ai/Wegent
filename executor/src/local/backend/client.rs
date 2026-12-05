@@ -195,6 +195,7 @@ where
         &self,
         task: &Value,
         accepted: bool,
+        explicit_rejection: bool,
         response: &Value,
         timeout: Duration,
     ) -> Result<(), String> {
@@ -203,6 +204,7 @@ where
             "runtime_task_id": task.get("runtime_task_id"),
             "prompt": task.get("prompt"),
             "accepted": accepted,
+            "explicit_rejection": explicit_rejection,
             "error": response.get("error"),
         });
         let ack = self

@@ -191,10 +191,14 @@ pub(super) fn build_connector_app_sync_entries(installed: &Value, catalog: &[Val
         }
     }
 
-    for app in catalog {
-        let auth_type = app.get("auth_type").and_then(Value::as_str);
-        let connection_status = app.pointer("/connection/status").and_then(Value::as_str);
-        if auth_type != Some("oauth2") || connection_status == Some("connected") {
+    let pending = installed
+        .get("authorization_required_apps")
+        .and_then(Value::as_array);
+    for app in pending.map_or(catalog, Vec::as_slice) {
+        if pending.is_none()
+            && (app.get("auth_type").and_then(Value::as_str) != Some("oauth2")
+                || app.pointer("/connection/status").and_then(Value::as_str) == Some("connected"))
+        {
             continue;
         }
         let Some(slug) = non_empty_str(app.get("slug")) else {
@@ -367,7 +371,14 @@ async fn run_sync_attempt(
         configured_renewal_at = Some(Instant::now() + renewal_delay);
 
         let installed = fetch_installed_apps(&client, &api_base_url, auth_token).await?;
-        let catalog = fetch_connector_apps(&client, &api_base_url, auth_token).await?;
+        let catalog = if installed
+            .get("authorization_required_apps")
+            .is_some_and(Value::is_array)
+        {
+            Vec::new()
+        } else {
+            fetch_connector_apps(&client, &api_base_url, auth_token).await?
+        };
         let apps = build_connector_app_sync_entries(&installed, &catalog);
         let app_count = apps.len();
 

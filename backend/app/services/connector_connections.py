@@ -130,14 +130,19 @@ class ConnectorConnectionService:
         return ConnectorConnectionService._row_to_connection(row) if row else None
 
     @staticmethod
-    def list_for_user(db: Session, *, user_id: int) -> dict[str, ConnectorConnection]:
-        """Return every active connection of one user keyed by connector slug."""
+    def list_for_apps(
+        db: Session, *, user_id: int, slugs: set[str]
+    ) -> dict[str, ConnectorConnection]:
+        """Return a user's active connections for the requested apps."""
+        if not slugs:
+            return {}
         rows = (
             db.query(Kind)
             .filter(
                 Kind.kind == CONNECTOR_CONNECTION_KIND,
                 Kind.namespace == CONNECTOR_CONNECTION_NAMESPACE,
                 Kind.user_id == user_id,
+                Kind.name.in_(sorted(slugs)),
                 Kind.is_active,
             )
             .all()

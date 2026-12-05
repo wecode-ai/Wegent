@@ -62,6 +62,16 @@ pub struct InstalledApp {
 #[derive(Debug, Serialize)]
 pub struct InstalledResponse {
     pub apps: Vec<InstalledApp>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub authorization_required_apps: Option<Vec<AuthorizationRequiredApp>>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct AuthorizationRequiredApp {
+    pub slug: String,
+    pub name: String,
+    pub description: String,
+    pub tool_loading_mode: String,
 }
 
 /// The `auth_type == "none"` connection default from

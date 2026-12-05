@@ -4,6 +4,7 @@
 
 use super::*;
 use crate::runtime_work::automations::AutomationRunStatus;
+use crate::runtime_work::project_queue::{dispatch_project_task, ProjectDispatchError};
 use crate::runtime_work::util::infer_worktree_id;
 
 static LAST_RUNTIME_STATUS_OBSERVATION: AtomicU64 = AtomicU64::new(0);
@@ -167,19 +168,13 @@ impl RuntimeWorkRpcHandler {
             if !start_requested {
                 continue;
             }
-            let is_reply = payload.get("runtimeAction").and_then(Value::as_str) == Some("send");
-            let result = if is_reply {
-                self.send_message(payload).await
-            } else {
-                self.create_task(payload).await
-            };
-            match result {
-                Ok(response)
-                    if response.get("accepted").and_then(Value::as_bool) == Some(true)
-                        && (is_reply
-                            || response.get("taskId").and_then(Value::as_str)
-                                == Some(runtime_task_id.as_str())) =>
-                {
+            let is_reply = payload["runtimeAction"] == "send";
+            match dispatch_project_task(payload, &runtime_task_id, |method, payload| {
+                self.dispatch_method(method, payload)
+            })
+            .await
+            {
+                Ok(response) => {
                     let execution_context = response
                         .get("workspacePath")
                         .and_then(Value::as_str)
@@ -235,12 +230,19 @@ impl RuntimeWorkRpcHandler {
                         );
                     }
                 }
-                Ok(response) => {
+                Err(ProjectDispatchError::Rejected {
+                    response,
+                    explicit_reply_rejection,
+                }) => {
                     let error = format!("Runtime rejected local Issue dispatch: {response}");
-                    let _ = store.reject_runtime_dispatch(execution.id, &error);
+                    if !is_reply || explicit_reply_rejection {
+                        let _ = store.reject_runtime_dispatch(execution.id, &error);
+                    } else {
+                        let _ = store.fail_execution(execution.id, &error, false);
+                    }
                     return;
                 }
-                Err(error) => {
+                Err(ProjectDispatchError::Runtime(error)) => {
                     let _ = store.fail_execution(execution.id, &error.message, false);
                     return;
                 }

@@ -19,6 +19,8 @@ Rust 复用 Python 已有的两个开关名称与默认值。`EMBEDDED_CELERY_EN
 
 事项评论事件清理 `stand_in_comment_retention` 默认作为原生作业启用，每分钟有界清理超过 30 天的事件记录，保留原评论、流序号和过期位置。显式 allowlist 需包含该名称才能运行。
 
+核心设备 ACK 会将明确拒绝的 Issue 回复恢复为待答，并在同一事务中记录待发布通知。原生作业 `issue_reply_changes` 独立发布这些通知。显式设置 `WEGENT_RS_JOB_ALLOWLIST` 的部署须在调度器和承担投递的 worker 上加入该作业。
+
 allowlist 只限制 Rust 允许执行的任务，不表示独占任务类型。Python 保留全部 Celery 发布与消费行为，不读取这个 allowlist，也不会把任务转投 Rust。两个进程可分别配置同名开关；部署时应避免同一执行族由 Python 和 Rust 并行调度。
 
 公共任务运行于 `backend-rs`。部署专属任务与视频扩展由应用注入并注册。保留原业务功能开关，例如 `EXTERNAL_DOC_SYNC_ENABLED`、DingTalk 自动同步、内部通知和告警开关；Rust allowlist 不会绕过它们。
