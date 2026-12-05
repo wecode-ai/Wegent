@@ -212,7 +212,7 @@ impl LocalTaskStorePool {
                         return LocalTaskStore::open(path);
                     }
                     if let Ok(connection) = store.connection.lock() {
-                        if store_is_current(&connection)? {
+                        if matches!(store_is_current(&connection), Ok(true)) {
                             return Ok(store.clone());
                         }
                     }

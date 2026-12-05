@@ -40,6 +40,24 @@ fn pool_does_not_reuse_a_busy_or_replaced_database() {
     assert!(!has_marker(&pool.open(&path).unwrap()));
 }
 
+#[cfg(unix)]
+#[test]
+fn pool_repairs_a_migration_table_removed_from_the_current_database() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("tasks.sqlite");
+    let pool = LocalTaskStorePool::default();
+    let separate_connection = LocalTaskStore::open(&path).unwrap();
+    drop(pool.open(&path).unwrap());
+    separate_connection
+        .connection()
+        .unwrap()
+        .execute_batch("DROP TABLE schema_migrations")
+        .unwrap();
+
+    let repaired = pool.open(&path).unwrap();
+    assert!(schema_is_current(&repaired.connection().unwrap()).unwrap());
+}
+
 fn chat_agent_store() -> (TempDir, LocalTaskStore, LoopItem) {
     let directory = tempfile::tempdir().unwrap();
     let store = LocalTaskStore::open(directory.path().join("tasks.sqlite")).unwrap();

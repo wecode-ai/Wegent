@@ -106,7 +106,7 @@ pub(crate) fn serialize_app_ipc_response(
     let raw = serde_json::value::to_raw_value(&result)?;
     let compressed;
     let result = if raw.get().len() > APP_IPC_COMPRESSION_THRESHOLD_BYTES {
-        compressed = compress_app_ipc_result(method, raw, result)?;
+        compressed = compress_app_ipc_result(method, &raw, result)?;
         compressed.as_ref()
     } else {
         raw.as_ref()
@@ -119,7 +119,7 @@ pub(crate) fn serialize_app_ipc_response(
 
 fn compress_app_ipc_result(
     method: &str,
-    raw: Box<RawValue>,
+    raw: &RawValue,
     result: Value,
 ) -> serde_json::Result<Arc<RawValue>> {
     let cacheable =

@@ -49,6 +49,7 @@ import { getRecognizedLink } from './link-preview'
 import { createTableMarkdownRehypePlugins } from './markdownTableSource'
 import { preprocessCjkEmphasis } from './preprocessCjkEmphasis'
 import { normalizeMathDelimiters, remarkMathDelimiters } from './remarkMathDelimiters'
+import { remarkPlainProse } from './remarkPlainProse'
 import { useBufferedStreamingText } from './useBufferedStreamingText'
 
 const ASSISTANT_MARKDOWN_LINK_CLASS = [
@@ -200,8 +201,9 @@ const AssistantMarkdownContent = memo(function AssistantMarkdownContent({
     if (variant !== 'user')
       plugins.push([remarkAssistantAnnotations, { isStreaming: annotationsStreaming }])
     if (preserveLineBreaks) plugins.push(remarkBreaks)
+    if (!sourceLineAnchors) plugins.push(remarkPlainProse)
     return plugins
-  }, [variant, annotationsStreaming, preserveLineBreaks])
+  }, [variant, annotationsStreaming, preserveLineBreaks, sourceLineAnchors])
   const windowMarkdown = Boolean(services.windowMarkdown) && variant === 'default'
   const [hasStreamed, setHasStreamed] = useState(isStreaming)
   if (isStreaming && !hasStreamed) setHasStreamed(true)

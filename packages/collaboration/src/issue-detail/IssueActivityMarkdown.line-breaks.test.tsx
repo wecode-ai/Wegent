@@ -79,6 +79,21 @@ it.each([
   if (content.includes('\n\n')) expect(container.querySelectorAll('p')).toHaveLength(2)
 })
 
+it('keeps streamed list rows mounted when inline Markdown arrives', async () => {
+  const render = (content: string) =>
+    act(async () => root.render(<AssistantMarkdown content={content} isStreaming />))
+
+  await render('- First item\n\n- Second item')
+  const [first, second] = container.querySelectorAll('li')
+  expect(first.querySelector('p')?.textContent).toBe('First item')
+  expect(second.querySelector('p')?.textContent).toBe('Second item')
+
+  await render('- First item\n\n- Second item **continued**')
+  expect(container.querySelectorAll('li')[0]).toBe(first)
+  expect(container.querySelectorAll('li')[1]).toBe(second)
+  expect(second.querySelector('strong')?.textContent).toBe('continued')
+})
+
 it('preserves code lines without adding HTML breaks inside code blocks', async () => {
   await act(async () =>
     root.render(<IssueActivityMarkdown content={'```ts\nconst first = 1\nconst second = 2\n```'} />)
