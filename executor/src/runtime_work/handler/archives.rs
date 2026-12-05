@@ -820,6 +820,14 @@ impl RuntimeWorkRpcHandler {
             }
         }
         if errors.is_empty() {
+            if let Err(error) = self
+                .delete_archived_message_sequence(&link.local_task_id)
+                .await
+            {
+                errors.push(error.message);
+            }
+        }
+        if errors.is_empty() {
             self.store.delete_task(&link.local_task_id);
             self.history_maintenance_wakeup.notify_one();
         } else {

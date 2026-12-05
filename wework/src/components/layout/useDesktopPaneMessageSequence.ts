@@ -8,12 +8,14 @@ import { composeImageMarkupMessage } from '@/components/chat/image-preview/image
 import { readDroppedFiles } from '@/desktop/droppedFiles'
 import { prepareRuntimeAttachmentsForDevice } from '@/features/workbench/useWorkbenchRuntimeMessaging'
 import type { WorkbenchServices } from '@/features/workbench/workbenchServices'
+import type { ScopedDraftStore } from '@/features/workbench/scopedDraftStore'
 import { useRuntimeMessageSequence } from '@/features/workbench/runtimeMessageSequenceStore'
 import { useTranslation } from '@/hooks/useTranslation'
 import type { Attachment, DeviceInfo, RuntimeTaskAddress } from '@/types/api'
 
 export function useDesktopPaneMessageSequence({
   scope,
+  draftOwner,
   task,
   deviceId,
   devices,
@@ -21,6 +23,7 @@ export function useDesktopPaneMessageSequence({
   create,
 }: {
   scope: string
+  draftOwner: ScopedDraftStore
   task?: RuntimeTaskAddress | null
   deviceId?: string | null
   devices: DeviceInfo[]
@@ -43,6 +46,7 @@ export function useDesktopPaneMessageSequence({
 
   return {
     scope,
+    draftOwner,
     queue:
       task && sequence.snapshot
         ? {

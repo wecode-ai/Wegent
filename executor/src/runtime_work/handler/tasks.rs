@@ -963,6 +963,7 @@ impl RuntimeWorkRpcHandler {
                 link.supervisor = Some(configured);
             }
         }
+        let initial_sequence_attempt = initial_sequence.as_ref().map(|batch| batch.id.clone());
         if let Some(batch) = initial_sequence {
             self.persist_initial_message_sequence(&local_task_id, batch)
                 .await?;
@@ -1041,7 +1042,20 @@ impl RuntimeWorkRpcHandler {
             .await
         {
             self.retain_failed_runtime_task(&local_task_id, &error);
-            self.wake_message_sequence(&local_task_id);
+            if let Some(attempt) = initial_sequence_attempt {
+                if let Err(settlement) = self
+                    .settle_sequence_admission_error(&local_task_id, attempt)
+                    .await
+                {
+                    log_executor_event(
+                        "initial message sequence failed admission settlement",
+                        &[
+                            ("task_id", local_task_id.clone()),
+                            ("code", settlement.code),
+                        ],
+                    );
+                }
+            }
             if !claude {
                 self.forget_runtime_model_config(&local_task_id);
                 self.supervisor_model_configs

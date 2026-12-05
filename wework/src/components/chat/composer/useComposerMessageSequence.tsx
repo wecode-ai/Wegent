@@ -1,5 +1,5 @@
 import { getNativeFilePath } from '@/desktop/nativeFilePaths'
-import { useId, useRef, useState } from 'react'
+import { useCallback, useId, useState, useSyncExternalStore } from 'react'
 import { ListOrdered, Plus } from 'lucide-react'
 import { Button } from '@wegent/collaboration/markdown/Button'
 import { TextInputDialog } from '@wegent/collaboration/controls/TextInputDialog'
@@ -12,6 +12,7 @@ import {
 import type { RuntimeMessageSequenceBatch } from '@/api/runtimeMessageSequence'
 import { getAppPreferences, updateAppPreferences } from '@/desktop/appPreferences'
 import { useTranslation } from '@/hooks/useTranslation'
+import type { ScopedDraftStore } from '@/features/workbench/scopedDraftStore'
 import type { Attachment } from '@/types/api'
 import {
   ComposerMessageSequenceEditor,
@@ -20,6 +21,7 @@ import {
 
 export interface ComposerMessageSequenceTarget {
   scope: string
+  draftOwner: ScopedDraftStore
   prepare?: (
     batch: RuntimeMessageSequenceBatch,
     drafts: ComposerMessageStep[]
@@ -32,7 +34,57 @@ interface SequenceDraft {
   id: string
   open: boolean
   steps: ComposerMessageStep[]
+  prepared?: RuntimeMessageSequenceBatch
   source?: { id: string; content: string; attachmentIds: number[] }
+}
+
+type DraftListener = () => void
+interface SequenceDraftEntry {
+  draft: SequenceDraft | null
+  listeners: Set<DraftListener>
+}
+
+const sequenceDrafts = new WeakMap<ScopedDraftStore, Map<string, SequenceDraftEntry>>()
+
+function sequenceDraftEntry(owner: ScopedDraftStore, scope: string) {
+  let scopes = sequenceDrafts.get(owner)
+  if (!scopes) sequenceDrafts.set(owner, (scopes = new Map()))
+  let entry = scopes.get(scope)
+  if (!entry) scopes.set(scope, (entry = { draft: null, listeners: new Set() }))
+  return entry
+}
+
+function useSequenceDraft(owner: ScopedDraftStore | undefined, scope: string) {
+  const read = useCallback(
+    () => (owner ? (sequenceDrafts.get(owner)?.get(scope)?.draft ?? null) : null),
+    [owner, scope]
+  )
+  const subscribe = useCallback(
+    (listener: DraftListener) => {
+      if (!owner) return () => {}
+      const entry = sequenceDraftEntry(owner, scope)
+      entry.listeners.add(listener)
+      return () => {
+        entry.listeners.delete(listener)
+        if (!entry.draft && !entry.listeners.size) sequenceDrafts.get(owner)?.delete(scope)
+      }
+    },
+    [owner, scope]
+  )
+  const draft = useSyncExternalStore(subscribe, read, read)
+  const update = useCallback(
+    (change: SequenceDraft | null | ((current: SequenceDraft | null) => SequenceDraft | null)) => {
+      if (!owner) return
+      const entry = sequenceDraftEntry(owner, scope)
+      const next = typeof change === 'function' ? change(entry.draft) : change
+      if (entry.draft === next) return
+      entry.draft = next
+      for (const listener of entry.listeners) listener()
+      if (!next && !entry.listeners.size) sequenceDrafts.get(owner)?.delete(scope)
+    },
+    [owner, scope]
+  )
+  return [draft, update] as const
 }
 
 function newMessage(content = '', mode: QuickPhraseMode = 'normal'): ComposerMessageStep {
@@ -56,8 +108,7 @@ export function useComposerMessageSequence({
 }) {
   const { t } = useTranslation('common')
   const panelId = useId()
-  const prepared = useRef<RuntimeMessageSequenceBatch | null>(null)
-  const [draft, setDraft] = useState<SequenceDraft | null>(null)
+  const [draft, setDraft] = useSequenceDraft(target?.draftOwner, target?.scope ?? '')
   const [busy, setBusy] = useState(false)
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -67,7 +118,9 @@ export function useComposerMessageSequence({
 
   function updateSteps(steps: ComposerMessageStep[]) {
     setDraft(current =>
-      current?.scope === scope ? { ...current, id: crypto.randomUUID(), steps } : current
+      current?.scope === scope
+        ? { ...current, id: crypto.randomUUID(), steps, prepared: undefined }
+        : current
     )
     setError(null)
   }
@@ -108,7 +161,8 @@ export function useComposerMessageSequence({
     setBusy(true)
     setError(null)
     try {
-      if (prepared.current?.id !== next.id) {
+      let prepared = next.prepared
+      if (!prepared) {
         const batch = {
           id: next.id,
           steps: next.steps.map(
@@ -120,10 +174,10 @@ export function useComposerMessageSequence({
             })
           ),
         }
-        prepared.current = target.prepare ? await target.prepare(batch, next.steps) : batch
+        prepared = target.prepare ? await target.prepare(batch, next.steps) : batch
+        setDraft(current => (current?.id === next.id ? { ...current, prepared } : current))
       }
-      await target.submit(prepared.current)
-      prepared.current = null
+      await target.submit(prepared)
       const source = next.source
       const sourceStep = source && next.steps.find(step => step.id === source.id)
       if (source && sourceStep) {

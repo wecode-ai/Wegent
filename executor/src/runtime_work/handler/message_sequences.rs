@@ -18,6 +18,8 @@ fn invalid_sequence(error: impl std::fmt::Display) -> AppIpcError {
 pub(super) struct SequenceWake {
     running: bool,
     dirty: bool,
+    pending: bool,
+    has_followups: bool,
 }
 
 struct SequenceContext {
@@ -32,6 +34,38 @@ fn message_sequence_session(link: &RuntimeTaskLink) -> Option<String> {
     } else {
         runtime_session_id_from_link(link)
     }
+}
+
+fn queued_model_selection(payload: &Value) -> Result<Option<Value>, AppIpcError> {
+    super::creation::normalized_selection(payload)?
+        .map(|selection| {
+            let name = string_field(&selection, "modelName").ok_or_else(|| {
+                invalid_sequence("A queued model selection requires a model name")
+            })?;
+            let kind = string_field(&selection, "modelType")
+                .filter(|value| matches!(value.as_str(), "public" | "user" | "group" | "runtime"));
+            let kind = kind.ok_or_else(|| invalid_sequence("Unsupported queued model type"))?;
+            let options = super::creation::normalized_model_options(&selection["options"]);
+            let options: serde_json::Map<_, _> = options
+                .into_iter()
+                .filter(|(key, value)| {
+                    matches!(
+                        key.as_str(),
+                        "runnerModelProvider"
+                            | "codexProviderId"
+                            | "weworkCloudModelNamespace"
+                            | "weworkCloudModelResourceUserId"
+                            | "weworkCloudModelUpstreamApiFormat"
+                            | "reasoning"
+                            | "speed"
+                            | "permissionMode"
+                            | "collaborationMode"
+                    ) && (value.is_string() || value.is_number())
+                })
+                .collect();
+            Ok(json!({"modelName":name,"modelType":kind,"options":options}))
+        })
+        .transpose()
 }
 
 impl RuntimeWorkRpcHandler {
@@ -132,7 +166,10 @@ impl RuntimeWorkRpcHandler {
                 &new_task,
                 &batch,
                 None,
-                Some((&batch.id, existing_task)),
+                storage::Admission::Creation {
+                    command: &batch.id,
+                    task_exists: existing_task,
+                },
             )
         })
         .await
@@ -140,7 +177,7 @@ impl RuntimeWorkRpcHandler {
         .map_err(queue_error)?;
         match result {
             storage::AppendResult::Stored { .. } | storage::AppendResult::Duplicate { .. } => {
-                self.register_message_sequence(task);
+                self.register_message_sequence(task, true, false);
                 Ok(())
             }
             _ => Err(AppIpcError::new(
@@ -178,7 +215,7 @@ impl RuntimeWorkRpcHandler {
                         &task_for_storage,
                         &batch,
                         session.as_deref(),
-                        None,
+                        storage::Admission::Group,
                     )
                 })
                 .await
@@ -196,7 +233,8 @@ impl RuntimeWorkRpcHandler {
                         ));
                     }
                     storage::AppendResult::ConflictingBatch
-                    | storage::AppendResult::ConflictingStep => {
+                    | storage::AppendResult::ConflictingStep
+                    | storage::AppendResult::NoPending => {
                         return Err(AppIpcError::new(
                             "message_sequence_conflict",
                             "A message or batch ID is already in use",
@@ -236,7 +274,7 @@ impl RuntimeWorkRpcHandler {
             _ => return Err(invalid_sequence("Unknown message sequence operation")),
         };
         self.publish_message_sequence_change(&task);
-        self.register_message_sequence(&task);
+        self.register_message_sequence(&task, true, false);
         self.wake_message_sequence(&task);
         Ok(snapshot)
     }
@@ -255,6 +293,23 @@ impl RuntimeWorkRpcHandler {
             "started":snapshot.attempt.is_some(),
             "stopReason":snapshot.stop_reason,
         }))
+    }
+
+    pub(super) async fn delete_archived_message_sequence(
+        &self,
+        task: &str,
+    ) -> Result<(), AppIpcError> {
+        let path = self.turn_queue_path.clone();
+        let id = task.to_owned();
+        tokio::task::spawn_blocking(move || storage::delete_sequence(&path, &id))
+            .await
+            .map_err(queue_error)?
+            .map_err(queue_error)?;
+        self.message_sequence_tasks
+            .lock()
+            .expect("message sequence index poisoned")
+            .remove(task);
+        Ok(())
     }
 
     fn has_message_sequence(&self, task: &str) -> bool {
@@ -292,12 +347,18 @@ impl RuntimeWorkRpcHandler {
         let Ok(context) = self.sequence_context(&task) else {
             return Ok(None);
         };
-        if context.waiting_for_user {
-            return Ok(None);
-        }
         let Some(id) = string_field(payload, "clientUserMessageId") else {
             return Ok(None);
         };
+        let command = string_field(payload, "commandId");
+        if command.as_ref().is_some_and(|id| {
+            self.command_journal
+                .lock()
+                .expect("command journal poisoned")
+                .contains_key(&command_journal::key(&task, id))
+        }) {
+            return self.existing_payload_command(payload, false).await;
+        }
         let content = string_field(payload, "message").unwrap_or_default();
         let attachments = payload["attachments"]
             .as_array()
@@ -319,7 +380,7 @@ impl RuntimeWorkRpcHandler {
             storage::Mode::Normal
         };
         let batch = storage::Batch {
-            id: id.clone(),
+            id: command.unwrap_or_else(|| id.clone()),
             steps: vec![storage::Step {
                 id,
                 content,
@@ -330,37 +391,47 @@ impl RuntimeWorkRpcHandler {
                     .get("additionalContext")
                     .or_else(|| payload.get("additional_context"))
                     .cloned(),
+                model_selection: queued_model_selection(payload)?,
             }],
         };
         batch.validate()?;
         let path = self.turn_queue_path.clone();
         let id = task.clone();
         let result = tokio::task::spawn_blocking(move || {
-            if storage::read_head(&path, &id)?.is_none() {
-                return Ok(None);
+            if let Some(receipt) =
+                storage::read_followup(&path, &id, &batch, !context.waiting_for_user)?
+            {
+                return Ok(receipt);
             }
-            storage::append_sequence(&path, &id, &batch, context.session.as_deref(), None).map(Some)
+            storage::append_sequence(
+                &path,
+                &id,
+                &batch,
+                context.session.as_deref(),
+                storage::Admission::FollowUp,
+            )
         })
         .await
         .map_err(queue_error)?
         .map_err(queue_error)?;
         match result {
-            None => Ok(None),
-            Some(
-                storage::AppendResult::Stored { .. } | storage::AppendResult::Duplicate { .. },
-            ) => {
-                self.register_message_sequence(&task);
+            storage::AppendResult::NoPending => return Ok(None),
+            storage::AppendResult::Stored { .. } => {
+                self.register_message_sequence(&task, true, true);
                 self.publish_message_sequence_change(&task);
                 self.wake_message_sequence(&task);
-                Ok(Some(
-                    json!({"accepted":true,"taskId":task,"status":"queued","sequenceQueued":true}),
+            }
+            storage::AppendResult::Duplicate { .. } => {}
+            _ => {
+                return Err(AppIpcError::new(
+                    "message_sequence_conflict",
+                    "The follow-up could not be added to this session's queue",
                 ))
             }
-            Some(_) => Err(AppIpcError::new(
-                "message_sequence_conflict",
-                "The follow-up could not be added to this session's queue",
-            )),
         }
+        Ok(Some(
+            json!({"accepted":true,"taskId":task,"status":"queued","sequenceQueued":true}),
+        ))
     }
 
     pub(super) async fn pause_message_sequence_for_cleared_goal(
@@ -395,12 +466,14 @@ impl RuntimeWorkRpcHandler {
         );
     }
 
-    fn register_message_sequence(&self, task: &str) {
-        self.message_sequence_tasks
+    fn register_message_sequence(&self, task: &str, pending: bool, has_followups: bool) {
+        let mut tasks = self
+            .message_sequence_tasks
             .lock()
-            .expect("message sequence index poisoned")
-            .entry(task.to_owned())
-            .or_default();
+            .expect("message sequence index poisoned");
+        let entry = tasks.entry(task.to_owned()).or_default();
+        entry.pending |= pending;
+        entry.has_followups |= has_followups;
     }
 
     pub(super) fn spawn_message_sequence_restore(&self) {
@@ -424,16 +497,16 @@ impl RuntimeWorkRpcHandler {
 
     async fn restore_message_sequences(&self) -> Result<(), AppIpcError> {
         let path = self.turn_queue_path.clone();
-        let tasks = tokio::task::spawn_blocking(move || storage::pending_tasks(&path))
+        let tasks = tokio::task::spawn_blocking(move || storage::recoverable_tasks(&path))
             .await
             .map_err(queue_error)?
             .map_err(queue_error)?;
-        for task in &tasks {
-            self.register_message_sequence(task);
+        for (task, pending, has_followups) in &tasks {
+            self.register_message_sequence(task, *pending, *has_followups);
         }
         self.message_sequence_restored
             .store(true, std::sync::atomic::Ordering::Release);
-        for task in &tasks {
+        for (task, _, _) in &tasks {
             self.wake_message_sequence(task);
         }
         Ok(())
@@ -451,6 +524,9 @@ impl RuntimeWorkRpcHandler {
             let Some(wake) = tasks.get_mut(task) else {
                 return;
             };
+            if !wake.pending {
+                return;
+            }
             if wake.running {
                 wake.dirty = true;
                 return;
@@ -494,17 +570,24 @@ impl RuntimeWorkRpcHandler {
                 .map_err(queue_error)?
                 .map_err(queue_error)?;
             let Some(head) = head else {
-                self.message_sequence_tasks
+                let mut tasks = self
+                    .message_sequence_tasks
                     .lock()
-                    .expect("message sequence index poisoned")
-                    .remove(task);
+                    .expect("message sequence index poisoned");
+                if let Some(entry) = tasks.get_mut(task) {
+                    if entry.has_followups {
+                        entry.pending = false;
+                    } else {
+                        tasks.remove(task);
+                    }
+                }
                 return Ok(());
             };
             let current_session = context.session;
             if head
                 .stop_reason
                 .as_deref()
-                .is_some_and(|reason| reason != "recovery_required")
+                .is_some_and(|reason| !matches!(reason, "recovery_required" | "dispatch_rejected"))
                 || head
                     .session
                     .as_ref()
@@ -636,20 +719,29 @@ impl RuntimeWorkRpcHandler {
         {
             return Ok(());
         }
+        self.settle_sequence_admission_error(&task, attempt).await?;
+        result.map(|_| ())
+    }
+
+    pub(super) async fn settle_sequence_admission_error(
+        &self,
+        task: &str,
+        attempt: String,
+    ) -> Result<(), AppIpcError> {
         let has_receipt = self
             .command_journal
             .lock()
             .expect("command journal poisoned")
-            .contains_key(&command_journal::key(&task, &attempt));
+            .contains_key(&command_journal::key(task, &attempt));
         if has_receipt {
             // A transport or post-admission error must not make the original
             // command eligible for a second attempt with a new command ID.
-            self.wake_message_sequence(&task);
+            self.wake_message_sequence(task);
         } else {
-            self.finish_sequence_head(&task, attempt, Some("dispatch_rejected"), None)
+            self.finish_sequence_head(task, attempt, Some("dispatch_rejected"), None)
                 .await?;
         }
-        result.map(|_| ())
+        Ok(())
     }
 
     async fn send_sequence_step(
@@ -674,6 +766,10 @@ impl RuntimeWorkRpcHandler {
         let mut request = runtime_event_request_from_link(link);
         request.subtask_id = attempt.to_owned();
         request.prompt = json!(step.content);
+        let inherited_selection = link
+            .runtime_handle
+            .get("modelSelection")
+            .or_else(|| link.runtime_handle.get("model_selection"));
         let mut payload = json!({
             "taskId":task,
             "runtime":link.runtime,
@@ -685,13 +781,22 @@ impl RuntimeWorkRpcHandler {
             "attachments":step.attachments,
             "attachmentIds":step.attachment_ids,
             "additionalContext":step.additional_context,
-            "modelSelection":link.runtime_handle.get("modelSelection")
-                .or_else(|| link.runtime_handle.get("model_selection")),
+            "modelSelection":step.model_selection.as_ref().or(inherited_selection),
             "collaborationMode":if step.mode == storage::Mode::Plan { "plan" } else { "default" },
             "executionRequest":request,
         });
         if step.mode == storage::Mode::Goal {
             payload["initialGoal"] = json!({"objective":step.content,"status":"active"});
+        }
+        if let Some(selection) = step.model_selection {
+            if inherited_selection.is_none()
+                || super::tasks::runtime_model_selection_changed(link, &payload)
+            {
+                let config = self
+                    .creation_model_config(&link.runtime, &selection, &Value::Null)
+                    .await?;
+                payload["executionRequest"]["model_config"] = config;
+            }
         }
         self.refresh_persisted_model_credentials(&mut payload)
             .await?;

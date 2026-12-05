@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 const SEQUENCE_ID: i64 = 4;
 const ITEM_ID: i64 = 5;
 const BATCH_ID: i64 = 6;
+const FOLLOWUP_ID: i64 = 7;
 
 const TABLES: &str = "
 CREATE TABLE IF NOT EXISTS message_sequences (
@@ -22,9 +23,11 @@ CREATE TABLE IF NOT EXISTS message_sequences (
     next_position INTEGER NOT NULL,
     pending_count INTEGER NOT NULL,
     attempt TEXT,
-    stop_reason TEXT
+    stop_reason TEXT,
+    has_followups INTEGER NOT NULL DEFAULT 0
 ) WITHOUT ROWID;
-CREATE INDEX IF NOT EXISTS message_sequences_pending ON message_sequences(owner) WHERE pending_count > 0;
+CREATE INDEX IF NOT EXISTS message_sequences_recoverable ON message_sequences(owner)
+    WHERE pending_count > 0 OR has_followups = 1;
 CREATE TABLE IF NOT EXISTS message_sequence_items (
     owner BLOB NOT NULL,
     position INTEGER NOT NULL,
@@ -62,6 +65,8 @@ pub(in crate::runtime_work::handler) struct Step {
     pub attachment_ids: Vec<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub additional_context: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_selection: Option<Value>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -126,6 +131,14 @@ pub(in crate::runtime_work::handler) enum AppendResult {
     ConflictingBatch,
     ConflictingStep,
     SessionChanged,
+    NoPending,
+}
+
+#[derive(Clone, Copy)]
+pub(in crate::runtime_work::handler) enum Admission<'a> {
+    Group,
+    Creation { command: &'a str, task_exists: bool },
+    FollowUp,
 }
 
 fn has_sequences(tx: &Connection) -> StoreResult<bool> {
@@ -134,6 +147,34 @@ fn has_sequences(tx: &Connection) -> StoreResult<bool> {
         [],
         |row| row.get(0),
     )?)
+}
+
+pub(in crate::runtime_work::handler) fn delete_sequence(
+    path: &Path,
+    task: &str,
+) -> StoreResult<()> {
+    if !path.try_exists()? {
+        return Ok(());
+    }
+    let mut db = open_write_queue(path)?;
+    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    if !has_sequences(&tx)? {
+        return Ok(());
+    }
+    let codec = prepare_write_queue(&tx, path)?;
+    let owner = codec.id(SEQUENCE_ID, task);
+    for table in [
+        "message_sequence_items",
+        "message_sequence_batches",
+        "message_sequences",
+    ] {
+        tx.execute(
+            &format!("DELETE FROM {table} WHERE owner=?"),
+            [owner.as_slice()],
+        )?;
+    }
+    tx.commit()?;
+    Ok(())
 }
 
 fn item_id(codec: &Codec, task: &str, step: &str) -> [u8; 32] {
@@ -321,8 +362,13 @@ pub(in crate::runtime_work::handler) fn finish_head(
     }
     let owner = codec.id(SEQUENCE_ID, task);
     let header = read_header(&tx, &owner)?;
-    let resolving_recovery = header.stop_reason.as_deref() == Some("recovery_required")
-        && stop_reason != Some("recovery_required");
+    let resolving_recovery = match header.stop_reason.as_deref() {
+        Some("recovery_required") => stop_reason != Some("recovery_required"),
+        Some("dispatch_rejected") => {
+            !matches!(stop_reason, Some("recovery_required" | "dispatch_rejected"))
+        }
+        _ => false,
+    };
     if header.attempt.as_deref() != Some(attempt)
         || (header.stop_reason.is_some() && !resolving_recovery)
     {
@@ -386,7 +432,9 @@ pub(in crate::runtime_work::handler) fn pause_sequence(
     Ok(changed)
 }
 
-pub(in crate::runtime_work::handler) fn pending_tasks(path: &Path) -> StoreResult<Vec<String>> {
+pub(in crate::runtime_work::handler) fn recoverable_tasks(
+    path: &Path,
+) -> StoreResult<Vec<(String, bool, bool)>> {
     if !path.try_exists()? {
         return Ok(Vec::new());
     }
@@ -396,7 +444,8 @@ pub(in crate::runtime_work::handler) fn pending_tasks(path: &Path) -> StoreResul
     }
     let codec = Codec::new(&read_key(path)?);
     let mut statement = db.prepare(
-        "SELECT owner,task_nonce,task_data FROM message_sequences WHERE pending_count>0",
+        "SELECT owner,task_nonce,task_data,pending_count>0,has_followups FROM message_sequences
+         WHERE pending_count>0 OR has_followups=1",
     )?;
     let mut rows = statement.query([])?;
     let mut tasks = Vec::new();
@@ -409,11 +458,15 @@ pub(in crate::runtime_work::handler) fn pending_tasks(path: &Path) -> StoreResul
     Ok(tasks)
 }
 
-fn pending_task(codec: &Codec, row: &rusqlite::Row<'_>) -> StoreResult<String> {
+fn pending_task(codec: &Codec, row: &rusqlite::Row<'_>) -> StoreResult<(String, bool, bool)> {
     let owner: Vec<u8> = row.get(0)?;
     let nonce: Vec<u8> = row.get(1)?;
     let data: Vec<u8> = row.get(2)?;
-    Ok(decode_owner(codec, &owner, &nonce, &data)?.task)
+    Ok((
+        decode_owner(codec, &owner, &nonce, &data)?.task,
+        row.get(3)?,
+        row.get(4)?,
+    ))
 }
 
 pub(in crate::runtime_work::handler) fn read_sequence(
@@ -452,41 +505,47 @@ pub(in crate::runtime_work::handler) fn append_sequence(
     task: &str,
     batch: &Batch,
     session: Option<&str>,
-    initial_attempt: Option<(&str, bool)>,
+    admission: Admission<'_>,
 ) -> StoreResult<AppendResult> {
+    let followup = matches!(admission, Admission::FollowUp);
+    if followup && !path.try_exists()? {
+        return Ok(AppendResult::NoPending);
+    }
     let mut db = open_write_queue(path)?;
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let codec = prepare_write_queue(&tx, path)?;
     if !has_sequences(&tx)? {
+        if followup {
+            return Ok(AppendResult::NoPending);
+        }
         tx.execute_batch(TABLES)?;
     }
     let owner = codec.id(SEQUENCE_ID, task);
-    let batch_id = codec.id(BATCH_ID, &json!([task, batch.id]).to_string());
-    let fingerprint = Sha256::digest(serde_json::to_vec(&batch.steps)?);
+    let batch_id = codec.id(
+        if followup { FOLLOWUP_ID } else { BATCH_ID },
+        &json!([task, batch.id]).to_string(),
+    );
     let header = read_header(&tx, &owner)?;
     let mut position = header.next_position;
-    let previous_fingerprint: Option<Vec<u8>> = tx
-        .query_row(
-            "SELECT fingerprint FROM message_sequence_batches WHERE owner=? AND id=?",
-            params![owner.as_slice(), batch_id.as_slice()],
-            |row| row.get(0),
-        )
-        .optional()?;
-    if let Some(previous) = previous_fingerprint {
-        return Ok(if previous == fingerprint[..] {
-            AppendResult::Duplicate {
-                revision: header.revision,
-            }
-        } else {
-            AppendResult::ConflictingBatch
-        });
+    if let Some(receipt) = existing_batch(&tx, &owner, &batch_id, batch, header.revision)? {
+        return Ok(receipt);
     }
 
     let existing_session = read_owner(&tx, &codec, &owner)?.and_then(|record| record.session);
     let has_items = header.pending_count > 0;
-    if initial_attempt.is_some_and(|(_, task_exists)| task_exists || header.revision != 0) {
-        return Ok(AppendResult::ConflictingBatch);
-    }
+    let initial_attempt = match admission {
+        Admission::Creation {
+            command,
+            task_exists,
+        } => {
+            if task_exists || header.revision != 0 {
+                return Ok(AppendResult::ConflictingBatch);
+            }
+            Some(command)
+        }
+        Admission::FollowUp if !has_items => return Ok(AppendResult::NoPending),
+        _ => None,
+    };
     if has_items
         && existing_session
             .as_deref()
@@ -524,12 +583,14 @@ pub(in crate::runtime_work::handler) fn append_sequence(
         },
     )?;
     tx.execute(
-        "INSERT INTO message_sequences(owner,task_nonce,task_data,revision,next_position,pending_count,attempt) VALUES(?,?,?,?,?,?,?)
+        "INSERT INTO message_sequences(owner,task_nonce,task_data,revision,next_position,pending_count,attempt,has_followups) VALUES(?,?,?,?,?,?,?,?)
          ON CONFLICT(owner) DO UPDATE SET revision=excluded.revision,next_position=excluded.next_position,
           task_nonce=excluded.task_nonce,task_data=excluded.task_data,
+          has_followups=message_sequences.has_followups OR excluded.has_followups,
           pending_count=message_sequences.pending_count+excluded.pending_count",
-        params![owner.as_slice(), task_nonce.as_slice(), task_data, revision, position, batch.steps.len() as i64, initial_attempt.map(|(command, _)| command)],
+        params![owner.as_slice(), task_nonce.as_slice(), task_data, revision, position, batch.steps.len() as i64, initial_attempt, followup],
     )?;
+    let fingerprint = Sha256::digest(serde_json::to_vec(&batch.steps)?);
     tx.execute(
         "INSERT INTO message_sequence_batches(owner,id,fingerprint) VALUES(?,?,?)",
         params![
@@ -540,6 +601,55 @@ pub(in crate::runtime_work::handler) fn append_sequence(
     )?;
     tx.commit()?;
     Ok(AppendResult::Stored { revision })
+}
+
+pub(in crate::runtime_work::handler) fn read_followup(
+    path: &Path,
+    task: &str,
+    batch: &Batch,
+    allow_append: bool,
+) -> StoreResult<Option<AppendResult>> {
+    if !path.try_exists()? {
+        return Ok(Some(AppendResult::NoPending));
+    }
+    let mut db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    let tx = db.transaction()?;
+    if !has_sequences(&tx)? {
+        return Ok(Some(AppendResult::NoPending));
+    }
+    let codec = Codec::new(&read_key(path)?);
+    let owner = codec.id(SEQUENCE_ID, task);
+    let id = codec.id(FOLLOWUP_ID, &json!([task, batch.id]).to_string());
+    let header = read_header(&tx, &owner)?;
+    let receipt = existing_batch(&tx, &owner, &id, batch, header.revision)?;
+    Ok(receipt.or_else(|| {
+        (!allow_append || header.pending_count == 0).then_some(AppendResult::NoPending)
+    }))
+}
+
+fn existing_batch(
+    tx: &Connection,
+    owner: &[u8],
+    id: &[u8],
+    batch: &Batch,
+    revision: i64,
+) -> StoreResult<Option<AppendResult>> {
+    let previous: Option<Vec<u8>> = tx
+        .query_row(
+            "SELECT fingerprint FROM message_sequence_batches WHERE owner=? AND id=?",
+            params![owner, id],
+            |row| row.get(0),
+        )
+        .optional()?;
+    let Some(previous) = previous else {
+        return Ok(None);
+    };
+    let fingerprint = Sha256::digest(serde_json::to_vec(&batch.steps)?);
+    Ok(Some(if previous == fingerprint[..] {
+        AppendResult::Duplicate { revision }
+    } else {
+        AppendResult::ConflictingBatch
+    }))
 }
 
 #[derive(Deserialize)]
@@ -727,6 +837,7 @@ mod tests {
                     attachments: Vec::new(),
                     attachment_ids: Vec::new(),
                     additional_context: None,
+                    model_selection: None,
                 })
                 .collect(),
         }
@@ -740,11 +851,11 @@ mod tests {
         let original = group("group", &["a", "b"]);
         original.validate().unwrap();
         assert!(matches!(
-            append_sequence(&path, "task", &original, Some("session"), None).unwrap(),
+            append_sequence(&path, "task", &original, Some("session"), Admission::Group).unwrap(),
             AppendResult::Stored { revision: 1 }
         ));
         assert!(matches!(
-            append_sequence(&path, "task", &original, Some("session"), None).unwrap(),
+            append_sequence(&path, "task", &original, Some("session"), Admission::Group).unwrap(),
             AppendResult::Duplicate { revision: 1 }
         ));
         assert!(matches!(
@@ -753,7 +864,7 @@ mod tests {
                 "task",
                 &group("group", &["b", "a"]),
                 Some("session"),
-                None
+                Admission::Group
             )
             .unwrap(),
             AppendResult::ConflictingBatch
@@ -764,7 +875,7 @@ mod tests {
                 "task",
                 &group("other", &["c", "a"]),
                 Some("session"),
-                None
+                Admission::Group
             )
             .unwrap(),
             AppendResult::ConflictingStep
@@ -779,7 +890,90 @@ mod tests {
         );
         assert_eq!(read_sequence(&path, "other").unwrap(), Snapshot::default());
         assert!(read(&path).unwrap().queued_turns.is_empty());
-        assert_eq!(pending_tasks(&path).unwrap(), ["task"]);
+        assert_eq!(
+            recoverable_tasks(&path).unwrap(),
+            [("task".to_owned(), true, false)]
+        );
+    }
+
+    #[test]
+    fn a_followup_command_replay_does_not_send_after_the_queue_drains() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join(FILE_NAME);
+        let session = Some("session");
+        append_sequence(
+            &path,
+            "task",
+            &group("group", &["a"]),
+            session,
+            Admission::Group,
+        )
+        .unwrap();
+        assert!(matches!(
+            append_sequence(
+                &path,
+                "task",
+                &group("command", &["b"]),
+                session,
+                Admission::FollowUp
+            )
+            .unwrap(),
+            AppendResult::Stored { .. }
+        ));
+        assert!(matches!(
+            read_followup(&path, "task", &group("command", &["b"]), false).unwrap(),
+            Some(AppendResult::Duplicate { .. })
+        ));
+        assert!(matches!(
+            read_followup(&path, "task", &group("new", &["c"]), false).unwrap(),
+            Some(AppendResult::NoPending)
+        ));
+        for step in ["a", "b"] {
+            let attempt = claim_head(&path, "task", step, "session")
+                .unwrap()
+                .unwrap()
+                .attempt
+                .unwrap();
+            assert!(finish_head(&path, "task", &attempt, None, None).unwrap());
+        }
+        assert_eq!(
+            recoverable_tasks(&path).unwrap(),
+            [("task".into(), false, true)]
+        );
+        assert!(matches!(
+            append_sequence(
+                &path,
+                "task",
+                &group("command", &["b"]),
+                session,
+                Admission::FollowUp
+            )
+            .unwrap(),
+            AppendResult::Duplicate { .. }
+        ));
+        assert!(matches!(
+            append_sequence(
+                &path,
+                "task",
+                &group("command", &["changed"]),
+                session,
+                Admission::FollowUp
+            )
+            .unwrap(),
+            AppendResult::ConflictingBatch
+        ));
+        assert!(matches!(
+            append_sequence(
+                &path,
+                "task",
+                &group("ordinary", &["c"]),
+                session,
+                Admission::FollowUp
+            )
+            .unwrap(),
+            AppendResult::NoPending
+        ));
+        assert!(read_head(&path, "task").unwrap().is_none());
     }
 
     #[test]
@@ -791,7 +985,7 @@ mod tests {
             "task",
             &group("group", &["a", "b"]),
             Some("session"),
-            None,
+            Admission::Group,
         )
         .unwrap();
         assert!(claim_head(&path, "task", "a", "other-session")
@@ -803,7 +997,7 @@ mod tests {
                 "task",
                 &group("new", &["c"]),
                 Some("other-session"),
-                None
+                Admission::Group
             )
             .unwrap(),
             AppendResult::SessionChanged
@@ -843,7 +1037,7 @@ mod tests {
             "task",
             &group("group", &["a", "b", "c"]),
             Some("session"),
-            None,
+            Admission::Group,
         )
         .unwrap();
         let move_last_up = || Mutation::Move {
@@ -890,7 +1084,10 @@ mod tests {
             "new-task",
             &batch,
             None,
-            Some(("create-command", false)),
+            Admission::Creation {
+                command: "create-command",
+                task_exists: false,
+            },
         )
         .unwrap();
         let head = read_head(&path, "new-task").unwrap().unwrap();

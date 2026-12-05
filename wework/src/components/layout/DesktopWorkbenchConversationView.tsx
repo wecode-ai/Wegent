@@ -207,6 +207,7 @@ export function DesktopWorkbenchConversationView({
       : null
   const messageSequenceTarget = useDesktopPaneMessageSequence({
     scope: paneSession.scopeKey,
+    draftOwner: paneSession.draftStore,
     task: sequenceTask,
     deviceId: activeDeviceId,
     devices,
