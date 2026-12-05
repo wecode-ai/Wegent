@@ -38,8 +38,25 @@ pub trait PlatformTurn: Send + Sync {
     ) -> BoxFuture<'_, Result<(), String>>;
 }
 
+pub enum AppIpcRuntimeResult {
+    Json(Value),
+    Serialized(std::sync::Arc<serde_json::value::RawValue>),
+}
+
 pub trait RuntimeWorkHandler: Send + Sync {
     fn handle_runtime_rpc<'a>(&'a self, data: Value) -> BoxFuture<'a, Result<Value, AppIpcError>>;
+
+    fn handle_app_ipc_task_list(
+        &self,
+        payload: Value,
+    ) -> BoxFuture<'_, Result<AppIpcRuntimeResult, AppIpcError>> {
+        let request = serde_json::json!({"method": "runtime.tasks.list", "payload": payload});
+        Box::pin(async move {
+            self.handle_runtime_rpc(request)
+                .await
+                .map(AppIpcRuntimeResult::Json)
+        })
+    }
 
     fn running_platform_task_ids(&self, _scope: &str) -> Vec<String> {
         Vec::new()

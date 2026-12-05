@@ -37,6 +37,7 @@ import {
   mergeProcessingBlockUpdate,
   replaceAt,
 } from "./runtime-turn-updates";
+import { retainProjectionForTailText } from "./runtime-turn-projection";
 export { projectRuntimeConversationTurns } from "./runtime-turn-projection";
 import { insertMissingOrderedEntries } from "./ordered-conversation-entries";
 
@@ -373,6 +374,11 @@ export function reduceRuntimeConversationTurns(
           action.reasoningChunk,
         );
         items = upsertBlocks(items, action.blocks);
+        const previousTail = items.at(-1);
+        const replacesTailText =
+          items === turn.items &&
+          previousTail?.type === "assistant_text" &&
+          previousTail.id === action.itemId;
         if (action.content) {
           if (action.itemId) {
             items = upsertAssistantText(
@@ -391,7 +397,7 @@ export function reduceRuntimeConversationTurns(
             );
           }
         }
-        return {
+        const next: RuntimeConversationTurn = {
           ...turn,
           ...boundVisibleRuntimeProcessingBlocks(turn, items),
           status: isUnsettledTurnStatus(turn.status)
@@ -403,6 +409,17 @@ export function reduceRuntimeConversationTurns(
             items,
           ),
         };
+        if (
+          replacesTailText &&
+          next.items.at(-1) !== previousTail &&
+          next.items.length === turn.items.length &&
+          next.status === turn.status &&
+          next.contentTruncated === turn.contentTruncated &&
+          next.streamingThinkingContent === turn.streamingThinkingContent
+        ) {
+          retainProjectionForTailText(turn, next);
+        }
+        return next;
       });
     case "assistant_done":
       return updateTurn(turns, action.subtaskId, (turn) => {

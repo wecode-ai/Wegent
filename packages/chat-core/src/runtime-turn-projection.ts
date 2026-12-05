@@ -20,10 +20,48 @@ const userProjections = new WeakMap<
   UserItem,
   { turnId: string | null; message: WorkbenchMessage }
 >();
-const flatTurnProjections = new WeakMap<
-  RuntimeConversationTurn,
-  { messages: WorkbenchMessage[]; textOnly: boolean }
->();
+interface FlatTurnProjection {
+  messages: WorkbenchMessage[];
+  textOnly: boolean;
+}
+const flatTurnProjections = new WeakMap<RuntimeConversationTurn, FlatTurnProjection>();
+const precedingTextProjections = new WeakMap<RuntimeConversationTurn, FlatTurnProjection>();
+
+/** The reducer has replaced only the established last text item. Retain the
+ * last rendered view across intermediate snapshots that never reach React. */
+export function retainProjectionForTailText(
+  before: RuntimeConversationTurn,
+  after: RuntimeConversationTurn,
+) {
+  const projection = flatTurnProjections.get(before) ?? precedingTextProjections.get(before);
+  if (projection) precedingTextProjections.set(after, projection);
+}
+
+function extendTextProjection(
+  turn: RuntimeConversationTurn,
+  previous: FlatTurnProjection,
+): FlatTurnProjection | undefined {
+  const message = previous.messages.at(-1);
+  const items = message?.runtimeDisplayItems;
+  const before = items?.at(-1);
+  const after = turn.items.at(-1);
+  if (
+    !message ||
+    !items ||
+    before?.type !== "assistant_text" ||
+    after?.type !== "assistant_text" ||
+    before.id !== after.id
+  ) return;
+  const displayItems = items.slice();
+  displayItems[displayItems.length - 1] = { ...before, content: after.content };
+  const messages = previous.messages.slice();
+  messages[messages.length - 1] = {
+    ...message,
+    content: message.content.slice(0, message.content.length - before.content.length) + after.content,
+    runtimeDisplayItems: displayItems,
+  };
+  return { messages, textOnly: previous.textOnly };
+}
 
 export function runtimeAssistantViewId(
   turnId: string,
@@ -47,6 +85,7 @@ export function projectRuntimeConversationTurns(
   const hierarchy = turns.some(
     (turn) =>
       !flatTurnProjections.has(turn) &&
+      !precedingTextProjections.has(turn) &&
       turn.items.some(
         (item) =>
           item.type === "block" &&
@@ -58,6 +97,14 @@ export function projectRuntimeConversationTurns(
   return turns.flatMap((turn) => {
     const cached = flatTurnProjections.get(turn);
     if (cached && (!hierarchy || cached.textOnly)) return cached.messages;
+    const preceding = precedingTextProjections.get(turn);
+    if (preceding && (!hierarchy || preceding.textOnly)) {
+      const updated = extendTextProjection(turn, preceding);
+      if (updated) {
+        flatTurnProjections.set(turn, updated);
+        return updated.messages;
+      }
+    }
     const messages = projectTurn(turn, hierarchy);
     // Text projections are independent of child ownership across turns.
     const textOnly = turn.items.every(

@@ -4,6 +4,7 @@ import type {
   RuntimeConversationTurn,
 } from "./runtime-conversation";
 import { projectRuntimeConversationTurn } from "./runtime-turn-projection";
+import { reduceRuntimeConversationTurns } from "./runtime-turns";
 
 const text: RuntimeConversationItem = {
   id: "native-final",
@@ -30,6 +31,26 @@ const project = (items: RuntimeConversationItem[]) =>
   projectRuntimeConversationTurn({ ...turn, items });
 
 describe("assistant view identity", () => {
+  it("reuses the visible tool history across coalesced tail text updates", () => {
+    const original = { ...turn, items: [reasoning, text] };
+    const previous = projectRuntimeConversationTurn(original).at(-1)!;
+    let turns = [original];
+    for (const content of ["First replacement", "Last replacement"]) {
+      turns = reduceRuntimeConversationTurns(turns, {
+        type: "assistant_chunk",
+        subtaskId: turn.id!,
+        itemId: text.id,
+        content,
+        contentMode: "snapshot",
+      });
+    }
+
+    const updated = projectRuntimeConversationTurn(turns[0]);
+    expect(updated).toEqual(projectRuntimeConversationTurn(structuredClone(turns[0])));
+    expect(updated.at(-1)?.content).toBe("Last replacement");
+    expect(updated.at(-1)?.blocks).toBe(previous.blocks);
+  });
+
   it("projects the canonical turn identity on users whose request alias was rebound", () => {
     const result = projectRuntimeConversationTurn({
       ...turn,

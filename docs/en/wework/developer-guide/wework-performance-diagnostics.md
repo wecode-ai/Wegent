@@ -84,6 +84,8 @@ Bound Issue refresh permits at most two SQLite statements for status projection.
 
 The scenario seeds 156 conversations with history and issues 48 bundled-plugin sync requests while a real Codex turn is running. Every request must return `deferred`, and Executor process CPU time for the batch must stay below 125 milliseconds. The scenario then sends 12 task-list requests and verifies that the initial response exceeds 1 MiB to exercise local IPC gzip. Executor process CPU time for the 12 requests must stay below 195 milliseconds. The reports `executor-plugin-sync-performance.json` and `executor-task-list-performance.json` record CPU time, elapsed time, local Issue SQLite statements, and executed virtual machine instructions for each batch. Both SQLite metrics must be zero on these two paths. macOS CI runs `--check` and `--check --executor-only` separately against the same build so the renderer gate retains its lightweight task inventory.
 
+Each task-list request recomputes the visible tasks, their order, and their current state. Local IPC can reuse the compressed JSON response when subscription event histories are unchanged. Concurrent terminal transcript reads share reconciliation only when the device, conversation, Issue authorization scope, and execution outcome match.
+
 ## Diagnosing Runtime Task Creation
 
 The frontend writes key task-creation stages to the persisted log with the `[Wework] Runtime task create diagnostic` prefix. This does not require Performance Diagnostics to be enabled. Records contain only the stage, task/device identifiers, model identifiers, elapsed time, and result; they do not contain message content, credentials, or model connection configuration.

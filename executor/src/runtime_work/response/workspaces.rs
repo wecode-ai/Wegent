@@ -88,6 +88,17 @@ pub(crate) fn workspace_response(
     links: Vec<RuntimeTaskLink>,
     workspaces: Vec<RuntimeWorkspaceLink>,
 ) -> Vec<Value> {
+    workspace_response_with_events(links, workspaces, false).0
+}
+
+pub(crate) fn workspace_response_with_events(
+    links: Vec<RuntimeTaskLink>,
+    workspaces: Vec<RuntimeWorkspaceLink>,
+    share_connection_events: bool,
+) -> (
+    Vec<Value>,
+    crate::local::backend::runtime_rpc_encoding::TaskListConnectionEvents,
+) {
     let mut groups = HashMap::<WorkspaceGroupKey, WorkspaceGroup>::new();
     let mut workspace_order = HashMap::<WorkspaceGroupKey, usize>::new();
     for (index, mut workspace) in workspaces.into_iter().enumerate() {
@@ -195,10 +206,19 @@ pub(crate) fn workspace_response(
                 "label": label,
                 "workspaceSource": workspace_source,
             });
+            let mut events = Vec::new();
             workspace_json["tasks"] = Value::Array(
                 tasks
                     .into_iter()
-                    .map(|link| {
+                    .enumerate()
+                    .map(|(index, mut link)| {
+                        if share_connection_events {
+                            if let Some(history) =
+                                link.task_list_connection_events.take_projection()
+                            {
+                                events.push((index, history));
+                            }
+                        }
                         let location = locations
                             .entry(link.workspace_path.clone())
                             .or_insert_with_key(|path| workspace_kind_and_worktree_id(path));
@@ -244,6 +264,7 @@ pub(crate) fn workspace_response(
                 workspace_order.get(&group_key).copied(),
                 updated_at,
                 workspace_path,
+                events,
             )
         })
         .collect::<Vec<_>>();
@@ -253,10 +274,17 @@ pub(crate) fn workspace_response(
         (None, Some(_)) => std::cmp::Ordering::Greater,
         (None, None) => right.2.cmp(&left.2).then_with(|| left.3.cmp(&right.3)),
     });
-    workspaces
-        .into_iter()
-        .map(|(workspace, _, _, _)| workspace)
-        .collect::<Vec<_>>()
+    let mut projected_workspaces = Vec::with_capacity(workspaces.len());
+    let mut events = Vec::new();
+    for (workspace_index, (workspace, _, _, _, histories)) in workspaces.into_iter().enumerate() {
+        projected_workspaces.push(workspace);
+        events.extend(
+            histories
+                .into_iter()
+                .map(|(index, history)| (workspace_index, index, history)),
+        );
+    }
+    (projected_workspaces, events)
 }
 
 #[cfg(test)]

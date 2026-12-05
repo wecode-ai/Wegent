@@ -390,6 +390,16 @@ const assistantTextItemIndexes = new WeakMap<
   { id: string; index: number }
 >();
 
+const withoutActiveReconnect = new WeakSet<RuntimeConversationItem[]>();
+
+function retainSettledReconnects(
+  before: RuntimeConversationItem[],
+  after: RuntimeConversationItem[],
+): RuntimeConversationItem[] {
+  if (withoutActiveReconnect.has(before)) withoutActiveReconnect.add(after);
+  return after;
+}
+
 export function upsertAssistantText(
   items: RuntimeConversationItem[],
   itemId: string,
@@ -414,7 +424,7 @@ export function upsertAssistantText(
       },
     ];
     assistantTextItemIndexes.set(next, { id: itemId, index: items.length });
-    return next;
+    return retainSettledReconnects(items, next);
   }
   const existing = items[index];
   const current =
@@ -442,7 +452,7 @@ export function upsertAssistantText(
     streamTextOffset,
   });
   assistantTextItemIndexes.set(next, cached?.id === itemId ? cached : { id: itemId, index });
-  return next;
+  return retainSettledReconnects(items, next);
 }
 
 export function applyCompletedAssistantContent(
@@ -508,20 +518,20 @@ export function upsertReasoningChunk(
     };
     const block =
       limitWorkbenchProcessingBlock<TurnFileChangesSummary>(reasoningBlock);
-    return [
+    return retainSettledReconnects(items, [
       ...items,
       {
         id: itemId,
         type: "block",
         block,
       },
-    ];
+    ]);
   }
   const current = items[index];
   if (current.type !== "block" || current.block.type !== "thinking")
     return items;
   const content = `${current.block.content}${reasoningChunk}`;
-  return replaceAt(items, index, {
+  return retainSettledReconnects(items, replaceAt(items, index, {
     ...current,
     block: limitWorkbenchProcessingBlock({
       ...current.block,
@@ -531,7 +541,7 @@ export function upsertReasoningChunk(
         reasoningChunk.length,
       status: "streaming",
     }),
-  });
+  }));
 }
 
 export function upsertBlocks(
@@ -768,6 +778,7 @@ export function settleRuntimeReconnectingBlocks(
 ): RuntimeConversationItem[] {
   // A WebView refresh can miss the dedicated completion event. Any later turn
   // progress proves the connection recovered, so the transient block must settle.
+  if (withoutActiveReconnect.has(items)) return items;
   let next = items;
   let completedAt: number | undefined;
   for (let index = 0; index < items.length; index++) {
@@ -790,6 +801,7 @@ export function settleRuntimeReconnectingBlocks(
       },
     };
   }
+  withoutActiveReconnect.add(next);
   return next;
 }
 

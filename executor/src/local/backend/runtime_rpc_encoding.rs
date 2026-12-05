@@ -8,6 +8,9 @@ use std::sync::{Arc, Mutex};
 use base64::{engine::general_purpose::STANDARD as BASE64_STANDARD, Engine as _};
 use flate2::{write::GzEncoder, Compression};
 use serde_json::{json, value::RawValue, Value};
+use wegent_execution_contracts::ipc::AppIpcRuntimeResult;
+
+use crate::runtime_work::CONNECTION_EVENT_SUBSCRIPTIONS;
 
 use crate::logging::{format_executor_log, write_executor_error_line, write_executor_log_line};
 
@@ -18,11 +21,74 @@ const APP_IPC_MAX_ENCODED_BYTES: usize = 15 * 1024 * 1024;
 const RUNTIME_RPC_COMPRESSED_ENCODING: &str = "gzip+base64+json";
 const TASK_LIST_ENCODING_CACHE_MAX_BYTES: usize = 4 * 1024 * 1024;
 
-static TASK_LIST_ENCODING_CACHE: Mutex<Option<Arc<TaskListEncoding>>> = Mutex::new(None);
+pub(crate) type TaskListConnectionEvents = Vec<(usize, usize, Arc<Value>)>;
 
-struct TaskListEncoding {
-    result: Value,
-    compressed: Arc<RawValue>,
+#[derive(Default)]
+pub(crate) struct TaskListEncoder {
+    cached: Mutex<Option<Arc<EncodedTaskList>>>,
+}
+
+struct EncodedTaskList {
+    projection: Value,
+    events: TaskListConnectionEvents,
+    encoding: Arc<RawValue>,
+}
+
+impl TaskListEncoder {
+    pub(crate) fn encode(
+        &self,
+        projection: Value,
+        events: TaskListConnectionEvents,
+    ) -> serde_json::Result<AppIpcRuntimeResult> {
+        let cached = self.cached.lock().unwrap().clone();
+        if let Some(entry) = cached {
+            if entry.events.len() == events.len()
+                && entry.events.iter().zip(&events).all(|(previous, current)| {
+                    previous.0 == current.0
+                        && previous.1 == current.1
+                        && Arc::ptr_eq(&previous.2, &current.2)
+                })
+                && same_json_result(&entry.projection, &projection)
+            {
+                return Ok(AppIpcRuntimeResult::Serialized(Arc::clone(&entry.encoding)));
+            }
+        }
+
+        let raw = if events.is_empty() {
+            serde_json::value::to_raw_value(&projection)?
+        } else {
+            let mut response = projection.clone();
+            for (workspace, task, history) in &events {
+                response["workspaces"][*workspace]["tasks"][*task]["runtimeHandle"]
+                    [CONNECTION_EVENT_SUBSCRIPTIONS] = (**history).clone();
+            }
+            serde_json::value::to_raw_value(&response)?
+        };
+        let raw_size = raw.get().len();
+        if raw_size <= APP_IPC_COMPRESSION_THRESHOLD_BYTES {
+            return Ok(AppIpcRuntimeResult::Serialized(raw.into()));
+        }
+        let envelope = compressed_response(
+            "app IPC",
+            "runtime.tasks.list",
+            raw.get().as_bytes(),
+            APP_IPC_MAX_ENCODED_BYTES,
+            "app_ipc",
+        );
+        let encoding: Arc<RawValue> = serde_json::value::to_raw_value(&envelope)?.into();
+        if raw_size <= TASK_LIST_ENCODING_CACHE_MAX_BYTES
+            && envelope.get("__runtimeRpcEncoding").is_some()
+        {
+            let entry = Arc::new(EncodedTaskList {
+                projection,
+                events,
+                encoding: Arc::clone(&encoding),
+            });
+            let replaced = self.cached.lock().unwrap().replace(entry);
+            drop(replaced);
+        }
+        Ok(AppIpcRuntimeResult::Serialized(encoding))
+    }
 }
 
 pub(super) fn encode_runtime_rpc_response(method: &str, response: Value) -> Value {
@@ -87,34 +153,37 @@ pub(crate) fn serialize_app_ipc_response(
     else {
         return serde_json::to_vec(response);
     };
+    let raw = serde_json::value::to_raw_value(&result)?;
+    let compressed;
+    let result = if raw.get().len() > APP_IPC_COMPRESSION_THRESHOLD_BYTES {
+        compressed = serde_json::value::to_raw_value(&compressed_response(
+            "app IPC",
+            method,
+            raw.get().as_bytes(),
+            APP_IPC_MAX_ENCODED_BYTES,
+            "app_ipc",
+        ))?;
+        compressed.as_ref()
+    } else {
+        raw.as_ref()
+    };
+    serialize_app_ipc_raw_response(response, result)
+}
+
+pub(crate) fn serialize_app_ipc_raw_response(
+    header: &Value,
+    result: &RawValue,
+) -> serde_json::Result<Vec<u8>> {
     #[derive(serde::Serialize)]
     struct WireResponse<'a> {
         #[serde(flatten)]
         header: &'a Value,
         result: &'a RawValue,
     }
-
-    if method == "runtime.tasks.list" {
-        let cached = TASK_LIST_ENCODING_CACHE.lock().unwrap().clone();
-        if let Some(cached) = cached.filter(|entry| same_json_result(&entry.result, &result)) {
-            return serde_json::to_vec(&WireResponse {
-                header: response,
-                result: &cached.compressed,
-            });
-        }
-    }
-    let raw = serde_json::value::to_raw_value(&result)?;
-    let compressed;
-    let result = if raw.get().len() > APP_IPC_COMPRESSION_THRESHOLD_BYTES {
-        compressed = compress_app_ipc_result(method, &raw, result)?;
-        compressed.as_ref()
-    } else {
-        raw.as_ref()
-    };
-    serde_json::to_vec(&WireResponse {
-        header: response,
-        result,
-    })
+    let request_id_size = header["id"].as_str().map_or(0, str::len);
+    let mut bytes = Vec::with_capacity(result.get().len() + request_id_size + 128);
+    serde_json::to_writer(&mut bytes, &WireResponse { header, result })?;
+    Ok(bytes)
 }
 
 // Task list projections usually emit objects in the same order. Compare those
@@ -144,35 +213,6 @@ fn same_json_result(left: &Value, right: &Value) -> bool {
         }
         _ => left == right,
     }
-}
-
-fn compress_app_ipc_result(
-    method: &str,
-    raw: &RawValue,
-    result: Value,
-) -> serde_json::Result<Arc<RawValue>> {
-    let cacheable =
-        method == "runtime.tasks.list" && raw.get().len() <= TASK_LIST_ENCODING_CACHE_MAX_BYTES;
-    let envelope = compressed_response(
-        "app IPC",
-        method,
-        raw.get().as_bytes(),
-        APP_IPC_MAX_ENCODED_BYTES,
-        "app_ipc",
-    );
-    let encoded: Arc<RawValue> = serde_json::value::to_raw_value(&envelope)?.into();
-
-    // Compare the current result before serializing it. Array ordering and all
-    // response values still participate in the comparison.
-    if cacheable && envelope.get("__runtimeRpcEncoding").is_some() {
-        let entry = Arc::new(TaskListEncoding {
-            result,
-            compressed: Arc::clone(&encoded),
-        });
-        let previous = TASK_LIST_ENCODING_CACHE.lock().unwrap().replace(entry);
-        drop(previous);
-    }
-    Ok(encoded)
 }
 
 fn compressed_response(
@@ -276,6 +316,60 @@ mod tests {
 
     use super::*;
 
+    fn decode_test_payload(encoded: &Value) -> Value {
+        let compressed = BASE64_STANDARD
+            .decode(encoded["payload"].as_str().expect("compressed payload"))
+            .expect("valid base64");
+        let mut decoder = GzDecoder::new(compressed.as_slice());
+        let mut raw = Vec::new();
+        decoder.read_to_end(&mut raw).expect("valid gzip");
+
+        serde_json::from_slice::<Value>(&raw).expect("valid JSON")
+    }
+
+    #[test]
+    fn task_inventory_reuses_unchanged_history_and_preserves_updated_results() {
+        let encoder = TaskListEncoder::default();
+        let projection = json!({
+            "success": true,
+            "workspaces": [{"tasks":[{"taskId":"one","runtimeHandle":{}},{"taskId":"two","runtimeHandle":{}}]}]
+        });
+        let history = Arc::new(json!([{"id":"event","text":"a".repeat(1024 * 1024)}]));
+        let fields = vec![(0, 0, Arc::clone(&history))];
+        let AppIpcRuntimeResult::Serialized(first) =
+            encoder.encode(projection.clone(), fields.clone()).unwrap()
+        else {
+            panic!("expected serialized inventory");
+        };
+        let cached = encoder.cached.lock().unwrap().clone().unwrap();
+        let AppIpcRuntimeResult::Serialized(repeated) =
+            encoder.encode(projection.clone(), fields).unwrap()
+        else {
+            panic!("expected cached inventory");
+        };
+        assert!(Arc::ptr_eq(&first, &repeated));
+        assert!(Arc::ptr_eq(
+            &cached,
+            encoder.cached.lock().unwrap().as_ref().unwrap()
+        ));
+
+        let changed = vec![(0, 1, history)];
+        let AppIpcRuntimeResult::Serialized(next) = encoder.encode(projection, changed).unwrap()
+        else {
+            panic!("expected updated inventory");
+        };
+        assert!(!Arc::ptr_eq(&first, &next));
+        let decoded = decode_test_payload(&serde_json::from_str(next.get()).unwrap());
+        assert!(decoded["workspaces"][0]["tasks"][0]["runtimeHandle"]
+            .get(CONNECTION_EVENT_SUBSCRIPTIONS)
+            .is_none());
+        assert_eq!(
+            decoded["workspaces"][0]["tasks"][1]["runtimeHandle"][CONNECTION_EVENT_SUBSCRIPTIONS]
+                [0]["id"],
+            "event"
+        );
+    }
+
     #[test]
     fn task_list_comparison_matches_json_equality_for_nested_order_changes() {
         let initial: Value =
@@ -329,17 +423,7 @@ mod tests {
         });
 
         let encoded = encode_runtime_rpc_response("runtime.tasks.transcript", response.clone());
-        let compressed = BASE64_STANDARD
-            .decode(encoded["payload"].as_str().expect("compressed payload"))
-            .expect("valid base64");
-        let mut decoder = GzDecoder::new(compressed.as_slice());
-        let mut raw = Vec::new();
-        decoder.read_to_end(&mut raw).expect("valid gzip");
-
-        assert_eq!(
-            serde_json::from_slice::<Value>(&raw).expect("valid JSON"),
-            response
-        );
+        assert_eq!(decode_test_payload(&encoded), response);
         assert_eq!(
             encoded["__runtimeRpcEncoding"],
             RUNTIME_RPC_COMPRESSED_ENCODING

@@ -488,12 +488,7 @@ export function createWorkbenchPaneSessionSource(
   let lastFrame = frame(readPresentedConversation)
   let lastExternal = external
   let lastState = state
-  let snapshot = createPaneSessionView(
-    lastFrame,
-    commands,
-    search,
-    attachmentCommands
-  )
+  let snapshot = createPaneSessionView(lastFrame, commands, search, attachmentCommands)
   let transcriptSnapshot = { messages: snapshot.messages, turns: snapshot.turns }
   const transcript: PaneTranscript = {
     getSnapshot: () => transcriptSnapshot,
@@ -506,7 +501,7 @@ export function createWorkbenchPaneSessionSource(
   }
   const differs = (previous: readonly unknown[] | undefined, next: readonly unknown[]) =>
     !previous || next.some((value, index) => !Object.is(value, previous[index]))
-  function liveTranscriptUpdate() {
+  function liveTranscriptCandidate() {
     const current = target()
     if (
       !current ||
@@ -531,15 +526,15 @@ export function createWorkbenchPaneSessionSource(
     const next = readPresentedConversation(current.address)
     const before = transcriptSnapshot.messages.at(-1)
     const after = next.messages.at(-1)
-    return (next.messages !== transcriptSnapshot.messages || next.turns !== transcriptSnapshot.turns) &&
+    return (next.messages !== transcriptSnapshot.messages ||
+      next.turns !== transcriptSnapshot.turns) &&
       before &&
       after &&
       before.id === after.id &&
       before.status === after.status &&
       Boolean(before.content) === Boolean(after.content) &&
       Boolean(before.blocks?.length) === Boolean(after.blocks?.length) &&
-      next.messages.length === transcriptSnapshot.messages.length &&
-      isTranscriptOnlyStreamingUpdate(transcriptSnapshot, next)
+      next.messages.length === transcriptSnapshot.messages.length
       ? next
       : null
   }
@@ -552,8 +547,12 @@ export function createWorkbenchPaneSessionSource(
     try {
       do {
         publishAgain = false
-        const streamingTranscript = separateTranscript && streaming ? liveTranscriptUpdate() : null
-        if (streamingTranscript) {
+        const streamingTranscript =
+          separateTranscript && streaming ? liveTranscriptCandidate() : null
+        if (
+          streamingTranscript &&
+          isTranscriptOnlyStreamingUpdate(transcriptSnapshot, streamingTranscript)
+        ) {
           transcriptSnapshot = streamingTranscript
           if (isActive()) diagnostics.updateMessages(streamingTranscript.messages)
           for (const listener of transcriptListeners) listener()
@@ -591,6 +590,8 @@ export function createWorkbenchPaneSessionSource(
           separateTranscript &&
           streaming &&
           transcriptChanged &&
+          // The same snapshot was already checked before building the pane frame.
+          (streamingTranscript?.messages !== messages || streamingTranscript.turns !== turns) &&
           isTranscriptOnlyStreamingUpdate(transcriptSnapshot, nextTranscript)
         if (transcriptChanged) {
           const tail = messages.at(-1)

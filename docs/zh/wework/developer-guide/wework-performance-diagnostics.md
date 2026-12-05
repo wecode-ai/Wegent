@@ -82,6 +82,8 @@ Cargo target 按组件和 worktree 隔离，编译缓存通过 sccache 共享。
 
 场景保留 156 个有历史记录的会话，并在真实 Codex 回合运行期间发出 48 次内置插件同步请求。每次都必须返回 `deferred`，这批请求的 Executor 进程 CPU 时间必须低于 125 毫秒。随后发出 12 次任务列表请求，并验证初始响应超过 1 MiB，覆盖本地 IPC 的 gzip 路径。12 次请求的 Executor 进程 CPU 时间必须低于 195 毫秒。结果分别写入 `executor-plugin-sync-performance.json` 和 `executor-task-list-performance.json`，同时记录 CPU 时间、耗时和每批请求的本地 Issue SQLite 语句数及虚拟机指令数。两个 SQLite 指标在这两条路径上均须为零。macOS CI 用同一构建产物分别运行 `--check` 和 `--check --executor-only`，因此 Renderer 门禁继续使用原有的轻量任务列表。
 
+任务列表每次重新计算可见任务、排序和当前状态。订阅事件历史不变时，本地 IPC 可复用压缩后的 JSON 响应。并发的终态历史读取仅在设备、会话、事项授权范围与执行终态一致时共享。
+
 ## Runtime 任务创建诊断
 
 前端会将任务创建关键阶段以 `[Wework] Runtime task create diagnostic` 前缀写入持久化日志，无需开启性能诊断。记录只包含阶段、任务/设备标识、模型标识、耗时和结果，不包含消息正文、凭据或模型连接配置。

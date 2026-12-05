@@ -448,6 +448,7 @@ impl PersistedRuntimeTask {
             recency_at,
             completed_at: None,
             runtime_handle: persisted_runtime_handle(&self.runtime_handle, &self.runtime),
+            task_list_connection_events: Default::default(),
             execution_state: None,
             gateway_binding: self.gateway_binding,
             execution_backend: self.execution_backend,

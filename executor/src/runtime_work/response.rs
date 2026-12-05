@@ -6,11 +6,12 @@ use std::{
     cmp::Reverse,
     fs,
     path::{Path, PathBuf},
+    sync::{Arc, Mutex, OnceLock, Weak},
 };
 
 mod task_workspace;
 mod workspaces;
-pub(crate) use workspaces::workspace_response;
+pub(crate) use workspaces::{workspace_response, workspace_response_with_events};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
@@ -94,6 +95,34 @@ pub(crate) struct ExecutionBackend {
     pub device: String,
 }
 
+pub(crate) const CONNECTION_EVENT_SUBSCRIPTIONS: &str = "connectionEventSubscriptions";
+
+#[derive(Debug, Clone, Default)]
+pub(crate) struct TaskListEventHistory {
+    shared: OnceLock<Arc<Mutex<Weak<Value>>>>,
+    projected: Option<Arc<Value>>,
+}
+
+impl TaskListEventHistory {
+    fn project(&self, history: &Value) -> Self {
+        // Only an in-flight response or a bounded wire cache owns the copy.
+        let mut shared = self.shared.get_or_init(Default::default).lock().unwrap();
+        let projected = shared.upgrade().unwrap_or_else(|| {
+            let value = Arc::new(history.clone());
+            *shared = Arc::downgrade(&value);
+            value
+        });
+        Self {
+            projected: Some(projected),
+            ..Self::default()
+        }
+    }
+
+    pub(super) fn take_projection(&mut self) -> Option<Arc<Value>> {
+        self.projected.take()
+    }
+}
+
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(default)]
 pub(crate) struct RuntimeTaskLink {
@@ -120,6 +149,8 @@ pub(crate) struct RuntimeTaskLink {
     pub recency_at: i64,
     pub completed_at: Option<i64>,
     pub runtime_handle: Value,
+    #[serde(skip)]
+    pub task_list_connection_events: TaskListEventHistory,
     #[serde(skip)]
     pub execution_state: Option<super::lifecycle::NativeExecutionState>,
     #[serde(skip)]
@@ -240,6 +271,7 @@ impl RuntimeTaskLink {
             updated_at: now,
             recency_at: now,
             completed_at: None,
+            task_list_connection_events: Default::default(),
             runtime_handle: json!({ "runtime": runtime }),
             execution_state: None,
             gateway_binding: None,
@@ -290,6 +322,7 @@ impl RuntimeTaskLink {
             updated_at: now,
             recency_at: now,
             completed_at: None,
+            task_list_connection_events: Default::default(),
             runtime_handle,
             execution_state: None,
             gateway_binding: None,
@@ -457,6 +490,10 @@ impl RuntimeTaskLink {
             preserve_execution_path: false,
             pinned: false,
             pinned_order: None,
+            task_list_connection_events: local_link
+                .as_ref()
+                .map(|link| link.task_list_connection_events.clone())
+                .unwrap_or_default(),
             runtime_handle: local_link
                 .map(|link| link.runtime_handle)
                 .unwrap_or_else(|| json!({})),
@@ -470,6 +507,21 @@ impl RuntimeTaskLink {
     }
 
     pub fn list_summary(&self) -> Self {
+        self.project_list_summary(false)
+    }
+
+    pub(super) fn task_list_summary(&self) -> Self {
+        self.project_list_summary(true)
+    }
+
+    fn project_list_summary(&self, share_connection_events: bool) -> Self {
+        let events = if share_connection_events {
+            self.runtime_handle
+                .get(CONNECTION_EVENT_SUBSCRIPTIONS)
+                .map(|value| self.task_list_connection_events.project(value))
+        } else {
+            None
+        };
         Self {
             snapshot_revision: self.snapshot_revision.clone(),
             local_task_id: self.local_task_id.clone(),
@@ -491,7 +543,11 @@ impl RuntimeTaskLink {
             updated_at: self.updated_at,
             recency_at: self.recency_at,
             completed_at: self.completed_at,
-            runtime_handle: Value::Object(runtime_handle_list_summary_map(&self.runtime_handle)),
+            runtime_handle: Value::Object(project_runtime_handle_list(
+                &self.runtime_handle,
+                events.is_some(),
+            )),
+            task_list_connection_events: events.unwrap_or_default(),
             execution_state: self.execution_state.clone(),
             gateway_binding: self.gateway_binding.clone(),
             execution_backend: self.execution_backend.clone(),
@@ -729,6 +785,7 @@ impl Default for RuntimeTaskLink {
             updated_at: now,
             recency_at: now,
             completed_at: None,
+            task_list_connection_events: Default::default(),
             runtime_handle: json!({}),
             execution_state: None,
             gateway_binding: None,
@@ -1154,12 +1211,23 @@ fn apply_runtime_handle_identity(
 }
 
 pub(crate) fn runtime_handle_list_summary_map(runtime_handle: &Value) -> Map<String, Value> {
+    project_runtime_handle_list(runtime_handle, false)
+}
+
+fn project_runtime_handle_list(
+    runtime_handle: &Value,
+    share_connection_events: bool,
+) -> Map<String, Value> {
     let mut summary: Map<String, Value> = runtime_handle
         .as_object()
         .map(|object| {
             object
                 .iter()
-                .filter(|(key, _)| !runtime_handle_list_payload_key(key))
+                .filter(|(key, _)| {
+                    !runtime_handle_list_payload_key(key)
+                        && (!share_connection_events
+                            || key.as_str() != CONNECTION_EVENT_SUBSCRIPTIONS)
+                })
                 .map(|(key, value)| (key.clone(), value.clone()))
                 .collect()
         })

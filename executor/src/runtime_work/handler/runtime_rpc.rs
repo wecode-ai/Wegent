@@ -241,6 +241,16 @@ impl RuntimeWorkHandler for RuntimeWorkRpcHandler {
         })
     }
 
+    fn handle_app_ipc_task_list(
+        &self,
+        payload: Value,
+    ) -> wegent_execution_contracts::ipc::BoxFuture<
+        '_,
+        Result<wegent_execution_contracts::ipc::AppIpcRuntimeResult, AppIpcError>,
+    > {
+        Box::pin(async move { self.list_tasks_for_app_ipc(&payload).await })
+    }
+
     fn handle_codex_app_server_rpc<'a>(
         &'a self,
         data: Value,
