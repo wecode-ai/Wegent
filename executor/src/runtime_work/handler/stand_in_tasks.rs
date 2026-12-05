@@ -83,7 +83,8 @@ impl RuntimeWorkRpcHandler {
         args: Value,
         caller_command: Option<&str>,
     ) -> Result<Value, AppIpcError> {
-        if let Some(actor) = self.local_task_link(&identity.task_id) {
+        let actor = self.stand_in_orchestration_task(&identity.task_id);
+        if let Some(actor) = actor.as_ref() {
             let origin = &actor.runtime_handle["origin"];
             if crate::task_runtime::personal_stand_in::supports_issue_role_delegation(origin)
                 && (!matches!(
@@ -268,11 +269,9 @@ impl RuntimeWorkRpcHandler {
                 "Only the primary stand-in can orchestrate tasks",
             ));
         }
-        let actor = self
-            .stand_in_orchestration_task(&identity.task_id)
-            .ok_or_else(|| {
-                AppIpcError::new("permission_denied", "Stand-in session is unavailable")
-            })?;
+        let actor = actor.ok_or_else(|| {
+            AppIpcError::new("permission_denied", "Stand-in session is unavailable")
+        })?;
         if actor.runtime_handle["executionRequest"]["user_id"].as_i64() != Some(identity.user)
             || actor.runtime_handle["origin"]["userId"] != identity.user
             || !matches!(
