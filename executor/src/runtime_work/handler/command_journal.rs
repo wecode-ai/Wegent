@@ -894,11 +894,17 @@ impl RuntimeWorkRpcHandler {
             return;
         }
         let operation = self.turn_queue_operation.clone().lock_owned().await;
-        if self
-            .active_local_executions
-            .lock()
-            .expect("active execution map poisoned")
-            .contains_key(&turn.local_task_id)
+        self.take_issue_grant_preparation(turn);
+        let owner = turn.reservation_owner();
+        let still_owns_reservation = self
+            .with_reservation_owner(&turn.local_task_id, owner, || ())
+            .is_some();
+        if (still_owns_reservation || owner.is_none())
+            && self
+                .active_local_executions
+                .lock()
+                .expect("active execution map poisoned")
+                .contains_key(&turn.local_task_id)
         {
             return;
         }
@@ -909,10 +915,9 @@ impl RuntimeWorkRpcHandler {
                     .lock()
                     .expect("command journal poisoned");
                 if let Some(command) = commands.get_mut(&key(&turn.local_task_id, &id)) {
-                    if command.turn.reservation_owner() == turn.reservation_owner() {
-                        if command.native.is_some() {
-                            return;
-                        }
+                    if command.turn.reservation_owner() == owner {
+                        // Restored bindings use generation zero until this attempt launches.
+                        // finish() preserves any binding already owned by a running generation.
                         let previous = command.clone();
                         command.finish(None, state).then_some(previous)
                     } else {
@@ -931,12 +936,8 @@ impl RuntimeWorkRpcHandler {
                 }
             }
         }
-        self.finish_owned_scheduled_turn_locked(
-            &turn.local_task_id,
-            turn.reservation_owner(),
-            operation,
-        )
-        .await;
+        self.finish_owned_scheduled_turn_locked(&turn.local_task_id, owner, operation)
+            .await;
     }
 }
 

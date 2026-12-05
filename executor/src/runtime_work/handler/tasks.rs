@@ -16,6 +16,7 @@ mod startup_recovery;
 pub(super) enum OwnerMessage {
     Direct,
     Interrupt,
+    AuthenticatedControl(i64),
 }
 
 enum MessageDispatch {
@@ -1185,7 +1186,20 @@ impl RuntimeWorkRpcHandler {
         &self,
         payload: Value,
     ) -> Result<Value, AppIpcError> {
-        self.send_message_with_task_gate(payload, false, true).await
+        self.send_message_with_task_gate(payload, None, true).await
+    }
+
+    pub(super) async fn send_control_continuation(
+        &self,
+        payload: Value,
+        user: i64,
+    ) -> Result<Value, AppIpcError> {
+        self.send_message_with_task_gate(
+            payload,
+            Some(OwnerMessage::AuthenticatedControl(user)),
+            false,
+        )
+        .await
     }
 
     pub(super) async fn send_stand_in_role_result(
@@ -1266,14 +1280,18 @@ impl RuntimeWorkRpcHandler {
                 .advance_personal_pipeline(&task, Some(&payload["expectedStage"]))
                 .await;
         }
-        self.send_message_with_task_gate(payload, owner_input, false)
-            .await
+        self.send_message_with_task_gate(
+            payload,
+            owner_input.then_some(OwnerMessage::Direct),
+            false,
+        )
+        .await
     }
 
     async fn send_message_with_task_gate(
         &self,
         payload: Value,
-        owner_input: bool,
+        owner_message: Option<OwnerMessage>,
         from_event: bool,
     ) -> Result<Value, AppIpcError> {
         let local_task_id = runtime_task_id(&payload)
@@ -1281,7 +1299,6 @@ impl RuntimeWorkRpcHandler {
         let prepared = self.prepare_question_reply(&payload).await?;
         let gate = self.task_send_gate(&self.canonical_local_task_id(&local_task_id));
         let _guard = gate.lock().await;
-        let owner_message = owner_input.then_some(OwnerMessage::Direct);
         self.send_message_with_activity_checks(
             payload,
             false,
@@ -2023,8 +2040,23 @@ impl RuntimeWorkRpcHandler {
             activity,
             direct_owner_input,
         )?;
+        let control_target_user = match &owner_message {
+            Some(OwnerMessage::AuthenticatedControl(user))
+                if link_for_send.is_some_and(|link| {
+                    super::stand_in_task_permissions::control_target_saved_permissions(
+                        link,
+                        *user,
+                        &self.device_id,
+                    )
+                }) =>
+            {
+                Some(*user)
+            }
+            _ => None,
+        };
         let permission_admission = StandInPermissionAdmission::Message {
             owner: owner_message,
+            control_target_user,
             reply: reply_input,
             role_attempt: role_retry_attempt.is_some(),
             role_result: activity

@@ -9,6 +9,7 @@ use wegent_protocol::chat_errors::error_info;
 
 const WORKTREE_PREPARATION_STOP_WAIT_ATTEMPTS: usize = 600;
 const WORKTREE_PREPARATION_STOP_WAIT_MS: u64 = 50;
+const ISSUE_ACCOUNT_GRANT_TIMEOUT: Duration = Duration::from_secs(120);
 
 #[derive(Clone, Eq, Hash, PartialEq)]
 pub(super) enum QueueRecord {
@@ -270,6 +271,7 @@ const USE_SAVED_STAND_IN_PERMISSIONS: &str = "useSavedStandInTaskPermissions";
 pub(super) enum StandInPermissionSource {
     SourcePolicy,
     SavedTask,
+    ControlSavedTask(i64),
     OwnerTurn,
 }
 
@@ -278,6 +280,10 @@ impl StandInPermissionSource {
         match request.extra.get(USE_SAVED_STAND_IN_PERMISSIONS) {
             Some(Value::Bool(true)) => Self::SavedTask,
             Some(Value::String(scope)) if scope == "owner-turn" => Self::OwnerTurn,
+            Some(Value::Object(scope)) => scope
+                .get("controlUserId")
+                .and_then(Value::as_i64)
+                .map_or(Self::SourcePolicy, Self::ControlSavedTask),
             _ => Self::SourcePolicy,
         }
     }
@@ -525,6 +531,7 @@ impl RuntimeWorkRpcHandler {
         let persisted = match permission_source {
             StandInPermissionSource::SourcePolicy => None,
             StandInPermissionSource::SavedTask => Some(Value::Bool(true)),
+            StandInPermissionSource::ControlSavedTask(user) => Some(json!({"controlUserId": user})),
             StandInPermissionSource::OwnerTurn => Some(json!("owner-turn")),
         };
         if let Some(persisted) = persisted {
@@ -1381,23 +1388,34 @@ impl RuntimeWorkRpcHandler {
     }
 
     pub(super) fn reserve_turn_preparation(&self, turn: &SpawnTurnRequest) {
-        if turn.platform_command.is_some()
-            || (!project_preparation::needs_preparation(turn)
-                && !turn.request.extra.contains_key(quota_recovery::MARKER))
-        {
+        if turn.platform_command.is_some() {
             return;
         }
-        self.store.update_task(&turn.local_task_id, |link| {
-            if turn.request.extra.contains_key(quota_recovery::MARKER) {
-                // Checking quota does not start the deferred native turn.
-                crate::runtime_work::lifecycle::queue_native_execution(link, 0, false);
-            } else {
-                link.running = true;
-                link.status = "active".to_owned();
-                link.thread_status = "active".to_owned();
-            }
-            link.updated_at = now_ms();
-        });
+        let quota = turn.request.extra.contains_key(quota_recovery::MARKER);
+        let setup = project_preparation::needs_preparation(turn) || quota;
+        let issue_grant_owner = (!turn.request.extra.contains_key("resource_event_keys")
+            && self.store.read_loaded_task(&turn.local_task_id, |link| {
+                super::stand_in_task_permissions::task_permissions(link).is_none()
+                    && self.owned_issue_origin(link).is_some()
+            }) == Some(true))
+        .then(|| turn.reservation_owner())
+        .flatten();
+        if !setup && issue_grant_owner.is_none() {
+            return;
+        }
+        if setup {
+            self.store.update_task(&turn.local_task_id, |link| {
+                if quota {
+                    // Checking quota does not start the deferred native turn.
+                    crate::runtime_work::lifecycle::queue_native_execution(link, 0, false);
+                } else {
+                    link.running = true;
+                    link.status = "active".to_owned();
+                    link.thread_status = "active".to_owned();
+                }
+                link.updated_at = now_ms();
+            });
+        }
         self.preparing_turns
             .lock()
             .expect("preparing turn map lock should not be poisoned")
@@ -1405,6 +1423,7 @@ impl RuntimeWorkRpcHandler {
                 turn.local_task_id.clone(),
                 PreparingTurn {
                     quota_recheck_key: quota_recovery::recheck_key(turn),
+                    issue_grant_owner,
                     owner_request: turn
                         .request
                         .extra
@@ -1570,7 +1589,13 @@ impl RuntimeWorkRpcHandler {
                     .get(&turn.local_task_id)
                     .is_some_and(|preparation| preparation.cancellation_requested)
                 {
-                    preparing.remove(&turn.local_task_id);
+                    if preparing
+                        .get(&turn.local_task_id)
+                        .is_some_and(|preparation| preparation.issue_grant_owner.is_none())
+                    {
+                        preparing.remove(&turn.local_task_id);
+                    }
+                    drop(preparing);
                     self.start_queued_turn(turn);
                     return Ok(());
                 }
@@ -1649,14 +1674,19 @@ impl RuntimeWorkRpcHandler {
                     "runtime restored turn waiting for startup permit",
                     &[("local_task_id", turn.local_task_id.clone())],
                 );
-                let permit = match Arc::clone(&handler.restore_startup_semaphore)
-                    .acquire_owned()
-                    .await
-                {
-                    Ok(permit) => permit,
-                    Err(_) => return,
+                let waits_for_issue = handler.issue_grant_preparation_cancelled(&turn).is_some();
+                let permit = tokio::select! {
+                    biased;
+                    _ = handler.wait_for_issue_grant_cancellation(&turn), if waits_for_issue => None,
+                    permit = Arc::clone(&handler.restore_startup_semaphore).acquire_owned() => permit.ok(),
                 };
-                handler.start_turn_with_restore_permit(turn, Some(permit));
+                if let Some(permit) = permit {
+                    handler.start_turn_with_restore_permit(turn, Some(permit));
+                } else if waits_for_issue {
+                    handler
+                        .finish_prepared_command(&turn, command_journal::CommandState::Cancelled)
+                        .await;
+                }
             });
             return;
         }
@@ -1800,6 +1830,15 @@ impl RuntimeWorkRpcHandler {
         turn: SpawnTurnRequest,
         restore_permit: Option<tokio::sync::OwnedSemaphorePermit>,
     ) {
+        if self.issue_grant_preparation_cancelled(&turn) == Some(true) {
+            let handler = self.clone();
+            tokio::spawn(async move {
+                handler
+                    .finish_prepared_command(&turn, command_journal::CommandState::Cancelled)
+                    .await;
+            });
+            return;
+        }
         if self.automatic_input_waits(&turn) {
             let handler = self.clone();
             tokio::spawn(async move {
@@ -1825,49 +1864,120 @@ impl RuntimeWorkRpcHandler {
         let account_role = (!turn.request.extra.contains_key("resource_event_keys"))
             .then(|| self.bound_issue_account_role(&turn.local_task_id))
             .flatten();
-        if let Some(role) = account_role {
+        if account_role.is_some() || self.issue_grant_preparation_cancelled(&turn).is_some() {
             let handler = self.clone();
             tokio::spawn(async move {
                 let mut restore_permit = restore_permit;
-                let Some(grant) = handler
-                    .wait_for_issue_account_grant(&turn, role, &mut restore_permit)
-                    .await
-                else {
-                    return;
+                let grant = if let Some(role) = account_role {
+                    tokio::select! {
+                        biased;
+                        _ = handler.wait_for_issue_grant_cancellation(&turn) => None,
+                        grant = handler.wait_for_issue_account_grant(&turn, role, &mut restore_permit) => grant,
+                    }
+                } else {
+                    Some(Ok(None))
                 };
-                match grant {
-                    Ok(grant) => {
-                        if handler
-                            .with_reservation_owner(
-                                &turn.local_task_id,
-                                turn.reservation_owner(),
-                                || (),
-                            )
-                            .is_some()
-                        {
-                            handler.start_authorized_turn_with_grant(turn, restore_permit, grant);
-                        }
-                    }
-                    Err(error) => {
-                        if handler
-                            .with_reservation_owner(
-                                &turn.local_task_id,
-                                turn.reservation_owner(),
-                                || handler.retain_failed_runtime_task(&turn.local_task_id, &error),
-                            )
-                            .is_none()
-                        {
-                            return;
-                        }
+                let task = turn.local_task_id.clone();
+                let owner = turn.reservation_owner();
+                let gate = handler.task_send_gate(&task);
+                let send = gate.lock().await;
+                // Cancel and replacement use the same task gate. Fence the
+                // unowned native-idle callback while no shell is registered.
+                let handing_off = grant.is_some()
+                    && handler
+                        .set_issue_reservation_handoff(&task, owner, true)
+                        .await;
+                let cancelled = handler.take_issue_grant_preparation(&turn);
+                let (state, failed_revision) = match grant
+                    .filter(|_| handing_off && cancelled == Some(false))
+                {
+                    Some(Ok(grant)) => {
+                        let launch = handler.prepare_authorized_launch(turn, restore_permit, grant);
                         handler
-                            .finish_prepared_command(&turn, command_journal::CommandState::Failed)
+                            .set_issue_reservation_handoff(&task, owner, false)
                             .await;
+                        drop(send);
+                        if let Some(launch) = launch {
+                            launch();
+                        }
+                        return;
                     }
+                    Some(Err(error)) => {
+                        let revision = handler
+                            .store
+                            .update_task(&turn.local_task_id, |link| {
+                                apply_local_task_failure(link, &error);
+                            })
+                            .and_then(|link| link.snapshot_revision);
+                        (command_journal::CommandState::Failed, revision)
+                    }
+                    None => (command_journal::CommandState::Cancelled, None),
+                };
+                drop(send);
+                drop(restore_permit);
+                handler.finish_prepared_command(&turn, state).await;
+                if let Some(revision) = failed_revision.as_deref() {
+                    handler.record_stand_in_completion_outbox_at_revision(
+                        &turn.local_task_id,
+                        "failed",
+                        Some(revision),
+                    );
                 }
             });
         } else {
-            self.start_authorized_turn_with_grant(turn, restore_permit, None);
+            if let Some(launch) = self.prepare_authorized_launch(turn, restore_permit, None) {
+                launch();
+            }
         }
+    }
+
+    fn issue_grant_preparation_cancelled(&self, turn: &SpawnTurnRequest) -> Option<bool> {
+        let owner = turn.reservation_owner()?;
+        self.preparing_turns
+            .lock()
+            .expect("preparation map poisoned")
+            .get(&turn.local_task_id)
+            .filter(|preparation| preparation.issue_grant_owner == Some(owner))
+            .map(|preparation| preparation.cancellation_requested)
+    }
+
+    async fn wait_for_issue_grant_cancellation(&self, turn: &SpawnTurnRequest) {
+        while self.issue_grant_preparation_cancelled(turn) == Some(false) {
+            sleep(Duration::from_millis(WORKTREE_PREPARATION_STOP_WAIT_MS)).await;
+        }
+    }
+
+    pub(super) fn take_issue_grant_preparation(&self, turn: &SpawnTurnRequest) -> Option<bool> {
+        let owner = turn.reservation_owner()?;
+        let mut preparing = self
+            .preparing_turns
+            .lock()
+            .expect("preparation map poisoned");
+        let pending = preparing.get_mut(&turn.local_task_id)?;
+        if pending.issue_grant_owner != Some(owner) {
+            return None;
+        }
+        let cancelled = pending.cancellation_requested;
+        if pending.quota_recheck_key.is_some() {
+            pending.issue_grant_owner = None;
+        } else {
+            preparing.remove(&turn.local_task_id);
+        }
+        Some(cancelled)
+    }
+
+    async fn set_issue_reservation_handoff(
+        &self,
+        task: &str,
+        owner: Option<ReservationOwner>,
+        handing_off: bool,
+    ) -> bool {
+        // Queue rollbacks must not erase changes to a reservation's handoff.
+        let _operation = self.turn_queue_operation.lock().await;
+        self.turn_scheduler
+            .lock()
+            .expect("turn scheduler poisoned")
+            .set_reservation_handoff(task, owner, handing_off)
     }
 
     async fn wait_for_issue_account_grant(
@@ -1879,9 +1989,22 @@ impl RuntimeWorkRpcHandler {
     {
         let mut role = role;
         let mut delay = Duration::from_secs(1);
+        let mut remaining = ISSUE_ACCOUNT_GRANT_TIMEOUT;
         let uses_restore_permit = restore_permit.is_some();
+        let timeout_error = || {
+            AppIpcError::new(
+                "cloud_unavailable",
+                "Timed out waiting for the Issue account grant",
+            )
+        };
         loop {
-            match self.read_issue_account_grant(role).await {
+            let started = tokio::time::Instant::now();
+            let result =
+                match tokio::time::timeout(remaining, self.read_issue_account_grant(role)).await {
+                    Ok(result) => result,
+                    Err(_) => return Some(Err(timeout_error())),
+                };
+            match result {
                 Ok(grant) => return Some(Ok(Some(grant))),
                 Err(error)
                     if !super::stand_in_role_delegation::retryable_role_dispatch(&error.code) =>
@@ -1891,15 +2014,37 @@ impl RuntimeWorkRpcHandler {
                 Err(_) => {}
             }
             drop(restore_permit.take());
-            sleep(delay).await;
+            sleep(delay.min(remaining.saturating_sub(started.elapsed()))).await;
+            remaining = remaining.saturating_sub(started.elapsed());
             self.with_reservation_owner(&turn.local_task_id, turn.reservation_owner(), || ())?;
+            if remaining.is_zero() {
+                return Some(Err(timeout_error()));
+            }
             if uses_restore_permit {
-                *restore_permit = Some(
-                    Arc::clone(&self.restore_startup_semaphore)
-                        .acquire_owned()
-                        .await
-                        .ok()?,
-                );
+                // Local restore throttling is independent of the remote grant deadline.
+                let permit = Arc::clone(&self.restore_startup_semaphore).acquire_owned();
+                tokio::pin!(permit);
+                let permit = loop {
+                    tokio::select! {
+                        result = &mut permit => break result,
+                        _ = sleep(Duration::from_secs(1)) => {
+                            self.with_reservation_owner(
+                                &turn.local_task_id,
+                                turn.reservation_owner(),
+                                || (),
+                            )?;
+                        }
+                    }
+                };
+                *restore_permit = match permit {
+                    Ok(permit) => Some(permit),
+                    Err(_) => {
+                        return Some(Err(AppIpcError::new(
+                            "runtime_unavailable",
+                            "Unable to acquire an Issue restore permit",
+                        )));
+                    }
+                };
                 self.with_reservation_owner(&turn.local_task_id, turn.reservation_owner(), || ())?;
             }
             let Some(current) = self.bound_issue_account_role(&turn.local_task_id) else {
@@ -1911,12 +2056,12 @@ impl RuntimeWorkRpcHandler {
         }
     }
 
-    fn start_authorized_turn_with_grant(
+    fn prepare_authorized_launch(
         &self,
         turn: SpawnTurnRequest,
         restore_permit: Option<tokio::sync::OwnedSemaphorePermit>,
         issue_grant: Option<super::stand_in_task_permissions::IssueAccountGrant>,
-    ) {
+    ) -> Option<impl FnOnce() + Send + '_> {
         let _lifecycle_guard = self
             .stand_in_lifecycle_gate
             .lock()
@@ -1925,9 +2070,7 @@ impl RuntimeWorkRpcHandler {
             Some(binding) => Some(self.prepare_delivery_shell(turn, binding)),
             None => self.prepare_session_shell(turn, restore_permit, issue_grant.as_ref()),
         };
-        if let Some(shell) = shell {
-            self.launch_shell_turn(shell);
-        }
+        shell.map(|shell| self.register_shell_turn(shell))
     }
 
     fn prepare_session_shell(
@@ -3013,11 +3156,26 @@ impl RuntimeWorkRpcHandler {
         release: ReservationRelease,
         operation: tokio::sync::OwnedMutexGuard<()>,
     ) {
-        let current = self
-            .turn_scheduler
-            .lock()
-            .expect("turn scheduler poisoned")
-            .reservation_owner(local_task_id);
+        let current = {
+            let scheduler = self.turn_scheduler.lock().expect("turn scheduler poisoned");
+            if matches!(release, ReservationRelease::TaskControl)
+                && scheduler.reservation_is_handing_off(local_task_id)
+            {
+                return;
+            }
+            scheduler.reservation_owner(local_task_id)
+        };
+        if matches!(release, ReservationRelease::TaskControl)
+            && current.is_some()
+            && self
+                .preparing_turns
+                .lock()
+                .expect("preparation map poisoned")
+                .get(local_task_id)
+                .is_some_and(|preparation| preparation.issue_grant_owner == current)
+        {
+            return;
+        }
         let already_released = match release {
             ReservationRelease::Owned(expected) if expected != current => {
                 if current.is_some() {
@@ -3625,6 +3783,101 @@ mod tests {
             "codex".to_owned(),
             ExecutionRequest::default(),
         )
+    }
+
+    #[tokio::test]
+    async fn cancelling_an_issue_grant_wait_keeps_a_successor_preparation_independent() {
+        let (handler, root) =
+            super::super::tests::isolated_runtime_work_handler("issue-grant-preparation-stop");
+        let mut link =
+            RuntimeTaskLink::new_pending("issue".into(), "/tmp/issue".into(), "Issue".into());
+        link.runtime_handle = json!({
+            "origin": {
+                "type": "issue_dispatch", "initiatedBy": "stand_in",
+                "publicConversation": true, "userId": 7, "deviceId": handler.device_id,
+            },
+            "executionRequest": {"user_id": 7},
+        });
+        handler.store.upsert_task(link);
+        let reserve = || {
+            let turn = handler
+                .turn_scheduler
+                .lock()
+                .unwrap()
+                .enqueue_forced(scheduled_turn("issue"));
+            handler.reserve_turn_preparation(&turn);
+            turn
+        };
+        let first = reserve();
+        assert_eq!(
+            handler.issue_grant_preparation_cancelled(&first),
+            Some(false)
+        );
+        let receipt = handler
+            .cancel_task(json!({"taskId": "issue"}))
+            .await
+            .unwrap();
+        assert_eq!(receipt["accepted"], true);
+        handler.wait_for_issue_grant_cancellation(&first).await;
+        assert_eq!(handler.take_issue_grant_preparation(&first), Some(true));
+
+        let replacement = reserve();
+        assert_eq!(handler.take_issue_grant_preparation(&first), None);
+        assert_eq!(
+            handler.issue_grant_preparation_cancelled(&replacement),
+            Some(false)
+        );
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn failed_restore_before_launch_releases_its_reservation() {
+        use command_journal::{self, CommandState};
+
+        let (handler, root) =
+            super::super::tests::isolated_runtime_work_handler("failed-restore-before-launch");
+        let mut turn = scheduled_turn("restored");
+        turn.request.extra.extend([
+            ("user_id".into(), json!(7)),
+            ("runtime_command_id".into(), json!("restored-command")),
+            ("runtime_command_input".into(), json!(["original input"])),
+        ]);
+        let turn = handler.turn_scheduler.lock().unwrap().enqueue_forced(turn);
+        handler
+            .persist_turn_queue(VecDeque::new(), None, std::slice::from_ref(&turn))
+            .await
+            .unwrap();
+        let key = command_journal::key("restored", "restored-command");
+        {
+            let mut journal = handler.command_journal.lock().unwrap();
+            let command = journal.get_mut(&key).unwrap();
+            command.native = Some((0, "original-thread".into(), "original-turn".into()));
+        }
+        assert!(
+            !handler
+                .set_issue_reservation_handoff("restored", None, true)
+                .await
+        );
+        assert!(
+            handler
+                .set_issue_reservation_handoff("restored", turn.reservation_owner(), true)
+                .await
+        );
+        handler.finish_scheduled_turn("restored").await;
+        assert_eq!(handler.get_runtime_capacity().await.unwrap()["active"], 1);
+
+        handler
+            .finish_prepared_command(&turn, CommandState::Failed)
+            .await;
+        assert_eq!(handler.get_runtime_capacity().await.unwrap()["active"], 0);
+        let state = read_runtime_turn_state(handler.turn_queue_path.as_ref()).unwrap();
+        let command = &state.commands[&key];
+        assert_eq!(command.state, CommandState::Failed);
+        assert_eq!(
+            command.native,
+            Some((0, "original-thread".into(), "original-turn".into()))
+        );
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[tokio::test]

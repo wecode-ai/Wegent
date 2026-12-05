@@ -241,8 +241,13 @@ impl RuntimeWorkHandler for RuntimeWorkRpcHandler {
                 return self.dispatch(read_method, payload).await;
             }
             if data["personalRuntimeControl"] == true {
-                self.dispatch_with_personal_control(&method, payload, true)
-                    .await
+                self.dispatch_with_personal_control(
+                    &method,
+                    payload,
+                    true,
+                    data["personalRuntimeContinuationUserId"].as_i64(),
+                )
+                .await
             } else {
                 self.dispatch(&method, payload).await
             }

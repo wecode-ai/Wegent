@@ -13,6 +13,7 @@ async fn check_replacement_is_not_cancelled(with_execution: bool) {
         PreparingTurn {
             owner_request: None,
             quota_recheck_key: None,
+            issue_grant_owner: None,
             cancellation_requested: false,
         },
     );
@@ -54,6 +55,7 @@ async fn check_replacement_is_not_cancelled(with_execution: bool) {
         PreparingTurn {
             owner_request: None,
             quota_recheck_key: None,
+            issue_grant_owner: None,
             cancellation_requested: false,
         },
     );

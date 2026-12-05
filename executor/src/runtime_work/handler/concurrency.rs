@@ -27,6 +27,7 @@ impl ReservationOwner {
 pub(super) struct RuntimeReservation {
     kind: RuntimeTaskKind,
     owner: ReservationOwner,
+    handing_off: bool,
 }
 
 impl From<RuntimeTaskKind> for RuntimeReservation {
@@ -34,6 +35,7 @@ impl From<RuntimeTaskKind> for RuntimeReservation {
         Self {
             kind,
             owner: ReservationOwner(crate::runtime_work::events::next_runtime_event_sequence()),
+            handing_off: false,
         }
     }
 }
@@ -308,6 +310,28 @@ impl RuntimeTurnScheduler {
         self.active_task_ids
             .get(task)
             .map(|reservation| reservation.owner)
+    }
+
+    pub(super) fn set_reservation_handoff(
+        &mut self,
+        task: &str,
+        owner: Option<ReservationOwner>,
+        handing_off: bool,
+    ) -> bool {
+        let Some(reservation) = self.active_task_ids.get_mut(task) else {
+            return false;
+        };
+        if Some(reservation.owner) != owner || reservation.handing_off == handing_off {
+            return false;
+        }
+        reservation.handing_off = handing_off;
+        true
+    }
+
+    pub(super) fn reservation_is_handing_off(&self, task: &str) -> bool {
+        self.active_task_ids
+            .get(task)
+            .is_some_and(|reservation| reservation.handing_off)
     }
 
     fn ready(&self, turn: &SpawnTurnRequest, now: i64) -> bool {

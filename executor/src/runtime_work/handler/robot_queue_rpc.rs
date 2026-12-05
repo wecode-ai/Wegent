@@ -8,7 +8,7 @@ use crate::runtime_work::util::infer_worktree_id;
 
 static LAST_RUNTIME_STATUS_OBSERVATION: AtomicU64 = AtomicU64::new(0);
 
-fn next_runtime_status_observation() -> i64 {
+pub(super) fn next_runtime_status_observation() -> i64 {
     let wall_clock = now_ms().max(1) as u64;
     let mut previous = LAST_RUNTIME_STATUS_OBSERVATION.load(Ordering::Relaxed);
     loop {
@@ -461,7 +461,11 @@ impl RuntimeWorkRpcHandler {
         self.project_runtime_link_status_at(link, next_runtime_status_observation());
     }
 
-    fn project_runtime_link_status_at(&self, link: &RuntimeTaskLink, observed_at_ms: i64) {
+    pub(super) fn project_runtime_link_status_at(
+        &self,
+        link: &RuntimeTaskLink,
+        observed_at_ms: i64,
+    ) {
         if let Some(status) = self.runtime_link_issue_execution_status(link) {
             self.project_bound_task_status(&link.local_task_id, status, observed_at_ms);
         }

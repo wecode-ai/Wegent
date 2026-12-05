@@ -694,6 +694,7 @@ struct ActiveLocalExecution {
 struct PreparingTurn {
     owner_request: Option<Value>,
     quota_recheck_key: Option<String>,
+    issue_grant_owner: Option<ReservationOwner>,
     cancellation_requested: bool,
 }
 
@@ -1490,7 +1491,7 @@ impl RuntimeWorkRpcHandler {
         method: &'a str,
         payload: Value,
     ) -> futures_util::future::BoxFuture<'a, Result<Value, AppIpcError>> {
-        self.dispatch_with_personal_control(method, payload, false)
+        self.dispatch_with_personal_control(method, payload, false, None)
     }
 
     fn dispatch_with_personal_control<'a>(
@@ -1498,8 +1499,11 @@ impl RuntimeWorkRpcHandler {
         method: &'a str,
         payload: Value,
         personal_control: bool,
+        continuation_user: Option<i64>,
     ) -> futures_util::future::BoxFuture<'a, Result<Value, AppIpcError>> {
-        dispatch::boxed_rpc(move || self.dispatch_inner(method, payload, personal_control))
+        dispatch::boxed_rpc(move || {
+            self.dispatch_inner(method, payload, personal_control, continuation_user)
+        })
     }
 
     async fn dispatch_inner(
@@ -1507,6 +1511,7 @@ impl RuntimeWorkRpcHandler {
         method: &str,
         payload: Value,
         personal_control: bool,
+        continuation_user: Option<i64>,
     ) -> Result<Value, AppIpcError> {
         if method.starts_with("runtime.codex.plugin.")
             || method.starts_with("runtime.codex.marketplace.")
@@ -1545,9 +1550,13 @@ impl RuntimeWorkRpcHandler {
                     self.create_personal_control_task(compiled).await
                 })
             }
-            "runtime.tasks.send" if personal_control => {
-                dispatch::boxed_rpc(|| self.send_message(payload))
-            }
+            "runtime.tasks.send" if personal_control => dispatch::boxed_rpc(|| async {
+                if let Some(user) = continuation_user {
+                    self.send_control_continuation(payload, user).await
+                } else {
+                    self.send_message(payload).await
+                }
+            }),
             _ => self.dispatch_method(method, payload),
         }
         .await;

@@ -140,7 +140,10 @@ impl RuntimeWorkRpcHandler {
 
     /// Allocate the generation and cancellation channel before calling the Shell binding.
     /// The same guard commits the journal and wakes the queue for every delivery protocol.
-    pub(super) fn launch_shell_turn(&self, shell: PreparedShell<'_>) {
+    pub(super) fn register_shell_turn(
+        &self,
+        shell: PreparedShell<'_>,
+    ) -> impl FnOnce() + Send + '_ {
         let PreparedShell {
             session,
             journal_session,
@@ -152,7 +155,8 @@ impl RuntimeWorkRpcHandler {
         let (cancel_tx, cancel_rx) = oneshot::channel();
         let (stopped_tx, stopped_rx) = oneshot::channel();
         let platform_task = platform_task.map(|task| (journal_session.clone(), task));
-        let generation =
+        let observed_at = super::robot_queue_rpc::next_runtime_status_observation();
+        let (generation, link) =
             self.register_execution(session.to_owned(), cancel_tx, stopped_rx, platform_task);
         let guard = Arc::new(ScheduledTurnGuard::new(
             self.clone(),
@@ -162,11 +166,18 @@ impl RuntimeWorkRpcHandler {
             reservation_owner,
         ));
         let run = prepare(generation, cancel_rx, guard.clone());
-        tokio::spawn(async move {
-            let _stopped = StoppedTurnGuard::new(stopped_tx);
-            run.await;
-            drop(guard);
-        });
+        move || {
+            // SQLite projection runs after admission releases its locks. Its
+            // observation was reserved while this generation was registered.
+            if let Some(link) = link {
+                self.project_runtime_link_status_at(&link, observed_at);
+            }
+            tokio::spawn(async move {
+                let _stopped = StoppedTurnGuard::new(stopped_tx);
+                run.await;
+                drop(guard);
+            });
+        }
     }
 
     pub(super) fn start_local_task_execution(
@@ -175,7 +186,11 @@ impl RuntimeWorkRpcHandler {
         cancel: oneshot::Sender<()>,
         stopped: oneshot::Receiver<()>,
     ) -> u64 {
-        self.register_execution(local_task_id, cancel, stopped, None)
+        let (generation, link) = self.register_execution(local_task_id, cancel, stopped, None);
+        if let Some(link) = link {
+            self.project_runtime_link_status_now(&link);
+        }
+        generation
     }
 
     fn register_execution(
@@ -187,7 +202,7 @@ impl RuntimeWorkRpcHandler {
             String,
             Arc<dyn wegent_execution_contracts::ipc::PlatformTurn>,
         )>,
-    ) -> u64 {
+    ) -> (u64, Option<RuntimeTaskLink>) {
         let execution_id = self.next_execution_id.fetch_add(1, Ordering::Relaxed);
         let control = ActiveLocalExecution {
             platform_task,
@@ -208,7 +223,7 @@ impl RuntimeWorkRpcHandler {
         {
             let _ = previous.cancel.send(());
         }
-        self.store.update_task(&local_task_id, |link| {
+        let link = self.store.update_task(&local_task_id, |link| {
             crate::runtime_work::lifecycle::begin_native_request(link);
             apply_local_execution_state(link, true, None);
             let started_at = now_ms().max(link.updated_at.max(link.recency_at).saturating_add(1));
@@ -216,10 +231,7 @@ impl RuntimeWorkRpcHandler {
             link.recency_at = started_at;
             link.completed_at = None;
         });
-        if let Some(link) = self.local_task_link(&local_task_id) {
-            self.project_runtime_link_status_now(&link);
-        }
-        execution_id
+        (execution_id, link)
     }
 
     pub(super) fn finish_local_task_execution(

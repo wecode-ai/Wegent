@@ -28,6 +28,7 @@ pub(super) enum StandInPermissionAdmission {
     },
     Message {
         owner: Option<OwnerMessage>,
+        control_target_user: Option<i64>,
         reply: bool,
         role_attempt: bool,
         role_result: bool,
@@ -55,6 +56,7 @@ impl StandInPermissionAdmission {
             }
             Self::Message {
                 owner,
+                control_target_user,
                 reply,
                 role_attempt,
                 role_result,
@@ -62,10 +64,24 @@ impl StandInPermissionAdmission {
                 Some(OwnerMessage::Direct | OwnerMessage::Interrupt) if !reply => OwnerTurn,
                 Some(OwnerMessage::Direct) => SavedTask,
                 _ if role_attempt || role_result => SavedTask,
+                _ if direct && !turn.request.extra.contains_key("resource_event_keys") => {
+                    control_target_user
+                        .map_or(SourcePolicy, StandInPermissionSource::ControlSavedTask)
+                }
                 _ => SourcePolicy,
             },
         }
     }
+}
+
+pub(super) fn control_target_saved_permissions(
+    link: &RuntimeTaskLink,
+    user: i64,
+    device: &str,
+) -> bool {
+    link.status != "archived"
+        && super::stand_in_role_delegation::owned_role_task(link, user, device)
+        && task_permissions(link).is_some()
 }
 
 pub(super) struct IssueAccountGrant {
@@ -202,6 +218,13 @@ impl RuntimeWorkRpcHandler {
                 .store
                 .read_task(&turn.local_task_id, |link| {
                     let origin = &link.runtime_handle["origin"];
+                    let use_saved_stand_in_permissions = use_saved_stand_in_permissions
+                        && match permission_source {
+                            StandInPermissionSource::ControlSavedTask(user) => {
+                                control_target_saved_permissions(link, user, &self.device_id)
+                            }
+                            _ => true,
+                        };
                     let issue = !resource_event_turn
                         && super::super::conversation_sessions::is_stand_in_issue_origin(origin);
                     let saved = (issue || use_saved_stand_in_permissions)
@@ -213,6 +236,10 @@ impl RuntimeWorkRpcHandler {
                     (
                         saved,
                         use_saved_stand_in_permissions
+                            && !matches!(
+                                permission_source,
+                                StandInPermissionSource::ControlSavedTask(_)
+                            )
                             && super::super::util::runtime_origin(&link.runtime_handle)
                                 .is_some_and(super::super::util::private_stand_in_chat),
                         issue,
@@ -237,10 +264,8 @@ impl RuntimeWorkRpcHandler {
                         )
                     }),
                 }
-            } else if use_saved_stand_in_permissions {
-                saved
             } else {
-                None
+                saved
             };
             (permissions, private)
         };
@@ -643,6 +668,47 @@ impl RuntimeWorkRpcHandler {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn authenticated_control_preserves_only_the_targets_saved_permissions() {
+        let root = tempfile::tempdir().unwrap();
+        let mut handler = RuntimeWorkRpcHandler::new("mac", "unused");
+        handler.store = RuntimeWorkStore::new(root.path().join("runtime.json"));
+        let mut link =
+            RuntimeTaskLink::new_pending("task".into(), "/tmp/task".into(), "Task".into());
+        let origin = json!({
+            "type":"stand_in_identity","initiatedBy":"stand_in_identity",
+            "deviceId":"mac","userId":7
+        });
+        link.runtime_handle = json!({"origin": origin, "executionRequest": {"user_id": 7}});
+        assert!(!control_target_saved_permissions(&link, 7, "mac"));
+        link.runtime_handle[TASK_PERMISSIONS] =
+            json!({"permissionMode":"workspace-write","commandApproval":"ai"});
+        assert!(control_target_saved_permissions(&link, 7, "mac"));
+        assert!(!control_target_saved_permissions(&link, 8, "mac"));
+        assert!(!control_target_saved_permissions(&link, 7, "other-device"));
+        handler.store.upsert_task(link);
+
+        let mut request = ExecutionRequest::default();
+        request.extra.insert("origin".into(), origin);
+        let mut turn = SpawnTurnRequest::new("task".into(), "codex".into(), request);
+        for (user, expected_permission) in
+            [(7, Some(StandInPermissionMode::WorkspaceWrite)), (8, None)]
+        {
+            turn.request.extra.insert(
+                "useSavedStandInTaskPermissions".into(),
+                json!({"controlUserId": user}),
+            );
+            handler.apply_stand_in_turn_permissions(&mut turn, None);
+            assert_eq!(
+                turn.request
+                    .stand_in_task_permissions
+                    .map(|grant| grant.permission_mode),
+                expected_permission
+            );
+            assert!(!turn.request.owner_stand_in_chat);
+        }
+    }
 
     #[test]
     fn account_assistant_permissions_resolve_by_role_and_preserve_explicit_read_only() {
