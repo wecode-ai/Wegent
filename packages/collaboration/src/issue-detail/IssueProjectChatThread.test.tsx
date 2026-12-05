@@ -341,6 +341,60 @@ describe("shared Issue threads", () => {
     },
   );
 
+  it("renders a linked public execution summary only in the dedicated Issue comment", () => {
+    const summary = "Both discussion threads were answered.";
+    const execution: ProjectChatMessage = {
+      ...message,
+      content: "Compatibility execution text",
+      metadata: { public_execution_reply: summary },
+    };
+    const publicComment: ProjectChatMessage = {
+      ...message,
+      messageId: "published-summary",
+      sequenceNumber: 2,
+      content: summary,
+      metadata: {
+        execution_dispatch: "comment_only",
+        collaboration_execution_activity_id: execution.messageId,
+      },
+    };
+    const distinctComment: ProjectChatMessage = {
+      ...publicComment,
+      messageId: "distinct-comment",
+      sequenceNumber: 3,
+      content: "Additional context in the same Issue.",
+    };
+    const threads = groupIssueTimelineThreads([
+      execution,
+      publicComment,
+      distinctComment,
+    ]);
+    act(() =>
+      root.render(
+        <>
+          {threads.map((thread) => (
+            <IssueProjectChatThread
+              key={thread.root.messageId}
+              thread={thread}
+              canComment={false}
+              send={vi.fn()}
+              translate={translate}
+              executions={[]}
+            />
+          ))}
+        </>,
+      ),
+    );
+
+    expect(container.textContent?.split(summary)).toHaveLength(2);
+    expect(
+      container.querySelector('[data-message-id="published-summary"]')
+        ?.textContent,
+    ).toContain(summary);
+    expect(container.textContent).toContain(distinctComment.content);
+    expect(container.textContent).not.toContain(execution.content);
+  });
+
   it("renders Markdown, bot avatar, reply row and distinct execution event status", () => {
     act(() =>
       root.render(

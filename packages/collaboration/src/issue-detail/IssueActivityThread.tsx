@@ -6,6 +6,7 @@ import {
 import type { HTMLAttributes, ReactNode } from "react";
 import type { ProjectChatMessage } from "@wegent/chat-core";
 import { IssueActivityCard } from "./IssueActivityPresentation";
+import { publicExecutionReplyText } from "./activityDisplayBody";
 
 export interface IssueActivityThreadModel<T> {
   root: T;
@@ -94,13 +95,20 @@ export function groupIssueTimelineThreads(
       }
       const root = movedActivities.get(message.rootMessageId ?? "");
       const parent = movedActivities.get(message.replyToMessageId ?? "");
+      const publicReply = publicExecutionReplyText(message);
       const mirrored =
         startsByActivity.has(message.messageId) ||
-        publishedResults.get(message.messageId)?.has(message.content);
+        publishedResults
+          .get(message.messageId)
+          ?.has(publicReply ?? message.content);
       if (!root && !parent && !mirrored) return message;
       return {
         ...message,
         content: mirrored ? "" : message.content,
+        metadata:
+          mirrored && publicReply !== undefined
+            ? { ...message.metadata, public_execution_reply: "" }
+            : message.metadata,
         rootMessageId: root ?? message.rootMessageId,
         replyToMessageId: parent ?? message.replyToMessageId,
       };

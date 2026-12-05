@@ -26,7 +26,7 @@ import { useState } from "react";
 import type { CollaborationTranslate } from "../i18n";
 import { Button as ControlButton } from "../markdown/Button";
 import { activityClassNames as cn } from "./activityClassNames";
-import { activityDisplayBody } from "./activityDisplayBody";
+import { publicExecutionReplyText } from "./activityDisplayBody";
 import {
   backendTaskExecution,
   resolveMessageRunStatus,
@@ -282,14 +282,7 @@ export function IssueChatMessage({
     "data-message-id": message.messageId,
     "data-flash": flash ? "true" : undefined,
   };
-  const text = activityDisplayBody(
-    message.sender.type === "agent" &&
-      message.status === "completed" &&
-      typeof message.metadata.public_execution_reply === "string"
-      ? message.metadata.public_execution_reply
-      : message.content,
-    "",
-  );
+  const text = publicExecutionReplyText(message) ?? message.content;
   const externalProgress = typeof message.metadata.externalProgress === "string"
     ? message.metadata.externalProgress
     : null;
