@@ -3035,6 +3035,11 @@ async function configureDesktopRuntime(): Promise<void> {
       systemSleep.handleExecutorEvent(event, payload)
       trayNativeStatus?.handleExecutorEvent(event)
     },
+    onExecutorRestarted: () => {
+      desktopHostEvents.publish('executor.restarted', {
+        pid: desktopRuntime?.diagnostics().executorPid ?? null,
+      })
+    },
     hostPipe: new HostPipeServer(
       createElectronCapabilityRouter(
         () => mainWindow,
