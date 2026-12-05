@@ -16,7 +16,9 @@ from pymilvus.client.types import LoadState
 from pymilvus.exceptions import MilvusException
 from pymilvus.grpc_gen import common_pb2, milvus_pb2
 
+from knowledge_engine.storage.cleanup_timeout import cleanup_rpc_deadline
 from knowledge_engine.storage.milvus_backend import MilvusBackend
+from knowledge_engine.storage.milvus_document_cleanup import delete_document_rows
 
 
 @pytest.fixture
@@ -29,7 +31,10 @@ def cleanup_client() -> Iterator[MagicMock]:
     stub.GetLoadState.return_value = milvus_pb2.GetLoadStateResponse(
         state=LoadState.Loaded
     )
-    client.has_collection.side_effect = lambda name: not name.endswith("__parents")
+    client.has_collection.side_effect = lambda name, **kwargs: not name.endswith(
+        "__parents"
+    )
+    client.delete.return_value = {"delete_count": 0}
     client.describe_collection.return_value = {
         "fields": [{"name": "embedding", "params": {"dim": 1024}}]
     }
@@ -61,7 +66,7 @@ def make_backend() -> MilvusBackend:
 
 
 @pytest.mark.parametrize("initially_loaded", [False, True])
-def test_cleanup_loads_before_query_and_delete(
+def test_cleanup_loads_before_direct_delete(
     cleanup_client: MagicMock, initially_loaded: bool
 ) -> None:
     """A collection that exists but is not yet loaded must still be cleaned."""
@@ -76,14 +81,6 @@ def test_cleanup_loads_before_query_and_delete(
         operations.append("loaded")
         loaded = True
 
-    def query(**kwargs: Any) -> list[dict[str, Any]]:
-        operations.append("query")
-        if not loaded:
-            raise MilvusException(101, "collection not loaded")
-        assert 'doc_ref == "doc_123"' in kwargs["filter"]
-        assert 'knowledge_id == "kb_1"' in kwargs["filter"]
-        return list(rows)
-
     def delete(**kwargs: Any) -> dict[str, int]:
         operations.append("delete")
         if not loaded:
@@ -94,7 +91,6 @@ def test_cleanup_loads_before_query_and_delete(
         return {"delete_count": 1}
 
     cleanup_client.load_collection.side_effect = load_collection
-    cleanup_client.query.side_effect = query
     cleanup_client.delete.side_effect = delete
 
     result = make_backend().delete_document("kb_1", "doc_123")
@@ -102,7 +98,8 @@ def test_cleanup_loads_before_query_and_delete(
     assert result["status"] == "deleted"
     assert result["deleted_chunks"] == 1
     assert rows == []
-    assert operations == ["loaded", "query", "delete"]
+    assert operations == ["loaded", "delete"]
+    cleanup_client.query.assert_not_called()
 
 
 def test_cleanup_without_collection_does_not_create_or_load(
@@ -121,6 +118,95 @@ def test_cleanup_without_collection_does_not_create_or_load(
     cleanup_client.load_collection.assert_not_called()
     cleanup_client.query.assert_not_called()
     cleanup_client.delete.assert_not_called()
+
+
+def test_cleanup_resumes_after_partial_primary_key_deletion(
+    cleanup_client: MagicMock,
+) -> None:
+    """Only the target document is removed, including after a partial attempt."""
+    condition = 'knowledge_id == "kb_1" and doc_ref == "doc_123"'
+    target_ids = {f"chunk_{i}": None for i in range(10002)}
+    data = {condition: target_ids, 'doc_ref == "other"': {"other_chunk": None}}
+    size_error = MilvusException(65535, "Broker: Message size too large")
+    unavailable = MilvusException(1, "temporarily unavailable")
+    blocked = True
+    acknowledged = []
+
+    def query(*, filter: str, limit: int, **kwargs: Any) -> list[dict[str, str]]:
+        assert kwargs["consistency_level"] == "Strong"
+        return [{"id": key} for key in list(data[filter])[:limit]]
+
+    def delete(
+        *, filter: str | None = None, ids: list[str] | None = None, **kwargs: Any
+    ) -> dict[str, int]:
+        if filter is not None:
+            assert filter == condition
+            raise size_error
+        assert ids is not None and len(ids) <= 10000
+        if blocked and acknowledged:
+            raise unavailable
+        for key in ids:
+            del target_ids[key]
+        acknowledged.append(len(ids))
+        return {"delete_count": len(ids)}
+
+    cleanup_client.query.side_effect = query
+    cleanup_client.delete.side_effect = delete
+    cleanup_client.describe_collection.return_value = {
+        "fields": [{"name": "id", "is_primary": True}]
+    }
+
+    with pytest.raises(MilvusException) as caught:
+        make_backend().delete_document("kb_1", "doc_123")
+
+    assert caught.value is unavailable
+    assert len(target_ids) == 2
+
+    blocked = False
+    assert make_backend().delete_document("kb_1", "doc_123")["deleted_chunks"] == 2
+    assert acknowledged == [10000, 2]
+    assert data == {condition: {}, 'doc_ref == "other"': {"other_chunk": None}}
+
+
+def test_cleanup_consumes_each_query_page_within_the_byte_budget(
+    cleanup_client: MagicMock,
+) -> None:
+    condition = 'knowledge_id == "kb_1" and doc_ref == "doc_123"'
+    remaining = {"chunk_1": None, "chunk_2": None, "chunk_3": None}
+    queried_counts = []
+    deleted_batches = []
+    cleanup_client.describe_collection.return_value = {
+        "fields": [{"name": "id", "is_primary": True}]
+    }
+
+    def query(**kwargs: Any) -> list[dict[str, str]]:
+        queried_counts.append(len(remaining))
+        return [{"id": key} for key in remaining]
+
+    def delete(**kwargs: Any) -> dict[str, int]:
+        if "filter" in kwargs:
+            raise MilvusException(65535, "Broker: Message size too large")
+        ids = kwargs["ids"]
+        deleted_batches.append(ids)
+        for key in ids:
+            del remaining[key]
+        return {"delete_count": len(ids)}
+
+    cleanup_client.query.side_effect = query
+    cleanup_client.delete.side_effect = delete
+
+    assert (
+        delete_document_rows(
+            cleanup_client,
+            "test_kb_kb_1",
+            condition,
+            byte_budget=46,
+            load_collection=False,
+        )
+        == 3
+    )
+    assert deleted_batches == [["chunk_1", "chunk_2"], ["chunk_3"]]
+    assert queried_counts == [3, 0]
 
 
 @pytest.mark.parametrize(
@@ -152,6 +238,54 @@ def test_cleanup_delete_failure_is_not_hidden(cleanup_client: MagicMock) -> None
 
     assert caught.value is error
     cleanup_client.load_collection.assert_called_once()
+    cleanup_client.query.assert_not_called()
+
+
+def test_fallback_stops_after_cleanup_deadline(
+    cleanup_client: MagicMock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    now = 10.0
+    monkeypatch.setattr(
+        "knowledge_engine.storage.cleanup_timeout.time.monotonic", lambda: now
+    )
+    cleanup_client.describe_collection.return_value = {
+        "fields": [{"name": "id", "is_primary": True}]
+    }
+    cleanup_client.query.return_value = [{"id": "chunk_1"}]
+
+    def delete(**kwargs: Any) -> dict[str, int]:
+        nonlocal now
+        if "filter" in kwargs:
+            raise MilvusException(65535, "Broker: Message size too large")
+        assert kwargs["timeout"] == 1.0
+        now += 1.0
+        return {"delete_count": 1}
+
+    cleanup_client.delete.side_effect = delete
+
+    with cleanup_rpc_deadline(1.0), pytest.raises(TimeoutError):
+        make_backend().delete_document("kb_1", "doc_123")
+
+    cleanup_client.query.assert_called_once()
+    assert cleanup_client.delete.call_count == 2
+
+
+def test_fallback_rejects_primary_key_unsafe_for_sdk_expression(
+    cleanup_client: MagicMock,
+) -> None:
+    cleanup_client.describe_collection.return_value = {
+        "fields": [{"name": "id", "is_primary": True}]
+    }
+    cleanup_client.query.return_value = [{"id": "escaped'key"}]
+    cleanup_client.delete.side_effect = MilvusException(
+        65535, "Broker: Message size too large"
+    )
+
+    with pytest.raises(ValueError, match="cannot be safely passed"):
+        make_backend().delete_document("kb_1", "doc_123")
+
+    # No primary-key delete may be sent with an expression the SDK cannot encode.
+    cleanup_client.delete.assert_called_once()
     assert cleanup_client.has_collection.call_count == 1
 
 
@@ -206,7 +340,7 @@ def test_cleanup_waits_for_index_then_cleans_once(
         "test_kb_kb_1", timeout=20.0
     )
     assert 0 < stub.LoadCollection.call_args.kwargs["timeout"] < 5
-    assert cleanup_client.query.call_count == 1
+    cleanup_client.query.assert_not_called()
     assert [
         c.kwargs["collection_name"] for c in cleanup_client.delete.call_args_list
     ] == ["test_kb_kb_1", "test_kb_kb_1__parents"]
