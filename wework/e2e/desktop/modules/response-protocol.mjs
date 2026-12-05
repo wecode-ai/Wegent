@@ -75,7 +75,7 @@ function createSse(events) {
 // Script only the model: task-result delivery and its history read stay native.
 function delegatedTaskResultEvents(
   body,
-  { includeExecutionMetadata = true, matchCompletedTurn = false } = {}
+  { includeExecutionMetadata = true, matchCompletedTurn = false, onCompletedHistoryRead } = {}
 ) {
   const latestUser = (Array.isArray(body.input) ? body.input : [])
     .filter(item => item.role === 'user')
@@ -114,7 +114,10 @@ function delegatedTaskResultEvents(
     .map(item => (typeof item.content === 'string' ? item.content : JSON.stringify(item.content)))
     .filter(Boolean)
     .at(-1)
-  if (status === 'done') assert.ok(answer, 'A completed task must provide its actual result')
+  if (status === 'done') {
+    assert.ok(answer, 'A completed task must provide its actual result')
+    onCompletedHistoryRead?.(taskId)
+  }
   const outcome = answer ?? '本次执行未产出回答。'
   return [
     assistantMessage(
