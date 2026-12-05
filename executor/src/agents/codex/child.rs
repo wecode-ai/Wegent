@@ -14,6 +14,22 @@ use super::signal_codex_app_server_child;
 use crate::file_lease::FileLease;
 use crate::server::codex_model_catalog::ProcessCatalog;
 
+#[cfg(any(windows, test))]
+#[path = "child/reaper_registry.rs"]
+mod reaper_registry;
+
+#[cfg(windows)]
+fn reaper_registry() -> &'static reaper_registry::ReaperRegistry {
+    static REGISTRY: std::sync::OnceLock<reaper_registry::ReaperRegistry> =
+        std::sync::OnceLock::new();
+    REGISTRY.get_or_init(Default::default)
+}
+
+#[cfg(windows)]
+pub(super) fn confirm_pending_reaps() -> Result<(), String> {
+    reaper_registry().wait(Duration::from_secs(5))
+}
+
 /// Keeps a Home's authentication ownership until its native process exits,
 /// including when startup or a running turn is cancelled by dropping its future.
 pub(super) struct CodexAppServerChild {
@@ -21,6 +37,10 @@ pub(super) struct CodexAppServerChild {
     tree: ProcessTreeGuard,
     auth_lease: Option<FileLease>,
     catalog: Option<ProcessCatalog>,
+    #[cfg(windows)]
+    completion: Option<reaper_registry::ReapCompletion<'static>>,
+    #[cfg(all(test, windows))]
+    reaper_gate: Option<ReaperGate>,
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     exit: super::process_exit::ExitProgress,
 }
@@ -30,27 +50,73 @@ impl CodexAppServerChild {
         command: &mut Command,
         auth_lease: Option<FileLease>,
     ) -> std::io::Result<Self> {
+        Self::spawn_in_registry(
+            command,
+            auth_lease,
+            #[cfg(windows)]
+            reaper_registry(),
+        )
+        .await
+    }
+
+    async fn spawn_in_registry(
+        command: &mut Command,
+        auth_lease: Option<FileLease>,
+        #[cfg(windows)] registry: &'static reaper_registry::ReaperRegistry,
+    ) -> std::io::Result<Self> {
         let mut tree = ProcessTreeGuard::prepare_child(command)?;
-        let mut child = command.spawn()?;
-        if let Err(error) = tree.attach_child(&child) {
+        #[cfg(windows)]
+        let mut completion = registry.register()?;
+        let child = match command.spawn() {
+            Ok(child) => child,
+            Err(error) => {
+                #[cfg(windows)]
+                completion.confirm();
+                return Err(error);
+            }
+        };
+        let attached = tree.attach_child(&child);
+        let mut child = Self::with_tree(
+            child,
+            auth_lease,
+            tree,
+            #[cfg(windows)]
+            completion,
+        );
+        if let Err(error) = attached {
             // Assignment failed before the child could start any work.
             let _ = child.kill().await;
             return Err(error);
         }
-        Ok(Self::with_tree(child, auth_lease, tree))
+        Ok(child)
     }
 
     #[cfg(test)]
     pub(super) fn new(child: Child, auth_lease: Option<FileLease>) -> Self {
-        Self::with_tree(child, auth_lease, ProcessTreeGuard::new(None))
+        Self::with_tree(
+            child,
+            auth_lease,
+            ProcessTreeGuard::new(None),
+            #[cfg(windows)]
+            reaper_registry().register().unwrap(),
+        )
     }
 
-    fn with_tree(child: Child, auth_lease: Option<FileLease>, tree: ProcessTreeGuard) -> Self {
+    fn with_tree(
+        child: Child,
+        auth_lease: Option<FileLease>,
+        tree: ProcessTreeGuard,
+        #[cfg(windows)] completion: reaper_registry::ReapCompletion<'static>,
+    ) -> Self {
         Self {
             child: Some(child),
             tree,
             auth_lease,
             catalog: None,
+            #[cfg(windows)]
+            completion: Some(completion),
+            #[cfg(all(test, windows))]
+            reaper_gate: None,
             #[cfg(any(target_os = "linux", target_os = "macos"))]
             exit: Default::default(),
         }
@@ -60,11 +126,34 @@ impl CodexAppServerChild {
         self.catalog = catalog;
     }
 
+    #[cfg(all(test, windows))]
+    pub(super) fn pause_reaper_before_confirmation(
+        &mut self,
+    ) -> (std::sync::mpsc::Receiver<()>, std::sync::mpsc::Sender<()>) {
+        let (entered, observer) = std::sync::mpsc::channel();
+        let (release, proceed) = std::sync::mpsc::channel();
+        self.reaper_gate = Some(ReaperGate {
+            entered,
+            proceed: Mutex::new(proceed),
+        });
+        (observer, release)
+    }
+
     pub(super) async fn kill(&mut self) -> std::io::Result<()> {
         #[cfg(windows)]
         self.tree.terminate_and_wait().await?;
         signal_codex_app_server_child(self);
-        self.wait().await.map(|_| ())
+        self.wait().await?;
+        #[cfg(windows)]
+        self.confirm_exit();
+        Ok(())
+    }
+
+    #[cfg(windows)]
+    fn confirm_exit(&mut self) {
+        if let Some(mut completion) = self.completion.take() {
+            completion.confirm();
+        }
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -114,6 +203,18 @@ impl Drop for CodexAppServerChild {
         if self.child.is_none() {
             return;
         }
+        #[cfg(windows)]
+        if !self.tree.requires_exit_wait()
+            && matches!(self.child.as_mut().unwrap().try_wait(), Ok(Some(_)))
+        {
+            self.confirm_exit();
+            return;
+        }
+        #[cfg(windows)]
+        let completion = self
+            .completion
+            .take()
+            .expect("A live Windows Codex child retains its exit confirmation");
         self.tree.terminate();
         signal_codex_app_server_child(self);
         let Some(mut child) = self.child.take() else {
@@ -125,10 +226,11 @@ impl Drop for CodexAppServerChild {
         if self.exit.try_reap(&mut child) {
             return;
         }
-        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+        #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
         if matches!(child.try_wait(), Ok(Some(_))) {
             return;
         }
+        #[cfg(not(windows))]
         if lease.is_none() && catalog.is_none() {
             return;
         }
@@ -136,18 +238,31 @@ impl Drop for CodexAppServerChild {
             child,
             _auth_lease: lease,
             _catalog: catalog,
+            #[cfg(windows)]
+            tree: std::mem::replace(&mut self.tree, ProcessTreeGuard::new(None)),
             #[cfg(any(target_os = "linux", target_os = "macos"))]
             exit: std::mem::take(&mut self.exit),
+            #[cfg(all(test, windows))]
+            reaper_gate: self.reaper_gate.take(),
+            #[cfg(windows)]
+            completion,
         })));
         let worker = Arc::clone(&cleanup);
         // A separate reaper remains valid while the Tokio runtime is shutting
         // down. Normal awaited teardown has already reaped the child above.
-        if std::thread::Builder::new()
+        if let Err(error) = std::thread::Builder::new()
             .name("codex-auth-reaper".to_owned())
             .spawn(move || reap(worker))
-            .is_err()
         {
-            reap(cleanup);
+            #[cfg(windows)]
+            if let Some(resources) = cleanup.lock().unwrap().take() {
+                retain_unconfirmed_reap(resources, "codex process reaper startup failed", error);
+            }
+            #[cfg(not(windows))]
+            {
+                let _ = error;
+                reap(cleanup);
+            }
         }
     }
 }
@@ -156,16 +271,38 @@ struct ReapResources {
     child: Child,
     _auth_lease: Option<FileLease>,
     _catalog: Option<ProcessCatalog>,
+    #[cfg(windows)]
+    tree: ProcessTreeGuard,
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     exit: super::process_exit::ExitProgress,
+    #[cfg(all(test, windows))]
+    reaper_gate: Option<ReaperGate>,
+    #[cfg(windows)]
+    completion: reaper_registry::ReapCompletion<'static>,
 }
 
 type ReapState = Arc<Mutex<Option<ReapResources>>>;
+
+#[cfg(all(test, windows))]
+struct ReaperGate {
+    entered: std::sync::mpsc::Sender<()>,
+    proceed: Mutex<std::sync::mpsc::Receiver<()>>,
+}
 
 fn reap(state: ReapState) {
     let Some(mut resources) = state.lock().unwrap().take() else {
         return;
     };
+    #[cfg(all(test, windows))]
+    if let Some(gate) = resources.reaper_gate.take() {
+        let _ = gate.entered.send(());
+        let _ = gate.proceed.into_inner().unwrap().recv();
+    }
+    #[cfg(windows)]
+    if let Err(error) = resources.tree.terminate_and_wait_blocking() {
+        retain_unconfirmed_reap(resources, "codex process job exit wait failed", error);
+        return;
+    }
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     while !resources.exit.try_reap(&mut resources.child) {
         std::thread::sleep(Duration::from_millis(10));
@@ -174,6 +311,58 @@ fn reap(state: ReapState) {
     while !matches!(resources.child.try_wait(), Ok(Some(_))) {
         std::thread::sleep(Duration::from_millis(10));
     }
+    #[cfg(windows)]
+    resources.completion.confirm();
+}
+
+#[cfg(windows)]
+fn retain_unconfirmed_reap(mut resources: ReapResources, event: &str, error: std::io::Error) {
+    wegent_runtime_logging::log_executor_event(event, &[("error", error.to_string())]);
+    // Missing exit proof must not release Home ownership or the process catalog.
+    resources.completion.fail();
+    // Closing the Job still requests cleanup without treating it as exit proof.
+    drop(std::mem::replace(
+        &mut resources.tree,
+        ProcessTreeGuard::new(None),
+    ));
+    std::mem::forget(resources);
+}
+
+#[cfg(all(test, windows))]
+fn failed_reap_test_registry() -> &'static reaper_registry::ReaperRegistry {
+    static REGISTRY: std::sync::OnceLock<reaper_registry::ReaperRegistry> =
+        std::sync::OnceLock::new();
+    REGISTRY.get_or_init(Default::default)
+}
+
+#[cfg(all(test, windows))]
+impl CodexAppServerChild {
+    pub(super) async fn spawn_for_failed_reap_test(
+        command: &mut Command,
+        auth_lease: Option<FileLease>,
+    ) -> std::io::Result<Self> {
+        Self::spawn_in_registry(command, auth_lease, failed_reap_test_registry()).await
+    }
+
+    pub(super) fn retain_failed_reap_for_test(mut self) {
+        let resources = ReapResources {
+            child: self.child.take().unwrap(),
+            tree: std::mem::replace(&mut self.tree, ProcessTreeGuard::new(None)),
+            _auth_lease: self.auth_lease.take(),
+            _catalog: self.catalog.take(),
+            reaper_gate: self.reaper_gate.take(),
+            completion: self.completion.take().unwrap(),
+        };
+        retain_unconfirmed_reap(
+            resources,
+            "codex process cleanup failure fixture",
+            std::io::Error::other("injected cleanup failure"),
+        );
+        assert!(failed_reap_test_registry()
+            .wait(Duration::ZERO)
+            .unwrap_err()
+            .contains("Could not confirm"));
+    }
 }
 
 #[cfg(test)]
@@ -181,6 +370,46 @@ impl From<Child> for CodexAppServerChild {
     fn from(child: Child) -> Self {
         Self::new(child, None)
     }
+}
+
+#[cfg(all(test, windows))]
+pub(super) async fn assert_live_child_requires_exit_confirmation() {
+    static LIVE: std::sync::OnceLock<reaper_registry::ReaperRegistry> = std::sync::OnceLock::new();
+    static FAILED: std::sync::OnceLock<reaper_registry::ReaperRegistry> =
+        std::sync::OnceLock::new();
+    let live = LIVE.get_or_init(Default::default);
+    let mut command = Command::new("ping");
+    command
+        .args(["-n", "30", "127.0.0.1"])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    let mut child = CodexAppServerChild::spawn_in_registry(&mut command, None, live)
+        .await
+        .unwrap();
+    assert!(child.try_wait().unwrap().is_none());
+    assert!(live.wait(Duration::ZERO).unwrap_err().contains("Timed out"));
+    tokio::time::timeout(Duration::from_secs(5), child.kill())
+        .await
+        .expect("The live Windows child must confirm full native exit")
+        .unwrap();
+    live.wait(Duration::ZERO).unwrap();
+    drop(child);
+    live.wait(Duration::ZERO).unwrap();
+    assert!(
+        CodexAppServerChild::spawn_in_registry(&mut command, None, live)
+            .await
+            .is_err()
+    );
+
+    let failed = FAILED.get_or_init(Default::default);
+    let mut command = Command::new("wegent-codex-fixture-that-does-not-exist.exe");
+    assert!(
+        CodexAppServerChild::spawn_in_registry(&mut command, None, failed)
+            .await
+            .is_err()
+    );
+    failed.wait(Duration::ZERO).unwrap();
 }
 
 #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]

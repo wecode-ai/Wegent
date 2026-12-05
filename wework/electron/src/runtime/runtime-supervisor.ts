@@ -105,7 +105,13 @@ export class RuntimeSupervisor extends EventEmitter<RuntimeSupervisorEvents> {
     }
     this.child = null
     this.setState('stopped')
-    await this.log?.flush()
+    await this.log?.flush().catch(error => {
+      console.error('[runtime] Failed to flush logs after confirmed shutdown', {
+        name: this.options.name,
+        errorType: error instanceof Error ? error.name : typeof error,
+        errorCode: (error as NodeJS.ErrnoException | undefined)?.code,
+      })
+    })
   }
 
   private async spawnAndProbe(): Promise<ChildProcessWithoutNullStreams> {
@@ -203,7 +209,7 @@ export class RuntimeSupervisor extends EventEmitter<RuntimeSupervisorEvents> {
     if (this.stableTimer) clearTimeout(this.stableTimer)
     this.stableTimer = null
     const expected = this.stopping
-    this.emit('exit', code, signal, expected)
+    if (child.pid !== undefined) this.emit('exit', code, signal, expected)
     void this.writeLog(
       'supervisor',
       `exited code=${code ?? 'null'} signal=${signal ?? 'null'} expected=${expected}`

@@ -18,18 +18,24 @@ export function createDesktopScenario({ workspacePath }) {
   let resetAt = 0
   let holdQuota = false
   let usageHold
+  let quotaEpisode
   let restartDesktopApp
   let cloud
   let prediction
   const model = createCloudConfigModelService({
-    readUsage: async () => {
+    readUsage: async response => {
+      const episode = quotaEpisode
       const held = usageHold
       if (held) {
         held.requests += 1
         await held.wait
       }
-      if (holdQuota && Date.now() >= resetAt * 1000) {
-        resetAt = Math.floor(Date.now() / 1000) + 5
+      if (holdQuota) {
+        resetAt = Math.max(resetAt, Math.floor(Date.now() / 1000) + 5)
+      }
+      if (episode) {
+        const returnedResetAt = resetAt * 1000
+        response.once('finish', () => episode.add(returnedResetAt))
       }
       console.info('[desktop-e2e] quota usage snapshot', { at: Date.now(), resetAt, holdQuota })
       return {
@@ -96,12 +102,14 @@ export function createDesktopScenario({ workspacePath }) {
       ) => {
         const marker = `WEWORK_QUOTA_${taskId}`
         let expectedResetAt = 0
+        const usageResetAts = new Set()
         const plan = model.plan(marker, [
           {
             usageLimit: () => {
               holdQuota = holdUntilRestored
               resetAt = Math.floor(Date.now() / 1000) + delaySeconds
               expectedResetAt = resetAt
+              quotaEpisode = usageResetAts
               console.info('[desktop-e2e] initial quota limit', {
                 taskId,
                 at: Date.now(),
@@ -153,11 +161,25 @@ export function createDesktopScenario({ workspacePath }) {
           RECOVERY_TIMEOUT_MS
         )
         const { resumeAt } = waiting.runtimeHandle.quotaWait
-        assert.equal(
-          resumeAt,
-          expectedResetAt * 1000,
-          `The first queued quota deadline for ${taskId} differs from its initial limit response`
-        )
+        if (holdUntilRestored) {
+          assert.notEqual(
+            usageResetAts.size,
+            0,
+            'The quota episode returned no fresh usage response'
+          )
+          assert.equal(
+            usageResetAts.has(resumeAt),
+            true,
+            `The first queued quota deadline for ${taskId} differs from its fresh usage responses`
+          )
+        } else {
+          assert.equal(
+            resumeAt,
+            expectedResetAt * 1000,
+            `The first queued quota deadline for ${taskId} differs from its initial limit response`
+          )
+        }
+        if (quotaEpisode === usageResetAts) quotaEpisode = undefined
         assert.equal(plan.count, 1, 'The limited request was retried before reset')
         return {
           created,

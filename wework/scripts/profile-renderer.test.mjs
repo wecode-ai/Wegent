@@ -1,9 +1,16 @@
 // @vitest-environment node
 import { runInNewContext } from 'node:vm'
+import { createHash } from 'node:crypto'
+import { mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { expect, test } from 'vitest'
 import { formatRendererThreadTiming, installTurnUpdateProbe } from './profile-renderer.mjs'
 import { concurrentPercent, parseCpuCounters, peakTenSecondCpu } from './profile-renderer-cpu.mjs'
-import { readRendererCatalogActivity } from './renderer-profile-diagnostics.mjs'
+import {
+  archiveRendererAssets,
+  readRendererCatalogActivity,
+} from './renderer-profile-diagnostics.mjs'
 
 test('exports only allowlisted renderer trace timing and preserves missing thread duration', () => {
   const primary = { pid: 10, tid: 2 }
@@ -93,6 +100,176 @@ test('exports only allowlisted renderer trace timing and preserves missing threa
   })
 })
 
+test('retains timer causes across setup without exporting private frame or stack fields', () => {
+  const origin = 'http://127.0.0.1:4100'
+  const thread = { pid: 10, tid: 2 }
+  const frame = (url, lineNumber = 12, columnNumber = 34) => ({
+    url,
+    lineNumber,
+    columnNumber,
+    functionName: 'private-function',
+    scriptId: 'private-script',
+  })
+  const safe = frame(`${origin}/wework/app/assets/Workload-A1b2C3d4.js?token=private-token`)
+  const foreign = frame('https://private-external.test/wework/app/assets/Workload-A1b2C3d4.js')
+  const install = (timerId, browserFrame, stackTrace = []) => ({
+    ...thread,
+    name: 'TimerInstall',
+    ph: 'I',
+    ts: 10,
+    args: {
+      data: {
+        timerId,
+        frame: browserFrame,
+        timeout: 58,
+        singleShot: false,
+        stackTrace,
+        authorization: 'private-authorization',
+      },
+    },
+  })
+  const fire = (timerId, browserFrame, ts = 120) => ({
+    ...thread,
+    name: 'TimerFire',
+    ph: 'X',
+    ts,
+    dur: 3,
+    tdur: 2,
+    tts: 40,
+    args: { data: { timerId, frame: browserFrame, request: 'private-request' } },
+  })
+  const trace = {
+    traceEvents: [
+      install(7, 'private-frame-one', [foreign, safe]),
+      install(7, 'private-frame-two', [
+        frame(safe.url, 0, 34),
+        frame(safe.url, 12, 0),
+        frame(safe.url, 1, 1),
+      ]),
+      install(99, 'private-unfired-frame', [safe]),
+      { ...thread, ph: 'I', name: 'wework-profile:idle-start', ts: 100 },
+      fire(7, 'private-frame-one'),
+      fire(7, 'private-frame-two', 125),
+      { ...fire(7, 'private-frame-one'), dur: -1 },
+      fire('private-timer', 'private-frame-one'),
+      {
+        ...thread,
+        name: 'Layout',
+        ph: 'X',
+        ts: 130,
+        dur: 2,
+        args: {
+          beginData: {
+            stackTrace: [
+              foreign,
+              frame(`${origin}/wework/app/assets/private-without-hash.js`),
+              frame('http://127.0.0.1:4101/wework/app/assets/Workload-A1b2C3d4.js'),
+              safe,
+            ],
+            nodeName: 'private-node',
+          },
+        },
+      },
+      {
+        ...thread,
+        name: 'UpdateLayoutTree',
+        ph: 'X',
+        ts: 135,
+        dur: 2,
+        args: {
+          data: {
+            stackTrace: [...Array(8).fill(foreign), safe],
+          },
+        },
+      },
+      { ...thread, ph: 'I', name: 'wework-profile:idle-end', ts: 200 },
+      fire(7, 'private-frame-one', 250),
+      {
+        ...thread,
+        name: 'TimerRemove',
+        ph: 'I',
+        ts: 300,
+        args: { data: { timerId: 7, frame: 'private-frame-one' } },
+      },
+    ],
+  }
+  const result = formatRendererThreadTiming(trace, [10], undefined, origin)
+  const timers = result.traceEvents.filter(event => event.name.startsWith('Timer'))
+  expect(timers).toHaveLength(5)
+  expect(timers[0]).toEqual({
+    ...thread,
+    name: 'TimerInstall',
+    ph: 'I',
+    ts: 10,
+    timerId: 7,
+    frameIndex: 1,
+    timeout: 58,
+    singleShot: false,
+    bundle: 'Workload-A1b2C3d4.js',
+    initiatorLineNumber: 11,
+    initiatorColumnNumber: 33,
+  })
+  expect(timers[1]).toMatchObject({
+    frameIndex: 2,
+    bundle: 'Workload-A1b2C3d4.js',
+    initiatorLineNumber: 0,
+    initiatorColumnNumber: 0,
+  })
+  expect(timers[2]).toMatchObject({ name: 'TimerFire', ts: 120, frameIndex: 1, tdur: 2, tts: 40 })
+  expect(timers[3]).toMatchObject({ name: 'TimerFire', ts: 125, frameIndex: 2 })
+  expect(timers[4]).toMatchObject({ name: 'TimerRemove', ts: 300, frameIndex: 1 })
+  expect(result.traceEvents.find(event => event.name === 'Layout')).toMatchObject({
+    bundle: 'Workload-A1b2C3d4.js',
+    initiatorLineNumber: 11,
+    initiatorColumnNumber: 33,
+  })
+  expect(result.traceEvents.find(event => event.name === 'UpdateLayoutTree')).not.toHaveProperty(
+    'bundle'
+  )
+  expect(JSON.stringify(result)).not.toMatch(
+    /private-|authorization|https?:|functionName|scriptId|stackTrace/
+  )
+})
+
+test('bounds timer frame correlation without accepting non-finite metadata or missing fire timing', () => {
+  const traceEvents = [
+    { name: 'wework-profile:idle-start', ph: 'I', pid: 10, tid: 2, ts: 100 },
+    { name: 'wework-profile:idle-end', ph: 'I', pid: 10, tid: 2, ts: 200 },
+  ]
+  for (let index = 0; index < 65; index++) {
+    const common = {
+      pid: 10,
+      tid: 2,
+      args: {
+        data: {
+          timerId: index,
+          frame: `private-frame-${index}`,
+          timeout: Infinity,
+          singleShot: 'private-value',
+        },
+      },
+    }
+    traceEvents.push({ ...common, name: 'TimerInstall', ph: 'I', ts: 10 })
+    traceEvents.push({ ...common, name: 'TimerFire', ph: 'X', ts: 120, dur: 1 })
+  }
+  traceEvents.push({
+    pid: 10,
+    tid: 2,
+    name: 'TimerFire',
+    ph: 'X',
+    ts: 130,
+    args: { data: { timerId: 99 } },
+  })
+  const result = formatRendererThreadTiming({ traceEvents }, [10])
+  const installs = result.traceEvents.filter(event => event.name === 'TimerInstall')
+  expect(installs).toHaveLength(65)
+  expect(installs[63].frameIndex).toBe(64)
+  expect(installs[64].frameIndex).toBeNull()
+  expect(installs.every(event => !('timeout' in event) && !('singleShot' in event))).toBe(true)
+  expect(result.traceEvents.filter(event => event.name === 'TimerFire')).toHaveLength(65)
+  expect(JSON.stringify(result)).not.toContain('private-')
+})
+
 test('retains CPU counters and only packaged renderer asset locations', () => {
   const origin = 'http://127.0.0.1:4100'
   const frame = (url, functionName = 'private-dynamic-name') => ({
@@ -157,6 +334,101 @@ test('retains CPU counters and only packaged renderer asset locations', () => {
   })
   expect(JSON.stringify(result)).not.toContain('private')
   expect(JSON.stringify(result)).not.toContain('127.0.0.1')
+})
+
+test('archives only sampled regular build assets with matching hashes and existing maps', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'renderer-assets-'))
+  try {
+    const resources = join(root, 'WeWork.app/Contents/Resources')
+    const userDataDirectory = join(root, 'isolated-user-data')
+    const digest = 'a'.repeat(64)
+    const parent = join(userDataDirectory, 'managed-components/packaged/weworkCorePlugins')
+    const component = join(parent, '.content-build')
+    const assets = join(component, 'wework-app/web/assets')
+    await mkdir(resources, { recursive: true })
+    await mkdir(assets, { recursive: true })
+    await symlink(component, join(parent, digest), 'dir')
+    await writeFile(
+      join(resources, 'components.json'),
+      JSON.stringify({
+        components: { weworkCorePlugins: { archive: { sha256: digest } } },
+      })
+    )
+    const javascript = 'export const trustedBuild = true\n'
+    const map = '{"version":3,"sources":["app.ts"],"mappings":""}'
+    await writeFile(join(assets, 'main-A1b2C3d4.js'), javascript)
+    await writeFile(join(assets, 'main-A1b2C3d4.js.map'), map)
+    await writeFile(join(assets, 'secondary-A1b2C3d4.js'), javascript)
+    await writeFile(join(assets, '.env'), 'private-environment')
+    const privateFile = join(root, 'private.js')
+    await writeFile(privateFile, 'private-user-script')
+    await symlink(privateFile, join(assets, 'linked-A1b2C3d4.js'))
+    const names = [
+      'main-A1b2C3d4.js',
+      'main-A1b2C3d4.js',
+      'linked-A1b2C3d4.js',
+      'missing-A1b2C3d4.js',
+      'secondary-A1b2C3d4.js',
+      '../private.js',
+    ]
+    const directory = join(root, 'diagnostics')
+    const result = await archiveRendererAssets(
+      {
+        cpuProfile: { nodes: names.map(asset => ({ callFrame: { asset } })) },
+        traceEvents: [{ bundle: 'main-A1b2C3d4.js' }],
+      },
+      {
+        appBinary: join(root, 'WeWork.app/Contents/MacOS/WeWork'),
+        userDataDirectory,
+        directory,
+      }
+    )
+    const archived = join(directory, 'renderer-assets')
+    const manifest = JSON.parse(await readFile(join(archived, 'manifest.json'), 'utf8'))
+    expect(manifest).toEqual({
+      schemaVersion: 1,
+      complete: false,
+      files: [javascript, map, javascript].map((content, index) => ({
+        name:
+          index === 2
+            ? 'assets/secondary-A1b2C3d4.js'
+            : 'assets/main-A1b2C3d4.js' + (index ? '.map' : ''),
+        bytes: Buffer.byteLength(content),
+        sha256: createHash('sha256').update(content).digest('hex'),
+      })),
+      unavailable: [
+        { name: 'assets/linked-A1b2C3d4.js', reason: 'not_regular_file' },
+        { name: 'assets/missing-A1b2C3d4.js', reason: 'not_found' },
+      ],
+    })
+    expect(result).toMatchObject({
+      complete: false,
+      files: 3,
+      bytes: Buffer.byteLength(javascript + map + javascript),
+    })
+    expect(await readdir(join(archived, 'assets'))).toEqual([
+      'main-A1b2C3d4.js',
+      'main-A1b2C3d4.js.map',
+      'secondary-A1b2C3d4.js',
+    ])
+    expect(await readFile(join(archived, 'assets/main-A1b2C3d4.js'), 'utf8')).toBe(javascript)
+    expect(JSON.stringify(manifest)).not.toContain(root)
+    expect(JSON.stringify(manifest)).not.toContain('private')
+    await rm(assets, { recursive: true })
+    await symlink(root, assets, 'dir')
+    await expect(
+      archiveRendererAssets(
+        {},
+        {
+          appBinary: join(root, 'WeWork.app/Contents/MacOS/WeWork'),
+          userDataDirectory,
+          directory,
+        }
+      )
+    ).rejects.toThrow()
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
 })
 
 test('reads E2E counters without scanning retained marks or importing renderer helpers', () => {

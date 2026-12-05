@@ -1,7 +1,6 @@
-import {
-  assistantDefinitionName,
-  type PersonalAssistantAccount,
-  type PersonalAssistantStopIntent,
+import type {
+  PersonalAssistantAccount,
+  PersonalAssistantStopIntent,
 } from '@/api/personalAssistantAccount'
 import { ApiError } from '@/api/http'
 import type { PersonalStandInSettings } from '@/api/personalStandIn'
@@ -12,13 +11,6 @@ import type {
 } from '@/api/standIn'
 import { LOCAL_USER } from '@/api/local/localSession'
 import type { WorkbenchServices } from '@/features/workbench/workbenchServices'
-import { isCloudDevice, isRemoteDevice, isRemoteTaskDevice } from '@/lib/device-capabilities'
-import {
-  findWorkbenchDevice,
-  getWorkbenchDeviceIds,
-  isLocalWorkbenchDeviceAlias,
-} from '@/lib/workbench-device'
-import type { DeviceInfo } from '@/types/api'
 import {
   migrateStandIn,
   StandInMigrationError,
@@ -30,7 +22,7 @@ import {
   activateStandInBinding,
   cancelStandInActivation,
   completeStandInActivation,
-  getStandInAccountStopIntent,
+  confirmStoppedProfile,
   hasSavedStandIn,
   localStopGeneration,
   sameTarget,
@@ -38,87 +30,19 @@ import {
   type InstanceObservation,
 } from './standInLocalInstanceSource'
 import { availableStandInDevices } from './standInDevices'
+import * as accountProfile from './standInAccountProfileObservation'
+import * as readDiagnostics from './standInReadDiagnostics'
+import {
+  configuredPrimaryStandInDevice,
+  createStandInDeviceCatalog,
+  normalizeStandInBindingTarget,
+  resolveIndexedPrimaryStandInDevice,
+  standInSelectionScope,
+  updatePrimaryStandInDevice,
+} from './standInAccountDevices'
 
 const accountAccessDeniedOrMissing = (cause: unknown) =>
   cause instanceof ApiError && [401, 403, 404].includes(cause.status)
-
-export const isLocalDesktopDeviceId = (deviceId: string) =>
-  isLocalWorkbenchDeviceAlias(deviceId) || deviceId.trim().startsWith('electron-')
-
-export const normalizeStandInBindingTarget = (
-  target: StandInBindingTarget,
-  localDeviceId: string,
-  devices: DeviceInfo[] = []
-): StandInBindingTarget =>
-  !localDeviceId ||
-  target.deviceId === localDeviceId ||
-  (target.userId !== LOCAL_USER.id &&
-    (!isLocalDesktopDeviceId(target.deviceId) ||
-      Boolean(findWorkbenchDevice(devices, target.deviceId))))
-    ? target
-    : { ...target, deviceId: localDeviceId }
-
-export function resolveReachableStandInDevice(
-  candidate: string | undefined,
-  localDeviceId: string,
-  devices: DeviceInfo[]
-): string | undefined {
-  const trimmed = candidate?.trim()
-  if (!trimmed) return undefined
-  if (localDeviceId && (trimmed === localDeviceId || isLocalWorkbenchDeviceAlias(trimmed))) {
-    return localDeviceId
-  }
-  const matched = findWorkbenchDevice(devices, trimmed)
-  if (!matched) {
-    return !isLocalDesktopDeviceId(trimmed) ? trimmed : undefined
-  }
-  if (matched.device_type === 'local') return localDeviceId || matched.device_id
-  if (isCloudDevice(matched) || isRemoteDevice(matched) || isRemoteTaskDevice(matched)) {
-    return matched.device_id
-  }
-  return undefined
-}
-
-export function configuredPrimaryStandInDevice(
-  account: PersonalAssistantAccount | undefined
-): string | undefined {
-  return account?.definitions
-    .find(entry => entry.roleId === '@primary')
-    ?.bot.spec?.execution_policy?.environment_id?.trim()
-}
-
-function preferredStandInDevice(connected: boolean, devices: DeviceInfo[]): string | undefined {
-  if (!connected) return undefined
-  const available = availableStandInDevices(devices)
-  return (available.find(device => device.is_default) ?? available[0])?.device_id
-}
-
-export async function resolvePrimaryStandInDevice({
-  api,
-  account,
-  userId,
-  localDeviceId,
-  devices,
-  connected,
-  initialDeviceId,
-}: {
-  api: StandInExecutorApi
-  account?: PersonalAssistantAccount
-  userId: number
-  localDeviceId: string
-  devices: DeviceInfo[]
-  connected: boolean
-  initialDeviceId?: string
-}): Promise<string> {
-  const configured = configuredPrimaryStandInDevice(account)
-  const reachable = resolveReachableStandInDevice(configured, localDeviceId, devices)
-  if (reachable) return reachable
-  const routeDevice = resolveReachableStandInDevice(initialDeviceId, localDeviceId, devices)
-  if (routeDevice) return routeDevice
-  const owned = await api.personalGet(userId, localDeviceId, { deviceSettingsOnly: true })
-  if (hasSavedStandIn(owned)) return localDeviceId
-  return preferredStandInDevice(connected, devices) ?? localDeviceId
-}
 
 /** Resolve the account's primary execution device and manage per-device stand-in lifecycle. */
 export function createAccountStandInInstanceSource({
@@ -141,15 +65,20 @@ export function createAccountStandInInstanceSource({
   let snapshot: InstanceSnapshot = { localDeviceId: '', busy: false, error: null }
   const listeners = new Set<() => void>()
   let observation: InstanceObservation | undefined
-  let pinnedSelection: { userId: number; scope: string; deviceId: string } | undefined
+  const deviceCatalog = createStandInDeviceCatalog()
+  let pinnedSelection:
+    | { userId: number; scope: string; deviceId: string; configuredDevice?: string }
+    | undefined
   let verifiedProfile:
     | { target: StandInBindingTarget; profile: PersonalStandInSettings }
     | undefined
   let version = 0
   let readRevision = 0
+  let currentRead: number | undefined
   let activation = 0
   let lifetime = 0
-  let refreshAfterMutation = false
+  let refreshPending = false
+  let releaseSettings: (() => void) | undefined
   let setupSelection:
     | { target: StandInBindingTarget; configuredDevice?: string; entry?: StandInEntry }
     | undefined
@@ -163,13 +92,7 @@ export function createAccountStandInInstanceSource({
     for (const listener of listeners) listener()
   }
   const publishBinding = (binding: StandInInstanceBinding) =>
-    publish({
-      binding,
-      ...(binding.status !== 'unbound' ? { setupTarget: undefined, entryFailure: undefined } : {}),
-      ...(binding.status !== 'stopped' || !sameTarget(snapshot.binding?.target, binding.target)
-        ? { stoppedProfile: undefined }
-        : {}),
-    })
+    publish(accountProfile.bindingPatch(snapshot, binding))
   const invalidateAccountBinding = (
     cause: unknown,
     fallback: NonNullable<InstanceSnapshot['error']>['fallback']
@@ -177,13 +100,7 @@ export function createAccountStandInInstanceSource({
     pinnedSelection = undefined
     verifiedProfile = undefined
     setupSelection = undefined
-    publish({
-      binding: undefined,
-      stoppedProfile: undefined,
-      setupTarget: undefined,
-      entryFailure: undefined,
-      error: { cause, fallback },
-    })
+    publish(accountProfile.invalidBindingPatch(cause, fallback))
   }
   const retireAbandonedActivation = async (
     localDeviceId: string,
@@ -200,21 +117,6 @@ export function createAccountStandInInstanceSource({
     }
     if (abandonedActivation === abandoned) abandonedActivation = undefined
     return binding
-  }
-  const selectionScope = (
-    configured: string | undefined,
-    localDeviceId: string,
-    devices: DeviceInfo[],
-    connected: boolean
-  ) => {
-    const reachable = resolveReachableStandInDevice(configured, localDeviceId, devices)
-    return JSON.stringify([
-      userId,
-      configured ?? '',
-      localDeviceId,
-      reachable ?? '',
-      reachable ? '' : (preferredStandInDevice(connected, devices) ?? ''),
-    ])
   }
   const profileFor = (target: StandInBindingTarget) =>
     verifiedProfile && sameTarget(verifiedProfile.target, target)
@@ -234,10 +136,7 @@ export function createAccountStandInInstanceSource({
     if (snapshot.binding?.status !== status || !sameTarget(snapshot.binding.target, target)) {
       publishBinding({ version: ++version, status, target })
     }
-    publish({
-      ...(status === 'stopped' ? { stoppedProfile: profileFor(target) } : {}),
-      error: { cause, fallback: 'load_settings_failed' },
-    })
+    publish(accountProfile.readFailurePatch(cause, status, profileFor(target)))
   }
   const observed = (revision: number, deviceId?: string) =>
     listeners.size > 0 &&
@@ -247,30 +146,13 @@ export function createAccountStandInInstanceSource({
     if (!observed(revision, deviceId))
       throw new DOMException('Stand-in instance owner changed', 'AbortError')
   }
-  const updateCloudPrimaryDevice = async (deviceId: string) => {
-    const currentAccount = observation?.readAccount?.() ?? observation?.account
-    const publishNextAccount = observation?.publishAccount
-    const cloud = services.personalAssistantAccountApi
-    if (!currentAccount || !publishNextAccount || !cloud) return
-    if (configuredPrimaryStandInDevice(currentAccount) === deviceId) return
-    const definitions = currentAccount.definitions.map(entry => ({
-      roleId: entry.roleId,
-      name: assistantDefinitionName(entry) ?? '',
-      prompt: entry.ghost.spec.systemPrompt,
-      executionDeviceId:
-        entry.roleId === '@primary' ? deviceId : entry.bot.spec?.execution_policy?.environment_id,
-    }))
-    try {
-      publishNextAccount(await cloud.updateDefinitions(currentAccount.revision, definitions))
-    } catch (cause) {
-      const latest = await cloud.get?.().catch(() => null)
-      if (latest) {
-        publishNextAccount(latest)
-        if (configuredPrimaryStandInDevice(latest) === deviceId) return
-      }
-      throw cause
-    }
-  }
+  const updateCloudPrimaryDevice = (deviceId: string) =>
+    updatePrimaryStandInDevice(
+      services.personalAssistantAccountApi,
+      observation?.readAccount?.() ?? observation?.account,
+      observation?.publishAccount,
+      deviceId
+    )
   const markLocalStoppingTarget = async (localDeviceId: string, target: StandInBindingTarget) => {
     if (!api) throw new Error('Executor identity is unavailable')
     const saved = await api.binding(localDeviceId, 'markStoppingWithGeneration', undefined, target)
@@ -278,12 +160,8 @@ export function createAccountStandInInstanceSource({
     if (!generation) throw new Error('Executor did not record a stop marker generation')
     return generation
   }
-  const stopDeviceIds = (deviceId: string) => {
-    const device = findWorkbenchDevice(observation?.devices ?? [], deviceId)
-    return device ? getWorkbenchDeviceIds(device) : [deviceId]
-  }
   const sharedStopIntent = (account: PersonalAssistantAccount | undefined, deviceId: string) => {
-    return getStandInAccountStopIntent(account, deviceId, observation?.devices ?? [])
+    return deviceCatalog.stopIntent(account, deviceId)
   }
   const loadStopAccount = async () => {
     const cloud = services.personalAssistantAccountApi
@@ -308,21 +186,13 @@ export function createAccountStandInInstanceSource({
       )
     }
   }
-  const confirmStoppedProfile = async (
-    target: StandInBindingTarget,
-    profile: PersonalStandInSettings
-  ) => {
-    const stopped = await api!.lifecycle(target.userId, target.deviceId, 'stop', profile.version)
-    if (stopped.lifecycle?.status !== 'stopped')
-      throw Object.assign(new Error('Stand-in cancellation is incomplete'), {
-        code: 'stand_in_stop_incomplete',
-      })
-    return stopped
-  }
   const read = async (preserveMutationError = true) => {
     const owner = observation
     if (!owner?.active || !listeners.size || snapshot.busy) return
     const revision = ++readRevision
+    const diagnostic = readDiagnostics.beginStandInReadDiagnostic('account', revision)
+    currentRead = revision
+    refreshPending = false
     const epoch = activation
     const ownerRevision = lifetime
     const current = () =>
@@ -334,28 +204,30 @@ export function createAccountStandInInstanceSource({
       // A new subscriber must not adopt a durable preparation while its previous
       // owner is still deciding whether to activate or cancel it.
       if (pendingSetup) {
+        diagnostic?.stage('setup', readRevision)
         await pendingSetup
         if (!current()) return
       }
+      diagnostic?.stage('identity', readRevision)
       const identity = await services.getLocalRuntimeSidebarIdentity?.()
+      if (!current()) return
       if (!identity || !api) throw new Error('Executor identity is unavailable')
-      if (current()) {
-        if (snapshot.localDeviceId && snapshot.localDeviceId !== identity.deviceId) {
-          pinnedSelection = undefined
-          verifiedProfile = undefined
-        }
-        publish({
-          localDeviceId: identity.deviceId,
-          ...(snapshot.localDeviceId && snapshot.localDeviceId !== identity.deviceId
-            ? {
-                binding: undefined,
-                stoppedProfile: undefined,
-                setupTarget: undefined,
-                entryFailure: undefined,
-              }
-            : {}),
-        })
+      if (snapshot.localDeviceId && snapshot.localDeviceId !== identity.deviceId) {
+        pinnedSelection = undefined
+        verifiedProfile = undefined
       }
+      publish({
+        localDeviceId: identity.deviceId,
+        ...(snapshot.localDeviceId && snapshot.localDeviceId !== identity.deviceId
+          ? {
+              binding: undefined,
+              stoppedProfile: undefined,
+              setupTarget: undefined,
+              entryFailure: undefined,
+            }
+          : {}),
+      })
+      diagnostic?.stage('account', readRevision)
       const { account: stopAccount, error: accountError } = await loadStopAccount().then(
         account => ({ account, error: null }),
         (cause: unknown) => ({
@@ -392,35 +264,42 @@ export function createAccountStandInInstanceSource({
         })
         return
       }
-      const scope = selectionScope(configured, identity.deviceId, owner.devices, owner.connected)
+      diagnostic?.stage('selection', readRevision)
+      const scope = standInSelectionScope(
+        userId,
+        configured,
+        identity.deviceId,
+        deviceCatalog,
+        owner.connected
+      )
       const selectionChanged = pinnedSelection?.scope !== scope
       let targetDeviceId: string
       if (pinnedSelection?.userId === userId && pinnedSelection.scope === scope) {
         targetDeviceId = pinnedSelection.deviceId
       } else {
-        targetDeviceId = await resolvePrimaryStandInDevice({
+        targetDeviceId = await resolveIndexedPrimaryStandInDevice({
           api,
           account: activeAccount,
           userId,
           localDeviceId: identity.deviceId,
-          devices: owner.devices,
+          catalog: deviceCatalog,
           connected: owner.connected,
           initialDeviceId,
         })
         if (!current()) return
-        pinnedSelection = { userId, scope, deviceId: targetDeviceId }
+        pinnedSelection = { userId, scope, deviceId: targetDeviceId, configuredDevice: configured }
       }
       const target: StandInBindingTarget = {
         userId,
         backendUrl: userId === LOCAL_USER.id ? '' : backendUrl,
         deviceId: targetDeviceId,
       }
-      const mutationError =
-        preserveMutationError &&
-        sameTarget(snapshot.binding?.target, target) &&
-        snapshot.error?.fallback === 'save_settings_failed'
-          ? snapshot.error
-          : null
+      const mutationError = accountProfile.readMutationError(
+        snapshot,
+        target,
+        preserveMutationError
+      )
+      diagnostic?.stage('binding', readRevision)
       const savedBinding = await api.binding(identity.deviceId, 'get')
       if (!current()) return
       const nativeBinding = await retireAbandonedActivation(identity.deviceId, savedBinding)
@@ -438,7 +317,7 @@ export function createAccountStandInInstanceSource({
         publishReadFailure(target, pendingStop, accountError.cause)
         return
       }
-      if (findWorkbenchDevice(owner.devices, targetDeviceId)?.status === 'offline') {
+      if (deviceCatalog.find(targetDeviceId)?.status === 'offline') {
         publishReadFailure(
           target,
           pendingStop,
@@ -448,6 +327,7 @@ export function createAccountStandInInstanceSource({
       }
       let profile: PersonalStandInSettings
       try {
+        diagnostic?.stage('profile', readRevision)
         profile = await api.personalGet(userId, targetDeviceId, { deviceSettingsOnly: true })
       } catch (cause) {
         if (current()) publishReadFailure(target, pendingStop, cause)
@@ -464,7 +344,7 @@ export function createAccountStandInInstanceSource({
             return
           }
           try {
-            profile = await confirmStoppedProfile(target, profile)
+            profile = await confirmStoppedProfile(api, target, profile)
           } catch (cause) {
             if (current()) publishReadFailure(target, true, cause)
             return
@@ -572,8 +452,39 @@ export function createAccountStandInInstanceSource({
       publish({ error: accountError ?? mutationError })
     } catch (cause) {
       if (current()) publish({ error: { cause, fallback: 'load_settings_failed' } })
+    } finally {
+      diagnostic?.finish(readRevision, Boolean(current()))
+      if (currentRead === revision) {
+        currentRead = undefined
+        if (refreshPending && !snapshot.busy) void read(preserveMutationError)
+      }
     }
   }
+  const profileObservation = accountProfile.createAccountProfileObservation(
+    () => ({
+      active: observation?.active ?? false,
+      account: observation?.readAccount?.() ?? observation?.account,
+      binding: snapshot.binding,
+      profile: snapshot.binding?.target ? profileFor(snapshot.binding.target) : undefined,
+      selection: pinnedSelection,
+    }),
+    profile => {
+      if (snapshot.busy) {
+        refreshPending = true
+        return
+      }
+      const binding = snapshot.binding!
+      const previous = profileFor(binding.target!)!
+      // A completed save is already verified; adopt it before another user action.
+      if (currentRead !== undefined) refreshPending = true
+      readDiagnostics.markStandInReadInvalidation('account', 'profile', readRevision, currentRead)
+      readRevision++
+      verifiedProfile = { target: binding.target!, profile }
+      publishBinding({ ...binding, version: ++version })
+      if (profile.lifecycle?.status !== previous.lifecycle?.status || binding.status !== 'active')
+        void read()
+    }
+  )
   const mutate = async (
     operation: 'setup' | 'stop' | 'bind' | 'migrate' | 'initialize',
     input: {
@@ -618,10 +529,7 @@ export function createAccountStandInInstanceSource({
           observation.entry === selection.entry &&
           observation.connected === ownerConnected &&
           (target.deviceId === localDeviceId ||
-            (observation.connected &&
-              availableStandInDevices(observation.devices).some(
-                device => device.device_id === target.deviceId
-              )))
+            (observation.connected && deviceCatalog.available(target.deviceId)))
         const ownerConnected = owner.connected
         const profile = await api.personalGet(target.userId, target.deviceId, {
           deviceSettingsOnly: true,
@@ -632,7 +540,7 @@ export function createAccountStandInInstanceSource({
           if (latest) observation?.publishAccount?.(latest)
           pinnedSelection = undefined
           setupSelection = undefined
-          refreshAfterMutation = true
+          refreshPending = true
           throw Object.assign(new Error('version conflict'), { code: 'version_conflict' })
         }
         const nativeBinding = await api.binding(localDeviceId, 'get')
@@ -642,7 +550,7 @@ export function createAccountStandInInstanceSource({
           localStopGeneration(nativeBinding, target) !== undefined ||
           sharedStopIntent(latest, target.deviceId)
         ) {
-          refreshAfterMutation = true
+          refreshPending = true
           throw Object.assign(new Error('version conflict'), { code: 'version_conflict' })
         }
         const prepared = await api.binding(
@@ -674,7 +582,7 @@ export function createAccountStandInInstanceSource({
         } finally {
           if (abandonedActivation) {
             setupSelection = undefined
-            refreshAfterMutation = true
+            refreshPending = true
             await retireAbandonedActivation(localDeviceId, prepared)
           }
         }
@@ -687,12 +595,15 @@ export function createAccountStandInInstanceSource({
           !sameTarget(binding.target, expectedTarget) ||
           (input.version !== undefined && binding.version !== input.version)
         ) {
-          console.warn('[Wework] Assistant stop confirmation expired', {
-            targetChanged: !sameTarget(binding.target, expectedTarget),
-            confirmedVersion: input.version,
-            currentVersion: binding.version,
-            currentStatus: binding.status,
-          })
+          console.warn(
+            '[Wework] Assistant stop confirmation expired',
+            JSON.stringify({
+              targetChanged: !sameTarget(binding.target, expectedTarget),
+              confirmedVersion: input.version,
+              currentVersion: binding.version,
+              currentStatus: binding.status,
+            })
+          )
           throw Object.assign(new Error('version conflict'), { code: 'version_conflict' })
         }
         // This is the profile observed when the user confirmed this target. It
@@ -705,16 +616,15 @@ export function createAccountStandInInstanceSource({
         })
         if (latest && binding.status !== 'stopping') {
           assertObserved(revision, localDeviceId)
-          const latestReachable = resolveReachableStandInDevice(
+          const latestReachable = deviceCatalog.reachable(
             configuredPrimaryStandInDevice(latest),
-            localDeviceId,
-            observation?.devices ?? []
+            localDeviceId
           )
           if (latestReachable && latestReachable !== expectedTarget.deviceId) {
             console.warn('[Wework] Assistant stop target changed during account refresh')
             observation?.publishAccount?.(latest)
             pinnedSelection = undefined
-            refreshAfterMutation = true
+            refreshPending = true
             throw Object.assign(new Error('version conflict'), { code: 'version_conflict' })
           }
         }
@@ -727,7 +637,8 @@ export function createAccountStandInInstanceSource({
         const remoteStop = Boolean(latest && target.deviceId !== localDeviceId)
         if (remoteStop) {
           const expectedRequestId =
-            stopDeviceIds(target.deviceId)
+            deviceCatalog
+              .ids(target.deviceId)
               .map(id => latest?.stopIntentGenerations?.[id])
               .find(id => id !== undefined) ?? null
           const expectedVersion = confirmedProfile?.version ?? sharedPending?.expectedVersion
@@ -744,7 +655,7 @@ export function createAccountStandInInstanceSource({
               expectedVersion
             )
             .catch(cause => {
-              if (cause instanceof ApiError && cause.status === 409) refreshAfterMutation = true
+              if (cause instanceof ApiError && cause.status === 409) refreshPending = true
               throw cause
             })
           sharedPending = sharedStopIntent(marked, target.deviceId)
@@ -753,7 +664,7 @@ export function createAccountStandInInstanceSource({
             sharedPending.requestId !== requestId ||
             sharedPending.expectedVersion !== expectedVersion
           ) {
-            refreshAfterMutation = true
+            refreshPending = true
             throw new Error('Personal assistant stop request is no longer pending')
           }
         } else {
@@ -767,7 +678,7 @@ export function createAccountStandInInstanceSource({
           // An unreachable target may have no verified version. Record its
           // pending intent and let a later explicit retry confirm a new version.
           if (!confirmedProfile || sharedPending.expectedVersion !== confirmedProfile.version) {
-            refreshAfterMutation = true
+            refreshPending = true
             return
           }
           const confirmed = sharedStopIntent(await loadStopAccount(), target.deviceId)
@@ -776,10 +687,10 @@ export function createAccountStandInInstanceSource({
             confirmed?.requestId !== sharedPending.requestId ||
             confirmed.expectedVersion !== sharedPending.expectedVersion
           ) {
-            refreshAfterMutation = true
+            refreshPending = true
             throw Object.assign(new Error('Stop request changed'), { code: 'version_conflict' })
           }
-          stopped = await confirmStoppedProfile(target, confirmedProfile)
+          stopped = await confirmStoppedProfile(api, target, confirmedProfile)
         } else {
           stopped = await api.lifecycle(target.userId, target.deviceId, 'stop')
         }
@@ -868,15 +779,20 @@ export function createAccountStandInInstanceSource({
       assertObserved(revision, localDeviceId)
       await updateCloudPrimaryDevice(target.deviceId)
       assertObserved(revision, localDeviceId)
+      const configuredDevice = configuredPrimaryStandInDevice(
+        observation?.readAccount?.() ?? observation?.account
+      )
       pinnedSelection = {
         userId: target.userId,
-        scope: selectionScope(
-          configuredPrimaryStandInDevice(observation?.readAccount?.() ?? observation?.account),
+        scope: standInSelectionScope(
+          userId,
+          configuredDevice,
           localDeviceId,
-          observation?.devices ?? [],
+          deviceCatalog,
           observation?.connected ?? false
         ),
         deviceId: target.deviceId,
+        configuredDevice,
       }
       let status = verifiedStatus(target)
       let accessDenied = false
@@ -910,7 +826,7 @@ export function createAccountStandInInstanceSource({
             (sharedPending?.expectedVersion ?? 0) > profile.version
           )
             return role
-          profile = await confirmStoppedProfile(target, profile)
+          profile = await confirmStoppedProfile(api, target, profile)
           assertObserved(revision, localDeviceId)
           verifiedProfile = { target, profile }
           await clearStopIntent(localDeviceId, target, localPending, sharedPending)
@@ -947,8 +863,7 @@ export function createAccountStandInInstanceSource({
       }
     } catch (cause) {
       const code = cause && typeof cause === 'object' && 'code' in cause ? cause.code : undefined
-      if (code === 'version_conflict' || code === 'stand_in_stop_incomplete')
-        refreshAfterMutation = true
+      if (code === 'version_conflict' || code === 'stand_in_stop_incomplete') refreshPending = true
       if (accountAccessDeniedOrMissing(cause) || code === 'version_conflict')
         input.onStopAccepted?.(false)
       if (observed(revision, localDeviceId)) {
@@ -969,8 +884,8 @@ export function createAccountStandInInstanceSource({
             owner.connected !== observation?.connected ||
             owner.devices !== observation?.devices)
         publish({ busy: false, ...(setupScopeChanged ? { setupTarget: undefined } : {}) })
-        if (refreshAfterMutation || setupScopeChanged) {
-          refreshAfterMutation = false
+        if (refreshPending || setupScopeChanged) {
+          refreshPending = false
           void read()
         }
       }
@@ -981,20 +896,28 @@ export function createAccountStandInInstanceSource({
     subscribe(owner: InstanceObservation, listener: () => void) {
       const previous = observation
       observation = owner
+      const deviceChanged =
+        (owner.active || snapshot.busy) &&
+        deviceCatalog.observe(
+          owner.devices,
+          snapshot.busy ? undefined : pinnedSelection,
+          snapshot.localDeviceId
+        )
       listeners.add(listener)
+      if (!releaseSettings) releaseSettings = profileObservation.subscribe()
+      const configuredDeviceChanged = profileObservation.observeAccount(
+        owner.readAccount?.() ?? owner.account
+      )
       const targetId = snapshot.binding?.target?.deviceId
       const stopStateChanged =
         targetId !== undefined &&
         sharedStopIntent(previous?.account, targetId)?.requestId !==
           sharedStopIntent(owner.account, targetId)?.requestId
-      const configuredDeviceChanged =
-        configuredPrimaryStandInDevice(previous?.account) !==
-        configuredPrimaryStandInDevice(owner.account)
       const changed =
         !previous ||
         previous.active !== owner.active ||
         previous.connected !== owner.connected ||
-        previous.devices !== owner.devices ||
+        deviceChanged ||
         previous.entry !== owner.entry ||
         previous.entryApi !== owner.entryApi ||
         previous.newAccount !== owner.newAccount ||
@@ -1004,20 +927,33 @@ export function createAccountStandInInstanceSource({
       if (!previous || previous.active !== owner.active || previous.entry !== owner.entry)
         activation++
       if (changed) {
+        readDiagnostics.markStandInObservationInvalidation(
+          'account',
+          deviceChanged,
+          configuredDeviceChanged,
+          stopStateChanged,
+          readRevision,
+          currentRead
+        )
         readRevision++
         if (owner.active && !snapshot.busy) void read()
         else if (owner.active && (stopStateChanged || configuredDeviceChanged))
-          refreshAfterMutation = true
+          refreshPending = true
       }
       return () => {
         listeners.delete(listener)
         queueMicrotask(() => {
           if (listeners.size) return
           readRevision++
+          currentRead = undefined
           lifetime++
           activation++
           observation = undefined
-          refreshAfterMutation = false
+          refreshPending = false
+          releaseSettings?.()
+          releaseSettings = undefined
+          profileObservation.reset()
+          deviceCatalog.reset()
           publish({ busy: false })
         })
       }

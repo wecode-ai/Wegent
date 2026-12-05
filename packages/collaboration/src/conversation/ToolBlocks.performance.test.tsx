@@ -110,7 +110,10 @@ describe('processing clock render isolation', () => {
     expect(container.textContent).toContain('Checking the workspace and tests')
     expect(container.textContent).not.toContain('Searched code')
 
-    update('Checking the workspace and tests', { ...command, toolInput: { command: 'ls' } })
+    update('Checking the workspace and tests', {
+      ...command,
+      toolInput: { command: 'ls' },
+    })
     expect(project).toHaveBeenCalledTimes(1)
     expect(showThinking).toHaveBeenCalledTimes(1)
     expect(container.textContent).toContain('Searched code')
@@ -119,13 +122,17 @@ describe('processing clock render isolation', () => {
   it('keeps completed tool history stable while answer text streams', () => {
     const classify = vi.spyOn(activity, 'countProcessingActivityKinds')
     const collectReferences = vi.spyOn(references, 'getAssistantReferences')
+    const summaryStart = vi.spyOn(presentation, 'getProcessingSummaryStartMs')
     const images = { identity: () => '', load: vi.fn(), download: vi.fn() }
     const command = tool()
     const history = Array.from({ length: 179 }, (_, index) => ({
       ...command,
       id: `history-${index}`,
     }))
-    const followup = [0, 1].map(index => ({ ...command, id: `followup-${index}` }))
+    const followup = [0, 1].map(index => ({
+      ...command,
+      id: `followup-${index}`,
+    }))
     const update = (content: string, interleaved: boolean, block = command) => {
       const blocks = [block, ...history]
       const message: WorkbenchMessage = {
@@ -139,7 +146,11 @@ describe('processing clock render isolation', () => {
           ...blocks.map(({ id }) => ({ id, type: 'block' as const })),
           ...(interleaved
             ? [
-                { id: 'earlier', type: 'assistant_text' as const, content: 'Earlier response' },
+                {
+                  id: 'earlier',
+                  type: 'assistant_text' as const,
+                  content: 'Earlier response',
+                },
                 ...followup.map(({ id }) => ({ id, type: 'block' as const })),
               ]
             : []),
@@ -159,12 +170,16 @@ describe('processing clock render isolation', () => {
       expect(container.textContent).toContain('result')
       classify.mockClear()
       collectReferences.mockClear()
+      summaryStart.mockClear()
 
       update('The workspace is ready for review', interleaved)
 
       expect(container.textContent).toContain('The workspace is ready for review')
       if (interleaved) expect(container.textContent).toContain('Earlier response')
       expect(collectReferences).toHaveBeenCalledTimes(1)
+      // Only the message without a canonical turn needs the unsegmented timing read.
+      expect(summaryStart).toHaveBeenCalledTimes(1)
+      expect(summaryStart.mock.calls[0][1]).toHaveLength(interleaved ? 182 : 180)
       expect(classify).not.toHaveBeenCalled()
       expect(container.querySelector('[data-tool-detail-toggle]')).toBe(detail)
 
@@ -180,6 +195,40 @@ describe('processing clock render isolation', () => {
         'updated output'
       )
     }
+  })
+
+  it('preserves segment timing for unordered, invalid and missing block timestamps', () => {
+    const message: WorkbenchMessage = {
+      id: 'reply',
+      role: 'assistant',
+      status: 'streaming',
+      content: '',
+      createdAt: new Date(10_000).toISOString(),
+    }
+    const segment = (timestamps: number[]) =>
+      presentation.splitProcessingBlocks(
+        timestamps.map((createdAt, index) => ({
+          ...tool(),
+          id: `tool-${index}`,
+          createdAt,
+        }))
+      )[0]
+    expect(presentation.getProcessingSegmentStartMs(message, segment([5000, 1000]), true)).toBe(
+      1000
+    )
+    expect(presentation.getProcessingSegmentStartMs(message, segment([NaN, Infinity]), true)).toBe(
+      10_000
+    )
+    const empty = segment([])
+    expect(presentation.getProcessingSegmentStartMs(message, empty, true)).toBeUndefined()
+    expect(presentation.getProcessingSegmentStartMs(message, empty, false)).toBe(10_000)
+    expect(
+      presentation.getProcessingSegmentStartMs(
+        { ...message, createdAt: new Date(20_000).toISOString() },
+        segment([NaN]),
+        true
+      )
+    ).toBe(20_000)
   })
 
   it('follows a burst of tool rows with one layout read in the next frame', () => {
@@ -233,7 +282,10 @@ describe('processing clock render isolation', () => {
     expect(preview?.textContent).toContain('result')
     label.mockClear()
 
-    const nextReasoning = { ...reasoning, content: 'Checking the workspace and tests' }
+    const nextReasoning = {
+      ...reasoning,
+      content: 'Checking the workspace and tests',
+    }
     render(
       <ToolBlocksDisplay
         blocks={[command, nextReasoning]}

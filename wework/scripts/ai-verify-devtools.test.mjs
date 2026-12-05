@@ -19,8 +19,46 @@ import {
   stopPerformanceRecording,
   createDevtoolsClient,
 } from './ai-verify-devtools.mjs'
+import { summarizeStandInReloadReads } from '../e2e/desktop/modules/stand-in-reload-network.mjs'
 
 describe('DevTools evidence analysis', () => {
+  test('retains bounded assistant read stages without private console fields', () => {
+    const event = payload => ({
+      method: 'Runtime.consoleAPICalled',
+      params: {
+        args: [{ value: '[Wework] Stand-in read diagnostic' }, { value: JSON.stringify(payload) }],
+      },
+    })
+    const read = {
+      source: 'account',
+      phase: 'end',
+      stage: 'binding',
+      revision: 3,
+      currentRevision: 4,
+      elapsedMs: 15,
+      timestamp: '2026-12-05T05:55:41.747Z',
+      privateAccount: 'private-value',
+    }
+    const records = summarizeStandInReloadReads([
+      ...Array.from({ length: 130 }, (_, revision) => event({ ...read, revision })),
+      event({ ...read, source: 'private-source' }),
+      event({ ...read, phase: 'private-phase' }),
+      { method: 'Runtime.consoleAPICalled', params: { args: [] } },
+    ])
+    expect(records).toHaveLength(128)
+    expect(records[0].revision).toBe(2)
+    expect(records.at(-1)).toEqual({
+      source: 'account',
+      phase: 'end',
+      stage: 'binding',
+      revision: 129,
+      currentRevision: 4,
+      elapsedMs: 15,
+      timestamp: '2026-12-05T05:55:41.747Z',
+    })
+    expect(JSON.stringify(records)).not.toContain('private')
+  })
+
   test('writes a formatted trace without retaining raw recording evidence', async () => {
     const directory = await mkdtemp(join(tmpdir(), 'devtools-formatted-trace-'))
     const path = join(directory, 'report.json')

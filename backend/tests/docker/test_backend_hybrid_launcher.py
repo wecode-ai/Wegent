@@ -265,6 +265,80 @@ def test_unexpected_child_exit_stops_the_other_process(
 
 
 @pytest.mark.parametrize("role", ["python", "rust"])
+def test_other_loopback_listener_allows_startup(tmp_path: Path, role: str) -> None:
+    """An IPv6-only listener does not occupy either IPv4 loopback binding."""
+    env = _environment(tmp_path, production=True)
+    port_key = (
+        "WEGENT_RS_LISTEN_PORT" if role == "rust" else "WEGENT_PYTHON_UPSTREAM_PORT"
+    )
+    with socket.socket(socket.AF_INET6) as listener:
+        listener.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
+        listener.bind(("::1", int(env[port_key])))
+        listener.listen()
+        with _running_launcher(tmp_path, env) as process:
+            state = _wait_ready(process, env)
+            process.terminate()
+            assert process.wait(timeout=10) == 143
+            _assert_stopped(state, env)
+
+
+@pytest.mark.parametrize(
+    "role,host",
+    [
+        ("python", "127.0.0.1"),
+        ("rust", "127.0.0.1"),
+        ("rust", "0.0.0.0"),
+        ("rust", "::"),
+    ],
+)
+def test_conflicting_listener_fails_before_starting_children(
+    tmp_path: Path, role: str, host: str
+) -> None:
+    """Same-address and dual-stack wildcard conflicts must fail before startup."""
+    env = _environment(tmp_path, production=True)
+    port_key = (
+        "WEGENT_RS_LISTEN_PORT" if role == "rust" else "WEGENT_PYTHON_UPSTREAM_PORT"
+    )
+    if role == "rust":
+        env["WEGENT_RS_LISTEN_HOST"] = host
+    family = socket.AF_INET6 if host == "::" else socket.AF_INET
+    with socket.socket(family) as listener:
+        listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        if family == socket.AF_INET6:
+            listener.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 0)
+        listener.bind((host, int(env[port_key])))
+        listener.listen()
+        with _running_launcher(tmp_path, env) as process:
+            assert process.wait(timeout=10) == 1
+    assert (
+        f"port {env[port_key]} is already in use"
+        in (tmp_path / "launcher.log").read_text()
+    )
+    assert not (tmp_path / "python.json").exists()
+    assert not (tmp_path / "rust.json").exists()
+    assert not Path(env["WEGENT_HYBRID_STATE_FILE"]).exists()
+
+
+def test_closed_connection_allows_startup(tmp_path: Path) -> None:
+    """A completed connection must not turn TIME_WAIT into a startup conflict."""
+    env = _environment(tmp_path, production=True)
+    port = int(env["WEGENT_PYTHON_UPSTREAM_PORT"])
+    with socket.socket() as listener:
+        listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        listener.bind(("127.0.0.1", port))
+        listener.listen()
+        with socket.create_connection(("127.0.0.1", port)) as client:
+            connection, _ = listener.accept()
+            connection.close()
+            assert client.recv(1) == b""
+    with _running_launcher(tmp_path, env) as process:
+        state = _wait_ready(process, env)
+        process.terminate()
+        assert process.wait(timeout=10) == 143
+        _assert_stopped(state, env)
+
+
+@pytest.mark.parametrize("role", ["python", "rust"])
 @pytest.mark.parametrize("listening", [False, True])
 @pytest.mark.parametrize("exit_code", [0, 42, 137])
 def test_startup_exit_preserves_child_failure_and_cleans_up(

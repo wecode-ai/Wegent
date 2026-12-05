@@ -4,6 +4,7 @@ import type {
   RequestUserInputResponse,
   TurnFileChangesSummary,
 } from '@wegent/chat-core/runtime'
+import { recordComponentRenderDiagnostic } from './conversationDiagnostics'
 import type {
   ProcessingBlock,
   RuntimeConversationTurn,
@@ -33,6 +34,7 @@ import {
   getAssistantRenderProjection,
   getMessageDisplayStateKey,
   getMessageTimestampMs,
+  getProcessingSegmentStartMs,
   getProcessingSummaryStartMs,
   getStoppedElapsedDuration,
   getWebSearchToolBlocks,
@@ -135,6 +137,7 @@ function retainProcessingSegments(
 }
 
 export function AssistantMessage(props: AssistantMessageProps) {
+  recordComponentRenderDiagnostic('assistant-message')
   const { message } = props
   const [projected, setProjected] = useState(() => ({
     message,
@@ -191,7 +194,10 @@ function AssistantMessageContent({
   hiddenRequestUserInputIds,
   onFork,
   renderProjection,
-}: AssistantMessageProps & { renderProjection: ReturnType<typeof getAssistantRenderProjection> }) {
+}: AssistantMessageProps & {
+  renderProjection: ReturnType<typeof getAssistantRenderProjection>
+}) {
+  recordComponentRenderDiagnostic('assistant-message-content')
   const { t } = useConversationTranslation()
   const interactions = useToolInteractionServices()
   const markdownServices = useMarkdownServices()
@@ -349,7 +355,7 @@ function AssistantMessageContent({
           blocks={segment.blocks}
           fileEditDurationsBySourceBlock={fileEditDurationsBySourceBlock}
           isStreaming={isStreaming}
-          startedAt={getProcessingSummaryStartMs(message, segment.blocks, isStreaming)}
+          startedAt={getProcessingSegmentStartMs(message, segment, isStreaming)}
           forceExpanded={segment.kind === 'narrative'}
           processingPhase={
             segment.blocks.length === 0
@@ -411,11 +417,7 @@ function AssistantMessageContent({
                 blocks={processingSegment.blocks}
                 fileEditDurationsBySourceBlock={fileEditDurationsBySourceBlock}
                 isStreaming={isStreaming}
-                startedAt={getProcessingSummaryStartMs(
-                  message,
-                  processingSegment.blocks,
-                  isStreaming
-                )}
+                startedAt={getProcessingSegmentStartMs(message, processingSegment, isStreaming)}
                 forceExpanded={processingSegment.kind === 'narrative'}
                 processingPhase={
                   segmentIndex === orderedRuntimeSegments.length - 1 ? 'live' : 'intermediate'

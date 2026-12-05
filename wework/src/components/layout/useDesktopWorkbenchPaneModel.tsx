@@ -1,4 +1,5 @@
 import { useDesktopPaneConnectionEvents } from './useDesktopPaneConnectionEvents'
+import { recordComponentRenderDiagnostic } from '@wegent/collaboration/conversation/conversationDiagnostics'
 import { useDesktopPaneProjectGuide } from './useDesktopPaneProjectGuide'
 import { useDesktopPanePanelActions } from './useDesktopPanePanelActions'
 import { useDesktopPaneLayout } from './useDesktopPaneLayout'
@@ -74,6 +75,10 @@ import {
 } from './desktopWorkbenchMainHelpers'
 export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
   const paneContext = useDesktopPaneContext(props)
+  recordComponentRenderDiagnostic(
+    'desktop-workbench-pane-model',
+    paneContext.paneVisible && props.workbenchVisible
+  )
 
   const [harnessSessionPickerTarget, setHarnessSessionPickerTarget] = useState<
     'main' | 'right' | null

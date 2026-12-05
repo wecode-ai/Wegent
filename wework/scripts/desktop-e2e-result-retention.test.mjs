@@ -2,7 +2,7 @@
 
 import { execFile, execFileSync } from 'node:child_process'
 import { existsSync } from 'node:fs'
-import { access, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { access, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { promisify } from 'node:util'
@@ -150,13 +150,23 @@ describe('desktop E2E result retention', () => {
     ).toBe(resolve('/tmp/custom-results'))
   })
 
-  test('preserves Rust gateway logs through runner and CI cleanup', async () => {
+  test('preserves gateway logs and renderer assets through runner and CI cleanup', async () => {
     const resultRoot = await temporaryRoot()
     const resultDirectory = join(resultRoot, '2026-09-02T00-00-00-000Z-123')
     const logDirectory = join(resultDirectory, 'backend-rs-logs')
     await mkdir(logDirectory, { recursive: true })
     const logPath = join(logDirectory, 'access.log')
     await writeFile(logPath, 'POST /api/plugins/installed/auto-update-batch\n')
+    const rendererDirectory = join(resultDirectory, 'renderer-assets')
+    const rendererFiles = new Map([
+      ['assets/main-A1b2C3d4.js', 'export const diagnostic = true\n'],
+      ['assets/main-A1b2C3d4.js.map', '{"version":3,"sources":[],"mappings":""}\n'],
+      ['manifest.json', '{"schemaVersion":1,"complete":true,"files":[]}\n'],
+    ])
+    await mkdir(join(rendererDirectory, 'assets'), { recursive: true })
+    await Promise.all(
+      [...rendererFiles].map(([name, bytes]) => writeFile(join(rendererDirectory, name), bytes))
+    )
 
     await compactDesktopE2EResult(resultDirectory)
     await execFileAsync(gitBash(), [
@@ -168,6 +178,8 @@ describe('desktop E2E result retention', () => {
     ])
 
     await expectExists(logPath)
+    for (const [name, bytes] of rendererFiles)
+      expect(await readFile(join(rendererDirectory, name), 'utf8')).toBe(bytes)
   })
 
   test('removes rebuildable runtime payloads while preserving diagnostic evidence', async () => {

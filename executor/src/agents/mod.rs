@@ -97,6 +97,12 @@ pub async fn terminate_agent_processes() -> Result<usize, String> {
     codex::terminate_shared_codex_app_servers().await
 }
 
+/// Call after dropping the async runtime so cancelled startups have queued cleanup.
+#[cfg(windows)]
+pub fn confirm_dropped_agent_processes_exited() -> Result<(), String> {
+    codex::confirm_dropped_codex_processes_exited()
+}
+
 const DEFAULT_CLAUDE_CODE_PROCESS_TIMEOUT_SECONDS: u64 = 24 * 60 * 60;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AgentCommandPlanner {

@@ -667,6 +667,7 @@ test("the macOS runner exports complete runtimes after checkpoints on complete b
   assert.deepEqual(uploadThreadTiming.with.path.trim().split("\n"), [
     "${{ runner.temp }}/wework-renderer-capture/*/renderer-performance-timing.json",
     "${{ runner.temp }}/wework-renderer-capture/*/executor-pending.sample.txt",
+    "${{ runner.temp }}/wework-renderer-capture/*/renderer-assets/**",
   ]);
   const diagnostics = job.steps.find(
     (step) => step.name === "Upload macOS Inspector failure evidence before cleanup",

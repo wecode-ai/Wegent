@@ -12,6 +12,9 @@ use toml_edit::{table, value, DocumentMut};
 
 use crate::agents::replace_config;
 
+mod native_import;
+use native_import::{copy_entry, import_entry_exists};
+
 const CODEX_HOME_ENV: &str = "WEGENT_CODEX_HOME";
 const E2E_NATIVE_CODEX_HOME_ENV: &str = "WEWORK_E2E_NATIVE_CODEX_HOME";
 const WEWORK_PERSONAL_MARKETPLACE_ID: &str = "wework-personal";
@@ -284,7 +287,6 @@ fn set_remote_apps_enabled(content: &str, enabled: bool) -> Result<String, Strin
 fn copy_initialization_files(source: &Path, destination: &Path) -> Result<(), String> {
     fs::create_dir_all(destination)
         .map_err(|error| format!("Failed to create {}: {error}", destination.display()))?;
-    copy_codex_config_for_wework(&source.join("config.toml"), destination)?;
     for entry in [
         "AGENTS.md",
         "models_cache.json",
@@ -293,9 +295,10 @@ fn copy_initialization_files(source: &Path, destination: &Path) -> Result<(), St
         "cache",
         "vendor_imports",
     ] {
-        copy_entry(&source.join(entry), &destination.join(entry))?;
+        copy_entry(&source.join(entry), &destination.join(entry), destination)?;
     }
-    Ok(())
+    // The config marks initialization complete, so publish it after all content.
+    copy_codex_config_for_wework(&source.join("config.toml"), destination)
 }
 
 fn import_external_content_from_paths(
@@ -331,13 +334,17 @@ fn import_external_content_from_paths(
     let mut imported_entries = Vec::new();
     for (source_entry, destination_entry) in entries {
         let entry_path = source_path.join(source_entry);
-        if !entry_path.exists() {
+        if !import_entry_exists(&entry_path)? {
             continue;
         }
         if source == "codex" && *source_entry == "config.toml" {
             copy_codex_config_for_wework(&entry_path, destination)?;
         } else {
-            copy_entry(&entry_path, &destination.join(destination_entry))?;
+            copy_entry(
+                &entry_path,
+                &destination.join(destination_entry),
+                destination,
+            )?;
         }
         imported_entries.push((*source_entry).to_owned());
     }
@@ -357,7 +364,7 @@ fn import_external_content_from_paths(
 }
 
 fn copy_codex_config_for_wework(source: &Path, destination: &Path) -> Result<(), String> {
-    if !source.exists() {
+    if !import_entry_exists(source)? {
         return Ok(());
     }
     let content = fs::read_to_string(source)
@@ -406,48 +413,6 @@ fn sanitize_imported_codex_config(content: &str) -> Result<String, String> {
         config.remove("marketplaces");
     }
     Ok(config.to_string())
-}
-
-fn copy_entry(source: &Path, destination: &Path) -> Result<(), String> {
-    if !source.exists() {
-        return Ok(());
-    }
-    if destination.exists() {
-        if let (Ok(source_path), Ok(destination_path)) =
-            (fs::canonicalize(source), fs::canonicalize(destination))
-        {
-            if source_path == destination_path {
-                return Ok(());
-            }
-        }
-    }
-    let metadata = fs::symlink_metadata(source)
-        .map_err(|error| format!("Failed to inspect {}: {error}", source.display()))?;
-    if metadata.is_dir() {
-        fs::create_dir_all(destination)
-            .map_err(|error| format!("Failed to create {}: {error}", destination.display()))?;
-        let mut entries = fs::read_dir(source)
-            .map_err(|error| format!("Failed to read {}: {error}", source.display()))?
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(|error| format!("Failed to read {}: {error}", source.display()))?;
-        entries.sort_by_key(|entry| entry.file_name());
-        for entry in entries {
-            copy_entry(&entry.path(), &destination.join(entry.file_name()))?;
-        }
-    } else if metadata.is_file() {
-        if let Some(parent) = destination.parent() {
-            fs::create_dir_all(parent)
-                .map_err(|error| format!("Failed to create {}: {error}", parent.display()))?;
-        }
-        fs::copy(source, destination).map_err(|error| {
-            format!(
-                "Failed to copy {} to {}: {error}",
-                source.display(),
-                destination.display()
-            )
-        })?;
-    }
-    Ok(())
 }
 
 fn non_empty_path(key: &str) -> Option<PathBuf> {
@@ -758,5 +723,190 @@ mod tests {
         assert_eq!(result.imported_entries, vec!["config.toml"]);
         assert!(!destination.join("auth.json").exists());
         assert!(source_auth.is_file());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn native_content_import_materializes_linked_plugins_and_skills() {
+        use std::os::unix::fs::symlink;
+
+        let root = tempfile::tempdir().unwrap();
+        let source = root.path().join(".codex");
+        let destination = root.path().join("destination");
+        let package = root.path().join("package");
+        fs::create_dir_all(source.join("plugins")).unwrap();
+        fs::create_dir_all(&package).unwrap();
+        fs::write(package.join("SKILL.md"), "linked content").unwrap();
+        symlink("../../package", source.join("plugins/example")).unwrap();
+        symlink(&package, source.join("skills")).unwrap();
+        symlink("SKILL.md", package.join("README.md")).unwrap();
+
+        let result =
+            import_external_content_from_paths("codex", root.path(), &destination).unwrap();
+
+        assert_eq!(result.source_path, source.display().to_string());
+        assert_eq!(result.destination_path, destination.display().to_string());
+        assert_eq!(result.imported_entries, vec!["plugins", "skills"]);
+        for entry in ["plugins/example", "skills"] {
+            let imported = destination.join(entry);
+            assert!(!imported.is_symlink());
+            assert!(!imported.join("README.md").is_symlink());
+            assert_eq!(
+                fs::read_to_string(imported.join("README.md")).unwrap(),
+                "linked content"
+            );
+        }
+        assert!(source.join("plugins/example").is_symlink());
+        assert!(source.join("skills").is_symlink());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn native_import_rejects_broken_and_cyclic_links_without_reporting_success() {
+        use std::os::unix::fs::symlink;
+
+        for cyclic in [false, true] {
+            let root = tempfile::tempdir().unwrap();
+            let source = root.path().join(".codex");
+            let destination = root.path().join("destination");
+            fs::create_dir_all(source.join("skills")).unwrap();
+            let link = source.join("skills/example");
+            symlink(if cyclic { "." } else { "missing" }, &link).unwrap();
+
+            let error =
+                import_external_content_from_paths("codex", root.path(), &destination).unwrap_err();
+
+            assert!(error.contains(&link.display().to_string()), "{error}");
+            assert!(link.is_symlink());
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn failed_initial_native_import_keeps_the_migration_prompt_retryable() {
+        use std::os::unix::fs::symlink;
+
+        let root = tempfile::tempdir().unwrap();
+        let source = root.path().join("native");
+        let destination = root.path().join("destination");
+        fs::create_dir_all(&source).unwrap();
+        fs::write(source.join("config.toml"), "# native marker\n").unwrap();
+        symlink("missing", source.join("skills")).unwrap();
+        let request = CodexHomeInitializeRequest {
+            migrate_native_home: true,
+            remote_apps_enabled: true,
+        };
+
+        let error =
+            initialize_codex_home_from_paths(&destination, &source, request.clone()).unwrap_err();
+
+        assert!(error.contains("skills"), "{error}");
+        assert!(
+            codex_home_migration_status_from_paths(&destination, &source).should_prompt_migration
+        );
+        fs::remove_file(source.join("skills")).unwrap();
+        let recovered = root.path().join("recovered");
+        fs::create_dir_all(&recovered).unwrap();
+        fs::write(recovered.join("SKILL.md"), "recovered").unwrap();
+        symlink(&recovered, source.join("skills")).unwrap();
+        initialize_codex_home_from_paths(&destination, &source, request).unwrap();
+        assert!(!destination.join("skills").is_symlink());
+        assert_eq!(
+            fs::read_to_string(destination.join("skills/SKILL.md")).unwrap(),
+            "recovered"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn native_import_protects_destination_links_and_supports_existing_source_aliases() {
+        use std::os::unix::fs::symlink;
+
+        let root = tempfile::tempdir().unwrap();
+        let source = root.path().join("source");
+        let destination = root.path().join("destination");
+        let external = root.path().join("external");
+        fs::create_dir_all(&source).unwrap();
+        fs::write(source.join("SKILL.md"), "imported").unwrap();
+        fs::write(&external, "keep").unwrap();
+        fs::create_dir_all(&destination).unwrap();
+        symlink(&external, destination.join("SKILL.md")).unwrap();
+
+        let error = copy_entry(&source, &destination, &destination).unwrap_err();
+
+        assert!(error.contains("destination symlink"), "{error}");
+        assert_eq!(fs::read_to_string(&external).unwrap(), "keep");
+        assert!(copy_entry(
+            &source.join("SKILL.md"),
+            &destination.join("SKILL.md"),
+            &destination,
+        )
+        .unwrap_err()
+        .contains("destination symlink"));
+        assert!(
+            copy_entry(&source, &source.join("nested"), &source.join("nested"))
+                .unwrap_err()
+                .contains("into its source")
+        );
+        let alias = root.path().join("alias");
+        symlink(&source, &alias).unwrap();
+        copy_entry(&source, &alias, &alias).unwrap();
+        let file_alias = destination.join("source.md");
+        symlink(source.join("SKILL.md"), &file_alias).unwrap();
+        copy_entry(&source.join("SKILL.md"), &file_alias, &destination).unwrap();
+        assert!(file_alias.is_symlink());
+        let directory_alias = destination.join("source");
+        symlink(&source, &directory_alias).unwrap();
+        copy_entry(&source, &directory_alias, &destination).unwrap();
+        assert!(directory_alias.is_symlink());
+        assert!(copy_entry(
+            &source.join("SKILL.md"),
+            &directory_alias.join("SKILL.md"),
+            &destination,
+        )
+        .unwrap_err()
+        .contains("destination symlink"));
+        assert_eq!(
+            fs::read_to_string(source.join("SKILL.md")).unwrap(),
+            "imported"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn native_import_rejects_redirected_destination_parents_but_allows_a_root_alias() {
+        use std::os::unix::fs::symlink;
+
+        let root = tempfile::tempdir().unwrap();
+        let source = root.path().join(".claude");
+        let package = root.path().join("package");
+        let destination = root.path().join("destination");
+        let external = root.path().join("external");
+        fs::create_dir_all(&source).unwrap();
+        fs::create_dir_all(&package).unwrap();
+        fs::create_dir_all(&destination).unwrap();
+        fs::create_dir_all(external.join("plugins")).unwrap();
+        fs::write(package.join("marker"), "imported").unwrap();
+        fs::write(external.join("plugins/marker"), "keep").unwrap();
+        symlink(&package, source.join("plugins")).unwrap();
+        symlink(&external, destination.join("claude")).unwrap();
+
+        let error = import_external_content_from_paths("claude-code", root.path(), &destination)
+            .unwrap_err();
+
+        assert!(error.contains("destination symlink"), "{error}");
+        assert_eq!(
+            fs::read_to_string(external.join("plugins/marker")).unwrap(),
+            "keep"
+        );
+        fs::remove_file(destination.join("claude")).unwrap();
+        let alias = root.path().join("destination-alias");
+        symlink(&destination, &alias).unwrap();
+        import_external_content_from_paths("claude-code", root.path(), &alias).unwrap();
+        assert_eq!(
+            fs::read_to_string(destination.join("claude/plugins/marker")).unwrap(),
+            "imported"
+        );
+        assert!(source.join("plugins").is_symlink());
     }
 }

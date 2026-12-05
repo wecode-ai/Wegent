@@ -74,15 +74,84 @@ pub fn write_atomic_file(path: &Path, bytes: &[u8]) -> Result<(), AtomicWriteErr
     Ok(())
 }
 
+/// Atomically publish a complete copy, including over a read-only destination.
+///
+/// The caller authorizes the paths and supplies its already-read source permissions.
+/// Only the owned staging file's attributes change; the original source is untouched.
+pub fn copy_atomic_file(
+    source: &Path,
+    destination: &Path,
+    source_permissions: fs::Permissions,
+) -> io::Result<()> {
+    let parent = destination
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let parent = fs::canonicalize(parent)?;
+    let destination = parent.join(destination.file_name().ok_or_else(|| {
+        io::Error::new(io::ErrorKind::InvalidInput, "destination has no file name")
+    })?);
+    let temporary = tempfile::NamedTempFile::new_in(parent)?;
+    #[cfg(windows)]
+    let staging_permissions = temporary.as_file().metadata()?.permissions();
+    let copied = fs::copy(source, temporary.path());
+    #[cfg(windows)]
+    {
+        let restored = temporary
+            .as_file()
+            .set_permissions(staging_permissions.clone());
+        if copied.is_ok() {
+            restored?;
+        }
+    }
+    copied?;
+    let (file, path) = temporary.keep().map_err(|error| error.error)?;
+    let staged = tempfile::TempPath::try_from_path(path)?;
+    // Windows keep() clears READONLY while preparing publication. Restore the
+    // supplied source mode afterwards, on our own file handle rather than a path.
+    let result = file
+        .set_permissions(source_permissions)
+        .and_then(|()| replace_file_allow_readonly(&staged, &destination));
+    #[cfg(windows)]
+    if result.is_err() {
+        let _ = file.set_permissions(staging_permissions);
+    }
+    result
+}
+
 /// Atomically replace a destination without invalidating its existing readers.
 #[cfg(not(windows))]
 pub fn replace_file(source: &Path, destination: &Path) -> io::Result<()> {
     fs::rename(source, destination)
 }
 
+/// Publish a prepared copy when its caller explicitly permits replacing read-only content.
+///
+/// Path authorization belongs to the caller. This does not bypass filesystem ACLs
+/// or change the original source file's attributes.
+fn replace_file_allow_readonly(source: &Path, destination: &Path) -> io::Result<()> {
+    #[cfg(not(windows))]
+    {
+        replace_file(source, destination)
+    }
+    #[cfg(windows)]
+    {
+        // FileRenameInformationEx supports this flag even though windows-sys
+        // does not export it with the Win32 FILE_RENAME_FLAG constants.
+        // https://learn.microsoft.com/windows-hardware/drivers/ddi/ntifs/ns-ntifs-_file_rename_information
+        const FILE_RENAME_IGNORE_READONLY_ATTRIBUTE: u32 = 0x0000_0040;
+        replace_file_with_flags(source, destination, FILE_RENAME_IGNORE_READONLY_ATTRIBUTE)
+    }
+}
+
 /// Atomically replace a destination without invalidating its existing readers.
 #[cfg(windows)]
 pub fn replace_file(source: &Path, destination: &Path) -> io::Result<()> {
+    replace_file_with_flags(source, destination, 0)
+}
+
+#[cfg(windows)]
+fn replace_file_with_flags(source: &Path, destination: &Path, flags: u32) -> io::Result<()> {
     use std::fs::OpenOptions;
     use std::os::windows::{ffi::OsStrExt, fs::OpenOptionsExt, io::AsRawHandle};
     use windows_sys::Win32::Storage::FileSystem::{
@@ -114,7 +183,7 @@ pub fn replace_file(source: &Path, destination: &Path) -> io::Result<()> {
     // POSIX replacement keeps those readers on the old file and publishes the new one.
     let result = unsafe {
         (*information).Anonymous.Flags =
-            FILE_RENAME_FLAG_REPLACE_IF_EXISTS | FILE_RENAME_FLAG_POSIX_SEMANTICS;
+            FILE_RENAME_FLAG_REPLACE_IF_EXISTS | FILE_RENAME_FLAG_POSIX_SEMANTICS | flags;
         (*information).FileNameLength = ((name.len() - 1) * 2) as u32;
         std::ptr::copy_nonoverlapping(
             name.as_ptr(),
@@ -155,6 +224,39 @@ mod tests {
         assert_eq!(original, b"before");
         assert_eq!(fs::read(&path).unwrap(), b"after");
         assert_eq!(fs::read_dir(directory.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn atomic_copy_preserves_read_only_source_and_replaces_previous_copy() {
+        let directory = tempfile::tempdir().unwrap();
+        let source = directory.path().join("source.md");
+        let destination = directory.path().join("AGENTS.md");
+        fs::write(&source, b"native instructions").unwrap();
+        fs::write(&destination, b"previous import").unwrap();
+        let writable = fs::metadata(&source).unwrap().permissions();
+        let mut readonly = writable.clone();
+        readonly.set_readonly(true);
+        fs::set_permissions(&source, readonly.clone()).unwrap();
+        fs::set_permissions(&destination, readonly).unwrap();
+        let result = copy_atomic_file(
+            &source,
+            &destination,
+            fs::metadata(&source).unwrap().permissions(),
+        );
+
+        let source_readonly = fs::metadata(&source).unwrap().permissions().readonly();
+        let destination_readonly = fs::metadata(&destination).unwrap().permissions().readonly();
+        for path in [&source, &destination] {
+            if path.exists() {
+                fs::set_permissions(path, writable.clone()).unwrap();
+            }
+        }
+        result.unwrap();
+        assert_eq!(fs::read(&source).unwrap(), b"native instructions");
+        assert_eq!(fs::read(&destination).unwrap(), b"native instructions");
+        assert!(source_readonly);
+        assert!(destination_readonly);
+        assert_eq!(fs::read_dir(directory.path()).unwrap().count(), 2);
     }
 
     #[cfg(windows)]
@@ -224,5 +326,22 @@ mod tests {
         assert_eq!(error.stage, WriteStage::Publish);
         assert!(destination.is_dir());
         assert_eq!(fs::read_dir(directory.path()).unwrap().count(), 1);
+
+        let source = directory.path().join("source.md");
+        fs::write(&source, b"native instructions").unwrap();
+        let writable = fs::metadata(&source).unwrap().permissions();
+        let mut readonly = writable.clone();
+        readonly.set_readonly(true);
+        fs::set_permissions(&source, readonly.clone()).unwrap();
+
+        let copy = copy_atomic_file(&source, &destination, readonly);
+
+        let source_readonly = fs::metadata(&source).unwrap().permissions().readonly();
+        fs::set_permissions(&source, writable).unwrap();
+        assert!(copy.is_err());
+        assert!(source_readonly);
+        assert_eq!(fs::read(&source).unwrap(), b"native instructions");
+        assert!(destination.is_dir());
+        assert_eq!(fs::read_dir(directory.path()).unwrap().count(), 2);
     }
 }

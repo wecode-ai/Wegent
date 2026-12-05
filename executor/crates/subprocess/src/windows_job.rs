@@ -3,6 +3,7 @@
 use std::{
     io,
     os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
+    sync::OnceLock,
     time::Duration,
 };
 use windows_sys::Win32::{
@@ -16,7 +17,7 @@ use windows_sys::Win32::{
             JOB_OBJECT_LIMIT_ACTIVE_PROCESS, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
         },
         Threading::{
-            OpenProcess, WaitForSingleObject, PROCESS_QUERY_LIMITED_INFORMATION,
+            OpenProcess, WaitForSingleObject, INFINITE, PROCESS_QUERY_LIMITED_INFORMATION,
             PROCESS_SYNCHRONIZE,
         },
     },
@@ -27,7 +28,10 @@ unsafe extern "system" {
     fn NtResumeProcess(process: *mut std::ffi::c_void) -> i32;
 }
 
-pub(super) struct WindowsJob(OwnedHandle);
+pub(super) struct WindowsJob {
+    handle: OwnedHandle,
+    termination: OnceLock<io::Result<Vec<OwnedHandle>>>,
+}
 
 impl WindowsJob {
     pub(super) fn create() -> io::Result<Self> {
@@ -37,7 +41,10 @@ impl WindowsJob {
             return Err(io::Error::last_os_error());
         }
         // The successful creation transferred one unique handle to this owner.
-        let job = Self(unsafe { OwnedHandle::from_raw_handle(handle) });
+        let job = Self {
+            handle: unsafe { OwnedHandle::from_raw_handle(handle) },
+            termination: OnceLock::new(),
+        };
         job.set_limits(JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, 0)?;
         Ok(job)
     }
@@ -50,7 +57,7 @@ impl WindowsJob {
         // The record remains live for the synchronous call and matches its declared size.
         if unsafe {
             SetInformationJobObject(
-                self.0.as_raw_handle(),
+                self.handle.as_raw_handle(),
                 JobObjectExtendedLimitInformation,
                 std::ptr::addr_of!(limits).cast(),
                 std::mem::size_of_val(&limits) as u32,
@@ -71,7 +78,7 @@ impl WindowsJob {
             .raw_handle()
             .ok_or_else(|| io::Error::other("The suspended process handle is unavailable"))?;
         // Both borrowed handles remain owned throughout assignment and resumption.
-        if unsafe { AssignProcessToJobObject(self.0.as_raw_handle(), process) } == 0 {
+        if unsafe { AssignProcessToJobObject(self.handle.as_raw_handle(), process) } == 0 {
             return Err(io::Error::last_os_error());
         }
         // The child was created suspended, so it cannot create unowned descendants.
@@ -85,24 +92,34 @@ impl WindowsJob {
     }
 
     pub(super) fn terminate(&self) -> io::Result<()> {
+        self.termination
+            .get_or_init(|| {
+                // Stop further child creation before recording handles. Job accounting
+                // can forget terminated members before their process handles signal.
+                let members = self
+                    .set_limits(
+                        JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_ACTIVE_PROCESS,
+                        1,
+                    )
+                    .and_then(|()| self.member_handles());
+                self.request_termination().and(members)
+            })
+            .as_ref()
+            .map(|_| ())
+            .map_err(copy_error)
+    }
+
+    fn request_termination(&self) -> io::Result<()> {
         // The job retains its membership even after its root process has exited.
-        if unsafe { TerminateJobObject(self.0.as_raw_handle(), 1) } == 0 {
+        if unsafe { TerminateJobObject(self.handle.as_raw_handle(), 1) } == 0 {
             return Err(io::Error::last_os_error());
         }
         Ok(())
     }
 
     pub(super) async fn terminate_and_wait(&self) -> io::Result<()> {
-        // With any member left, a new child would exceed the limit. Capture handles
-        // before termination detaches members from the Job's accounting.
-        let members = self
-            .set_limits(
-                JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_ACTIVE_PROCESS,
-                1,
-            )
-            .and_then(|()| self.member_handles());
         self.terminate()?;
-        let members = members?;
+        let members = self.terminated_members()?;
         tokio::time::timeout(Duration::from_secs(5), async {
             for process in members {
                 loop {
@@ -124,6 +141,26 @@ impl WindowsJob {
         })?
     }
 
+    pub(super) fn terminate_and_wait_blocking(&self) -> io::Result<()> {
+        self.terminate()?;
+        for process in self.terminated_members()? {
+            // Retain ownership resources until Windows confirms each process exit.
+            if unsafe { WaitForSingleObject(process.as_raw_handle(), INFINITE) } != WAIT_OBJECT_0 {
+                return Err(io::Error::last_os_error());
+            }
+        }
+        Ok(())
+    }
+
+    fn terminated_members(&self) -> io::Result<&[OwnedHandle]> {
+        self.termination
+            .get()
+            .ok_or_else(|| io::Error::other("Windows process job termination was not requested"))?
+            .as_ref()
+            .map(Vec::as_slice)
+            .map_err(copy_error)
+    }
+
     fn member_handles(&self) -> io::Result<Vec<OwnedHandle>> {
         // Use a pointer-sized buffer to align the variable-length Windows record.
         const HEADER_WORDS: usize =
@@ -135,7 +172,7 @@ impl WindowsJob {
                 .map_err(|_| io::Error::other("Windows process job member list is too large"))?;
             let success = unsafe {
                 QueryInformationJobObject(
-                    self.0.as_raw_handle(),
+                    self.handle.as_raw_handle(),
                     JobObjectBasicProcessIdList,
                     buffer.as_mut_ptr().cast(),
                     bytes,
@@ -179,11 +216,20 @@ impl WindowsJob {
         }
         let process = unsafe { OwnedHandle::from_raw_handle(raw) };
         let mut member = 0;
-        if unsafe { IsProcessInJob(process.as_raw_handle(), self.0.as_raw_handle(), &mut member) }
-            == 0
+        if unsafe {
+            IsProcessInJob(
+                process.as_raw_handle(),
+                self.handle.as_raw_handle(),
+                &mut member,
+            )
+        } == 0
         {
             return Err(io::Error::last_os_error());
         }
         Ok((member != 0).then_some(process))
     }
+}
+
+fn copy_error(error: &io::Error) -> io::Error {
+    io::Error::new(error.kind(), error.to_string())
 }

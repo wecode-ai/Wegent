@@ -1,12 +1,19 @@
+import { summarizeMessages } from './runtimePaneMessageSummary'
 import { RuntimeTaskLifecycleStore } from '@/features/workbench/runtimeTaskLifecycle'
 import { EMPTY_CLOUD_WORK_STATUS } from '@/features/workbench/workbenchCloudStatus'
 import { createWorkbenchDebugPublisher } from '@/features/workbench/workbenchDebugPublisher'
 import { initialWorkbenchState } from '@/features/workbench/workbenchReducer'
+import { deriveRuntimePaneStatus } from '@/features/workbench/runtimePaneStatus'
 import { describe, expect, it } from 'vitest'
 import {
+  compareMessageStyles,
   getWorkbenchDebugSnapshot,
-  summarizeMessages,
+  recordRuntimePaneLifecycleTransition,
+  registerRuntimePaneDebugSnapshotProvider,
+  summarizeRuntimePaneMemory,
+  unregisterRuntimePaneDebugSnapshotProvider,
   updateWorkbenchDebugSnapshot,
+  type RuntimePaneDebugSnapshotInput,
 } from './debugPanel'
 import type { WorkbenchMessage } from '@/types/workbench'
 
@@ -15,8 +22,8 @@ describe('device debug snapshot security', () => {
     const message = {
       id: 'image-message',
       role: 'assistant',
-      status: 'done',
-      content: '',
+      status: 'streaming',
+      content: 'private-transcript',
       blocks: [
         {
           id: 'image',
@@ -49,6 +56,67 @@ describe('device debug snapshot security', () => {
       },
     ])
     expect(JSON.stringify(full)).not.toContain('private-')
+    const status = {
+      ...deriveRuntimePaneStatus({
+        messages: [message],
+        currentRuntimeTask: null,
+        lifecycle: null,
+      }),
+      activeAssistantMessage: message,
+      isAssistantStreaming: true,
+      isBusy: true,
+    }
+    const input: RuntimePaneDebugSnapshotInput = {
+      currentRuntimeTask: null,
+      status,
+      messageSummary: full,
+      messageStyleComparison: compareMessageStyles([message]),
+      memory: summarizeRuntimePaneMemory({
+        messages: [message],
+        currentRuntimeTask: null,
+        loadedRanges: [],
+      }),
+      queuedMessages: [],
+      guidanceMessages: [],
+      codeCommentContextCount: 0,
+      inputLength: 0,
+      transcript: {
+        loading: false,
+        hasMoreBefore: false,
+        loadingMoreBefore: false,
+        beforeCursor: null,
+        turnNavigationCount: 0,
+        loadedRanges: [],
+      },
+      subagentStatuses: [],
+      goal: null,
+      goalDraftActive: false,
+    }
+    const provideSnapshot = () => input
+    registerRuntimePaneDebugSnapshotProvider(provideSnapshot)
+    try {
+      expect(getWorkbenchDebugSnapshot().pane?.status.activeAssistantMessage).toBe(
+        full.activeAssistantMessage
+      )
+      expect(JSON.stringify(getWorkbenchDebugSnapshot().pane?.status)).not.toContain('private-')
+      input.status = {
+        ...status,
+        activeAssistantMessage: { ...message, id: 'other-image-message' },
+      }
+      expect(getWorkbenchDebugSnapshot().pane?.status.activeAssistantMessage?.id).toBe(
+        'other-image-message'
+      )
+      expect(JSON.stringify(getWorkbenchDebugSnapshot().pane?.status)).not.toContain('private-')
+      input.status = { ...status, activeAssistantMessage: null }
+      expect(getWorkbenchDebugSnapshot().pane?.status.activeAssistantMessage).toBeNull()
+      recordRuntimePaneLifecycleTransition(null, status, [message])
+      const transition = getWorkbenchDebugSnapshot().paneTransitions?.at(-1)
+      expect(transition?.messages.activeAssistantMessage?.id).toBe(message.id)
+      expect(transition?.streaming).toBe(true)
+      expect(JSON.stringify(transition)).not.toContain('private-')
+    } finally {
+      unregisterRuntimePaneDebugSnapshotProvider(provideSnapshot)
+    }
     message.blocks![0] = {
       ...message.blocks![0],
       renderPayload: { kind: 'image_generation' },

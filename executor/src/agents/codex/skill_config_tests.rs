@@ -41,7 +41,7 @@ impl Fixture {
 impl Drop for Fixture {
     fn drop(&mut self) {
         let states = {
-            let mut registry = shared_codex_app_server_states().lock().unwrap();
+            let mut registry = shared_codex_app_server_states().states.lock().unwrap();
             let keys = registry
                 .keys()
                 .filter(|(binary, _)| binary == &self.binary)
