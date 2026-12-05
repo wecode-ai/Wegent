@@ -499,6 +499,10 @@ impl RuntimeWorkRpcHandler {
         let _mutation = self.begin_goal_status_mutation(&link.local_task_id);
         if is_claude_runtime(&link.runtime) {
             let cleared = self.clear_claude_goal(&link);
+            if cleared {
+                self.pause_message_sequence_for_cleared_goal(&link.local_task_id)
+                    .await?;
+            }
             self.sync_runtime_task_goal_status(&link.local_task_id, None, None);
             let mut response = task_action_success(&link);
             response["cleared"] = Value::Bool(cleared);
@@ -508,11 +512,28 @@ impl RuntimeWorkRpcHandler {
             return Ok(task_goal_missing_session(&link));
         };
 
+        if payload["onlyCompletedGoal"] == true {
+            let current = self
+                .call_codex_thread_method("thread/goal/get", json!({"threadId": thread_id}))
+                .await
+                .map_err(|error| AppIpcError::new("goal_read_failed", error))?;
+            if !current["goal"].is_null() && current["goal"]["status"] != "complete" {
+                return Err(AppIpcError::new(
+                    "goal_changed",
+                    "The previous Goal is still active",
+                ));
+            }
+        }
+
         match self
             .call_codex_thread_method("thread/goal/clear", json!({"threadId": thread_id}))
             .await
         {
             Ok(result) => {
+                if result["cleared"] == true && payload["onlyCompletedGoal"] != true {
+                    self.pause_message_sequence_for_cleared_goal(&link.local_task_id)
+                        .await?;
+                }
                 self.sync_runtime_task_goal_status(&link.local_task_id, None, None);
                 let mut response = task_action_success(&link);
                 response["cleared"] = result.get("cleared").cloned().unwrap_or(Value::Bool(false));

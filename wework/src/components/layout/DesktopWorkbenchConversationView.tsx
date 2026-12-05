@@ -1,3 +1,5 @@
+import { ComposerMessageSequenceQueue } from '@/components/chat/composer/ComposerMessageSequenceQueue'
+import { useDesktopPaneMessageSequence } from './useDesktopPaneMessageSequence'
 import { PersonalPipelineConfirmation } from '@/components/chat/PersonalPipelineConfirmation'
 import { useMemo, useRef, useState, useSyncExternalStore, type ComponentProps } from 'react'
 import { ConversationEventContext } from '@/components/chat/composer/ConversationEventContext'
@@ -194,6 +196,35 @@ export function DesktopWorkbenchConversationView({
     clearCurrentGoal,
     showPageTopBar,
   } = model
+  const sequenceTask =
+    currentRuntimeTask &&
+    !currentRuntimeTask.projectSession &&
+    !currentRuntimeTask.runtimeHandle?.origin &&
+    !runtimeTaskSummary?.parent &&
+    runtimeTaskSummary?.optimistic !== true &&
+    (currentRuntimeUsesCodex || currentRuntimeTask.runtime === 'claude_code')
+      ? currentRuntimeTask
+      : null
+  const messageSequenceTarget = useDesktopPaneMessageSequence({
+    scope: paneSession.scopeKey,
+    task: sequenceTask,
+    deviceId: activeDeviceId,
+    devices,
+    services,
+    create:
+      !currentRuntimeTask &&
+      (activeNewChatRuntime === 'codex' || activeNewChatRuntime === 'claude_code')
+        ? batch => {
+            const first = batch.steps[0]
+            if (!first) return Promise.resolve(false)
+            return submitWorkbenchInput(first.content, {
+              initialMessageSequence: batch,
+              standaloneAttachments: first.attachments ?? [],
+            })
+          }
+        : undefined,
+  })
+
   const { messages: paneMessages, transcript } = paneSession
   const hasTask = currentRuntimeTask !== null
   const transcriptLoading = paneSession.transcriptLoading
@@ -562,6 +593,12 @@ export function DesktopWorkbenchConversationView({
                                       }
                                     />
                                   )}
+                                  {messageSequenceTarget?.queue && (
+                                    <ComposerMessageSequenceQueue
+                                      key={paneSession.scopeKey}
+                                      {...messageSequenceTarget.queue}
+                                    />
+                                  )}
                                   <ScopedDraftChatInput
                                     alwaysShowComposerToolbar={alwaysShowComposerToolbar}
                                     autoFocus
@@ -571,6 +608,7 @@ export function DesktopWorkbenchConversationView({
                                     writeDraft={paneSession.setInputForScope}
                                     onDraftEdit={paneSession.onDraftEdit}
                                     onSubmit={submitPaneInput}
+                                    messageSequenceTarget={messageSequenceTarget}
                                     disabled={composerDisabled || !paneVisible || !workbenchVisible}
                                     showPluginPicker={!hasConversation}
                                     submitDisabled={paneSession.status.isSubmitting}
@@ -825,6 +863,7 @@ export function DesktopWorkbenchConversationView({
                         setCentralHarnessError(null)
                       }}
                       onSubmit={submitWorkbenchInput}
+                      messageSequenceTarget={messageSequenceTarget}
                       disabled={
                         centralHarnessStarting ||
                         ((activeNewChatRuntime === 'codex' ||

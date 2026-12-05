@@ -501,10 +501,11 @@ impl RuntimeWorkRpcHandler {
     ) -> Result<Value, AppIpcError> {
         self.bind_stand_in_owner_command(&mut payload, matches!(input, TaskStartInput::Activity));
         normalize_user_message_presentation(&mut payload)?;
-        let command_gate = payload
-            .get("commandId")
-            .and_then(|_| runtime_task_id(&payload))
-            .map(|id| self.task_send_gate(&id));
+        let command_gate = (payload.get("commandId").is_some()
+            || payload.get("initialMessageSequence").is_some())
+        .then(|| runtime_task_id(&payload))
+        .flatten()
+        .map(|id| self.task_send_gate(&id));
         let _command_guard = match command_gate.as_ref() {
             Some(gate) => Some(gate.lock().await),
             None => None,
@@ -541,7 +542,15 @@ impl RuntimeWorkRpcHandler {
                 format!("runtime task create schemaVersion {schema_version} is unsupported"),
             ));
         }
+        let initial_sequence = self.prepare_initial_message_sequence(&mut payload)?;
         if let Some(receipt) = self.existing_payload_command(&payload, false).await? {
+            if let Some(batch) = initial_sequence {
+                self.persist_initial_message_sequence(
+                    &runtime_task_id(&payload).expect("message sequence requires a task ID"),
+                    batch,
+                )
+                .await?;
+            }
             return Ok(receipt);
         }
         if schema_version == 2 {
@@ -949,6 +958,10 @@ impl RuntimeWorkRpcHandler {
                 link.supervisor = Some(configured);
             }
         }
+        if let Some(batch) = initial_sequence {
+            self.persist_initial_message_sequence(&local_task_id, batch)
+                .await?;
+        }
         let mut runtime_handle = runtime_handle_json(&link);
         {
             // Owner admissions publish under the queue lock and cancellation
@@ -1292,6 +1305,14 @@ impl RuntimeWorkRpcHandler {
         let prepared = self.prepare_question_reply(&payload).await?;
         let gate = self.task_send_gate(&self.canonical_local_task_id(&local_task_id));
         let _guard = gate.lock().await;
+        if !from_event && prepared.is_none() {
+            if let Some(receipt) = self
+                .append_followup_to_message_sequence(&local_task_id, &payload)
+                .await?
+            {
+                return Ok(receipt);
+            }
+        }
         let owner_message = owner_input.then_some(OwnerMessage::Direct);
         self.send_message_with_activity_checks(
             payload,
@@ -1302,6 +1323,14 @@ impl RuntimeWorkRpcHandler {
             None,
         )
         .await
+    }
+
+    pub(super) async fn send_sequence_step_under_gate(
+        &self,
+        payload: Value,
+    ) -> Result<Value, AppIpcError> {
+        self.send_message_with_activity_checks(payload, false, None, false, None, None)
+            .await
     }
 
     pub(super) async fn send_coordination_assessment(

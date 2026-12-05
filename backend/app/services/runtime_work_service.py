@@ -1811,6 +1811,10 @@ def _runtime_task_create_payload(
             by_alias=True,
             exclude_none=True,
         )
+    if request.initial_message_sequence:
+        payload["initialMessageSequence"] = request.initial_message_sequence.model_dump(
+            by_alias=True,
+        )
     if request.initial_supervisor:
         payload["initialSupervisor"] = (
             request.initial_supervisor.model_dump(by_alias=True, exclude_none=True)

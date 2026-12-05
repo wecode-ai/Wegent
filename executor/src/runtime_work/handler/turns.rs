@@ -16,21 +16,31 @@ pub(super) enum QueueRecord {
     Command(String),
 }
 
-fn personal_runtime_scope(request: &ExecutionRequest, runtime_handle: &Value) -> bool {
-    let is_empty_origin = |origin: &Value| {
-        origin.is_null() || origin.as_object().is_some_and(|object| object.is_empty())
-    };
-    request.extra.get("origin").is_none_or(is_empty_origin)
+fn is_empty_runtime_origin(origin: &Value) -> bool {
+    origin.is_null() || origin.as_object().is_some_and(|object| object.is_empty())
+}
+
+pub(super) fn personal_runtime_handle_scope(runtime_handle: &Value) -> bool {
+    super::super::util::runtime_origin(runtime_handle).is_none_or(is_empty_runtime_origin)
+        && ["cloudProjectId", "cloud_project_id", "wegentTeam"]
+            .iter()
+            .all(|key| {
+                runtime_handle[*key].is_null() && runtime_handle["executionRequest"][*key].is_null()
+            })
+        && ["standInDelegation", "standInSchedule"].iter().all(|key| {
+            runtime_handle[*key].is_null() && runtime_handle["executionRequest"][*key].is_null()
+        })
+}
+
+pub(super) fn personal_runtime_scope(request: &ExecutionRequest, runtime_handle: &Value) -> bool {
+    request
+        .extra
+        .get("origin")
+        .is_none_or(is_empty_runtime_origin)
         && cloud_project_id(request).is_none()
         && !request.extra.contains_key("standInDelegation")
         && !request.extra.contains_key("standInSchedule")
-        && super::super::util::runtime_origin(runtime_handle).is_none_or(is_empty_origin)
-        && ["cloudProjectId", "cloud_project_id", "wegentTeam"]
-            .iter()
-            .all(|key| runtime_handle[*key].is_null())
-        && ["standInDelegation", "standInSchedule"]
-            .iter()
-            .all(|key| runtime_handle["executionRequest"][*key].is_null())
+        && personal_runtime_handle_scope(runtime_handle)
 }
 
 fn interrupted_by_runtime_stop(result: &Result<crate::agents::CodexAppServerTurn, String>) -> bool {
@@ -833,7 +843,7 @@ impl RuntimeWorkRpcHandler {
             if turn.platform_command.is_none()
                 && !turn.request.extra.contains_key(quota_recovery::MARKER)
             {
-                scheduler.queued_turns.retain(|queued| {
+                scheduler.retain_queued(|queued| {
                     queued.local_task_id != local_task_id
                         || !queued.request.extra.contains_key(quota_recovery::MARKER)
                 });
@@ -2829,6 +2839,21 @@ impl RuntimeWorkRpcHandler {
             .queued_position(local_task_id)
     }
 
+    pub(super) fn is_busy_for_message_sequence(&self, task: &str) -> bool {
+        self.is_active_local_task(task)
+            || self.native_task_holds_capacity(task)
+            || self
+                .turn_scheduler
+                .lock()
+                .expect("turn scheduler poisoned")
+                .has_queued_task(task)
+            || self
+                .preparing_turns
+                .lock()
+                .expect("preparation map poisoned")
+                .contains_key(task)
+    }
+
     pub(super) fn is_busy_local_task(&self, local_task_id: &str) -> bool {
         self.is_active_local_task(local_task_id)
             || self.native_task_holds_capacity(local_task_id)
@@ -2902,8 +2927,7 @@ impl RuntimeWorkRpcHandler {
             };
             let previous = scheduler.clone();
             let turn = scheduler
-                .queued_turns
-                .remove(position)
+                .remove_queued_at(position)
                 .expect("matched queue entry");
             let delivery = turn.platform_command.and_then(|id| {
                 let key = (turn.local_task_id, id);

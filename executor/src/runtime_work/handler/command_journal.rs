@@ -663,6 +663,7 @@ impl RuntimeWorkRpcHandler {
             operation,
         )
         .await;
+        self.wake_message_sequence(task);
     }
 
     pub(super) async fn finish_command_execution_locked(

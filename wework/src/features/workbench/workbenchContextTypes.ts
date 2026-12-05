@@ -103,6 +103,7 @@ export type RefreshWorkLists = (options?: {
 export type ArchiveRuntimeConversationsResult = ArchiveRuntimeTaskResult
 
 export interface SendCurrentInputOptions {
+  initialMessageSequence?: RuntimeTaskCreateRequest['initialMessageSequence']
   forceNewTask?: boolean
   attachments?: Attachment[]
   preserveAttachments?: boolean

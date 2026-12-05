@@ -275,6 +275,38 @@ def test_runtime_guidance_requires_text_or_attachment() -> None:
         )
 
 
+def test_runtime_task_create_preserves_ordered_message_group() -> None:
+    batch = {
+        "id": "batch-1",
+        "steps": [
+            {
+                "id": "first",
+                "mode": "goal",
+                "content": "Finish the implementation",
+                "attachmentIds": [17],
+                "attachments": [],
+            },
+            {
+                "id": "second",
+                "mode": "normal",
+                "content": "Summarize the verification",
+                "attachmentIds": [],
+                "attachments": [],
+            },
+        ],
+    }
+    request = RuntimeTaskCreateRequest(
+        schemaVersion=2,
+        taskId="runtime-1",
+        runtime="codex",
+        message="Finish the implementation",
+        clientUserMessageId="first",
+        initialMessageSequence=batch,
+    )
+
+    assert request.model_dump(by_alias=True)["initialMessageSequence"] == batch
+
+
 def test_runtime_task_create_v2_accepts_input_composer_capabilities() -> None:
     request = RuntimeTaskCreateRequest(
         schemaVersion=2,

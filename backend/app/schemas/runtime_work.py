@@ -1004,6 +1004,23 @@ class RuntimeProjectSpaceBinding(BaseModel):
     store: Literal["backend"] = "backend"
 
 
+class RuntimeMessageSequenceStep(BaseModel):
+    """One pending message in a device-owned conversation."""
+
+    id: str = Field(min_length=1, max_length=256)
+    mode: Literal["normal", "plan", "goal"]
+    content: str
+    attachments: list[dict[str, Any]] = Field(default_factory=list)
+    attachment_ids: list[int] = Field(default_factory=list, alias="attachmentIds")
+
+
+class RuntimeMessageSequenceBatch(BaseModel):
+    """A single idempotent submission containing ordered messages."""
+
+    id: str = Field(min_length=1, max_length=256)
+    steps: list[RuntimeMessageSequenceStep] = Field(min_length=1)
+
+
 class RuntimeTaskCreateRequest(BaseModel):
     """Producer-facing task intent before target and CRD materialization."""
 
@@ -1094,6 +1111,10 @@ class RuntimeTaskCreateRequest(BaseModel):
     initial_goal: Optional[RuntimeGoalCreateInput] = Field(
         default=None,
         alias="initialGoal",
+    )
+    initial_message_sequence: Optional[RuntimeMessageSequenceBatch] = Field(
+        default=None,
+        alias="initialMessageSequence",
     )
     initial_supervisor: Optional[RuntimeSupervisorCreateInput] = Field(
         default=None,

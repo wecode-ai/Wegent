@@ -657,6 +657,17 @@ export function useWorkbenchRuntimeMessaging({
         if (!response.accepted) {
           throw new Error(response.error || '发送失败')
         }
+        if (response.sequenceQueued) {
+          if (sendRequested) lifecycleStore.sendRejected(outboundRequest.address)
+          if (optimisticUserMessage) {
+            removeRuntimeConversationTurn(outboundRequest.address, {
+              clientUserMessageId: optimisticUserMessage.id,
+            })
+          }
+          options?.onQueued?.(response)
+          options?.onAccepted?.(response)
+          return true
+        }
         if (response.guided) {
           if (sendRequested) lifecycleStore.sendAccepted(outboundRequest.address)
           options?.onGuided?.()
@@ -1252,7 +1263,7 @@ export function useWorkbenchRuntimeMessaging({
               )
           : null
       const taskSeed = createRuntimeTaskId(runtime)
-      const taskId = createRuntimeTaskIdFromSeed(taskSeed)
+      const taskId = createRuntimeTaskIdFromSeed(options?.initialMessageSequence?.id ?? taskSeed)
       const clientUserMessageId =
         options?.optimisticUserMessage?.id ?? options?.clientUserMessageId ?? crypto.randomUUID()
       logRuntimeTaskLaunchTiming('prepared-send-entered', launchStartedAt, {
@@ -1484,6 +1495,9 @@ export function useWorkbenchRuntimeMessaging({
         ...(options?.ephemeral ? { ephemeral: true } : {}),
         ...(options?.sideSource ? { sideSource: options.sideSource } : {}),
         ...(options?.initialGoal ? { initialGoal: options.initialGoal } : {}),
+        ...(options?.initialMessageSequence
+          ? { initialMessageSequence: options.initialMessageSequence }
+          : {}),
         ...(options?.initialSupervisor ? { initialSupervisor: options.initialSupervisor } : {}),
         ...(options?.deliveryId ? { deliveryId: options.deliveryId } : {}),
         ...(options?.cloudProjectId ? { cloudProjectId: options.cloudProjectId } : {}),
@@ -1964,6 +1978,7 @@ export function useWorkbenchRuntimeMessaging({
           launchStartedAt,
           hasSelectedAttachments: hasAttachments,
           initialGoal: options?.initialGoal,
+          initialMessageSequence: options?.initialMessageSequence,
           initialSupervisor: options?.initialSupervisor,
           onError: options?.onError,
           onRuntimeTaskOptimisticOpen: options?.onRuntimeTaskOptimisticOpen,

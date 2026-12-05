@@ -315,7 +315,7 @@ export function createPaneSubmissionCommands(sessionOwner: PaneCommandContext) {
             sendError = nextError
           },
         })
-        if (result.queued) {
+        if (result.queued && !result.sequenceQueued) {
           retainRuntimeQueuedMessage(queuedMessage, result.queuePosition)
         }
         if (result.accepted) {
@@ -486,13 +486,19 @@ export function createPaneSubmissionCommands(sessionOwner: PaneCommandContext) {
       }
     }
 
+    const firstSequenceStep = options.initialMessageSequence?.steps[0]
+    const sequenceGoal =
+      firstSequenceStep?.mode === 'goal'
+        ? { objective: firstSequenceStep.content, status: 'active' as const }
+        : null
     const pendingInitialGoal =
-      !standalone &&
+      sequenceGoal ??
+      (!standalone &&
       !currentRuntimeTask &&
       pendingGoalState &&
       isUnboundPendingGoalState(pendingGoalState)
         ? runtimeGoalCreateInput(pendingGoalState.goal)
-        : null
+        : null)
     const effectiveSubmittedInput = submittedInput || pendingInitialGoal?.objective.trim() || ''
     if (!effectiveSubmittedInput && currentAttachments.length === 0 && !hasCodeComments) {
       void sendCurrentInput('', {
@@ -534,7 +540,7 @@ export function createPaneSubmissionCommands(sessionOwner: PaneCommandContext) {
       let submissionScopeKey = inputScopeKey
       let reportedError = false
       const optimisticMessage = createRuntimeUserMessage(messageInput, messageAttachments, {
-        id: `runtime-local-pane-${crypto.randomUUID()}`,
+        id: firstSequenceStep?.id ?? `runtime-local-pane-${crypto.randomUUID()}`,
         runtimeGoalRequest: Boolean(pendingInitialGoal),
         codeComments: codeCommentContexts,
       })
@@ -556,6 +562,7 @@ export function createPaneSubmissionCommands(sessionOwner: PaneCommandContext) {
           optimisticUserMessage: optimisticMessage,
           codeCommentContexts,
           initialGoal: pendingInitialGoal,
+          initialMessageSequence: options.initialMessageSequence,
           additionalContext: resolvedAdditionalContext,
           cloudProjectId: options.cloudProjectId,
           origin: options.origin,
@@ -701,7 +708,7 @@ export function createPaneSubmissionCommands(sessionOwner: PaneCommandContext) {
         sendError = nextError
       },
     })
-    if (result.queued) {
+    if (result.queued && !result.sequenceQueued) {
       retainRuntimeQueuedMessage(queuedMessage, result.queuePosition)
     }
     if (result.accepted) {

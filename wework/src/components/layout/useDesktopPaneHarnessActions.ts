@@ -29,7 +29,7 @@ import {
 import { type WorkbenchPaneIdentity } from './workbenchPaneIdentity'
 import { useWorkbenchPaneSession } from './useWorkbenchPaneSession'
 import { useWorkbenchPaneEnvironment } from './useWorkbenchPaneEnvironment'
-import type { ModelSelectionConfig, RuntimeTaskAddress } from '@/types/api'
+import type { Attachment, ModelSelectionConfig, RuntimeTaskAddress } from '@/types/api'
 import type { LocalHarnessWorkbenchSession } from './localHarnessWorkbench'
 import type { WorkspaceAddMenuItem } from './workspace-panels/WorkspaceAddMenu'
 import type { WorkbenchServices } from '@/features/workbench/workbenchServices'
@@ -444,6 +444,8 @@ export function useDesktopPaneHarnessActions({
       guideWhenBusy?: boolean
       interruptWhenBusy?: boolean
       runtime?: 'codex' | 'claude_code'
+      initialMessageSequence?: import('@/api/runtimeMessageSequence').RuntimeMessageSequenceBatch
+      standaloneAttachments?: Attachment[]
       runtimeExecutablePath?: string
       runtimePermissionMode?: 'default' | 'acceptEdits' | 'plan' | 'auto' | 'bypassPermissions'
       modelSelection?: ModelSelectionConfig | null
