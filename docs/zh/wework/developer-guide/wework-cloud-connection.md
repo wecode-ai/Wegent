@@ -85,6 +85,8 @@ Wework 云端 runtime 执行使用和本地模式一致的 app IPC 协议。前�
 
 云端 executor 仍连接 Backend 的 `/local-executor` namespace。executor 内部复用本地 `RuntimeWorkRpcHandler` 执行 `runtime.tasks.create`、`runtime.tasks.send`、`runtime.tasks.list`、`runtime.tasks.transcript` 等方法，并把 Responses API 风格的 app IPC event 通过 `runtime:event` 透传回 `/wework-runtime`。Wework 前端复用本地流式事件 mapper 消费这些事件，因此本地模式和云端模式在 runtime 执行流程上保持一致。
 
+助理委派的运行参数、前置结果和审核要求在 Executor 中统一组装。远程接单先校验调用方、设备和任务归属，再将已校验的任务快照交给共用续接入口。主助理续接从原任务保存的执行请求恢复模型和工作目录，并保留已有审核要求。桌面 E2E 的 `stand-in-cloud` 使用同一组断言验证本机和云端的项目事件首轮及追问，检查 AI 审核拒绝、无人工确认以及被拒绝的操作未生效。
+
 `device.execute_command` 的中继超时必须使用请求中的 `timeout_seconds`，并在前端确认等待上增加固定宽限时间。普通 runtime 请求继续使用默认 75 秒。这样 Git Clone 等长命令不会被外层 IPC 在命令自身超时之前提前判定失败，同时仍受 executor 的 600 秒上限约束。
 
 多实例 Backend 通过 Socket.IO Redis manager 把 RPC 转发到持有 executor 连接的 worker。Redis 中带 `socket_id` 的设备在线记录是转发入口；不能用当前 worker 的进程内连接表预判 executor 已断线，否则会把连接在其他 worker 上的设备误标为离线。
