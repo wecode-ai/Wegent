@@ -5,8 +5,10 @@ import {
 import '@/i18n'
 import { preloadDefaultDshUiTestModules } from '@/test/setup.dom'
 import type { DeviceInfo, ProjectWithTasks, RuntimeTaskSummary } from '@/types/api'
+import { SteppedDotSpinner } from '@/components/common/SteppedDotSpinner'
 import { act, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
+import { StrictMode } from 'react'
 import { beforeEach, describe, expect, test, vi } from 'vitest'
 import { DesktopSidebar } from './DesktopSidebar'
 
@@ -113,6 +115,73 @@ beforeEach(async () => {
 })
 
 describe('DesktopSidebar running projects', () => {
+  test('keeps the native spinner running after StrictMode ref cleanup and setup', () => {
+    const originalGetAnimations = Object.getOwnPropertyDescriptor(
+      Element.prototype,
+      'getAnimations'
+    )
+    const animationsByOwner = new WeakMap<Element, Animation[]>()
+    vi.stubGlobal('IntersectionObserver', undefined)
+    // Canceled CSS animations become idle and disappear from getAnimations;
+    // paused animations remain relevant, as verified in the real Electron probe.
+    Object.defineProperty(Element.prototype, 'getAnimations', {
+      configurable: true,
+      value(this: Element) {
+        let animations = animationsByOwner.get(this)
+        if (!animations) {
+          animations = Array.from(this.querySelectorAll('[data-stepped-dot]')).map(target => {
+            const animation = {
+              animationName: 'wework-stepped-dot-opacity',
+              effect: { target },
+              currentTime: 0,
+              startTime: null,
+              playState: 'paused',
+              play() {
+                this.playState = 'running'
+              },
+              pause() {
+                this.playState = 'paused'
+              },
+              cancel() {
+                this.playState = 'idle'
+              },
+            }
+            return animation as unknown as Animation
+          })
+          animationsByOwner.set(this, animations)
+        }
+        return animations.filter(animation => animation.playState !== 'idle')
+      },
+    })
+
+    try {
+      const view = render(
+        <StrictMode>
+          <SteppedDotSpinner data-testid="strict-mode-spinner" />
+        </StrictMode>
+      )
+      const owner = screen
+        .getByTestId('strict-mode-spinner')
+        .querySelector<HTMLElement>('[data-stepped-dot-spinner]')!
+      try {
+        const animations = owner.getAnimations({ subtree: true })
+        expect(owner).toHaveAttribute('data-animation-running', 'true')
+        expect(animations).toHaveLength(4)
+        expect(animations.every(animation => animation.playState === 'running')).toBe(true)
+      } finally {
+        view.unmount()
+      }
+      expect(owner).toHaveAttribute('data-animation-running', 'false')
+    } finally {
+      if (originalGetAnimations) {
+        Object.defineProperty(Element.prototype, 'getAnimations', originalGetAnimations)
+      } else {
+        Reflect.deleteProperty(Element.prototype, 'getAnimations')
+      }
+      vi.unstubAllGlobals()
+    }
+  })
+
   test('shows one spinner only when a project with running tasks is collapsed', async () => {
     localStorage.setItem('wework.desktop.sidebar.expandedProjectIds.1', '[7]')
     const initialRuntimeWork = projectRuntimeWork(new Set())
@@ -147,7 +216,8 @@ describe('DesktopSidebar running projects', () => {
     expect(status).toHaveAccessibleName('有任务运行中')
     expect(status).toHaveAttribute('title', '有任务运行中')
     expect(status).toHaveTextContent(/^$/)
-    expect(status.querySelectorAll('svg')).toHaveLength(1)
+    expect(status.querySelectorAll('[data-stepped-dot-spinner]')).toHaveLength(1)
+    expect(status.querySelectorAll('[data-stepped-dot]')).toHaveLength(4)
 
     const twoRunning = projectRuntimeWork(new Set(['first', 'second']))
     act(() => lifecycleStore.syncRuntimeWork(twoRunning))
@@ -155,7 +225,8 @@ describe('DesktopSidebar running projects', () => {
     const concurrentStatus = screen.getByTestId('project-running-status-7')
     expect(concurrentStatus).toBeVisible()
     expect(concurrentStatus).toHaveTextContent(/^$/)
-    expect(concurrentStatus.querySelectorAll('svg')).toHaveLength(1)
+    expect(concurrentStatus.querySelectorAll('[data-stepped-dot-spinner]')).toHaveLength(1)
+    expect(concurrentStatus.querySelectorAll('[data-stepped-dot]')).toHaveLength(4)
     expect(projectButton).toHaveAttribute('aria-expanded', 'false')
     expect(taskPanel).toHaveAttribute('aria-hidden', 'true')
 

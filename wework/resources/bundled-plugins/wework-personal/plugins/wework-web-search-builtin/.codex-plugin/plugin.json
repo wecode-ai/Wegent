@@ -1,0 +1,27 @@
+{
+  "name": "wework-web-search-builtin",
+  "version": "0.1.0",
+  "description": "通过可配置的 SearXNG 或 JSON 搜索服务查询网页，并返回可核查的来源链接。",
+  "author": {
+    "name": "Wework"
+  },
+  "license": "Apache-2.0",
+  "keywords": ["web-search", "searxng", "search", "mcp"],
+  "skills": "./skills/",
+  "mcpServers": "./.mcp.json",
+  "interface": {
+    "displayName": "联网搜索",
+    "shortDescription": "使用已配置的搜索服务查找网页和来源",
+    "longDescription": "优先使用当前任务实际可用的原生联网搜索；没有原生搜索，或用户明确选择本插件或已配置的搜索服务时，使用插件搜索。在插件配置中设置 SearXNG 或 JSON 搜索接口、认证和默认结果数。支持多个服务配置，密钥保留在本机。",
+    "developerName": "Wework",
+    "category": "Built-in Plugins",
+    "capabilities": ["Read", "Write"],
+    "brandColor": "#2466F6",
+    "composerIcon": "./assets/icon.png",
+    "logo": "./assets/icon.png",
+    "defaultPrompt": [
+      "搜索 SearXNG 的最新版本，并给出官方来源链接。",
+      "搜索这个主题的近期报道，注明来源和发布时间。"
+    ]
+  }
+}

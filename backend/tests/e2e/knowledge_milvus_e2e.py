@@ -4,17 +4,23 @@
 
 from __future__ import annotations
 
+import json
 import os
+import subprocess
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
+from pathlib import Path
 from threading import Lock
 
 import httpx
 from knowledge_milvus_readiness import run_readiness_scenarios
 from knowledge_remote_index import _rebuild_through_entry, _rebuild_with_new_content
 from knowledge_remote_index_support import (
+    BACKEND_URL,
     EMBEDDING_MODEL_URL,
+    INTERNAL_SERVICE_TOKEN,
+    KNOWLEDGE_RUNTIME_URL,
     MOCK_MODEL_SERVER_URL,
     _assert_records_reference_document,
     _auth_headers,
@@ -33,6 +39,69 @@ from knowledge_remote_index_support import (
     _upload_attachment,
     _wait_for_index_status,
 )
+
+
+def run_broker_cleanup_scenario() -> None:
+    """Authorize cleanup using real Backend resources; seed through the Milvus SDK."""
+    from app.db.session import SessionLocal
+    from app.services.rag.runtime_resolver import RagRuntimeResolver
+
+    milvus_url = os.environ["E2E_MILVUS_URL"]
+    name = f"milvus-broker-cleanup-{uuid.uuid4().hex[:12]}"
+    with _create_client() as client, ExitStack() as cleanup:
+        token, _ = _login(client)
+
+        def delete_resource(path: str) -> None:
+            response = client.delete(path, headers=_auth_headers(token))
+            _check(response.status_code < 300, f"cleanup failed: {response.text}")
+
+        _create_retrieval_resources(
+            client,
+            token,
+            name,
+            embedding_url=EMBEDDING_MODEL_URL,
+            storage_type="milvus",
+            storage_url=milvus_url,
+            embedding_model_id=name,
+            on_created=lambda path: cleanup.callback(delete_resource, path),
+        )
+        kb = _create_knowledge_base(client, token, name, name)
+        kb_id = int(kb["id"])
+        cleanup.callback(_delete_knowledge_base, client, token, kb_id)
+        with SessionLocal() as db:
+            spec = RagRuntimeResolver().build_delete_runtime_spec(
+                db=db, knowledge_base_id=kb_id, document_ref="target"
+            )
+        runtime = Path(__file__).resolve().parents[3] / "knowledge_runtime"
+        subprocess.run(
+            [
+                "uv",
+                "run",
+                "--project",
+                str(runtime),
+                "--no-sync",
+                "python",
+                str(runtime / "tests/e2e/milvus_broker_cleanup.py"),
+            ],
+            input=json.dumps(
+                {
+                    "milvus_url": milvus_url,
+                    "runtime_url": KNOWLEDGE_RUNTIME_URL,
+                    "runtime_token": INTERNAL_SERVICE_TOKEN,
+                    "retriever_url": f"{BACKEND_URL}/api/retrievers/{name}",
+                    "backend_headers": _auth_headers(token),
+                    "retriever": _retriever_payload(
+                        name, milvus_url, storage_type="milvus"
+                    ),
+                    "knowledge_id": kb_id,
+                    "user_id": spec.index_owner_user_id,
+                    "authorized_resources": spec.authorized_resources.model_dump(),
+                }
+            ),
+            text=True,
+            timeout=160,
+            check=True,
+        )
 
 
 def run_payload_scenarios(
@@ -243,6 +312,7 @@ def run() -> None:
             client, token, user_id, knowledge_base_id, name, milvus_url
         )
     print("Milvus concurrent creation, retrieval, rebuild and deletion E2E passed")
+    run_broker_cleanup_scenario()
 
 
 if __name__ == "__main__":

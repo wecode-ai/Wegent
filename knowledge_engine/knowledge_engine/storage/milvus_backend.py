@@ -61,7 +61,7 @@ from knowledge_engine.storage.milvus_dimension import (
     raise_on_dimension_mismatch,
     read_collection_snapshot,
 )
-from knowledge_engine.storage.milvus_readiness import load_for_document_cleanup
+from knowledge_engine.storage.milvus_document_cleanup import delete_document_rows
 from shared.event_reporting.operations import storage_fact
 from shared.knowledge_contracts import RetrievalScope
 
@@ -332,7 +332,7 @@ class MilvusBackend(BaseStorageBackend):
         """
         return value.replace("\\", "\\\\").replace('"', '\\"')
 
-    def _get_client(self) -> MilvusClient:
+    def _get_client(self, *, document_cleanup: bool = False) -> MilvusClient:
         """
         Create a MilvusClient instance.
 
@@ -352,7 +352,11 @@ class MilvusBackend(BaseStorageBackend):
             db_name=self.db_name,
             **({"timeout": timeout} if timeout else {}),
         )
-        return CleanupTimeoutClient(client, timeout) if timeout else client
+        if timeout or document_cleanup:
+            return CleanupTimeoutClient(
+                client, timeout, respect_deadline=document_cleanup
+            )
+        return client
 
     def _resolve_hybrid_ranker(self) -> str:
         """
@@ -1003,12 +1007,27 @@ class MilvusBackend(BaseStorageBackend):
         Returns:
             Deletion result dict
         """
-        collection_name = self.get_index_name(knowledge_id, **kwargs)
-        client = self._get_client()
-        deleted_count = self._delete_collection_by_knowledge_id(
-            client, collection_name, knowledge_id, doc_ref=doc_ref
+        client = self._get_client(document_cleanup=True)
+        condition = self._build_parent_node_filter_expr(knowledge_id, doc_ref)
+        byte_budget = self._write_options.get(
+            "max_batch_bytes", DEFAULT_MAX_BATCH_BYTES
+        ) - self._write_options.get(
+            "batch_headroom_bytes", DEFAULT_BATCH_HEADROOM_BYTES
         )
-        self.delete_parent_nodes(knowledge_id, doc_ref, **kwargs)
+        deleted_count = delete_document_rows(
+            client,
+            self.get_index_name(knowledge_id, **kwargs),
+            condition,
+            byte_budget=byte_budget,
+            load_collection=True,
+        )
+        delete_document_rows(
+            client,
+            self.get_parent_store_name(knowledge_id, **kwargs),
+            condition,
+            byte_budget=byte_budget,
+            load_collection=False,
+        )
         return {
             "doc_ref": doc_ref,
             "knowledge_id": knowledge_id,
@@ -1302,20 +1321,12 @@ class MilvusBackend(BaseStorageBackend):
         client: MilvusClient,
         collection_name: str,
         knowledge_id: str,
-        doc_ref: str | None = None,
     ) -> int:
         if not client.has_collection(collection_name):
             return 0
 
-        if doc_ref is not None:
-            load_for_document_cleanup(client, collection_name)
-
         safe_knowledge_id = self._sanitize_filter_value(knowledge_id)
-        filter_expr = (
-            self._build_parent_node_filter_expr(knowledge_id, doc_ref)
-            if doc_ref is not None
-            else f'knowledge_id == "{safe_knowledge_id}"'
-        )
+        filter_expr = f'knowledge_id == "{safe_knowledge_id}"'
         results = client.query(
             collection_name=collection_name,
             filter=filter_expr,

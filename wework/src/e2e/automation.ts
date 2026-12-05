@@ -4035,10 +4035,13 @@ async function executeDesktopControlCommand(command: DesktopControlCommand): Pro
     case 'getComposerPluginInventoryDiagnostics': {
       const { getPluginInventoryDiagnostics } =
         await import('@/features/plugins/pluginMarketplaceCache')
+      const { getPluginCatalogRevalidationDiagnostics } =
+        await import('@/features/plugins/pluginRefreshDiagnostics')
       const { peekLocalInstalledPluginInventory } = await import('@/api/local/codexPlugins')
       const installed = peekLocalInstalledPluginInventory()
       return JSON.stringify({
         sharedInventory: getPluginInventoryDiagnostics(),
+        catalogRevalidation: getPluginCatalogRevalidationDiagnostics(),
         installedSourceReads: pluginSourceReadDiagnostics(installed?.sourceReads),
         composerApps: getComposerApps().map(app => ({
           id: app.id,

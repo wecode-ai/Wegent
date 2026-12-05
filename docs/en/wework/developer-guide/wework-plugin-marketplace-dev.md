@@ -122,9 +122,25 @@ Add `wework.configuration.json` at the plugin root to declare settings implement
 }
 ```
 
-`command` is a required, non-empty argument array; `title`, `description`, and `timeoutSeconds` are optional. The timeout defaults to 300 seconds and accepts integers from 1 through 600. The working directory is the authoritative installed plugin root, and script paths resolve relative to it. The command implements a local settings page or another configuration flow and saves settings safely. Store persistent settings outside the installation cache so upgrades do not replace them. On completion, emit a short JSON status such as `{"status":"configured"}` without credentials or private configuration content.
+`command` is a required, non-empty argument array; `title`, `description`, `mode`, and `timeoutSeconds` are optional. `mode` defaults to `command`, preserving one-shot command behavior. The timeout defaults to 300 seconds and accepts integers from 1 through 600. The working directory is the authoritative installed plugin root, and script paths resolve relative to it. The command implements a local settings page or another configuration flow and saves settings safely. Store persistent settings outside the installation cache so upgrades do not replace them. On completion, emit a short JSON status such as `{"status":"configured"}` without credentials or private configuration content.
 
-Detail components receive only the title and description in `components.configuration`. Clicking Default configuration sends only `pluginKey` and `marketplaceId` to `executor.plugins.configuration.open`. The command is resolved again from the installed package; the renderer cannot supply an arbitrary command. Each click executes the configuration flow without app-authorization health checks, logout, or login-cache reuse. Missing declarations hide the section, unavailable installations or running commands disable it, and failure affects only the current operation.
+Use `interactive` mode for configuration pages that remain open:
+
+```json
+{
+  "title": "Default search service settings",
+  "description": "Configure a search service on this device.",
+  "command": ["node", "scripts/settings.mjs", "start"],
+  "mode": "interactive",
+  "timeoutSeconds": 30
+}
+```
+
+For interactive mode, `timeoutSeconds` limits startup and reopen handshakes, not page lifetime. The host sets `WEWORK_PLUGIN_CONFIGURATION_SESSION=1` and owns the process's standard input pipe. After opening the interface successfully, the plugin writes one JSON line `{"status":"opened"}` to stdout. The open RPC then returns and releases the configuration button. Clicking the same installed package's entry again sends `open\n` to that process; the plugin reopens the same session and acknowledges with another `opened` line. Each installed package has one active configuration process.
+
+On completion or cancellation, emit `{"status":"configured"}` or `{"status":"cancelled"}` and exit. Startup or reopen failures must emit a safe error status and exit unsuccessfully. Stdin EOF means the host disconnected; the plugin must stop its service and clean up the session. The managed process lifecycle handles application exit. Handshakes and final statuses must never include browser URLs, temporary tokens, credentials, or private configuration content.
+
+Detail components receive only the title and description in `components.configuration`. Clicking Default configuration sends only `pluginKey` and `marketplaceId` to `executor.plugins.configuration.open`. The command is resolved again from the installed package; the renderer cannot supply an arbitrary command. Regular commands execute the flow on each click; interactive mode reuses an active session. Neither invokes app-authorization health checks, logout, or login-cache reuse. Missing declarations hide the section, unavailable installations or running open requests disable it, and failure affects only the current operation.
 
 Bundled plugins must be registered in both the Codex `.agents/plugins/marketplace.json` and Claude `.claude-plugin/marketplace.json`, with matching names, source directories, and versions. The Codex marketplace's `INSTALLED_BY_DEFAULT` policy supplies default installation; bundling does not prevent users from disabling or uninstalling a plugin. The public image plugin ships public-service defaults; company gateways and authentication stay in private configuration or a private distribution.
 

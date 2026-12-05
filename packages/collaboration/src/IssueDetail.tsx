@@ -12,6 +12,7 @@ import type { RuntimeExecutionTarget } from './issue-detail/runtimeExecutionTarg
 
 import { collaborationTestIds } from './testIds'
 import { useMemo, useState, type ReactNode } from 'react'
+import { createScopedFlagRef } from './domFlagRefs'
 
 import {
   collaborationMessages,
@@ -118,6 +119,10 @@ const browserDueDateExtensions = {
   dueDateToSource: dueDateTimeLocalToSource,
 }
 
+const markIssueCreateOpen = createScopedFlagRef('data-collaboration-issue-create-open', element =>
+  element.closest<HTMLElement>('[data-collaboration-workbench]')
+)
+
 export function saveBrowserIssueAttachment(blob: Blob, filename: string): Promise<void> {
   const url = URL.createObjectURL(blob)
   const anchor = document.createElement('a')
@@ -149,6 +154,7 @@ export function IssueCreate({
     createCollaborationTranslator(messages === collaborationMessages.en ? 'en' : 'zh-CN')
   return (
     <div
+      ref={markIssueCreateOpen}
       data-collaboration-issue-create-dialog=""
       data-testid={collaborationTestIds.createIssueDialog}
       data-execution-environment-readiness={environmentReadiness}

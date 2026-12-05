@@ -1,0 +1,33 @@
+.wework-stepped-dot-spinner-container {
+  container-type: size;
+}
+
+.wework-stepped-dot-spinner {
+  position: relative;
+  display: block;
+  width: min(100cqw, 100cqh);
+  height: min(100cqw, 100cqh);
+}
+
+.wework-stepped-dot-spinner-dot {
+  position: absolute;
+  border-radius: 50%;
+  background-color: currentColor;
+  animation-name: wework-stepped-dot-opacity;
+  animation-iteration-count: infinite;
+  animation-play-state: paused;
+}
+
+.wework-stepped-dot-spinner[data-animation-running='true'] > .wework-stepped-dot-spinner-dot {
+  will-change: opacity;
+}
+
+@keyframes wework-stepped-dot-opacity {
+  from {
+    opacity: 0;
+  }
+
+  to {
+    opacity: 1;
+  }
+}
