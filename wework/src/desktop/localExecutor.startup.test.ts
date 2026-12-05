@@ -15,6 +15,7 @@ import {
   getInitializedBundledPluginMarketplace,
   getKnownLocalExecutorDeviceId,
   maintainBundledPluginMarketplace,
+  reconfigureLocalExecutor,
   requestLocalExecutor,
   resetLocalExecutorStateForTests,
 } from './localExecutor'
@@ -383,5 +384,17 @@ describe('local Codex startup admission', () => {
     ])
     proxy.resolve(null)
     await startup
+  })
+
+  test('reconfigureLocalExecutor re-sends proxy configuration after an in-place restart', async () => {
+    saveLocalProxyUrl('http://127.0.0.1:7890')
+    await ensureLocalExecutorStarted()
+    requestMock.mockClear()
+
+    await reconfigureLocalExecutor()
+
+    expect(requestMock).toHaveBeenCalledExactlyOnceWith('runtime.codex.runtime_config.update', {
+      proxyUrl: 'http://127.0.0.1:7890',
+    })
   })
 })

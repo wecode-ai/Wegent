@@ -11,15 +11,19 @@ import {
   INCREASE_FONT_SIZE_COMMAND,
   DECREASE_FONT_SIZE_COMMAND,
   RESET_FONT_SIZE_COMMAND,
+  TOGGLE_SIDE_PANEL_COMMAND,
+  createNativePanelShortcutSync,
   dispatchBuiltinShortcutCommand,
   shouldIgnoreWorkbenchShortcut,
   isBuiltinShortcutCommand,
+  isWorkbenchToggleCommand,
   keybindingFromKeyboardEvent,
   mergeKeybindings,
   setActiveKeybindings,
   type KeybindingOverride,
 } from '@/lib/keybindings'
 import { getPlatform } from '@/lib/platform'
+import { getDesktopWindowLabel } from '@/lib/runtime-environment'
 import { getWeworkDocumentTitle } from '@/lib/wework-dev-instance'
 import { installMacOSInputArrowKeyGuard } from '@/lib/macosInputArrowKeyGuard'
 import type { useTranslation } from '@/hooks/useTranslation'
@@ -60,6 +64,14 @@ export function createAppShellSession() {
   let releaseCommands: (() => void) | undefined
   let releaseExtensions: (() => void) | undefined
   let releaseArrowGuard: (() => void) | undefined
+  const nativePanelShortcut = createNativePanelShortcutSync(
+    key =>
+      invokeDesktopHost('browser.setRightPanelShortcut', {
+        windowLabel: getDesktopWindowLabel(),
+        key,
+      }),
+    error => console.error('[Wework] Failed to synchronize browser panel shortcut:', error)
+  )
   let presenceOwner: { scopeKey: string; updatePresence: PresenceUpdater; stop(): void } | undefined
   let started = false
   let idleMaintenance: ReturnType<typeof createWorkbenchIdleMaintenance> | undefined
@@ -99,7 +111,17 @@ export function createAppShellSession() {
     }
   }
   const applyKeybindings = () => {
-    publish({ bindings: setActiveKeybindings(overrides, getDshKeybindingDefaults(getPlatform())) })
+    const bindings = setActiveKeybindings(overrides, getDshKeybindingDefaults(getPlatform()))
+    publish({ bindings })
+    if (!started || !input?.isElectron || input.isPopoutWindow) return
+    const configuredKey = bindings[TOGGLE_SIDE_PANEL_COMMAND]
+    const key =
+      configuredKey &&
+      Object.entries(bindings).find(([, value]) => value === configuredKey)?.[0] ===
+        TOGGLE_SIDE_PANEL_COMMAND
+        ? configuredKey
+        : null
+    void nativePanelShortcut.update(key)
   }
   const loadKeybindings = async () => {
     if (!input?.isDesktop || input.isPopoutWindow || !started) return
@@ -111,8 +133,9 @@ export function createAppShellSession() {
       overrides = response?.keybindings ?? []
       applyKeybindings()
     } catch (error) {
-      if (started && generation === ownerGeneration)
-        console.error('[Wework] Failed to load keybindings:', error)
+      if (!started || generation !== ownerGeneration || keybindingRequest !== request) return
+      console.error('[Wework] Failed to load keybindings:', error)
+      applyKeybindings()
     }
   }
   const executeShortcutCommand = (command: string, source: string) => {
@@ -145,9 +168,10 @@ export function createAppShellSession() {
     if (!command) return
     const executable = isBuiltinShortcutCommand(command) || isDshCommandEnabled(command)
     if (!executable) return
-    if (shouldIgnoreWorkbenchShortcut(event)) return
+    if (shouldIgnoreWorkbenchShortcut(event, command)) return
     event.preventDefault()
     event.stopPropagation()
+    if (event.repeat && isWorkbenchToggleCommand(command)) return
     executeShortcutCommand(command, 'keybinding')
   }
 
@@ -252,6 +276,7 @@ export function createAppShellSession() {
           releaseExtensions = undefined
           releaseArrowGuard?.()
           releaseArrowGuard = undefined
+          nativePanelShortcut.reset()
         })
       }
     },

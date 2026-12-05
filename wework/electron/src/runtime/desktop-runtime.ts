@@ -53,6 +53,7 @@ export interface DesktopRuntimeOptions {
     principal: string
   }
   onExecutorEvent?: (event: string, payload: Record<string, unknown>) => void
+  onExecutorRestarted?: () => void
   createCoreDsh?: (options: DshRuntimeOptions) => CoreDshHandle
   createExecutor?: (options: ManagedExecutorRuntimeOptions) => ManagedExecutorHandle
   onStartupStep?: (
@@ -407,6 +408,7 @@ export class DesktopRuntime {
       this.options.managedMcpNode
     )
     if (this.lifecycleGeneration !== generation) return null
+    let executor: ManagedExecutorHandle | null = null
     const executorOptions: ManagedExecutorRuntimeOptions = {
       command: executorPath,
       args: jsonArrayEnvironment(this.options.environment, 'WEWORK_EXECUTOR_ARGS_JSON'),
@@ -416,8 +418,22 @@ export class DesktopRuntime {
       deviceId,
       deviceName,
       onEvent: this.options.onExecutorEvent,
+      onRestarted: () => {
+        if (
+          this.lifecycleGeneration !== generation ||
+          !executor ||
+          this.executor !== executor ||
+          this.executorUnavailable
+        ) {
+          return
+        }
+        void this.syncLocalModels().catch(error => {
+          console.warn('[runtime] local model synchronization after executor restart failed', error)
+        })
+        this.options.onExecutorRestarted?.()
+      },
     }
-    const executor =
+    executor =
       this.options.createExecutor?.(executorOptions) ?? new ManagedExecutorRuntime(executorOptions)
     this.executor = executor
     return executor

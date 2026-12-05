@@ -1,3 +1,6 @@
+import { subscribeDesktopHostEvents } from '@/api/dsh/desktopHost'
+import { reconfigureLocalExecutor } from '@/desktop/localExecutor'
+import { isElectronRuntime } from '@/lib/runtime-environment'
 import {
   createLocalExecutorCloudService,
   type LocalExecutorCloudInput,
@@ -33,6 +36,21 @@ export function createLocalRuntimeStartupSource(enabled: boolean, slowStartupMs:
   let generation = 0
   let timer: ReturnType<typeof setTimeout> | undefined
   let slowDeadline: number | undefined
+  let stopRestartListener: (() => void) | undefined
+  const ensureRestartListener = () => {
+    if (!enabled || stopRestartListener || !isElectronRuntime()) return
+    stopRestartListener = subscribeDesktopHostEvents(event => {
+      if (event.type !== 'executor.restarted' || !listeners.size) return
+      if (!cloudService.handleExecutorRestarted()) {
+        void reconfigureLocalExecutor().catch(error => {
+          console.warn(
+            '[LocalRuntime] Failed to reconfigure restarted runtime configuration',
+            error
+          )
+        })
+      }
+    })
+  }
   const publish = (patch: Partial<typeof snapshot>) => {
     snapshot = { ...snapshot, ...patch }
     synchronizeCloud()
@@ -69,6 +87,7 @@ export function createLocalRuntimeStartupSource(enabled: boolean, slowStartupMs:
       synchronizeCloud()
       if (enabled && !observing) {
         observing = true
+        ensureRestartListener()
         scheduleSlowWarning()
         void initialize()
       }
@@ -77,6 +96,8 @@ export function createLocalRuntimeStartupSource(enabled: boolean, slowStartupMs:
         queueMicrotask(() => {
           if (listeners.size) return
           observing = false
+          stopRestartListener?.()
+          stopRestartListener = undefined
           cloudService.dispose()
           generation += 1
           clearTimeout(timer)

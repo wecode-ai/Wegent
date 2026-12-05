@@ -309,6 +309,48 @@ describe('DesktopRuntime lifecycle generation', () => {
     }
   })
 
+  test('resyncs local models and notifies host when the managed executor restarts unexpectedly', async () => {
+    const executor = new FakeExecutor()
+    let capturedOnRestarted: (() => void) | undefined
+    const onExecutorRestarted = vi.fn()
+    const configuration = {
+      read: vi.fn().mockResolvedValue({ providers: [] }),
+      runtime: vi.fn().mockResolvedValue({ models: [] }),
+    }
+    const runtime = createRuntime(
+      { ...EXTERNAL_DSH, WEWORK_EXECUTOR_PATH: '/executor' },
+      {
+        createExecutor: options => {
+          capturedOnRestarted = options.onRestarted
+          return executor
+        },
+        modelConfiguration: configuration as unknown as ModelConfigurationStore,
+        onExecutorRestarted,
+      }
+    )
+    try {
+      await runtime.start()
+      await vi.waitFor(() =>
+        expect(executor.requests).toEqual(['runtime.runner.local_models.replace'])
+      )
+      expect(onExecutorRestarted).not.toHaveBeenCalled()
+
+      capturedOnRestarted?.()
+      await vi.waitFor(() =>
+        expect(executor.requests).toEqual([
+          'runtime.runner.local_models.replace',
+          'runtime.runner.local_models.replace',
+        ])
+      )
+      expect(onExecutorRestarted).toHaveBeenCalledOnce()
+    } finally {
+      await runtime.stop()
+    }
+
+    capturedOnRestarted?.()
+    expect(onExecutorRestarted).toHaveBeenCalledOnce()
+  })
+
   test('publishes device model interfaces during Core startup and removes disabled entries', async () => {
     const executor = new FakeExecutor()
     const request = vi.spyOn(executor, 'request')
