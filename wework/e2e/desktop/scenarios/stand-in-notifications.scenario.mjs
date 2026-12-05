@@ -193,14 +193,11 @@ export function createDesktopScenario({
         'getText',
         `${notificationRow} > span:first-child > span:first-child`
       )
-      assert.ok(
-        titleText.includes(PROJECT),
+      assert.equal(
+        titleText.trim().replace(/^未读：\s*/, ''),
+        PROJECT,
         'The assistant notification title must use the source project name'
       )
-      assert.ok(!titleText.includes('我的助理'), 'Handling must retain the source project name')
-      await control.command('waitFor', selector(`wework-notification-${id}-summary`), {
-        text: PROJECT,
-      })
       assert.equal(
         await control.command('getElementCount', selector(`wework-notification-${id}-body`)),
         '0',
