@@ -37,8 +37,29 @@ impl RuntimeWorkRpcHandler {
             .await?;
         link.runtime_handle["origin"] = history["origin"].clone();
         validate_continuation_target(&link, &device)?;
-        self.control_continue_on_device(context, &device, link, args, false)
-            .await
+        self.control_deliver_continuation(
+            &device,
+            &task,
+            &args,
+            async |_, _| {
+                // Backend checks current project permissions and compiles the Team profile.
+                Ok(json!({
+                    "address": {
+                        "deviceId":device,
+                        "taskId":task,
+                        "workspacePath":link.workspace_path,
+                        "runtimeHandle":{"wegentTeam":link.runtime_handle["wegentTeam"]}
+                    },
+                    "modelSelection":link.runtime_handle["modelSelection"],
+                    "source":{"source":"control_continuation"}
+                }))
+            },
+            async |payload| {
+                self.control_backend(context, "/runtime-work/send", payload)
+                    .await
+            },
+        )
+        .await
     }
 }
 

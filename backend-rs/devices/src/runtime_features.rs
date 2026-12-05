@@ -70,17 +70,14 @@ fn parse(object: &Map<String, Value>) -> Option<Map<String, Value>> {
         );
     }
     // Optional protocols do not erase unrelated capabilities when malformed.
-    if let Some(value) = present(object, "connectionEvents", "connection_events")
-        && let Some(protocol) = protocol_feature(value)
-    {
-        document.insert("connectionEvents".to_owned(), Value::Object(protocol));
-    }
-    // `normalize_protocol_feature` drops a malformed advertisement instead of
-    // erasing unrelated capabilities.
-    if let Some(value) = present(object, "pluginSync", "plugin_sync")
-        && let Some(sync) = protocol_feature(value)
-    {
-        document.insert("pluginSync".to_owned(), Value::Object(sync));
+    for (alias, name) in [
+        ("connectionEvents", "connection_events"),
+        ("pluginSync", "plugin_sync"),
+        ("backgroundContinuation", "background_continuation"),
+    ] {
+        if let Some(protocol) = present(object, alias, name).and_then(protocol_feature) {
+            document.insert(alias.to_owned(), Value::Object(protocol));
+        }
     }
     // Members outside the declared contract belong to a distribution extension
     // normalizer, so their reported document is kept as it arrived.
@@ -93,7 +90,7 @@ fn parse(object: &Map<String, Value>) -> Option<Map<String, Value>> {
 }
 
 /// Top-level members of `RuntimeFeatures`, by alias and by field name.
-const DECLARED: [&str; 13] = [
+const DECLARED: [&str; 15] = [
     "schemaVersion",
     "schema_version",
     "runtimeTaskCreate",
@@ -107,6 +104,8 @@ const DECLARED: [&str; 13] = [
     "plugin_sync",
     "connectionEvents",
     "connection_events",
+    "backgroundContinuation",
+    "background_continuation",
 ];
 
 /// `_normalize_runtime_features`' recovery branch after a validation error.

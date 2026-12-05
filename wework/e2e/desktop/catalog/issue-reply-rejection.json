@@ -1,0 +1,13 @@
+{
+  "order": 130061,
+  "scenario": "./scenarios/issue-reply-rejection.scenario.mjs",
+  "scenarioOnly": true,
+  "resourceBudget": {
+    "mode": "observe",
+    "mysqlStatements": { "expected": 7611, "max": 11417 },
+    "mysqlRowsExamined": { "expected": 10813, "max": 16220 },
+    "redisCommands": { "expected": 19196, "max": 28794 },
+    "reason": "Start with the existing collaboration Runtime reconciliation observation envelope until the paired Issue scenario has measurements."
+  },
+  "ci": { "core": { "order": 79601, "shard": 10, "position": 2601 } }
+}

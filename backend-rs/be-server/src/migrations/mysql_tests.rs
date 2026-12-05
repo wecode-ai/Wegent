@@ -24,6 +24,18 @@ async fn fresh_schema_and_historical_upgrade_round_trip() -> Result<()> {
 
 #[tokio::test]
 #[ignore = "requires WEGENT_TEST_MYSQL_ADDRESS; uses an isolated schema"]
+async fn reopened_issue_replies_survive_a_notification_backlog() -> Result<()> {
+    isolated(async |mysql| {
+        upgrade(mysql).await?;
+        crate::socketio::device_runtime_tasks::verify_reply_rejection_ack(mysql).await?;
+        crate::socketio::verify_reply_uses_bound_activity(mysql).await?;
+        crate::socketio::project_chat_snapshot::verify_reopened_reply_backlog(mysql).await
+    })
+    .await
+}
+
+#[tokio::test]
+#[ignore = "requires WEGENT_TEST_MYSQL_ADDRESS; uses an isolated schema"]
 async fn assistant_shares_preserve_cross_account_boundaries() -> Result<()> {
     isolated(async |mysql| {
         upgrade(mysql).await?;

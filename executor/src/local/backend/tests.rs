@@ -26,6 +26,7 @@ use std::{
 struct RuntimeWorkPollTransport {
     pull_calls: Arc<AtomicUsize>,
     accepted_tasks: Arc<AtomicUsize>,
+    project_reply: bool,
     fail_first_pull: Arc<AtomicBool>,
     cleanup_enabled: Arc<AtomicBool>,
     claimed_cleanups: Arc<AtomicUsize>,
@@ -69,10 +70,16 @@ impl LocalBackendTransport for RuntimeWorkPollTransport {
                         return Err("first queued execution failed preflight".to_owned());
                     }
                     let task = if pull_index == 1 {
+                        let mut request =
+                            json!({"execution_id": "execution-1", "taskId": "runtime-task-1"});
+                        if self.project_reply {
+                            request["runtimeAction"] = json!("send");
+                            request["queueIfBusy"] = json!(true);
+                        }
                         json!({
                             "execution_id": "execution-1",
                             "runtime_task_id": "runtime-task-1",
-                            "payload": {"execution_id": "execution-1"},
+                            "payload": request,
                         })
                     } else {
                         Value::Null
@@ -96,6 +103,8 @@ impl LocalBackendTransport for RuntimeWorkPollTransport {
                     }))
                 }
                 "runtime.tasks.accept" => {
+                    assert_eq!(payload["accepted"], true);
+                    assert_eq!(payload["runtime_task_id"], "runtime-task-1");
                     self.accepted_tasks.fetch_add(1, AtomicOrdering::AcqRel);
                     Ok(json!({"success": true}))
                 }
@@ -136,6 +145,7 @@ impl LocalBackendTransport for RuntimeWorkPollTransport {
 struct BlockingCapacityRuntimeWorkHandler {
     capacity_calls: AtomicUsize,
     create_calls: AtomicUsize,
+    reply_calls: AtomicUsize,
     first_capacity_started: Notify,
     release_first_capacity: Notify,
 }
@@ -145,6 +155,7 @@ impl BlockingCapacityRuntimeWorkHandler {
         Self {
             capacity_calls: AtomicUsize::new(0),
             create_calls: AtomicUsize::new(0),
+            reply_calls: AtomicUsize::new(0),
             first_capacity_started: Notify::new(),
             release_first_capacity: Notify::new(),
         }
@@ -171,7 +182,14 @@ impl RuntimeWorkHandler for BlockingCapacityRuntimeWorkHandler {
                 }
                 Some("runtime.tasks.create") => {
                     self.create_calls.fetch_add(1, AtomicOrdering::AcqRel);
-                    Ok(json!({"success": true}))
+                    Ok(json!({"success": true, "accepted": true, "taskId": "runtime-task-1"}))
+                }
+                Some("runtime.tasks.send") => {
+                    assert_eq!(data["payload"]["taskId"], "runtime-task-1");
+                    assert_eq!(data["payload"]["backgroundContinuation"], true);
+                    assert_eq!(data["payload"]["queueIfBusy"], true);
+                    self.reply_calls.fetch_add(1, AtomicOrdering::AcqRel);
+                    Ok(json!({"success": true, "accepted": true, "queued": true}))
                 }
                 method => Err(AppIpcError::new(
                     "unexpected_method",
@@ -301,6 +319,24 @@ async fn runtime_work_poll_continues_after_one_pull_preflight_failure() {
 
     assert_eq!(transport.pull_calls.load(AtomicOrdering::Acquire), 2);
     assert_eq!(handler.create_calls.load(AtomicOrdering::Acquire), 1);
+    assert_eq!(transport.accepted_tasks.load(AtomicOrdering::Acquire), 1);
+}
+
+#[tokio::test]
+async fn runtime_work_poll_acknowledges_a_queued_background_project_reply() {
+    let transport = RuntimeWorkPollTransport {
+        project_reply: true,
+        ..Default::default()
+    };
+    transport.pull_calls.store(1, AtomicOrdering::Release);
+    let client = LocalBackendClient::new(backend_config("cloud-device"), transport.clone());
+    let handler = Arc::new(BlockingCapacityRuntimeWorkHandler::new());
+    handler.release_first_capacity.notify_one();
+
+    drain_available_runtime_work(&client, &(handler.clone() as Arc<dyn RuntimeWorkHandler>)).await;
+
+    assert_eq!(handler.reply_calls.load(AtomicOrdering::Acquire), 1);
+    assert_eq!(handler.create_calls.load(AtomicOrdering::Acquire), 0);
     assert_eq!(transport.accepted_tasks.load(AtomicOrdering::Acquire), 1);
 }
 

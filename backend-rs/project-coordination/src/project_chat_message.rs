@@ -9,6 +9,7 @@ use chrono::{NaiveDateTime, Utc};
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 use wegent_backend_persistence::sql_support::StatementArg;
+use wegent_protocol::collaboration::{answering_issue_reply, reject_issue_reply};
 use wegent_python_compat::json_compat::python_json_value;
 
 use crate::project_store as store;
@@ -393,23 +394,35 @@ pub fn runtime_activity_key(
     )
 }
 
+pub async fn reject_human_reply(
+    tx: &mut impl MysqlTransaction,
+    mut issue: store::Node,
+    request_id: &str,
+    message_id: &str,
+) -> Result<bool, MysqlError> {
+    if !reject_issue_reply(
+        &mut issue.metadata.0,
+        request_id,
+        message_id,
+        &Utc::now().to_rfc3339(),
+    ) {
+        return Ok(false);
+    }
+    tx.execute(
+        "UPDATE loop_items SET metadata=?, version=version+1, updated_at=CURRENT_TIMESTAMP(6) WHERE id=?",
+        (issue.metadata, issue.id.as_str()),
+    )
+    .await?;
+    Ok(true)
+}
+
 pub async fn settle_human_reply(
     tx: &mut impl MysqlTransaction,
     mut issue: store::Node,
     request_id: &str,
     message_id: &str,
 ) -> Result<bool, MysqlError> {
-    let Some(target) = issue.metadata.0["human_requests"]
-        .as_array_mut()
-        .and_then(|requests| {
-            requests
-                .iter_mut()
-                .find(|request| request["id"] == request_id)
-        })
-        .filter(|request| {
-            request["status"] == "answering" && request["answer_message_id"] == message_id
-        })
-    else {
+    let Some(target) = answering_issue_reply(&mut issue.metadata.0, request_id, message_id) else {
         return Ok(false);
     };
     let now = chrono::Utc::now().to_rfc3339();

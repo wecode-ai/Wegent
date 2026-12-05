@@ -488,19 +488,8 @@ pub async fn handle_runtime_event<T: MysqlTransaction>(
             )
         }
         None => {
-            let origin = activity::execution_origin_context(row);
-            let answer = origin
-                .get("human_request_id")
-                .and_then(Value::as_str)
-                .zip(
-                    origin
-                        .get("comment_trigger_message_id")
-                        .and_then(Value::as_str),
-                )
-                .filter(|(_, message)| {
-                    activity::client_message_id(identity.payload) == Some(*message)
-                });
-            let locked_issue = if answer.is_some() {
+            let reply = persisted_human_reply(row.execution_payload.as_deref());
+            let locked_issue = if reply.is_some() {
                 if let Some(issue_id) = row.loop_item_id.as_deref() {
                     crate::project_store::locked(transaction, "task", issue_id).await?
                 } else {
@@ -521,7 +510,8 @@ pub async fn handle_runtime_event<T: MysqlTransaction>(
                 .or_else(|| identity.payload.get("subtask_id"))
                 .and_then(Value::as_str);
             bind_activity_runtime_turn(transaction, row, turn_id).await?;
-            if let Some((request, message)) = answer
+            if let Some((request, message)) = reply.as_ref()
+                && activity::client_message_id(identity.payload) == Some(message.as_str())
                 && let Some(issue) = locked_issue.filter(|issue| {
                     Some(issue.cloud_project_id.as_str()) == row.cloud_project_id.as_deref()
                 })
@@ -547,6 +537,7 @@ pub async fn handle_runtime_event<T: MysqlTransaction>(
             }));
         }
     };
+    lock_human_reply_issue(transaction, row).await?;
     let Some(locked) = reload_execution(transaction, row.id).await? else {
         return Ok(None);
     };
@@ -691,15 +682,17 @@ async fn project_runtime_event<T: MysqlTransaction>(
             true,
         )
         .await?;
-        if let Some(execution) = fallback_execution
-            && let Some(opened) =
+        if let Some(execution) = fallback_execution {
+            lock_human_reply_issue(transaction, &execution).await?;
+            if let Some(opened) =
                 activity::open_runtime_activity(transaction, activities, &execution).await?
-            && matches!(opened.status.as_str(), "pending" | "streaming")
-            && opened.runtime_task_id == identity.runtime_task_id
-            && device_ids.contains(&opened.runtime_device_id)
-        {
-            candidate_id = Some(opened.id);
-            messages.push(opened);
+                && matches!(opened.status.as_str(), "pending" | "streaming")
+                && opened.runtime_task_id == identity.runtime_task_id
+                && device_ids.contains(&opened.runtime_device_id)
+            {
+                candidate_id = Some(opened.id);
+                messages.push(opened);
+            }
         }
     }
     let Some(candidate_id) = candidate_id else {
@@ -1028,6 +1021,43 @@ pub mod lifecycle;
 pub use activity::{finish_runtime_activity, linked_activity, open_runtime_activity};
 mod subagent;
 pub use activity::{open_accepted_activity, reload_execution};
+
+/// Read the reply binding from the persisted execution, never from an ACK.
+pub fn persisted_human_reply(payload: Option<&str>) -> Option<(String, String)> {
+    let intent = crate::execution_intent::execution_intent(payload);
+    let origin = &intent["origin_context"];
+    let request = origin["human_request_id"]
+        .as_str()
+        .filter(|id| !id.is_empty())?;
+    let answer = origin["comment_trigger_message_id"]
+        .as_str()
+        .filter(|id| !id.is_empty())?;
+    Some((request.to_owned(), answer.to_owned()))
+}
+
+/// Answer submission, rejection and projection lock Issue before execution.
+pub async fn lock_human_reply_issue(
+    tx: &mut impl MysqlTransaction,
+    row: &ExecutionRow,
+) -> MysqlResult<()> {
+    if let Some(id) = row.loop_item_id.as_deref()
+        && persisted_human_reply(row.execution_payload.as_deref()).is_some()
+    {
+        crate::project_store::locked_existing(tx, "task", id).await?;
+    }
+    Ok(())
+}
+
+pub async fn lock_execution_for_projection(
+    tx: &mut impl MysqlTransaction,
+    id: i64,
+) -> MysqlResult<Option<ExecutionRow>> {
+    let Some(row) = activity::load_execution(tx, id).await? else {
+        return Ok(None);
+    };
+    lock_human_reply_issue(tx, &row).await?;
+    reload_execution(tx, id).await
+}
 
 #[cfg(test)]
 mod tests;

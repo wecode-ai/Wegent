@@ -1,6 +1,7 @@
 //! Issue-owned questions survive app restarts independently of runtime progress.
 use super::*;
 use sha2::{Digest, Sha256};
+use wegent_protocol::collaboration::{answering_issue_reply, reject_issue_reply};
 
 pub struct IssueHumanRequestScope<'a> {
     pub project_id: &'a str,
@@ -407,33 +408,28 @@ fn update_execution_reply(
         return Ok(());
     };
     let mut metadata = row.metadata;
-    let Some(target) = metadata["human_requests"].as_array_mut().and_then(|all| {
-        all.iter_mut().find(|target| {
-            target["id"] == request
-                && target["answer_message_id"] == message
-                && target["status"] == "answering"
-        })
-    }) else {
+    if !accepted {
+        if reject_issue_reply(&mut metadata, request, message, &now()) {
+            write_metadata(connection, &execution.loop_item_id, &metadata)?;
+        }
+        return Ok(());
+    }
+    let Some(target) = answering_issue_reply(&mut metadata, request, message) else {
         return Ok(());
     };
-    if accepted && target["runtime_task_id"].as_str() != execution.runtime_task_id.as_deref() {
+    if target["runtime_task_id"].as_str() != execution.runtime_task_id.as_deref() {
         return Err(TaskRuntimeError::Invalid(
             "Question execution binding changed".into(),
         ));
     }
-    target["status"] = json!(if accepted { "resolved" } else { "pending" });
-    if accepted {
-        target
-            .as_object_mut()
-            .expect("Question is an object")
-            .remove("delivery_error");
-    } else {
-        target["answer_message_id"] = Value::Null;
-        target["delivery_error"] = json!("rejected");
-    }
+    target["status"] = json!("resolved");
+    target
+        .as_object_mut()
+        .expect("Question is an object")
+        .remove("delivery_error");
     record_event(
         target,
-        json!({"type":if accepted { "accepted" } else { "delivery_rejected" },"at":now(),"message_id":message}),
+        json!({"type":"accepted","at":now(),"message_id":message}),
     );
     target["updated_at"] = json!(now());
     target["version"] = json!(target["version"].as_i64().unwrap_or(1) + 1);
@@ -468,7 +464,7 @@ fn pending_issue_human_requests_on(
     )?)
 }
 
-fn save_metadata(
+fn write_metadata(
     connection: &Connection,
     issue: &str,
     metadata: &Value,
@@ -477,6 +473,15 @@ fn save_metadata(
         "UPDATE loop_items SET metadata=?1,version=version+1,updated_at=?2 WHERE id=?3",
         params![metadata.to_string(), now(), issue],
     )?;
+    Ok(())
+}
+
+fn save_metadata(
+    connection: &Connection,
+    issue: &str,
+    metadata: &Value,
+) -> Result<(), TaskRuntimeError> {
+    write_metadata(connection, issue, metadata)?;
     connection.execute(
         "DELETE FROM loop_items WHERE parent_id=?1 AND resource_type='human_request_index'",
         [issue],

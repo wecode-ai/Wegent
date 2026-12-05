@@ -33,6 +33,7 @@ mod local_execution;
 mod mcp_elicitation;
 pub(crate) mod native_transcript;
 mod notification_mapping;
+pub(crate) mod project_queue;
 mod reader;
 mod remote_projects;
 pub(crate) mod remote_task_access;
@@ -70,6 +71,7 @@ pub(crate) fn runtime_features() -> serde_json::Value {
         "schemaVersion": 4,
         "pluginSync": { "protocolVersion": 2 },
         "connectionEvents": { "protocolVersion": wegent_protocol::connection_events::PROTOCOL_VERSION },
+        "backgroundContinuation": { "protocolVersion": 1 },
         "runtimeTaskCreate": {
             "schemaVersions": [1, 2],
             "features": {

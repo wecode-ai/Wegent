@@ -189,6 +189,9 @@ class RuntimeFeatures(BaseModel):
     connection_events: Optional[RuntimeProtocolFeatures] = Field(
         default=None, alias="connectionEvents"
     )
+    background_continuation: Optional[RuntimeProtocolFeatures] = Field(
+        default=None, alias="backgroundContinuation"
+    )
     remote_task_access: Optional[RuntimeRemoteTaskAccessFeatures] = Field(
         default=None, alias="remoteTaskAccess"
     )
@@ -201,7 +204,9 @@ class RuntimeFeatures(BaseModel):
         except ValidationError:
             return None
 
-    @field_validator("plugin_sync", "connection_events", mode="before")
+    @field_validator(
+        "plugin_sync", "connection_events", "background_continuation", mode="before"
+    )
     @classmethod
     def normalize_protocol_feature(
         cls, value: Any
@@ -230,6 +235,9 @@ class RuntimeFeatures(BaseModel):
         if self.connection_events is None:
             result.pop("connectionEvents", None)
             result.pop("connection_events", None)
+        if self.background_continuation is None:
+            result.pop("backgroundContinuation", None)
+            result.pop("background_continuation", None)
         if self.remote_task_access is None:
             result.pop("remoteTaskAccess", None)
             result.pop("remote_task_access", None)
