@@ -1,3 +1,9 @@
+import {
+  openProjectConversation,
+  submitProjectConversation,
+  verifyCompletedProjectConversation,
+} from './project-conversation-flow.mjs'
+import { requestExecutor } from './executor-rpc.mjs'
 import { chatGptTimeoutUrl } from './chatgpt-timeout.mjs'
 import {
   RealCloudEnvironment,
@@ -2819,17 +2825,7 @@ source = ${JSON.stringify(staleBundledMarketplacePath)}`
     await captureVerificationScreenshot(control, 'project-shared-root-both-visible.png')
 
     phase = 'sidebar-project-new-conversation'
-    await control.command(
-      'click',
-      `${projectRowSelector} [data-testid="project-new-conversation-button"]`
-    )
-    await control.command('waitFor', composerSelector, {
-      timeoutMs: WORKBENCH_READY_TIMEOUT_MS,
-    })
-    await control.command('waitFor', '[data-testid="project-work-button"]', {
-      text: 'workspace',
-      timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
-    })
+    await openProjectConversation(control, { projectRowSelector, composerSelector })
 
     phase = 'composer-clear-project-preserves-draft'
     const clearProjectDraft = 'WEWORK_DESKTOP_E2E_CLEAR_PROJECT_PRESERVES_DRAFT'
@@ -3041,12 +3037,6 @@ source = ${JSON.stringify(staleBundledMarketplacePath)}`
         timeoutMs: WORKBENCH_READY_TIMEOUT_MS,
       })
       await selectE2EModel(control, DEFAULT_MODEL_ID, DEFAULT_MODEL_LABEL)
-      control.setScenario('initial')
-      const taskRowsBeforeInitialTask = new Set(
-        JSON.parse(await control.command('snapshot', 'body')).testIds.filter(testId =>
-          testId.startsWith('runtime-local-task-row-')
-        )
-      )
       const [viewport] = JSON.parse(
         await control.command(
           'getElementMetrics',
@@ -3077,26 +3067,13 @@ source = ${JSON.stringify(staleBundledMarketplacePath)}`
         `The new-task composer must stay at the bottom of its workbench. Bottom gap: ${bottomGap}px`
       )
       phase = 'initial-task'
-      const initialTaskRequest = await sendPromptUntilScenarioRequest(
-        control,
+      const initialTask = await submitProjectConversation(control, {
         composerSelector,
-        TASK_PROMPT,
-        'initial'
-      )
-      const runningTaskSnapshot = await waitForSnapshot(
-        control,
-        snapshot =>
-          snapshot.testIds.some(
-            testId =>
-              testId.startsWith('runtime-local-task-row-') && !taskRowsBeforeInitialTask.has(testId)
-          ),
-        'The initial task row was not available before its response completed'
-      )
-      taskRowTestId = runningTaskSnapshot.testIds.find(
-        testId =>
-          testId.startsWith('runtime-local-task-row-') && !taskRowsBeforeInitialTask.has(testId)
-      )
-      assert.ok(taskRowTestId, 'The initial task row identity was not found')
+        scenario: 'initial',
+        prompt: TASK_PROMPT,
+      })
+      const initialTaskRequest = initialTask.request
+      taskRowTestId = initialTask.taskRowTestId
       if (associatedTaskTabTestId) {
         phase = 'project-space-running-task-synchronized'
         await verifyTrackedTaskRunningStatus(control, associatedTaskTabTestId)
@@ -3287,17 +3264,23 @@ source = ${JSON.stringify(staleBundledMarketplacePath)}`
       if (control.modelStage !== 'complete') {
         control.releaseInitialToolExecution()
       }
-      await control.command('waitFor', '[data-testid="message-assistant"]', {
-        text: COMPLETION_TEXT,
-        timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
-      })
-      await verifyUserMessageNavigation({
+      await verifyCompletedProjectConversation({
         assistantText: COMPLETION_TEXT,
         control,
         projectRowSelector,
         screenshotPrefix: 'initial-message-completed',
         taskRowTestId,
         userText: TASK_PROMPT,
+        workspacePath,
+        readTask: async address =>
+          (
+            await requestExecutor(
+              control,
+              'runtime.tasks.get',
+              { address },
+              DEFAULT_STEP_TIMEOUT_MS
+            )
+          ).task,
       })
       phase = 'private-im-stand-in-entry'
       assert.equal(
