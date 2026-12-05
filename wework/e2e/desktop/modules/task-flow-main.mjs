@@ -145,11 +145,11 @@ import {
 } from './preferences-automation-flows.mjs'
 
 import {
+  verifyConversationSendAndQueue,
+  verifyConversationTurnRecovery,
   verifyFollowUpSendRejectionNotice,
-  verifyModelServiceConnectionError,
   verifyModelProxyRestartRecovery,
   verifyRateLimitRecovery,
-  verifyReconnectRecovery,
 } from './resilience-flows.mjs'
 
 import { matrixCaseId } from './response-protocol.mjs'
@@ -3777,11 +3777,16 @@ source = ${JSON.stringify(staleBundledMarketplacePath)}`
     }
 
     if (shouldRunDesktopCheckpoint('resilience')) {
-      phase = 'send-rejection-notice'
-      await verifyFollowUpSendRejectionNotice({ composerSelector, control })
-
-      phase = 'queue-management'
-      await verifyPausedQueueLifecycle({ composerSelector, control })
+      const setPhase = value => {
+        phase = value
+      }
+      await verifyConversationSendAndQueue({
+        composerSelector,
+        control,
+        setPhase,
+        rejectionPhase: 'send-rejection-notice',
+        queuePhase: 'queue-management',
+      })
 
       phase = 'early-cancellation'
       control.setScenario('cancellation')
@@ -4052,25 +4057,38 @@ source = ${JSON.stringify(staleBundledMarketplacePath)}`
         'utf8'
       )
 
-      phase = 'retry'
-      await verifyRetryFailureRestoration(control, composerSelector)
-
-      phase = 'rate-limit-recovery'
-      await verifyRateLimitRecovery({ composerSelector, control })
-
-      phase = 'model-service-connection-error'
-      await verifyModelServiceConnectionError({ composerSelector, control })
-
-      phase = 'model-proxy-restart-recovery'
-      await verifyModelProxyRestartRecovery({
+      const readTask = async () => {
+        const snapshot = await waitForWorkbenchDebugState(
+          control,
+          state => Boolean(state.workbench?.currentRuntimeTask?.taskId),
+          'The local resilience scenario did not expose its runtime task ID'
+        )
+        return snapshot.workbench.currentRuntimeTask
+      }
+      await verifyConversationTurnRecovery({
         composerSelector,
         control,
-        executorLogPath,
-        restartDesktopApp,
+        setPhase,
+        phases: {
+          retry: 'retry',
+          rateLimit: 'rate-limit-recovery',
+          connectionFailure: 'model-service-connection-error',
+          reconnect: 'reconnect',
+        },
+        verifyRetry: verifyRetryFailureRestoration,
+        readTask,
+        targetName: 'local',
+        async prepareReconnectTask() {
+          setPhase('model-proxy-restart-recovery')
+          await verifyModelProxyRestartRecovery({
+            composerSelector,
+            control,
+            executorLogPath,
+            restartDesktopApp,
+          })
+          return readTask()
+        },
       })
-
-      phase = 'reconnect'
-      await verifyReconnectRecovery({ composerSelector, control })
       if (shouldStopAfterDesktopCheckpoint('resilience')) {
         console.log(`Wework desktop resilience checkpoint passed. Evidence: ${resultDir}`)
         return

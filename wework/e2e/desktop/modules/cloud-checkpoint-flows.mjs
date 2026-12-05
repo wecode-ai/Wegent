@@ -35,7 +35,6 @@ import { verifyShortConversationLayout } from './conversation-layout.mjs'
 import {
   verifyForegroundGuidanceScroll,
   verifyLastUserMessageEdit,
-  verifyPausedQueueLifecycle,
 } from './conversation-navigation.mjs'
 
 import {
@@ -75,10 +74,8 @@ import { verifyPastedZipAttachment } from './path-attachment-flows.mjs'
 
 import {
   verifyAnthropicEmptyResponseRecovery,
-  verifyFollowUpSendRejectionNotice,
-  verifyModelServiceConnectionError,
-  verifyRateLimitRecovery,
-  verifyReconnectRecovery,
+  verifyConversationSendAndQueue,
+  verifyConversationTurnRecovery,
 } from './resilience-flows.mjs'
 
 import {
@@ -1173,36 +1170,29 @@ async function verifyCloudCheckpoint({
       })
       return
     case 'resilience': {
-      setPhase('cloud-send-rejection')
-      await verifyFollowUpSendRejectionNotice({ composerSelector, control })
-      await verifySubmittedTask()
-      setPhase('cloud-queue-management')
-      await verifyPausedQueueLifecycle({
+      await verifyConversationSendAndQueue({
         composerSelector,
         control,
-        newChatSelector,
+        setPhase,
+        rejectionPhase: 'cloud-send-rejection',
+        queuePhase: 'cloud-queue-management',
         verifySubmittedTask,
+        queueOptions: { newChatSelector, verifySubmittedTask },
       })
-      setPhase('cloud-retry')
-      await verifyRetryFailureRestoration(control, composerSelector)
-      const retryTask = await verifySubmittedTask()
-      const verifyContinuingTask = async phase => {
-        const task = await verifySubmittedTask()
-        assert.equal(
-          task.taskId,
-          retryTask.taskId,
-          `The ${phase} turn changed its cloud conversation`
-        )
-      }
-      setPhase('cloud-rate-limit')
-      await verifyRateLimitRecovery({ composerSelector, control })
-      await verifyContinuingTask('rate limit recovery')
-      setPhase('cloud-model-service-connection-error')
-      await verifyModelServiceConnectionError({ composerSelector, control })
-      await verifyContinuingTask('model connection failure')
-      setPhase('cloud-reconnect')
-      await verifyReconnectRecovery({ composerSelector, control })
-      await verifyContinuingTask('stream reconnect')
+      await verifyConversationTurnRecovery({
+        composerSelector,
+        control,
+        setPhase,
+        phases: {
+          retry: 'cloud-retry',
+          rateLimit: 'cloud-rate-limit',
+          connectionFailure: 'cloud-model-service-connection-error',
+          reconnect: 'cloud-reconnect',
+        },
+        verifyRetry: verifyRetryFailureRestoration,
+        readTask: verifySubmittedTask,
+        targetName: 'cloud',
+      })
       setPhase('cloud-anthropic-empty')
       await verifyAnthropicEmptyResponseRecovery({ composerSelector, control, newChatSelector })
       await verifySubmittedTask()

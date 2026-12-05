@@ -20,6 +20,7 @@
   "scenarioOnly": true,
   "paths": [
     "wework/e2e/desktop/modules/cloud-interrupted-task-recovery.mjs",
+    "wework/e2e/desktop/modules/interrupted-task-recovery.mjs",
     "wework/e2e/desktop/modules/cloud-quota-goal-recovery.mjs",
     "wework/e2e/desktop/scenarios/reply-prediction-official.scenario.mjs"
   ],

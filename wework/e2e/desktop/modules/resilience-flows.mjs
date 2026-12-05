@@ -1,5 +1,5 @@
 import { waitForSnapshot } from './conversation-layout.mjs'
-import { sendPromptWithButton } from './conversation-navigation.mjs'
+import { sendPromptWithButton, verifyPausedQueueLifecycle } from './conversation-navigation.mjs'
 import { collectWindowsProcessIdentity, processInstanceMatches } from '../process-lifecycle.mjs'
 
 import {
@@ -525,7 +525,58 @@ async function verifyAnthropicEmptyResponseRecovery({
   )
 }
 
+async function verifyConversationSendAndQueue({
+  composerSelector,
+  control,
+  setPhase,
+  rejectionPhase,
+  queuePhase,
+  verifySubmittedTask,
+  queueOptions,
+}) {
+  setPhase(rejectionPhase)
+  await verifyFollowUpSendRejectionNotice({ composerSelector, control })
+  await verifySubmittedTask?.()
+  setPhase(queuePhase)
+  await verifyPausedQueueLifecycle({ composerSelector, control, ...queueOptions })
+}
+
+async function verifyConversationTurnRecovery({
+  composerSelector,
+  control,
+  setPhase,
+  phases,
+  verifyRetry,
+  readTask,
+  targetName,
+  prepareReconnectTask,
+}) {
+  const verifyContinuingTask = async (expected, step) => {
+    const task = await readTask()
+    assert.equal(
+      task.taskId,
+      expected.taskId,
+      `The ${step} turn changed its ${targetName} conversation`
+    )
+  }
+  setPhase(phases.retry)
+  await verifyRetry(control, composerSelector)
+  const retryTask = await readTask()
+  setPhase(phases.rateLimit)
+  await verifyRateLimitRecovery({ composerSelector, control })
+  await verifyContinuingTask(retryTask, 'rate limit recovery')
+  setPhase(phases.connectionFailure)
+  await verifyModelServiceConnectionError({ composerSelector, control })
+  await verifyContinuingTask(retryTask, 'model connection failure')
+  const reconnectTask = (await prepareReconnectTask?.()) ?? retryTask
+  setPhase(phases.reconnect)
+  await verifyReconnectRecovery({ composerSelector, control })
+  await verifyContinuingTask(reconnectTask, 'stream reconnect')
+}
+
 export {
+  verifyConversationSendAndQueue,
+  verifyConversationTurnRecovery,
   verifyReconnectRecovery,
   verifyFollowUpSendRejectionNotice,
   verifyRateLimitRecovery,
