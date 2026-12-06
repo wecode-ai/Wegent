@@ -10,7 +10,6 @@ import { randomBytes } from 'node:crypto'
 import { LocalPluginObjectStorage } from './local-plugin-object-storage.mjs'
 import { rm } from 'node:fs/promises'
 import { createServer } from 'node:http'
-import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 
 import {
@@ -47,7 +46,6 @@ import {
   stopProcessGroup,
   waitForLogPattern,
   weworkDir,
-  withTimeout,
   writeFile,
 } from './shared.mjs'
 
@@ -1580,52 +1578,47 @@ class RealCloudEnvironment {
     assert.ok(previousDevice, 'The cloud Executor is not registered')
     const previousInstanceId = previousDevice.runtime_instance_id
     const previousLog = await readFile(this.remoteExecutorLogPath, 'utf8').catch(() => '')
-    return this.withDevicePresence(
-      CLOUD_DEVICE_ID,
-      this.remoteExecutorLogPath,
-      async transition => {
-        await transition('offline', async () => {
-          if (shutdown === 'forced') {
-            // Codex owns a separate process group. Freeze its stdin reader before
-            // killing the Executor so it cannot settle the turn while the pipe closes.
-            const identity = readNativeProcessIdentity(this.remoteExecutor.pid)
-            assert.ok(identity, 'The cloud Executor exited before the injected crash')
-            const snapshot = captureOwnedProcessSnapshot(identity)
-            await crashOwnedProcessTree(this.remoteExecutor, snapshot)
-            return
-          }
-          if (shutdown === 'graceful') {
-            await stopProcess(this.remoteExecutor, { gracefulOnly: true })
-            assert.equal(
-              this.remoteExecutor.exitCode,
-              0,
-              'The cloud Executor did not shut down cleanly'
-            )
-          }
-          await stopProcessGroup(this.remoteExecutor)
-        })
-        await beforeSpawn?.()
-        const device = await transition('online', async () => {
-          this.remoteExecutor = await this.spawnExecutor(
-            version
-              ? { ...this.remoteExecutorEnv, WEGENT_EXECUTOR_VERSION: version }
-              : this.remoteExecutorEnv,
-            this.remoteExecutorLogPath
-          )
-        })
+    if (shutdown === 'forced') {
+      // Codex owns a separate process group. Freeze its stdin reader before
+      // killing the Executor so it cannot settle the turn while the pipe closes.
+      const identity = readNativeProcessIdentity(this.remoteExecutor.pid)
+      assert.ok(identity, 'The cloud Executor exited before the injected crash')
+      const snapshot = captureOwnedProcessSnapshot(identity)
+      await crashOwnedProcessTree(this.remoteExecutor, snapshot)
+    } else {
+      if (shutdown === 'graceful') {
+        await stopProcess(this.remoteExecutor, { gracefulOnly: true })
         assert.equal(
-          device.runtime_instance_id,
-          previousInstanceId,
-          'Restarting the same cloud Executor home changed its stable runtime identity'
+          this.remoteExecutor.exitCode,
+          0,
+          'The cloud Executor did not shut down cleanly'
         )
-        return {
-          previousInstanceId,
-          runtimeInstanceId: device.runtime_instance_id,
-          logOffset: previousLog.length,
-        }
-      },
-      previousDevice.execution_target_id ?? CLOUD_DEVICE_ID
+      }
+      await stopProcessGroup(this.remoteExecutor)
+    }
+    await this.waitForDeviceStatus(CLOUD_DEVICE_ID, 'offline', this.remoteExecutorLogPath)
+    await beforeSpawn?.()
+    this.remoteExecutor = await this.spawnExecutor(
+      version
+        ? { ...this.remoteExecutorEnv, WEGENT_EXECUTOR_VERSION: version }
+        : this.remoteExecutorEnv,
+      this.remoteExecutorLogPath
     )
+    const device = await this.waitForDeviceStatus(
+      CLOUD_DEVICE_ID,
+      'online',
+      this.remoteExecutorLogPath
+    )
+    assert.equal(
+      device.runtime_instance_id,
+      previousInstanceId,
+      'Restarting the same cloud Executor home changed its stable runtime identity'
+    )
+    return {
+      previousInstanceId,
+      runtimeInstanceId: device.runtime_instance_id,
+      logOffset: previousLog.length,
+    }
   }
 
   armSandboxRestart() {
@@ -1978,98 +1971,44 @@ class RealCloudEnvironment {
   }
 
   async waitForDeviceStatus(deviceId, expectedStatus, logPath) {
-    const startedAt = Date.now()
-    while (Date.now() - startedAt < WORKBENCH_READY_TIMEOUT_MS) {
+    const deadline = Date.now() + WORKBENCH_READY_TIMEOUT_MS
+    let interval = 250
+    let lastStatus
+    while (Date.now() < deadline) {
       try {
         const response = await fetch(`${this.backendUrl}/api/devices`, {
           headers: { Authorization: `Bearer ${this.authToken}` },
+          signal: AbortSignal.timeout(Math.max(1, deadline - Date.now())),
         })
         if (response.ok) {
           const devices = await response.json()
           const device = devices.items?.find(item => item.device_id === deviceId)
-          if (device?.status === expectedStatus) return device
+          lastStatus = device?.status
+          if (lastStatus === expectedStatus) return device
         }
       } catch {
         // The backend may briefly reset a readiness connection while executors register.
       }
-      await new Promise(resolvePromise => setTimeout(resolvePromise, 250))
+      const remaining = deadline - Date.now()
+      if (remaining > 0) {
+        await new Promise(resolve => setTimeout(resolve, Math.min(interval, remaining)))
+        interval = Math.min(interval * 2, 2000)
+      }
     }
-    throw new Error(`Real ${deviceId} executor did not reach ${expectedStatus}; see ${logPath}`)
-  }
-
-  async withDevicePresence(deviceId, logPath, useTransition, routeId = deviceId) {
-    const { io } = createRequire(
-      new URL('../../../../packages/chat-core/package.json', import.meta.url)
-    )(process.env.WEWORK_E2E_SOCKET_IO_CLIENT || 'socket.io-client')
-    const socket = io(`${this.backendUrl}/chat`, {
-      path: '/socket.io',
-      transports: ['websocket'],
-      auth: { token: this.authToken, client_origin: 'wework' },
-      autoConnect: false,
-      forceNew: true,
-      reconnection: false,
-      timeout: DEFAULT_STEP_TIMEOUT_MS,
-    })
-    try {
-      await withTimeout(
-        new Promise((resolve, reject) => {
-          socket.once('connect', resolve)
-          socket.once('connect_error', reject)
-          socket.connect()
-        }),
-        DEFAULT_STEP_TIMEOUT_MS,
-        `Could not subscribe to presence for ${routeId}; see ${logPath}`
-      )
-      return await useTransition(async (status, changeDevice) => {
-        assert.ok(socket.connected, `Presence socket disconnected for ${routeId}; see ${logPath}`)
-        const event = `device:${status}`
-        const next = Promise.withResolvers()
-        const onPresence = payload => {
-          if (payload?.device_id === routeId) next.resolve(null)
-        }
-        const onDisconnect = reason => next.resolve(reason)
-        socket.on(event, onPresence)
-        socket.once('disconnect', onDisconnect)
-        try {
-          await changeDevice()
-          const reason = await withTimeout(
-            next.promise,
-            WORKBENCH_READY_TIMEOUT_MS,
-            `Did not receive ${event} for ${routeId}; see ${logPath}`
-          )
-          assert.equal(
-            reason,
-            null,
-            `Presence subscription closed waiting for ${event} on ${routeId}`
-          )
-          const current = await this.device(deviceId)
-          assert.equal(
-            current?.status,
-            status,
-            `Executor ${deviceId} must be ${status}; see ${logPath}`
-          )
-          return current
-        } finally {
-          socket.off(event, onPresence)
-          socket.off('disconnect', onDisconnect)
-        }
-      })
-    } finally {
-      socket.disconnect()
-    }
+    throw new Error(
+      `Real ${deviceId} executor did not reach ${expectedStatus} (last status: ${lastStatus ?? 'unavailable'}); see ${logPath}`
+    )
   }
 
   async stopRemoteDockerExecutorAndWaitOffline() {
     assert.ok(this.remoteDockerExecutor, 'Remote Docker executor is not running')
-    await this.withDevicePresence(
+    const remoteDockerExecutor = this.remoteDockerExecutor
+    this.remoteDockerExecutor = null
+    await stopProcessGroup(remoteDockerExecutor)
+    await this.waitForDeviceStatus(
       REMOTE_DOCKER_DEVICE_ID,
-      this.remoteDockerExecutorLogPath,
-      transition =>
-        transition('offline', async () => {
-          const remoteDockerExecutor = this.remoteDockerExecutor
-          this.remoteDockerExecutor = null
-          await stopProcessGroup(remoteDockerExecutor)
-        })
+      'offline',
+      this.remoteDockerExecutorLogPath
     )
   }
 
@@ -2077,16 +2016,14 @@ class RealCloudEnvironment {
     assert.equal(this.remoteDockerExecutor, null, 'The remote executor must be offline')
     const previous = await this.device(REMOTE_DOCKER_DEVICE_ID)
     assert.ok(previous?.runtime_instance_id, 'The remote executor must retain its installation')
-    const current = await this.withDevicePresence(
+    this.remoteDockerExecutor = await this.spawnExecutor(
+      this.remoteDockerExecutorEnv,
+      this.remoteDockerExecutorLogPath
+    )
+    const current = await this.waitForDeviceStatus(
       REMOTE_DOCKER_DEVICE_ID,
-      this.remoteDockerExecutorLogPath,
-      transition =>
-        transition('online', async () => {
-          this.remoteDockerExecutor = await this.spawnExecutor(
-            this.remoteDockerExecutorEnv,
-            this.remoteDockerExecutorLogPath
-          )
-        })
+      'online',
+      this.remoteDockerExecutorLogPath
     )
     assert.equal(current.runtime_instance_id, previous.runtime_instance_id)
     assert.equal(current.id, previous.id)
