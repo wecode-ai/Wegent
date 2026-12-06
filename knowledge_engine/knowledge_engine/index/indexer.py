@@ -25,6 +25,7 @@ from knowledge_engine.storage.base import (
     resolve_retrieval_text,
 )
 from knowledge_engine.storage.chunk_metadata import ChunkMetadata
+from knowledge_engine.storage.index_writes import IndexReplacement, guard_index_writes
 from knowledge_engine.text_sanitizer import sanitize_text_for_indexing
 from shared.telemetry.decorators import add_span_event
 from shared.utils.xmind_parser import parse_xmind_to_markdown
@@ -237,6 +238,7 @@ class DocumentIndexer:
         documents: List[Document],
         chunk_metadata: ChunkMetadata,
         file_extension: str | None = None,
+        replacement: IndexReplacement | None = None,
         **kwargs,
     ) -> Dict:
         add_span_event(
@@ -270,14 +272,6 @@ class DocumentIndexer:
         parent_nodes = ingestion_result.parent_nodes
         nodes = ingestion_result.index_nodes
 
-        if parent_nodes is not None:
-            chunk_metadata.apply_to_nodes(parent_nodes)
-            self.storage_backend.save_parent_nodes(
-                knowledge_id=chunk_metadata.knowledge_id,
-                parent_nodes=parent_nodes,
-                **kwargs,
-            )
-
         chunk_metadata.apply_to_nodes(nodes)
         nodes = self._indexable_nodes(nodes)
 
@@ -295,12 +289,26 @@ class DocumentIndexer:
             nodes,
             parser_subtype=parser_subtype,
         )
-        result = self.storage_backend.index_with_metadata(
-            nodes=nodes,
-            chunk_metadata=chunk_metadata,
-            embed_model=self.embed_model,
-            **kwargs,
-        )
+        if replacement is not None:
+            prepared = self.storage_backend.prepare_index_vectors(
+                nodes,
+                self.embed_model,
+                replacement.check_running,
+                chunk_metadata,
+                **kwargs,
+            )
+            replacement.begin()
+            with guard_index_writes(replacement.before_write):
+                self.storage_backend.delete_document(
+                    knowledge_id=chunk_metadata.knowledge_id,
+                    doc_ref=chunk_metadata.doc_ref,
+                    **kwargs,
+                )
+                result = self._store_nodes(
+                    prepared, parent_nodes, chunk_metadata, **kwargs
+                )
+        else:
+            result = self._store_nodes(nodes, parent_nodes, chunk_metadata, **kwargs)
 
         result.update(
             {
@@ -313,6 +321,22 @@ class DocumentIndexer:
             }
         )
         return result
+
+    def _store_nodes(
+        self,
+        nodes: List[BaseNode],
+        parent_nodes: List[BaseNode] | None,
+        metadata: ChunkMetadata,
+        **kwargs: Any,
+    ) -> Dict:
+        if parent_nodes is not None:
+            metadata.apply_to_nodes(parent_nodes)
+            self.storage_backend.save_parent_nodes(
+                knowledge_id=metadata.knowledge_id, parent_nodes=parent_nodes, **kwargs
+            )
+        return self.storage_backend.index_with_metadata(
+            nodes=nodes, chunk_metadata=metadata, embed_model=self.embed_model, **kwargs
+        )
 
     def _build_chunks_metadata(
         self,
