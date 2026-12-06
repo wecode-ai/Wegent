@@ -17,6 +17,7 @@ import {
 import { modelRequestTexts } from '../modules/model-tool-output.mjs'
 import { waitForValue } from '../modules/workspace-agent-setup.mjs'
 import { setNativeCatalogOverride } from '../modules/model-catalog-recovery.mjs'
+import { readConversationEventReceipt } from '../modules/conversation-event-receipt.mjs'
 import { createEventHumanWait } from '../modules/conversation-event-human-wait.mjs'
 import {
   ACTIVE_COMPOSER_SELECTOR,
@@ -826,14 +827,9 @@ export function createDesktopScenario(options, { controlContextOnly = false } = 
           await saveEvents()
           if (phase === 'workflow') {
             await waitForValue(
-              getTask,
-              result =>
-                result.task.runtimeHandle?.connectionEventSubscriptions?.some(
-                  item =>
-                    item.subscription_key === `${MARKER}_workflow` &&
-                    item.status === 'delivered' &&
-                    item.operation_id
-                ),
+              async () =>
+                readConversationEventReceipt(executorHome, address.taskId, `${MARKER}_workflow`),
+              receipt => receipt?.status === 'delivered' && Boolean(receipt.operationId),
               'The running turn must accept the matching event',
               30000
             )
