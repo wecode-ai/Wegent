@@ -726,7 +726,8 @@ impl RuntimeWorkRpcHandler {
             self.refresh_stand_in_confirmation(&turn.local_task_id, &mut turn.request)?;
         }
         self.apply_project_workspace_roots(&mut turn.request);
-        let (accepted, _) = self.submit_turn(turn, admission, None).await?;
+        let (accepted, _) =
+            super::dispatch::boxed_rpc(|| self.submit_turn(turn, admission, None)).await?;
         if account_pending && accepted {
             self.ensure_quota_waker();
             self.quota_wake.notify_one();

@@ -8,6 +8,7 @@ import {
   requestContainsToolOutput,
 } from './response-protocol.mjs'
 import { CLOUD_DEVICE_ID } from './shared.mjs'
+import { sendStandInNotificationFollowUp } from './stand-in-flows.mjs'
 import { standInTaskFollowup } from './stand-in-task-followup.mjs'
 
 const ISSUE_POLICY_REQUEST = 'ISSUE_CLOUD_POLICY：请在刚才发现的云设备上创建一个新任务。'
@@ -59,6 +60,7 @@ export function createStandInIssueCloudFollowup() {
         userId,
         projectId,
         bindings,
+        control,
         cloudRpc,
         localRpc,
         modelResponseTimeoutMs,
@@ -70,8 +72,6 @@ export function createStandInIssueCloudFollowup() {
       const readTask = async () => (await localRpc('runtime.tasks.get', { taskId })).task
       const original = await readTask()
       assert.ok(original.threadId, 'The assigned Issue must already have a native thread')
-      const executionRequest = original.runtimeHandle.executionRequest
-      assert.ok(executionRequest, 'The bound Issue must expose its saved execution request')
       const targetDefaults = await request('/v1/personal-assistant?roleId=%40primary')
       const permissions = {
         permissionMode:
@@ -86,16 +86,16 @@ export function createStandInIssueCloudFollowup() {
       })
       assert.deepEqual(saved.taskPermissions, permissions)
       const commentPath = `/v1/cloud-projects/${projectId}/loop-items/${issueId}/activity-comments`
+      await control.command('openWeworkScheme', 'body', {
+        value: `wework://tasks/${encodeURIComponent(deviceId)}/${encodeURIComponent(taskId)}`,
+      })
       const issueConversation = {
-        async send(message) {
-          const receipt = await localRpc('runtime.tasks.send', {
-            taskId,
-            message,
-            clientUserMessageId: crypto.randomUUID(),
-            executionRequest,
-          })
-          assert.equal(receipt.accepted, true, JSON.stringify(receipt))
-        },
+        send: message =>
+          sendStandInNotificationFollowUp(
+            control,
+            '[data-workspace-tab-content][aria-hidden="false"]',
+            message
+          ),
         async waitForReply(marker) {
           await until(
             () => request(commentPath),

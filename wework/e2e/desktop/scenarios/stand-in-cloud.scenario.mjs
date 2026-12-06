@@ -781,6 +781,7 @@ export function createDesktopScenario({
               userId: user.id,
               projectId: project.id,
               bindings,
+              control,
               cloudRpc,
               localRpc,
               modelResponseTimeoutMs,

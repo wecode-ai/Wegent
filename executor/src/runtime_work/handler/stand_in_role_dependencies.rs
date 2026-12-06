@@ -639,8 +639,8 @@ impl RuntimeWorkRpcHandler {
             && intent["followupRequestId"].is_null()
             && actor.runtime_handle["origin"]["type"] == "stand_in_identity")
             .then_some(actor);
-        let response = prepared
-            .start(
+        let response = super::dispatch::boxed_rpc(|| {
+            prepared.start(
                 self,
                 id,
                 &role,
@@ -648,7 +648,8 @@ impl RuntimeWorkRpcHandler {
                 self.local_role_permission_authority(actor, intent),
                 admission,
             )
-            .await?;
+        })
+        .await?;
         if response["accepted"] == true {
             Ok(())
         } else {
