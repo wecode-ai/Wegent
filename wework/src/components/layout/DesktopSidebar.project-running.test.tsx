@@ -6,7 +6,7 @@ import '@/i18n'
 import { preloadDefaultDshUiTestModules } from '@/test/setup.dom'
 import type { DeviceInfo, ProjectWithTasks, RuntimeTaskSummary } from '@/types/api'
 import { SteppedDotSpinner } from '@/components/common/SteppedDotSpinner'
-import { act, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { StrictMode } from 'react'
 import { beforeEach, describe, expect, test, vi } from 'vitest'
@@ -115,15 +115,13 @@ beforeEach(async () => {
 })
 
 describe('DesktopSidebar running projects', () => {
-  test('keeps the native spinner running after StrictMode ref cleanup and setup', () => {
+  test('keeps a shared phase after StrictMode ref cleanup and later mounts', () => {
     const originalGetAnimations = Object.getOwnPropertyDescriptor(
       Element.prototype,
       'getAnimations'
     )
     const animationsByOwner = new WeakMap<Element, Animation[]>()
     vi.stubGlobal('IntersectionObserver', undefined)
-    // Canceled CSS animations become idle and disappear from getAnimations;
-    // paused animations remain relevant, as verified in the real Electron probe.
     Object.defineProperty(Element.prototype, 'getAnimations', {
       configurable: true,
       value(this: Element) {
@@ -136,30 +134,20 @@ describe('DesktopSidebar running projects', () => {
                 effect: { target },
                 currentTime: 0,
                 startTime: null,
-                playState: 'paused',
-                play() {
-                  this.playState = 'running'
-                },
-                pause() {
-                  this.playState = 'paused'
-                },
-                cancel() {
-                  this.playState = 'idle'
-                },
               }
               return animation as unknown as Animation
             }
           )
           animationsByOwner.set(this, animations)
         }
-        return animations.filter(animation => animation.playState !== 'idle')
+        return animations
       },
     })
 
     try {
       const view = render(
         <StrictMode>
-          <SteppedDotSpinner data-testid="strict-mode-spinner" />
+          <SteppedDotSpinner key="first" data-testid="strict-mode-spinner" />
         </StrictMode>
       )
       const owner = screen
@@ -169,7 +157,30 @@ describe('DesktopSidebar running projects', () => {
         const animations = owner.getAnimations({ subtree: true })
         expect(owner).toHaveAttribute('data-animation-running', 'true')
         expect(animations).toHaveLength(1)
-        expect(animations.every(animation => animation.playState === 'running')).toBe(true)
+        expect(animations[0].startTime).toBe(0)
+
+        view.rerender(
+          <StrictMode>
+            <SteppedDotSpinner key="first" data-testid="strict-mode-spinner" />
+            <SteppedDotSpinner key="second" data-testid="later-spinner" />
+          </StrictMode>
+        )
+        const laterOwner = screen
+          .getByTestId('later-spinner')
+          .querySelector<HTMLElement>('[data-stepped-dot-spinner]')!
+        const [laterAnimation] = laterOwner.getAnimations({ subtree: true })
+        expect(laterOwner).toHaveAttribute('data-animation-running', 'true')
+        expect(laterAnimation.startTime).toBe(animations[0].startTime)
+
+        laterAnimation.startTime = null
+        // React uses the WebKit event name when JSDOM lacks AnimationEvent.
+        fireEvent(
+          laterOwner.querySelector('[data-stepped-dot-frames]')!,
+          new Event('webkitAnimationStart', {
+            bubbles: true,
+          })
+        )
+        expect(laterAnimation.startTime).toBe(animations[0].startTime)
       } finally {
         view.unmount()
       }

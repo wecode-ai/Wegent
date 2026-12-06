@@ -504,7 +504,9 @@ may reveal on hover/focus but must remain keyboard accessible.
 - Search has one visible sidebar entry: the icon beside the product title. Do
   not duplicate Search as a primary-navigation list row.
 - Secondary row actions can appear on hover/focus but must not steal the row's
-  primary click and must have a keyboard path.
+  primary click and must have a keyboard path. While task actions are visible,
+  hide the trailing status and metadata in place. Restore them when the pointer
+  and keyboard focus leave the row.
 - Overflowing sidebar lists use a quiet theme-aware `6px` overlay thumb inside an
   `8px` drag target inset `3px` from the sidebar edge. Show it while the pointer
   is anywhere in the sidebar, a sidebar control has visible keyboard focus, or

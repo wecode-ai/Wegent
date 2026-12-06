@@ -1,4 +1,4 @@
-import type { ComponentPropsWithoutRef } from 'react'
+import type { AnimationEvent, ComponentPropsWithoutRef } from 'react'
 
 import { cn } from '@/lib/utils'
 
@@ -133,14 +133,18 @@ function syncSpinner(spinner: HTMLElement, time: number, running: boolean) {
 
   const phase = readPhase(time)
   if (running) {
-    animation.currentTime = phase
-    animation.play()
     // All instances use the same document timeline, including later mounts.
     animation.startTime = time - phase
   } else {
-    animation.pause()
     animation.currentTime = Math.floor(phase / FRAME_INTERVAL_MS) * FRAME_INTERVAL_MS
   }
+}
+
+function syncStartedFrame(event: AnimationEvent<HTMLSpanElement>) {
+  const spinner = event.currentTarget.parentElement
+  if (spinner?.dataset.animationRunning !== 'true') return
+  // Chromium can recreate a CSS animation without changing the observed intersection.
+  syncSpinner(spinner, readTimelineTime(), true)
 }
 
 function syncClock(time = readTimelineTime()) {
@@ -224,7 +228,6 @@ function attachSteppedDotSpinner(element: HTMLSpanElement | null) {
   return () => {
     observer?.unobserve(element)
     spinner.dataset.animationRunning = 'false'
-    readFrameAnimation(spinner)?.pause()
     mountedSpinners.delete(element)
     visibleSpinners.delete(element)
     syncClock()
@@ -263,6 +266,7 @@ export function SteppedDotSpinner({
         <span
           className="wework-stepped-dot-spinner-frames"
           data-stepped-dot-frames
+          onAnimationStart={syncStartedFrame}
           style={{
             maskImage,
             width: `${FRAME_COUNT * 100}%`,
