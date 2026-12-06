@@ -6082,7 +6082,7 @@
         },
         "weekly_review": {
           "title": "Review my AI conversations on Fridays",
-          "hint": "Find work to improve next week, Fridays at 4 pm",
+          "hint": "Review this week’s Wework conversations, Fridays at 4 pm",
           "prompt": "Every Friday at 4 pm, review my Wework AI conversations for the week and identify work AI could help me do better. Confirm my time zone and conversation scope. Look for background I explain repeatedly, work that needed redoing, and recurring manual steps. Give me three suggestions, each citing a real conversation, explaining one experiment for next week, and defining how to measure improvement. Deliver the report privately."
         },
         "meeting_prep": {
@@ -7184,7 +7184,7 @@
         },
         "weekly_review": {
           "title": "Weekly work review",
-          "prompt": "Review my work and conversations on this device from the past seven days and suggest up to three evidence-based improvements. Confirm a time with me before scheduling recurring reviews."
+          "prompt": "Review my work and conversations on this device from the past seven days and suggest up to three evidence-based improvements. Help me choose a day and time, then confirm with me before scheduling the weekly review."
         },
         "dingtalk_reply": {
           "title": "Reply to DingTalk mentions",
