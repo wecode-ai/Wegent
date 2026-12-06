@@ -100,9 +100,11 @@ def _assert_upgraded(connection: Connection, created: datetime, read: datetime) 
     inspector = sa.inspect(connection)
     columns = inspector.get_columns("wework_notifications")
     assert all(not column["nullable"] for column in columns)
-    assert {column["name"] for column in columns} == set(
-        WeworkNotification.__table__.columns.keys()
-    )
+    assert {column["name"] for column in columns} == {
+        column.name
+        for column in WeworkNotification.__table__.columns
+        if column.computed is None
+    }
     assert [
         index["name"] for index in inspector.get_indexes("wework_notifications")
     ] == ["idx_wework_notifications_inbox"]

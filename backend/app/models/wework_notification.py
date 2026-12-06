@@ -96,6 +96,8 @@ class WeworkNotification(Base):
             "'issue_dispatch_assignment', 'issue_shared')",
             persisted=False,
         ),
+        nullable=False,
+        comment="Category used by the Wework inbox",
     )
 
     @property

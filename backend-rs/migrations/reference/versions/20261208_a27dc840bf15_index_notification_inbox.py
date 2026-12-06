@@ -31,7 +31,8 @@ def upgrade() -> None:
             "ALTER TABLE wework_notifications ALGORITHM=INPLACE, LOCK=NONE, "
             "ADD COLUMN inbox_is_collaboration BOOL GENERATED ALWAYS AS ("
             "kind IN ('assignment', 'mention', 'execution', "
-            "'issue_dispatch_assignment', 'issue_shared')) VIRTUAL"
+            "'issue_dispatch_assignment', 'issue_shared')) VIRTUAL NOT NULL "
+            "COMMENT 'Category used by the Wework inbox'"
         )
     if context.is_offline_mode() or not _exists():
         op.execute(
