@@ -1,3 +1,4 @@
+import { formatOperationError } from '@/lib/operation-error'
 import { useAgentRouting } from '@/features/collaboration/useAgentRouting'
 import { AgentEnvironmentFields, AgentModelFields } from './AgentRoutingFields'
 import { useAgentRuntimeSettings } from './useAgentRuntimeSettings'
@@ -148,21 +149,15 @@ function AgentResourceFormContent({
   const loadingPlugins = Boolean(pluginsResource && !pluginSnapshot.settled)
   const detailLoadError =
     detailSnapshot.status === 'error'
-      ? detailSnapshot.error instanceof Error
-        ? detailSnapshot.error.message
-        : t('workbench.agent_editor_load_failed', '加载智能体配置失败')
+      ? formatOperationError(detailSnapshot.error, t('workbench.agent_editor_load_failed'))
       : null
   const skillLoadError =
     skillSnapshot.status === 'error'
-      ? skillSnapshot.error instanceof Error
-        ? skillSnapshot.error.message
-        : t('workbench.agent_creator_skills_load_failed', '加载 Skill 失败')
+      ? formatOperationError(skillSnapshot.error, t('workbench.agent_creator_skills_load_failed'))
       : null
   const pluginLoadError =
     pluginSnapshot.status === 'error'
-      ? pluginSnapshot.error instanceof Error
-        ? pluginSnapshot.error.message
-        : t('workbench.agent_creator_plugins_load_failed', '加载插件失败')
+      ? formatOperationError(pluginSnapshot.error, t('workbench.agent_creator_plugins_load_failed'))
       : null
   const [initializedDetail, setInitializedDetail] = useState<AgentResourceDetail | null>(null)
   if (detail && initializedDetail !== detail) {

@@ -10,6 +10,7 @@ import { beforeEach, onTestFinished, test, vi } from 'vitest'
 const state = vi.hoisted(() => ({
   fetchJson: vi.fn(),
   existingVerify: vi.fn(),
+  goalOverloadVerify: vi.fn(),
   notificationCleanup: vi.fn(),
   questionVerify: vi.fn(),
   questionCleanup: vi.fn(),
@@ -19,6 +20,21 @@ const state = vi.hoisted(() => ({
   proxyStop: vi.fn(),
   existingCleanup: vi.fn(),
   disconnected: false,
+}))
+
+vi.mock('../e2e/desktop/scenarios/goal-overload-recovery.scenario.mjs', () => ({
+  createDesktopScenario: () => ({
+    prepareRemoteEnvironment: async () => {},
+    verifyGoalOverload: state.goalOverloadVerify,
+  }),
+}))
+
+vi.mock('../e2e/desktop/modules/cloud-checkpoint-flows.mjs', () => ({
+  createCloudProjectFixture: async () => ({ projectRowSelector: '[data-testid="cloud-project"]' }),
+}))
+
+vi.mock('../e2e/desktop/modules/cloud-runtime-request.mjs', () => ({
+  withCloudRuntimeRequest: async (_environment, verify) => verify(),
 }))
 
 vi.mock('../e2e/desktop/modules/runtime-notification-reconnect.mjs', () => ({
@@ -182,7 +198,7 @@ async function fixture(
   const control = {
     readyCount: 1,
     command: vi.fn(async (command, selector, options) => {
-      if (command === 'navigate') {
+      if (command === 'navigate' && options.value.startsWith('/runtime-tasks?')) {
         const request = Readable.from([
           JSON.stringify({ input: 'WEWORK_E2E_CLOUD_STREAM_RECOVERY' }),
         ])
@@ -236,6 +252,8 @@ test('accepts the completed runtime-work list projection without native executio
   const { scenario, control, cloud } = await fixture({ status: 'done', running: false })
   await scenario.verify(control)
   assert.equal(state.existingVerify.mock.calls.length, 1)
+  assert.equal(state.goalOverloadVerify.mock.calls.length, 1)
+  assert.equal(state.goalOverloadVerify.mock.calls[0][1].executorLogPath, cloud.remoteExecutorLogPath)
   assert.deepEqual(state.questionVerify.mock.calls, [[cloud, control]])
   assert.deepEqual(state.questionFilesVerify.mock.calls, [[cloud, control]])
   assert.deepEqual(state.consecutiveQuestionsVerify.mock.calls, [[cloud, control]])

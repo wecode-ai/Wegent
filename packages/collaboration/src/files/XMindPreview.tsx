@@ -139,13 +139,8 @@ export function XMindPreview({
     getIdleResourceSnapshot
   )
   const sheets = snapshot.data ?? null
-  const error =
-    snapshot.status === 'error'
-      ? String(snapshot.error instanceof Error ? snapshot.error.message : snapshot.error)
-      : null
-
-  if (error) {
-    return <p className="p-6 text-sm text-destructive wework:text-red-500">{error}</p>
+  if (snapshot.status === 'error') {
+    return <p className="p-6 text-sm text-destructive wework:text-red-500">{errorLabel}</p>
   }
 
   if (!sheets) {

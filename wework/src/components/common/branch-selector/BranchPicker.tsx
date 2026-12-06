@@ -1,3 +1,4 @@
+import { formatOperationError } from '@/lib/operation-error'
 import {
   createAsyncResource,
   getIdleResourceSnapshot,
@@ -64,9 +65,7 @@ export function BranchPicker({
   const error =
     selectionError ??
     (snapshot.status === 'error'
-      ? snapshot.error instanceof Error
-        ? snapshot.error.message
-        : t('workbench.environment_branch_load_failed', '分支加载失败')
+      ? formatOperationError(snapshot.error, t('workbench.environment_branch_load_failed'))
       : null)
   const selecting = useRef(false)
   const changeOpen = (next: boolean) => {

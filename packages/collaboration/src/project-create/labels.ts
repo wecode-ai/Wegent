@@ -143,13 +143,16 @@ export const projectCreateLabels: Record<
     creating: "正在创建…",
     unavailableLocation: "所选项目位置当前不可用",
     partialConfiguration:
-      "项目已创建，部分配置未完成。请打开项目，在项目设置中检查：",
+      "项目已创建，部分配置未完成。请打开项目，检查项目设置和当前账号的配置权限。",
     openCreated: "打开已创建项目",
     repositoryRequired: "请输入仓库地址",
     repositoryInvalid: "请输入完整仓库地址，或使用 owner/repository 格式",
     githubRepositoryInvalid: "GitHub 仓库地址应包含 owner/repository",
     gitlabRepositoryInvalid: "GitLab 仓库地址应包含 group/project",
-    createFailed: "创建项目失败",
+    createFailed: "项目未能创建，请检查项目列表后再试。",
+    preflightFailed: "项目配置未通过检查，请确认执行设备、模型和访问权限后再试。",
+    generationFailed: "协作方案生成失败，请检查所选模型后重试。",
+    generationModelsFailed: "无法加载可用模型，请检查设备及模型配置后重新加载。",
   },
   en: {
     locale: "en",
@@ -298,7 +301,7 @@ export const projectCreateLabels: Record<
     creating: "Creating…",
     unavailableLocation: "The selected project location is unavailable",
     partialConfiguration:
-      "The project was created, but some settings could not be applied. Open it and check project settings: ",
+      "The project was created, but some settings could not be applied. Open the project and check its settings and your access.",
     openCreated: "Open created project",
     repositoryRequired: "Enter a repository address",
     repositoryInvalid:
@@ -306,6 +309,9 @@ export const projectCreateLabels: Record<
     githubRepositoryInvalid:
       "A GitHub repository must include owner/repository",
     gitlabRepositoryInvalid: "A GitLab repository must include group/project",
-    createFailed: "Failed to create project",
+    createFailed: "The project could not be created. Check the project list before trying again.",
+    preflightFailed: "Project setup could not be validated. Check the execution device, model, and access before trying again.",
+    generationFailed: "The collaboration plan could not be generated. Check the selected model and try again.",
+    generationModelsFailed: "Available models could not be loaded. Check your device and model settings, then reload.",
   },
 };

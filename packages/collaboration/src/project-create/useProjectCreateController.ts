@@ -59,10 +59,7 @@ export function projectCreateErrorMessage(
     }[cause.code];
   }
   return (
-    host?.formatError?.(cause) ??
-    (cause instanceof Error && cause.message
-      ? cause.message
-      : labels.createFailed)
+    host?.formatError?.(cause, labels.createFailed) ?? labels.createFailed
   );
 }
 
@@ -300,7 +297,13 @@ export function useProjectCreateController({
         collaborationGroupDrafts,
         ...(templateDocument ? { template: templateDocument } : {}),
       };
-      await resourceSetup?.validate?.(selection);
+      try {
+        await resourceSetup?.validate?.(selection);
+      } catch (cause) {
+        host?.track?.("failed");
+        setError(host?.formatError?.(cause, labels.preflightFailed) ?? labels.preflightFailed);
+        return;
+      }
       let project = await target.create({
         name: name.trim(),
         description: description.trim(),
@@ -330,7 +333,7 @@ export function useProjectCreateController({
             selection,
           );
           if (configuredProject) project = configuredProject;
-        } catch (cause) {
+        } catch {
           console.warn("[collaboration] Project configuration failed", {
             projectId: project.id,
             executionEnvironmentDeviceIds,
@@ -344,11 +347,9 @@ export function useProjectCreateController({
           });
           createdProjectLocation.current = location;
           setCreatedProject(project);
-          throw new Error(
-            labels.partialConfiguration +
-              projectCreateErrorMessage(cause, labels, host),
-            { cause },
-          );
+          host?.track?.("failed");
+          setError(labels.partialConfiguration);
+          return;
         }
       }
       host?.track?.("created");

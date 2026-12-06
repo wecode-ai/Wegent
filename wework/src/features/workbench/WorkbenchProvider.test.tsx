@@ -3423,7 +3423,7 @@ describe('WorkbenchProvider runtime tasks', () => {
       if (setupError) {
         expect(forkMessages).toEqual([])
         expect(screen.getByTestId('fork-setup-error')).toHaveTextContent(
-          i18n.t('workbench.task_fork_setup_failed', { taskId: 'runtime-fork', error: setupError })
+          i18n.t('workbench.task_fork_setup_failed')
         )
       } else {
         expect(forkMessages).toContain('Forked transcript is ready')
@@ -8137,10 +8137,10 @@ describe('WorkbenchProvider runtime tasks', () => {
     expect(screen.getByTestId('runtime-task-titles')).toHaveTextContent('修复 CI')
     expect(screen.getByTestId('runtime-task-statuses')).toHaveTextContent('failed')
     expect(screen.getByTestId('runtime-task-errors')).toHaveTextContent(
-      'executor-not-found:device-1'
+      i18n.t('operation_errors.device_missing')
     )
     expect(screen.getByTestId('pane-session-error')).toHaveTextContent(
-      'executor-not-found:device-1'
+      i18n.t('operation_errors.device_missing')
     )
 
     await userEvent.click(screen.getByText('start new chat'))
@@ -10353,7 +10353,9 @@ describe('WorkbenchProvider runtime tasks', () => {
       expect(screen.getByTestId('project-attachment-count')).toHaveTextContent('1')
     )
     expect(screen.getByTestId('composer-input')).toHaveTextContent('修复 CI')
-    expect(screen.getByTestId('pane-session-error')).toHaveTextContent('create rejected')
+    expect(screen.getByTestId('pane-session-error')).toHaveTextContent(
+      i18n.t('workbench.project_chat_send_failed')
+    )
   })
 
   test('restores a rejected standalone draft to the blank chat scope', async () => {
@@ -10392,7 +10394,9 @@ describe('WorkbenchProvider runtime tasks', () => {
     expect(screen.getByTestId('standalone-chat-key')).toHaveTextContent(blankChatKey ?? '')
     expect(screen.getByTestId('composer-input')).toHaveTextContent('修复 CI')
     expect(screen.getByTestId('project-attachment-count')).toHaveTextContent('1')
-    expect(screen.getByTestId('pane-session-error')).toHaveTextContent('standalone create rejected')
+    expect(screen.getByTestId('pane-session-error')).toHaveTextContent(
+      i18n.t('workbench.project_chat_send_failed')
+    )
   })
 
   test('uploads local image attachments before creating a cloud runtime task', async () => {
@@ -12777,7 +12781,9 @@ describe('WorkbenchProvider runtime tasks', () => {
 
     await waitFor(() => expect(runtimeWorkApi.archiveConversation).toHaveBeenCalledTimes(1))
     await waitFor(() => expect(screen.getByTestId('archive-result')).toHaveTextContent('archived'))
-    expect(screen.getByTestId('workbench-error')).toHaveTextContent('Snapshot storage unavailable')
+    expect(screen.getByTestId('workbench-error')).toHaveTextContent(
+      i18n.t('workbench.archive_runtime_task_remove_failed')
+    )
     expect(runtimeWorkApi.archiveConversation).toHaveBeenCalledWith({
       deviceId: 'device-1',
       taskId: 'runtime-worktree',
@@ -14021,7 +14027,9 @@ describe('WorkbenchProvider runtime tasks', () => {
     await userEvent.click(screen.getByText('send follow-up'))
 
     await waitFor(() =>
-      expect(screen.getByTestId('pane-session-error')).toHaveTextContent('runtime send failed')
+      expect(screen.getByTestId('pane-session-error')).toHaveTextContent(
+        i18n.t('workbench.project_chat_send_failed')
+      )
     )
     expect(screen.getByTestId('composer-input')).toHaveTextContent('继续修')
     expect(screen.getByTestId('runtime-open-messages')).not.toHaveTextContent('继续修')
@@ -19033,9 +19041,9 @@ describe('WorkbenchProvider runtime tasks', () => {
   })
 
   test.each([
-    ['no active turn to guide', '当前回复已结束，请编辑后重新发送'],
-    ['Turn not found', '当前回复已结束，请编辑后重新发送'],
-    ['provider rejected guidance', 'provider rejected guidance'],
+    ['no active turn to guide', i18n.t('operation_errors.guidance_turn_ended')],
+    ['Turn not found', i18n.t('operation_errors.guidance_turn_ended')],
+    ['provider rejected guidance', i18n.t('operation_errors.guidance')],
   ])('marks queued guidance failed with its reason: %s', async (error, expected) => {
     let streamHandlers: ChatStreamHandlers = {}
     const subscribe = vi.fn((handlers: ChatStreamHandlers) => {
@@ -20330,7 +20338,9 @@ describe('WorkbenchProvider runtime tasks', () => {
     await waitFor(() => expect(screen.getByTestId('blank-sending')).toHaveTextContent('idle'))
     expect(screen.getByTestId('blank-messages')).toHaveTextContent('')
     expect(screen.getByTestId('blank-input')).toHaveTextContent('Newer blank draft while blocked')
-    expect(screen.getByTestId('blank-error')).toHaveTextContent('Model catalog sync failed')
+    expect(screen.getByTestId('blank-error')).toHaveTextContent(
+      i18n.t('operation_errors.prepare_model')
+    )
 
     // 4. Successful prepareRuntimeModel: hands off same optimistic message id to created task and clears draftMessages.
     prepareDeferred = deferred<boolean>()

@@ -1,3 +1,5 @@
+import i18n from '@/i18n'
+import { formatOperationError } from '@/lib/operation-error'
 import { cloudTodoIssueResourceKey } from './cloudTodoWorkspaceSupport'
 import type { CloudLoopItem, CloudLoopItemAttachment } from '@/api/deliveries'
 import type { createCloudTodoWorkspaceState } from './cloudTodoWorkspaceState'
@@ -47,7 +49,7 @@ export function createCloudTodoProjectResources(
         console.error('[Wework project spaces] local list failed', error)
         if (valid())
           state.setLocalProjectsError(
-            error instanceof Error ? error.message : '本地项目空间加载失败'
+            formatOperationError(error, i18n.t('operation_errors.load_projects'))
           )
       })
       .finally(() => {
@@ -79,7 +81,9 @@ export function createCloudTodoProjectResources(
       })
       .catch(error => {
         if (valid())
-          state.setBoardError(error instanceof Error ? error.message : '读取钉钉字段失败')
+          state.setBoardError(
+            formatOperationError(error, i18n.t('operation_errors.load_dingtalk_fields'))
+          )
       })
   }
   const cloudBoard = (input: Observation) => {
@@ -127,7 +131,7 @@ export function createCloudTodoProjectResources(
           /* Keep the original load failure when authentication lookup also fails. */
         }
         if (valid())
-          state.setBoardError(error instanceof Error ? error.message : '云端协作数据加载失败')
+          state.setBoardError(formatOperationError(error, i18n.t('operation_errors.load_issues')))
       }
     })()
   }
@@ -195,8 +199,7 @@ export function createCloudTodoProjectResources(
           )
       })
       .catch(error => {
-        if (valid())
-          state.setBoardError(error instanceof Error ? error.message : input.detailLoadError)
+        if (valid()) state.setBoardError(formatOperationError(error, input.detailLoadError))
       })
   }
   const selectedProjectItems = (input: Observation) => {

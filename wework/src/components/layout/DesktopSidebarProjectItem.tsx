@@ -1,3 +1,4 @@
+import { formatOperationError } from '@/lib/operation-error'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
 import {
   Archive,
@@ -359,7 +360,7 @@ export function ProjectItem({
     } catch (error) {
       console.error('[Wework] Failed to update project appearance', error)
       workbench?.setWorkbenchError(
-        error instanceof Error ? error.message : t('workbench.change_project_appearance')
+        formatOperationError(error, t('operation_errors.project_appearance'))
       )
     }
   }

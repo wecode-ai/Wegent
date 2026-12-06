@@ -23,7 +23,7 @@ import { PluginWorkspaceConversationResult } from '@/components/plugins/PluginWo
 import { TemporaryConnectionApprovals } from '@/components/plugins/TemporaryConnectionApprovals'
 import { updateAppPreferences } from '@/desktop/appPreferences'
 import { createConversationMentionReference } from '@/lib/conversation-mentions'
-import { getErrorMessage } from '@/lib/error-message'
+import { formatOperationError } from '@/lib/operation-error'
 import { localHarnessLabel } from '@/lib/local-harness'
 import { cn } from '@/lib/utils'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
@@ -158,6 +158,7 @@ export function DesktopWorkbenchConversationView({
     currentRuntimeConversationSource,
     eventSubscriptionScope,
     connectionEventSubscriptions,
+    refreshCurrentEventSubscription,
     cancelCurrentEventSubscription,
     eventCancellationUnsupported,
     activeDeviceUnavailable,
@@ -612,6 +613,8 @@ export function DesktopWorkbenchConversationView({
                                     continuing={paneSession.goalContinuing}
                                     executionStatus={paneSession.goalExecutionStatus}
                                     eventSubscriptionScope={eventSubscriptionScope}
+                                    showLocalGitSettings={activeDevice?.device_type === 'local'}
+                                    onRefreshEventSubscription={refreshCurrentEventSubscription}
                                     onCancelEventSubscription={cancelCurrentEventSubscription}
                                     eventCancellationUnsupported={eventCancellationUnsupported}
                                     eventCancellationUnavailable={
@@ -734,6 +737,8 @@ export function DesktopWorkbenchConversationView({
                                     goalContinuing={paneSession.goalContinuing}
                                     goalExecutionStatus={paneSession.goalExecutionStatus}
                                     eventSubscriptionScope={eventSubscriptionScope}
+                                    showLocalGitSettings={activeDevice?.device_type === 'local'}
+                                    onRefreshEventSubscription={refreshCurrentEventSubscription}
                                     onCancelEventSubscription={cancelCurrentEventSubscription}
                                     eventCancellationUnsupported={eventCancellationUnsupported}
                                     eventCancellationUnavailable={
@@ -897,7 +902,7 @@ export function DesktopWorkbenchConversationView({
                           )
                         } catch (error) {
                           paneSession.setError(
-                            getErrorMessage(error, t('workbench.task_fork_failed'))
+                            formatOperationError(error, t('workbench.task_fork_failed'))
                           )
                         }
                       }
@@ -1055,6 +1060,8 @@ export function DesktopWorkbenchConversationView({
                       goalContinuing={paneSession.goalContinuing}
                       goalExecutionStatus={paneSession.goalExecutionStatus}
                       eventSubscriptionScope={eventSubscriptionScope}
+                      showLocalGitSettings={activeDevice?.device_type === 'local'}
+                      onRefreshEventSubscription={refreshCurrentEventSubscription}
                       onCancelEventSubscription={cancelCurrentEventSubscription}
                       eventCancellationUnsupported={eventCancellationUnsupported}
                       eventCancellationUnavailable={activeDeviceUnavailable || !deviceApi}

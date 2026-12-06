@@ -1048,15 +1048,37 @@ impl RuntimeWorkStore {
     }
 
     /// A delegated task cannot be acknowledged until its link is durable.
-    pub fn try_upsert_task(&self, mut link: RuntimeTaskLink) -> io::Result<RuntimeTaskLink> {
+    pub fn try_upsert_task(&self, link: RuntimeTaskLink) -> io::Result<RuntimeTaskLink> {
+        self.try_upsert_task_if_source_matches(link, None, None, |_| true)
+            .map(|link| link.expect("unconditional task upsert"))
+    }
+
+    pub(super) fn try_upsert_task_if_source_matches(
+        &self,
+        mut link: RuntimeTaskLink,
+        source: Option<&str>,
+        issue_identity: Option<&str>,
+        matches: impl FnOnce(Option<&RuntimeTaskLink>) -> bool,
+    ) -> io::Result<Option<RuntimeTaskLink>> {
+        let mut inserted = false;
         self.change_index(|index| {
+            if issue_identity.is_some_and(|identity| {
+                index.issue_conversations.get(identity).map(String::as_str) != source
+            }) || !matches(source.and_then(|source| index.tasks.get(source)))
+            {
+                return Ok(false);
+            }
             index.advance_task_revision(&mut link);
             index.insert_task(link.clone());
+            inserted = true;
             Ok(true)
         })?;
+        if !inserted {
+            return Ok(None);
+        }
         self.enqueue_stand_in(super::stand_in_telemetry::snapshot(&link));
         self.flush_stand_in();
-        Ok(link)
+        Ok(Some(link))
     }
 
     pub fn update_task(

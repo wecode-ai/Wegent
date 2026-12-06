@@ -46,8 +46,17 @@ export function createDesktopScenario(options) {
       releaseContinuation = resolve
     })
   }
-  return {
+  const scenario = {
     ...existing,
+    get goalOverloadActive() {
+      return active
+    },
+    async prepareRemoteEnvironment({ appEnvironment }) {
+      const codex = { CODEX_BINARY_PATH: appEnvironment.CODEX_BIN }
+      await existing.prepareApp({ appEnvironment: codex })
+      appEnvironment.CODEX_BINARY_PATH = codex.CODEX_BINARY_PATH
+      appEnvironment.CODEX_BIN = codex.CODEX_BIN
+    },
     async handleHttp(request, response, url) {
       if (admission.active) return admission.handleHttp(request, response, url)
       if (!active) return existing.handleHttp(request, response, url)
@@ -89,7 +98,6 @@ export function createDesktopScenario(options) {
     },
     async verify(control) {
       await existing.verify(control)
-      active = true
       const origin = await control.command('getLocationOrigin', 'body')
       const rpc = async (method, params) => {
         const response = await fetchLocalRuntime(control, `${origin}/wework/executor/v1/rpc`, {
@@ -101,19 +109,36 @@ export function createDesktopScenario(options) {
         const payload = await response.json()
         assert.equal(response.ok, true)
         assert.equal(payload.ok, true, payload.error?.message)
-        assert.equal(payload.result.accepted, true, payload.result.error)
         return payload.result
+      }
+      await scenario.verifyGoalOverload(control, {
+        request: rpc,
+        async prepareConversation(action) {
+          await control.command('click', '[data-testid="new-chat-button"]')
+          const workspace = join(options.workspacePath, `goal-overload-${action}`)
+          await mkdir(workspace, { recursive: true })
+          await createSingleRootLocalProject(control, workspace, `goal-overload-${action}`)
+          await selectE2EModel(control, undefined, 'GPT-5.6 Luna', ACTIVE_WORKBENCH_SELECTOR)
+        },
+      })
+      await admission.verify(control)
+    },
+    async verifyGoalOverload(
+      control,
+      { request, prepareConversation, executorLogPath, verifyTaskOwner }
+    ) {
+      active = true
+      const rpc = async (method, params) => {
+        const result = await request(method, params)
+        assert.equal(result.accepted, true, result.error)
+        return result
       }
       let address
       try {
         for (const action of ['continue', 'resume', 'paused', 'clear']) {
           const continuing = action === 'continue' || action === 'resume'
           reset()
-          await control.command('click', '[data-testid="new-chat-button"]')
-          const workspace = join(options.workspacePath, `goal-overload-${action}`)
-          await mkdir(workspace, { recursive: true })
-          await createSingleRootLocalProject(control, workspace, `goal-overload-${action}`)
-          await selectE2EModel(control, undefined, 'GPT-5.6 Luna', ACTIVE_WORKBENCH_SELECTOR)
+          await prepareConversation(action)
           await control.command(
             'setExpanded',
             `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="add-context-button"]`,
@@ -145,6 +170,7 @@ export function createDesktopScenario(options) {
             'The overloaded turn did not stop its Goal'
           )
           address = stopped.workbench.currentRuntimeTask
+          await verifyTaskOwner?.(address)
           const before = (await rpc('runtime.tasks.goal.get', { address })).goal
           assert.equal(before.status, 'blocked')
           assert.equal(before.threadId, stopped.pane.goal.threadId)
@@ -206,9 +232,16 @@ export function createDesktopScenario(options) {
             await control.command('reloadMainWindow', 'body')
             await control.awaitReadyAfter(readyCount)
             await control.command('waitFor', ACTIVE_WORKBENCH_SELECTOR, { text: RECOVERED })
-            const log = await readFile(join(options.resultDir, 'executor.log'), 'utf8')
-            assert.ok(log.includes('codex overloaded turn recovery'))
-            assertOverloadRetryTiming(log)
+            const log = await readFile(
+              executorLogPath ?? join(options.resultDir, 'executor.log'),
+              'utf8'
+            )
+            const threadLog = log
+              .split('\n')
+              .filter(line => line.includes(` thread_id=${before.threadId} `))
+              .join('\n')
+            assert.ok(threadLog.includes('codex overloaded turn recovery'))
+            assertOverloadRetryTiming(threadLog)
             assert.equal((await rpc('runtime.tasks.goal.get', { address })).goal.status, 'complete')
           }
           await rpc('runtime.tasks.goal.clear', { address })
@@ -224,10 +257,10 @@ export function createDesktopScenario(options) {
           active = false
         }
       }
-      await admission.verify(control)
     },
     diagnostics() {
       return { ...existing.diagnostics(), goalRequests: requests, goalActive: active }
     },
   }
+  return scenario
 }

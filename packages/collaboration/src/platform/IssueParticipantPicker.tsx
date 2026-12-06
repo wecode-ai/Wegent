@@ -109,12 +109,7 @@ export function IssueParticipantPicker({
     getIdleResourceSnapshot
   )
   const results = response.data ?? []
-  const error =
-    response.status === 'error'
-      ? response.error instanceof Error
-        ? response.error.message
-        : String(response.error)
-      : ''
+  const hasError = response.status === 'error'
   const busy = !response.settled
   const icon = (kind: IssueParticipant['kind']) =>
     kind === 'agent' ? Bot : kind === 'group' ? Users : UserRound
@@ -197,7 +192,7 @@ export function IssueParticipantPicker({
       </li>
     )
   }
-  const statusMessage = error
+  const statusMessage = hasError
     ? ''
     : busy
       ? t('issue_creation.participants_loading')
@@ -265,7 +260,7 @@ export function IssueParticipantPicker({
           aria-labelledby={`${pickerId}-${tab}-tab`}
           className="max-h-48 overflow-y-auto"
         >
-          {error && (
+          {hasError && (
             <div role="alert" className="text-sm text-destructive">
               {t('issue_creation.participants_load_failed')}
               <ControlButton
@@ -286,14 +281,14 @@ export function IssueParticipantPicker({
             aria-live="polite"
             aria-atomic="true"
             className={
-              statusMessage && (busy || (!error && !candidates.length))
+              statusMessage && (busy || (!hasError && !candidates.length))
                 ? 'py-2 text-sm text-text-secondary'
                 : 'sr-only'
             }
           >
             {statusMessage}
           </p>
-          {!error && !busy && unselected.length > 1 && (
+          {!hasError && !busy && unselected.length > 1 && (
             <ControlButton
               variant="unstyled"
               type="button"
@@ -305,7 +300,7 @@ export function IssueParticipantPicker({
               {t('taskIssueShare.selectParticipants', { count: unselected.length })}
             </ControlButton>
           )}
-          {!error && !busy && <ul>{unselected.map(person => personRow(person, false))}</ul>}
+          {!hasError && !busy && <ul>{unselected.map(person => personRow(person, false))}</ul>}
         </div>
       </div>
     </section>

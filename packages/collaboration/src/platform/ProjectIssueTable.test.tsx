@@ -437,7 +437,7 @@ describe('ProjectIssueTable', () => {
       expect(error.getAttribute('role')).toBe('alert')
       expect(error.textContent).toContain(secondIssue.title)
       expect(error.textContent).toContain(
-        mode === 'unexpected' ? 'Network unavailable' : 'Permission denied'
+        mode === 'unexpected' ? 'Status update failed' : 'Permission denied'
       )
       const selected = [
         ...container.querySelectorAll<HTMLInputElement>('tbody [role="checkbox"]'),

@@ -1,3 +1,4 @@
+import { formatOperationError } from '@/lib/operation-error'
 import type { GitPatchAction } from '@/api/environment'
 import { PierreCodeProvider } from '@/components/code/PierreCodeProvider'
 import { createTransientFeedback } from '@/components/common/transientFeedback'
@@ -190,7 +191,7 @@ export function FileChangesReviewPanel({
       try {
         await onApplyPatch(action, ensureTrailingNewline(patch))
       } catch (error) {
-        setActionError(error instanceof Error ? error.message : String(error))
+        setActionError(formatOperationError(error, t('file_changes.patch_failed')))
       } finally {
         setPendingAction(null)
       }

@@ -62,10 +62,12 @@ function fixture() {
     ).items[0]
   const collect = async (source, checkpoint = {}) => {
     const events = []
+    const committedCheckpoint = checkpoint
     for (let i = 0; i < 4; i++) {
       const result = await provider.collect(ctx, {
         source,
         checkpoint: structuredClone(checkpoint),
+        committedCheckpoint,
         force: true,
       })
       checkpoint = result.nextCheckpoint
@@ -102,6 +104,15 @@ test('a manually dispatched run wakes for its verified PR conflict while CI is r
   const stale = await f.collect(source, baseline.checkpoint)
   assert.deepEqual(stale.events, [])
   f.pr.headRefOid = SHA
+  const expectedUrl = f.pr.url
+  f.pr.url = 'https://github.com/foreign/repo/pull/4792'
+  const foreign = await f.collect(source, stale.checkpoint)
+  assert.deepEqual(foreign.events, [])
+  assert.equal(
+    foreign.checkpoint.resourceStates[f.run.html_url].relatedChangeRequestErrorCode,
+    'git_connection_invalid'
+  )
+  f.pr.url = expectedUrl
   const conflict = await f.collect(source, stale.checkpoint)
   assert.equal(conflict.events.length, 1)
   const [event] = conflict.events
@@ -246,12 +257,14 @@ test('a collection timeout links the completed workflow read and stalled PR read
   t.after(() => runtime.dispose())
   const readingPr = Promise.withResolvers()
   const requests = []
+  let stallPr = true
   const github = bindGitProvider(
     source.providerId,
     f.provider,
     async (_method, params, options) => {
       requests.push(options.requestId)
       if (params.operation === 'change_request_status') {
+        if (!stallPr) return { profile, data: { ...f.pr, mergeable: 'CONFLICTING' } }
         readingPr.resolve()
         return new Promise((_, reject) => {
           options.signal.addEventListener('abort', () => reject(options.signal.reason), {
@@ -269,22 +282,21 @@ test('a collection timeout links the completed workflow read and stalled PR read
     })
   )
   const observationId = 'a'.repeat(64)
-  const timedOut = assert.rejects(
-    runtime.collect(source.providerId, { observationId, source, checkpoint: {} }),
-    {
-      code: 'request_timeout',
-    }
-  )
+  const collection = runtime.collect(source.providerId, { observationId, source, checkpoint: {} })
   await readingPr.promise
   t.mock.timers.tick(15000)
-  await timedOut
+  const partial = await collection
+  assert.equal(partial.errorCode, 'request_timeout')
+  assert.equal(partial.retryAfterMs, 30_000)
+  assert.equal(partial.resourceStates[0].data.status, 'in_progress')
+  assert.equal(partial.nextCheckpoint.trackStep, 1)
+
   const stages = log.mock.calls
     .filter(call => call.arguments[0] === '[wework-connection-git] observation read')
     .map(call => JSON.parse(call.arguments[1]))
   assert.deepEqual(
     stages.map(stage => [stage.phase, stage.outcome]),
     [
-      ['repository', 'ok'],
       ['workflow_run', 'ok'],
       ['change_request_status', 'request_timeout'],
     ]
@@ -293,6 +305,55 @@ test('a collection timeout links the completed workflow read and stalled PR read
     stages.map(stage => stage.request_id),
     requests
   )
-  assert.equal(new Set(requests).size, 3)
+  assert.equal(new Set(requests).size, 2)
   assert.ok(stages.every(stage => stage.observation_id === observationId && stage.elapsed_ms >= 0))
+
+  // A resumption must not emit a conflict from a run that has since completed.
+  stallPr = false
+  f.run.status = 'completed'
+  f.run.conclusion = 'failure'
+  const resumed = await runtime.collect(source.providerId, {
+    observationId,
+    source,
+    checkpoint: partial.nextCheckpoint,
+    force: true,
+  })
+  assert.equal(resumed.errorCode, undefined)
+  assert.equal(resumed.nextCheckpoint.trackStep, 0)
+  assert.equal(requests.length, 3, 'The resumed page reads the run and skips the stale PR read')
+  assert.deepEqual(
+    resumed.events.map(event => [event.external.eventType, event.external.payload.conclusion]),
+    [['tracked.workflow_run', 'failure']]
+  )
+})
+
+test('a rate-limited PR does not consume its retry budget or prevent reading the workflow', async () => {
+  const f = fixture()
+  f.run.pull_requests = [{ number: f.pr.number, base: { repo: { id: 42 } }, head: { sha: SHA } }]
+  const source = await f.discover()
+  const read = f.ctx.git.read
+  let attempted = 0
+  f.ctx.git.read = async input => {
+    if (input.operation !== 'change_request_status') return read(input)
+    attempted++
+    throw Object.assign(new Error('Rate limited'), {
+      code: 'git_rate_limited',
+      retryAfterMs: 120_000,
+    })
+  }
+  const first = await f.collect(source)
+  assert.equal(
+    first.checkpoint.resourceStates[f.run.html_url].relatedChangeRequestErrorCode,
+    'git_rate_limited'
+  )
+  f.fail('git_not_found')
+  const unavailable = await f.collect(source, first.checkpoint)
+  f.fail(undefined)
+  const second = await f.collect(source, unavailable.checkpoint)
+  assert.equal(attempted, 1)
+  f.run.status = 'completed'
+  f.run.conclusion = 'success'
+  const result = await f.collect(source, second.checkpoint)
+  assert.equal(result.events[0].external.payload.conclusion, 'success')
+  assert.equal(attempted, 1)
 })

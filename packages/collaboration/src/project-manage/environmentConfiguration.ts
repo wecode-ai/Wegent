@@ -6,7 +6,6 @@ import { parseGitAccessFailure } from '@wegent/chat-core/git-access'
 import type { CollaborationTranslate } from '../i18n'
 import type { CollaborationExecutionEnvironmentConfig } from '../types'
 import type { WorkspaceGitRepository, WorkspaceGitRepositoryRef } from '../ports/SharedWorkspaceApi'
-import { requestFailureMessage } from '../controls/requestFailure'
 
 export function repositoryKey(repository: WorkspaceGitRepositoryRef) {
   return `${repository.provider}::${repository.gitDomain}::${repository.fullName}`
@@ -33,8 +32,6 @@ export function environmentConfigurationConflictMessage(translate: Collaboration
   )
 }
 
-// Device errors embed the executor's absolute paths and the whole git stderr;
-// keep the stage prefix and git's decisive line, the full text stays in title.
 const LEGACY_REPOSITORY_FREE_ERROR =
   'Execution environment must have exactly one primary repository'
 
@@ -79,16 +76,7 @@ export function executionEnvironmentErrorSummary(
         : '第 {{step}} 个初始化步骤失败。请检查命令和工作目录后重新准备。',
       { step: setupFailure[1] }
     )
-  const fatalLines = message.match(/fatal: [^\n]+/g)
-  if (!fatalLines?.length) {
-    return requestFailureMessage(
-      message,
-      translate('todo.settings_connection_failed', '无法连接服务，请检查连接后重试。')
-    )
-  }
-  const detail = fatalLines[fatalLines.length - 1]
-  const stage = message.match(/^(Failed to [^:\n]+):/)
-  return stage ? `${stage[1]}: ${detail}` : detail
+  return translate('todo.execution_environment_prepare_failed', '无法准备执行环境，请检查设备连接、仓库访问权限和初始化配置后重试。')
 }
 
 // Short name used for both the display name and the clone directory, for

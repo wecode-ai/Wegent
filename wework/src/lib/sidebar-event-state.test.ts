@@ -27,3 +27,11 @@ test('resource snapshot failures are visible and cannot be masked by a healthy w
   const received = { ...base, status: 'pending', error_code: 'connector_auth_required' }
   expect(preferredEventSubscription([failed, received])).toBe(received)
 })
+
+test('shows background recovery without masking a history gap', () => {
+  const retrying = { ...base, retry_pending: true, error_code: 'request_timeout' }
+  expect(sidebarEventState(retrying)).toBe('retrying')
+  expect(sidebarEventState({ ...retrying, error_code: 'observation_history_gap' })).toBe(
+    'observation_error'
+  )
+})
