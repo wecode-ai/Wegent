@@ -16,20 +16,33 @@ pub(in crate::agents) fn uses_source_reviewer(request: &ExecutionRequest) -> boo
     super::external_work::applies(request) || identity_conversation(request)
 }
 
+fn source_requires_send_confirmation(origin: &Value) -> bool {
+    use crate::task_runtime::personal_stand_in::{DINGTALK_PROVIDER, EMAIL_PROVIDER};
+
+    origin["askBeforeAct"] == true
+        && match origin["type"].as_str() {
+            Some("connection_work") => matches!(
+                origin["sourceProvider"].as_str(),
+                Some(EMAIL_PROVIDER | DINGTALK_PROVIDER)
+            ),
+            Some("dingtalk_work") => true,
+            _ => false,
+        }
+}
+
 pub(super) fn native_reviewer(request: &ExecutionRequest) -> Option<&'static str> {
     if uses_source_reviewer(request) {
-        let issue = request
-            .extra
-            .get("origin")
-            .is_some_and(|origin| origin["type"] == "issue_dispatch");
+        let origin = request.extra.get("origin").unwrap_or(&Value::Null);
         // Issue admission already resolves the account grant or conversation override.
-        let role_approval = if issue {
+        let role_approval = if origin["type"] == "issue_dispatch" {
             None
         } else {
             request.stand_in_command_approval
         };
         let manual = super::external_work::git_work(request)
             || crate::runtime_work::calendar_confirmation(request) == Some(true)
+            // Codex selects a reviewer per turn. One-time source sends must reach the owner.
+            || source_requires_send_confirmation(origin)
             || request
                 .stand_in_task_permissions
                 .and_then(|permissions| permissions.command_approval)
@@ -323,6 +336,28 @@ pub(crate) fn managed_mcp_keeps_native_policy(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn connected_send_confirmation_uses_the_owner_even_with_ai_tool_review() {
+        use crate::protocol::StandInCommandApproval;
+        use crate::task_runtime::personal_stand_in::{DINGTALK_PROVIDER, EMAIL_PROVIDER};
+
+        for provider in [EMAIL_PROVIDER, DINGTALK_PROVIDER] {
+            for (ask, reviewer) in [(true, "user"), (false, "auto_review")] {
+                let mut request: ExecutionRequest = serde_json::from_value(json!({
+                    "origin": {
+                        "type": "connection_work",
+                        "initiatedBy": "stand_in",
+                        "sourceProvider": provider,
+                        "askBeforeAct": ask
+                    }
+                }))
+                .unwrap();
+                request.stand_in_command_approval = Some(StandInCommandApproval::Ai);
+                assert_eq!(native_reviewer(&request), Some(reviewer));
+            }
+        }
+    }
 
     #[test]
     fn schedule_updates_require_native_mutation_review_in_owner_chat() {

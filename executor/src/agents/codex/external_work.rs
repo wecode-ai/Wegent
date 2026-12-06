@@ -520,7 +520,7 @@ mod tests {
         assert!(!codex_has_full_access(&request(false)));
         assert_eq!(
             stand_in_approval::native_reviewer(&request(true)),
-            Some("auto_review")
+            Some("user")
         );
     }
 

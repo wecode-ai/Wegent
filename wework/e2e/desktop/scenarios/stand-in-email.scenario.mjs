@@ -224,11 +224,6 @@ export function createDesktopScenario({
             enabled: true,
             prompt: originalSettings.primary?.prompt ?? '',
             preferences: originalSettings.primary?.preferences ?? '',
-            taskPermissions: {
-              permissionMode:
-                originalSettings.primary?.taskPermissions?.permissionMode ?? 'read-only',
-              commandApproval: 'manual',
-            },
             model,
             workspace: {
               projectKey: 'email-story',
@@ -534,11 +529,7 @@ export function createDesktopScenario({
         userId: USER,
         settings: {
           ...current,
-          primary: {
-            ...current.primary,
-            enabled: false,
-            taskPermissions: originalSettings.primary?.taskPermissions,
-          },
+          primary: { ...current.primary, enabled: false },
           roles: [...current.roles.filter(item => item.id !== role.id), role],
         },
       })

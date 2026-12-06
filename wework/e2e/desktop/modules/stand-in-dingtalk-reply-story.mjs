@@ -237,8 +237,7 @@ export function createDingTalkReplyStory(options) {
             ...page.items[0],
             policy: { automatic: true, askBeforeAct: true, immediate: true },
           },
-          ROLE,
-          { taskPermissions: { permissionMode: 'read-only', commandApproval: 'manual' } }
+          ROLE
         )
         original = prepared.original
         await control.command('fill', `${STORY_CHAT} [data-testid="chat-message-input"]`, {
@@ -395,18 +394,6 @@ export function createDingTalkReplyStory(options) {
           'The accepted continuing grant must persist on the same source before the next mention'
         )
         assert.equal(granted.askBeforeAct, false)
-        const settings = await rpc('runtime.stand_in.personal.get', { userId: STORY_USER })
-        await rpc('runtime.stand_in.personal.save', {
-          userId: STORY_USER,
-          settings: {
-            ...settings,
-            roles: settings.roles.map(role =>
-              role.id === ROLE
-                ? { ...role, taskPermissions: { ...role.taskPermissions, commandApproval: 'ai' } }
-                : role
-            ),
-          },
-        })
         model.continuous = true
         model.phase = 3
         await publish(3)

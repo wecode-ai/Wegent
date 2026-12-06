@@ -520,7 +520,7 @@ fn stand_in_confirmation_overrides_server_and_per_tool_auto_approval() {
     assert!(result.contains(&"mcp_servers.business.default_tools_approval_mode=\"prompt\"".into()));
     assert!(result.contains(&"mcp_servers.business.tools.send.approval_mode=\"prompt\"".into()));
     assert!(result
-        .contains(&"mcp_servers.wework_stand_in.default_tools_approval_mode=\"approve\"".into()));
+        .contains(&"mcp_servers.wework_stand_in.default_tools_approval_mode=\"writes\"".into()));
     let identity = serde_json::from_value(json!({"origin":{"type":"stand_in_identity","initiatedBy":"stand_in_identity","askBeforeAct":true}})).unwrap();
     let result =
         stand_in_mcp_approval_overrides(&identity, root.path(), &overrides, &Map::new()).unwrap();
@@ -5285,7 +5285,7 @@ fn owner_identity_uses_native_guardian_without_bypassing_tool_review() {
 fn identity_guardian_keeps_external_source_and_delegation_review_policies() {
     for (kind, ask, expected) in [
         ("connection_work", true, "auto_review"),
-        ("dingtalk_work", true, "auto_review"),
+        ("dingtalk_work", true, "user"),
         ("stand_in_task", true, "auto_review"),
         ("connection_work", false, "auto_review"),
     ] {
