@@ -291,11 +291,25 @@ impl RuntimeWorkRpcHandler {
             .await
             .map_err(queue_error)?
             .map_err(queue_error)?;
+        let head_delivered = snapshot.attempt.as_ref().is_some_and(|attempt| {
+            self.command_journal
+                .lock()
+                .expect("command journal poisoned")
+                .get(&command_journal::key(task, attempt))
+                .is_some_and(|command| {
+                    matches!(
+                        command.state,
+                        CommandState::Started | CommandState::AwaitingUser | CommandState::Settled
+                    )
+                })
+        });
         Ok(json!({
             "taskId":task,
             "revision":snapshot.revision,
             "steps":snapshot.steps,
             "started":snapshot.attempt.is_some(),
+            "headAttempt":snapshot.attempt,
+            "headDelivered":head_delivered,
             "stopReason":snapshot.stop_reason,
         }))
     }
@@ -425,23 +439,24 @@ impl RuntimeWorkRpcHandler {
         .await
         .map_err(queue_error)?
         .map_err(queue_error)?;
-        match result {
+        let revision = match result {
             storage::AppendResult::NoPending => return Ok(None),
-            storage::AppendResult::Stored { .. } => {
+            storage::AppendResult::Stored { revision } => {
                 self.register_message_sequence(&task, true, true);
                 self.publish_message_sequence_change(&task);
                 self.wake_message_sequence(&task);
+                revision
             }
-            storage::AppendResult::Duplicate { .. } => {}
+            storage::AppendResult::Duplicate { revision } => revision,
             _ => {
                 return Err(AppIpcError::new(
                     "message_sequence_conflict",
                     "The follow-up could not be added to this session's queue",
                 ))
             }
-        }
+        };
         Ok(Some(
-            json!({"accepted":true,"taskId":task,"status":"queued","sequenceQueued":true}),
+            json!({"accepted":true,"taskId":task,"status":"queued","sequenceQueued":true,"sequenceRevision":revision}),
         ))
     }
 
@@ -467,14 +482,30 @@ impl RuntimeWorkRpcHandler {
     }
 
     fn publish_message_sequence_change(&self, task: &str) {
+        self.emit_message_sequence_event(task, json!({}));
+    }
+
+    fn emit_message_sequence_event(&self, task: &str, payload: Value) {
         emit_response_event(
             &self.event_tx,
             &self.device_id,
             "runtime.sequence.updated",
             task,
             &ExecutionRequest::default(),
-            json!({}),
+            payload,
         );
+    }
+
+    pub(super) fn publish_sequence_turn_started(&self, task: &str, attempt: &str) {
+        let pending = self
+            .message_sequence_tasks
+            .lock()
+            .expect("message sequence index poisoned")
+            .get(task)
+            .is_some_and(|entry| entry.pending);
+        if pending {
+            self.emit_message_sequence_event(task, json!({"deliveredAttempt":attempt}));
+        }
     }
 
     fn register_message_sequence(&self, task: &str, pending: bool, has_followups: bool) {
@@ -868,6 +899,90 @@ fn log_sequence_failure(task: &str, error: &AppIpcError) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn blocked_sequence_advances_when_goal_completion_arrives_without_a_turn_event() {
+        let _lock = crate::test_env::lock();
+        let home = tempfile::tempdir().unwrap();
+        let _home =
+            crate::test_env::ScalarEnv::set("WEGENT_EXECUTOR_HOME", home.path().to_str().unwrap());
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async {
+                let task = "subscription-goal";
+                let mut handler = RuntimeWorkRpcHandler::new("device", "codex");
+                let mut link = RuntimeTaskLink::new_pending(
+                    task.into(),
+                    home.path().display().to_string(),
+                    "Goal".into(),
+                );
+                link.runtime = "codex".into();
+                link.thread_id = Some("native-thread".into());
+                link.goal_status = Some("blocked".into());
+                let batch = serde_json::from_value(json!({
+                    "id":"batch",
+                    "steps":[{"id":"step","mode":"goal","content":"Wait for the event"}]
+                }))
+                .unwrap();
+                handler
+                    .persist_initial_message_sequence(task, batch)
+                    .await
+                    .unwrap();
+                handler.store.upsert_task(link);
+                let mut request = ExecutionRequest::default();
+                request
+                    .extra
+                    .insert("runtime_command_id".into(), json!("batch"));
+                request.extra.insert("user_id".into(), json!(0));
+                request.extra.insert(
+                    "runtime_command_input".into(),
+                    json!({"message":"Wait for the event"}),
+                );
+                let turn = serde_json::from_value(json!({
+                    "localTaskId":task, "runtime":"codex", "request":request
+                }))
+                .unwrap();
+                let command =
+                    command_journal::RuntimeCommand::from_turn(&turn, CommandState::Settled)
+                        .unwrap()
+                        .unwrap();
+                handler
+                    .command_journal
+                    .lock()
+                    .unwrap()
+                    .insert(command.key(), command);
+
+                handler.advance_message_sequence(task).await.unwrap();
+                assert_eq!(
+                    handler.sequence_snapshot(task).await.unwrap()["steps"]
+                        .as_array()
+                        .unwrap()
+                        .len(),
+                    1
+                );
+                let (events, mut receiver) = tokio::sync::broadcast::channel(8);
+                handler.event_tx = Some(events);
+                handler.sync_runtime_task_goal_status(task, Some("complete".into()), None);
+
+                tokio::time::timeout(std::time::Duration::from_secs(3), async {
+                    while let Ok(event) = receiver.recv().await {
+                        if event["event"] == "runtime.sequence.updated"
+                            || handler.sequence_snapshot(task).await.unwrap()["steps"] == json!([])
+                        {
+                            return;
+                        }
+                    }
+                })
+                .await
+                .expect("Goal completion must wake the sequence without another native turn");
+                assert_eq!(
+                    handler.sequence_snapshot(task).await.unwrap()["steps"],
+                    json!([])
+                );
+            });
+    }
 
     #[test]
     fn goal_requires_its_own_completion_and_the_commands_success() {
