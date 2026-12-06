@@ -126,15 +126,10 @@ impl RuntimeWorkRpcHandler {
 
     pub(super) fn is_bound_issue_conversation(&self, link: &RuntimeTaskLink, user: i64) -> bool {
         let origin = &link.runtime_handle["origin"];
-        let issue_identity = super::stand_in::stand_in_issue_identity(
-            &json!({
-                "userId": user,
-                "id": origin["standInId"],
-                "projectStore": origin["projectStore"],
-                "projectId": origin["cloudProjectId"],
-            }),
-            &json!({"id": origin["loopItemId"]}),
-        );
+        if origin["userId"] != user {
+            return false;
+        }
+        let issue_identity = super::stand_in_task_permissions::issue_conversation_identity(origin);
         self.store.issue_conversation(&issue_identity).as_deref()
             == Some(link.local_task_id.as_str())
     }

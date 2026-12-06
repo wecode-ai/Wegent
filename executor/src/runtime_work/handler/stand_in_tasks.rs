@@ -181,10 +181,15 @@ impl RuntimeWorkRpcHandler {
         {
             return Err(denied());
         }
-        let issue_execution = execution_tool
+        let issue_origin = actor
+            .as_ref()
+            .is_some_and(|actor| supports_issue_role_delegation(&actor.runtime_handle["origin"]));
+        let command_matches = caller_command.is_some()
             && actor.as_ref().is_some_and(|actor| {
-                supports_issue_role_delegation(&actor.runtime_handle["origin"])
+                actor.runtime_handle["executionRequest"]["runtime_command_id"].as_str()
+                    == caller_command
             });
+        let issue_execution = execution_tool && issue_origin;
         let task_execution = execution_tool
             && actor
                 .as_ref()
@@ -192,7 +197,7 @@ impl RuntimeWorkRpcHandler {
         let scoped_execution = issue_execution || task_execution;
         if let Some(actor) = actor.as_ref() {
             let origin = &actor.runtime_handle["origin"];
-            if crate::task_runtime::personal_stand_in::supports_issue_role_delegation(origin)
+            if issue_origin
                 && ((!issue_execution
                     && !matches!(
                         name,
@@ -211,15 +216,11 @@ impl RuntimeWorkRpcHandler {
                             | "resolve_dingtalk_inquiry_reply"
                             | "resume_dingtalk_inquiry"
                     ))
-                    || caller_command.is_none()
-                    || actor.runtime_handle["executionRequest"]["runtime_command_id"].as_str()
-                        != caller_command)
+                    || !command_matches)
             {
                 return Err(super::stand_in_role_delegation::denied());
             }
-            if crate::task_runtime::personal_stand_in::supports_issue_role_delegation(origin)
-                && matches!(name, "list_role_tasks" | "read_task")
-            {
+            if issue_origin && matches!(name, "list_role_tasks" | "read_task") {
                 let mut request: ExecutionRequest =
                     serde_json::from_value(actor.runtime_handle["executionRequest"].clone())
                         .map_err(|_| super::stand_in_role_delegation::denied())?;
@@ -395,9 +396,7 @@ impl RuntimeWorkRpcHandler {
             ));
         }
         if scoped_execution
-            && (caller_command.is_none()
-                || actor.runtime_handle["executionRequest"]["runtime_command_id"].as_str()
-                    != caller_command
+            && (!command_matches
                 || actor.runtime_handle["origin"]["deviceId"] != self.device_id
                 || args["execution"].get("projectSpace").is_some()
                 || args["readSources"]

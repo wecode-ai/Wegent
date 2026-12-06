@@ -15,7 +15,7 @@ async fn authorized_inventory_survives_read_capacity_and_conversations_are_read_
     handler.upsert_local_task(RuntimeTaskLink {
         local_task_id: "stand-in-chat-7-primary".into(),
         runtime_handle: json!({
-            "origin":{"type":"stand_in_identity","userId":7,"deviceId":"device-1","standInId":"@primary"},
+            "origin":{"type":"stand_in_identity","userId":7,"deviceId":"device-1","standInId":null},
             "executionRequest":{"user_id":7}
         }),
         ..Default::default()

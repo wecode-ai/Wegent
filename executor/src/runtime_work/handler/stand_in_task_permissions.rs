@@ -671,16 +671,7 @@ impl RuntimeWorkRpcHandler {
         user: i64,
         role_id: &str,
     ) -> Result<Option<StandInTaskPermissions>, AppIpcError> {
-        let denied = super::stand_in_role_delegation::denied;
-        let verified = self
-            .verified_grant_connection()
-            .await?
-            .filter(|verified| {
-                verified.backend_url == connection.backend_url
-                    && verified.auth_token == connection.auth_token
-                    && verified.authenticated_user_id == Some(user)
-            })
-            .ok_or_else(denied)?;
+        let verified = self.verify_role_grant_connection(connection, user).await?;
         self.verified_account_role_permissions_on(&verified, role_id)
             .await
     }

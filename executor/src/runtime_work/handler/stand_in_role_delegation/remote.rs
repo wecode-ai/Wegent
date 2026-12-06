@@ -11,6 +11,29 @@ use super::super::stand_in_task_permissions::{
 use super::super::stand_in_tasks::required;
 use super::*;
 
+// Snapshot the admission fields so checking the command journal does not hold
+// the task index lock or project conversation history.
+fn role_attempt_admission_link(link: &RuntimeTaskLink) -> RuntimeTaskLink {
+    let request = &link.runtime_handle["executionRequest"];
+    RuntimeTaskLink {
+        local_task_id: link.local_task_id.clone(),
+        status: link.status.clone(),
+        ephemeral: link.ephemeral,
+        running: link.running,
+        thread_id: link.thread_id.clone(),
+        execution_state: link.execution_state.clone(),
+        runtime_handle: json!({
+            "origin":link.runtime_handle["origin"],
+            "executionRequest":{
+                "user_id":request["user_id"],
+                "runtime_command_id":request["runtime_command_id"],
+                "standInDelegation":{"attempt":request["standInDelegation"]["attempt"]}
+            }
+        }),
+        ..Default::default()
+    }
+}
+
 impl RuntimeWorkRpcHandler {
     pub(in crate::runtime_work::handler) async fn flush_remote_stand_in_role_requests(
         &self,
@@ -199,6 +222,20 @@ impl RuntimeWorkRpcHandler {
         if target != self.device_id && self.cloud_device_id()?.as_str() != target {
             return Err(denied());
         }
+        let record_reply =
+            |store: &LocalTaskStore, accepted: &Value, status: &Value, replayed: bool| {
+                if accepted == true {
+                    store
+                        .record_stand_in_role_task_address(id, user, attempt, target)
+                        .map_err(settings_error)?;
+                }
+                let mut reply = json!({"accepted":accepted,"taskId":id,"deviceId":target,
+                    "status":status,"attempt":attempt});
+                if replayed {
+                    reply["alreadyExists"] = json!(true);
+                }
+                Ok(reply)
+            };
         let source_route = intent["sourceRoute"].as_str().ok_or_else(denied)?;
         let role_id = required(intent, "roleId")?;
         let primary_task = role_id == "@primary";
@@ -220,25 +257,21 @@ impl RuntimeWorkRpcHandler {
             {
                 return Err(denied());
             }
-            let store =
-                LocalTaskStore::open(self.task_store_path.as_ref()).map_err(settings_error)?;
-            let mut effective_intent = intent.clone();
-            effective_intent
-                .as_object_mut()
-                .ok_or_else(denied)?
-                .remove("requestBrief");
             // Only acknowledge the exact already-committed attempt locally. If
             // the relay lost its response, no new source grant or command is needed.
             if let Some(link) = self
                 .store
-                .read_task(id, RuntimeTaskLink::list_summary)
-                .filter(|link| {
+                .read_task(id, |link| {
                     remote_role_intent_matches_link(link, intent)
-                        && self.role_attempt_is_admitted(link, user, attempt)
+                        .then(|| role_attempt_admission_link(link))
                 })
+                .flatten()
+                .filter(|link| self.role_attempt_is_admitted(link, user, attempt))
             {
+                let store =
+                    LocalTaskStore::open(self.task_store_path.as_ref()).map_err(settings_error)?;
                 if store
-                    .matching_stand_in_role_request(id, user, &effective_intent, Some(false))
+                    .matching_verified_stand_in_role_request(id, user, intent)
                     .map_err(settings_error)?
                     .is_some_and(|row| {
                         row["root"] == root
@@ -246,11 +279,7 @@ impl RuntimeWorkRpcHandler {
                             && row["cancelGroup"] != true
                     })
                 {
-                    store
-                        .record_stand_in_role_task_address(id, user, attempt, target)
-                        .map_err(settings_error)?;
-                    return Ok(json!({"accepted":true,"taskId":id,"deviceId":target,
-                        "status":link.status,"attempt":attempt,"alreadyExists":true}));
+                    return record_reply(&store, &json!(true), &json!(link.status), true);
                 }
             }
         }
@@ -308,12 +337,7 @@ impl RuntimeWorkRpcHandler {
             }
             if self.role_attempt_is_admitted(link, user, attempt) {
                 reserve()?;
-                store
-                    .record_stand_in_role_task_address(id, user, attempt, target)
-                    .map_err(settings_error)?;
-                return Ok(
-                    json!({"accepted":true,"taskId":id,"deviceId":target,"status":link.status,"attempt":attempt,"alreadyExists":true}),
-                );
+                return record_reply(&store, &json!(true), &json!(link.status), true);
             }
         }
         self.validate_role_attempt_state(link.as_ref(), intent, user, attempt, retrying)?;
@@ -374,14 +398,7 @@ impl RuntimeWorkRpcHandler {
                 },
             )
             .await?;
-        if result["accepted"] == true {
-            store
-                .record_stand_in_role_task_address(id, user, attempt, target)
-                .map_err(settings_error)?;
-        }
-        Ok(
-            json!({"accepted":result["accepted"],"taskId":id,"deviceId":target,"status":result["status"],"attempt":attempt}),
-        )
+        record_reply(&store, &result["accepted"], &result["status"], false)
     }
 
     pub(in crate::runtime_work::handler) async fn verify_remote_role_task(
@@ -493,9 +510,12 @@ impl RuntimeWorkRpcHandler {
                 return Ok(json!({"verified":false,"issueChannelCrossDeviceAllowed":false}));
             }
         }
-        if intent["roleId"] == "@primary" {
-            let continuing = intent["followupRequestId"].is_string();
-            let origin = &actor.runtime_handle["origin"];
+        let primary = intent["roleId"] == "@primary";
+        let origin = &actor.runtime_handle["origin"];
+        let resolve_permissions = primary
+            && !intent["followupRequestId"].is_string()
+            && payload["resolveTaskPermissions"] == true;
+        let routes: Vec<Value> = if primary {
             if super::super::stand_in_tasks::validate_task_execution_selection(intent).is_err()
                 || intent["userId"] != user
                 || !self.assistant_task_intent_is_authorized(&actor, intent)
@@ -503,96 +523,42 @@ impl RuntimeWorkRpcHandler {
             {
                 return Ok(json!({"verified":false}));
             }
-            let mut result = json!({"verified":true,"roleDirectory":[],"retrying":role_request_is_retry(&request),
-                "roleGrantAuthorized":self.role_grant_is_authorized(&actor, intent)});
-            let resolve_permissions = !continuing && payload["resolveTaskPermissions"] == true;
-            Box::pin(self.revalidate_issue_grant_within(
+            Vec::new()
+        } else {
+            let directory = actor_role_directory(
                 &actor,
-                intent,
-                issue_budget,
-                require_cross_device,
-            ))
-            .await?;
-            // Make the account grant the last external read before signing.
-            if resolve_permissions {
-                result["taskPermissions"] = json!(
-                    self.inherited_task_permissions(&actor, Some(&connection))
-                        .await?
-                        .permissions
-                );
-            }
-            let issue_identity = supports_issue_role_delegation(origin).then(|| {
-                super::super::stand_in_task_permissions::issue_conversation_identity(origin)
-            });
-            let current = self
-                .store
-                .read_task_with_conversation_bindings(source, |link, bindings, _| {
-                    issue_identity
-                        .as_ref()
-                        .is_none_or(|identity| bindings.get(identity) == Some(&link.local_task_id))
-                        .then(|| link.list_summary())
+                &settings,
+                &actor.runtime_handle["executionRequest"]["standInDelegation"]["roleDirectory"],
+            );
+            if (issue_delegation
+                || intent["followupRequestId"].is_string()
+                || team_scope_id(&origin["conversationScope"]).is_some())
+                && !directory.iter().any(|role| {
+                    role["id"] == intent["roleId"]
+                        && role["executionDeviceId"] == intent["targetDevice"]
+                        && role["enabled"] == true
                 })
-                .flatten();
-            if resolve_permissions
-                && current
-                    .as_ref()
-                    .is_some_and(|current| !inherited_task_permission_inputs_match(&actor, current))
-            {
-                return Err(role_settings_changed());
-            }
-            if self.backend_connection_snapshot()?.as_ref() != Some(&connection)
-                || !current.is_some_and(|current| {
-                    current.runtime_handle["origin"] == *origin
-                        && !matches!(current.status.as_str(), "archived" | "cancelled")
-                        && self.assistant_task_intent_is_authorized(&current, intent)
-                })
-                || !store
-                    .matching_stand_in_role_request(id, user, intent, Some(false))
-                    .map_err(settings_error)?
-                    .is_some_and(|current| {
-                        current["attempt"].as_u64().unwrap_or(0) == attempt
-                            && current["cancelGroup"] != true
-                    })
             {
                 return Ok(json!({"verified":false}));
             }
-            if issue_delegation {
-                self.recheck_remote_issue_policy(&store, &actor, &settings, user)?;
-            }
-            return Ok(result);
-        }
-        let directory = actor_role_directory(
-            &actor,
-            &settings,
-            &actor.runtime_handle["executionRequest"]["standInDelegation"]["roleDirectory"],
-        );
-        if (issue_delegation
-            || intent["followupRequestId"].is_string()
-            || team_scope_id(&actor.runtime_handle["origin"]["conversationScope"]).is_some())
-            && !directory.iter().any(|role| {
-                role["id"] == intent["roleId"]
-                    && role["executionDeviceId"] == intent["targetDevice"]
-                    && role["enabled"] == true
-            })
-        {
-            return Ok(json!({"verified":false}));
-        }
-        let routes = directory
-            .into_iter()
-            .filter(|_| intent["roleDelegation"]["team"] != true)
-            .filter(|role| role["id"] != "@primary")
-            .map(|role| {
-                json!({
-                    "id":role["id"],"name":role["name"],"prompt":role["prompt"],
-                    "enabled":role["enabled"],"executionDeviceId":role["executionDeviceId"],
+            directory
+                .into_iter()
+                .filter(|_| intent["roleDelegation"]["team"] != true)
+                .filter(|role| role["id"] != "@primary")
+                .map(|role| {
+                    json!({"id":role["id"],"name":role["name"],"prompt":role["prompt"],
+                        "enabled":role["enabled"],"executionDeviceId":role["executionDeviceId"]})
                 })
-            })
-            .collect::<Vec<_>>();
-        let evidence = &request["dependencyEvidence"];
-        let retrying = role_request_is_retry(&request);
+                .collect()
+        };
         let role_grant_authorized = self.role_grant_is_authorized(&actor, intent);
-        if bound_grant && !role_grant_authorized {
+        if !primary && bound_grant && !role_grant_authorized {
             return Ok(json!({"verified":false}));
+        }
+        let mut result = json!({"verified":true,"roleDirectory":routes,"retrying":role_request_is_retry(&request),
+            "roleGrantAuthorized":role_grant_authorized});
+        if !primary {
+            result["dependencyEvidence"] = request["dependencyEvidence"].clone();
         }
         Box::pin(self.revalidate_issue_grant_within(
             &actor,
@@ -601,21 +567,61 @@ impl RuntimeWorkRpcHandler {
             require_cross_device,
         ))
         .await?;
-        if bound_grant || issue_delegation {
-            let current = store
-                .matching_stand_in_role_request(id, user, intent, Some(false))
-                .map_err(settings_error)?;
-            let source_is_current = self.local_task_link(source).is_some_and(|current| {
-                current.runtime_handle["origin"] == actor.runtime_handle["origin"]
+        // Make the account grant the last external read before signing.
+        if resolve_permissions {
+            result["taskPermissions"] = json!(
+                self.inherited_task_permissions(&actor, Some(&connection))
+                    .await?
+                    .permissions
+            );
+        }
+        if primary || bound_grant || issue_delegation {
+            let source_matches = |current: &RuntimeTaskLink| {
+                current.runtime_handle["origin"] == *origin
                     && !matches!(current.status.as_str(), "archived" | "cancelled")
-            });
+            };
+            let source_is_current = if primary {
+                let issue_identity = issue_delegation.then(|| {
+                    super::super::stand_in_task_permissions::issue_conversation_identity(origin)
+                });
+                let current = self
+                    .store
+                    .read_task_with_conversation_bindings(source, |link, bindings, _| {
+                        issue_identity
+                            .as_ref()
+                            .is_none_or(|identity| {
+                                bindings.get(identity) == Some(&link.local_task_id)
+                            })
+                            .then(|| link.list_summary())
+                    })
+                    .flatten();
+                if resolve_permissions
+                    && current.as_ref().is_some_and(|current| {
+                        !inherited_task_permission_inputs_match(&actor, current)
+                    })
+                {
+                    return Err(role_settings_changed());
+                }
+                current.is_some_and(|current| {
+                    source_matches(&current)
+                        && self.assistant_task_intent_is_authorized(&current, intent)
+                })
+            } else {
+                self.store
+                    .read_task(source, source_matches)
+                    .unwrap_or(false)
+            };
             if self.backend_connection_snapshot()?.as_ref() != Some(&connection)
                 || !source_is_current
-                || current.is_none_or(|current| {
-                    current["cancelGroup"] == true
-                        || current["attempt"].as_u64().unwrap_or(0) != attempt
-                        || current["dependencyEvidence"] != request["dependencyEvidence"]
-                })
+                || !store
+                    .matching_stand_in_role_request(id, user, intent, Some(false))
+                    .map_err(settings_error)?
+                    .is_some_and(|current| {
+                        current["attempt"].as_u64().unwrap_or(0) == attempt
+                            && current["cancelGroup"] != true
+                            && (primary
+                                || current["dependencyEvidence"] == request["dependencyEvidence"])
+                    })
             {
                 return Ok(json!({"verified":false}));
             }
@@ -623,10 +629,7 @@ impl RuntimeWorkRpcHandler {
         if issue_delegation {
             self.recheck_remote_issue_policy(&store, &actor, &settings, user)?;
         }
-        Ok(
-            json!({"verified":true,"roleDirectory":routes,"dependencyEvidence":evidence,"retrying":retrying,
-                "roleGrantAuthorized":role_grant_authorized}),
-        )
+        Ok(result)
     }
 
     fn recheck_remote_issue_policy(

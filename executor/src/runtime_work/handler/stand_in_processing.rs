@@ -1,6 +1,7 @@
 //! One durable background conversation coordinates device-owned stand-in work.
 use super::runtime_owner::runtime_user;
 use super::stand_in::settings_error;
+use super::stand_in_conversations::is_primary_stand_in_origin;
 use super::*;
 use crate::task_runtime::personal_stand_in::IssueIntakeTrigger;
 use crate::task_runtime::personal_stand_in::{
@@ -272,8 +273,7 @@ impl RuntimeWorkRpcHandler {
                         self.store
                             .read_task(source, |parent| {
                                 let parent_origin = &parent.runtime_handle["origin"];
-                                parent_origin["type"] == "stand_in_identity"
-                                    && parent_origin["standInId"] == "@primary"
+                                is_primary_stand_in_origin(parent_origin)
                                     && parent_origin["conversationScope"].is_null()
                                     && super::stand_in_role_delegation::owned_role_task(
                                         parent,

@@ -99,14 +99,6 @@ fn dependency_bounds(
     Ok(bounds)
 }
 
-fn effective_intent(intent: &Value) -> Value {
-    let mut effective = intent.clone();
-    if let Some(object) = effective.as_object_mut() {
-        object.remove("requestBrief");
-    }
-    effective
-}
-
 fn branch_root(intent: &Value) -> Result<&str, TaskRuntimeError> {
     intent["roleDelegation"]["root"]
         .as_str()

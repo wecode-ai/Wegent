@@ -44,6 +44,13 @@ pub(super) struct RoleAttemptAdmission<'a, 'lock, 'guard> {
     pub(super) guard: &'guard mut Option<tokio::sync::MutexGuard<'lock, ()>>,
 }
 
+pub(super) struct LocalRoleRequestContext<'a, 'lock, 'guard> {
+    pub(super) store: &'a LocalTaskStore,
+    pub(super) settings: Result<Value, AppIpcError>,
+    pub(super) processing: &'lock tokio::sync::Mutex<()>,
+    pub(super) guard: &'guard mut Option<tokio::sync::MutexGuard<'lock, ()>>,
+}
+
 impl RoleAttemptInput<'_> {
     pub fn prepare<'a>(self, intent: &'a Value, role: &mut Value) -> PreparedRoleAttempt<'a> {
         let mut args = Cow::Borrowed(intent);
@@ -581,94 +588,107 @@ impl RuntimeWorkRpcHandler {
         if !intent["sourceRoute"].is_null() {
             return Ok(());
         }
-        let result = self
-            .start_local_role_request(
-                id,
-                &request,
-                &actor,
-                &settings,
-                &evidence,
-                RoleAttemptAdmission {
-                    store,
-                    intent,
-                    settings_version: &settings["version"],
-                    processing: &gate,
-                    guard: &mut guard,
-                },
-            )
-            .await;
+        self.start_and_record_local_role_request(
+            id,
+            &request,
+            &actor,
+            &evidence,
+            LocalRoleRequestContext {
+                store,
+                settings: Ok(settings),
+                processing: &gate,
+                guard: &mut guard,
+            },
+        )
+        .await
+    }
+
+    pub(super) async fn start_and_record_local_role_request(
+        &self,
+        id: &str,
+        request: &Value,
+        actor: &RuntimeTaskLink,
+        evidence: &Value,
+        context: LocalRoleRequestContext<'_, '_, '_>,
+    ) -> Result<(), AppIpcError> {
+        let LocalRoleRequestContext {
+            store,
+            settings,
+            processing,
+            guard,
+        } = context;
+        let user = request["userId"].as_i64().ok_or_else(denied)?;
+        let attempt = request["attempt"].as_u64().unwrap_or(0);
+        let intent = &request["intent"];
+        let outcome = async {
+            let settings = settings?;
+            self.validate_local_role_request_source(store, actor, &settings, intent, user)
+                .await?;
+            let link = self.local_task_link(id);
+            if let Some(link) = link.as_ref() {
+                if self.local_role_attempt_is_admitted(link, intent, user, attempt)? {
+                    return Ok(());
+                }
+            }
+            let mut role =
+                enabled_role_attempt_target(&settings, &intent["roleId"], &self.device_id)?;
+            self.validate_local_primary_followup(intent)?;
+            let retrying = role_request_is_retry(request);
+            self.validate_role_attempt_state(link.as_ref(), intent, user, attempt, retrying)?;
+            let mut prepared = RoleAttemptInput {
+                user,
+                attempt: Some(attempt),
+                retrying,
+                role_directory: &actor.runtime_handle["executionRequest"]["standInDelegation"]
+                    ["roleDirectory"],
+                evidence,
+            }
+            .prepare(intent, &mut role);
+            if role["id"] == "@primary" {
+                prepared.delegation["readSources"] = intent["readSources"].clone();
+            }
+            let owner_request = (role["id"] == "@primary"
+                && intent["followupRequestId"].is_null()
+                && actor.runtime_handle["origin"]["type"] == "stand_in_identity")
+                .then_some(actor);
+            let response = super::dispatch::boxed_rpc(|| {
+                prepared.start(
+                    self,
+                    id,
+                    &role,
+                    owner_request,
+                    self.local_role_permission_authority(actor, intent),
+                    RoleAttemptAdmission {
+                        store,
+                        intent,
+                        settings_version: &settings["version"],
+                        processing,
+                        guard,
+                    },
+                )
+            })
+            .await?;
+            if response["accepted"] == true {
+                Ok(())
+            } else {
+                Err(AppIpcError::new(
+                    "dispatch_rejected",
+                    "The specialist task was not accepted",
+                ))
+            }
+        }
+        .await;
         self.record_local_role_attempt_outcome(
             store,
             id,
             user,
             attempt,
             intent,
-            result
+            outcome
                 .as_ref()
                 .copied()
                 .map_err(|error| error.code.as_str()),
         )
-    }
-
-    pub(super) async fn start_local_role_request(
-        &self,
-        id: &str,
-        request: &Value,
-        actor: &RuntimeTaskLink,
-        settings: &Value,
-        evidence: &Value,
-        admission: RoleAttemptAdmission<'_, '_, '_>,
-    ) -> Result<(), AppIpcError> {
-        let intent = &request["intent"];
-        let user = request["userId"].as_i64().ok_or_else(denied)?;
-        let attempt = request["attempt"].as_u64().unwrap_or(0);
-        self.validate_local_role_request_source(admission.store, actor, settings, intent, user)
-            .await?;
-        let link = self.local_task_link(id);
-        if let Some(link) = link.as_ref() {
-            if self.local_role_attempt_is_admitted(link, intent, user, attempt)? {
-                return Ok(());
-            }
-        }
-        let mut role = enabled_role_attempt_target(settings, &intent["roleId"], &self.device_id)?;
-        self.validate_local_primary_followup(intent)?;
-        let retrying = role_request_is_retry(request);
-        self.validate_role_attempt_state(link.as_ref(), intent, user, attempt, retrying)?;
-        let mut prepared = RoleAttemptInput {
-            user,
-            attempt: Some(attempt),
-            retrying,
-            role_directory: &actor.runtime_handle["executionRequest"]["standInDelegation"]
-                ["roleDirectory"],
-            evidence,
-        }
-        .prepare(intent, &mut role);
-        if role["id"] == "@primary" {
-            prepared.delegation["readSources"] = intent["readSources"].clone();
-        }
-        let owner_request = (role["id"] == "@primary"
-            && intent["followupRequestId"].is_null()
-            && actor.runtime_handle["origin"]["type"] == "stand_in_identity")
-            .then_some(actor);
-        let response = super::dispatch::boxed_rpc(|| {
-            prepared.start(
-                self,
-                id,
-                &role,
-                owner_request,
-                self.local_role_permission_authority(actor, intent),
-                admission,
-            )
-        })
-        .await?;
-        if response["accepted"] == true {
-            Ok(())
-        } else {
-            Err(AppIpcError::new(
-                "dispatch_rejected",
-                "The specialist task was not accepted",
-            ))
-        }
     }
 
     async fn validate_local_role_request_source(

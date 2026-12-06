@@ -136,6 +136,11 @@ pub(super) fn conversation_task_id(user: i64, role: Option<&str>) -> String {
     )
 }
 
+pub(super) fn is_primary_stand_in_origin(origin: &Value) -> bool {
+    origin["type"] == "stand_in_identity"
+        && (origin["standInId"].is_null() || origin["standInId"] == "@primary")
+}
+
 pub(in crate::runtime_work) fn scoped_conversation_task_id(
     user: i64,
     role: Option<&str>,

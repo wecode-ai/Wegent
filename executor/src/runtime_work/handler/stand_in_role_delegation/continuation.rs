@@ -1,6 +1,7 @@
 //! Admit a new turn on the exact branch previously dispatched by this actor.
 use super::super::stand_in::settings_error;
 use super::super::stand_in_proposal_continuations::OWNER;
+use super::super::stand_in_role_dependencies::LocalRoleRequestContext;
 use super::super::stand_in_role_results::role_result_receipt;
 use super::*;
 
@@ -392,38 +393,25 @@ impl RuntimeWorkRpcHandler {
             && admitted_intent["sourceRoute"].is_null()
             && admitted_intent["dependsOn"].is_null()
         {
-            let result = super::super::dispatch::boxed_rpc(|| async {
+            super::super::dispatch::boxed_rpc(|| async {
                 let settings = store
                     .read_personal_stand_in(user, &self.device_id)
-                    .map_err(settings_error)?;
-                self.start_local_role_request(
+                    .map_err(settings_error);
+                self.start_and_record_local_role_request(
                     id,
                     &row,
                     actor,
-                    &settings,
                     &Value::Null,
-                    RoleAttemptAdmission {
+                    LocalRoleRequestContext {
                         store,
-                        intent: admitted_intent,
-                        settings_version: &settings["version"],
+                        settings,
                         processing,
                         guard,
                     },
                 )
                 .await
             })
-            .await;
-            self.record_local_role_attempt_outcome(
-                store,
-                id,
-                user,
-                next,
-                admitted_intent,
-                result
-                    .as_ref()
-                    .copied()
-                    .map_err(|error| error.code.as_str()),
-            )?;
+            .await?;
         }
         Ok(self.role_submission_response(user, id, &row, replayed))
     }

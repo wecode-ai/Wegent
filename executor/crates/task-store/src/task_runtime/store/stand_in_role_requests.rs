@@ -5,6 +5,14 @@ mod admission;
 mod ledger;
 mod replica;
 
+fn effective_intent(intent: &Value) -> Value {
+    let mut effective = intent.clone();
+    if let Some(object) = effective.as_object_mut() {
+        object.remove("requestBrief");
+    }
+    effective
+}
+
 impl LocalTaskStore {
     pub fn matching_stand_in_role_request(
         &self,
@@ -18,6 +26,15 @@ impl LocalTaskStore {
                 && row["terminalError"].is_null()
                 && cancelling.is_none_or(|expected| (row["cancelRequested"] == true) == expected)
         }))
+    }
+
+    pub fn matching_verified_stand_in_role_request(
+        &self,
+        id: &str,
+        user: i64,
+        intent: &Value,
+    ) -> Result<Option<Value>, TaskRuntimeError> {
+        self.matching_stand_in_role_request(id, user, &effective_intent(intent), Some(false))
     }
 
     pub fn record_stand_in_role_task_address(
