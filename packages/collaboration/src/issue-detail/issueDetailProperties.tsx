@@ -148,7 +148,7 @@ export function useIssueDetailProperties(model: IssueDetailModel) {
   // connectivity is available.
   const hasProject = Boolean(project)
   const usesLocalProvider = (project?.task_provider ?? 'local') === 'local'
-  const resourceParticipants = item?.resource_participants
+  const assigneeResourceParticipants = item?.resource_participants
   const assigneeGroupId = item?.assignee_group_id
   const assigneeGroupName = item?.assignee_group_name
   const searchUsers = assigneeSearch.users
@@ -165,7 +165,7 @@ export function useIssueDetailProperties(model: IssueDetailModel) {
         label: t('todo.unassigned', '未指派'),
       },
       ...(!hasProject
-        ? (resourceParticipants ?? []).map(resource => ({
+        ? (assigneeResourceParticipants ?? []).map(resource => ({
             value: `${resource.kind}:${resource.id}` as IssueAssigneeTarget,
             label: resource.name,
             group: t(resource.kind === 'group' ? 'issue_creation.group' : 'todo.agents'),
@@ -179,7 +179,7 @@ export function useIssueDetailProperties(model: IssueDetailModel) {
       ...(assigneeGroupId &&
       !projectGroups.some(group => group.id === assigneeGroupId) &&
       (hasProject ||
-        !resourceParticipants?.some(
+        !assigneeResourceParticipants?.some(
           resource => resource.kind === 'group' && String(resource.id) === assigneeGroupId
         ))
         ? [
@@ -238,7 +238,7 @@ export function useIssueDetailProperties(model: IssueDetailModel) {
     projectGroups,
     projectMemberIds,
     projectMembers,
-    resourceParticipants,
+    assigneeResourceParticipants,
     searchUsers,
     t,
     usesLocalProvider,
