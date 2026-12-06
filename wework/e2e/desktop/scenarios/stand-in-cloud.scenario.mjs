@@ -123,13 +123,14 @@ export function createDesktopScenario({
 }) {
   let backendUrl
   let cloudEnvironment
+  let runtimeCloud
   let snapshotResourceUsage
   let assignmentPlanDatabaseUrl
   let remoteExecutorRuntimeLogPath
   let restartDesktopApp
   let reverseWorkerRequests = 0
   const reverseDispatchReady = Promise.withResolvers()
-  const releaseReverseDispatch = Promise.withResolvers()
+  const reverseDispatchDecision = Promise.withResolvers()
   let authToken
   let deviceKey
   let socket
@@ -148,7 +149,7 @@ export function createDesktopScenario({
     message: REVERSE_REQUEST,
     beforeWorkerDispatch() {
       reverseDispatchReady.resolve()
-      return releaseReverseDispatch.promise
+      return reverseDispatchDecision.promise
     },
   })
   const reverseRecovery = standInDelegationRecovery()
@@ -253,6 +254,7 @@ export function createDesktopScenario({
       })
     },
     setCloudEnvironment(cloud) {
+      runtimeCloud = cloud
       assignmentPlanDatabaseUrl = cloud.databaseUrl
       snapshotResourceUsage = () => cloud.snapshotResourceUsage()
       remoteExecutorRuntimeLogPath = cloud.remoteExecutorRuntimeLogPath
@@ -267,7 +269,7 @@ export function createDesktopScenario({
       dockerEnvironment.WEGENT_AUTH_TOKEN = deviceKey
     },
     async cleanup() {
-      releaseReverseDispatch.resolve()
+      reverseDispatchDecision.resolve(false)
       reverseRecovery.release()
       reverseReciprocal.release()
       if (process.env.GITHUB_ACTIONS !== 'true' || !project || !user) return
@@ -807,12 +809,12 @@ export function createDesktopScenario({
                 modelResponseTimeoutMs,
                 'The Cloud owner did not prepare its first worker dispatch'
               )
-              const sourcePid = cloudEnvironment.remoteExecutor.pid
+              const sourcePid = runtimeCloud.remoteExecutor.pid
               const previousPid = (await waitForExecutorRuntimeEvidence(control, executorLogPath))
                 .processIds.at(-1)
               assert.ok(processIsAlive(previousPid))
               assert.ok(processIsAlive(sourcePid))
-              const localApp = (await cloudEnvironment.devices()).find(
+              const localApp = (await runtimeCloud.devices()).find(
                 device =>
                   device.device_type === 'app' &&
                   device.execution_target_id === localIdentity.backendDeviceId
@@ -829,16 +831,16 @@ export function createDesktopScenario({
               await restartDesktopApp({
                 async afterStop() {
                   assert.equal(processIsAlive(previousPid), false)
-                  const offline = await cloudEnvironment.waitForDeviceStatus(
+                  const offline = await runtimeCloud.waitForDeviceStatus(
                     localApp.device_id,
                     'offline',
                     executorLogPath
                   )
                   assert.equal(offline.id, localApp.id)
                   assert.equal(offline.execution_target_id, localIdentity.backendDeviceId)
-                  assert.equal(cloudEnvironment.remoteExecutor.pid, sourcePid)
+                  assert.equal(runtimeCloud.remoteExecutor.pid, sourcePid)
                   assert.ok(processIsAlive(sourcePid))
-                  releaseReverseDispatch.resolve()
+                  reverseDispatchDecision.resolve(true)
                   worker = await until(
                     () =>
                       cloudRpc('runtime.stand_in.role_task.branches', {
@@ -870,14 +872,14 @@ export function createDesktopScenario({
                 .processIds.at(-1)
               assert.notEqual(currentPid, previousPid)
               assert.ok(processIsAlive(currentPid))
-              const online = await cloudEnvironment.waitForDeviceStatus(
+              const online = await runtimeCloud.waitForDeviceStatus(
                 localApp.device_id,
                 'online',
                 executorLogPath
               )
               assert.equal(online.id, localApp.id)
               assert.equal(online.execution_target_id, localIdentity.backendDeviceId)
-              assert.equal(cloudEnvironment.remoteExecutor.pid, sourcePid)
+              assert.equal(runtimeCloud.remoteExecutor.pid, sourcePid)
               assert.ok(processIsAlive(sourcePid))
               assert.equal((await readCloudOwner()).threadId, threadId)
               const restartDurationMs = Math.round(performance.now() - startedAt)
@@ -902,7 +904,7 @@ export function createDesktopScenario({
               )
               return { parent, intermediate: worker.taskId, intermediateRoot: worker.root }
             } finally {
-              releaseReverseDispatch.resolve()
+              reverseDispatchDecision.resolve(false)
             }
           },
           async waitForOwnerResult() {

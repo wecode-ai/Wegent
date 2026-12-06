@@ -442,11 +442,25 @@ export function createReciprocalDelegation(workerResult, parentResult, root = nu
         const id = `${callPrefix}-worker`
         if (!requestContainsToolOutput(body, id)) {
           const call = dispatch(body, root.worker, id)
-          if (call.mode === 'direct') await root.beforeWorkerDispatch?.()
+          if (call.mode === 'direct' && (await root.beforeWorkerDispatch?.()) === false) {
+            return [assistantMessage('跨设备核验已中止。')]
+          }
           return call.events
         }
-        const receipt = JSON.parse(readMcpToolOutput(body, id))
-        assert.equal(receipt.accepted, true)
+        const output = readMcpToolOutput(body, id)
+        let receipt
+        try {
+          receipt = JSON.parse(output)
+        } catch (error) {
+          throw new Error(`The reciprocal worker dispatch returned a non-JSON receipt: ${output}`, {
+            cause: error,
+          })
+        }
+        assert.equal(
+          receipt.accepted,
+          true,
+          `The reciprocal worker dispatch was rejected: ${output}`
+        )
         assert.equal(receipt.deviceId, workerDevice.identity.backendDeviceId)
         assert.ok(receipt.taskId)
         workerTaskId = receipt.taskId
