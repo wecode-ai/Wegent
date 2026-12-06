@@ -310,6 +310,7 @@ async fn create_assistant_dispatch(
                 }
             }
             let mut sequence = locked_project.next_item_number;
+            let columns = store::InsertColumns::load(tx).await?;
             let root_context = json!({
                 "dispatch_id": dispatch_id,
                 "intent_id": request.intent_id,
@@ -352,6 +353,7 @@ async fn create_assistant_dispatch(
             }
             let root = issues::insert_issue_on(
                 tx,
+                &columns,
                 &locked_project,
                 i64::from(user.id),
                 &request.goal,
@@ -477,6 +479,7 @@ async fn create_assistant_dispatch(
                 }
                 let child = issues::insert_issue_on(
                     tx,
+                    &columns,
                     &locked_project,
                     i64::from(user.id),
                     &format!("{} · {}", request.goal, entry.user_name),
@@ -578,7 +581,7 @@ async fn create_assistant_dispatch(
                 "creator_user_id": user.id,
                 "request_fingerprint": request_fingerprint,
             });
-            crate::background_jobs::project::store::insert(
+            columns.insert(
                 tx,
                 "assistant_dispatch",
                 json!({

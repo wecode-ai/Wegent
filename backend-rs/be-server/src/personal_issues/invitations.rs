@@ -6,7 +6,7 @@ use brz_http_server::{Response, StatusCode};
 use brz_mysql::{FromMysqlRow, MysqlResult, MysqlTransaction};
 use serde_json::json;
 use wegent_project_coordination::loop_tasks::issue_invitation::TEAM_INVITATION_SOURCE;
-use wegent_project_coordination::project_store::DATABASE_NOW_SQL;
+use wegent_project_coordination::project_store::{DATABASE_NOW_SQL, InsertColumns};
 
 use super::{
     AppState, FastApiError, Issue, Metadata, SessionUser, assignment_count, assistant, internal,
@@ -180,27 +180,30 @@ fn source(direct: &HashSet<i32>, user_id: i32) -> &'static str {
 
 async fn insert(
     tx: &mut impl MysqlTransaction,
+    columns: &InsertColumns,
     issue_id: &str,
     user_id: i32,
     actor_id: i32,
     source: &str,
 ) -> MysqlResult<()> {
-    wegent_project_coordination::project_store::insert(
-        tx,
-        "collaborator",
-        json!({
-            "loop_item_id": issue_id,
-            "user_id": user_id,
-            "added_by_user_id": actor_id,
-            "source": source,
-        }),
-    )
-    .await?;
+    columns
+        .insert(
+            tx,
+            "collaborator",
+            json!({
+                "loop_item_id": issue_id,
+                "user_id": user_id,
+                "added_by_user_id": actor_id,
+                "source": source,
+            }),
+        )
+        .await?;
     Ok(())
 }
 
 pub(super) async fn sync(
     tx: &mut impl MysqlTransaction,
+    columns: Option<&InsertColumns>,
     issue_id: &str,
     actor_id: i32,
     previous: Option<&Metadata>,
@@ -215,6 +218,12 @@ pub(super) async fn sync(
     let previous_direct: HashSet<_> = previous_direct.iter().copied().collect();
     let next_people: HashSet<_> = next.participants.iter().copied().collect();
     let next_direct: HashSet<_> = next.direct_people().iter().copied().collect();
+    let loaded = if columns.is_none() && !next_people.is_subset(&previous_people) {
+        Some(InsertColumns::load(tx).await?)
+    } else {
+        None
+    };
+    let columns = columns.or(loaded.as_ref());
     for &user_id in previous_people.difference(&next_people) {
         tx.execute(
             "DELETE FROM loop_items WHERE resource_type='collaborator' AND loop_item_id=? AND user_id=?",
@@ -225,7 +234,15 @@ pub(super) async fn sync(
     for &user_id in &next.participants {
         let source = source(&next_direct, user_id);
         if !previous_people.contains(&user_id) {
-            insert(tx, issue_id, user_id, actor_id, source).await?;
+            insert(
+                tx,
+                columns.expect("new invitations require insert columns"),
+                issue_id,
+                user_id,
+                actor_id,
+                source,
+            )
+            .await?;
         } else if previous_direct.contains(&user_id) != next_direct.contains(&user_id) {
             tx.execute(
                 "UPDATE loop_items SET source=? WHERE resource_type='collaborator' AND loop_item_id=? AND user_id=?",

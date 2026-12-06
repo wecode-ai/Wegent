@@ -525,7 +525,8 @@ async fn create_issue_record(
             if !valid_people(tx, &metadata.participants).await? {
                 return Ok(Err(Admission::InvalidPeople));
             }
-            let inserted = wegent_project_coordination::project_store::insert(
+            let columns = wegent_project_coordination::project_store::InsertColumns::load(tx).await?;
+            let inserted = columns.insert(
                 tx,
                 "task",
                 json!({
@@ -566,7 +567,7 @@ async fn create_issue_record(
                 }
                 return Err(error);
             }
-            invitations::sync(tx, id, user_id, None, &metadata).await?;
+            invitations::sync(tx, Some(&columns), id, user_id, None, &metadata).await?;
             if body.assignee_id.is_some() && (project.is_none() || source.is_none()) {
                 update_human_assignment(tx, id, user_id, &body, &mut metadata, true).await?;
                 tx.execute("UPDATE loop_items SET metadata=? WHERE id=?", (Json(&metadata), id))
@@ -762,7 +763,7 @@ async fn update_issue(
         let resources = if participants::references(&row.metadata.0.resource_participants) == body.resource_participants { row.metadata.0.resource_participants.clone() } else { let Some(resources) = participants::resolve(tx, user.0.id, &body.resource_participants).await? else { return Ok(Admission::InvalidPeople) }; resources };
         metadata.set_resource_participants(resources);
         if !valid_people(tx, &metadata.participants).await? { return Ok(Admission::InvalidPeople); }
-        invitations::sync(tx, issue_id, user.0.id, Some(&row.metadata.0), &metadata).await?;
+        invitations::sync(tx, None, issue_id, user.0.id, Some(&row.metadata.0), &metadata).await?;
         metadata.status_history = row.metadata.0.status_history;
         if row.status != body.status {
             metadata.status_history.push(issue_status_event(
