@@ -56,6 +56,7 @@ async def test_index_endpoint_accepts_before_execution_and_rejects_overload(
     monkeypatch,
 ):
     started = asyncio.Event()
+    heartbeat_sent = asyncio.Event()
     complete = asyncio.Event()
     callbacks = []
 
@@ -69,6 +70,8 @@ async def test_index_endpoint_accepts_before_execution_and_rejects_overload(
         import json
 
         callbacks.append(json.loads(request.content))
+        if callbacks[-1]["event"] == "heartbeat":
+            heartbeat_sent.set()
         assert request.url.path == "/api/internal/rag/index/100/state"
         return httpx.Response(204)
 
@@ -93,7 +96,8 @@ async def test_index_endpoint_accepts_before_execution_and_rejects_overload(
             accepted = await client.post("/internal/rag/index", json=body)
             assert accepted.status_code == 202
             await asyncio.wait_for(started.wait(), timeout=1)
-            assert callbacks == []
+            await asyncio.wait_for(heartbeat_sent.wait(), timeout=1)
+            assert [callback["event"] for callback in callbacks] == ["heartbeat"]
             rejected = await client.post("/internal/rag/index", json=body)
             assert rejected.status_code == 429
             assert rejected.json()["code"] == "index_overloaded"
@@ -101,13 +105,14 @@ async def test_index_endpoint_accepts_before_execution_and_rejects_overload(
         complete.set()
         await jobs.close()
     assert callbacks == [
+        {"event": "heartbeat", "generation": 5, "trigger_summary": False},
         {
             "event": "success",
             "generation": 5,
             "chunks": {"total_count": 3},
             "trigger_summary": True,
             "summary_actor_user_id": 42,
-        }
+        },
     ]
 
 

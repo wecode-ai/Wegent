@@ -7,12 +7,14 @@
 import logging
 
 from fastapi import APIRouter, Depends, HTTPException, Response
+from redis.exceptions import RedisError
 from sqlalchemy.orm import Session
 
 from app.api.dependencies import get_db
 from app.core.config import settings
 from app.models.knowledge import DocumentIndexStatus, KnowledgeDocument
 from app.services.auth.internal_service_token import verify_internal_service_token
+from app.services.knowledge.index_lease import renew_index_lease
 from app.services.knowledge.index_state_machine import (
     mark_document_index_failed,
     mark_document_index_succeeded,
@@ -38,6 +40,14 @@ def index_callback(
             raise HTTPException(404, detail=outcome)
         if outcome != "active":
             raise HTTPException(409, detail=outcome)
+        if update.event == "heartbeat":
+            db.rollback()
+            try:
+                renewed = renew_index_lease(document_id, update.generation)
+            except RedisError as exc:
+                raise HTTPException(503, detail="index_lease_unavailable") from exc
+            if not renewed:
+                raise HTTPException(409, detail="inactive_attempt")
         return Response(status_code=204)
 
     document = (

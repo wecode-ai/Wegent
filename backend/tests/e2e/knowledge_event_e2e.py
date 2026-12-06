@@ -346,10 +346,22 @@ def _assert_async_index_contract(
         callback.status_code == 204,
         f"stale terminal callback was not acknowledged: {callback.text}",
     )
+    heartbeat = client.post(
+        f"/api/internal/rag/index/{document_id}/state",
+        headers=headers,
+        timeout=5,
+        json={"event": "heartbeat", "generation": document["index_generation"]},
+    )
+    _check(
+        heartbeat.status_code == 409
+        and heartbeat.json().get("detail") == "inactive_attempt",
+        f"heartbeat was accepted after indexing finished: {heartbeat.text}",
+    )
     current = _document_row(client, token, kb_id, document_id)
     _check(
         current["index_status"] == "success"
-        and current["index_generation"] == document["index_generation"],
+        and current["index_generation"] == document["index_generation"]
+        and current["updated_at"] == document["updated_at"],
         f"stale callback changed the current index: {current}",
     )
 

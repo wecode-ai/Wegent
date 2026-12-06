@@ -62,6 +62,13 @@ def _session_factory():
     return _open_session
 
 
+@pytest.fixture(autouse=True)
+def lease_store(monkeypatch):
+    client = MagicMock()
+    monkeypatch.setattr("app.services.knowledge.index_lease._client", lambda: client)
+    return client
+
+
 @pytest.mark.parametrize(
     ("status", "expected_stage", "expected_code"),
     [
@@ -108,6 +115,7 @@ def test_index_document_task_retries_when_lock_is_held(
 
 def test_index_document_task_keeps_accepted_generation_active_after_duplicate(
     test_db: Session,
+    lease_store,
 ) -> None:
     task_kwargs = _task_kwargs()
     document = KnowledgeDocument(
@@ -124,6 +132,13 @@ def test_index_document_task_keeps_accepted_generation_active_after_duplicate(
     task_kwargs["document_id"] = document.id
     observations = []
 
+    def create_lease(*args, **kwargs):
+        test_db.refresh(document)
+        assert document.index_status == DocumentIndexStatus.QUEUED
+        return True
+
+    lease_store.set.side_effect = create_lease
+
     def finish_indexing(**_: object) -> dict[str, str | int]:
         with _task_request_context(retries=index_document_task.max_retries):
             duplicate = index_document_task.run(**task_kwargs)
@@ -132,13 +147,14 @@ def test_index_document_task_keeps_accepted_generation_active_after_duplicate(
         observations.append(
             (duplicate["status"], duplicate["reason"], document.index_status)
         )
+        assert lease_store.set.call_count == 1
         return {"status": "accepted"}
 
     with (
         _task_request_context(retries=0),
         patch(
             "app.tasks.knowledge_tasks.distributed_lock.acquire_watchdog_context",
-            side_effect=[_lock_context(True), _lock_context(False)],
+            side_effect=[_lock_context(True), _lock_context(True)],
         ),
         patch(
             "app.tasks.knowledge_tasks.SessionLocal", return_value=nullcontext(test_db)
@@ -152,7 +168,7 @@ def test_index_document_task_keeps_accepted_generation_active_after_duplicate(
 
     test_db.refresh(document)
     assert observations == [
-        ("skipped", "lock_retry_exhausted", DocumentIndexStatus.INDEXING)
+        ("skipped", "already_in_progress", DocumentIndexStatus.INDEXING)
     ]
     assert result["status"] == "accepted"
     assert document.index_status == DocumentIndexStatus.INDEXING
@@ -168,6 +184,12 @@ def test_index_document_task_marks_skip_result_as_failed():
             patch(
                 "app.tasks.knowledge_tasks.distributed_lock.acquire_watchdog_context",
                 return_value=_lock_context(True),
+            )
+        )
+        stack.enter_context(
+            patch(
+                "app.services.knowledge.index_state_machine.check_document_index_start",
+                return_value=start_decision,
             )
         )
         stack.enter_context(
@@ -222,6 +244,7 @@ def test_index_submission_failure_distinguishes_lost_response(
     test_db: Session,
     ambiguous: bool,
     status: DocumentIndexStatus,
+    lease_store,
 ) -> None:
     from app.services.rag.remote_gateway import (
         IndexSubmissionUnknown,
@@ -267,3 +290,4 @@ def test_index_submission_failure_distinguishes_lost_response(
 
     test_db.refresh(document)
     assert document.index_status == status
+    assert lease_store.eval.call_count == (0 if ambiguous else 1)

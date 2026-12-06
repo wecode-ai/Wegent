@@ -73,9 +73,11 @@ class IndexExecutor:
         )
 
         # Fetch content from the content reference
+        job.check_running()
         binary_data, source_file, file_extension = await self._content_fetcher.fetch(
             request.content_ref
         )
+        job.check_running()
 
         # Override with request-provided metadata if available
         if request.source_file:

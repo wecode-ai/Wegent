@@ -101,7 +101,6 @@ class IndexJob:
             generation=self.request.attempt.generation, event="heartbeat"
         )
         while True:
-            await asyncio.sleep(HEARTBEAT_SECONDS)
             try:
                 if await self.send(update) != "active":
                     self.stopped.set()
@@ -110,6 +109,7 @@ class IndexJob:
                 logger.warning(
                     "Index heartbeat failed: document_id=%s", self.request.document_id
                 )
+            await asyncio.sleep(HEARTBEAT_SECONDS)
 
     async def send(self, update: RemoteIndexUpdate) -> str:
         response = await self.jobs.client.post(

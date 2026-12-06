@@ -67,7 +67,6 @@ def update_running_index(
     columns = [
         KnowledgeDocument.index_generation,
         KnowledgeDocument.index_status,
-        KnowledgeDocument.updated_at,
     ]
     if event != "heartbeat":
         columns.append(KnowledgeDocument.source_config)
@@ -76,7 +75,7 @@ def update_running_index(
         .options(load_only(*columns))
         .filter(KnowledgeDocument.id == document_id)
     )
-    if event != "check":
+    if event == "replace":
         query = query.with_for_update()
     document = query.populate_existing().first()
     if document is None:
@@ -84,7 +83,6 @@ def update_running_index(
     if (
         document.index_generation != generation
         or document.index_status != DocumentIndexStatus.INDEXING
-        or _get_active_index_stale_reason(document) is not None
     ):
         return "inactive_attempt"
     if event == "replace":
@@ -95,8 +93,7 @@ def update_running_index(
             document.is_active = False
     elif event == "check" and not _index_replacement_started(document, generation):
         return "inactive_attempt"
-    if event != "check":
-        document.updated_at = database_datetime_now()
+    if event == "replace":
         db.commit()
     return "active"
 
@@ -187,7 +184,6 @@ def _get_active_index_stale_reason_for(
         thresholds={
             "queued": settings.KNOWLEDGE_INDEX_STALE_QUEUED_SECONDS,
             "pending_conversion": settings.KNOWLEDGE_INDEX_STALE_PENDING_CONVERSION_SECONDS,
-            "indexing": settings.KNOWLEDGE_INDEX_STALE_INDEXING_SECONDS,
             "converting": settings.KNOWLEDGE_INDEX_STALE_CONVERTING_SECONDS,
         },
     )
@@ -444,6 +440,26 @@ def mark_document_index_started(
     )
 
 
+def check_document_index_start(
+    db: Session, document_id: int, generation: int
+) -> IndexExecutionDecision:
+    """Preflight lease creation without taking a document row lock."""
+    row = (
+        db.query(KnowledgeDocument.index_status, KnowledgeDocument.index_generation)
+        .filter_by(id=document_id)
+        .first()
+    )
+    snapshot = (
+        IndexStateSnapshot(
+            _status_value(row.index_status) or "not_indexed", row.index_generation or 0
+        )
+        if row is not None
+        else None
+    )
+    decision = decide_index_transition(snapshot, event="start", generation=generation)
+    return IndexExecutionDecision(decision.accepted, decision.reason)
+
+
 def _finalize_external_source_on_success(
     document: KnowledgeDocument,
 ) -> None:
@@ -673,6 +689,7 @@ def mark_document_index_failed(
     error: Optional[DocumentProcessingError] = None,
     preserve_active_sync_index: bool = False,
     require_stale: bool = False,
+    expired_index_lease: bool = False,
 ) -> bool:
     """Persist a failed processing result for the active generation.
 
@@ -687,7 +704,14 @@ def mark_document_index_failed(
         return False
     # A scanner's snapshot may expire before a worker advances this attempt.
     # Recheck the current timeout while holding the existing document row lock.
-    if require_stale and _get_active_index_stale_reason(document) is None:
+    if expired_index_lease and document.index_status != DocumentIndexStatus.INDEXING:
+        db.rollback()
+        return False
+    if (
+        require_stale
+        and not expired_index_lease
+        and _get_active_index_stale_reason(document) is None
+    ):
         db.rollback()
         return False
 

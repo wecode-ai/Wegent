@@ -17,6 +17,8 @@ import asyncio
 import logging
 from typing import Optional
 
+from redis.exceptions import RedisError
+
 from app.core.celery_app import celery_app
 from app.core.config import settings
 from app.core.distributed_lock import distributed_lock
@@ -213,7 +215,12 @@ def index_document_task(
     trigger: str = "upload",
 ):
     """Start one document attempt and submit it without waiting for indexing."""
+    from app.services.knowledge.index_lease import (
+        release_index_lease,
+        start_index_lease,
+    )
     from app.services.knowledge.index_state_machine import (
+        check_document_index_start,
         get_document_index_lock_name,
         mark_document_index_failed,
         mark_document_index_started,
@@ -261,11 +268,23 @@ def index_document_task(
             }
 
         with SessionLocal() as state_db:
-            start_decision = mark_document_index_started(
-                db=state_db,
-                document_id=document_id,
-                generation=index_generation,
+            start_decision = check_document_index_start(
+                state_db, document_id, index_generation
             )
+
+        if start_decision.should_execute:
+            try:
+                lease_token = start_index_lease(document_id, index_generation)
+            except RedisError as exc:
+                raise self.retry(
+                    exc=exc, countdown=KNOWLEDGE_INDEX_LOCK_RETRY_DELAY_SECONDS
+                )
+            with SessionLocal() as state_db:
+                start_decision = mark_document_index_started(
+                    state_db, document_id, index_generation
+                )
+            if not start_decision.should_execute:
+                release_index_lease(document_id, index_generation, lease_token)
 
         if not start_decision.should_execute:
             logger.info(
@@ -299,6 +318,7 @@ def index_document_task(
                 trigger=trigger,
             )
             if result.get("status") == "skipped":
+                release_index_lease(document_id, index_generation, lease_token)
                 with SessionLocal() as db:
                     mark_document_index_failed(
                         db,
@@ -322,6 +342,7 @@ def index_document_task(
                 "index_generation": index_generation,
             }
         except Exception as exc:
+            release_index_lease(document_id, index_generation, lease_token)
             with SessionLocal() as db:
                 mark_document_index_failed(
                     db,
@@ -496,6 +517,7 @@ def scan_stale_index_tasks():
     status IN (ACTIVE), so normally completed documents are unaffected.
     """
     from app.models.knowledge import DocumentIndexStatus, KnowledgeDocument
+    from app.services.knowledge.index_lease import missing_index_leases
     from app.services.knowledge.index_state_machine import (
         _get_active_index_stale_reason_for,
         mark_document_index_failed,
@@ -522,9 +544,31 @@ def scan_stale_index_tasks():
             .all()
         )
 
-        marked_count = 0
+    indexing_attempts = [
+        (doc_id, generation)
+        for doc_id, generation, status, _ in active_docs
+        if status == DocumentIndexStatus.INDEXING
+    ]
+    try:
+        expired = missing_index_leases(indexing_attempts)
+    except RedisError:
+        logger.warning(
+            "[StaleScanner] Redis unavailable; skipping %d indexing attempts",
+            len(indexing_attempts),
+        )
+        expired = set()
+
+    marked_count = 0
+    with SessionLocal() as db:
         for doc_id, generation, index_status, updated_at in active_docs:
-            stale_reason = _get_active_index_stale_reason_for(index_status, updated_at)
+            expired_lease = index_status == DocumentIndexStatus.INDEXING
+            if expired_lease and (doc_id, generation) not in expired:
+                continue
+            stale_reason = (
+                "stale_indexing"
+                if expired_lease
+                else _get_active_index_stale_reason_for(index_status, updated_at)
+            )
             if stale_reason is not None:
                 finalized = mark_document_index_failed(
                     db=db,
@@ -535,6 +579,7 @@ def scan_stale_index_tasks():
                         generation=generation,
                     ),
                     require_stale=True,
+                    expired_index_lease=expired_lease,
                 )
                 if finalized:
                     marked_count += 1
