@@ -150,6 +150,7 @@ def mysql_url() -> Iterator[str]:
 
 
 def test_my_work_legacy_and_explicit_ordering_page_on_mysql(mysql_url: str) -> None:
+    from app.services.issue_assignments import issue_assignment_service
     from app.services.loop_items.service import loop_item_service
     from tests.services.test_loop_item_assignment import _make_project
     from tests.services.test_my_work_pagination import add_items
@@ -182,6 +183,14 @@ def test_my_work_legacy_and_explicit_ordering_page_on_mysql(mysql_url: str) -> N
                     item.id for item in reversed(items)
                 ]
                 assert final_cursor is None
+
+            # The unpaginated project projection can send a scope larger than
+            # MySQL's thread stack can parse as one flat UNION.
+            issue_ids = [item.id for item in items] + [
+                f"absent-issue-{index}" for index in range(10_000)
+            ]
+            assignments = issue_assignment_service.active_for_issues(db, issue_ids)
+            assert assignments == dict.fromkeys(issue_ids, [])
     finally:
         engine.dispose()
 
