@@ -1,3 +1,4 @@
+import { notifyRuntimeMessageSequenceChanged } from '@/features/workbench/runtimeMessageSequenceStore'
 import {
   beginTerminalTranscriptRead,
   hasRuntimeTranscriptAuthority,
@@ -671,6 +672,7 @@ export function createRuntimeTaskLifecycleStream(store: RuntimeTaskLifecycleStor
           Boolean(payload.task)
         )
       },
+      onRuntimeMessageSequenceChanged: notifyRuntimeMessageSequenceChanged,
       onRuntimeEventLagged: payload => {
         console.warn('[Wework] Runtime event stream lagged; reconciling task state', payload)
         reconcile('event_lagged')

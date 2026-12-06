@@ -15,6 +15,10 @@ import {
 
 import { getRuntimeTaskChatScopeKey } from '@/features/workbench/workbenchProviderHelpers'
 import { createScopedDraftStore } from '@/features/workbench/scopedDraftStore'
+import {
+  admitSequence,
+  readSequenceAdmissionMessages,
+} from '@/features/workbench/runtimeMessageSequenceAdmission'
 
 import type { RuntimeTaskAddress } from '@/types/api'
 import type { RuntimeConversationTurn, WorkbenchMessage } from '@/types/workbench'
@@ -369,6 +373,50 @@ function expectDraftPreserved(session: ReturnType<typeof useWorkbenchPaneSession
   expect(mocks.setInput).not.toHaveBeenCalled()
   expect(mocks.resetAttachments).not.toHaveBeenCalled()
 }
+
+test('queues a Goal and an image-edit send behind an admitted message group', async () => {
+  const { result } = await renderSession()
+  const { draftStore } = mocks.context.projectChat as {
+    draftStore: ReturnType<typeof createScopedDraftStore>
+  }
+  const first = {
+    id: 'group-head',
+    content: 'Read attachments',
+    createdAt: '',
+    status: 'sending',
+  } as const
+  admitSequence(draftStore, scopeKey, [first], async () => address, 'Send failed')
+
+  await act(async () => {
+    result.current.clearCodeComments()
+    expect(await result.current.setCurrentGoal()).toBe(true)
+  })
+  await act(async () => {
+    expect(await result.current.send('Finish the review')).toBe(true)
+  })
+  act(() => result.current.setInput('Keep this draft'))
+  await act(async () => {
+    expect(
+      await result.current.send('Review the annotated image', {
+        standaloneAttachments: [attachment],
+      })
+    ).toBe(true)
+  })
+
+  expect(readSequenceAdmissionMessages(draftStore, scopeKey)).toEqual([
+    first,
+    expect.objectContaining({
+      content: 'Finish the review',
+      initialGoal: expect.objectContaining({ objective: 'Finish the review' }),
+    }),
+    expect.objectContaining({
+      content: 'Review the annotated image',
+      attachments: expect.arrayContaining([expect.objectContaining({ id: attachment.id })]),
+    }),
+  ])
+  expect(result.current.getInput()).toBe('Keep this draft')
+  expect(mocks.send).not.toHaveBeenCalled()
+})
 
 describe('pane continuation without composer submission', () => {
   test('keeps a new turn interactive when the runtime reuses a previously answered request ID', async () => {

@@ -242,26 +242,19 @@ Thanks to everyone who helps Wegent grow.
                 </a>
             </td>
             <td align="center">
-                <a href="https://github.com/kissghosts">
-                    <img src="https://avatars.githubusercontent.com/u/3409715?v=4" width="80;" alt="kissghosts"/>
-                    <br />
-                    <sub><b>Yanhe</b></sub>
-                </a>
-            </td>
-		</tr>
-		<tr>
-            <td align="center">
                 <a href="https://github.com/hustfisher">
                     <img src="https://avatars.githubusercontent.com/u/1677452?v=4" width="80;" alt="hustfisher"/>
                     <br />
                     <sub><b>fishermen</b></sub>
                 </a>
             </td>
+		</tr>
+		<tr>
             <td align="center">
-                <a href="https://github.com/cc-yafei">
-                    <img src="https://avatars.githubusercontent.com/u/78540184?v=4" width="80;" alt="cc-yafei"/>
+                <a href="https://github.com/kissghosts">
+                    <img src="https://avatars.githubusercontent.com/u/3409715?v=4" width="80;" alt="kissghosts"/>
                     <br />
-                    <sub><b>YaFei Liu</b></sub>
+                    <sub><b>Yanhe</b></sub>
                 </a>
             </td>
             <td align="center">
@@ -269,6 +262,13 @@ Thanks to everyone who helps Wegent grow.
                     <img src="https://avatars.githubusercontent.com/u/1886887?v=4" width="80;" alt="sunnights"/>
                     <br />
                     <sub><b>Jake Zhang</b></sub>
+                </a>
+            </td>
+            <td align="center">
+                <a href="https://github.com/cc-yafei">
+                    <img src="https://avatars.githubusercontent.com/u/78540184?v=4" width="80;" alt="cc-yafei"/>
+                    <br />
+                    <sub><b>YaFei Liu</b></sub>
                 </a>
             </td>
             <td align="center">
@@ -358,26 +358,26 @@ Thanks to everyone who helps Wegent grow.
                 </a>
             </td>
             <td align="center">
+                <a href="https://github.com/WangZhuo2015">
+                    <img src="https://avatars.githubusercontent.com/u/12570477?v=4" width="80;" alt="WangZhuo2015"/>
+                    <br />
+                    <sub><b>wang zhuo</b></sub>
+                </a>
+            </td>
+		</tr>
+		<tr>
+            <td align="center">
                 <a href="https://github.com/Twelveeee">
                     <img src="https://avatars.githubusercontent.com/u/48245733?v=4" width="80;" alt="Twelveeee"/>
                     <br />
                     <sub><b>Twelveeee</b></sub>
                 </a>
             </td>
-		</tr>
-		<tr>
             <td align="center">
                 <a href="https://github.com/earthAlone2026">
                     <img src="https://avatars.githubusercontent.com/u/270281822?v=4" width="80;" alt="earthAlone2026"/>
                     <br />
                     <sub><b>xiaoqiang</b></sub>
-                </a>
-            </td>
-            <td align="center">
-                <a href="https://github.com/WangZhuo2015">
-                    <img src="https://avatars.githubusercontent.com/u/12570477?v=4" width="80;" alt="WangZhuo2015"/>
-                    <br />
-                    <sub><b>wang zhuo</b></sub>
                 </a>
             </td>
             <td align="center">
@@ -446,6 +446,13 @@ Thanks to everyone who helps Wegent grow.
                 </a>
             </td>
             <td align="center">
+                <a href="https://github.com/jolestar">
+                    <img src="https://avatars.githubusercontent.com/u/77268?v=4" width="80;" alt="jolestar"/>
+                    <br />
+                    <sub><b>Jolestar</b></sub>
+                </a>
+            </td>
+            <td align="center">
                 <a href="https://github.com/LiDaiyan">
                     <img src="https://avatars.githubusercontent.com/u/36092701?v=4" width="80;" alt="LiDaiyan"/>
                     <br />
@@ -460,19 +467,21 @@ Thanks to everyone who helps Wegent grow.
                 </a>
             </td>
             <td align="center">
+                <a href="https://github.com/wuding129">
+                    <img src="https://avatars.githubusercontent.com/u/13380031?v=4" width="80;" alt="wuding129"/>
+                    <br />
+                    <sub><b>Wu</b></sub>
+                </a>
+            </td>
+            <td align="center">
                 <a href="https://github.com/code-wangdi">
                     <img src="https://avatars.githubusercontent.com/u/11024395?v=4" width="80;" alt="code-wangdi"/>
                     <br />
                     <sub><b>Code-wangdi</b></sub>
                 </a>
             </td>
-            <td align="center">
-                <a href="https://github.com/jolestar">
-                    <img src="https://avatars.githubusercontent.com/u/77268?v=4" width="80;" alt="jolestar"/>
-                    <br />
-                    <sub><b>Jolestar</b></sub>
-                </a>
-            </td>
+		</tr>
+		<tr>
             <td align="center">
                 <a href="https://github.com/emreyoleridev">
                     <img src="https://avatars.githubusercontent.com/u/86043612?v=4" width="80;" alt="emreyoleridev"/>
@@ -480,8 +489,6 @@ Thanks to everyone who helps Wegent grow.
                     <sub><b>Emre Yoleri</b></sub>
                 </a>
             </td>
-		</tr>
-		<tr>
             <td align="center">
                 <a href="https://github.com/DeadLion">
                     <img src="https://avatars.githubusercontent.com/u/2594907?v=4" width="80;" alt="DeadLion"/>
@@ -511,10 +518,10 @@ Thanks to everyone who helps Wegent grow.
                 </a>
             </td>
             <td align="center">
-                <a href="https://github.com/pcbeingused333">
-                    <img src="https://avatars.githubusercontent.com/u/82875882?v=4" width="80;" alt="pcbeingused333"/>
+                <a href="https://github.com/pcbeingused33">
+                    <img src="https://avatars.githubusercontent.com/u/82875882?v=4" width="80;" alt="pcbeingused33"/>
                     <br />
-                    <sub><b>alexcastgonz</b></sub>
+                    <sub><b>Alex Castillo González</b></sub>
                 </a>
             </td>
             <td align="center">
@@ -531,6 +538,8 @@ Thanks to everyone who helps Wegent grow.
                     <sub><b>Ch15084</b></sub>
                 </a>
             </td>
+		</tr>
+		<tr>
             <td align="center">
                 <a href="https://github.com/gdouyang">
                     <img src="https://avatars.githubusercontent.com/u/13996763?v=4" width="80;" alt="gdouyang"/>
@@ -538,8 +547,6 @@ Thanks to everyone who helps Wegent grow.
                     <sub><b>Gdouyang</b></sub>
                 </a>
             </td>
-		</tr>
-		<tr>
             <td align="center">
                 <a href="https://github.com/graindt">
                     <img src="https://avatars.githubusercontent.com/u/3962041?v=4" width="80;" alt="graindt"/>

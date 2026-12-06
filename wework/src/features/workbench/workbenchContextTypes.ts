@@ -114,6 +114,10 @@ export interface RuntimeTaskLaunchBatch {
 }
 
 export interface SendCurrentInputOptions {
+  initialMessageSequence?: RuntimeTaskCreateRequest['initialMessageSequence']
+  prepareInitialMessageSequence?: (
+    deviceId: string
+  ) => Promise<NonNullable<RuntimeTaskCreateRequest['initialMessageSequence']>>
   forceNewTask?: boolean
   openInMainPane?: boolean
   launchBatch?: RuntimeTaskLaunchBatch

@@ -21,6 +21,7 @@ import {
 } from './ComposerTextarea'
 import { ProjectWorkBar } from './ProjectWorkBar'
 import type { QuickPhrase } from '@/desktop/appPreferences'
+import type { QuickPhraseGroup } from '@wegent/chat-core/composer-quick-phrases'
 import type { CloudProject } from '@/api/deliveries'
 import { resolveStoredWorkspacePaths } from '@/lib/workspace-path-transfer'
 import { mergePopoutWorkspaceProjects } from '@/features/workbench/popoutWorkspaceContext'
@@ -118,6 +119,7 @@ interface ProjectChatComposerProps {
   onListLocalApps?: () => Promise<LocalDeviceApp[]>
   projectWork?: ProjectWorkControls
   projectPhrases?: QuickPhrase[]
+  onSelectQuickPhraseGroup?: (group: QuickPhraseGroup) => void
   showProjectWorkBar?: boolean
   projectWorkBar?: ReactNode
   showModelSelector?: boolean
@@ -213,6 +215,7 @@ export const ProjectChatComposer = forwardRef<ComposerTextareaHandle, ProjectCha
       onListLocalApps,
       projectWork,
       projectPhrases,
+      onSelectQuickPhraseGroup,
       showProjectWorkBar = true,
       showExecutionTools = true,
       showModelSelector,
@@ -493,6 +496,7 @@ export const ProjectChatComposer = forwardRef<ComposerTextareaHandle, ProjectCha
                   : undefined
               }
               onQuickPhraseSelect={handleQuickPhraseSelect}
+              onSelectQuickPhraseGroup={onSelectQuickPhraseGroup}
               projectPhrases={projectPhrases}
               onSubmit={toolbarProps.onSubmit}
               sendKey={sendKey}

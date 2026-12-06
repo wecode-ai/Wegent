@@ -233,6 +233,11 @@ export function emitResponseApiEvent(
     return;
   }
 
+  if (eventName === "runtime.sequence.updated") {
+    handlers.onRuntimeMessageSequenceChanged?.(base);
+    return;
+  }
+
   if (eventName === "runtime.goal.updated") {
     handlers.onRuntimeGoalUpdated?.({
       ...base,

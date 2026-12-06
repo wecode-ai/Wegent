@@ -439,7 +439,7 @@ export function createPaneQueueGoalCommands(sessionOwner: PaneCommandContext) {
         sendError = error
       },
     })
-    if (result.queued) {
+    if (result.queued && !result.sequenceQueued) {
       retainRuntimeQueuedMessage(message, result.queuePosition)
     }
     if (result.accepted) return true

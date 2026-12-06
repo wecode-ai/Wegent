@@ -653,6 +653,17 @@ export function useWorkbenchRuntimeMessaging({
         if (!response.accepted) {
           throw new Error(response.error || '发送失败')
         }
+        if (response.sequenceQueued) {
+          if (sendRequested) lifecycleStore.sendRejected(outboundRequest.address)
+          if (optimisticUserMessage) {
+            removeRuntimeConversationTurn(outboundRequest.address, {
+              clientUserMessageId: optimisticUserMessage.id,
+            })
+          }
+          options?.onQueued?.(response)
+          options?.onAccepted?.(response)
+          return true
+        }
         if (response.guided) {
           if (sendRequested) lifecycleStore.sendAccepted(outboundRequest.address)
           options?.onGuided?.()
@@ -1090,6 +1101,9 @@ export function useWorkbenchRuntimeMessaging({
         | 'launchBatch'
         | 'optimisticUserMessage'
         | 'initialGoal'
+        | 'initialMessageSequence'
+        | 'prepareInitialMessageSequence'
+        | 'codeCommentContexts'
         | 'initialSupervisor'
         | 'onError'
         | 'onRuntimeTaskOptimisticOpen'
@@ -1249,7 +1263,7 @@ export function useWorkbenchRuntimeMessaging({
               )
           : null
       const taskSeed = createRuntimeTaskId(runtime)
-      const taskId = createRuntimeTaskIdFromSeed(taskSeed)
+      const taskId = createRuntimeTaskIdFromSeed(options?.initialMessageSequence?.id ?? taskSeed)
       const clientUserMessageId =
         options?.optimisticUserMessage?.id ?? options?.clientUserMessageId ?? crypto.randomUUID()
       logRuntimeTaskLaunchTiming('prepared-send-entered', launchStartedAt, {
@@ -1437,6 +1451,12 @@ export function useWorkbenchRuntimeMessaging({
             ? selectedProjectWorkspace?.workspaceSource
             : undefined,
       })
+      const sequence = options?.initialMessageSequence
+      const createMessage =
+        runtimeCreateMessage(intent) ||
+        (sequence?.steps[0]?.attachmentIds?.length
+          ? i18n.t('workbench.message_sequence_attached_files')
+          : '')
       const createRequest: RuntimeTaskCreateRequest = {
         schemaVersion: 2,
         ...(options?.taskCreateRequest
@@ -1450,7 +1470,7 @@ export function useWorkbenchRuntimeMessaging({
           ? { runtimePermissionMode: options.runtimePermissionMode }
           : {}),
         ...(options?.wegentTeamId ? { wegentTeamId: options.wegentTeamId } : {}),
-        message: runtimeCreateMessage(intent),
+        message: createMessage,
         clientUserMessageId,
         title:
           options?.taskCreateRequest?.title ?? buildRuntimeTaskTitle(displayMessage, intent.title),
@@ -1481,6 +1501,16 @@ export function useWorkbenchRuntimeMessaging({
         ...(options?.ephemeral ? { ephemeral: true } : {}),
         ...(options?.sideSource ? { sideSource: options.sideSource } : {}),
         ...(options?.initialGoal ? { initialGoal: options.initialGoal } : {}),
+        ...(sequence
+          ? {
+              initialMessageSequence: {
+                ...sequence,
+                steps: sequence.steps.map((step, index) =>
+                  index === 0 ? { ...step, content: createMessage } : step
+                ),
+              },
+            }
+          : {}),
         ...(options?.initialSupervisor ? { initialSupervisor: options.initialSupervisor } : {}),
         ...(options?.deliveryId ? { deliveryId: options.deliveryId } : {}),
         ...(options?.cloudProjectId ? { cloudProjectId: options.cloudProjectId } : {}),
@@ -1578,20 +1608,41 @@ export function useWorkbenchRuntimeMessaging({
         : undefined
       let launchStage: 'attachments' | 'dispatch' = 'attachments'
       const createResponsePromise = (async () => {
-        const prepareAttachments = () =>
-          prepareRuntimeAttachmentsForDevice(
-            optimisticDeviceId,
-            state.devices,
-            intent.attachmentIds,
-            intent.attachments,
-            services.attachmentApi?.uploadLocalAttachmentToCloud
+        if (options.prepareInitialMessageSequence) {
+          const batch = await options.prepareInitialMessageSequence(optimisticDeviceId)
+          const [first, ...remaining] = batch.steps
+          const message = appendCodeCommentContexts(
+            first.content ||
+              i18n.t(
+                options.codeCommentContexts?.length
+                  ? 'workbench.code_comment_fallback'
+                  : 'workbench.message_sequence_attached_files'
+              ),
+            options.codeCommentContexts ?? []
           )
-        const cache = options.launchBatch?.attachmentsByDevice
-        const preparation = cache?.get(optimisticDeviceId) ?? prepareAttachments()
-        cache?.set(optimisticDeviceId, preparation)
-        const prepared = await preparation
-        createRequest.attachmentIds = prepared.attachmentIds
-        createRequest.attachments = prepared.attachments
+          createRequest.message = message
+          createRequest.attachmentIds = first.attachmentIds
+          createRequest.attachments = first.attachments
+          createRequest.initialMessageSequence = {
+            ...batch,
+            steps: [{ ...first, content: message }, ...remaining],
+          }
+        } else {
+          const prepareAttachments = () =>
+            prepareRuntimeAttachmentsForDevice(
+              optimisticDeviceId,
+              state.devices,
+              intent.attachmentIds,
+              intent.attachments,
+              services.attachmentApi?.uploadLocalAttachmentToCloud
+            )
+          const cache = options.launchBatch?.attachmentsByDevice
+          const preparation = cache?.get(optimisticDeviceId) ?? prepareAttachments()
+          cache?.set(optimisticDeviceId, preparation)
+          const prepared = await preparation
+          createRequest.attachmentIds = prepared.attachmentIds
+          createRequest.attachments = prepared.attachments
+        }
         const worktreeCreationDelayMs = Number(
           getDesktopE2ERuntimeConfig().worktreeCreationDelayMs ??
             import.meta.env.VITE_WEWORK_E2E_WORKTREE_CREATION_DELAY_MS ??
@@ -1909,7 +1960,11 @@ export function useWorkbenchRuntimeMessaging({
       const trimmedMessage = rawInput.trim()
       const effectiveCodeCommentContexts = options?.codeCommentContexts ?? []
       const selectedAttachments = options?.attachments ?? attachmentSelection.attachments
-      const hasAttachments = selectedAttachments.length > 0
+      const sequenceAttachmentIds = options?.initialMessageSequence?.steps[0]?.attachmentIds ?? []
+      const hasAttachments =
+        selectedAttachments.length > 0 ||
+        sequenceAttachmentIds.length > 0 ||
+        Boolean(!trimmedMessage && options?.prepareInitialMessageSequence)
       const hasCodeComments = effectiveCodeCommentContexts.length > 0
       if (!trimmedMessage && !hasAttachments && !hasCodeComments) {
         reportSendBlocked('请输入内容或添加附件后再发送', undefined, options)
@@ -1964,6 +2019,11 @@ export function useWorkbenchRuntimeMessaging({
         options?.forceNewTask || !isOptionsLocked,
         options?.additionalSkills
       )
+      if (sequenceAttachmentIds.length) {
+        prepared.intent.attachmentIds = [
+          ...new Set([...(prepared.intent.attachmentIds ?? []), ...sequenceAttachmentIds]),
+        ]
+      }
       const sent = await sendPreparedRuntimeMessage(
         message,
         prepared.intent,
@@ -1975,6 +2035,9 @@ export function useWorkbenchRuntimeMessaging({
           launchStartedAt,
           hasSelectedAttachments: hasAttachments,
           initialGoal: options?.initialGoal,
+          initialMessageSequence: options?.initialMessageSequence,
+          prepareInitialMessageSequence: options?.prepareInitialMessageSequence,
+          codeCommentContexts: effectiveCodeCommentContexts,
           initialSupervisor: options?.initialSupervisor,
           onError: options?.onError,
           onRuntimeTaskOptimisticOpen: options?.onRuntimeTaskOptimisticOpen,

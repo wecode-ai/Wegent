@@ -232,6 +232,7 @@ pub(super) struct RuntimeTurnScheduler {
     pub(super) settings: RuntimeSettings,
     pub(super) active_task_ids: HashMap<String, RuntimeReservation>,
     pub(super) queued_turns: VecDeque<SpawnTurnRequest>,
+    queued_task_counts: HashMap<String, usize>,
     waiting_automatic_task_ids: HashSet<String>,
     bound_sessions: HashMap<String, String>,
     occupied_sessions: HashSet<String>,
@@ -246,7 +247,17 @@ impl RuntimeTurnScheduler {
         for turn in &mut queued_turns {
             turn.clear_reservation_owner();
         }
+        let mut queued_task_counts = HashMap::new();
+        for turn in queued_turns
+            .iter()
+            .filter(|turn| turn.platform_command.is_none())
+        {
+            *queued_task_counts
+                .entry(turn.local_task_id.clone())
+                .or_default() += 1;
+        }
         Self {
+            queued_task_counts,
             settings,
             active_task_ids: HashMap::new(),
             queued_turns,
@@ -360,13 +371,12 @@ impl RuntimeTurnScheduler {
                 .contains(&turn.local_task_id)
     }
 
-    pub(super) fn enqueue(&mut self, mut turn: SpawnTurnRequest) -> Option<SpawnTurnRequest> {
+    pub(super) fn enqueue(&mut self, turn: SpawnTurnRequest) -> Option<SpawnTurnRequest> {
         if !self.has_capacity(&turn)
             || self.automatic_waits(&turn)
             || self.has_ready_queued_kind(turn.task_kind())
         {
-            turn.clear_reservation_owner();
-            self.queued_turns.push_back(turn);
+            self.enqueue_queued(turn);
             return None;
         }
         Some(self.enqueue_forced(turn))
@@ -390,7 +400,44 @@ impl RuntimeTurnScheduler {
 
     pub(super) fn enqueue_queued(&mut self, mut turn: SpawnTurnRequest) {
         turn.clear_reservation_owner();
+        self.record_queued_task(&turn);
         self.queued_turns.push_back(turn);
+    }
+
+    pub(super) fn enqueue_queued_first(&mut self, mut turn: SpawnTurnRequest) {
+        turn.clear_reservation_owner();
+        self.record_queued_task(&turn);
+        self.queued_turns.push_front(turn);
+    }
+
+    fn record_queued_task(&mut self, turn: &SpawnTurnRequest) {
+        if turn.platform_command.is_none() {
+            *self
+                .queued_task_counts
+                .entry(turn.local_task_id.clone())
+                .or_default() += 1;
+        }
+    }
+
+    pub(super) fn has_queued_task(&self, task: &str) -> bool {
+        self.queued_task_counts.contains_key(task)
+    }
+
+    pub(super) fn remove_queued_at(&mut self, position: usize) -> Option<SpawnTurnRequest> {
+        let turn = self.queued_turns.remove(position)?;
+        forget_queued_task(&mut self.queued_task_counts, &turn);
+        Some(turn)
+    }
+
+    pub(super) fn retain_queued(&mut self, mut keep: impl FnMut(&SpawnTurnRequest) -> bool) {
+        let counts = &mut self.queued_task_counts;
+        self.queued_turns.retain(|turn| {
+            let retained = keep(turn);
+            if !retained {
+                forget_queued_task(counts, turn);
+            }
+            retained
+        });
     }
 
     pub(super) fn queued_position(&self, local_task_id: &str) -> Option<usize> {
@@ -427,7 +474,7 @@ impl RuntimeTurnScheduler {
         {
             return None;
         }
-        let turn = self.queued_turns.remove(position)?;
+        let turn = self.remove_queued_at(position)?;
         Some(self.enqueue_forced(turn))
     }
 
@@ -444,6 +491,7 @@ impl RuntimeTurnScheduler {
                 .pop_front()
                 .expect("queue length captured before drain");
             if self.has_capacity(&turn) && !self.automatic_waits(&turn) {
+                forget_queued_task(&mut self.queued_task_counts, &turn);
                 turns.push(self.enqueue_forced(turn));
             } else {
                 self.queued_turns.push_back(turn);
@@ -466,6 +514,20 @@ impl RuntimeTurnScheduler {
             json!({"limit":self.settings.limit(kind),"active":ids.len(),"active_task_ids":ids,"queued":queued[kind as usize]})
         };
         json!({"personal":capacity(RuntimeTaskKind::Personal),"standIn":capacity(RuntimeTaskKind::StandIn),"agent":capacity(RuntimeTaskKind::Agent)})
+    }
+}
+
+fn forget_queued_task(counts: &mut HashMap<String, usize>, turn: &SpawnTurnRequest) {
+    if turn.platform_command.is_none() {
+        if let std::collections::hash_map::Entry::Occupied(mut entry) =
+            counts.entry(turn.local_task_id.clone())
+        {
+            if *entry.get() == 1 {
+                entry.remove_entry();
+            } else {
+                *entry.get_mut() -= 1;
+            }
+        }
     }
 }
 

@@ -754,6 +754,7 @@ class RuntimeSendResponse(BaseModel):
     queue_position: Optional[int] = Field(default=None, alias="queuePosition")
     turn_id: Optional[str] = Field(default=None, alias="turnId")
     guidance_id: Optional[str] = Field(default=None, alias="guidanceId")
+    sequence_queued: Optional[bool] = Field(default=None, alias="sequenceQueued")
     code: Optional[str] = None
     error: Optional[str] = None
 
@@ -1006,6 +1007,23 @@ class RuntimeProjectSpaceBinding(BaseModel):
     store: Literal["backend"] = "backend"
 
 
+class RuntimeMessageSequenceStep(BaseModel):
+    """One pending message in a device-owned conversation."""
+
+    id: str = Field(min_length=1, max_length=256)
+    mode: Literal["normal", "plan", "goal"]
+    content: str
+    attachments: list[dict[str, Any]] = Field(default_factory=list)
+    attachment_ids: list[int] = Field(default_factory=list, alias="attachmentIds")
+
+
+class RuntimeMessageSequenceBatch(BaseModel):
+    """A single idempotent submission containing ordered messages."""
+
+    id: str = Field(min_length=1, max_length=256)
+    steps: list[RuntimeMessageSequenceStep] = Field(min_length=1)
+
+
 class RuntimeTaskCreateRequest(BaseModel):
     """Producer-facing task intent before target and CRD materialization."""
 
@@ -1096,6 +1114,10 @@ class RuntimeTaskCreateRequest(BaseModel):
     initial_goal: Optional[RuntimeGoalCreateInput] = Field(
         default=None,
         alias="initialGoal",
+    )
+    initial_message_sequence: Optional[RuntimeMessageSequenceBatch] = Field(
+        default=None,
+        alias="initialMessageSequence",
     )
     initial_supervisor: Optional[RuntimeSupervisorCreateInput] = Field(
         default=None,
@@ -1230,6 +1252,10 @@ class RuntimeTaskCreatePayload(BaseModel):
     initial_supervisor: Optional[dict[str, Any]] = Field(
         default=None,
         alias="initialSupervisor",
+    )
+    initial_message_sequence: Optional[RuntimeMessageSequenceBatch] = Field(
+        default=None,
+        alias="initialMessageSequence",
     )
     ephemeral: Optional[bool] = None
     side_source: Optional[RuntimeTaskAddress] = Field(

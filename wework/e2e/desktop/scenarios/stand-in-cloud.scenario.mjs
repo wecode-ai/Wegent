@@ -910,6 +910,7 @@ export function createDesktopScenario({
           '1',
           'Assistant on an unreachable device must have its project toggle disabled'
         )
+        await control.command('clickWhenEnabled', '[data-testid="stand-in-reload"]')
         await patchPersonalAssistant({
           revision: withUnreachableProbe.assistant.revision,
           desired: {
@@ -924,7 +925,8 @@ export function createDesktopScenario({
             ],
           },
         })
-        await control.command('clickWhenEnabled', '[data-testid="stand-in-reload"]')
+        // Live account updates may resolve the error before the retry button can be clicked.
+        await control.command('clickIfPresent', '[data-testid="stand-in-reload"]')
         await control.command('waitFor', '[data-testid="stand-in-dialog"] [role="alert"]', {
           visible: false,
           timeoutMs: uiTimeoutMs,
