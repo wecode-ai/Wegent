@@ -1,6 +1,6 @@
 import type { RuntimeExecutionSnapshot } from './project-chat'
 import type { RuntimeTaskAddress, RuntimeTranscriptResponse } from './runtime'
-import { projectRuntimePaneTranscript } from './runtime-transcript-page'
+import { projectRuntimeTranscriptTurns } from './runtime-transcript-page'
 
 /** Send compact execution facts; conversation text stays on the runtime. */
 export function runtimeExecutionSnapshot(
@@ -9,29 +9,25 @@ export function runtimeExecutionSnapshot(
 ): RuntimeExecutionSnapshot | undefined {
   if (response.historyUnavailable || response.parseError) return undefined
   if (response.taskId && response.taskId !== address.taskId) return undefined
-  const transcript = projectRuntimePaneTranscript(response)
-  const turns: RuntimeExecutionSnapshot['turns'] = transcript.turns.flatMap(
-    (turn) => {
-      if (!turn.id) return []
-      return [
-        {
-          id: turn.id,
-          userMessageIds: [
-            ...new Set([
-              ...(turn.clientUserMessageId ? [turn.clientUserMessageId] : []),
-              ...turn.items.flatMap((item) =>
-                item.type === 'user_message' ? [item.id] : [],
-              ),
-            ]),
-          ],
-          status: executionStatus(
-            response.turns.find((candidate) => candidate.id === turn.id),
-          ),
-          completedAt: turn.completedAt,
-        },
-      ]
-    },
-  )
+  const sourceById = new Map<string, RuntimeTranscriptResponse['turns'][number]>()
+  for (const turn of response.turns ?? []) {
+    if (!sourceById.has(turn.id)) sourceById.set(turn.id, turn)
+  }
+  const turns: RuntimeExecutionSnapshot['turns'] = []
+  for (const turn of projectRuntimeTranscriptTurns(response)) {
+    if (!turn.id) continue
+    const userMessageIds = new Set<string>()
+    if (turn.clientUserMessageId) userMessageIds.add(turn.clientUserMessageId)
+    for (const item of turn.items) {
+      if (item.type === 'user_message') userMessageIds.add(item.id)
+    }
+    turns.push({
+      id: turn.id,
+      userMessageIds: [...userMessageIds],
+      status: executionStatus(sourceById.get(turn.id)),
+      completedAt: turn.completedAt,
+    })
+  }
   if (
     !turns.some((turn) => ['done', 'failed', 'cancelled'].includes(turn.status))
   )

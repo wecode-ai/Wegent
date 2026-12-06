@@ -220,6 +220,7 @@ export function mergeRuntimeConversationTurns(
   const emittedLocalIndexes = new Set<number>();
   const retainedLocalIndexes = new Set<number>();
   const canonicalLocalTurnIds = new Map<number, string | null>();
+  const snapshotTurnIds = new Set(snapshotTurns.map((turn) => turn.id));
   const snapshotUserMessageIds = new Set(
     snapshotTurns.flatMap(runtimeConversationTurnClientUserMessageIds),
   );
@@ -267,10 +268,7 @@ export function mergeRuntimeConversationTurns(
     ) {
       return;
     }
-    if (
-      turn.id === null ||
-      !snapshotTurns.some((snapshotTurn) => snapshotTurn.id === turn.id)
-    ) {
+    if (turn.id === null || !snapshotTurnIds.has(turn.id)) {
       retainedLocalIndexes.add(index);
     }
   });

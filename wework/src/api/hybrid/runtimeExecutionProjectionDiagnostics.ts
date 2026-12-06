@@ -1,7 +1,12 @@
 import type { ProjectChatMessage, RuntimeExecutionSnapshot } from '@wegent/chat-core'
 import type { RuntimeTaskAddress, RuntimeTranscriptResponse } from '@wegent/chat-core/runtime'
-import { getDesktopE2ERuntimeConfig } from '@/e2e/runtime-config'
+import { getDesktopE2EInjectedConfig } from '@/e2e/runtime-config'
 import { logRuntimeTaskCreateStage } from '@/lib/runtime-create-diagnostics'
+
+export function runtimeExecutionProjectionDiagnosticsEnabled(): boolean {
+  const config = getDesktopE2EInjectedConfig()
+  return Boolean(config.controlUrl && !config.disabled)
+}
 
 export function logRuntimeExecutionProjection(
   stage: 'read' | 'acknowledged',
@@ -10,8 +15,7 @@ export function logRuntimeExecutionProjection(
   snapshot?: RuntimeExecutionSnapshot,
   messages: ProjectChatMessage[] = []
 ) {
-  const config = getDesktopE2ERuntimeConfig()
-  if (!config.controlUrl || config.disabled) return
+  if (!runtimeExecutionProjectionDiagnosticsEnabled()) return
   logRuntimeTaskCreateStage('runtime-execution-projection', {
     projectionStage: stage,
     deviceId: address.deviceId,
