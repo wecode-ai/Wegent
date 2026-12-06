@@ -9,7 +9,7 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock('@/api/backend/runtimeIpc', async importOriginal => ({
   ...(await importOriginal<typeof import('@/api/backend/runtimeIpc')>()),
-  createCloudRuntimeIpcClient: () => ({ request: mocks.request }),
+  createCloudRuntimeIpcClient: () => ({ request: mocks.request, subscribe: () => () => {} }),
 }))
 
 vi.mock('@/api/backend/backendServices', () => ({

@@ -1,11 +1,11 @@
 //! Model credentials enter only through the authenticated desktop IPC channel.
 use super::*;
-use std::collections::BTreeMap;
+use std::collections::HashMap;
 
 #[derive(Default)]
 pub(in super::super) struct CreationModelProfiles {
     rows: Vec<Value>,
-    by_runtime: BTreeMap<String, BTreeMap<String, usize>>,
+    by_runtime: HashMap<String, HashMap<String, usize>>,
 }
 
 pub(in super::super) fn codex_runtime_model_config(
@@ -81,7 +81,7 @@ impl RuntimeWorkRpcHandler {
         let profiles = payload["profiles"]
             .as_array()
             .ok_or_else(|| creation_error("Model profiles must be an array"))?;
-        let mut by_runtime = BTreeMap::<String, BTreeMap<String, usize>>::new();
+        let mut by_runtime = HashMap::<String, HashMap<String, usize>>::new();
         for (index, profile) in profiles.iter().enumerate() {
             let runtime = profile["runtime"].as_str().unwrap_or_default();
             let name = profile["modelName"].as_str().unwrap_or_default();

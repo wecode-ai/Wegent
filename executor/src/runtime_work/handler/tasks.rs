@@ -356,7 +356,7 @@ impl RuntimeWorkRpcHandler {
 
     pub(super) async fn fork_task_at_turn(&self, payload: Value) -> Result<Value, AppIpcError> {
         let source = self.task_link_from_payload(&payload, false).await?;
-        self.fork_task_link_at_turn(source, payload).await
+        self.fork_task_link_at_turn(source, payload, None).await
     }
 
     pub(super) async fn fork_remote_personal_task_at_turn(
@@ -374,7 +374,7 @@ impl RuntimeWorkRpcHandler {
         let owner = Self::local_connection_user(connection)?;
         let task_id = string_field(&payload["source"], "taskId").ok_or_else(denied)?;
         let source = self.local_task_link(&task_id).ok_or_else(denied)?;
-        let request = runtime_event_request_from_link(&source);
+        let mut request = runtime_event_request_from_link(&source);
         let thread_id = runtime_session_id_from_link(&source).ok_or_else(denied)?;
         let current_route = self.cloud_device_id()?;
         if source.status == "archived"
@@ -388,7 +388,7 @@ impl RuntimeWorkRpcHandler {
                     !matches!(
                         StandInPermissionSource::from_queued_value(Some(scope)),
                         StandInPermissionSource::ControlSavedTask(saved)
-                            if Some(saved) == ControlAccountScope::from_connection(connection)
+                            if Some(&saved) == ControlAccountScope::from_connection(connection).as_ref()
                     )
                 })
             || crate::workbench_control::restricted_request(&request)
@@ -419,10 +419,10 @@ impl RuntimeWorkRpcHandler {
             .runtime_handle
             .get("modelSelection")
             .or_else(|| source.runtime_handle.get("model_selection"));
-        let selection = payload
+        let requested_selection = payload
             .get("modelSelection")
-            .filter(|selection| !selection.is_null())
-            .or(saved_selection);
+            .filter(|selection| !selection.is_null());
+        let selection = requested_selection.or(saved_selection);
         if let Some(mut selection) =
             super::creation::normalized_selection(&json!({"modelSelection": selection}))?
         {
@@ -450,20 +450,22 @@ impl RuntimeWorkRpcHandler {
                 }
             }
             selection["options"] = Value::Object(options);
-            let mut resolved = request;
             let inherited = self
                 .runtime_model_config(&source.local_task_id)
-                .unwrap_or_else(|| resolved.model_config.clone());
+                .unwrap_or_else(|| request.model_config.clone());
             let (model_config, local_model_resolved) = self
                 .resolve_fork_model_config(&selection, saved_selection, &inherited, connection)
                 .await?;
-            resolved.model_config = model_config;
-            if local_model_resolved {
-                // Submitted interfaces still require their original command binding.
-                self.resolve_submitted_interface(&mut resolved, &source.local_task_id)?;
-            } else {
-                self.resolve_local_model_reference(&mut resolved, &source.local_task_id)?;
-            }
+            request.model_config = model_config;
+            let switches_identity = requested_selection.is_some()
+                && !saved_selection
+                    .is_some_and(|saved| same_fork_model_identity(saved, &selection));
+            self.resolve_remote_fork_model_binding(
+                &mut request,
+                &source.local_task_id,
+                switches_identity,
+                local_model_resolved,
+            )?;
             let mut model_options = serde_json::Map::new();
             for key in ["reasoning", "speed"] {
                 if let Some(value) = selection["options"].get(key) {
@@ -471,22 +473,50 @@ impl RuntimeWorkRpcHandler {
                 }
             }
             super::creation::apply_creation_options(
-                &mut resolved,
+                &mut request,
                 &json!({"modelOptions": model_options}),
             )?;
-            intent["modelConfig"] = resolved.model_config;
+            request.extra.remove("model_selection");
+            request
+                .extra
+                .insert("modelSelection".to_owned(), selection.clone());
             intent["modelSelection"] = selection;
+        } else {
+            self.resolve_local_model_reference(&mut request, &source.local_task_id)?;
         }
         if !binding() {
             return Err(denied());
         }
-        self.fork_task_link_at_turn(source, intent).await
+        self.fork_task_link_at_turn(source, intent, Some(request))
+            .await
+    }
+
+    pub(super) fn resolve_remote_fork_model_binding(
+        &self,
+        request: &mut ExecutionRequest,
+        source_task_id: &str,
+        switches_identity: bool,
+        local_model_resolved: bool,
+    ) -> Result<(), AppIpcError> {
+        if switches_identity {
+            // The old binding authorizes the source model only. The target config was
+            // resolved against the trusted installation model inventory.
+            request.extra.remove(super::submitted_model::BINDING_KEY);
+            request.extra.remove("runtime_command_id");
+        }
+        if local_model_resolved {
+            self.resolve_submitted_interface(request, source_task_id)?;
+        } else {
+            self.resolve_local_model_reference(request, source_task_id)?;
+        }
+        Ok(())
     }
 
     async fn fork_task_link_at_turn(
         &self,
         source: RuntimeTaskLink,
         payload: Value,
+        resolved_request: Option<ExecutionRequest>,
     ) -> Result<Value, AppIpcError> {
         let requested_turn_id = string_field(&payload, "lastTurnId")
             .or_else(|| string_field(&payload, "last_turn_id"))
@@ -536,7 +566,8 @@ impl RuntimeWorkRpcHandler {
         );
         let mut source_for_fork = source.clone();
         set_runtime_handle_model_selection(&mut source_for_fork.runtime_handle, &payload);
-        let mut request = runtime_event_request_from_link(&source_for_fork);
+        let mut request =
+            resolved_request.unwrap_or_else(|| runtime_event_request_from_link(&source_for_fork));
         apply_runtime_payload_metadata(&mut request, &payload);
         if let Some(model_config) = payload
             .get("modelConfig")
@@ -4192,6 +4223,30 @@ fn detach_collaboration_manager_from_backend_execution(
             origin.remove("execution_id");
         }
     }
+}
+
+pub(super) fn same_fork_model_identity(saved: &Value, selected: &Value) -> bool {
+    fn provider(selection: &Value) -> Option<&str> {
+        selection
+            .pointer("/options/runnerModelProvider")
+            .or_else(|| selection.pointer("/options/codexProviderId"))
+            .and_then(Value::as_str)
+    }
+    fn owner(selection: &Value) -> Option<u64> {
+        let owner = &selection["options"]["weworkCloudModelResourceUserId"];
+        owner.as_u64().or_else(|| owner.as_str()?.parse().ok())
+    }
+
+    let kind = selected["modelType"].as_str().unwrap_or("runtime");
+    saved["modelType"].as_str().unwrap_or("runtime") == kind
+        && saved["modelName"] == selected["modelName"]
+        && if kind == "runtime" {
+            provider(saved) == provider(selected)
+        } else {
+            saved["options"]["weworkCloudModelNamespace"]
+                == selected["options"]["weworkCloudModelNamespace"]
+                && owner(saved) == owner(selected)
+        }
 }
 
 pub(super) fn forked_task_link(

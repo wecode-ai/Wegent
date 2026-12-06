@@ -1,11 +1,11 @@
 use super::*;
 use sha2::{Digest, Sha256};
-use std::collections::BTreeMap;
+use std::collections::HashMap;
 
 #[derive(Default)]
 pub(super) struct LocalRunnerModels {
     rows: Vec<Value>,
-    by_model: BTreeMap<String, BTreeMap<String, usize>>,
+    by_model: HashMap<String, HashMap<String, usize>>,
 }
 
 impl LocalRunnerModels {
@@ -20,7 +20,7 @@ impl RuntimeWorkRpcHandler {
         let models = payload["models"]
             .as_array()
             .ok_or_else(|| AppIpcError::new("bad_request", "Local runner models are required"))?;
-        let mut by_model = BTreeMap::<String, BTreeMap<String, usize>>::new();
+        let mut by_model = HashMap::<String, HashMap<String, usize>>::new();
         for (index, model) in models.iter().enumerate() {
             let id = model["model_id"].as_str().unwrap_or_default();
             let provider = model["provider"].as_str().unwrap_or_default();
@@ -267,7 +267,7 @@ impl RuntimeWorkRpcHandler {
         }
         let index = match provider {
             Some(provider) => providers.get(provider),
-            None => providers.first_key_value().map(|(_, index)| index),
+            None => providers.values().next(),
         };
         Ok(index.map(|index| models.rows[*index]["modelConfig"].clone()))
     }
