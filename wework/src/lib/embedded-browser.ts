@@ -404,6 +404,7 @@ function observeBrowserLongFrames(): () => void {
       }
       logRuntimeTaskCreateStage('browser-long-frame', {
         startTime: frame.startTime,
+        startedAtUnixMs: performance.timeOrigin + frame.startTime,
         duration: frame.duration,
         blockingDuration: frame.blockingDuration,
         scripts: (frame.scripts ?? []).map(script => ({

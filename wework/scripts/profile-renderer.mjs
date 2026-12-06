@@ -44,7 +44,12 @@ import {
 } from './renderer-profile-diagnostics.mjs'
 
 import { measureBoundRefresh, seedIssueHistory } from './profile-renderer-bound-refresh.mjs'
-import { concurrentPercent, cpuPercent, cpuSnapshot } from './profile-renderer-cpu.mjs'
+import {
+  concurrentPercent,
+  cpuPercent,
+  cpuSnapshot,
+  peakTenSecondCpuWindow,
+} from './profile-renderer-cpu.mjs'
 import {
   executorHistoryHandle,
   measureDeferredPluginSync,
@@ -1461,16 +1466,24 @@ export function createDesktopScenario({
           ).catch(() => '')
           report.turnDeliveryTimings = readTurnDeliveryTimings(runtimeLog, turnUpdates)
         }
-        if (exceededLimits.some(({ metric }) => metric === 'tenTaskCpuPercent')) {
+        if (enforceBudgets && exceededLimits.some(({ metric }) => metric === 'tenTaskCpuPercent')) {
+          const windows = Object.fromEntries(
+            Object.entries(concurrentCpuSamples)
+              .map(([phase, samples]) => [phase, peakTenSecondCpuWindow(samples)])
+              .filter(([, window]) => window.percent >= limits.tenTaskCpuPercent)
+          )
           const log = await readFile(
             join(resultDir, 'electron-user-data', 'logs', 'runtime-launch.log'),
             'utf8'
           ).catch(() => '')
-          report.concurrentLongFrames = await resolveRendererLongFrames(
-            log,
-            rendererOrigin,
-            concurrentCpuSamples.foreground
-          ).catch(() => [])
+          report.concurrentLongFrames = Object.fromEntries(
+            await Promise.all(
+              Object.entries(windows).map(async ([phase, { start, end }]) => [
+                phase,
+                await resolveRendererLongFrames(log, rendererOrigin, [start, end]).catch(() => []),
+              ])
+            )
+          )
         }
         await writeDiagnosticFile(join(resultDir, 'renderer-threshold-measurements.json'), report)
         console.log('[renderer-profile]', JSON.stringify(measurements))

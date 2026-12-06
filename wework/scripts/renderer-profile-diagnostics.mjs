@@ -84,7 +84,7 @@ export async function resolveRendererLongFrames(log, origin, samples) {
     if (index < 0 || !line.includes('"stage":"browser-long-frame"')) continue
     try {
       const frame = JSON.parse(line.slice(index + prefix.length))
-      const at = Date.parse(frame.timestamp) - frame.duration
+      const at = frame.startedAtUnixMs
       if (at >= samples[0].atUnixMs && at <= samples.at(-1).atUnixMs) frames.push(frame)
     } catch {
       // A truncated log line must not discard the other samples.
