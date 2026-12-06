@@ -1,6 +1,7 @@
 import { seedStandInRoleFixture } from '../modules/stand-in-role-fixture.mjs'
 import {
   approvedWriteEvents,
+  configureStandInManualReview,
   createStandInWriteApprovalTask,
   verifyStandInWriteApproval,
 } from '../modules/stand-in-write-approval.mjs'
@@ -187,7 +188,8 @@ export function createDesktopScenario({
     async verify(control) {
       const rpc = (method, params) => requestExecutor(control, method, params, uiTimeoutMs)
       await ensureExperimentalFeaturesEnabled(control)
-      await seedStandInRoleFixture(rpc, 9001)
+      const initial = await seedStandInRoleFixture(rpc, 9001)
+      await configureStandInManualReview(rpc, 9001, initial)
       await control.command('click', '[data-testid="workspace-tab-select-fixed-board"]')
       await control.command('click', '[data-testid="workspace-tab-select-fixed-task"]')
       await control.command('clickWhenEnabled', '[data-testid="personal-stand-in-button"]')
