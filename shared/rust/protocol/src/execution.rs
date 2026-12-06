@@ -474,7 +474,7 @@ mod tests {
         assert!(!request.stand_in_private_conversation);
         let trusted = ExecutionRequest {
             stand_in_task_permissions: Some(StandInTaskPermissions::default()),
-            stand_in_command_approval: Some(StandInCommandApproval::Manual),
+            stand_in_command_approval: Some(super::StandInCommandApproval::Manual),
             owner_stand_in_chat: true,
             stand_in_private_conversation: true,
             ..Default::default()
