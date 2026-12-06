@@ -77,7 +77,7 @@ function createPreviewLineTarget(
 
 export type FileWorkspaceCallbacks = Pick<
   FileWorkspacePanelProps,
-  'onDirtyChange' | 'onSelectionChange' | 'onOpenFileTab' | 'initialSelection' | 'openFileRequest'
+  'onDirtyChange' | 'onSelectionChange' | 'initialSelection' | 'openFileRequest'
 > & { t: TFunction<'common'> }
 
 interface FileWorkspaceState {
@@ -579,16 +579,8 @@ export function createFileWorkspacePanelState(
   }
   function selectFile(entry: WorkspaceFileEntry) {
     navigate(() => {
-      if (
-        !entry.isDirectory &&
-        snapshot.selectedFilePath &&
-        snapshot.selectedFilePath !== entry.path &&
-        callbacks?.onOpenFileTab &&
-        stableTarget
-      )
-        callbacks.onOpenFileTab(stableTarget, entry.path)
-      else if (!entry.isDirectory) void openFile(entry)
-      else openFilePath(entry.path, { isDirectory: true })
+      if (entry.isDirectory) openFilePath(entry.path, { isDirectory: true })
+      else void openFile(entry)
     })
   }
   const processInputs = () => {
