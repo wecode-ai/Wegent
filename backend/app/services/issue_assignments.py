@@ -10,7 +10,7 @@ from datetime import datetime, timezone
 from hashlib import sha256
 
 from fastapi import HTTPException, status
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, load_only
 
 from app.db.timezone import database_datetime_as_utc
 from app.models.delivery import (
@@ -551,11 +551,25 @@ class IssueAssignmentService:
                 and isinstance(node.metadata_json, dict)
                 and node.metadata_json.get("event_type") == ASSIGNMENT_EVENT_TYPE
             ]
-        return query.filter(
-            loop_datetime_is_unset(LoopItemComment.deleted_at),
-            LoopItemComment.metadata_json["event_type"].as_string()
-            == ASSIGNMENT_EVENT_TYPE,
-        ).all()
+        return (
+            query.options(
+                load_only(
+                    LoopItemComment.loop_item_id,
+                    LoopItemComment.created_by_user_id,
+                    LoopItemComment.description,
+                    LoopItemComment.created_at,
+                    LoopItemComment.updated_at,
+                    LoopItemComment.metadata_json,
+                    raiseload=True,
+                )
+            )
+            .filter(
+                loop_datetime_is_unset(LoopItemComment.deleted_at),
+                LoopItemComment.metadata_json["event_type"].as_string()
+                == ASSIGNMENT_EVENT_TYPE,
+            )
+            .all()
+        )
 
     def _reduce_events(
         self, comments: list[LoopItemComment]
