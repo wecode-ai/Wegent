@@ -1159,6 +1159,7 @@ impl RuntimeWorkRpcHandler {
             turn.fork_thread_path = None;
             turn.resume_thread_id = Some(thread_id.to_owned());
             turn.initial_thread_goal = None;
+            turn.request.extra.remove(GOAL_NEEDS_ATTENTION_MARKER);
         }
         self.set_goal_execution_status(local_task_id, Some("running"));
         let handler = self.clone();
@@ -3586,6 +3587,7 @@ impl RuntimeWorkRpcHandler {
                     }
                     handler.settle_native_request_journal(
                         &turn_local_task_id,
+                        active_turn.as_ref().map(|turn| turn.turn_id.as_str()),
                         goal_execution_needs_attention,
                     );
                 }
