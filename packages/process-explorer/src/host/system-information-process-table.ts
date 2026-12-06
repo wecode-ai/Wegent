@@ -82,7 +82,7 @@ export class SystemInformationProcessTable implements SystemProcessTable {
             : process
         })
       return {
-        processes,
+        processes: this.platform === 'win32' ? withoutReusedWindowsParents(processes) : processes,
         degraded:
           this.platform === 'linux' && !linuxMetadata
             ? [
@@ -100,6 +100,18 @@ export class SystemInformationProcessTable implements SystemProcessTable {
       }
     }
   }
+}
+
+function withoutReusedWindowsParents(processes: SystemProcessInfo[]): SystemProcessInfo[] {
+  const startedByPid = new Map(processes.map(process => [process.pid, process.startedAt]))
+  // Windows keeps the creator's numeric PID even after that process exits.
+  // Compare timestamps from the same process table to drop a reused parent.
+  return processes.map(process => {
+    const parentStartedAt = startedByPid.get(process.parentPid)
+    return process.startedAt != null && parentStartedAt != null && process.startedAt < parentStartedAt
+      ? { ...process, parentPid: 0 }
+      : process
+  })
 }
 
 export function toSystemProcessInfo(

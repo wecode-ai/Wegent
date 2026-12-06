@@ -59,6 +59,28 @@ describe('systeminformation process table', () => {
     expect(result.processes[0]?.command).toBe('\\??\\C:\\WINDOWS\\system32\\conhost.exe 0x4')
   })
 
+  it('only links Windows children that could have been created by the current parent PID', async () => {
+    const rows = [
+      processRow({ pid: 7680, parentPid: 4404, started: '2026-12-06 18:42:33' }),
+      processRow({ pid: 7740, parentPid: 7680, started: '2026-12-06 18:34:31' }),
+      processRow({ pid: 7692, parentPid: 7680, started: '2026-12-06 18:34:31' }),
+      processRow({ pid: 7812, parentPid: 7740, started: '2026-12-06 18:34:31' }),
+      processRow({ pid: 6076, parentPid: 7680, started: '2026-12-06 18:42:33' }),
+    ]
+    const table = new SystemInformationProcessTable(async () => processesData(rows), 'win32')
+
+    const result = await table.read()
+
+    expect(result.degraded).toEqual([])
+    expect(result.processes.map(({ pid, parentPid }) => [pid, parentPid])).toEqual([
+      [7680, 4404],
+      [7740, 0],
+      [7692, 0],
+      [7812, 7740],
+      [6076, 7680],
+    ])
+  })
+
   it('normalizes Windows CPU shares to per-core percentages', async () => {
     const row = processRow({ pid: 8, cpu: 12.5 })
     const table = new SystemInformationProcessTable(async () => processesData([row]), 'win32', 8)
