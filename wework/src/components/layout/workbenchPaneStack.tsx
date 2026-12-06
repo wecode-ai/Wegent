@@ -59,6 +59,9 @@ import {
   type WorkbenchSplitNode,
 } from './workbenchSplitLayout'
 
+const PANE_HEADER_BUTTON_CLASS =
+  'inline-flex size-7 shrink-0 items-center justify-center rounded-md text-text-secondary hover:bg-muted hover:text-text-primary'
+
 const MIN_PANE_WIDTH = 320
 const MIN_PANE_HEIGHT = 240
 
@@ -689,14 +692,16 @@ function WorkbenchPaneView({
           />
           <TitlebarTooltip label={focusedView ? labels.restoreSplit : labels.focusTask} align="end">
             <ControlButton
-              variant="primary"
-              size="sm"
+              variant="unstyled"
               type="button"
               data-testid={`workbench-focus-pane-${pane.id}`}
               aria-label={focusedView ? labels.restoreSplit : labels.focusTask}
               aria-pressed={focusedView}
               onClick={() => onToggleFocusedView(pane.id)}
-              className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-text-secondary hover:bg-text-primary/[0.06] hover:text-text-primary focus-visible:outline-none keyboard:focus-visible:ring-2 keyboard:focus-visible:ring-primary/70"
+              className={cn(
+                PANE_HEADER_BUTTON_CLASS,
+                'aria-pressed:bg-muted aria-pressed:text-text-primary'
+              )}
             >
               {focusedView ? <Columns2 className="h-4 w-4" /> : <Focus className="h-4 w-4" />}
             </ControlButton>
@@ -710,13 +715,12 @@ function WorkbenchPaneView({
           />
           <TitlebarTooltip label={labels.closePane} align="end">
             <ControlButton
-              variant="primary"
-              size="sm"
+              variant="unstyled"
               type="button"
               data-testid={`workbench-close-pane-${pane.id}`}
               aria-label={labels.closePane}
               onClick={() => onClose(pane.id)}
-              className="mr-1 flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-text-secondary hover:bg-text-primary/[0.06] hover:text-text-primary focus-visible:outline-none keyboard:focus-visible:ring-2 keyboard:focus-visible:ring-primary/70"
+              className={cn(PANE_HEADER_BUTTON_CLASS, 'mr-1')}
             >
               <X className="h-4 w-4" />
             </ControlButton>

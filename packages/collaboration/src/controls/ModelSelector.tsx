@@ -854,13 +854,32 @@ export function ModelSelector({
                             )
                           : t('workbench.model_picker_title', '选择模型')}
                         {parallelActive && parallelSelection && (
-                          <p className="text-xs text-text-secondary">
-                            {t(
-                              'workbench.parallel_models_description',
-                              'Select up to {{max}} models. One send opens each task in split view.',
-                              { max: parallelSelection.maxModels },
-                            )}
-                          </p>
+                          <div className="flex items-baseline justify-between gap-2 text-xs">
+                            <span>
+                              {parallelCount + 1 >= parallelSelection.maxModels
+                                ? t(
+                                    'workbench.parallel_models_limit_reached',
+                                    'Deselect a model to choose another.',
+                                  )
+                                : t(
+                                    'workbench.parallel_models_description',
+                                    'Each model opens a separate task.',
+                                  )}
+                            </span>
+                            <span
+                              role="status"
+                              className="shrink-0 tabular-nums"
+                            >
+                              {t(
+                                'workbench.parallel_models_progress',
+                                '{{selected}} of {{max}}',
+                                {
+                                  selected: parallelCount + 1,
+                                  max: parallelSelection.maxModels,
+                                },
+                              )}
+                            </span>
+                          </div>
                         )}
                       </div>
                       {parallelActive ? (

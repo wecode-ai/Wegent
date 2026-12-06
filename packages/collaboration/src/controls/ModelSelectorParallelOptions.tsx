@@ -1,4 +1,4 @@
-import { Columns2 } from 'lucide-react'
+import { Columns2, SlidersHorizontal } from 'lucide-react'
 import type { UnifiedModel } from '@wegent/chat-core/models'
 import type { CollaborationTranslate } from '../i18n'
 import { activityClassNames as cn } from '../issue-detail/activityClassNames'
@@ -79,7 +79,11 @@ export function ParallelModelModeAction({
         )}
         onClick={onToggle}
       >
-        <Columns2 size={16} aria-hidden="true" />
+        {active ? (
+          <SlidersHorizontal size={16} aria-hidden="true" />
+        ) : (
+          <Columns2 size={16} aria-hidden="true" />
+        )}
         {active
           ? t('workbench.parallel_models_primary_settings', 'Primary model settings')
           : t('workbench.parallel_models', 'Select multiple models')}

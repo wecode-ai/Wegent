@@ -23,7 +23,14 @@ const FIRST_FOLLOW_UP = 'Continue the first model task after archiving the secon
 const GRID_PROMPT = 'Compare four models in a grid.'
 const GRID_MODELS = ['gpt-5.6-luna', PRIMARY_MODEL_ID, SECOND_MODEL_ID, 'gpt-5.6-sol']
 const FIFTH_MODEL = 'gpt-6-astra'
-const PROMPTS = [FIRST_PROMPT, SECOND_FOLLOW_UP, FIRST_FOLLOW_UP, GRID_PROMPT]
+const gridFollowUp = index => `Continue only grid task ${index + 1}.`
+const PROMPTS = [
+  FIRST_PROMPT,
+  SECOND_FOLLOW_UP,
+  FIRST_FOLLOW_UP,
+  GRID_PROMPT,
+  ...GRID_MODELS.map((_, index) => gridFollowUp(index)),
+]
 const MODEL_RESPONSE_TIMEOUT_MS = 30_000
 
 const split = testId('workbench-split-layout')
@@ -70,9 +77,12 @@ export function createDesktopScenario({ captureScreenshot, uiTimeoutMs }) {
     const last = option(extraModels.at(-1))
     const disabledFifth = `${fifth}[aria-checked="false"]${disabled}`
     await control.command('waitFor', disabledFifth, waitOptions)
+    const selectionCount = `${testId('model-selector-menu')} [role="status"]`
+    assert.match(await control.command('getText', selectionCount, waitOptions), /4 (?:\/|of) 4/)
     await captureScreenshot(control, 'parallel-models-07-four-model-limit.png', 'body')
     await control.command('clickWhenEnabled', last, waitOptions)
     await control.command('waitFor', `${fifth}:not(${disabled})`, waitOptions)
+    assert.match(await control.command('getText', selectionCount, waitOptions), /3 (?:\/|of) 4/)
     await control.command('clickWhenEnabled', last, waitOptions)
     await control.command('waitFor', disabledFifth, waitOptions)
     await control.command('press', last, { key: 'Escape' })
@@ -84,7 +94,9 @@ export function createDesktopScenario({ captureScreenshot, uiTimeoutMs }) {
     assert.deepEqual(requestsByPrompt.get(GRID_PROMPT)?.toSorted(), GRID_MODELS.toSorted())
     const panes = `${split} ${paneHost}`
     const rectangles = JSON.parse(
-      await control.command('getElementMetrics', panes, { value: 'includeText' })
+      await control.command('getElementMetrics', panes, {
+        value: JSON.stringify({ includeText: true, attributeNames: ['data-workbench-pane-host'] }),
+      })
     )
     assert.equal(rectangles.length, 4)
     for (const [index, pane] of rectangles.entries()) {
@@ -114,7 +126,30 @@ export function createDesktopScenario({ captureScreenshot, uiTimeoutMs }) {
       GRID_PROMPT,
       GRID_MODELS[0]
     )
+    await until(
+      async () =>
+        JSON.parse(
+          await control.command('getElementMetrics', `${panes} ${testId('user-message-content')}`)
+        ),
+      bubbles =>
+        bubbles.length === GRID_MODELS.length &&
+        bubbles.every(
+          bubble => bubble.height > 0 && bubble.visibleIntersection?.height >= bubble.height - 1
+        ),
+      'The initial message was clipped in one or more four-grid panes',
+      uiTimeoutMs
+    )
     await captureScreenshot(control, 'parallel-models-08-four-corners.png', 'body')
+
+    for (const [index, pane] of rectangles.entries()) {
+      const address = pane.attributes['data-workbench-pane-host']
+      const scope = `${split} [data-workbench-pane-host=${JSON.stringify(address)}]`
+      const model = GRID_MODELS[index]
+      const prompt = gridFollowUp(index)
+      await submit(control, scope, prompt)
+      await waitForReply(control, scope, prompt, model)
+      assert.deepEqual(requestsByPrompt.get(prompt), [model])
+    }
   }
 
   return {
