@@ -164,6 +164,7 @@ test('a split title follows an unlisted task without rebuilding its pane', () =>
     workspacePath: '/work',
     taskId: address.taskId,
     title: 'Original title',
+    modelSelection: { modelName: 'comparison-model' },
   }
   store.syncRuntimeTask(address, summary)
   render(
@@ -174,11 +175,12 @@ test('a split title follows an unlisted task without rebuilding its pane', () =>
 
   fireEvent.click(screen.getByText('Picker closed'))
   const host = screen.getByText('Picker open').closest('[data-workbench-pane-host]')
-  expect(screen.getByRole('button', { name: 'Original title' })).toBeInTheDocument()
+  const title = screen.getByRole('button', { name: 'Original title comparison-model' })
+  expect(title).toContainElement(screen.getByTestId('runtime-local-task-split-model-same-task'))
 
   act(() => store.syncRuntimeTask(address, { ...summary, title: 'Updated title' }))
 
-  expect(screen.getByRole('button', { name: 'Updated title' })).toBeInTheDocument()
+  expect(screen.getByRole('button', { name: 'Updated title comparison-model' })).toBeInTheDocument()
   expect(screen.getByText('Picker open').closest('[data-workbench-pane-host]')).toBe(host)
 })
 

@@ -39,7 +39,8 @@ import { getActiveWorkbenchLayout } from './workbenchSplitGroups'
 export const DesktopWorkbenchMain = memo(function DesktopWorkbenchMain(
   props: DesktopWorkbenchMainProps
 ) {
-  const { state, services, openRuntimeTask, refreshWorkLists } = useWorkbenchPaneContext()
+  const { state, services, projectChat, openRuntimeTask, refreshWorkLists } =
+    useWorkbenchPaneContext()
   const { onLocalHarnessSessionStarted, onLocalHarnessSessionClose, onLocalHarnessSessionExit } =
     props
   const appearanceContext = useOptionalAppearance()
@@ -330,6 +331,7 @@ export const DesktopWorkbenchMain = memo(function DesktopWorkbenchMain(
       devices={state.devices}
       activePane={props.activePane}
       layout={splitGroups.activeLayout}
+      models={projectChat.models}
       showWorkbenchBackground={hasMainBackground}
       validRuntimeKeys={runtimePaneKeys}
       retainedResourceKeys={retainedResourceKeys}

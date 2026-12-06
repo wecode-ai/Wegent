@@ -50,7 +50,6 @@ import type {
   RuntimeProjectWork,
   RuntimeTaskAddress,
   RuntimeTaskPinRequest,
-  UnifiedModel,
 } from '@/types/api'
 
 import type {
@@ -115,7 +114,6 @@ export function ProjectItem({
   runtimeProjectWork,
   currentRuntimeTask,
   splitGroupMemberships,
-  modelsByName,
   unreadTaskKeys,
   collapsedReadTaskKeys,
   imNotificationSettings,
@@ -148,7 +146,6 @@ export function ProjectItem({
   runtimeProjectWork?: RuntimeProjectWork
   currentRuntimeTask?: RuntimeTaskAddress | null
   splitGroupMemberships: Readonly<Record<string, WorkbenchSplitGroupMembership>>
-  modelsByName: ReadonlyMap<string, UnifiedModel[]>
   unreadTaskKeys: ReadonlySet<string>
   collapsedReadTaskKeys: ReadonlySet<string>
   imNotificationSettings?: RuntimeIMNotificationSettingsResponse | null
@@ -721,7 +718,6 @@ export function ProjectItem({
                   renderItem={({ workspace, task }) => (
                     <RuntimeTaskRow
                       nowMs={nowMs}
-                      modelsByName={modelsByName}
                       workspace={workspace}
                       devices={devices}
                       task={task}
