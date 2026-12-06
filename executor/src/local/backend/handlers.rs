@@ -145,7 +145,7 @@ where
                 if let Some(controller) = task_controller {
                     let _ = controller.close_task_session(task_id).await;
                 }
-                let _ = client.send_heartbeat().await;
+                let _ = client.send_heartbeat(client.config.heartbeat_timeout).await;
                 Some(json!({"success": true}))
             })
         })

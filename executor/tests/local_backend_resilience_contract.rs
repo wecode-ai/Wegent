@@ -126,11 +126,7 @@ fn assert_log_timestamp(line: &str) {
 
 #[tokio::test(start_paused = true)]
 async fn runner_reconnects_after_two_consecutive_heartbeat_failures_to_preserve_online_ttl() {
-    let transport = ScriptedTransport::with_call_results(vec![
-        Ok(json!({"success": true})),
-        Ok(json!({"success": true})),
-    ])
-    .with_failure_after_initial_liveness();
+    let transport = ScriptedTransport::default().with_heartbeat_failure_after(1);
     let mut config = local_backend_config();
     config.heartbeat_interval = Duration::from_millis(80);
     config.heartbeat_timeout = Duration::from_millis(10);
@@ -147,9 +143,9 @@ async fn runner_reconnects_after_two_consecutive_heartbeat_failures_to_preserve_
     assert!(transport.connects() >= 2);
     assert!(transport.disconnects() >= 1);
     let failures: Vec<_> = transport
-        .emits_for_event("device:heartbeat")
+        .calls_for_event("device:heartbeat")
         .into_iter()
-        .filter(|emit| emit.failed)
+        .filter(|call| call.failed)
         .collect();
     assert!(failures.len() >= 2);
     let retry_gap = failures[failures.len() - 1]
@@ -163,11 +159,7 @@ async fn runner_reconnects_after_two_consecutive_heartbeat_failures_to_preserve_
 
 #[tokio::test]
 async fn runner_backs_off_when_connection_drops_before_a_stable_heartbeat() {
-    let transport = ScriptedTransport::with_call_results(vec![
-        Ok(json!({"success": true})),
-        Ok(json!({"success": true})),
-    ])
-    .with_failure_after_initial_liveness();
+    let transport = ScriptedTransport::default().with_heartbeat_failure_after(0);
     let mut config = local_backend_config();
     config.heartbeat_interval = Duration::from_millis(5);
     config.heartbeat_timeout = Duration::from_millis(1);
@@ -222,7 +214,7 @@ async fn large_runtime_rpc_does_not_pause_device_heartbeats() {
 
     tokio::time::timeout(Duration::from_secs(1), async {
         loop {
-            if transport.emits_for_event("device:heartbeat").len() >= 3 {
+            if transport.calls_for_event("device:heartbeat").len() >= 3 {
                 return;
             }
             transport.notify.notified().await;
@@ -245,11 +237,6 @@ async fn large_runtime_rpc_does_not_pause_device_heartbeats() {
 struct RecordedCall {
     event: String,
     timeout: Duration,
-}
-
-#[derive(Clone, Debug)]
-struct RecordedEmit {
-    event: String,
     recorded_at: tokio::time::Instant,
     failed: bool,
 }
@@ -258,9 +245,7 @@ struct RecordedEmit {
 struct ScriptedTransport {
     calls: Arc<Mutex<Vec<RecordedCall>>>,
     call_results: Arc<Mutex<VecDeque<Result<Value, String>>>>,
-    emits: Arc<Mutex<Vec<RecordedEmit>>>,
-    heartbeat_failure: Arc<Mutex<bool>>,
-    fail_after_initial_liveness: bool,
+    healthy_heartbeats_left: Arc<Mutex<Option<usize>>>,
     handlers: Arc<Mutex<Vec<(String, EventHandler)>>>,
     connects: Arc<Mutex<usize>>,
     disconnects: Arc<Mutex<usize>>,
@@ -275,8 +260,8 @@ impl ScriptedTransport {
         }
     }
 
-    fn with_failure_after_initial_liveness(mut self) -> Self {
-        self.fail_after_initial_liveness = true;
+    fn with_heartbeat_failure_after(self, successes: usize) -> Self {
+        *self.healthy_heartbeats_left.lock().unwrap() = Some(successes);
         self
     }
 
@@ -292,13 +277,10 @@ impl ScriptedTransport {
         *self.disconnects.lock().unwrap()
     }
 
-    fn emits_for_event(&self, event: &str) -> Vec<RecordedEmit> {
-        self.emits
-            .lock()
-            .unwrap()
-            .iter()
-            .filter(|emit| emit.event == event)
-            .cloned()
+    fn calls_for_event(&self, event: &str) -> Vec<RecordedCall> {
+        self.calls()
+            .into_iter()
+            .filter(|call| call.event == event)
             .collect()
     }
 
@@ -331,7 +313,6 @@ impl LocalBackendTransport for ScriptedTransport {
         _config: &'a LocalBackendConfig,
     ) -> Pin<Box<dyn Future<Output = Result<(), String>> + Send + 'a>> {
         Box::pin(async move {
-            *self.heartbeat_failure.lock().unwrap() = false;
             *self.connects.lock().unwrap() += 1;
             self.notify.notify_waiters();
             Ok(())
@@ -353,11 +334,23 @@ impl LocalBackendTransport for ScriptedTransport {
         timeout: Duration,
     ) -> Pin<Box<dyn Future<Output = Result<Value, String>> + Send + 'a>> {
         Box::pin(async move {
+            let mut failed = false;
+            if event == "device:heartbeat" && self.connects() == 1 {
+                if let Some(remaining) = self.healthy_heartbeats_left.lock().unwrap().as_mut() {
+                    failed = *remaining == 0;
+                    *remaining = remaining.saturating_sub(1);
+                }
+            }
             self.calls.lock().unwrap().push(RecordedCall {
                 event: event.to_owned(),
                 timeout,
+                recorded_at: tokio::time::Instant::now(),
+                failed,
             });
             self.notify.notify_waiters();
+            if failed {
+                return Err("heartbeat transport failed".to_owned());
+            }
             self.call_results
                 .lock()
                 .unwrap()
@@ -368,31 +361,10 @@ impl LocalBackendTransport for ScriptedTransport {
 
     fn emit<'a>(
         &'a self,
-        event: &'a str,
+        _event: &'a str,
         _payload: Value,
     ) -> Pin<Box<dyn Future<Output = Result<(), String>> + Send + 'a>> {
-        Box::pin(async move {
-            let failed = event == "device:heartbeat" && *self.heartbeat_failure.lock().unwrap();
-            // Registration succeeds, then the connection remains broken until
-            // reconnect. Capacity heartbeats cannot consume or clear the fault.
-            if event == "device:heartbeat"
-                && self.fail_after_initial_liveness
-                && self.connects() == 1
-            {
-                *self.heartbeat_failure.lock().unwrap() = true;
-            }
-            self.emits.lock().unwrap().push(RecordedEmit {
-                event: event.to_owned(),
-                recorded_at: tokio::time::Instant::now(),
-                failed,
-            });
-            self.notify.notify_waiters();
-            if failed {
-                Err("heartbeat transport failed".to_owned())
-            } else {
-                Ok(())
-            }
-        })
+        Box::pin(async { Ok(()) })
     }
 
     fn on(&self, event: &str, handler: EventHandler) {

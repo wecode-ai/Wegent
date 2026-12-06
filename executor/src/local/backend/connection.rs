@@ -171,7 +171,7 @@ where
         enum RunnerTick {
             ConnectionStatus,
             Heartbeat,
-            HeartbeatResult(Result<(), String>),
+            HeartbeatResult(Result<bool, String>),
             RuntimeWork,
             PluginReconcile,
         }
@@ -262,16 +262,21 @@ where
                         .reap_expired_sessions();
                 }
                 next_heartbeat_at = Instant::now() + self.client.config.heartbeat_timeout;
-                heartbeat.set(self.client.send_heartbeat().fuse());
+                heartbeat.set(
+                    self.client
+                        .send_heartbeat(self.client.config.heartbeat_timeout)
+                        .fuse(),
+                );
                 continue;
             };
             let failure = match result {
-                Ok(()) => {
+                Ok(true) => {
                     consecutive_failures = 0;
                     observed_successful_heartbeat = true;
                     next_heartbeat_at = Instant::now() + self.client.config.heartbeat_interval;
                     continue;
                 }
+                Ok(false) => "device heartbeat was rejected by backend".to_owned(),
                 Err(error) => error,
             };
 

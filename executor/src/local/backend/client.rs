@@ -139,8 +139,7 @@ where
         Ok(Some(route_id))
     }
 
-    pub async fn send_heartbeat(&self) -> Result<(), String> {
-        let timeout = self.config.heartbeat_timeout;
+    pub async fn send_heartbeat(&self, timeout: Duration) -> Result<bool, String> {
         let response = tokio::time::timeout(
             timeout,
             self.transport
@@ -148,9 +147,7 @@ where
         )
         .await
         .map_err(|_| "device:heartbeat timed out".to_owned())??;
-        ack_success(&response)
-            .then_some(())
-            .ok_or_else(|| "device heartbeat was rejected by backend".to_owned())
+        Ok(ack_success(&response))
     }
 
     pub async fn pull_runtime_work(
