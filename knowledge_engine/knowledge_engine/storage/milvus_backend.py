@@ -41,7 +41,10 @@ from knowledge_engine.embedding.contract import (
     is_positive_int,
     resolve_declared_dimension,
 )
-from knowledge_engine.embedding.errors import EmbeddingResponseFormatError
+from knowledge_engine.embedding.errors import (
+    EmbeddingDimensionMismatchError,
+    EmbeddingResponseFormatError,
+)
 from knowledge_engine.retrieval.filters import (
     filter_chunk_records,
     parse_metadata_filters,
@@ -574,14 +577,19 @@ class MilvusBackend(BaseStorageBackend):
             nodes, embed_model, check_running, chunk_metadata, **kwargs
         )
         if prepared:
-            dimension = self._resolve_write_dimension(
-                prepared,
-                embed_model,
-                self.get_index_name(chunk_metadata.knowledge_id, **kwargs),
+            dimension = resolve_declared_dimension(embed_model) or len(
+                prepared[0].get_embedding()
             )
-            snapshot = self._collection_snapshot(
-                self.get_index_name(chunk_metadata.knowledge_id, **kwargs)
-            )
+            for node in prepared:
+                actual = len(node.get_embedding())
+                if actual != dimension:
+                    raise EmbeddingDimensionMismatchError(
+                        model=embedding_model_name(embed_model),
+                        expected=dimension,
+                        actual=actual,
+                    )
+            collection_name = self.get_index_name(chunk_metadata.knowledge_id, **kwargs)
+            snapshot = self._collection_snapshot(collection_name)
             if snapshot.exists:
                 raise_on_dimension_mismatch(
                     stored_dim=snapshot.dimension,

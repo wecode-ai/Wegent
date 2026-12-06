@@ -118,45 +118,48 @@ class IndexJob:
         return _callback_outcome(response)
 
     async def finish(self, update: RemoteIndexUpdate) -> None:
-        deadline = asyncio.get_running_loop().time() + CALLBACK_RETRY_SECONDS
-        delay = 1
         try:
-            async with asyncio.timeout_at(deadline):
-                while True:
-                    try:
-                        outcome = await self.send(update)
-                        if (
-                            outcome == "document_not_found"
-                            and self.replacement_started
-                            and self.cleanup
-                        ):
-                            try:
-                                await self.cleanup()
-                            except Exception as error:
-                                logger.warning(
-                                    "Failed to clean index for deleted document %s: %s",
-                                    self.request.document_id,
-                                    type(error).__name__,
-                                )
-                            else:
-                                return
-                        else:
-                            return
-                    except httpx.HTTPError as error:
-                        if not _retryable_callback(error):
-                            logger.error(
-                                "Index callback rejected: document_id=%s",
-                                self.request.document_id,
-                            )
-                            return
-                    await asyncio.sleep(delay)
-                    delay = min(delay * 2, 15)
-        except TimeoutError:
+            await asyncio.wait_for(
+                self._deliver_result(update), timeout=CALLBACK_RETRY_SECONDS
+            )
+        except asyncio.TimeoutError:
             logger.error(
                 "Index callback or cleanup exhausted: document_id=%s generation=%s",
                 self.request.document_id,
                 update.generation,
             )
+
+    async def _deliver_result(self, update: RemoteIndexUpdate) -> None:
+        delay = 1
+        while True:
+            try:
+                outcome = await self.send(update)
+                if (
+                    outcome == "document_not_found"
+                    and self.replacement_started
+                    and self.cleanup
+                ):
+                    try:
+                        await self.cleanup()
+                    except Exception as error:
+                        logger.warning(
+                            "Failed to clean index for deleted document %s: %s",
+                            self.request.document_id,
+                            type(error).__name__,
+                        )
+                    else:
+                        return
+                else:
+                    return
+            except httpx.HTTPError as error:
+                if not _retryable_callback(error):
+                    logger.error(
+                        "Index callback rejected: document_id=%s",
+                        self.request.document_id,
+                    )
+                    return
+            await asyncio.sleep(delay)
+            delay = min(delay * 2, 15)
 
     async def run(self) -> None:
         heartbeat = asyncio.create_task(self.heartbeat())

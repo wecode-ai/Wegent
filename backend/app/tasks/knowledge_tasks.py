@@ -19,6 +19,7 @@ from random import randint
 from typing import Optional
 
 from redis.exceptions import RedisError
+from sqlalchemy import case
 
 from app.core.celery_app import celery_app
 from app.core.config import settings
@@ -293,7 +294,10 @@ def index_document_task(
                 )
             with SessionLocal() as state_db:
                 start_decision = mark_document_index_started(
-                    state_db, document_id, index_generation
+                    state_db,
+                    document_id,
+                    index_generation,
+                    submission_id=lease_token,
                 )
             if not start_decision.should_execute:
                 release_index_lease(document_id, index_generation, lease_token)
@@ -563,7 +567,11 @@ def scan_stale_index_tasks():
     Idempotency: mark_document_index_failed uses WHERE generation=N AND
     status IN (ACTIVE), so normally completed documents are unaffected.
     """
-    from app.models.knowledge import DocumentIndexStatus, KnowledgeDocument
+    from app.models.knowledge import (
+        INDEX_SUBMISSION_KEY,
+        DocumentIndexStatus,
+        KnowledgeDocument,
+    )
     from app.services.knowledge.index_lease import missing_index_leases
     from app.services.knowledge.index_state_machine import (
         _get_active_index_stale_reason_for,
@@ -577,6 +585,14 @@ def scan_stale_index_tasks():
                 KnowledgeDocument.index_generation,
                 KnowledgeDocument.index_status,
                 KnowledgeDocument.updated_at,
+                case(
+                    (
+                        KnowledgeDocument.index_status == DocumentIndexStatus.INDEXING,
+                        KnowledgeDocument.source_config[
+                            INDEX_SUBMISSION_KEY
+                        ].as_string(),
+                    )
+                ),
             )
             .filter(
                 KnowledgeDocument.index_status.in_(
@@ -592,8 +608,8 @@ def scan_stale_index_tasks():
         )
 
     indexing_attempts = [
-        (doc_id, generation)
-        for doc_id, generation, status, _ in active_docs
+        (doc_id, generation, submission_id)
+        for doc_id, generation, status, _, submission_id in active_docs
         if status == DocumentIndexStatus.INDEXING
     ]
     try:
@@ -607,9 +623,9 @@ def scan_stale_index_tasks():
 
     marked_count = 0
     with SessionLocal() as db:
-        for doc_id, generation, index_status, updated_at in active_docs:
+        for doc_id, generation, index_status, updated_at, submission_id in active_docs:
             expired_lease = index_status == DocumentIndexStatus.INDEXING
-            if expired_lease and (doc_id, generation) not in expired:
+            if expired_lease and (doc_id, generation, submission_id) not in expired:
                 continue
             stale_reason = (
                 "stale_indexing"
@@ -627,6 +643,7 @@ def scan_stale_index_tasks():
                     ),
                     require_stale=True,
                     expired_index_lease=expired_lease,
+                    expected_submission_id=submission_id,
                 )
                 if finalized:
                     marked_count += 1

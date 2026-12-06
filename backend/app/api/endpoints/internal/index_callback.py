@@ -19,6 +19,7 @@ from app.services.knowledge.index_state_machine import (
     lock_index_document,
     mark_document_index_failed,
     mark_document_index_succeeded,
+    read_index_heartbeat,
     update_running_index,
 )
 from app.services.knowledge.processing_errors import map_indexing_exception
@@ -36,7 +37,14 @@ def index_callback(
     document_id: int, update: RemoteIndexUpdate, db: Session = Depends(get_db)
 ) -> Response:
     if update.event in {"heartbeat", "check", "replace"}:
-        outcome = update_running_index(db, document_id, update.generation, update.event)
+        if update.event == "heartbeat":
+            outcome, submission_id = read_index_heartbeat(
+                db, document_id, update.generation
+            )
+        else:
+            outcome = update_running_index(
+                db, document_id, update.generation, update.event
+            )
         if outcome == "document_not_found":
             raise HTTPException(404, detail=outcome)
         if outcome != "active":
@@ -44,7 +52,9 @@ def index_callback(
         if update.event == "heartbeat":
             db.rollback()
             try:
-                renewed = renew_index_lease(document_id, update.generation)
+                renewed = renew_index_lease(
+                    document_id, update.generation, submission_id
+                )
             except RedisError as exc:
                 raise HTTPException(503, detail="index_lease_unavailable") from exc
             if not renewed:

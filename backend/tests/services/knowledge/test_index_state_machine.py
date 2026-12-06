@@ -1286,6 +1286,46 @@ def test_scanner_uses_index_lease_even_when_business_timestamp_changes(
     client.mget.assert_called_once_with([f"wegent:knowledge:index-lease:{doc.id}:3"])
 
 
+def test_scanner_cannot_apply_an_expired_lease_to_a_requeued_submission(
+    test_db, test_user, monkeypatch
+):
+    from contextlib import nullcontext
+
+    from app.services.knowledge import index_state_machine as states
+    from app.tasks.knowledge_tasks import scan_stale_index_tasks
+
+    kb = _create_knowledge_base(test_db, test_user)
+    doc = _create_document(
+        test_db,
+        test_user,
+        kb,
+        index_status=DocumentIndexStatus.QUEUED,
+        index_generation=3,
+    )
+    doc_id = doc.id
+    assert states.mark_document_index_started(
+        test_db, doc_id, 3, submission_id="original"
+    ).should_execute
+
+    def expired_lease(attempts):
+        assert attempts == [(doc_id, 3, "original")]
+        assert states.requeue_unaccepted_index(test_db, doc_id, 3)
+        assert states.mark_document_index_started(
+            test_db, doc_id, 3, submission_id="replacement"
+        ).should_execute
+        return set(attempts)
+
+    monkeypatch.setattr(
+        "app.services.knowledge.index_lease.missing_index_leases", expired_lease
+    )
+    monkeypatch.setattr(
+        "app.tasks.knowledge_tasks.SessionLocal", lambda: nullcontext(test_db)
+    )
+    assert scan_stale_index_tasks.run()["marked_count"] == 0
+    test_db.refresh(doc)
+    assert doc.index_status == DocumentIndexStatus.INDEXING
+
+
 @pytest.mark.parametrize("renewed", [False, True])
 def test_index_heartbeat_preserves_business_updated_at(
     test_db,
@@ -1296,6 +1336,7 @@ def test_index_heartbeat_preserves_business_updated_at(
     from fastapi import HTTPException
 
     from app.api.endpoints.internal.index_callback import index_callback
+    from app.models.knowledge import INDEX_SUBMISSION_KEY
     from shared.models.knowledge_runtime_protocol import RemoteIndexUpdate
 
     kb = _create_knowledge_base(test_db, test_user)
@@ -1307,6 +1348,7 @@ def test_index_heartbeat_preserves_business_updated_at(
         index_generation=3,
     )
     doc.updated_at = datetime(2025, 10, 1)
+    doc.source_config = {INDEX_SUBMISSION_KEY: "live-submission"}
     test_db.commit()
     client = MagicMock()
     client.expire.return_value = renewed
@@ -1323,7 +1365,7 @@ def test_index_heartbeat_preserves_business_updated_at(
             "inactive_attempt",
         )
     client.expire.assert_called_once_with(
-        f"wegent:knowledge:index-lease:{doc.id}:3",
+        f"wegent:knowledge:index-lease:{doc.id}:3:live-submission",
         settings.KNOWLEDGE_INDEX_STALE_INDEXING_SECONDS,
     )
     client.set.assert_not_called()

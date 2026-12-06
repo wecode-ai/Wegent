@@ -318,6 +318,9 @@ def test_runtime_backpressure_defers_same_generation_without_failing(
     test_db.commit()
     kwargs = _task_kwargs() | {"document_id": document.id}
     rejection = RemoteRagGatewayError(code, code=code, status_code=http_status)
+    from redis.exceptions import RedisError
+
+    lease_store.eval.side_effect = RedisError("lease cleanup unavailable")
     with (
         _task_request_context(retries=0),
         patch(
@@ -347,3 +350,5 @@ def test_runtime_backpressure_defers_same_generation_without_failing(
         test_db.refresh(document)
         assert document.index_status == DocumentIndexStatus.INDEXING
         assert document.index_generation == 5
+        keys = [call.args[0] for call in lease_store.set.call_args_list]
+        assert len(keys) == len(set(keys)) == 2

@@ -47,6 +47,27 @@ def _build_response(
 
 
 @pytest.mark.asyncio
+async def test_index_submission_does_not_accept_a_redirect_with_a_json_body(mocker):
+    mocker.patch(
+        "httpx.AsyncClient.post",
+        return_value=_build_response(
+            url="http://knowledge-runtime/internal/rag/index",
+            status_code=307,
+            json_body={"status": "accepted"},
+        ),
+    )
+    gateway = RemoteRagGateway(base_url="http://knowledge-runtime")
+    payload = PresignedUrlContentRef(
+        kind="presigned_url", url="https://example.invalid/doc.md"
+    )
+
+    with pytest.raises(RemoteRagGatewayError) as rejected:
+        await gateway._post_model("/internal/rag/index", payload, submit_index=True)
+
+    assert rejected.value.status_code == 307
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("caller_user_id,request_user_id", [(None, 3), (84, 84)])
 async def test_remote_gateway_index_document_posts_reference_mode_request(
     mocker,

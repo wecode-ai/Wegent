@@ -19,7 +19,12 @@ from app.services.context import context_service
 from app.services.knowledge.indexing import run_document_indexing
 from app.services.knowledge.knowledge_service import KnowledgeService
 from app.services.rag.remote_gateway import RemoteRagGatewayError
-from app.services.rag.runtime_specs import DirectInjectionBudget, QueryRuntimeSpec
+from app.services.rag.runtime_specs import (
+    DirectInjectionBudget,
+    IndexRuntimeSpec,
+    IndexSource,
+    QueryRuntimeSpec,
+)
 from shared.models import RemoteAuthorizedRetrievalResources
 
 COMMON_QUERY_RESULT = {
@@ -214,6 +219,16 @@ def test_run_document_indexing_executes_in_knowledge_runtime() -> None:
     db.query.return_value.filter.return_value.first.return_value = None
     kb_index_info = SimpleNamespace(index_owner_user_id=3, summary_enabled=False)
 
+    spec = IndexRuntimeSpec(
+        knowledge_base_id=1,
+        document_id=4,
+        index_owner_user_id=3,
+        retriever_name="retriever-1",
+        retriever_namespace="default",
+        embedding_model_name="embedding-1",
+        embedding_model_namespace="default",
+        source=IndexSource(source_type="attachment", attachment_id=2),
+    )
     with (
         patch(
             "app.services.knowledge.indexing.resolve_kb_index_info",
@@ -221,16 +236,7 @@ def test_run_document_indexing_executes_in_knowledge_runtime() -> None:
         ),
         patch(
             "app.services.knowledge.indexing.RagRuntimeResolver.build_index_runtime_spec",
-            return_value=MagicMock(),
-        ) as mock_build_runtime_spec,
-        patch(
-            "app.services.knowledge.indexing.RagRuntimeResolver.build_delete_runtime_spec",
-            return_value=MagicMock(),
-        ),
-        patch(
-            "app.services.rag.remote_gateway.RemoteRagGateway.delete_document_index",
-            new_callable=AsyncMock,
-            return_value={"status": "success", "deleted_chunks": 0},
+            return_value=spec,
         ),
         patch(
             "app.services.rag.remote_gateway.RemoteRagGateway.index_document",
@@ -250,11 +256,19 @@ def test_run_document_indexing_executes_in_knowledge_runtime() -> None:
             document_id=4,
             kb_index_info=kb_index_info,
             trigger_summary=False,
+            generation=7,
+            trigger="manual_reindex",
             db=db,
         )
 
     mock_selected_gateway.assert_awaited_once_with(
-        mock_build_runtime_spec.return_value.model_copy.return_value,
+        spec.model_copy(
+            update={
+                "generation": 7,
+                "trigger_summary": False,
+                "trigger": "manual_reindex",
+            }
+        ),
         db=None,
     )
     assert result == {"status": "accepted"}

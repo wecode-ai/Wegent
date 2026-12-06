@@ -135,7 +135,7 @@ class RemoteRagGateway:
             raise IndexSubmissionUnknown(
                 f"Unconfirmed index submission: {response.status_code}"
             )
-        if response.is_error:
+        if submit_index or response.is_error:
             self._raise_remote_error(response)
         return response.json()
 

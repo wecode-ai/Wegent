@@ -118,6 +118,7 @@ async def test_index_endpoint_accepts_before_execution_and_rejects_overload(
 
 @pytest.mark.asyncio
 async def test_deleted_document_callback_retries_compensation(monkeypatch):
+    monkeypatch.delattr(asyncio, "timeout_at", raising=False)
     jobs = IndexJobs(Settings())
     job = IndexJob(_index_request(), jobs)
     job.replacement_started = True

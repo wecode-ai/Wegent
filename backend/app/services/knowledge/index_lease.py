@@ -30,14 +30,15 @@ def _client() -> Redis:
     return client
 
 
-def _key(document_id: int, generation: int) -> str:
-    return f"wegent:knowledge:index-lease:{document_id}:{generation}"
+def _key(document_id: int, generation: int, submission_id: str | None) -> str:
+    prefix = f"wegent:knowledge:index-lease:{document_id}:{generation}"
+    return f"{prefix}:{submission_id}" if submission_id else prefix
 
 
 def start_index_lease(document_id: int, generation: int) -> str:
     token = uuid4().hex
     if not _client().set(
-        _key(document_id, generation),
+        _key(document_id, generation, token),
         token,
         ex=settings.KNOWLEDGE_INDEX_STALE_INDEXING_SECONDS,
         nx=True,
@@ -46,11 +47,13 @@ def start_index_lease(document_id: int, generation: int) -> str:
     return token
 
 
-def renew_index_lease(document_id: int, generation: int) -> bool:
+def renew_index_lease(
+    document_id: int, generation: int, submission_id: str | None
+) -> bool:
     # EXPIRE updates only a live key. A late heartbeat cannot recreate it.
     return bool(
         _client().expire(
-            _key(document_id, generation),
+            _key(document_id, generation, submission_id),
             settings.KNOWLEDGE_INDEX_STALE_INDEXING_SECONDS,
         )
     )
@@ -58,7 +61,7 @@ def renew_index_lease(document_id: int, generation: int) -> bool:
 
 def release_index_lease(document_id: int, generation: int, token: str) -> None:
     try:
-        _client().eval(_DELETE_OWNED, 1, _key(document_id, generation), token)
+        _client().eval(_DELETE_OWNED, 1, _key(document_id, generation, token), token)
     except RedisError:
         logger.warning(
             "Could not release index lease: document_id=%s generation=%s",
@@ -67,7 +70,9 @@ def release_index_lease(document_id: int, generation: int, token: str) -> None:
         )
 
 
-def missing_index_leases(attempts: list[tuple[int, int]]) -> set[tuple[int, int]]:
+def missing_index_leases(
+    attempts: list[tuple[int, int, str | None]],
+) -> set[tuple[int, int, str | None]]:
     if not attempts:
         return set()
     client = _client()

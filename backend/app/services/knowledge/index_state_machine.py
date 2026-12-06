@@ -23,7 +23,12 @@ from sqlalchemy.orm import Session, defer, load_only
 
 from app.core.config import settings
 from app.db.timezone import database_datetime_now
-from app.models.knowledge import DocumentIndexStatus, DocumentStatus, KnowledgeDocument
+from app.models.knowledge import (
+    INDEX_SUBMISSION_KEY,
+    DocumentIndexStatus,
+    DocumentStatus,
+    KnowledgeDocument,
+)
 from app.schemas.knowledge import DocumentProcessingError, DocumentProcessingStage
 from app.services.knowledge.external_refresh_snapshot import (
     advance_external_refresh_snapshot,
@@ -64,15 +69,15 @@ def update_running_index(
     db: Session, document_id: int, generation: int, event: str
 ) -> str:
     """Check the active Runtime attempt and lock the row only for updates."""
-    columns = [
-        KnowledgeDocument.index_generation,
-        KnowledgeDocument.index_status,
-    ]
-    if event != "heartbeat":
-        columns.append(KnowledgeDocument.source_config)
     query = (
         db.query(KnowledgeDocument)
-        .options(load_only(*columns))
+        .options(
+            load_only(
+                KnowledgeDocument.index_generation,
+                KnowledgeDocument.index_status,
+                KnowledgeDocument.source_config,
+            )
+        )
         .filter(KnowledgeDocument.id == document_id)
     )
     if event == "replace":
@@ -96,6 +101,31 @@ def update_running_index(
     if event == "replace":
         db.commit()
     return "active"
+
+
+def read_index_heartbeat(
+    db: Session, document_id: int, generation: int
+) -> tuple[str, str | None]:
+    """Read the active submission without locking the document or loading its body."""
+    attempt = (
+        db.query(
+            KnowledgeDocument.index_status,
+            KnowledgeDocument.index_generation,
+            KnowledgeDocument.source_config[INDEX_SUBMISSION_KEY]
+            .as_string()
+            .label("submission_id"),
+        )
+        .filter_by(id=document_id)
+        .first()
+    )
+    if attempt is None:
+        return "document_not_found", None
+    if (
+        attempt.index_status != DocumentIndexStatus.INDEXING
+        or attempt.index_generation != generation
+    ):
+        return "inactive_attempt", None
+    return "active", attempt.submission_id
 
 
 def conversion_complete_statuses() -> list[DocumentIndexStatus]:
@@ -390,7 +420,7 @@ def mark_document_index_enqueue_failed(
 @trace_sync(
     span_name="knowledge.mark_document_index_started",
     tracer_name="knowledge.state_machine",
-    extract_attributes=lambda db, document_id, generation: {
+    extract_attributes=lambda db, document_id, generation, **_: {
         "knowledge.document_id": document_id,
         "knowledge.index_generation": generation,
     },
@@ -399,12 +429,15 @@ def mark_document_index_started(
     db: Session,
     document_id: int,
     generation: int,
+    *,
+    submission_id: str | None = None,
 ) -> IndexExecutionDecision:
     """Transition a queued generation into indexing state."""
     document = (
         db.query(KnowledgeDocument)
         .filter(KnowledgeDocument.id == document_id)
         .with_for_update()
+        .populate_existing()
         .first()
     )
     current_status = (
@@ -424,6 +457,11 @@ def mark_document_index_started(
         )
         return IndexExecutionDecision(False, decision.reason)
 
+    if submission_id is not None:
+        document.source_config = {
+            **(document.source_config or {}),
+            INDEX_SUBMISSION_KEY: submission_id,
+        }
     document.index_status = DocumentIndexStatus(decision.next_status)
     db.commit()
     _record_transition(
@@ -695,6 +733,7 @@ def mark_document_index_failed(
     preserve_active_sync_index: bool = False,
     require_stale: bool = False,
     expired_index_lease: bool = False,
+    expected_submission_id: str | None = None,
     locked_document: KnowledgeDocument | None = None,
 ) -> bool:
     """Persist a failed processing result for the active generation.
@@ -718,7 +757,11 @@ def mark_document_index_failed(
         return False
     # A scanner's snapshot may expire before a worker advances this attempt.
     # Recheck the current timeout while holding the existing document row lock.
-    if expired_index_lease and document.index_status != DocumentIndexStatus.INDEXING:
+    if expired_index_lease and (
+        document.index_status != DocumentIndexStatus.INDEXING
+        or (document.source_config or {}).get(INDEX_SUBMISSION_KEY)
+        != expected_submission_id
+    ):
         db.rollback()
         return False
     if (
