@@ -88,6 +88,9 @@ def verify(engine, url):
             db.exec_driver_sql(
                 "CREATE TABLE loop_item_executions ("
                 "id BIGINT NOT NULL PRIMARY KEY,"
+                "loop_item_id VARCHAR(64) NOT NULL,"
+                "cloud_project_id VARCHAR(64) NOT NULL,"
+                "lease_expires_at DATETIME NOT NULL,"
                 "status VARCHAR(24) NOT NULL,"
                 "execution_environment VARCHAR(16) NOT NULL)"
             )
@@ -100,6 +103,14 @@ def verify(engine, url):
                 "sort_order INTEGER NOT NULL DEFAULT 0,"
                 "user_id INTEGER,"
                 "loop_item_id VARCHAR(64))"
+            )
+            db.exec_driver_sql(
+                "CREATE TABLE wework_notifications ("
+                "id VARCHAR(36) NOT NULL PRIMARY KEY,"
+                "user_id INTEGER NOT NULL,"
+                "kind VARCHAR(64) NOT NULL,"
+                "is_read BOOL NOT NULL,"
+                "created_at DATETIME NOT NULL)"
             )
         command.stamp(config, "f3a7c9e1b2d4")
         tables = set(inspect(engine).get_table_names())

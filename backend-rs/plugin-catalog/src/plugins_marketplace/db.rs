@@ -401,22 +401,38 @@ impl UserRepository {
             .await
     }
 
-    /// Load published marketplace plugins in source listing order.
-    pub async fn list_published_plugins<M>(mysql: &M) -> MysqlResult<Vec<PluginRow>>
+    /// Use the discovery and listing indexes to narrow the initial catalog read.
+    pub async fn list_published_plugins<M>(
+        mysql: &M,
+        public_only: bool,
+        listing_type: Option<&str>,
+    ) -> MysqlResult<Vec<PluginRow>>
     where
         M: Mysql,
     {
-        mysql
-            .fetch_all(
-                format!(
-                    "SELECT {PLUGIN_COLUMNS} FROM plugins WHERE plugins.status = 'published' \
-                     AND plugins.latest_release_id != 0 AND plugins.visibility IN ('personal', \
-                     'workspace', 'public') ORDER BY plugins.featured_rank = 0, \
-                     plugins.featured_rank DESC, plugins.id DESC"
-                ),
-                (),
-            )
-            .await
+        let visibility = if public_only {
+            "plugins.visibility = 'public'"
+        } else {
+            "plugins.visibility IN ('personal', 'workspace', 'public')"
+        };
+        let order =
+            "ORDER BY plugins.featured_rank = 0, plugins.featured_rank DESC, plugins.id DESC";
+        let sql = format!(
+            "SELECT {PLUGIN_COLUMNS} FROM plugins WHERE plugins.status = 'published' \
+             AND plugins.latest_release_id != 0 AND {visibility}"
+        );
+        if let Some(listing_type) = listing_type {
+            // The indexed comparison narrows candidates; the binary predicate
+            // preserves the API's case-sensitive, exact comparison.
+            mysql
+                .fetch_all(
+                    format!("{sql} AND plugins.listing_type = ? AND BINARY plugins.listing_type = BINARY ? {order}"),
+                    (listing_type, listing_type),
+                )
+                .await
+        } else {
+            mysql.fetch_all(format!("{sql} {order}"), ()).await
+        }
     }
 
     /// Load ready, scan-passed releases for the given release IDs.

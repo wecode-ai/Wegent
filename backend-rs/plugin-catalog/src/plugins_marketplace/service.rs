@@ -423,14 +423,29 @@ where
     let external_entity_types: HashSet<String> =
         resolvers.external_types().map(ToOwned::to_owned).collect();
 
-    let rows = UserRepository::list_published_plugins(mysql).await?;
-
     let normalized_query = query
         .q
         .as_deref()
         .map(str::trim)
         .unwrap_or("")
         .to_ascii_lowercase();
+
+    let mut rows = UserRepository::list_published_plugins(
+        mysql,
+        user_id.is_none(),
+        query.listing_type.as_deref(),
+    )
+    .await?;
+    rows.retain(|plugin| {
+        query
+            .source
+            .as_deref()
+            .is_none_or(|source| matches_source(plugin, source))
+            && (normalized_query.is_empty() || search_text(plugin).contains(&normalized_query))
+    });
+    if rows.is_empty() {
+        return Ok(MarketplaceListResponse { items: Vec::new() });
+    }
 
     let installed_by_plugin_id: HashMap<i64, InstalledSelection> = match user_id {
         Some(user_id) => {
@@ -471,8 +486,9 @@ where
     // plugin.owner_user_id}` — a set, so each owner binds once. Keep the
     // first-seen row order; Replay compares IN lists without value order.
     let mut owner_ids: Vec<i64> = Vec::new();
+    let mut seen_owners = HashSet::new();
     for owner_id in rows.iter().map(|plugin| plugin.owner_user_id) {
-        if owner_id != 0 && !owner_ids.contains(&owner_id) {
+        if owner_id != 0 && seen_owners.insert(owner_id) {
             owner_ids.push(owner_id);
         }
     }
@@ -492,6 +508,7 @@ where
             // strings, so each namespace id binds once. Keep first-seen
             // order; Replay compares IN lists without value order.
             let mut granted_namespace_ids: Vec<i64> = Vec::new();
+            let mut seen_namespaces = HashSet::new();
             for grant in grants_by_plugin_id.values().flatten() {
                 if grant.entity_type != "namespace"
                     || grant.entity_id.is_empty()
@@ -500,7 +517,7 @@ where
                     continue;
                 }
                 if let Ok(namespace_id) = grant.entity_id.parse()
-                    && !granted_namespace_ids.contains(&namespace_id)
+                    && seen_namespaces.insert(namespace_id)
                 {
                     granted_namespace_ids.push(namespace_id);
                 }
@@ -565,19 +582,6 @@ where
             .map(Vec::as_slice)
             .unwrap_or_default();
         if !can_access_plugin(plugin, user_id, grants, access_context.as_ref()) {
-            continue;
-        }
-        if let Some(listing_type) = query.listing_type.as_deref()
-            && plugin.listing_type != listing_type
-        {
-            continue;
-        }
-        if let Some(source) = query.source.as_deref()
-            && !matches_source(plugin, source)
-        {
-            continue;
-        }
-        if !normalized_query.is_empty() && !search_text(plugin).contains(&normalized_query) {
             continue;
         }
         let Some(release) = releases_by_id.get(&plugin.latest_release_id) else {
