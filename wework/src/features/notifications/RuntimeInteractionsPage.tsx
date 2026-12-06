@@ -138,6 +138,66 @@ const PendingWorkListRow = memo(function PendingWorkListRow({
   )
 })
 
+const PendingWorkGroups = memo(function PendingWorkGroups({
+  groups,
+  history,
+  selectedId,
+  dismissLabel,
+  dismissing,
+  busy,
+  onSelect,
+  onDismiss,
+}: {
+  groups: { source: PendingWorkRow['source']; entries: PendingWorkRow[] }[]
+  history: boolean
+  selectedId?: string
+  dismissLabel: string
+  dismissing: boolean
+  busy: ReadonlySet<string>
+  onSelect: (id: string) => void
+  onDismiss: (id: string) => void
+}) {
+  const { t } = useTranslation('common')
+  return (
+    <>
+      {groups.map(({ source, entries }) => {
+        if (!entries.length) return null
+        return (
+          <div
+            role="group"
+            key={source}
+            data-testid={`interaction-source-group-${source}`}
+            aria-label={t(`interactions.sources.${source}`)}
+          >
+            <h2 className="flex items-center gap-2 px-2.5 pb-1 pt-3 text-xs font-medium text-text-secondary">
+              {t(`interactions.sources.${source}`)}
+              <span data-testid={`interaction-source-count-${source}`}>{entries.length}</span>
+            </h2>
+            {entries.map(entry => (
+              <PendingWorkListRow
+                key={entry.id}
+                id={entry.id}
+                source={entry.source}
+                timestamp={entry.timestamp}
+                title={entry.title}
+                question={entry.question}
+                waitingSince={entry.waitingSince}
+                projectItem={entry.projectItem}
+                history={history}
+                selected={selectedId === entry.id}
+                dismissLabel={dismissLabel}
+                dismissDisabled={dismissing || busy.has(entry.id)}
+                onSelect={onSelect}
+                onDismiss={onDismiss}
+              />
+            ))}
+          </div>
+        )
+      })}
+    </>
+  )
+})
+
 export function RuntimeInteractionsPage({
   selectedId,
   active = true,
@@ -439,40 +499,16 @@ export function RuntimeInteractionsPage({
                 {t('interactions.dismiss_failed')}
               </p>
             )}
-            {rowGroups.map(({ source, entries }) => {
-              if (!entries.length) return null
-              return (
-                <div
-                  role="group"
-                  key={source}
-                  data-testid={`interaction-source-group-${source}`}
-                  aria-label={t(`interactions.sources.${source}`)}
-                >
-                  <h2 className="flex items-center gap-2 px-2.5 pb-1 pt-3 text-xs font-medium text-text-secondary">
-                    {t(`interactions.sources.${source}`)}
-                    <span data-testid={`interaction-source-count-${source}`}>{entries.length}</span>
-                  </h2>
-                  {entries.map(entry => (
-                    <PendingWorkListRow
-                      key={entry.id}
-                      id={entry.id}
-                      source={entry.source}
-                      timestamp={entry.timestamp}
-                      title={entry.title}
-                      question={entry.question}
-                      waitingSince={entry.waitingSince}
-                      projectItem={entry.projectItem}
-                      history={history}
-                      selected={row?.id === entry.id}
-                      dismissLabel={dismissLabel}
-                      dismissDisabled={dismissing || interactions.busy.has(entry.id)}
-                      onSelect={selectRow}
-                      onDismiss={dismissRow}
-                    />
-                  ))}
-                </div>
-              )
-            })}
+            <PendingWorkGroups
+              groups={rowGroups}
+              history={history}
+              selectedId={row?.id}
+              dismissLabel={dismissLabel}
+              dismissing={dismissing}
+              busy={interactions.busy}
+              onSelect={selectRow}
+              onDismiss={dismissRow}
+            />
             {!rows.length && (history || !projectRows.length) && (
               <p
                 data-testid={loading ? 'interactions-loading' : 'interactions-empty'}

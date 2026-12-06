@@ -74,39 +74,29 @@ export function collectRuntimeTaskReminderItems(
   if (!runtimeWork) return []
 
   const items: RuntimeTaskReminderItem[] = []
-  for (const projectWork of runtimeWork.projects) {
-    for (const workspace of projectWork.deviceWorkspaces) {
-      for (const task of workspace.tasks) {
-        const address = getRuntimeTaskAddress(workspace, task)
-        items.push({
-          key: getRuntimeTaskReminderKey(address),
-          address,
-          task,
-          workspace,
-          projectName: projectWork.project.name || getRuntimeTaskWorkspaceTitle(workspace),
-        })
-      }
-    }
-  }
-  for (const workspace of runtimeWork.chats) {
+  const seen = new Set<string>()
+  function append(workspace: RuntimeDeviceWorkspace, label: string | null | undefined) {
     for (const task of workspace.tasks) {
       const address = getRuntimeTaskAddress(workspace, task)
+      const key = getRuntimeTaskReminderKey(address)
+      if (seen.has(key)) continue
+      seen.add(key)
       items.push({
-        key: getRuntimeTaskReminderKey(address),
+        key,
         address,
         task,
         workspace,
-        projectName: workspace.label || getRuntimeTaskWorkspaceTitle(workspace),
+        projectName: label || getRuntimeTaskWorkspaceTitle(workspace),
       })
     }
   }
-
-  const seen = new Set<string>()
-  return items.filter(item => {
-    if (seen.has(item.key)) return false
-    seen.add(item.key)
-    return true
-  })
+  for (const projectWork of runtimeWork.projects) {
+    for (const workspace of projectWork.deviceWorkspaces) {
+      append(workspace, projectWork.project.name)
+    }
+  }
+  for (const workspace of runtimeWork.chats) append(workspace, workspace.label)
+  return items
 }
 
 export function useRuntimeTaskReminders({
