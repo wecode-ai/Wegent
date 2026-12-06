@@ -114,7 +114,7 @@ iPhone 和 Android 的主页、搜索、设备筛选与会话入口见 [Wework �
 | 添加附件、选择 Skill / 插件     | 任务输入区 → + 或能力选择入口                                                              | 见[与 AI 协作](./tasks.md)和[插件与 Skills](./plugins-and-skills.md)                                                                                                                                                                                            |
 | 预览和编辑图片 | 桌面任务输入区或对话 → 图片缩略图 | 见[图片预览](./tasks.md#image-preview)。 |
 | 切换只读、工作区、完整访问权限  | 输入框左侧工具区 → 快捷短语右边的权限图标                                                  | 完整访问下可选择[高危命令的处理方式](./settings.md#command-approval) |
-| 查看文件 / 编辑文件             | 右侧工作区 → 文件                                                                          | 先打开工作区；可写文本自动保存，见[代码工作台](./workbench.md)                                                                                                                                                                                                  |
+| 查看文件 / 编辑文件             | 右侧工作区 → 文件                                                                                                                | 见[文件树、路径菜单和 IDE](./workbench.md#file-tree-path-menu-and-ide)                                                                                                                                                                                          |
 | 重试 DOCX 预览                  | 右侧工作区 → 文件 → DOCX 预览错误 → 重试                                                   | 仅准备失败时显示，见[工作区文件预览](./developer-guide/wework-file-preview.md#docx-preview-retry)                                                                                                                                                               |
 | 查看 Diff / 审核代码            | 助手回复下方的文件变更 → 审核                                                              | 支持 Git 的任务；在执行设备读取变更                                                                                                                                                                                                                             |
 | 打开网页 / 预览网页             | 右侧工作区 → 新标签页菜单 → 浏览器                                                         | 不是外部 Chrome，见[内置浏览器](./browser.md)                                                                                                                                                                                                                   |
@@ -270,6 +270,6 @@ Issue → 附件 → 图片缩略图，打开后可用左右箭头切换多张�
 
 关联已有任务：**协作 → Issue 详情 → 关联任务 → 关联已有任务**，参见[项目与 Issue](./projects.md)。
 
-从评论创建子事项：**协作 → Issue 详情 → 主评论底部操作栏 → 回复旁的创建子事项**。线程内回复保留独立入口，显示条件与步骤见[从评论创建子事项](./projects.md#comment-child-issues)。
+从评论创建子事项：**协作 → Issue 详情 → 主评论底部操作栏 → 回复旁的创建子事项**。线程内回复保留独立入口。助理回复下方可点击 **复制**，复制原始 Markdown 供其他任务、会话或 AI Agent 使用。显示条件与步骤见[从评论创建子事项](./projects.md#comment-child-issues)。
 
 从任务输入区上方点击 **分享为事项**，或在会话中选中文本后点击 **分享给他人**。点击附件行左侧的 **添加附件** 或 **+** 上传文件，用两侧箭头浏览附件，或从底部操作栏左侧打开 **更多设置**。详见[会话分享](./tasks.md#share-conversation-as-issue)。

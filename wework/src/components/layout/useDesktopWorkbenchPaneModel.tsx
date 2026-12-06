@@ -871,6 +871,7 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
     ...harnessActions,
     ...browserActions,
     ...fileActions,
+    retargetFileTab: panelState.retargetFileTab,
     workbenchVisible: props.workbenchVisible,
     sidebarCollapsed: props.sidebarCollapsed,
     sidebarResizing: props.sidebarResizing ?? false,

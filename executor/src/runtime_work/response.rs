@@ -9,6 +9,8 @@ use std::{
     sync::{Arc, Mutex, OnceLock, Weak},
 };
 
+mod connection_subscriptions;
+pub(crate) use connection_subscriptions::task_connection_subscriptions;
 mod task_workspace;
 mod workspaces;
 pub(crate) use workspaces::{workspace_response, workspace_response_with_events};
@@ -104,11 +106,11 @@ pub(crate) struct TaskListEventHistory {
 }
 
 impl TaskListEventHistory {
-    fn project(&self, history: &Value) -> Self {
+    fn project(&self, subscriptions: &[Value]) -> Self {
         // Only an in-flight response or a bounded wire cache owns the copy.
         let mut shared = self.shared.get_or_init(Default::default).lock().unwrap();
         let projected = shared.upgrade().unwrap_or_else(|| {
-            let value = Arc::new(history.clone());
+            let value = Arc::new(Value::Array(task_connection_subscriptions(subscriptions)));
             *shared = Arc::downgrade(&value);
             value
         });
@@ -518,7 +520,8 @@ impl RuntimeTaskLink {
         let events = if share_connection_events {
             self.runtime_handle
                 .get(CONNECTION_EVENT_SUBSCRIPTIONS)
-                .map(|value| self.task_list_connection_events.project(value))
+                .and_then(Value::as_array)
+                .map(|subscriptions| self.task_list_connection_events.project(subscriptions))
         } else {
             None
         };
@@ -973,7 +976,7 @@ fn local_task_json_with_location(
         .get("queuePosition")
         .and_then(Value::as_u64);
     let permissions = super::stand_in_task_permissions::task_permissions(&link);
-    let fields = runtime_handle_list_summary_fields(&link.runtime_handle);
+    let fields = runtime_handle_list_summary_fields(&link.runtime_handle, true);
     let mut runtime_handle = match std::mem::take(&mut link.runtime_handle) {
         Value::Object(handle) => handle,
         _ => Map::new(),
@@ -1238,18 +1241,14 @@ fn project_runtime_handle_list(
         .map(|object| {
             object
                 .iter()
-                .filter(|(key, _)| {
-                    !runtime_handle_list_payload_key(key)
-                        && (!share_connection_events
-                            || key.as_str() != CONNECTION_EVENT_SUBSCRIPTIONS)
-                })
+                .filter(|(key, _)| !runtime_handle_list_payload_key(key))
                 .map(|(key, value)| (key.clone(), value.clone()))
                 .collect()
         })
         .unwrap_or_default();
     apply_runtime_handle_list_summary_fields(
         &mut summary,
-        runtime_handle_list_summary_fields(runtime_handle),
+        runtime_handle_list_summary_fields(runtime_handle, !share_connection_events),
     );
     summary
 }
@@ -1259,8 +1258,20 @@ struct RuntimeHandleListSummaryFields {
     replace_user_source: bool,
 }
 
-fn runtime_handle_list_summary_fields(runtime_handle: &Value) -> RuntimeHandleListSummaryFields {
+fn runtime_handle_list_summary_fields(
+    runtime_handle: &Value,
+    include_connection_events: bool,
+) -> RuntimeHandleListSummaryFields {
     let mut fields = Map::new();
+    if let Some(subscriptions) = runtime_handle[CONNECTION_EVENT_SUBSCRIPTIONS]
+        .as_array()
+        .filter(|_| include_connection_events)
+    {
+        fields.insert(
+            CONNECTION_EVENT_SUBSCRIPTIONS.into(),
+            Value::Array(task_connection_subscriptions(subscriptions)),
+        );
+    }
     let presentations = runtime_handle["userMessagePresentations"].as_array();
     if let Some(state) = runtime_handle.get("personalPipeline") {
         let count = state["members"]
@@ -1321,6 +1332,7 @@ fn runtime_handle_list_payload_key(key: &str) -> bool {
         key,
         "message"
             | "cloudTranscript"
+            | CONNECTION_EVENT_SUBSCRIPTIONS
             | "collaborationMemberRuntimeProfiles"
             | "personalPipeline"
             | "messages"
