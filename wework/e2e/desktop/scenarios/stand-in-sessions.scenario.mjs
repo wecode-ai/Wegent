@@ -45,8 +45,6 @@ const AFTER_DELETE = 'STAND_IN_FRESH_CONVERSATION_AFTER_DELETE'
 const AFTER_DELETE_RESULT = '已在删除后的独立对话中开始工作。'
 const OLD_SKILL_SAMPLE = 'Fixture documentation revision before upgrade.'
 const SKILL_REVISION_FILE = '.wework-runtime-skill-sha256'
-// An idle-only sync may wait through the renderer's 30-second retry backoff.
-const BUNDLED_RUNTIME_READY_TIMEOUT_MS = 35_000
 
 function isAutomaticHistoryRecall(item) {
   // Codex serializes the separate additionalContext result as a user message.
@@ -125,15 +123,14 @@ export function createDesktopScenario({
     const result = await storyUntil(
       async () => JSON.parse(await control.command('getBundledPluginUpdates', 'body')),
       value => value.states?.['wework-runtime']?.status === 'ready',
-      BUNDLED_RUNTIME_READY_TIMEOUT_MS,
+      uiTimeoutMs,
       'The default runtime plugin must be ready'
     )
     assert.ok(result.marketplace?.path)
     return result.marketplace.path
   }
 
-  async function installLegacyRuntimeFixture(control) {
-    const marketplace = await bundledRuntime(control)
+  async function installLegacyRuntimeFixture(control, marketplace) {
     const source = join(marketplace, 'plugins', 'wework-runtime')
     installedSkillRevision = (await readFile(join(source, SKILL_REVISION_FILE), 'utf8')).trim()
     assert.match(installedSkillRevision, /^[a-f0-9]{64}$/)
@@ -352,6 +349,8 @@ export function createDesktopScenario({
       return true
     },
     async verify(control) {
+      // Let the idle-only plugin sync finish before the conversation starts native turns.
+      const marketplace = await bundledRuntime(control)
       await ensureExperimentalFeaturesEnabled(control)
       await control.command('click', '[data-testid="workspace-tab-select-fixed-board"]')
       await control.command('click', '[data-testid="workspace-tab-select-fixed-task"]')
@@ -644,11 +643,11 @@ export function createDesktopScenario({
       })
       assert.equal(resultDelivered, true)
       assert.equal((await settled(control)).threadId, current.threadId)
-      await installLegacyRuntimeFixture(control)
+      await installLegacyRuntimeFixture(control, marketplace)
       await readRuntimeSkillInConversation(control, editor, 'before', current.threadId)
       await restartDesktopApp()
-      await openStoryPrimary(control)
       await bundledRuntime(control)
+      await openStoryPrimary(control)
       await readRuntimeSkillInConversation(control, editor, 'after', current.threadId)
       // The skill checks add turns, so navigate to the now-virtualized follow-up.
       const previews = `${CHAT} [data-testid="message-turn-navigation-preview"]`
