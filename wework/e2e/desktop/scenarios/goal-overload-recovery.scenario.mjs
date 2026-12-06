@@ -113,7 +113,6 @@ export function createDesktopScenario(options) {
       }
       await scenario.verifyGoalOverload(control, {
         request: rpc,
-        executorLogPath: join(options.resultDir, 'executor.log'),
         async prepareConversation(action) {
           await control.command('click', '[data-testid="new-chat-button"]')
           const workspace = join(options.workspacePath, `goal-overload-${action}`)
@@ -128,7 +127,6 @@ export function createDesktopScenario(options) {
       control,
       { request, prepareConversation, executorLogPath, verifyTaskOwner }
     ) {
-      const logOffset = (await readFile(executorLogPath, 'utf8')).length
       active = true
       const rpc = async (method, params) => {
         const result = await request(method, params)
@@ -234,9 +232,16 @@ export function createDesktopScenario(options) {
             await control.command('reloadMainWindow', 'body')
             await control.awaitReadyAfter(readyCount)
             await control.command('waitFor', ACTIVE_WORKBENCH_SELECTOR, { text: RECOVERED })
-            const log = (await readFile(executorLogPath, 'utf8')).slice(logOffset)
-            assert.ok(log.includes('codex overloaded turn recovery'))
-            assertOverloadRetryTiming(log)
+            const log = await readFile(
+              executorLogPath ?? join(options.resultDir, 'executor.log'),
+              'utf8'
+            )
+            const threadLog = log
+              .split('\n')
+              .filter(line => line.includes(` thread_id=${before.threadId} `))
+              .join('\n')
+            assert.ok(threadLog.includes('codex overloaded turn recovery'))
+            assertOverloadRetryTiming(threadLog)
             assert.equal((await rpc('runtime.tasks.goal.get', { address })).goal.status, 'complete')
           }
           await rpc('runtime.tasks.goal.clear', { address })
