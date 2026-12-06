@@ -348,7 +348,7 @@ impl RuntimeWorkRpcHandler {
                 // A direct owner's generic task retains its existing read-only
                 // history when its dispatch uses the role ledger.
                 let admitted = self
-                    .local_owner_task_request(store, &actor, identity.user)?
+                    .local_owner_history_task_request(store, &actor, identity.user)?
                     .is_some_and(|row| {
                         self.role_attempt_is_admitted(
                             &actor,
@@ -1112,6 +1112,70 @@ mod tests {
         for (id, expected) in [("ordinary", true), ("specialist", false)] {
             let row = rows.iter().find(|row| row["taskId"] == id).unwrap();
             assert_eq!(row["canContinue"], expected);
+        }
+    }
+
+    #[tokio::test]
+    async fn local_owner_worker_history_requires_an_exact_direct_primary_request() {
+        let (_root, handler, mut identity) = fixture();
+        let store = LocalTaskStore::open(handler.task_store_path.as_ref()).unwrap();
+        store.materialize_implicit_primary(0, "mac").unwrap();
+        handler.upsert_local_task(link(
+            "local-primary",
+            0,
+            json!({"type":"stand_in_identity","userId":0,"deviceId":"mac","standInId":"@primary"}),
+        ));
+        handler.upsert_local_task(link(
+            "local-issue",
+            0,
+            json!({"type":"issue_dispatch","userId":0,"deviceId":"mac","standInId":"@primary"}),
+        ));
+        identity.user = 0;
+        identity.role = Some("@primary".into());
+        identity.readonly_worker = true;
+        for (task, parent, saved, attempt, expected) in [
+            ("local-owner-child", "local-primary", true, 0, true),
+            ("unrecorded-child", "local-primary", false, 0, false),
+            ("newer-child-attempt", "local-primary", true, 1, false),
+            ("legacy-issue-child", "local-issue", true, 0, false),
+        ] {
+            let branch = json!({"root":task,"ancestors":[parent],"roles":["@owner","@primary"],"rootDevice":"mac"});
+            let mut child = link(
+                task,
+                0,
+                json!({"type":"stand_in_task","userId":0,"deviceId":"mac","standInId":"@primary",
+                    "sourceTaskId":parent,"roleDelegation":branch}),
+            );
+            child.runtime_handle["executionRequest"]["standInDelegation"] = json!({
+                "sourceTaskId":parent,"userId":0,"attempt":attempt,"roleDelegation":branch
+            });
+            if saved {
+                store
+                    .reserve_stand_in_role_request(
+                        task,
+                        0,
+                        task,
+                        &json!({
+                            "sourceTaskId":parent,"roleId":"@primary","sourceDevice":"mac",
+                            "targetDevice":"mac","roleDelegation":branch,"readSources":[]
+                        }),
+                        16,
+                    )
+                    .unwrap();
+            }
+            handler.upsert_local_task(child);
+            identity.task_id = task.into();
+            let page = handler
+                .read_stand_in_conversations(&identity, "list_tasks", &json!({}))
+                .await
+                .unwrap();
+            let items = page["items"].as_array().unwrap();
+            assert_eq!(
+                items.iter().any(|row| row["taskId"] == "local-primary"),
+                expected,
+                "{task}"
+            );
+            assert!(items.iter().all(|row| row["canContinue"] == false));
         }
     }
 

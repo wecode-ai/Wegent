@@ -1419,7 +1419,9 @@ mod operation_tests {
             settings["processing"]["mode"] = json!("immediate");
             store.save_personal_stand_in(7, "mac", settings).unwrap();
             drop(guard);
-            assert_eq!(mutation.await.unwrap_err().code, "permission_denied");
+            let error = mutation.await.unwrap_err();
+            assert_eq!(error.code, "permission_denied");
+            assert_eq!(error.message, "Background batch was revoked");
         }
         assert_eq!(handler.local_task_links(true).len(), 1);
     }
