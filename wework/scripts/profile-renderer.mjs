@@ -1150,7 +1150,8 @@ export function createDesktopScenario({
         return result.value
       }
       const mark = phase =>
-        (capture || (enforceBudgets && phase.startsWith('idle-'))) &&
+        (capture ||
+          (enforceBudgets && (phase.startsWith('idle-') || phase.startsWith('single-task-')))) &&
         evaluate(`{
           performance.mark(${JSON.stringify(`wework-profile:${phase}`)});
           globalThis[Symbol.for('wework:component-render-diagnostics')]?.phase(${JSON.stringify(phase)});

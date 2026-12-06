@@ -135,7 +135,17 @@ test.each(
           failed = true
           return { data: 'x'.repeat(32 * 1024 * 1024 + 1), eof: true }
         }
-        return { data: JSON.stringify({ traceEvents: [] }), eof: true }
+        return {
+          data: JSON.stringify({
+            traceEvents: [
+              { pid: 10, tid: 2, ph: 'M', name: 'thread_name', args: { name: 'CrRendererMain' } },
+              { pid: 10, tid: 2, ph: 'I', name: `wework-profile:${phase}-start`, ts: 1 },
+              { pid: 10, tid: 2, ph: 'X', name: 'RunTask', ts: 2, dur: 2, tdur: 1, tts: 1 },
+              { pid: 10, tid: 2, ph: 'I', name: `wework-profile:${phase}-end`, ts: 5 },
+            ],
+          }),
+          eof: true,
+        }
       } else if (method === 'IO.close') {
         expect(openStreams.delete(params.handle)).toBe(true)
         closed++
@@ -187,8 +197,45 @@ test.each(
     expect(openStreams.size).toBe(0)
     expect(closed).toBe(2)
     expect(traces.result.unavailable).toBeUndefined()
+    expect(traces.result.complete).toBe(true)
   }
 )
+
+test('instant timers do not evict thread names or fixed phase and turn markers', () => {
+  const thread = { pid: 10, tid: 2 }
+  const metadata = { ...thread, ph: 'M', name: 'thread_name', args: { name: 'CrRendererMain' } }
+  const markers = [
+    ['single-task-start', 0],
+    ['turn-started', 1],
+    ['turn-settled', 299],
+    ['single-task-end', 300],
+  ].map(([name, ts]) => ({ ...thread, ph: 'I', name: `wework-profile:${name}`, ts }))
+  const timers = Array.from({ length: 260 }, (_, index) => ({
+    ...thread,
+    ph: 'I',
+    name: index % 2 ? 'TimerRemove' : 'TimerInstall',
+    ts: index + 2,
+    timerId: Math.floor(index / 2),
+    frameIndex: 1,
+  }))
+  const result = summarizeRendererPhaseTrace(
+    {
+      singleTaskWindowUs: { start: 0, end: 300 },
+      traceEvents: [
+        metadata,
+        ...markers,
+        ...timers,
+        { ...thread, ph: 'X', name: 'RunTask', ts: 1, dur: 299, tts: 100, tdur: 2 },
+      ],
+    },
+    'single-task'
+  )
+  expect(result.traceEvents).toEqual(expect.arrayContaining([metadata, ...markers, ...timers]))
+  expect(result.retention.discardedMetadata).toBe(0)
+  expect(result.retention.discardedSlices).toBe(0)
+  expect(result.turnTasks).toHaveLength(2)
+  expect(result.threadCpu.threads[0].observedCpuUnionUs).toBe(2)
+})
 
 test('unions same-thread CPU slices and retains terminal work when a phase trace is capped', () => {
   const thread = { pid: 10, tid: 2, ph: 'X' }

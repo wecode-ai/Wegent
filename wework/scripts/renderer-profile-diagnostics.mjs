@@ -57,6 +57,8 @@ const nativeCpuFrameCategories = new Map([
 const rendererAssetPath = /^\/wework\/app\/assets\/([A-Za-z0-9_.-]+-[A-Za-z0-9_-]{8}\.js)$/
 
 const maximumPhaseEvents = 20_000
+const phaseMarkerName =
+  /^wework-profile:(?:(?:idle|single-task|concurrent-conversation|concurrent-pending)-(?:start|end)|turn-(?:started|settled))$/
 export const rendererTaskEventNames = new Set([
   'RunTask',
   'ThreadControllerImpl::RunTask',
@@ -123,7 +125,17 @@ function threadCpuLowerBounds(events, window) {
 /** Summarize sanitized phase events only after measurement, without summing nested CPU slices. */
 export function summarizeRendererPhaseTrace(formatted, phase) {
   const events = formatted.traceEvents
-  const marks = events.filter(event => /^wework-profile:turn-(?:started|settled)$/.test(event.name))
+  const metadata = []
+  const markers = []
+  const timingEvents = []
+  for (const event of events) {
+    if (event.ph === 'M' && event.name === 'thread_name') metadata.push(event)
+    else if (event.ph === 'I' && phaseMarkerName.test(event.name)) markers.push(event)
+    else timingEvents.push(event)
+  }
+  const marks = markers.filter(event =>
+    /^wework-profile:turn-(?:started|settled)$/.test(event.name)
+  )
   const turnTasks = marks.slice(-8).map(mark => {
     let task
     for (const event of events) {
@@ -148,18 +160,16 @@ export function summarizeRendererPhaseTrace(formatted, phase) {
     }
   })
   const window = phase === 'idle' ? formatted.idleWindowUs : formatted.singleTaskWindowUs
-  const metadata = events.filter(event => event.ph !== 'X')
-  const slices = events.filter(event => event.ph === 'X')
-  const retained = slices.slice(-maximumPhaseEvents)
+  const retained = timingEvents.slice(-maximumPhaseEvents)
   return {
     ...formatted,
-    traceEvents: [...metadata.slice(-128), ...retained],
+    traceEvents: [...metadata.slice(-128), ...markers.slice(-128), ...retained],
     retention: {
       maximumSlices: maximumPhaseEvents,
-      discardedSlices: slices.length - retained.length,
-      discardedMetadata: Math.max(0, metadata.length - 128),
+      discardedSlices: timingEvents.length - retained.length,
+      discardedMetadata: Math.max(0, metadata.length - 128) + Math.max(0, markers.length - 128),
       policy:
-        'Latest slices retain terminal work; window and turn summaries use all sanitized events.',
+        'Latest timing events include instant timers. Thread metadata and fixed phase markers each retain 128 entries separately; discardedMetadata counts their combined loss. Window and turn summaries use all sanitized events.',
     },
     threadCpu: threadCpuLowerBounds(events, window),
     turnTasks,
