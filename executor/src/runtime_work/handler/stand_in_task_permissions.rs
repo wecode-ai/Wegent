@@ -722,7 +722,7 @@ impl RuntimeWorkRpcHandler {
 
     /// Populate displayed permissions on owned bound Issue task projections in memory.
     pub(super) fn apply_owner_issue_permissions_to_links(&self, links: &mut [RuntimeTaskLink]) {
-        let candidates: Vec<(usize, String, i64, Option<String>, bool)> = links
+        let candidates: Vec<_> = links
             .iter()
             .enumerate()
             .filter_map(|(index, link)| {
@@ -732,14 +732,11 @@ impl RuntimeWorkRpcHandler {
                 let origin = self.owned_issue_origin(link)?;
                 let user = origin["userId"].as_i64()?;
                 let identity = issue_conversation_identity(origin);
-                let role_id = origin["standInId"].as_str().map(str::to_owned);
-                Some((
-                    index,
-                    identity,
-                    user,
-                    role_id,
-                    origin["askBeforeAct"] == true,
-                ))
+                let role_id = origin["standInId"]
+                    .as_str()
+                    .filter(|_| user == 0)
+                    .map(str::to_owned);
+                Some((index, identity, role_id, origin["askBeforeAct"] == true))
             })
             .collect();
         if candidates.is_empty() {
@@ -748,7 +745,7 @@ impl RuntimeWorkRpcHandler {
         let Some(bound) = self.store.read_issue_conversations(|bindings| {
             candidates
                 .into_iter()
-                .filter(|(index, identity, _, _, _)| {
+                .filter(|(index, identity, _, _)| {
                     bindings.get(identity).map(String::as_str)
                         == Some(links[*index].local_task_id.as_str())
                 })
@@ -756,16 +753,25 @@ impl RuntimeWorkRpcHandler {
         }) else {
             return;
         };
-        let mut role_permissions: HashMap<(i64, String), Option<StandInTaskPermissions>> =
-            HashMap::new();
-        for (index, _, user, role_id, ask_before_act) in bound {
-            let grant = role_id.and_then(|role_id| {
-                *role_permissions
-                    .entry((user, role_id.clone()))
-                    .or_insert_with(|| self.stored_assistant_issue_permissions(user, &role_id))
-            });
-            let permissions = issue_task_permissions(grant, ask_before_act).displayed();
-            if let Some(handle) = links[index].runtime_handle.as_object_mut() {
+        let local_roles: HashSet<_> = bound
+            .iter()
+            .filter_map(|(_, _, role_id, _)| role_id.as_deref())
+            .collect();
+        let mut role_grants = if local_roles.is_empty() {
+            HashMap::new()
+        } else {
+            self.issue_store_pool
+                .open(&self.task_store_path)
+                .and_then(|store| store.stored_assistant_task_permissions_for_roles(0, local_roles))
+                .unwrap_or_default()
+        };
+        role_grants.retain(|_, (_, device)| self.stored_issue_grant_runs_here(device.as_deref()));
+        for (index, _, role_id, ask_before_act) in &bound {
+            let grant = role_id
+                .as_deref()
+                .and_then(|id| role_grants.get(id).map(|(permissions, _)| *permissions));
+            let permissions = issue_task_permissions(grant, *ask_before_act).displayed();
+            if let Some(handle) = links[*index].runtime_handle.as_object_mut() {
                 handle.insert(TASK_PERMISSIONS.to_owned(), json!(permissions));
             }
         }
@@ -794,10 +800,12 @@ impl RuntimeWorkRpcHandler {
         let (permissions, device) = store
             .stored_assistant_task_permissions(user, role_id)
             .ok()??;
-        device
-            .as_deref()
-            .is_none_or(|device| self.stand_in_device_runs_here(device))
+        self.stored_issue_grant_runs_here(device.as_deref())
             .then_some(permissions)
+    }
+
+    fn stored_issue_grant_runs_here(&self, device: Option<&str>) -> bool {
+        device.is_none_or(|device| self.stand_in_device_runs_here(device))
     }
 
     pub(super) fn resolve_issue_permissions(
