@@ -8,7 +8,15 @@ import {
   ComboboxTrigger,
 } from '@ui-sdk/react/combobox'
 import { Check, ChevronDown, Search, X } from 'lucide-react'
-import { Fragment, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import {
+  Fragment,
+  useCallback,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from 'react'
 import { activityClassNames as cn } from '../issue-detail/activityClassNames'
 import { Button } from '../markdown/Button'
 import { IconButton } from './IconButton'
@@ -169,34 +177,69 @@ export function SearchableSelect<T extends string>(props: SearchableSelectProps<
     setInternalQuery(next)
     onSearchChange?.(next)
   }
-  const values: T[] = Array.isArray(value) ? value : value === null ? [] : [value]
+  const values = useMemo(
+    () => (Array.isArray(value) ? value : value === null ? [] : [value]),
+    [value]
+  )
+  const selectedValues = useMemo(() => new Set(values), [values])
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => new Set())
-  const selected = options.find(option => values.includes(option.value))
-  const normalized = query.trim().toLocaleLowerCase()
-  const counts = new Map<string, number>()
-  const totals = new Map<string, number>()
-  const limit = showAllLabel ? groupLimit : undefined
-  for (const option of options)
-    if (option.group) totals.set(option.group, (totals.get(option.group) ?? 0) + 1)
-  const visible = options.filter(option => {
-    if (normalized && filter)
-      return [option.label, option.description, option.searchText, option.group, option.section]
-        .filter(Boolean)
-        .join(' ')
-        .toLocaleLowerCase()
-        .includes(normalized)
-    if (!option.group || !limit || expanded.has(option.group)) return true
-    const count = counts.get(option.group) ?? 0
-    if (count < limit || values.includes(option.value)) {
-      counts.set(option.group, count + 1)
-      return true
+  const optionsByValue = useMemo(() => {
+    const indexed = new Map<T, SearchableSelectOption<T>>()
+    for (const option of options) {
+      if (!indexed.has(option.value)) indexed.set(option.value, option)
     }
-    return false
-  })
-  const collapsed =
-    !normalized && limit
-      ? [...totals].filter(([group, count]) => count > limit && !expanded.has(group))
-      : []
+    return indexed
+  }, [options])
+  const selected = useMemo(
+    () =>
+      Array.isArray(value)
+        ? options.find(option => selectedValues.has(option.value))
+        : value === null
+          ? undefined
+          : optionsByValue.get(value),
+    [options, optionsByValue, selectedValues, value]
+  )
+  const itemToLabel = useCallback(
+    (key: T) => optionsByValue.get(key)?.label ?? key,
+    [optionsByValue]
+  )
+  const handleHighlight = useCallback(
+    (next: T | null) => onHighlight?.(next === null ? null : (optionsByValue.get(next) ?? null)),
+    [onHighlight, optionsByValue]
+  )
+
+  const normalized = query.trim().toLocaleLowerCase()
+  const limit = showAllLabel ? groupLimit : undefined
+  const { visible, collapsed } = useMemo(() => {
+    if (normalized && filter) {
+      return {
+        visible: options.filter(option =>
+          [option.label, option.description, option.searchText, option.group, option.section]
+            .filter(Boolean)
+            .join(' ')
+            .toLocaleLowerCase()
+            .includes(normalized)
+        ),
+        collapsed: [],
+      }
+    }
+    if (!limit) return { visible: options, collapsed: [] }
+
+    const counts = new Map<string, number>()
+    const totals = new Map<string, number>()
+    const visible = options.filter(({ group, value: optionValue }) => {
+      if (!group || expanded.has(group)) return true
+      if (!normalized) totals.set(group, (totals.get(group) ?? 0) + 1)
+      const count = counts.get(group) ?? 0
+      if (count >= limit && !selectedValues.has(optionValue)) return false
+      counts.set(group, count + 1)
+      return true
+    })
+    return {
+      visible,
+      collapsed: [...totals].filter(([, count]) => count > limit),
+    }
+  }, [expanded, filter, limit, normalized, options, selectedValues])
   const setOpen = (next: boolean) => {
     setInternalOpen(next)
     onOpenChange?.(next)
@@ -205,7 +248,7 @@ export function SearchableSelect<T extends string>(props: SearchableSelectProps<
     <Combobox<T, boolean>
       items={visible}
       autoHighlight={autoHighlight}
-      onHighlight={next => onHighlight?.(options.find(option => option.value === next) ?? null)}
+      onHighlight={handleHighlight}
       multiple={multiple}
       value={props.activateSelected ? null : value}
       disabled={disabled}
@@ -213,7 +256,7 @@ export function SearchableSelect<T extends string>(props: SearchableSelectProps<
       modal={modal}
       query={query}
       filter={false}
-      itemToLabel={key => options.find(option => option.value === key)?.label ?? key}
+      itemToLabel={itemToLabel}
       onValueChange={(next, details) => {
         if (details.reason === 'item-press') restoreTrigger.current = true
         const focusedBefore = trigger?.ownerDocument.activeElement
@@ -378,13 +421,13 @@ export function SearchableSelect<T extends string>(props: SearchableSelectProps<
                   aria-label={option.accessibleLabel}
                   disabled={option.disabled}
                   aria-current={
-                    props.activateSelected && values.includes(option.value) ? true : undefined
+                    props.activateSelected && selectedValues.has(option.value) ? true : undefined
                   }
                   data-testid={option.testId ?? `${testId}-option-${option.value || 'empty'}`}
                   className={cn(
                     controlOption,
                     option.section && 'mb-0.5',
-                    values.includes(option.value) && 'bg-muted font-medium'
+                    selectedValues.has(option.value) && 'bg-muted font-medium'
                   )}
                 >
                   {option.icon}
@@ -397,7 +440,7 @@ export function SearchableSelect<T extends string>(props: SearchableSelectProps<
                     )}
                   </span>
                   {option.badge}
-                  {values.includes(option.value) && (
+                  {selectedValues.has(option.value) && (
                     <Check aria-hidden="true" className="h-4 w-4 shrink-0" />
                   )}
                 </ComboboxItem>
