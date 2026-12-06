@@ -3,12 +3,17 @@ import assert from 'node:assert/strict'
 import { mkdir } from 'node:fs/promises'
 import { join } from 'node:path'
 import { createDesktopScenario as createCloudModelRecovery } from './cloud-model-recovery.scenario.mjs'
+import { createDesktopScenario as createGoalOverloadRecovery } from './goal-overload-recovery.scenario.mjs'
+import { createCloudProjectFixture } from '../modules/cloud-checkpoint-flows.mjs'
+import { readCloudProjectTask } from '../modules/cloud-attachment-flow.mjs'
+import { withCloudRuntimeRequest } from '../modules/cloud-runtime-request.mjs'
 import {
   ACTIVE_WORKBENCH_SELECTOR,
   CLOUD_DEVICE_ID,
   CLOUD_PUBLIC_MODEL_NAME,
   CLOUD_PUBLIC_MODEL_OPTIONS,
   fetchJson,
+  selectE2EModel,
 } from '../modules/shared.mjs'
 import {
   createSse,
@@ -44,6 +49,7 @@ export async function assertSingleRecoveredCloudAnswer(control) {
 // Only the model is scripted; the relay, history, task state and Electron stay real.
 export function createDesktopScenario(options) {
   const existing = createCloudModelRecovery(options)
+  const goalOverload = createGoalOverloadRecovery(options)
   const notifications = createRuntimeNotificationReconnect(options)
   const questions = createRuntimeImQuestions(options)
   const questionFiles = createCloudQuestionAttachments(options)
@@ -79,9 +85,11 @@ export function createDesktopScenario(options) {
     },
     async prepareRemoteEnvironment(environment) {
       await existing.prepareRemoteEnvironment?.(environment)
+      await goalOverload.prepareRemoteEnvironment(environment)
       environment.appEnvironment.WEGENT_CODEX_STREAM_DEBUG = '1'
     },
     async handleHttp(request, response, url) {
+      if (goalOverload.goalOverloadActive) return goalOverload.handleHttp(request, response, url)
       if (await questions.handleHttp(request, response, url)) return true
       if (await notifications.handleHttp(request, response, url)) return true
       if (!active) return existing.handleHttp?.(request, response, url) ?? false
@@ -234,6 +242,28 @@ export function createDesktopScenario(options) {
       }
       await notifications.verify(cloud, control)
       await questions.verify(cloud, control)
+
+      const goalWorkspace = join(cloud.runtimeWorkspaceRoot, 'goal-overload-recovery')
+      await mkdir(goalWorkspace, { recursive: true })
+      const { projectRowSelector } = await createCloudProjectFixture(control, goalWorkspace)
+      const newChatSelector = `${projectRowSelector} [data-testid="project-new-conversation-button"]`
+      await withCloudRuntimeRequest(cloud, rpc =>
+        goalOverload.verifyGoalOverload(control, {
+          executorLogPath: cloud.remoteExecutorLogPath,
+          async prepareConversation() {
+            await control.command('clickWhenEnabled', newChatSelector)
+            await selectE2EModel(control)
+          },
+          async request(method, params) {
+            assert.equal(params.address.deviceId, CLOUD_DEVICE_ID)
+            return rpc(method, params, CLOUD_DEVICE_ID)
+          },
+          async verifyTaskOwner(address) {
+            const ownerAddress = await readCloudProjectTask(control, cloud, goalWorkspace)
+            assert.equal(ownerAddress.taskId, address.taskId)
+          },
+        })
+      )
     },
     async cleanup() {
       const errors = []

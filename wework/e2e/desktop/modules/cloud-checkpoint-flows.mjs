@@ -11,6 +11,7 @@ import { createGoalResumeRouteStory } from '../scenarios/goal-resume-route.scena
 import { createGoalStreamOrderStory } from '../scenarios/goal-stream-order.scenario.mjs'
 import { createDesktopScenario as createGoalNativeCommand } from '../scenarios/goal-native-command.scenario.mjs'
 import { createGoalConcurrencyVerification } from './runtime-goal-concurrency.mjs'
+import { createGoalAdmissionRecovery } from './goal-admission-recovery.mjs'
 import { createConcurrencyExecutionVerification } from './runtime-concurrency-execution.mjs'
 import { createBoardRefreshVerification } from './board-refresh-isolation.mjs'
 import { createDesktopScenario as createMcpResumeRecovery } from '../scenarios/mcp-resume-recovery.scenario.mjs'
@@ -1013,10 +1014,15 @@ async function verifyCloudCheckpoint({
       Number.isInteger(owner.id) && owner.id > 0,
       'The Cloud Runtime fixture needs its owner'
     )
-    return withCloudRuntimeRequest(cloudEnvironment, request =>
+    return withCloudRuntimeRequest(cloudEnvironment, (request, requestAck) =>
       verify((name, scenario) =>
         verifyOwnedRuntimeScenario(name, scenario, {
           request: (method, params) => request(method, params, CLOUD_DEVICE_ID),
+          async requestRejected(method, params) {
+            const ack = await requestAck(method, params, CLOUD_DEVICE_ID)
+            assert.equal(ack.ok, false, 'Cloud Runtime must reject the duplicate recovery')
+            return { success: ack.ok, code: ack.error?.code, error: ack.error?.message }
+          },
           userId: owner.id,
         })
       )
@@ -1313,12 +1319,17 @@ async function verifyCloudCheckpoint({
         )
       })
       setPhase('cloud-goal-concurrency')
-      await withOwnedRuntimeScenarios(verify =>
-        verify(
+      await withOwnedRuntimeScenarios(async verify => {
+        await verify(
           'goal-concurrency',
           createGoalConcurrencyVerification({ workspacePath, uiTimeoutMs: DEFAULT_STEP_TIMEOUT_MS })
         )
-      )
+        setPhase('cloud-goal-admission-recovery')
+        await verify(
+          'goal-admission-recovery',
+          createGoalAdmissionRecovery({ workspacePath, uiTimeoutMs: DEFAULT_STEP_TIMEOUT_MS })
+        )
+      })
       return
     }
     case 'supervisor-lifecycle':

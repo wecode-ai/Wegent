@@ -16,6 +16,7 @@
     "reason": "Observed in Wework E2E runs 46483107072 and 46487411607, including background work."
   },
   "paths": [
+    "wework/e2e/desktop/modules/goal-admission-recovery.mjs",
     "wework/e2e/desktop/modules/runtime-goal-concurrency.mjs",
     "wework/e2e/desktop/scenarios/goal-native-command.scenario.mjs",
     "wework/e2e/desktop/scenarios/goal-resume-route.scenario.mjs",
