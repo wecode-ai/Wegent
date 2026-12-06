@@ -980,6 +980,7 @@ function WorkbenchPaneTitle({
     <ControlButton
       variant="unstyled"
       type="button"
+      showTooltip={false}
       data-testid={`workbench-pane-title-${paneId}`}
       className="flex min-w-0 flex-1 items-center gap-1.5 text-left text-sm font-medium text-text-primary focus-visible:outline-none keyboard:focus-visible:ring-2 keyboard:focus-visible:ring-primary/70"
       title={title}
