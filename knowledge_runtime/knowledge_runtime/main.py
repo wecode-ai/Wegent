@@ -19,6 +19,7 @@ from knowledge_runtime.api.router import router
 from knowledge_runtime.config import get_settings
 from knowledge_runtime.core.logging import setup_logging
 from knowledge_runtime.middleware.auth import require_internal_service_token_configured
+from knowledge_runtime.services.index_jobs import IndexJobs
 from shared.knowledge_cleanup import EXTERNAL_CLEANUP_ERROR, ExternalEngineCleanupError
 from shared.models import RemoteRagError
 
@@ -50,7 +51,11 @@ async def lifespan(app: FastAPI):
     logger.info(
         f"knowledge_runtime starting on {settings.host}:{settings.port}",
     )
-    yield
+    index_jobs = app.state.index_jobs = IndexJobs(settings)
+    try:
+        yield
+    finally:
+        await index_jobs.close()
     logger.info("knowledge_runtime shutting down")
 
 

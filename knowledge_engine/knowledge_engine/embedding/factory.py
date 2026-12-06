@@ -16,6 +16,8 @@ from shared.knowledge_contracts import RuntimeEmbeddingModelConfig
 
 def create_embedding_model_from_runtime_config(
     runtime_config: RuntimeEmbeddingModelConfig,
+    *,
+    request_timeout: float | None = None,
 ):
     resolved_config = runtime_config.resolved_config or {}
     return _create_embedding_model_from_resolved_values(
@@ -28,6 +30,7 @@ def create_embedding_model_from_runtime_config(
         dimensions=resolved_config.get("dimensions"),
         encoding_format=resolved_config.get("encoding_format"),
         additional_input_modalities=resolved_config.get("additional_input_modalities"),
+        request_timeout=request_timeout,
     )
 
 
@@ -42,6 +45,7 @@ def _create_embedding_model_from_resolved_values(
     dimensions: int | None,
     encoding_format: str | None,
     additional_input_modalities: list[str] | None,
+    request_timeout: float | None = None,
 ):
     from knowledge_engine.embedding.custom import CustomEmbedding
 
@@ -78,6 +82,11 @@ def _create_embedding_model_from_resolved_values(
                 api_key=api_key,
                 api_base=base_url,
                 dimensions=dimensions,
+                **(
+                    {"timeout": request_timeout, "max_retries": 0}
+                    if request_timeout is not None
+                    else {}
+                ),
             ),
             additional_input_modalities=normalized_additional_input_modalities,
         )

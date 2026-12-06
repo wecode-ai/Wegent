@@ -6,7 +6,6 @@ import pytest
 from app.services.rag.reporting import (
     current_usage_context,
     report_document_usage_for_result,
-    report_index_execution,
     report_query_execution,
     report_retrieval_request,
 )
@@ -328,20 +327,6 @@ async def test_query_direct_injection_has_no_remote_fact(facts):
         is result
     )
     assert facts == []
-
-
-@pytest.mark.asyncio
-async def test_index_copies_existing_count(facts):
-    result = {"indexed_count": 3}
-    assert (
-        await report_index_execution(
-            execution_mode="remote",
-            spec=SimpleNamespace(knowledge_base_id=7, document_id=9),
-            execute=lambda: _result(result),
-        )
-        is result
-    )
-    assert facts[0][1]["data"]["chunk_count"] == 3
 
 
 @pytest.mark.asyncio

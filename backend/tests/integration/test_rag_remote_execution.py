@@ -221,11 +221,11 @@ def test_run_document_indexing_executes_in_knowledge_runtime() -> None:
         ),
         patch(
             "app.services.knowledge.indexing.RagRuntimeResolver.build_index_runtime_spec",
-            return_value=object(),
+            return_value=MagicMock(),
         ) as mock_build_runtime_spec,
         patch(
             "app.services.knowledge.indexing.RagRuntimeResolver.build_delete_runtime_spec",
-            return_value=object(),
+            return_value=MagicMock(),
         ),
         patch(
             "app.services.rag.remote_gateway.RemoteRagGateway.delete_document_index",
@@ -235,11 +235,7 @@ def test_run_document_indexing_executes_in_knowledge_runtime() -> None:
         patch(
             "app.services.rag.remote_gateway.RemoteRagGateway.index_document",
             new_callable=AsyncMock,
-            return_value={
-                "status": "success",
-                "indexed_count": 2,
-                "index_name": "kb-1",
-            },
+            return_value={"status": "accepted"},
         ) as mock_selected_gateway,
     ):
         result = run_document_indexing(
@@ -258,18 +254,10 @@ def test_run_document_indexing_executes_in_knowledge_runtime() -> None:
         )
 
     mock_selected_gateway.assert_awaited_once_with(
-        mock_build_runtime_spec.return_value,
+        mock_build_runtime_spec.return_value.model_copy.return_value,
         db=None,
     )
-    assert result == {
-        "status": "success",
-        "reason": None,
-        "document_id": 4,
-        "knowledge_base_id": "1",
-        "indexed_count": 2,
-        "index_name": "kb-1",
-        "chunks_data": None,
-    }
+    assert result == {"status": "accepted"}
 
 
 def test_delete_document_executes_in_knowledge_runtime(

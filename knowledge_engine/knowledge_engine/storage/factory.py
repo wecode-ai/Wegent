@@ -59,6 +59,7 @@ def create_storage_backend_from_runtime_config(
     retriever_config: RuntimeRetrieverConfig,
     *,
     request_timeout: float | None = None,
+    network_only: bool = True,
 ) -> BaseStorageBackend:
     """Validate local configuration before constructing the storage backend."""
     storage_config = retriever_config.storage_config or {}
@@ -74,7 +75,9 @@ def create_storage_backend_from_runtime_config(
         ):
             raise ValueError(f"Storage {field} must be an object")
     _validate_runtime_storage_url(
-        storage_type, storage_config["url"], network_only=request_timeout is not None
+        storage_type,
+        storage_config["url"],
+        network_only=network_only and request_timeout is not None,
     )
 
     config: dict[str, Any] = {

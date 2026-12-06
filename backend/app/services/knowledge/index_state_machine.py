@@ -19,7 +19,7 @@ from datetime import datetime, timezone
 from typing import Optional
 
 from pydantic import ValidationError
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, load_only
 
 from app.core.config import settings
 from app.db.timezone import database_datetime_now
@@ -43,6 +43,62 @@ from shared.knowledge_module.index_state import (
     ACTIVE_INDEX_STATUSES as ACTIVE_INDEX_STATUS_VALUES,
 )
 from shared.telemetry.decorators import add_span_event, set_span_attribute, trace_sync
+
+_INDEX_REPLACEMENT_GENERATION = "_index_replacement_generation"
+
+
+def _index_replacement_started(document: KnowledgeDocument, generation: int) -> bool:
+    return (document.source_config or {}).get(
+        _INDEX_REPLACEMENT_GENERATION
+    ) == generation
+
+
+def _clear_index_replacement(document: KnowledgeDocument) -> None:
+    if _INDEX_REPLACEMENT_GENERATION in (document.source_config or {}):
+        config = dict(document.source_config)
+        config.pop(_INDEX_REPLACEMENT_GENERATION)
+        document.source_config = config
+
+
+def update_running_index(
+    db: Session, document_id: int, generation: int, event: str
+) -> str:
+    """Check the active Runtime attempt and lock the row only for updates."""
+    columns = [
+        KnowledgeDocument.index_generation,
+        KnowledgeDocument.index_status,
+        KnowledgeDocument.updated_at,
+    ]
+    if event != "heartbeat":
+        columns.append(KnowledgeDocument.source_config)
+    query = (
+        db.query(KnowledgeDocument)
+        .options(load_only(*columns))
+        .filter(KnowledgeDocument.id == document_id)
+    )
+    if event != "check":
+        query = query.with_for_update()
+    document = query.populate_existing().first()
+    if document is None:
+        return "document_not_found"
+    if (
+        document.index_generation != generation
+        or document.index_status != DocumentIndexStatus.INDEXING
+        or _get_active_index_stale_reason(document) is not None
+    ):
+        return "inactive_attempt"
+    if event == "replace":
+        if not _index_replacement_started(document, generation):
+            config = dict(document.source_config or {})
+            config[_INDEX_REPLACEMENT_GENERATION] = generation
+            document.source_config = config
+            document.is_active = False
+    elif event == "check" and not _index_replacement_started(document, generation):
+        return "inactive_attempt"
+    if event != "check":
+        document.updated_at = database_datetime_now()
+        db.commit()
+    return "active"
 
 
 def conversion_complete_statuses() -> list[DocumentIndexStatus]:
@@ -222,7 +278,15 @@ def _prepare_document_index_enqueue(
 
     superseded_attachment_ids = None
     previous_snapshot_status = current_status
-    if decision.reason == "scheduled_after_stale_recovery" and capture_refresh_snapshot:
+    if _index_replacement_started(document, document.index_generation):
+        superseded_attachment_ids = finalize_external_refresh_snapshot(
+            document, generation=document.index_generation
+        )
+        previous_snapshot_status = DocumentIndexStatus.FAILED
+        _clear_index_replacement(document)
+    elif (
+        decision.reason == "scheduled_after_stale_recovery" and capture_refresh_snapshot
+    ):
         superseded_attachment_ids = restore_external_refresh_snapshot(
             document, generation=document.index_generation
         )
@@ -472,6 +536,7 @@ def mark_document_index_succeeded(
         document,
         generation=generation,
     )
+    _clear_index_replacement(document)
     document.index_status = DocumentIndexStatus(decision.next_status)
     document.is_active = True
     document.status = DocumentStatus.ENABLED
@@ -630,11 +695,18 @@ def mark_document_index_failed(
         generation=generation,
         stage=DocumentProcessingStage.SYSTEM,
     )
-    cleanup_attachment_ids = restore_external_refresh_snapshot(
-        document,
-        generation=generation,
-    )
-    snapshot_restored = cleanup_attachment_ids is not None
+    replacement_started = _index_replacement_started(document, generation)
+    if replacement_started:
+        cleanup_attachment_ids = finalize_external_refresh_snapshot(
+            document, generation=generation
+        )
+        _clear_index_replacement(document)
+        document.is_active = False
+    else:
+        cleanup_attachment_ids = restore_external_refresh_snapshot(
+            document, generation=generation
+        )
+    snapshot_restored = not replacement_started and cleanup_attachment_ids is not None
     external = document.external_source_config
     sync = external.get("sync")
     has_active_sync_index = bool(
@@ -671,7 +743,8 @@ def mark_document_index_failed(
         else:
             document.index_status = DocumentIndexStatus.FAILED
     if document.has_external_identity and (
-        snapshot_restored
+        replacement_started
+        or snapshot_restored
         or has_active_sync_index
         or keeps_served_body
         or persisted_error.code

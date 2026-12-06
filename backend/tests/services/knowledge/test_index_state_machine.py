@@ -976,6 +976,60 @@ def test_successful_external_refresh_reaps_previous_body_after_finalization(
     )
 
 
+@pytest.mark.parametrize("via_scanner", [False, True])
+def test_runtime_replacement_failure_keeps_new_body_after_deletion_started(
+    test_db, test_user, monkeypatch, via_scanner
+):
+    from app.api.endpoints.internal.index_callback import index_callback
+    from app.services.knowledge import index_state_machine
+    from shared.models.knowledge_runtime_protocol import RemoteIndexUpdate
+
+    document = _create_synced_refresh_document(
+        test_db, test_user, index_status=DocumentIndexStatus.SUCCESS
+    )
+    cleanup = MagicMock()
+    monkeypatch.setattr(
+        "app.services.knowledge.attachment_cleanup.delete_attachment_best_effort",
+        cleanup,
+    )
+    prepared = prepare_external_refresh_enqueue(test_db, document.id)
+    attempt = begin_external_import_attempt(test_db, document.id, prepared.generation)
+    document.attachment_id = 222
+    document.index_status = DocumentIndexStatus.INDEXING
+    test_db.commit()
+    generation = attempt.generation
+
+    index_callback(
+        document.id, RemoteIndexUpdate(event="replace", generation=generation), test_db
+    )
+    assert document.is_active is False
+    if via_scanner:
+        deadline = document.updated_at + timedelta(
+            seconds=settings.KNOWLEDGE_INDEX_STALE_INDEXING_SECONDS + 1
+        )
+        monkeypatch.setattr(
+            index_state_machine, "database_datetime_now", lambda: deadline
+        )
+        assert mark_document_index_failed(
+            test_db, document.id, generation, require_stale=True
+        )
+    else:
+        index_callback(
+            document.id,
+            RemoteIndexUpdate(event="failure", generation=generation),
+            test_db,
+        )
+
+    test_db.refresh(document)
+    assert document.index_status == DocumentIndexStatus.FAILED
+    assert document.is_active is False
+    assert document.attachment_id == 222
+    assert "_pending_external_refresh" not in document.source_config
+    cleanup.assert_called_once_with(
+        test_db, test_user.id, 111, retry_orphan_cleanup=True
+    )
+
+
 def test_external_refresh_enqueue_recovers_abandoned_snapshot_before_retry(
     test_db: Session,
     test_user: User,
@@ -1170,7 +1224,8 @@ def test_scanner_does_not_fail_worker_that_started_after_snapshot(
         if not moved:
             moved = True
             assert mark_document_index_started(test_db, doc.id, 1).should_execute
-        return expired_now
+            return expired_now
+        return doc.updated_at + timedelta(seconds=1)
 
     monkeypatch.setattr(index_state_machine, "database_datetime_now", clock)
     monkeypatch.setattr(

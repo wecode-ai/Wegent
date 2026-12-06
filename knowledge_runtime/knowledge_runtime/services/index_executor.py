@@ -6,14 +6,17 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
-from typing import Any
+from functools import partial
+from typing import TYPE_CHECKING, Any
 
 from knowledge_engine.embedding.factory import (
     create_embedding_model_from_runtime_config,
 )
 from knowledge_engine.services.document_service import DocumentService
 from knowledge_engine.storage.factory import create_storage_backend_from_runtime_config
+from knowledge_engine.storage.index_writes import IndexReplacement
 from knowledge_runtime.services.config_loader import RuntimeConfigLoader
 from knowledge_runtime.services.content_fetcher import ContentFetcher
 from knowledge_runtime.services.document_index_adapter import (
@@ -21,6 +24,10 @@ from knowledge_runtime.services.document_index_adapter import (
 )
 from shared.knowledge_module import DocumentIndexRequest, index_document
 from shared.models import RemoteIndexRequest
+from shared.telemetry.decorators import trace_async
+
+if TYPE_CHECKING:
+    from knowledge_runtime.services.index_jobs import IndexJob
 
 logger = logging.getLogger(__name__)
 
@@ -39,7 +46,10 @@ class IndexExecutor:
         self._config_loader = config_loader or RuntimeConfigLoader()
         self._content_fetcher = ContentFetcher()
 
-    async def execute(self, request: RemoteIndexRequest) -> dict[str, Any]:
+    @trace_async("knowledge.index.runtime_execute")
+    async def execute(
+        self, request: RemoteIndexRequest, *, job: IndexJob
+    ) -> dict[str, Any]:
         """Execute the indexing operation.
 
         Args:
@@ -54,7 +64,8 @@ class IndexExecutor:
         """
         # Resolve configs from database, restricted to the resources Backend
         # authorized for this indexing call.
-        config = self._config_loader.resolve_index_config(
+        config = await asyncio.to_thread(
+            self._config_loader.resolve_index_config,
             knowledge_base_id=request.knowledge_base_id,
             user_id=request.user_id,
             document_id=request.document_id,
@@ -73,15 +84,25 @@ class IndexExecutor:
             file_extension = request.file_extension
 
         # Create storage backend and embedding model from resolved configs
-        storage_backend = create_storage_backend_from_runtime_config(
-            config.retriever_config
+        storage_backend = await asyncio.to_thread(
+            create_storage_backend_from_runtime_config,
+            config.retriever_config,
+            request_timeout=20.0,
+            network_only=False,
         )
         embed_model = create_embedding_model_from_runtime_config(
-            config.embedding_model_config
+            config.embedding_model_config,
+            request_timeout=30.0,
         )
 
         # Create document service
         document_service = DocumentService(storage_backend=storage_backend)
+        job.cleanup = partial(
+            document_service.delete_document,
+            knowledge_id=str(request.knowledge_base_id),
+            doc_ref=str(request.document_id),
+            user_id=config.index_owner_user_id,
+        )
 
         logger.info(
             "Indexing document for knowledge_base_id=%d, source_file=%s, user_id=%d",
@@ -94,7 +115,13 @@ class IndexExecutor:
         # document identity and result shape, this adapter owns the engine.
         result = await index_document(
             DocumentServiceIndexAdapter(
-                document_service=document_service, embed_model=embed_model
+                document_service=document_service,
+                embed_model=embed_model,
+                replacement=IndexReplacement(
+                    begin=partial(job.check, replace=True),
+                    before_write=job.check,
+                    check_running=job.check_running,
+                ),
             ),
             DocumentIndexRequest(
                 knowledge_id=str(request.knowledge_base_id),

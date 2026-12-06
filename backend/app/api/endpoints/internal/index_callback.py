@@ -1,0 +1,100 @@
+# SPDX-FileCopyrightText: 2026 Weibo, Inc.
+#
+# SPDX-License-Identifier: Apache-2.0
+
+"""Apply Knowledge Runtime updates to the current document index attempt."""
+
+import logging
+
+from fastapi import APIRouter, Depends, HTTPException, Response
+from sqlalchemy.orm import Session
+
+from app.api.dependencies import get_db
+from app.core.config import settings
+from app.models.knowledge import DocumentIndexStatus, KnowledgeDocument
+from app.services.auth.internal_service_token import verify_internal_service_token
+from app.services.knowledge.index_state_machine import (
+    mark_document_index_failed,
+    mark_document_index_succeeded,
+    update_running_index,
+)
+from app.services.knowledge.processing_errors import map_indexing_exception
+from app.services.rag.remote_gateway import RemoteRagGatewayError
+from shared.models.knowledge_runtime_protocol import RemoteIndexUpdate
+from shared.telemetry.decorators import trace_sync
+
+logger = logging.getLogger(__name__)
+router = APIRouter(dependencies=[Depends(verify_internal_service_token)])
+
+
+@router.post("/rag/index/{document_id}/state", status_code=204)
+@trace_sync("knowledge.index.runtime_callback")
+def index_callback(
+    document_id: int, update: RemoteIndexUpdate, db: Session = Depends(get_db)
+) -> Response:
+    if update.event in {"heartbeat", "check", "replace"}:
+        outcome = update_running_index(db, document_id, update.generation, update.event)
+        if outcome == "document_not_found":
+            raise HTTPException(404, detail=outcome)
+        if outcome != "active":
+            raise HTTPException(409, detail=outcome)
+        return Response(status_code=204)
+
+    document = (
+        db.query(KnowledgeDocument).filter_by(id=document_id).with_for_update().first()
+    )
+    if document is None:
+        raise HTTPException(404, detail="document_not_found")
+    if (
+        document.index_generation != update.generation
+        or document.index_status != DocumentIndexStatus.INDEXING
+    ):
+        return Response(status_code=204)
+
+    if update.event == "failure":
+        error = update.error
+        exc = RemoteRagGatewayError(
+            error.message if error else "Document indexing failed",
+            code=error.code if error else "indexing_failed",
+            details=error.details if error else None,
+        )
+        mark_document_index_failed(
+            db,
+            document_id,
+            update.generation,
+            error=map_indexing_exception(exc, generation=update.generation),
+        )
+    else:
+        kb_id, user_id = document.kind_id, document.user_id
+        finalized = mark_document_index_succeeded(
+            db,
+            document_id,
+            update.generation,
+            chunks=update.chunks,
+            chunk_storage_enabled=settings.CHUNK_STORAGE_ENABLED,
+        )
+        if finalized and update.trigger_summary and settings.SUMMARY_ENABLED:
+            _enqueue_summary(
+                db, document_id, kb_id, update.summary_actor_user_id or user_id
+            )
+    return Response(status_code=204)
+
+
+def _enqueue_summary(db: Session, document_id: int, kb_id: int, user_id: int) -> None:
+    from app.models.user import User
+    from app.services.knowledge.index_runtime import get_kb_index_info
+    from app.tasks.knowledge_tasks import _enqueue_document_summary_task
+
+    try:
+        info = get_kb_index_info(
+            db=db, knowledge_base_id=str(kb_id), current_user_id=user_id
+        )
+        user = db.get(User, user_id)
+        if user and info.summary_enabled:
+            _enqueue_document_summary_task(
+                document_id=document_id,
+                user_id=info.index_owner_user_id,
+                user_name=user.user_name,
+            )
+    except Exception:
+        logger.exception("Cannot prepare summary for indexed document %d", document_id)
