@@ -30,6 +30,7 @@
     }
   },
   "paths": [
+    "wework/e2e/desktop/modules/cloud-execution-snapshot.mjs",
     "wework/e2e/desktop/modules/issue-manager-cancellation.mjs",
     "wework/e2e/desktop/modules/remote-manager-cancellation.mjs",
     "shared/assets/calendars/**",

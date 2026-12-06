@@ -1,14 +1,23 @@
 import assert from 'node:assert/strict'
 
 import {
+  connectExecutionSnapshotSocket,
+  loadSnapshotProjector,
+} from '../modules/cloud-execution-snapshot.mjs'
+import {
   assignStoryGroup,
   issueExecution,
   requestJson,
   runtimeDeviceId,
 } from '../modules/collaboration-cloud-story-checks.mjs'
 import { createRemoteManagerCancellation } from '../modules/remote-manager-cancellation.mjs'
-import { codexRequestKind, readRequestBody } from '../modules/response-protocol.mjs'
-import { CLOUD_DEVICE_ID, CLOUD_ONLY } from '../modules/shared.mjs'
+import { encodeSseEvent } from '../modules/model-sse.mjs'
+import {
+  codexRequestKind,
+  isReplyPredictionRequest,
+  readRequestBody,
+} from '../modules/response-protocol.mjs'
+import { CLOUD_DEVICE_ID, CLOUD_ONLY, MODEL_API_KEY } from '../modules/shared.mjs'
 import { waitForValue as waitForApiValue } from '../modules/wait.mjs'
 import { ensureExperimentalFeaturesEnabled } from '../modules/preferences-automation-flows.mjs'
 import {
@@ -97,7 +106,8 @@ export function createDesktopScenario({
   let proxy
   const appEnvironment = {}
 
-  const request = (pathname, options) => requestJson(backendUrl, authToken, pathname, options)
+  const request = (pathname, options, deferTranscriptBusy) =>
+    requestJson(backendUrl, authToken, pathname, options, deferTranscriptBusy)
   const capture = (control, name) => captureScreenshot(control, name, ACTIVE_WORKBENCH_SELECTOR)
 
   async function grantExecutionEnvironment(device, temporary = false) {
@@ -126,45 +136,83 @@ export function createDesktopScenario({
     const queue = `/api/v1/cloud-projects/${project.id}/executions`
     const requestedStops = new Set()
     const stoppedTasks = new Set()
-    await waitForApiValue(
-      async () => {
-        const { items } = await request(queue)
-        const active = items.filter(row => issueExecution(row, cancellationIssueId))
-        for (const row of active) {
-          if (requestedStops.has(row.id)) continue
-          if (row.status !== 'cancel_requested') {
-            await request(`${queue}/${row.id}/stop`, { method: 'POST' })
-          }
+    const reportedTasks = new Set()
+    let executionSnapshot
+    let socket
+
+    async function stopAndReconcileManager(row, binding) {
+      const address = { taskId: binding.task_id, deviceId: binding.device_id }
+      if (!stoppedTasks.has(address.taskId)) {
+        const result = await request('/api/runtime-work/cancel', {
+          method: 'POST',
+          body: JSON.stringify(address),
+        })
+        assert.equal(result.accepted, true, result.error ?? 'Runtime refused to stop the manager')
+        stoppedTasks.add(address.taskId)
+      }
+      // The stop ACK is not a terminal observation. Reconcile the actual native
+      // transcript through the same projection that the conversation panel uses.
+      const transcript = await request(
+        '/api/runtime-work/transcript',
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            ...address,
+            refresh: true,
+            projectSession: { projectId: String(project.id), issueId: cancellationIssueId },
+          }),
+        },
+        true
+      )
+      if (!transcript || transcript.running) return
+      executionSnapshot ??= await loadSnapshotProjector()
+      const snapshot = executionSnapshot(address, transcript)
+      if (!snapshot) return
+      socket ??= await connectExecutionSnapshotSocket(backendUrl, authToken, uiTimeoutMs)
+      const ack = await socket
+        .timeout(uiTimeoutMs)
+        .emitWithAck('wework:project_chat:execution:snapshot', snapshot)
+      assert.equal(ack.ok, true, ack.error?.message)
+      if (Array.isArray(ack.result) && ack.result.length > 0) reportedTasks.add(row.id)
+    }
+
+    async function readActiveExecutions() {
+      const { items } = await request(queue)
+      const active = items.filter(row => issueExecution(row, cancellationIssueId))
+      const pending = active.filter(row => !reportedTasks.has(row.id))
+      const bindings = pending.some(row => runtimeDeviceId(row) && row.startRequestedAt)
+        ? await request(`/api/v1/loop-items/${cancellationIssueId}/tasks`)
+        : []
+      for (const row of pending) {
+        const binding =
+          row.startRequestedAt &&
+          bindings.find(
+            task =>
+              task.task_id === `${row.runtimeTaskId}-manager-initial` &&
+              task.device_id === runtimeDeviceId(row)
+          )
+        if (binding) {
+          await stopAndReconcileManager(row, binding)
+        } else if (row.status !== 'cancel_requested' && !requestedStops.has(row.id)) {
+          // Until the manager has a Runtime address, the queue owns cancellation.
+          await request(`${queue}/${row.id}/stop`, { method: 'POST' })
           requestedStops.add(row.id)
         }
+      }
+      return active
+    }
 
-        // The queue owns the dispatch envelope. Stop its bound Runtime manager if it started.
-        const running = active.filter(
-          row => row.runtimeTaskId && runtimeDeviceId(row) && !stoppedTasks.has(row.id)
-        )
-        if (running.length > 0) {
-          const bindings = await request(`/api/v1/loop-items/${cancellationIssueId}/tasks`)
-          for (const row of running) {
-            const managerTaskId = `${row.runtimeTaskId}-manager-initial`
-            const binding = bindings.find(
-              task => task.task_id === managerTaskId && task.device_id === runtimeDeviceId(row)
-            )
-            if (!binding) continue
-            const result = await request('/api/runtime-work/cancel', {
-              method: 'POST',
-              body: JSON.stringify({ taskId: binding.task_id, deviceId: binding.device_id }),
-            })
-            assert.equal(result.accepted, true, result.error ?? 'Runtime refused to stop the manager')
-            stoppedTasks.add(row.id)
-          }
-        }
-        return active
-      },
-      active => active.length === 0,
-      'The Cloud Executor cancellation Issue still has active executions during cleanup',
-      modelResponseTimeoutMs
-    )
-    cancellationIssueId = null
+    try {
+      await waitForApiValue(
+        readActiveExecutions,
+        active => active.length === 0,
+        'The Cloud Executor cancellation Issue still has active executions during cleanup',
+        modelResponseTimeoutMs
+      )
+      cancellationIssueId = null
+    } finally {
+      socket?.disconnect()
+    }
   }
 
   async function verifyCloudManagerCancellation(control, projectGroup, device) {
@@ -249,23 +297,50 @@ export function createDesktopScenario({
     },
 
     async handleHttp(request, response, url) {
+      const anthropic = ['/messages', '/v1/messages'].includes(url.pathname)
       if (
         !CLOUD_ONLY ||
         request.method !== 'POST' ||
-        !['/responses', '/v1/responses'].includes(url.pathname)
+        (!anthropic && !['/responses', '/v1/responses'].includes(url.pathname))
       ) {
         return false
       }
       const body = await readRequestBody(request)
       const kind = codexRequestKind(body)
-      if (kind === 'prewarm' || kind === 'compaction') return false
+      if (kind === 'prewarm' || kind === 'compaction' || isReplyPredictionRequest(body)) return false
       const input = JSON.stringify(body.input ?? body.messages ?? '')
       if (!input.includes(cancellation.title)) return false
       assert.ok(
         JSON.stringify(body).includes('You are the manager for one project Issue.'),
         'The Cloud Executor cancellation Issue did not start a manager turn'
       )
+      if (anthropic) {
+        assert.equal(
+          request.headers['x-api-key'],
+          MODEL_API_KEY,
+          'Cloud model authentication was lost'
+        )
+        assert.equal(body.stream, true, 'The Anthropic manager request must stream')
+      }
       cancellation.hold(request, response)
+      if (anthropic) {
+        // Flush a valid stream start so stopping the Runtime closes the proxy's upstream request.
+        response.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8' })
+        response.write(
+          encodeSseEvent({
+            type: 'message_start',
+            message: {
+              id: 'cloud-manager-cancellation',
+              type: 'message',
+              role: 'assistant',
+              content: [],
+              model: body.model,
+              stop_reason: null,
+              usage: { input_tokens: 1, output_tokens: 0 },
+            },
+          })
+        )
+      }
       return true
     },
 

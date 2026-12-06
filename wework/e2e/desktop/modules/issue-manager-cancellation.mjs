@@ -50,34 +50,64 @@ export function createHeldManagerRequest() {
   }
 }
 
+async function managerActivity(control, scoped, activityTitle, timeoutMs) {
+  const list = scoped('[data-testid="cloud-task-activity-list"]')
+  if (activityTitle) {
+    const titlePrefix = 'cloud-task-activity-task-title-'
+    const titleId = await waitForTestIdByText(control, list, titlePrefix, activityTitle, timeoutMs)
+    const messageId = titleId.slice(titlePrefix.length)
+    const badge = scoped(`[data-testid="cloud-task-activity-execution-badge-${messageId}"]`)
+    await control.command('scrollIntoView', badge)
+    await control.command('waitFor', `${badge}[data-status="running"]`, { visible: true, timeoutMs })
+    return {
+      async verifyCancelled() {
+        const cancelled = `${badge}[data-status="cancelled"]`
+        await control.command('waitFor', cancelled, { timeoutMs })
+        await control.command('scrollIntoView', cancelled)
+        await control.command('waitFor', cancelled, { visible: true, text: '已取消', timeoutMs })
+      },
+    }
+  }
+
+  const eventPrefix = 'cloud-task-manager-event-'
+  const eventId = await waitForTestIdByText(control, list, eventPrefix, '正在规划任务', timeoutMs)
+  const activity = scoped(`[data-testid="${eventId}"]`)
+  const executionId = eventId.replace(eventPrefix, 'cloud-task-manager-execution-')
+  const execution = scoped(`[data-testid="${executionId}"]`)
+  await control.command('scrollIntoView', activity)
+  await control.command('waitFor', activity, { visible: true, text: '正在规划任务', timeoutMs })
+  await control.command('waitFor', execution, { visible: true, timeoutMs })
+  return {
+    execution,
+    async verifyCancelled() {
+      await control.command('waitFor', activity, { timeoutMs })
+      await control.command('scrollIntoView', activity)
+      await waitForValue(
+        () => control.command('getText', activity, { visible: true }),
+        text => text.includes('已取消') || text.includes('已停止'),
+        'The Issue activity did not show a cancelled manager',
+        timeoutMs
+      )
+    },
+  }
+}
+
 export async function verifyIssueManagerCancellation({
   control,
   scoped,
   model,
   timeoutMs,
   conversationEntry,
+  activityTitle,
   beforeStop,
   afterStop,
   verifyPersisted,
 }) {
   await model.waitForStart(timeoutMs)
-  const eventPrefix = 'cloud-task-manager-event-'
-  const eventId = await waitForTestIdByText(
-    control,
-    scoped('[data-testid="cloud-task-activity-list"]'),
-    eventPrefix,
-    '正在规划任务',
-    timeoutMs
-  )
-  const activity = scoped(`[data-testid="${eventId}"]`)
-  const executionId = eventId.replace(eventPrefix, 'cloud-task-manager-execution-')
-  const execution = scoped(`[data-testid="${executionId}"]`)
+  const activity = await managerActivity(control, scoped, activityTitle, timeoutMs)
   const inProgressStatus = scoped(
     '[data-testid="cloud-todo-detail-status"][data-value="in_progress"]'
   )
-  await control.command('scrollIntoView', activity)
-  await control.command('waitFor', activity, { visible: true, text: '正在规划任务', timeoutMs })
-  await control.command('waitFor', execution, { visible: true, timeoutMs })
   assert.equal(
     await control.command('getValueWhenReady', inProgressStatus, { timeoutMs }),
     'in_progress',
@@ -87,7 +117,7 @@ export async function verifyIssueManagerCancellation({
 
   const panel = scoped('[data-testid="work-item-task-chat-panel"]')
   const stop = `${panel} [data-testid="pause-response-button"]`
-  await control.command('clickWhenEnabled', conversationEntry ?? execution, { timeoutMs })
+  await control.command('clickWhenEnabled', conversationEntry ?? activity.execution, { timeoutMs })
   await control.command('waitFor', panel, { visible: true, timeoutMs })
   await control.command('waitFor', stop, { visible: true, enabled: true, timeoutMs })
   model.assertActive()
@@ -107,14 +137,7 @@ export async function verifyIssueManagerCancellation({
     timeoutMs,
   })
   await control.command('waitFor', panel, { visible: false, timeoutMs })
-  await control.command('waitFor', activity, { timeoutMs })
-  await control.command('scrollIntoView', activity)
-  await waitForValue(
-    () => control.command('getText', activity, { visible: true }),
-    text => text.includes('已取消') || text.includes('已停止'),
-    'The Issue activity did not show a cancelled manager',
-    timeoutMs
-  )
+  await activity.verifyCancelled()
   assert.equal(
     await control.command('getValueWhenReady', inProgressStatus, { timeoutMs }),
     'in_progress',

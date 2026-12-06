@@ -43,6 +43,7 @@ export function createRemoteManagerCancellation(title = 'Stop the remote manager
         scoped,
         model,
         timeoutMs,
+        activityTitle: title,
         conversationEntry: scoped(`[data-testid="cloud-todo-open-task-conversation-${binding.id}"]`),
         verifyPersisted: () =>
           waitForValue(
