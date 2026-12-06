@@ -227,7 +227,7 @@ test('reveals the focused split pane when its composer focus is requested', () =
   expect(reveal).toHaveBeenCalledExactlyOnceWith({ block: 'nearest', inline: 'nearest' })
 })
 
-test('batch grouping reuses a task pane opened while another launch was pending', () => {
+test('four-task grouping preserves the focused pane and moves it into the grid', () => {
   const [first, second, third, fourth, unrelated, neighbor] = ['a', 'b', 'c', 'd', 'x', 'y'].map(
     id => 'runtime:device:' + id
   )
@@ -251,10 +251,65 @@ test('batch grouping reuses a task pane opened while another launch was pending'
   const grouped = groupLaunchedWorkbenchTasks(state, [first, second, third, fourth], 'blank:0')
 
   const active = getActiveWorkbenchLayout(grouped)
-  expect(collectWorkbenchPaneKeys(active.root)).toEqual([first, third, fourth, second])
+  expect(active.root).toMatchObject({
+    type: 'split',
+    orientation: 'vertical',
+    sizes: [50, 50],
+    children: [
+      {
+        orientation: 'horizontal',
+        sizes: [50, 50],
+        children: [{ paneKey: first }, { paneKey: second, id: focus }],
+      },
+      {
+        orientation: 'horizontal',
+        sizes: [50, 50],
+        children: [{ paneKey: third }, { paneKey: fourth }],
+      },
+    ],
+  })
   expect(active.focusedPaneId).toBe(focus)
   expect(grouped.groups.map(group => collectWorkbenchPaneKeys(group.layout.root))).toEqual([
-    [first, third, fourth, second],
+    [first, second, third, fourth],
     [unrelated, neighbor],
   ])
+})
+
+test('four-task grouping keeps a focused secondary pane in its existing group', () => {
+  const [first, second, third, fourth, unrelated] = ['a', 'b', 'c', 'd', 'x'].map(
+    id => 'runtime:device:' + id
+  )
+  const state = createWorkbenchSplitGroupsState(unrelated)
+  const withSecondary = placeActiveWorkbenchTask(
+    state,
+    second,
+    getActiveWorkbenchLayout(state).focusedPaneId,
+    'right',
+    unrelated
+  )
+  const focus = getActiveWorkbenchLayout(withSecondary).focusedPaneId
+  const grouped = groupLaunchedWorkbenchTasks(
+    withSecondary,
+    [first, second, third, fourth],
+    'blank:0'
+  )
+  const active = getActiveWorkbenchLayout(grouped)
+
+  expect(active.focusedPaneId).toBe(focus)
+  expect(active.root).toMatchObject({
+    orientation: 'horizontal',
+    children: [
+      { paneKey: unrelated },
+      {
+        orientation: 'vertical',
+        children: [
+          {
+            orientation: 'horizontal',
+            children: [{ paneKey: first }, { paneKey: second, id: focus }],
+          },
+          { orientation: 'horizontal', children: [{ paneKey: third }, { paneKey: fourth }] },
+        ],
+      },
+    ],
+  })
 })

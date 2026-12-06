@@ -59,20 +59,54 @@ export function replaceWorkbenchPaneWithTasks(
 ): WorkbenchLayoutState {
   const [first, ...rest] = paneKeys
   if (!first) return state
-  const replace = (node: WorkbenchLayoutNode): WorkbenchLayoutNode => {
-    if (node.type === 'split') return { ...node, children: node.children.map(replace) }
-    if (node.id !== targetPaneId) return node
-    const pane = { ...node, paneKey: first }
-    if (!rest.length) return pane
+  if (paneKeys.length !== 4) {
     return {
-      id: createLayoutId('split'),
-      type: 'split',
-      orientation: 'horizontal',
-      children: [pane, ...rest.map(createPane)],
-      sizes: paneKeys.map(() => 100 / paneKeys.length),
+      ...state,
+      root: updatePane(state.root, targetPaneId, node => {
+        const pane = { ...node, paneKey: first }
+        return rest.length ? equalSplit('horizontal', [pane, ...rest.map(createPane)]) : pane
+      }),
     }
   }
-  return { ...state, root: replace(state.root) }
+
+  const target = findWorkbenchPane(state.root, targetPaneId)
+  if (!target) return state
+  const tasks = new Set(paneKeys)
+  const existing = new Map<string, WorkbenchPaneNode>()
+  const root = pruneNode(state.root, pane => {
+    if (!pane.paneKey || !tasks.has(pane.paneKey)) return false
+    existing.set(pane.paneKey, pane)
+    return pane.id !== targetPaneId
+  })
+  const panes = paneKeys.map(
+    (key, index) =>
+      existing.get(key) ??
+      (index === 0 && !tasks.has(target.paneKey ?? '')
+        ? { ...target, paneKey: key }
+        : createPane(key))
+  )
+  return {
+    ...state,
+    root: updatePane(root ?? target, targetPaneId, () =>
+      equalSplit('vertical', [
+        equalSplit('horizontal', panes.slice(0, 2)),
+        equalSplit('horizontal', panes.slice(2)),
+      ])
+    ),
+  }
+}
+
+function equalSplit(
+  orientation: WorkbenchSplitOrientation,
+  children: WorkbenchLayoutNode[]
+): WorkbenchSplitNode {
+  return {
+    id: createLayoutId('split'),
+    type: 'split',
+    orientation,
+    children,
+    sizes: children.map(() => 100 / children.length),
+  }
 }
 
 export function collectWorkbenchPaneKeys(node: WorkbenchLayoutNode): string[] {
@@ -219,7 +253,10 @@ export function pruneWorkbenchLayout(
   state: WorkbenchLayoutState,
   validPaneKeys: ReadonlySet<string>
 ): WorkbenchLayoutState | null {
-  const root = pruneNode(state.root, validPaneKeys)
+  const root = pruneNode(
+    state.root,
+    pane => !!pane.paneKey?.startsWith('runtime:') && !validPaneKeys.has(pane.paneKey)
+  )
   if (!root) return null
   const panes = collectWorkbenchPanes(root)
   const focused =
@@ -306,35 +343,17 @@ function splitNodeAtPane(
 }
 
 function removePane(node: WorkbenchLayoutNode, paneId: string): WorkbenchLayoutNode | null {
-  if (node.type === 'pane') return node.id === paneId ? null : node
-  const retained = node.children
-    .map((child, index) => ({
-      child: removePane(child, paneId),
-      size: node.sizes[index] ?? 100 / node.children.length,
-    }))
-    .filter((entry): entry is { child: WorkbenchLayoutNode; size: number } => entry.child !== null)
-  if (retained.length === 0) return null
-  if (retained.length === 1) return retained[0].child
-  return {
-    ...node,
-    children: retained.map(entry => entry.child),
-    sizes: normalizeSizes(retained.map(entry => entry.size)),
-  }
+  return pruneNode(node, pane => pane.id === paneId)
 }
 
 function pruneNode(
   node: WorkbenchLayoutNode,
-  validPaneKeys: ReadonlySet<string>
+  shouldRemove: (pane: WorkbenchPaneNode) => boolean
 ): WorkbenchLayoutNode | null {
-  if (node.type === 'pane') {
-    if (!node.paneKey || !node.paneKey.startsWith('runtime:') || validPaneKeys.has(node.paneKey)) {
-      return node
-    }
-    return null
-  }
+  if (node.type === 'pane') return shouldRemove(node) ? null : node
   const retained = node.children
     .map((child, index) => ({
-      child: pruneNode(child, validPaneKeys),
+      child: pruneNode(child, shouldRemove),
       size: node.sizes[index] ?? 100 / node.children.length,
     }))
     .filter((entry): entry is { child: WorkbenchLayoutNode; size: number } => entry.child !== null)
@@ -351,13 +370,13 @@ function pruneNode(
 function updatePane(
   node: WorkbenchLayoutNode,
   paneId: string,
-  update: (pane: WorkbenchPaneNode) => WorkbenchPaneNode
+  update: (pane: WorkbenchPaneNode) => WorkbenchLayoutNode
 ): WorkbenchLayoutNode {
   if (node.type === 'pane') return node.id === paneId ? update(node) : node
-  return {
-    ...node,
-    children: node.children.map(child => updatePane(child, paneId, update)),
-  }
+  const children = node.children.map(child => updatePane(child, paneId, update))
+  return children.every((child, index) => child === node.children[index])
+    ? node
+    : { ...node, children }
 }
 
 function mapLayoutNode(

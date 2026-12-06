@@ -13,6 +13,7 @@ export function ParallelModelOption({
   primary,
   selected,
   unavailable,
+  limitReached,
   translate: t,
   onToggle,
 }: {
@@ -22,14 +23,23 @@ export function ParallelModelOption({
   primary: boolean
   selected: boolean
   unavailable: boolean
+  limitReached: boolean
   translate: CollaborationTranslate
   onToggle: (model: UnifiedModel, checked: boolean) => void
 }) {
   return (
-    <label className={cn(controlOption, 'shrink-0 text-text-primary hover:bg-muted')}>
+    <label
+      className={cn(
+        controlOption,
+        'shrink-0',
+        limitReached && !selected && !primary
+          ? 'cursor-not-allowed text-text-muted'
+          : 'text-text-primary hover:bg-muted',
+      )}
+    >
       <Checkbox
         checked={primary || selected}
-        disabled={primary}
+        disabled={primary || (limitReached && !selected)}
         data-testid={testId}
         onCheckedChange={checked => onToggle(model, checked === true)}
       />

@@ -17,6 +17,8 @@ import type { UnifiedModel } from '@/types/api'
 import type { RuntimePaneSendOptions } from './workbenchPaneSessionTypes'
 import type { ParallelModelSelection } from '@wegent/collaboration/controls/model-selector-types'
 
+const MAX_PARALLEL_MODELS = 4
+
 export function useWorkbenchParallelModels({
   enabled,
   projectChat,
@@ -57,15 +59,22 @@ export function useWorkbenchParallelModels({
     next.delete(primaryKey)
     return next
   }, [selection, primaryKey])
-  const toggle = useCallback((model: UnifiedModel, checked: boolean) => {
-    setSelection(current => {
-      const next = new Map(current)
-      const key = modelSelectionKey(model)
-      if (checked) next.set(key, model)
-      else next.delete(key)
-      return next
-    })
-  }, [])
+  const toggle = useCallback(
+    (model: UnifiedModel, checked: boolean) => {
+      setSelection(current => {
+        const key = modelSelectionKey(model)
+        if (key === primaryKey || checked === current.has(key)) return current
+        const next = new Map(current)
+        if (primaryKey) next.delete(primaryKey)
+        if (checked) {
+          if (next.size >= MAX_PARALLEL_MODELS - 1) return current
+          next.set(key, model)
+        } else next.delete(key)
+        return next
+      })
+    },
+    [primaryKey]
+  )
   const submitSelected = async (value?: string, options?: ChatSubmitOptions) => {
     if (!enabled || !selected.size) return submit(value, options)
     const policy = Object.fromEntries(
@@ -106,6 +115,7 @@ export function useWorkbenchParallelModels({
     () =>
       enabled && (available.size > 0 || selected.size > 0)
         ? {
+            maxModels: MAX_PARALLEL_MODELS,
             eligibleKeys: new Set(available.keys()),
             selectedKeys: new Set(selected.keys()),
             unavailableModels: [...selected].flatMap(([key, model]) =>

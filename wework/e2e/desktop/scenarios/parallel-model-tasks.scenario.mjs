@@ -20,7 +20,10 @@ const SECOND_MODEL_ID = 'gpt-6.1-sol'
 const FIRST_PROMPT = 'Compare models in parallel for the desktop test.'
 const SECOND_FOLLOW_UP = 'Continue only the second model task.'
 const FIRST_FOLLOW_UP = 'Continue the first model task after archiving the second.'
-const PROMPTS = [FIRST_PROMPT, SECOND_FOLLOW_UP, FIRST_FOLLOW_UP]
+const GRID_PROMPT = 'Compare four models in a grid.'
+const GRID_MODELS = ['gpt-5.6-luna', PRIMARY_MODEL_ID, SECOND_MODEL_ID, 'gpt-5.6-sol']
+const FIFTH_MODEL = 'gpt-6-astra'
+const PROMPTS = [FIRST_PROMPT, SECOND_FOLLOW_UP, FIRST_FOLLOW_UP, GRID_PROMPT]
 const MODEL_RESPONSE_TIMEOUT_MS = 30_000
 
 const split = testId('workbench-split-layout')
@@ -46,6 +49,72 @@ export function createDesktopScenario({ captureScreenshot, uiTimeoutMs }) {
       visible: true,
       timeoutMs: MODEL_RESPONSE_TIMEOUT_MS,
     })
+  }
+
+  async function verifyFourModelGrid(control) {
+    const waitOptions = { visible: true, timeoutMs: uiTimeoutMs }
+    const picker = testId('model-selector-button')
+    const option = model => testId(`workbench-parallel-model-${model}`)
+    const extraModels = GRID_MODELS.slice(1)
+    const fifth = option(FIFTH_MODEL)
+    const disabled = ':is(:disabled,[aria-disabled="true"],[data-disabled])'
+    await control.command('navigate', 'body', { value: '/' })
+    await control.command('clickWhenEnabled', testId('new-chat-button'), waitOptions)
+    await selectE2EModel(control)
+    await control.command('clickWhenEnabled', picker, waitOptions)
+    await control.command('clickWhenEnabled', testId('model-selector-parallel-toggle'), waitOptions)
+    for (const model of extraModels) {
+      await control.command('clickWhenEnabled', option(model), waitOptions)
+      await control.command('waitFor', `${option(model)}[aria-checked="true"]`, waitOptions)
+    }
+    const last = option(extraModels.at(-1))
+    const disabledFifth = `${fifth}[aria-checked="false"]${disabled}`
+    await control.command('waitFor', disabledFifth, waitOptions)
+    await captureScreenshot(control, 'parallel-models-07-four-model-limit.png', 'body')
+    await control.command('clickWhenEnabled', last, waitOptions)
+    await control.command('waitFor', `${fifth}:not(${disabled})`, waitOptions)
+    await control.command('clickWhenEnabled', last, waitOptions)
+    await control.command('waitFor', disabledFifth, waitOptions)
+    await control.command('press', last, { key: 'Escape' })
+    await control.command('waitFor', last, { ...waitOptions, visible: false })
+    await control.command('fill', composer, { value: GRID_PROMPT })
+    await control.command('clickWhenEnabled', sendButton, waitOptions)
+
+    for (const model of GRID_MODELS) await waitForReply(control, split, GRID_PROMPT, model)
+    assert.deepEqual(requestsByPrompt.get(GRID_PROMPT)?.toSorted(), GRID_MODELS.toSorted())
+    const panes = `${split} ${paneHost}`
+    const rectangles = JSON.parse(
+      await control.command('getElementMetrics', panes, { value: 'includeText' })
+    )
+    assert.equal(rectangles.length, 4)
+    for (const [index, pane] of rectangles.entries()) {
+      assert.ok(pane.text.includes(completion(GRID_PROMPT, GRID_MODELS[index])))
+      assert.ok(pane.width > 0 && pane.height > 0)
+      assert.ok(Math.abs(pane.width - rectangles[0].width) <= 2)
+      assert.ok(Math.abs(pane.height - rectangles[0].height) <= 2)
+      assert.ok(pane.left >= 0 && pane.right <= pane.viewportWidth + 1)
+      assert.ok(pane.top >= 0 && pane.bottom <= pane.viewportHeight + 1)
+    }
+    const [topLeft, topRight, bottomLeft, bottomRight] = rectangles
+    const aligned = (a, b) => Math.abs(a - b) <= 2
+    assert.ok(
+      aligned(topLeft.top, topRight.top) &&
+        aligned(bottomLeft.top, bottomRight.top) &&
+        aligned(topLeft.left, bottomLeft.left) &&
+        aligned(topRight.left, bottomRight.left) &&
+        aligned(topLeft.width, topRight.width) &&
+        aligned(topLeft.height, bottomLeft.height) &&
+        topRight.left >= topLeft.right - 1 &&
+        bottomLeft.top >= topLeft.bottom - 1,
+      `Four panes did not form a 2×2 grid: ${JSON.stringify(rectangles)}`
+    )
+    await waitForReply(
+      control,
+      `${split} section[data-focused="true"]`,
+      GRID_PROMPT,
+      GRID_MODELS[0]
+    )
+    await captureScreenshot(control, 'parallel-models-08-four-corners.png', 'body')
   }
 
   return {
@@ -277,6 +346,7 @@ export function createDesktopScenario({ captureScreenshot, uiTimeoutMs }) {
         timeoutMs: uiTimeoutMs,
       })
       await captureScreenshot(control, 'parallel-models-06-archived-list.png', 'body')
+      await verifyFourModelGrid(control)
     },
   }
 }

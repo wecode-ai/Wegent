@@ -3,6 +3,7 @@ import type { ModelOptions, UnifiedModel } from "@wegent/chat-core/models";
 export type ModelSelectorCloseReason = "dismiss" | "selection";
 
 export interface ParallelModelSelection {
+  maxModels: number;
   eligibleKeys: ReadonlySet<string>;
   selectedKeys: ReadonlySet<string>;
   unavailableModels: readonly UnifiedModel[];

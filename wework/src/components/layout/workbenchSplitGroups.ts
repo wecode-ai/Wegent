@@ -412,9 +412,13 @@ export function groupLaunchedWorkbenchTasks(
       panes.find(pane => pane.paneKey === first) ??
       panes.find(pane => pane.id === layout.focusedPaneId)
     const missing = [...launchedKeys].filter(key => !existing.has(key))
-    if (anchor && missing.length) {
+    if (anchor && (missing.length || launchedKeys.size === 4)) {
       const keys =
-        anchor.paneKey && launchedKeys.has(anchor.paneKey) ? [anchor.paneKey, ...missing] : missing
+        launchedKeys.size === 4
+          ? [...launchedKeys]
+          : anchor.paneKey && launchedKeys.has(anchor.paneKey)
+            ? [anchor.paneKey, ...missing]
+            : missing
       next = normalizeGroup(
         updateGroup(next, destination.id, group => ({
           ...group,

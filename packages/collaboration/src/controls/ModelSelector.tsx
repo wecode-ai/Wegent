@@ -424,6 +424,7 @@ export function ModelSelector({
         primary={isSameModelSelection(model, selectedModel)}
         selected={parallelSelection.selectedKeys.has(modelSelectionKey(model))}
         unavailable={unavailable}
+        limitReached={parallelCount + 1 >= parallelSelection.maxModels}
         translate={t}
         onToggle={parallelSelection.onToggle}
       />
@@ -852,11 +853,12 @@ export function ModelSelector({
                               'Select multiple models',
                             )
                           : t('workbench.model_picker_title', '选择模型')}
-                        {parallelActive && (
+                        {parallelActive && parallelSelection && (
                           <p className="text-xs text-text-secondary">
                             {t(
                               'workbench.parallel_models_description',
-                              'Send once to open one task per model in split view.',
+                              'Select up to {{max}} models. One send opens each task in split view.',
+                              { max: parallelSelection.maxModels },
                             )}
                           </p>
                         )}
