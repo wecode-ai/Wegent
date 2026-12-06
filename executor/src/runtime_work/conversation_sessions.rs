@@ -182,7 +182,7 @@ mod tests {
                 first.local_task_id
             );
             store
-                .update_task_without_snapshot(&first.local_task_id, |task| {
+                .update_task_thread(&first.local_task_id, |task| {
                     assert!(bind_thread(task, "second", 200));
                 })
                 .unwrap();

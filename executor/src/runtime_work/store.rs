@@ -2229,6 +2229,15 @@ impl RuntimeWorkStore {
         self.update_task_with_persistence(local_task_id, updater, true, |_| ())
     }
 
+    /// A thread-binding update can append to the closed-session history.
+    pub(super) fn update_task_thread(
+        &self,
+        local_task_id: &str,
+        updater: impl FnOnce(&mut RuntimeTaskLink),
+    ) -> Option<()> {
+        self.update_task_indexed(local_task_id, |task, _| updater(task), true, true, |_| ())
+    }
+
     /// Append the current Shell turn without cloning or comparing earlier messages.
     pub fn record_shell_message(
         &self,
@@ -2800,6 +2809,7 @@ impl RuntimeWorkStore {
                 }
             },
             true,
+            false,
             snapshot,
         )
     }
@@ -2834,7 +2844,13 @@ impl RuntimeWorkStore {
         persist: bool,
         snapshot: impl FnOnce(&RuntimeTaskLink) -> T,
     ) -> Option<T> {
-        self.update_task_indexed(local_task_id, |task, _| updater(task), persist, snapshot)
+        self.update_task_indexed(
+            local_task_id,
+            |task, _| updater(task),
+            persist,
+            false,
+            snapshot,
+        )
     }
 
     fn update_task_indexed<T>(
@@ -2842,6 +2858,7 @@ impl RuntimeWorkStore {
         local_task_id: &str,
         updater: impl FnOnce(&mut RuntimeTaskLink, &mut BackgroundCommands),
         persist: bool,
+        may_bind_thread: bool,
         snapshot: impl FnOnce(&RuntimeTaskLink) -> T,
     ) -> Option<T> {
         self.refresh_index_from_disk_if_changed();
@@ -2863,7 +2880,8 @@ impl RuntimeWorkStore {
         let previous_assignment = AssignmentTaskKey::from_task(task);
         let previous_pending = assignment_tasks::pending_scope(task);
         let previous_native_ids = native_task_ids(task);
-        let previous_closed_sessions = task.runtime_handle.get(SESSIONS_KEY).cloned();
+        let previous_closed_sessions =
+            may_bind_thread.then(|| task.runtime_handle.get(SESSIONS_KEY).cloned());
         let previous_handoff = personal_pipeline_handoffs::updated_at(task);
         let previous_result = pending_stand_in_result_at(task);
         let before = MetadataSnapshot::capture(task);
@@ -2911,11 +2929,13 @@ impl RuntimeWorkStore {
         let handoff = personal_pipeline_handoffs::updated_at(task);
         let pending_assignment = assignment_tasks::pending_scope(task);
         background_commands.sync(task);
-        update_closed_catalog_threads(
-            closed_catalog_threads,
-            previous_closed_sessions.as_ref(),
-            task.runtime_handle.get(SESSIONS_KEY),
-        );
+        if let Some(previous_closed_sessions) = previous_closed_sessions {
+            update_closed_catalog_threads(
+                closed_catalog_threads,
+                previous_closed_sessions.as_ref(),
+                task.runtime_handle.get(SESSIONS_KEY),
+            );
+        }
         if index_presentations {
             let ids = presentation_ids(task);
             index.replace_legacy_presentation_ids(local_task_id, ids);

@@ -736,7 +736,11 @@ impl RuntimeWorkRpcHandler {
                     return false;
                 }
             }
-        } else if self.store.update_task(local_task_id, update).is_none() {
+        } else if self
+            .store
+            .update_task_thread(local_task_id, update)
+            .is_none()
+        {
             return false;
         }
         accepted
