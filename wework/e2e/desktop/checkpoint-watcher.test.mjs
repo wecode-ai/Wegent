@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
+import { stopProcessGroup } from './process-lifecycle.mjs'
 import test from 'node:test'
 
 import {
@@ -134,6 +135,38 @@ test(
       await waitFor(
         () => !processGroupAlive(child.pid),
         'The SIGKILL fallback did not clear the process group'
+      )
+    } finally {
+      if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL')
+      if (processGroupAlive(child.pid)) process.kill(-child.pid, 'SIGKILL')
+    }
+  }
+)
+
+test(
+  'stopProcessGroup waits for a SIGTERM-resistant descendant',
+  { skip: process.platform === 'win32' },
+  async () => {
+    const shellCommand = 'trap "" TERM; sleep 60'
+    const leaderScript = [
+      "const { spawn } = require('node:child_process')",
+      'const child = spawn("sh", ["-c", ' +
+        JSON.stringify(shellCommand) +
+        '], { stdio: "ignore" })',
+      'child.unref()',
+    ].join('\n')
+    const child = spawn(process.execPath, ['-e', leaderScript], {
+      detached: true,
+      stdio: ['ignore', 'ignore', 'ignore'],
+    })
+    assert.ok(Number.isInteger(child.pid), 'The checkpoint test process must own a process group')
+
+    try {
+      await waitFor(() => processGroupAlive(child.pid), 'The process group did not start')
+      await stopProcessGroup(child)
+      await waitFor(
+        () => !processGroupAlive(child.pid),
+        'The group cleanup did not stop the descendant'
       )
     } finally {
       if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL')

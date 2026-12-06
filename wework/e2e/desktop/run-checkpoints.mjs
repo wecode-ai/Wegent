@@ -21,6 +21,7 @@ import {
 import { UPGRADE_DIAGNOSTIC_CHECKPOINTS, rejectFailedReleaseCheckpoint } from './upgrade-suite.mjs'
 import { checkpointScenarioEnv } from './checkpoint-scenario-env.mjs'
 import { readFailureSummary, rejectRecordedCheckpointFailure } from './checkpoint-result.mjs'
+import { stopProcessGroup } from './process-lifecycle.mjs'
 import { createXvfbDisplayAllocator, prepareXvfbSocketDirectory } from './xvfb-display.mjs'
 import {
   consumeCheckpointProgress,
@@ -42,7 +43,6 @@ import { prepareBundledRuntimeCache } from './modules/bundled-runtime-cache.mjs'
 const HEARTBEAT_INTERVAL_MS = 30_000
 const DEFAULT_CHECKPOINT_TIMEOUT_MS = 15 * 60_000
 const DEFAULT_OUTPUT_SILENCE_TIMEOUT_MS = 6 * 60_000
-const CHECKPOINT_SIGNAL_GRACE_MS = 30_000
 const DEFAULT_PARALLEL_CHECKPOINTS = 1
 const COMPOSITE_CHECKPOINTS = DESKTOP_CHECKPOINT_GROUPS
 const DEFAULT_DESKTOP_CHECKPOINTS = DESKTOP_CHECKPOINTS.filter(
@@ -157,24 +157,6 @@ function runTaskFlow(args, env, label) {
           `[desktop-e2e] ${label} watchdog expired: ${JSON.stringify(reason)}; terminating its process group`
         )
         signalCheckpointProcess(child, 'SIGTERM')
-        const killTimer = setTimeout(() => {
-          signalCheckpointProcess(child, 'SIGKILL')
-        }, CHECKPOINT_SIGNAL_GRACE_MS).unref?.()
-        if (process.platform === 'win32') child.once('close', () => clearTimeout(killTimer))
-        else
-          child.once('close', () => {
-            const checkGroupExited = () => {
-              try {
-                process.kill(-child.pid, 0)
-              } catch (error) {
-                if (error.code !== 'ESRCH') throw error
-                clearTimeout(killTimer)
-                return
-              }
-              setTimeout(checkGroupExited, CHECKPOINT_SIGNAL_GRACE_MS).unref?.()
-            }
-            checkGroupExited()
-          })
       },
     })
     const forward = (chunk, destination, streamName) => {
@@ -231,13 +213,21 @@ function runTaskFlow(args, env, label) {
       process.off('SIGINT', interrupt)
       process.off('SIGTERM', interrupt)
       watchdog.stop()
-      rejectRecordedCheckpointFailure({
-        code: code ?? 1,
-        durationMs: Date.now() - startedAt,
-        resultDir,
-        signal,
-        stderrTail,
-      }).then(resolvePromise, reject)
+      stopProcessGroup(child)
+        .catch(error => {
+          console.error(
+            `[desktop-e2e] ${label} process group cleanup failed: ${error.stack ?? error}`
+          )
+        })
+        .finally(() => {
+          rejectRecordedCheckpointFailure({
+            code: code ?? 1,
+            durationMs: Date.now() - startedAt,
+            resultDir,
+            signal,
+            stderrTail,
+          }).then(resolvePromise, reject)
+        })
     })
   })
 }
