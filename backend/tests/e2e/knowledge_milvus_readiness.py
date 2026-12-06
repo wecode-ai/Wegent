@@ -321,13 +321,15 @@ def _run_case(field: str, recover: bool, runtime_log: Path) -> None:
                 f"indexing failure not surfaced: {row}",
             )
             _check(
-                _embedding_requests(name) == embedding_count,
-                "failed cleanup continued into document embedding",
+                _embedding_requests(name) > embedding_count,
+                "replacement must prepare embeddings before attempting cleanup",
             )
             _check(
-                f"Indexing document for knowledge_base_id={kb_id},"
-                not in _log_since(runtime_log, offset),
-                "failed cleanup continued into the Runtime indexing flow",
+                not re.search(
+                    rf"Indexing complete: chunk_count=\d+, doc_ref={documents[0]}\b",
+                    _log_since(runtime_log, offset),
+                ),
+                "failed cleanup completed a replacement write",
             )
             # Restore the fixture only after failure, to inspect unchanged persisted data.
             state.restore_index()
