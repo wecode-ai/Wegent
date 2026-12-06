@@ -64,6 +64,7 @@ import { verifyCloudFileChunkIntegrity } from './workspace-file-chunks-flow.mjs'
 import { verifyCloudGitReview } from './workspace-git-review-flow.mjs'
 import { verifyCloudConversationMenu } from './conversation-menu-flow.mjs'
 import { withCloudRuntimeRequest } from './cloud-runtime-request.mjs'
+import { signInDesktopCloud } from './desktop-cloud-login.mjs'
 import { handleEmptyReplyPrediction, readRequestBody } from './response-protocol.mjs'
 import {
   createCloudAttachmentVerification,
@@ -1786,6 +1787,9 @@ async function verifyCloudCheckpoint({
         )
       )
       setPhase('cloud-platform-task-continuation')
+      // History search uses a renderer-only fault proxy. Platform links are
+      // bound to the Backend origin shared by the desktop and the Executor.
+      await signInDesktopCloud(control, cloudEnvironment)
       const platform = createPlatformTaskContinuation({
         captureScreenshot: captureVerificationScreenshot,
         uiTimeoutMs: DEFAULT_STEP_TIMEOUT_MS,
