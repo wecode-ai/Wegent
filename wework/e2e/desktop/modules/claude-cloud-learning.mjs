@@ -97,6 +97,10 @@ export async function verifyClaudeCloudLearning(
     rpc('runtime.stand_in.proposal.get', { roleId, learningReport: true })
   assert.equal((await learningReport()).independentCases, 3)
   await control.command('clickWhenEnabled', testId('stand-in-learning-run-now'))
+  await control.command('waitFor', testId('stand-in-learning-run-notice'), {
+    text: '已开始使用现有案例评估当前助理',
+    timeoutMs,
+  })
   const report = await until(
     learningReport,
     result => result?.iterations === 1,
@@ -107,6 +111,10 @@ export async function verifyClaudeCloudLearning(
   assert.equal(role(await profile()).prompt, selected.prompt)
   await control.command('clickWhenEnabled', testId('stand-in-learning-report-refresh'))
   await control.command('waitFor', testId('stand-in-learning-iterations'), { text: '1', timeoutMs })
+  assert.ok(
+    !(await control.command('getText', 'body')).includes('仅生成必要的职责差异'),
+    'Starting a structured evaluation must not send a review prompt into the conversation'
+  )
   await capture('claude-cloud-learning-report.png')
   await control.command('clickWhenEnabled', testId('stand-in-close'))
   await control.command('waitFor', testId('stand-in-profile-panel'), { visible: false, timeoutMs })

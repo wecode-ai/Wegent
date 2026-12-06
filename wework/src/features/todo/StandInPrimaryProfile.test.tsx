@@ -21,6 +21,8 @@ import { standInOverviewFixture } from './StandInOverviewPage.testFixtures'
 import { StandInCreateTeam } from './StandInCreateTeam'
 import { StandInPrimaryProfile } from './StandInPrimaryProfile'
 import { StandInReviewAdoption } from './StandInReviewAdoption'
+import { StandInGhostRevisionPanel } from './StandInGhostRevisionPanel'
+
 import { useStandInModels } from './useStandInModels'
 import { modelSelectionKey } from '@wegent/collaboration/controls/model-ui'
 import { StandInSettingsPage } from './StandInSettingsPage'
@@ -701,3 +703,38 @@ test('saving a connection scope notifies parent and warns when other role edits 
   await waitFor(() => expect(onScopeSaved).toHaveBeenCalledTimes(1))
   expect(screen.getByTestId('stand-in-saved')).toHaveTextContent('接收范围已保存，其他修改仍需保存')
 })
+
+test.each(['insufficient', 'busy', 'already_evaluated'] as const)(
+  'uses the history review only for insufficient learning examples (%s)',
+  async status => {
+    const { services } = standInOverviewFixture().props
+    const api = services.standInApi!
+    api.learningReport = vi.fn(async () => ({ latest: null, revision: null, iterations: 0 }))
+    api.runLearning = vi.fn(async () => ({ status }))
+    const onReviewHistory = vi.fn(async () => {})
+    render(
+      <StandInGhostRevisionPanel
+        api={api}
+        userId={7}
+        deviceId="device"
+        roleId="default"
+        identityName="Assistant"
+        conversationTaskId="assistant-conversation"
+        currentPrompt="Review releases"
+        version={0}
+        onReviewHistory={onReviewHistory}
+        onApply={async () => 1}
+        onOpenConversation={() => {}}
+        requestLeave={leave => leave()}
+      />
+    )
+
+    fireEvent.click(await screen.findByTestId('stand-in-learning-run-now'))
+    if (status === 'insufficient') {
+      await waitFor(() => expect(onReviewHistory).toHaveBeenCalledWith('Review releases'))
+    } else {
+      expect(await screen.findByTestId('stand-in-learning-run-notice')).toBeInTheDocument()
+      expect(onReviewHistory).not.toHaveBeenCalled()
+    }
+  }
+)
