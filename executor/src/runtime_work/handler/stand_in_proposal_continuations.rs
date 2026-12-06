@@ -218,7 +218,10 @@ impl RuntimeWorkRpcHandler {
             .unwrap_or_else(|| {
                 execution_request(payload)
                     .and_then(|request| {
-                        owner_command_conversation_identity(&request.extra["origin"])
+                        request
+                            .extra
+                            .get("origin")
+                            .and_then(owner_command_conversation_identity)
                     })
                     .is_some_and(|identity| {
                         self.store
