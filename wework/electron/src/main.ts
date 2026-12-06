@@ -686,6 +686,12 @@ app.on('web-contents-created', (_event, contents) => {
         message.startsWith('[desktop-e2e-drag-start] '))
     )
       console.info(redactLog(message).slice(0, 4096))
+    if (process.env.VITE_WEWORK_E2E === 'true' && message.startsWith('[wework-e2e-tray] ')) {
+      console.info('[wework-e2e-tray-renderer]', {
+        webContentsId: contents.id,
+        message: redactLog(message).slice(0, 1024),
+      })
+    }
     const diagnostic = rendererConsoleDiagnostic({
       e2e: process.env.VITE_WEWORK_E2E === 'true',
       level,

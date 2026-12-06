@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { readConversationEventReceipt } from './conversation-event-receipt.mjs'
 import {
   assistantMessage,
   createSse,
@@ -12,7 +13,13 @@ export const EVENT_HUMAN_ANSWER = 'CONTINUE_AFTER_REAL_EVENT_QUESTION'
 const BLOCKER = 'WEWORK_CONVERSATION_EVENT_CAPACITY_BLOCKER'
 
 /** Only model responses are held; native questions, source collection and scheduling remain real. */
-export function createEventHumanWait({ rpc, workspacePath, uiTimeoutMs, captureScreenshot }) {
+export function createEventHumanWait({
+  rpc,
+  workspacePath,
+  executorHome,
+  uiTimeoutMs,
+  captureScreenshot,
+}) {
   const releases = new Map()
   let originalSettings
   const eventMessageIds = new Set()
@@ -96,6 +103,8 @@ export function createEventHumanWait({ rpc, workspacePath, uiTimeoutMs, captureS
         task.runtimeHandle?.connectionEventSubscriptions?.find(item =>
           item.subscription_key.endsWith('_human')
         )
+      const subscriptionKey = subscription((await getTask()).task)?.subscription_key
+      assert.ok(subscriptionKey, 'The human wait must have an active subscription')
       const turnId = task => task.executionState?.turnId ?? task.executionState?.latestTurnId
       await waitForValue(
         getTask,
@@ -186,18 +195,24 @@ export function createEventHumanWait({ rpc, workspacePath, uiTimeoutMs, captureS
       releases.get('event-human-answer')?.()
       // A matching event can steer the answer turn before the capacity change.
       const delivery = await waitForValue(
-        getTask,
-        ({ task }) =>
+        async () => {
+          const value = await getTask()
+          return {
+            ...value,
+            receipt: readConversationEventReceipt(executorHome, address.taskId, subscriptionKey),
+          }
+        },
+        ({ task, receipt }) =>
           !task.interactionStatus &&
-          Boolean(subscription(task)?.operation_id) &&
-          ((subscription(task)?.status === 'delivered' && eventMessageIds.size > 0) ||
-            (subscription(task)?.status === 'resuming_goal' &&
+          Boolean(receipt?.operationId) &&
+          ((receipt?.status === 'delivered' && eventMessageIds.size > 0) ||
+            (receipt?.status === 'resuming_goal' &&
               !task.running &&
               task.goalStatus === 'blocked')),
         'The event must reach the answer turn or queue behind the occupied worker slot',
         30000
       )
-      if (subscription(delivery.task)?.status === 'delivered') {
+      if (delivery.receipt?.status === 'delivered') {
         assert.equal(turnId(delivery.task), answerTurnId, 'The event must steer the answer turn')
         assert.equal(eventMessageIds.size, 1, 'The event must enter the model once')
         releases.get('event-capacity-blocker')()

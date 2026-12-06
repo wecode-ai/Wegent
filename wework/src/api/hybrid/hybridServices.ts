@@ -1317,6 +1317,15 @@ export function createHybridWorkbenchServices(
       }
       return routeByAddress(data.address).guideRuntimeTask(data)
     },
+    controlRuntimeMessageSequence(data) {
+      const api = isLocalDeviceId(data.address.deviceId)
+        ? localServices.runtimeWorkApi
+        : cloudServices.runtimeWorkApi
+      if (!api?.controlRuntimeMessageSequence) {
+        throw new Error('The executor does not support sequential sending')
+      }
+      return api.controlRuntimeMessageSequence(data)
+    },
     getRuntimeGoal(data) {
       return routeByAddress(data.address).getRuntimeGoal(data)
     },
@@ -2302,14 +2311,22 @@ function filterRuntimeChatStreamHandlers(
         }
       : undefined
 
+  const onBlockUpdated = handlers.onBlockUpdated
   return {
+    acceptsToolSnapshotUpdates: handlers.acceptsToolSnapshotUpdates,
     onChatStart: route(handlers.onChatStart),
     onChatChunk: route(handlers.onChatChunk),
     onChatDone: route(handlers.onChatDone),
     onChatError: route(handlers.onChatError),
     onChatRecovered: route(handlers.onChatRecovered),
     onBlockCreated: route(handlers.onBlockCreated),
-    onBlockUpdated: route(handlers.onBlockUpdated),
+    onBlockUpdated: onBlockUpdated
+      ? (payload, snapshot) => {
+          if (!acceptsDevice(payload.deviceId)) return
+          if (snapshot) onBlockUpdated(payload, snapshot)
+          else onBlockUpdated(payload)
+        }
+      : undefined,
     onSubagentActivity: route(handlers.onSubagentActivity),
     onRuntimeTaskTitleUpdated: route(handlers.onRuntimeTaskTitleUpdated),
     // The local executor can create work on a remote device through MCP.
@@ -2319,6 +2336,7 @@ function filterRuntimeChatStreamHandlers(
       : route(handlers.onRuntimeWorkChanged),
     onRuntimeGoalUpdated: route(handlers.onRuntimeGoalUpdated),
     onRuntimeGoalCleared: route(handlers.onRuntimeGoalCleared),
+    onRuntimeMessageSequenceChanged: route(handlers.onRuntimeMessageSequenceChanged),
     onRuntimeSupervisorUpdated: route(handlers.onRuntimeSupervisorUpdated),
     onRuntimeTurnUpdated: route(handlers.onRuntimeTurnUpdated),
     onRuntimePlanUpdated: route(handlers.onRuntimePlanUpdated),

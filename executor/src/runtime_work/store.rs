@@ -5,7 +5,7 @@
 use crate::runtime_work::conversation_sessions::PENDING_ISSUE_START;
 use std::{
     cmp::Reverse,
-    collections::{btree_map::Entry, BTreeMap, BTreeSet, HashMap},
+    collections::{btree_map::Entry, BTreeMap, BTreeSet, HashMap, HashSet},
     fs, io,
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
@@ -448,6 +448,7 @@ impl PersistedRuntimeTask {
             recency_at,
             completed_at: None,
             runtime_handle: persisted_runtime_handle(&self.runtime_handle, &self.runtime),
+            task_list_connection_events: Default::default(),
             execution_state: None,
             gateway_binding: self.gateway_binding,
             execution_backend: self.execution_backend,
@@ -892,9 +893,10 @@ impl RuntimeWorkStore {
         Some(read(task))
     }
 
-    pub(super) fn catalog_thread_owners(&self) -> HashMap<String, String> {
+    pub(super) fn catalog_threads(&self) -> (HashMap<String, String>, HashSet<String>) {
         self.refresh_index_from_disk_if_changed();
         let mut owners = HashMap::new();
+        let mut closed = HashSet::new();
         if let Ok(index) = self.index.lock() {
             for (id, link) in index.tasks.iter() {
                 for thread in provider_thread_ids(link) {
@@ -902,9 +904,21 @@ impl RuntimeWorkStore {
                         .entry(thread.to_owned())
                         .or_insert_with(|| id.clone());
                 }
+                if link
+                    .runtime_handle
+                    .get(super::conversation_sessions::SESSIONS_KEY)
+                    .is_some()
+                {
+                    closed.extend(
+                        super::conversation_sessions::closed_sessions(link)
+                            .unwrap_or_default()
+                            .into_iter()
+                            .map(|session| session.thread_id),
+                    );
+                }
             }
         }
-        owners
+        (owners, closed)
     }
 
     pub fn find_summary_by_thread_id(&self, thread_id: &str) -> Option<RuntimeTaskLink> {

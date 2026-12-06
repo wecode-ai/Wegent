@@ -102,8 +102,25 @@ export type RefreshWorkLists = (options?: {
 
 export type ArchiveRuntimeConversationsResult = ArchiveRuntimeTaskResult
 
+export interface RuntimeAttachmentTransport {
+  attachmentIds: number[]
+  attachments: Attachment[]
+}
+
+export interface RuntimeTaskLaunchBatch {
+  attachmentsByDevice: Map<string, Promise<RuntimeAttachmentTransport>>
+  pluginUsageRecorded?: boolean
+  reconcile?: (address: RuntimeTaskAddress) => void
+}
+
 export interface SendCurrentInputOptions {
+  initialMessageSequence?: RuntimeTaskCreateRequest['initialMessageSequence']
+  prepareInitialMessageSequence?: (
+    deviceId: string
+  ) => Promise<NonNullable<RuntimeTaskCreateRequest['initialMessageSequence']>>
   forceNewTask?: boolean
+  openInMainPane?: boolean
+  launchBatch?: RuntimeTaskLaunchBatch
   attachments?: Attachment[]
   preserveAttachments?: boolean
   runtime?: RuntimeName

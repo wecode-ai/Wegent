@@ -3,9 +3,11 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use serde_json::Value;
-use std::{future::Future, pin::Pin};
+use std::{collections::HashSet, future::Future, pin::Pin};
 
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+
+pub type BoundTaskStatus = (String, &'static str, i64);
 
 pub type TurnObserver = std::sync::Arc<dyn Fn(&crate::emitter::EventEnvelope) + Send + Sync>;
 
@@ -36,8 +38,25 @@ pub trait PlatformTurn: Send + Sync {
     ) -> BoxFuture<'_, Result<(), String>>;
 }
 
+pub enum AppIpcRuntimeResult {
+    Json(Value),
+    Serialized(std::sync::Arc<serde_json::value::RawValue>),
+}
+
 pub trait RuntimeWorkHandler: Send + Sync {
     fn handle_runtime_rpc<'a>(&'a self, data: Value) -> BoxFuture<'a, Result<Value, AppIpcError>>;
+
+    fn handle_app_ipc_task_list(
+        &self,
+        payload: Value,
+    ) -> BoxFuture<'_, Result<AppIpcRuntimeResult, AppIpcError>> {
+        let request = serde_json::json!({"method": "runtime.tasks.list", "payload": payload});
+        Box::pin(async move {
+            self.handle_runtime_rpc(request)
+                .await
+                .map(AppIpcRuntimeResult::Json)
+        })
+    }
 
     fn running_platform_task_ids(&self, _scope: &str) -> Vec<String> {
         Vec::new()
@@ -108,8 +127,15 @@ pub trait RuntimeWorkHandler: Send + Sync {
         })
     }
 
-    fn reconcile_bound_task_statuses<'a>(&'a self) -> BoxFuture<'a, ()> {
-        Box::pin(async {})
+    fn bound_task_status_device_id(&self) -> Option<&str> {
+        None
+    }
+
+    fn observe_bound_task_statuses<'a>(
+        &'a self,
+        _bound_ids: &'a HashSet<String>,
+    ) -> BoxFuture<'a, Vec<BoundTaskStatus>> {
+        Box::pin(async { Vec::new() })
     }
 
     fn handle_codex_app_server_rpc<'a>(

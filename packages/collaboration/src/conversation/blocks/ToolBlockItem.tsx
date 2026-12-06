@@ -210,8 +210,6 @@ export function ToolBlockItem({
 
   const { icon, label } = getBlockLabel(block, translate)
   const workspaceFilePath = getWorkspaceFilePath(block)
-  // Keep the header's height available to scrolling while its contents are skipped.
-  const canSkipOffscreenLayout = compact && !isRunning && !expanded
   const labelContent = (
     <>
       {icon}
@@ -230,7 +228,7 @@ export function ToolBlockItem({
 
   return (
     <div
-      className={`min-w-0 overflow-x-clip text-sm ${canSkipOffscreenLayout ? 'min-h-8 [content-visibility:auto]' : ''}`}
+      className="min-w-0 overflow-x-clip text-sm"
       data-processing-block-id={block.id}
     >
       <div

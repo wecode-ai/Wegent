@@ -16,6 +16,9 @@ import {
   getRuntimeConversationQueueController,
   resetRuntimeConversationQueueControllersForTests,
 } from './runtimeConversationQueueController'
+import { admitSequence, enqueueSequenceFollower } from './runtimeMessageSequenceAdmission'
+import { createScopedDraftStore } from './scopedDraftStore'
+import { getRuntimeTaskChatScopeKey } from './workbenchProviderHelpers'
 import type { RuntimeQueuedMessageSenderDependencies } from './runtimeQueuedMessageSender'
 import { RuntimeTaskLifecycleStore } from './runtimeTaskLifecycle/RuntimeTaskLifecycleStore'
 import { createRuntimeTaskStreamHandlers } from './runtimePaneMessages'
@@ -180,6 +183,35 @@ describe('RuntimeConversationQueueController', () => {
     resetRuntimeConversationQueueControllersForTests()
     clearRuntimeConversationCacheForTests()
     vi.restoreAllMocks()
+  })
+
+  test('dispatches a follower after the batch receipt even when its pane detached', async () => {
+    const owner = createScopedDraftStore()
+    const scope = getRuntimeTaskChatScopeKey(taskA)
+    const store = idleStore(taskA)
+    const send = acceptingTransport(store)
+    const { detach } = attach(taskA, store, send)
+    const receipt = Promise.withResolvers<RuntimeTaskAddress>()
+    const follower = message('follows-batch')
+
+    admitSequence(owner, scope, [message('batch-head')], () => receipt.promise, 'Send failed')?.()
+    enqueueSequenceFollower(owner, scope, follower, address =>
+      getRuntimeConversationQueueController(address).attach({
+        lifecycleStore: store,
+        sendRuntimePaneMessage: send,
+      })
+    )
+    detach()
+    await flushQueue()
+    expect(send).not.toHaveBeenCalled()
+
+    receipt.resolve(taskA)
+    await vi.waitFor(() =>
+      expect(send).toHaveBeenCalledWith(
+        expect.objectContaining({ address: taskA, clientUserMessageId: follower.id }),
+        expect.any(Object)
+      )
+    )
   })
 
   test('logs a complete dispatch snapshot only when the queue state changes', async () => {

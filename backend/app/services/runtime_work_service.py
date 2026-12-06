@@ -1709,6 +1709,16 @@ def _compile_runtime_task_create(
         request = request.model_copy(
             update={"cloud_project_id": space.space_id, "origin": origin}
         )
+    if request.initial_message_sequence:
+        first = request.initial_message_sequence.steps[0]
+        request = request.model_copy(
+            update={
+                "attachment_ids": list(
+                    dict.fromkeys([*request.attachment_ids, *first.attachment_ids])
+                ),
+                "attachments": [*request.attachments, *first.attachments],
+            }
+        )
 
     identity_request = request
     if request.compile_on_device and request.model_type == RUNTIME_MODEL_TYPE:
@@ -1811,6 +1821,29 @@ def _runtime_task_create_payload(
             by_alias=True,
             exclude_none=True,
         )
+    if request.initial_message_sequence:
+        sequence = request.initial_message_sequence.model_dump(by_alias=True)
+        ids = {
+            context_id
+            for step in sequence["steps"]
+            for context_id in step["attachmentIds"]
+        }
+        by_id = {
+            attachment["id"]: attachment
+            for attachment in _runtime_attachment_payloads(db, user_id, sorted(ids))
+        }
+        if ids - by_id.keys():
+            raise HTTPException(
+                status_code=404, detail="Message group attachment is unavailable"
+            )
+        for step in sequence["steps"]:
+            present = {attachment.get("id") for attachment in step["attachments"]}
+            step["attachments"].extend(
+                by_id[context_id]
+                for context_id in dict.fromkeys(step["attachmentIds"])
+                if context_id not in present
+            )
+        payload["initialMessageSequence"] = sequence
     if request.initial_supervisor:
         payload["initialSupervisor"] = (
             request.initial_supervisor.model_dump(by_alias=True, exclude_none=True)
@@ -2658,6 +2691,7 @@ def _runtime_send_response(
         queuePosition=result.get("queuePosition"),
         turnId=result.get("turnId") or result.get("turn_id"),
         guidanceId=result.get("guidanceId") or result.get("guidance_id"),
+        sequenceQueued=result.get("sequenceQueued"),
         code=result.get("code"),
         error=result.get("error"),
     )
@@ -3561,11 +3595,15 @@ def _archived_conversation_item(
     )
     runtime = raw_item.get("runtime")
     runtime_handle = raw_item.get("runtimeHandle")
+    model_name = raw_item.get("modelName")
+    model_provider = raw_item.get("modelProvider")
     return ArchivedConversationItem(
         id=f"{device_id}:{local_task_id.strip()}",
         taskId=local_task_id.strip(),
         threadId=raw_item.get("threadId"),
         title=str(raw_item.get("title") or local_task_id).strip(),
+        modelName=model_name if isinstance(model_name, str) else None,
+        modelProvider=model_provider if isinstance(model_provider, str) else None,
         projectId=project.get("projectId"),
         projectKey=project_key,
         projectName=project_name,

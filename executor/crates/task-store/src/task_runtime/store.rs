@@ -24,6 +24,7 @@ pub mod execution_workspace;
 mod human_requests;
 #[cfg(test)]
 mod sqlite_budget;
+pub mod sqlite_request_profile;
 mod stand_in_dispatches;
 mod stand_in_issue_follow;
 mod stand_in_role_requests;
@@ -185,13 +186,16 @@ pub struct LocalTaskStore {
     path: PathBuf,
 }
 
-/// Keep one idle connection for a runtime owner. Concurrent callers can still open
-/// independent SQLite connections. Only cache files whose native identity we can verify.
+/// Reuse a bounded set of connections across concurrent operations. Only retain
+/// stores whose database file identity can be verified.
 #[derive(Default)]
 pub struct LocalTaskStorePool {
     #[cfg(unix)]
-    cached: Mutex<Option<((u64, u64), LocalTaskStore)>>,
+    cached: Mutex<Vec<((u64, u64), LocalTaskStore)>>,
 }
+
+#[cfg(unix)]
+const LOCAL_TASK_STORE_POOL_CAPACITY: usize = 8;
 
 impl LocalTaskStorePool {
     pub fn open(&self, path: &Path) -> Result<LocalTaskStore, TaskRuntimeError> {
@@ -204,23 +208,32 @@ impl LocalTaskStorePool {
                 .cached
                 .lock()
                 .map_err(|_| TaskRuntimeError::LockPoisoned)?;
-            if let Some((key, store)) = cached.as_ref() {
-                if before == Some(*key) && store.path() == path {
-                    if Arc::strong_count(&store.connection) != 1 {
-                        drop(cached);
-                        return LocalTaskStore::open(path);
-                    }
-                    if let Ok(connection) = store.connection.lock() {
-                        if store_is_current(&connection)? {
-                            return Ok(store.clone());
-                        }
-                    }
+            cached.retain(|(key, store)| before == Some(*key) && store.path() == path);
+            if let Some(index) = cached
+                .iter()
+                .position(|(_, store)| Arc::strong_count(&store.connection) == 1)
+            {
+                let store = &cached[index].1;
+                if store
+                    .connection
+                    .lock()
+                    .is_ok_and(|connection| matches!(store_is_current(&connection), Ok(true)))
+                {
+                    return Ok(store.clone());
                 }
+                cached.swap_remove(index);
             }
-            *cached = None;
+            drop(cached);
+
             let store = LocalTaskStore::open(path)?;
             if let Some(key) = before.filter(|key| Some(*key) == identity()) {
-                *cached = Some((key, store.clone()));
+                let mut cached = self
+                    .cached
+                    .lock()
+                    .map_err(|_| TaskRuntimeError::LockPoisoned)?;
+                if cached.len() < LOCAL_TASK_STORE_POOL_CAPACITY {
+                    cached.push((key, store.clone()));
+                }
             }
             Ok(store)
         }
@@ -230,10 +243,52 @@ impl LocalTaskStorePool {
 }
 
 fn store_is_current(connection: &Connection) -> Result<bool, rusqlite::Error> {
-    Ok(schema_is_current(connection)?
-        && default_work_item_project_is_current(connection)?
-        && stand_in_history_index::schema_is_current(connection)?
-        && schema::runtime_query_indexes_are_current(connection)?)
+    use rusqlite::StatementStatus::{RePrepare, Run};
+    use std::sync::LazyLock;
+
+    static CURRENT_SQL: LazyLock<String> = LazyLock::new(|| {
+        format!(
+            "SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE version = ?3)
+                    AND ({})
+                    AND CASE WHEN ?4 THEN ({}) AND ({}) AND ({}) ELSE 1 END",
+            schema::DEFAULT_WORK_ITEM_PROJECT_IS_CURRENT_SQL,
+            stand_in_history_index::SCHEMA_IS_CURRENT_SQL,
+            schema::RUNTIME_QUERY_SCHEMA_IS_CURRENT_SQL,
+            issue_comment_feed::SCHEMA_IS_CURRENT_SQL,
+        )
+    });
+    let mut statement = match connection.prepare_cached(&CURRENT_SQL) {
+        Ok(statement) => statement,
+        // Fresh and legacy databases may lack tables referenced by the readiness query.
+        Err(_) if !schema_is_current(connection)? => return Ok(false),
+        Err(error) => return Err(error),
+    };
+    let verify_schema = statement.get_status(Run) == 0;
+    let prior_reprepares = statement.get_status(RePrepare);
+    let check = |statement: &mut rusqlite::Statement<'_>, verify_schema| {
+        statement.query_row(
+            params![
+                DEFAULT_WORK_ITEM_PROJECT_ID,
+                DEFAULT_WORK_ITEM_PROJECT_KEY,
+                LOCAL_SCHEMA_VERSION,
+                verify_schema,
+            ],
+            |row| row.get::<_, bool>(0),
+        )
+    };
+    let mut current = check(&mut statement, verify_schema);
+    // SQLite invalidates prepared statements when the schema changes. Recheck
+    // the indexes and triggers then, while checking board data on every open.
+    if !verify_schema
+        && matches!(current, Ok(true))
+        && statement.get_status(RePrepare) != prior_reprepares
+    {
+        current = check(&mut statement, true);
+    }
+    if !matches!(current, Ok(true)) {
+        statement.reset_status(Run);
+    }
+    current
 }
 
 impl LocalTaskStore {
@@ -262,7 +317,8 @@ impl LocalTaskStore {
             std::fs::create_dir_all(parent)
                 .map_err(|error| TaskRuntimeError::Invalid(error.to_string()))?;
         }
-        let connection = trace("task_store.sqlite_open", || Connection::open(&path))?;
+        let mut connection = trace("task_store.sqlite_open", || Connection::open(&path))?;
+        sqlite_request_profile::attach_profile(&mut connection);
         connection.busy_timeout(Duration::from_secs(5))?;
         connection.pragma_update(None, "foreign_keys", "ON")?;
         // Current stores can be read while another connection owns the writer slot.
@@ -483,7 +539,6 @@ use projections::attach_execution;
 use projections::collect_items;
 pub(super) use projections::get_item_from;
 use projections::latest_execution;
-use projections::latest_executions_for_project;
 use projections::map_loop_item;
 pub(super) use projections::refresh_runtime_projection_additional_context;
 pub use projections::task_provider;
@@ -506,7 +561,7 @@ use record_rows::map_comment;
 use record_rows::map_execution;
 use record_rows::move_runtime_comment_task_to_in_progress;
 use schema::unused_project_key;
-use schema::{default_work_item_project_is_current, migrate, schema_is_current};
+use schema::{migrate, schema_is_current};
 use validation::validate_chat_agent_runtime;
 use validation::validate_mcp_servers;
 use validation::validate_name;

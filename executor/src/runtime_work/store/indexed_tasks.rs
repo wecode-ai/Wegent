@@ -26,7 +26,12 @@ impl std::ops::Deref for IndexedTasks {
 }
 
 impl IndexedTasks {
-    pub(super) fn insert(&mut self, id: String, task: RuntimeTaskLink) -> Option<RuntimeTaskLink> {
+    pub(super) fn insert(
+        &mut self,
+        id: String,
+        mut task: RuntimeTaskLink,
+    ) -> Option<RuntimeTaskLink> {
+        task.task_list_connection_events = Default::default();
         self.encoded.remove(&id);
         let count = count_background_terminals(&task);
         let previous = self.links.insert(id, task);
@@ -50,6 +55,7 @@ impl IndexedTasks {
         self.encoded.remove(id);
         let task = self.links.get_mut(id)?;
         let previous_count = count_background_terminals(task);
+        task.task_list_connection_events = Default::default();
         let result = update(task);
         self.background_terminal_count =
             self.background_terminal_count - previous_count + count_background_terminals(task);
@@ -61,6 +67,7 @@ impl IndexedTasks {
         self.links.retain(|id, _| tasks.contains_key(id));
         for (id, persisted) in tasks {
             if let Some(link) = self.links.get_mut(&id) {
+                link.task_list_connection_events = Default::default();
                 persisted.apply_to(link);
             } else {
                 self.links.insert(id, persisted.into_runtime());

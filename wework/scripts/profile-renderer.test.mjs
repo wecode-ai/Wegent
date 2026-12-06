@@ -7,12 +7,13 @@ import { join } from 'node:path'
 import { expect, test } from 'vitest'
 import {
   formatRendererThreadTiming,
-  installTurnUpdateProbe,
   isForegroundPresentation,
+  installTurnUpdateProbe,
+  readTurnDeliveryTimings,
 } from './profile-renderer.mjs'
+import { concurrentPercent, parseCpuCounters, peakTenSecondCpu } from './profile-renderer-cpu.mjs'
 import { createRendererIdleGcTrace } from './renderer-idle-gc-trace.mjs'
 import { sanitizeRendererAllocations } from './renderer-allocation-sampling.mjs'
-import { concurrentPercent, parseCpuCounters, peakTenSecondCpu } from './profile-renderer-cpu.mjs'
 import {
   archiveRendererAssets,
   readRendererCatalogActivity,
@@ -673,31 +674,68 @@ test('attributes a main-thread long task to the matching native turn update', as
 
   const listeners = window.__WEWORK_E2E_RUNTIME_EVENT_LISTENERS__
   const probe = window.__weworkProfileTurnUpdates
-  function emit(taskId, status, at) {
+  function emit(taskId, turnId, status, at) {
     now = at
     for (const listener of listeners) {
-      listener({ event: 'runtime.turn.updated', payload: { taskId, data: { status, task: {} } } })
+      listener({
+        event: 'runtime.turn.updated',
+        sequence: at,
+        payload: { taskId, data: { turnId, status, task: {} } },
+      })
     }
   }
 
-  emit('measured', 'started', 25)
+  emit('measured', 'turn-1', 'started', 25)
   now = 55
   microtasks.shift()()
-  emit('other', 'settled', 410)
+  emit('other', 'another-turn', 'settled', 410)
+  microtasks.shift()()
   expect(probe.waitForSettled('other', 1000)).toBe(true)
   const settled = probe.waitForSettled('measured', 1000)
-  emit('measured', 'settled', 500)
+  emit('measured', 'turn-1', 'settled', 500)
+  now = 503
+  microtasks.shift()()
   expect(await settled).toBe(true)
 
   expect(probe.stop('measured')).toEqual([
     {
+      turnId: 'turn-1',
+      sequence: 25,
       status: 'started',
       observedAt: 25,
       longTaskMs: 180,
       longTaskStartMs: 20,
       afterDeliveryAt: 55,
     },
-    { status: 'settled', observedAt: 500, longTaskMs: 0 },
+    {
+      turnId: 'turn-1',
+      sequence: 500,
+      status: 'settled',
+      observedAt: 500,
+      afterDeliveryAt: 503,
+      longTaskMs: 0,
+    },
   ])
   expect(listeners.size).toBe(0)
+})
+
+test('keeps delivery timing for measured event sequences and excludes unrelated log data', () => {
+  const timing = {
+    sequence: 23,
+    delivered: 2,
+    startedAt: 3,
+    endedAt: 4,
+    sliceStartedAt: 2,
+    sliceEndedAt: 5,
+    microtaskAt: 6,
+  }
+  const line = entry => '[Wework] Runtime task create diagnostic ' + JSON.stringify(entry)
+  const log = [
+    line({ ...timing, sequence: 18, stage: 'executor-turn-delivery-timing' }),
+    line({ ...timing, stage: 'executor-turn-delivery-timing', extra: 'unrelated' }),
+    line({ ...timing, stage: 'another-stage' }),
+    line({ ...timing, stage: 'executor-turn-delivery-timing', microtaskAt: 'unrelated' }),
+    '[Wework] Runtime task create diagnostic {"stage":"executor-turn-delivery-timing"',
+  ].join('\n')
+  expect(readTurnDeliveryTimings(log, [{ sequence: 23 }])).toEqual([timing])
 })
