@@ -615,10 +615,6 @@ export async function stopRecoveryProcess(
 
 export class InvalidOwnedProcessSnapshotError extends Error {}
 
-function ownedCrashTargets(child, snapshot) {
-  return ownedProcessIdentities(child, snapshot).map(target => target.pid)
-}
-
 function ownedProcessIdentities(child, snapshot) {
   if (
     !Number.isSafeInteger(child?.pid) ||
@@ -683,9 +679,12 @@ export function validateOwnedProcessSnapshot(child, snapshot) {
 }
 
 export async function crashOwnedProcessTree(child, snapshot) {
-  const targets = ownedCrashTargets(child, snapshot)
+  const identities = ownedProcessIdentities(child, snapshot)
+  const targets = identities.map(target => target.pid)
   if (process.platform === 'win32') {
     await stopWindowsProcessTree(child)
+    await waitForWindowsOwnedProcessExit(identities, PROCESS_STOP_TIMEOUT_MS)
+    return
   } else {
     const frozen = []
     try {
