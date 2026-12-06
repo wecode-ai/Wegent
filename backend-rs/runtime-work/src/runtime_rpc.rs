@@ -300,6 +300,14 @@ pub(super) async fn call_with_device_read(
         resolve_route(app, user_id, source_route).await?;
     }
 
+    let app_fork = method == "runtime.tasks.fork_at_turn" && route.device_type == DeviceType::App;
+    if app_fork && !same_app_fork_route(&payload, submitted_device_id, &route.logical_device_id) {
+        return Err(CallFailure::Rpc(rpc_error(
+            "permission_denied",
+            "A message fork must target its original registered App device",
+        )));
+    }
+
     let payload = if method == RUNTIME_TASK_CREATE_METHOD {
         negotiate_runtime_task_create_payload(payload, route.online.get("runtime_features"))
             .map_err(|features| {
@@ -367,6 +375,9 @@ pub(super) async fn call_with_device_read(
             )));
         }
         request["connectionApprovalOwnerId"] = json!(user_id);
+    }
+    if app_fork {
+        request["appForkOwnerUserId"] = json!(user_id);
     }
     if let Some(token) = personal_runtime_token {
         request["personalRuntimeToken"] = Value::String(token);
@@ -492,6 +503,28 @@ fn project_runtime_result(
         runtime_device_id,
         logical_device_id,
     )))
+}
+
+#[cfg(test)]
+#[test]
+fn app_fork_requires_the_exact_registered_source_and_target() {
+    let mut payload = json!({
+        "source": {"deviceId":"app-record-72"},
+        "target": {"deviceId":"app-record-72"},
+    });
+    assert!(same_app_fork_route(&payload, "app-record-72", "app-record-72"));
+    assert!(!same_app_fork_route(&payload, "shared-host", "app-record-72"));
+    payload["source"]["deviceId"] = json!("app-record-73");
+    assert!(!same_app_fork_route(&payload, "app-record-72", "app-record-72"));
+    payload["source"]["deviceId"] = json!("app-record-72");
+    payload["target"]["deviceId"] = json!("app-record-73");
+    assert!(!same_app_fork_route(&payload, "app-record-72", "app-record-72"));
+}
+
+fn same_app_fork_route(payload: &Value, submitted_device: &str, logical_device: &str) -> bool {
+    submitted_device == logical_device
+        && payload["source"]["deviceId"].as_str() == Some(logical_device)
+        && payload["target"]["deviceId"].as_str() == Some(logical_device)
 }
 
 fn role_task_source<'a>(
@@ -741,6 +774,14 @@ fn project_response_device_ids(
         && projected.get("executionDeviceId").and_then(Value::as_str) == Some(runtime_device_id)
     {
         projected.insert("executionDeviceId".into(), json!(logical_device_id));
+    }
+    if method == "runtime.tasks.fork_at_turn" {
+        for key in ["source", "target"] {
+            if let Some(address) = projected.get_mut(key).and_then(Value::as_object_mut) {
+                project_flat_device_ids(address, runtime_device_id, logical_device_id);
+            }
+        }
+        return projected;
     }
     if !method.starts_with("runtime.worktrees.") && method != "runtime.archived_conversations.list"
     {

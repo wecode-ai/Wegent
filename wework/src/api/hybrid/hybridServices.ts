@@ -44,6 +44,7 @@ import {
   createLocalAppServices,
   createRuntimeWorkApiFromIpc,
   materializeCodexTaskModelConfig,
+  runtimeForkAtTurnPayload,
 } from '@/api/local/localServices'
 import { createRuntimeChatStream } from '@/api/runtime/runtimeChatStream'
 import { REMOTE_TEAM_BACKEND_UNSUPPORTED } from '@/api/runtimeWork'
@@ -93,6 +94,7 @@ import type {
   RuntimeTaskCancelRequest,
   RuntimeTaskCreateRequest,
   RuntimeTaskForkRequest,
+  RuntimeTaskForkResponse,
   RuntimeTaskIMNotificationSubscriptionRequest,
   RuntimeTranscriptRequest,
   RuntimeTranscriptSearchRequest,
@@ -678,6 +680,20 @@ export function createHybridWorkbenchServices(
             }
             throw error
           }
+        },
+        forkRuntimeTask(data: RuntimeTaskForkRequest) {
+          if (
+            data.lastTurnId &&
+            data.source.deviceId === logicalDeviceId &&
+            data.target.deviceId === logicalDeviceId
+          ) {
+            return cloudRuntimeIpc.request<RuntimeTaskForkResponse>(
+              'runtime.tasks.fork_at_turn',
+              runtimeForkAtTurnPayload(data),
+              logicalDeviceId
+            )
+          }
+          return cloudServices.runtimeWorkApi!.forkRuntimeTask(data)
         },
         listRuntimeWork: (requestOptions?: RuntimeWorkListRequestOptions) =>
           cloudServices.runtimeWorkApi!.listRuntimeWork({

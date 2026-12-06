@@ -34,6 +34,7 @@ pub(crate) const TASK_METHODS: &[&str] = &[
     "runtime.tasks.goal.get",
     "runtime.tasks.goal.set",
     "runtime.tasks.goal.clear",
+    "runtime.tasks.fork_at_turn",
     "runtime.worktrees.capabilities",
     "runtime.worktrees.preflight",
     "runtime.workspace.read",

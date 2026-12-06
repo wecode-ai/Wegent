@@ -10,6 +10,7 @@ import {
   ACTIVE_WORKBENCH_SELECTOR,
   CLOUD_PUBLIC_MODEL_NAME,
   CLOUD_PUBLIC_MODEL_OPTIONS,
+  DEFAULT_MODEL_ID,
   createSingleRootLocalProject,
   selectE2EModel,
   resultDir,
@@ -344,7 +345,103 @@ export function createDesktopScenario({ workspacePath, uiTimeoutMs, workbenchRea
         JSON.stringify(evidence, null, 2)
       )
       const continued = await rpc('runtime.tasks.transcript', address)
-      assert.ok(JSON.stringify(decode(continued.result)).includes(COMPLETE))
+      const continuedTranscript = decode(continued.result)
+      assert.ok(JSON.stringify(continuedTranscript).includes(COMPLETE))
+      const firstAssistant = continuedTranscript.messages.find(
+        message => message.role === 'assistant' && message.content === LOCAL_PROMPT + '_COMPLETE'
+      )
+      assert.ok(firstAssistant?.turnId, 'The original response must expose its native turn')
+      const beforeFork = JSON.parse(await control.command('getLocalRuntimeWork', 'body'))
+      const sourceTask = tasks(beforeFork).find(item => taskId(item) === address.taskId)
+      assert.ok(sourceTask, 'The selected App must own the original task')
+      assert.ok(sourceTask.modelSelection?.modelName, 'The source task must persist its model')
+      const nativeModel = targetCatalog.models.find(
+        model => model.runtime === 'codex' && model.model_id === DEFAULT_MODEL_ID
+      )
+      assert.ok(nativeModel, 'The authorized App catalog must expose the native E2E model')
+      const nativeSelection = {
+        modelName: nativeModel.model_id,
+        modelType: 'runtime',
+        options: { runnerModelProvider: nativeModel.provider },
+      }
+      const forkSelection =
+        sourceTask.modelSelection?.modelName === nativeSelection.modelName
+          ? CLOUD_MODEL_SELECTION
+          : nativeSelection
+      assert.notEqual(sourceTask.modelSelection?.modelName, forkSelection.modelName)
+      const ignoredOverride = 'WEWORK_UNTRUSTED_FORK_OVERRIDE'
+      const forkParams = {
+        source: address,
+        target: { deviceId: route, workspacePath: address.workspacePath },
+        lastTurnId: firstAssistant.turnId,
+        modelSelection: {
+          ...forkSelection,
+          options: { ...forkSelection.options, permissionMode: ignoredOverride },
+        },
+        modelConfig: { model_id: ignoredOverride },
+        permissionMode: ignoredOverride,
+      }
+      const otherInstallation = await rpc(
+        'runtime.tasks.fork_at_turn',
+        {
+          ...forkParams,
+          source: { ...address, deviceId: peer.execution_target_id },
+          target: { ...forkParams.target, deviceId: peer.execution_target_id },
+        },
+        peer.execution_target_id
+      )
+      assert.equal(otherInstallation.ok, false)
+      assert.equal(otherInstallation.error?.code, 'remote_control_disabled')
+      const wrongTarget = await rpc('runtime.tasks.fork_at_turn', {
+        ...forkParams,
+        target: { ...forkParams.target, deviceId: peer.execution_target_id },
+      })
+      assert.equal(wrongTarget.error?.code, 'permission_denied')
+      const wrongThread = await rpc('runtime.tasks.fork_at_turn', {
+        ...forkParams,
+        source: { ...address, threadId: randomUUID() },
+      })
+      assert.equal(wrongThread.error?.code, 'permission_denied')
+      const forkAck = await rpc('runtime.tasks.fork_at_turn', forkParams)
+      assert.equal(forkAck.ok, true, JSON.stringify(forkAck.error))
+      const fork = decode(forkAck.result)
+      assert.equal(fork.source.deviceId, route)
+      assert.equal(fork.source.taskId, address.taskId)
+      assert.equal(fork.target.deviceId, route)
+      assert.ok(fork.target.taskId && fork.target.taskId !== address.taskId)
+      assert.ok(JSON.stringify(fork.transcript).includes(LOCAL_PROMPT + '_COMPLETE'))
+      assert.ok(!JSON.stringify(fork.transcript).includes(REMOTE_PROMPT))
+      const afterFork = JSON.parse(await control.command('getLocalRuntimeWork', 'body'))
+      const targetTask = tasks(afterFork).find(item => taskId(item) === fork.target.taskId)
+      assert.ok(targetTask, 'The fork must persist on the selected App')
+      assert.equal(targetTask.parent?.taskId, address.taskId)
+      assert.equal(targetTask.parent?.lastTurnId, firstAssistant.turnId)
+      assert.equal(targetTask.modelSelection?.modelName, forkSelection.modelName)
+      assert.equal(targetTask.modelSelection?.modelType, forkSelection.modelType)
+      assert.equal(
+        targetTask.modelSelection?.options?.permissionMode,
+        sourceTask.modelSelection?.options?.permissionMode
+      )
+      assert.ok(!JSON.stringify(targetTask).includes(ignoredOverride))
+      await writeFile(
+        join(resultDir, 'remote-app-turn-fork-evidence.json'),
+        JSON.stringify(
+          {
+            deviceId: fork.target.deviceId,
+            sourceTaskId: fork.source.taskId,
+            targetTaskId: fork.target.taskId,
+            lastTurnId: targetTask.parent.lastTurnId,
+            sourceModel: sourceTask.modelSelection?.modelName ?? null,
+            selectedModel: targetTask.modelSelection.modelName,
+            selectedModelType: targetTask.modelSelection.modelType,
+            otherInstallation: otherInstallation.error.code,
+            wrongTarget: wrongTarget.error.code,
+            wrongThread: wrongThread.error.code,
+          },
+          null,
+          2
+        )
+      )
 
       await mobileQuestions.verify({
         cloud,
@@ -381,6 +478,8 @@ export function createDesktopScenario({ workspacePath, uiTimeoutMs, workbenchRea
         'An already connected reader retained access after local revocation'
       )
       assert.equal(revoked.error.code, 'remote_control_disabled')
+      const forkRevoked = await rpc('runtime.tasks.fork_at_turn', forkParams)
+      assert.equal(forkRevoked.error?.code, 'remote_control_disabled')
       const createRevoked = await rpc('runtime.tasks.create', {
         taskId: randomUUID(),
         message: CREATE_PROMPT,

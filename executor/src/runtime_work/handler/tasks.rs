@@ -356,6 +356,131 @@ impl RuntimeWorkRpcHandler {
 
     pub(super) async fn fork_task_at_turn(&self, payload: Value) -> Result<Value, AppIpcError> {
         let source = self.task_link_from_payload(&payload, false).await?;
+        self.fork_task_link_at_turn(source, payload).await
+    }
+
+    pub(super) async fn fork_remote_personal_task_at_turn(
+        &self,
+        payload: Value,
+        connection: &ConnectionConfig,
+        binding: &wegent_execution_contracts::ipc::SocketConnectionBinding,
+    ) -> Result<Value, AppIpcError> {
+        let denied = || {
+            AppIpcError::new(
+                "permission_denied",
+                "The source is outside the App owner's personal task scope",
+            )
+        };
+        let owner = Self::local_connection_user(connection)?;
+        let task_id = string_field(&payload["source"], "taskId").ok_or_else(denied)?;
+        let source = self.local_task_link(&task_id).ok_or_else(denied)?;
+        let request = runtime_event_request_from_link(&source);
+        let thread_id = runtime_session_id_from_link(&source).ok_or_else(denied)?;
+        let current_route = self.cloud_device_id()?;
+        if source.status == "archived"
+            || source.ephemeral
+            || source.runtime != "codex"
+            || runtime_owner::request_user_id(&request) != Some(owner)
+            || source.runtime_handle.get("personalRuntimeControlScope").is_some_and(|scope| {
+                !matches!(
+                    StandInPermissionSource::from_queued_value(Some(scope)),
+                    StandInPermissionSource::ControlSavedTask(saved)
+                        if Some(saved) == ControlAccountScope::from_connection(connection)
+                )
+            })
+            || crate::workbench_control::restricted_request(&request)
+            || !super::turns::personal_runtime_scope(&request, &source.runtime_handle)
+            || payload["source"]["deviceId"].as_str() != Some(current_route.as_str())
+            || payload["target"]["deviceId"].as_str() != Some(current_route.as_str())
+            || runtime_session_id_from_payload(&payload["source"]).is_some_and(|id| id != thread_id)
+            || payload["target"]["workspacePath"].as_str() != Some(source.workspace_path.as_str())
+        {
+            return Err(denied());
+        }
+
+        // The caller supplies intent only. Preserve the persisted workspace and permission
+        // options, and resolve model credentials on the App that owns the source task.
+        let mut intent = json!({
+            "taskId": task_id,
+            "threadId": thread_id,
+            "lastTurnId": payload["lastTurnId"],
+            "title": payload["title"],
+        });
+        if !payload["modelSelection"].is_null() && !payload["modelSelection"].is_object() {
+            return Err(AppIpcError::new("bad_request", "modelSelection must be an object"));
+        }
+        let saved_selection = source
+            .runtime_handle
+            .get("modelSelection")
+            .or_else(|| source.runtime_handle.get("model_selection"));
+        let selection = payload
+            .get("modelSelection")
+            .filter(|selection| !selection.is_null())
+            .or(saved_selection);
+        if let Some(mut selection) =
+            super::creation::normalized_selection(&json!({"modelSelection": selection}))?
+        {
+            let requested_options = super::creation::normalized_model_options(&selection["options"]);
+            let mut options = serde_json::Map::new();
+            for key in [
+                "runnerModelProvider",
+                "codexProviderId",
+                "weworkCloudModelNamespace",
+                "weworkCloudModelResourceUserId",
+                "reasoning",
+                "speed",
+            ] {
+                if let Some(value) = requested_options.get(key) {
+                    options.insert(key.to_owned(), value.clone());
+                }
+            }
+            let authoritative = saved_selection
+                .and_then(|selection| selection.get("options"))
+                .unwrap_or(&Value::Null);
+            for key in ["permissionMode", "permission_mode", "commandApproval"] {
+                if let Some(value) = authoritative.get(key) {
+                    options.insert(key.to_owned(), value.clone());
+                }
+            }
+            selection["options"] = Value::Object(options);
+            let mut resolved = request;
+            let inherited = self
+                .runtime_model_config(&source.local_task_id)
+                .unwrap_or_else(|| resolved.model_config.clone());
+            let (model_config, local_model_resolved) = self
+                .resolve_fork_model_config(&selection, saved_selection, &inherited, connection)
+                .await?;
+            resolved.model_config = model_config;
+            if local_model_resolved {
+                // Submitted interfaces still require their original command binding.
+                self.resolve_submitted_interface(&mut resolved, &source.local_task_id)?;
+            } else {
+                self.resolve_local_model_reference(&mut resolved, &source.local_task_id)?;
+            }
+            let mut model_options = serde_json::Map::new();
+            for key in ["reasoning", "speed"] {
+                if let Some(value) = selection["options"].get(key) {
+                    model_options.insert(key.to_owned(), value.clone());
+                }
+            }
+            super::creation::apply_creation_options(
+                &mut resolved,
+                &json!({"modelOptions": model_options}),
+            )?;
+            intent["modelConfig"] = resolved.model_config;
+            intent["modelSelection"] = selection;
+        }
+        if !binding() {
+            return Err(denied());
+        }
+        self.fork_task_link_at_turn(source, intent).await
+    }
+
+    async fn fork_task_link_at_turn(
+        &self,
+        source: RuntimeTaskLink,
+        payload: Value,
+    ) -> Result<Value, AppIpcError> {
         let requested_turn_id = string_field(&payload, "lastTurnId")
             .or_else(|| string_field(&payload, "last_turn_id"))
             .ok_or_else(|| AppIpcError::new("bad_request", "lastTurnId is required"))?;
@@ -4081,6 +4206,16 @@ pub(super) fn forked_task_link(
     link.runtime_workspace_roots = source.runtime_workspace_roots.clone();
     link.project_instructions = source.project_instructions.clone();
     link.project_plugin_ids = source.project_plugin_ids.clone();
+    for key in [
+        "personalRuntimeControl",
+        "personalRuntimeControlScope",
+        super::stand_in_task_permissions::TASK_PERMISSIONS,
+        "standInTaskPermissionsAccount",
+    ] {
+        if let Some(value) = source.runtime_handle.get(key) {
+            link.runtime_handle[key] = value.clone();
+        }
+    }
     if let Some(execution_request) = source
         .runtime_handle
         .get("executionRequest")

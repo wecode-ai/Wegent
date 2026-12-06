@@ -489,6 +489,28 @@ impl RuntimeWorkRpcHandler {
                     super::dispatch::boxed_rpc(|| self.materialize_app_grant_continuation(payload))
                         .await?;
             }
+            if let ("runtime.tasks.fork_at_turn", Some(owner)) =
+                (method.as_str(), data["appForkOwnerUserId"].as_i64())
+            {
+                let denied = || AppIpcError::new(
+                    "permission_denied",
+                    "A current App connection for the task owner is required",
+                );
+                let (backend_url, binding) = socket.as_ref().ok_or_else(denied)?;
+                let connection = self
+                    .verified_grant_connection()
+                    .await?
+                    .filter(|connection| {
+                        &connection.backend_url == backend_url
+                            && connection.authenticated_user_id == Some(owner)
+                            && binding()
+                    })
+                    .ok_or_else(denied)?;
+                return super::dispatch::boxed_rpc(|| {
+                    self.fork_remote_personal_task_at_turn(payload, &connection, binding)
+                })
+                .await;
+            }
             let device_transcript_method = match method.as_str() {
                 "runtime.device_read.transcript" => Some("runtime.tasks.transcript"),
                 "runtime.device_read.transcript.search" => Some("runtime.tasks.transcript.search"),
