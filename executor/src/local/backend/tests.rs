@@ -36,6 +36,7 @@ struct RuntimeWorkPollTransport {
     register_ack: Arc<TestMutex<Option<Value>>>,
     heartbeat_replies: Arc<TestMutex<std::collections::VecDeque<Value>>>,
     heartbeat_calls: Arc<AtomicUsize>,
+    heartbeat_observer: Option<tokio::sync::mpsc::UnboundedSender<(Duration, Value)>>,
 }
 
 impl LocalBackendTransport for RuntimeWorkPollTransport {
@@ -54,7 +55,7 @@ impl LocalBackendTransport for RuntimeWorkPollTransport {
         &'a self,
         event: &'a str,
         payload: Value,
-        _timeout: Duration,
+        timeout: Duration,
     ) -> TransportFuture<'a, Value> {
         Box::pin(async move {
             match event {
@@ -75,6 +76,9 @@ impl LocalBackendTransport for RuntimeWorkPollTransport {
                 }
                 "device:heartbeat" => {
                     self.heartbeat_calls.fetch_add(1, AtomicOrdering::AcqRel);
+                    if let Some(observer) = &self.heartbeat_observer {
+                        let _ = observer.send((timeout, payload));
+                    }
                     let reply = self.heartbeat_replies.lock().unwrap().pop_front();
                     match reply {
                         Some(reply) => Ok(reply),
@@ -360,6 +364,50 @@ async fn heartbeat_reconnect_requires_consecutive_missing_confirmations() {
     );
     assert_eq!(transport.heartbeat_calls.load(AtomicOrdering::Acquire), 4);
     assert_eq!(transport.disconnect_calls.load(AtomicOrdering::Acquire), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn remote_task_consent_supersedes_pending_heartbeat_without_renewing_deadline() {
+    let root = tempfile::tempdir().unwrap();
+    let access = crate::runtime_work::remote_task_access::RemoteTaskAccess::new(
+        root.path().join("remote-task-access.json"),
+    );
+    let (heartbeat_observer, mut heartbeats) = tokio::sync::mpsc::unbounded_channel();
+    let transport = RuntimeWorkPollTransport {
+        heartbeat_observer: Some(heartbeat_observer),
+        ..RuntimeWorkPollTransport::default()
+    };
+    let connection_status = Arc::new(AtomicBool::new(true));
+    let mut config = backend_config("local-device");
+    config.device_type = "app".to_owned();
+    config.heartbeat_timeout = Duration::from_secs(30);
+    let mut runner = LocalBackendRunner::new_for_app_sidecar(config, transport)
+        .with_connection_status(Arc::clone(&connection_status));
+    runner.client.remote_task_access = access.clone();
+
+    let verify = async {
+        let (timeout, before) = heartbeats.recv().await.unwrap();
+        assert_eq!(timeout, Duration::from_secs(30));
+        assert_eq!(
+            before["runtime_features"]["remoteTaskAccess"]["enabled"],
+            false
+        );
+        tokio::time::advance(Duration::from_secs(5)).await;
+
+        access.update(json!({"enabled": true})).unwrap();
+        let (timeout, after) = heartbeats.recv().await.unwrap();
+        assert_eq!(timeout, Duration::from_secs(25));
+        assert_eq!(
+            after["runtime_features"]["remoteTaskAccess"]["enabled"],
+            true
+        );
+        connection_status.store(false, AtomicOrdering::Release);
+    };
+    tokio::time::timeout(Duration::from_secs(6), async {
+        tokio::join!(runner.heartbeat_until_reconnect(), verify)
+    })
+    .await
+    .expect("consent must publish before the original heartbeat times out");
 }
 
 #[tokio::test]

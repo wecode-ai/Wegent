@@ -201,7 +201,7 @@ where
                 result = &mut heartbeat => RunnerTick::HeartbeatResult(result),
                 _ = sleep_until(next_heartbeat_at), if heartbeat.is_terminated() => RunnerTick::Heartbeat,
                 _ = self.client.remote_task_access.changed(),
-                    if heartbeat.is_terminated() && self.client.config.device_type == "app" => RunnerTick::Heartbeat,
+                    if self.client.config.device_type == "app" => RunnerTick::Heartbeat,
                 _ = sleep_until(next_runtime_work_poll_at) => RunnerTick::RuntimeWork,
                 _ = sleep_until(next_plugin_reconcile_at) => RunnerTick::PluginReconcile,
                 result = &mut terminal_relay => {
@@ -261,11 +261,20 @@ where
                         .expect("session handler lock")
                         .reap_expired_sessions();
                 }
-                next_heartbeat_at = Instant::now() + self.client.config.heartbeat_timeout;
+                let now = Instant::now();
+                if heartbeat.is_terminated() {
+                    next_heartbeat_at = now + self.client.config.heartbeat_timeout;
+                }
+                // A consent change supersedes the payload without extending the
+                // in-flight acknowledgement deadline.
+                let deadline = next_heartbeat_at;
                 heartbeat.set(
-                    self.client
-                        .send_heartbeat(self.client.config.heartbeat_timeout)
-                        .fuse(),
+                    async move {
+                        self.client
+                            .send_heartbeat(deadline.saturating_duration_since(Instant::now()))
+                            .await
+                    }
+                    .fuse(),
                 );
                 continue;
             };

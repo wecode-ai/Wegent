@@ -240,6 +240,7 @@ export function createRuntimeNotificationReconnect({
     assert.equal(proxy.droppedConfirmations, 2, 'Reconnect must follow two missed confirmations')
     assert.ok(proxy.registrations.has(recoveredSocket), 'The replacement socket did not register')
     assert.ok(originalSocket.destroyed, 'The unanswered socket was left open')
+    console.log('[desktop-e2e] Heartbeat ACK loss triggered automatic registration and recovery')
   }
 
   return {
