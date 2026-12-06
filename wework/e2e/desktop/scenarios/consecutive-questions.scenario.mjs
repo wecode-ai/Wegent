@@ -22,7 +22,10 @@ import {
   selectTool,
 } from '../modules/response-protocol.mjs'
 import { waitForWorkbenchDebugState } from '../modules/workspace-flows.mjs'
-import { verifyPendingInteractionsTab } from '../modules/pending-interactions-tab.mjs'
+import {
+  readPendingProjectCount,
+  verifyPendingInteractionsTab,
+} from '../modules/pending-interactions-tab.mjs'
 import {
   answerWithNativeReplyStorageFailure,
   NATIVE_RECOVERY_TEXT,
@@ -134,6 +137,7 @@ export function createDesktopScenario({
         await createSingleRootLocalProject(control, workspace, 'Consecutive questions')
       }
       await selectE2EModel(control)
+      const projectCount = await readPendingProjectCount(control)
       await control.command('fill', ACTIVE_COMPOSER_SELECTOR, { value: PROMPT })
       await control.command(
         'waitFor',
@@ -308,27 +312,12 @@ export function createDesktopScenario({
           0,
           'Answered questions must remain settled after reloading'
         )
-        await verifyPendingInteractionsTab(control, 0)
-        await control.command('click', '[data-testid="workspace-tab-select-pending-interactions"]')
-        const pendingPage = '[data-testid="runtime-interactions-page"]'
-        await control.command(
-          'waitFor',
-          `${pendingPage} [data-testid="interactions-pending-count"]`,
-          {
-            text: '0',
-            visible: true,
-          }
+        await verifyNativeReplyRecoveryAfterReload(
+          control,
+          recovery,
+          projectCount,
+          restartDesktopApp
         )
-        for (const testId of ['interaction-list-item', 'request-user-input-card']) {
-          assert.equal(
-            Number(
-              await control.command('getElementCount', `${pendingPage} [data-testid="${testId}"]`)
-            ),
-            0,
-            'Reopening pending work must not restore an answered question'
-          )
-        }
-        await verifyNativeReplyRecoveryAfterReload(control, recovery, restartDesktopApp)
       } finally {
         active = false
         releaseFirst()

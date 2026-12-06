@@ -4,9 +4,9 @@ import { join } from 'node:path'
 import { DEFAULT_STEP_TIMEOUT_MS } from './shared.mjs'
 import { verifyProjectFieldFocus } from './project-create-focus-indicator.mjs'
 import { runtimeTransportGates } from './runtime-transport-gates.mjs'
+import { verifyNoPendingQuestionsOnPage } from './pending-interactions-tab.mjs'
 
 export const NATIVE_RECOVERY_TEXT = 'WEWORK_UNSENT_NATIVE_REPLY_MUST_SURVIVE'
-const TAB = '[data-testid="workspace-tab-select-pending-interactions"]'
 const TEXT = '[data-testid="interaction-unsent-text"]'
 
 async function waitFor(read, ready, message) {
@@ -256,18 +256,10 @@ export async function answerWithNativeReplyStorageFailure(
   return { ...fixture, id: reply.id, storagePath, draftKey }
 }
 
-async function assertRecovered(control, recovery) {
-  await control.command('clickWhenEnabled', TAB)
-  await control.command('waitFor', '[data-testid="interactions-pending-count"]', {
-    text: '0',
-    visible: true,
-  })
+async function assertRecovered(control, recovery, projectCount) {
+  await verifyNoPendingQuestionsOnPage(control, projectCount)
   await control.command('waitFor', TEXT, { visible: true })
   assert.equal(await control.command('getValue', TEXT), NATIVE_RECOVERY_TEXT)
-  assert.equal(
-    Number(await control.command('getElementCount', '[data-testid="interaction-list-item"]')),
-    0
-  )
   const queue = JSON.parse(
     await control.command('getNativeNotificationReplies', 'body', { value: recovery.accountKey })
   )
@@ -277,12 +269,17 @@ async function assertRecovered(control, recovery) {
   )
 }
 
-export async function verifyNativeReplyRecoveryAfterReload(control, recovery, restartDesktopApp) {
-  await assertRecovered(control, recovery)
+export async function verifyNativeReplyRecoveryAfterReload(
+  control,
+  recovery,
+  projectCount,
+  restartDesktopApp
+) {
+  await assertRecovered(control, recovery, projectCount)
   await verifyProjectFieldFocus(control, 'interaction-unsent-text')
   // The host process is replaced; recovery must come from the real disk record.
   await restartDesktopApp()
-  await assertRecovered(control, recovery)
+  await assertRecovered(control, recovery, projectCount)
   await control.command('click', '[data-testid="interaction-discard-unsent"]')
   await waitFor(
     () => control.command('getElementCount', TEXT),
@@ -295,11 +292,7 @@ export async function verifyNativeReplyRecoveryAfterReload(control, recovery, re
   const ready = control.readyCount
   await control.command('reloadMainWindow', 'body')
   await control.awaitReadyAfter(ready)
-  await control.command('clickWhenEnabled', TAB)
-  await control.command('waitFor', '[data-testid="interactions-pending-count"]', {
-    text: '0',
-    visible: true,
-  })
+  await verifyNoPendingQuestionsOnPage(control, projectCount)
   assert.equal(
     Number(await control.command('getElementCount', TEXT)),
     0,

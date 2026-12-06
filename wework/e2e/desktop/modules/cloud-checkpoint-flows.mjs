@@ -1264,24 +1264,25 @@ async function verifyCloudCheckpoint({
       const streamOrder = createGoalStreamOrderStory({
         workbenchReadyTimeoutMs: WORKBENCH_READY_TIMEOUT_MS,
       })
-      await withCloudRuntimeRequest(cloudEnvironment, request =>
-        withScenario(streamOrder, () =>
+      await withCloudRuntimeRequest(cloudEnvironment, request => {
+        const rpc = (method, params) => request(method, params, CLOUD_DEVICE_ID)
+        return withScenario(streamOrder, () =>
           streamOrder.verify(control, {
             async openProject() {
               await control.command('clickWhenEnabled', newChatSelector)
               await selectE2EModel(control)
             },
-            rpc: (method, params) => request(method, params, CLOUD_DEVICE_ID),
+            rpc,
             verifyOwner: verifyTaskOwner,
             waitForCompletedThread: taskId =>
               waitForCompletedOwnerTaskThread(
-                id => cloudEnvironment.runtimeTask(id),
+                async id => (await rpc('runtime.tasks.get', { taskId: id })).task,
                 taskId,
                 DEFAULT_STEP_TIMEOUT_MS
               ),
           })
         )
-      )
+      })
       setPhase('cloud-goal-concurrency')
       await verifyOwnedRuntimeScenario(
         'goal-concurrency',
