@@ -186,13 +186,16 @@ pub struct LocalTaskStore {
     path: PathBuf,
 }
 
-/// Keep one idle connection for a runtime owner. Concurrent callers can still open
-/// independent SQLite connections. Only cache files whose native identity we can verify.
+/// Reuse a bounded set of connections across concurrent operations. Only retain
+/// stores whose database file identity can be verified.
 #[derive(Default)]
 pub struct LocalTaskStorePool {
     #[cfg(unix)]
-    cached: Mutex<Option<((u64, u64), LocalTaskStore)>>,
+    cached: Mutex<Vec<((u64, u64), LocalTaskStore)>>,
 }
+
+#[cfg(unix)]
+const LOCAL_TASK_STORE_POOL_CAPACITY: usize = 8;
 
 impl LocalTaskStorePool {
     pub fn open(&self, path: &Path) -> Result<LocalTaskStore, TaskRuntimeError> {
@@ -205,23 +208,32 @@ impl LocalTaskStorePool {
                 .cached
                 .lock()
                 .map_err(|_| TaskRuntimeError::LockPoisoned)?;
-            if let Some((key, store)) = cached.as_ref() {
-                if before == Some(*key) && store.path() == path {
-                    if Arc::strong_count(&store.connection) != 1 {
-                        drop(cached);
-                        return LocalTaskStore::open(path);
-                    }
-                    if let Ok(connection) = store.connection.lock() {
-                        if matches!(store_is_current(&connection), Ok(true)) {
-                            return Ok(store.clone());
-                        }
-                    }
+            cached.retain(|(key, store)| before == Some(*key) && store.path() == path);
+            if let Some(index) = cached
+                .iter()
+                .position(|(_, store)| Arc::strong_count(&store.connection) == 1)
+            {
+                let store = &cached[index].1;
+                if store
+                    .connection
+                    .lock()
+                    .is_ok_and(|connection| matches!(store_is_current(&connection), Ok(true)))
+                {
+                    return Ok(store.clone());
                 }
+                cached.swap_remove(index);
             }
-            *cached = None;
+            drop(cached);
+
             let store = LocalTaskStore::open(path)?;
             if let Some(key) = before.filter(|key| Some(*key) == identity()) {
-                *cached = Some((key, store.clone()));
+                let mut cached = self
+                    .cached
+                    .lock()
+                    .map_err(|_| TaskRuntimeError::LockPoisoned)?;
+                if cached.len() < LOCAL_TASK_STORE_POOL_CAPACITY {
+                    cached.push((key, store.clone()));
+                }
             }
             Ok(store)
         }

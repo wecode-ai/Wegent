@@ -33,7 +33,15 @@ fn pool_does_not_reuse_a_busy_or_replaced_database() {
             .unwrap()
     };
     assert!(!has_marker(&concurrent));
+    let concurrent_connection = Arc::downgrade(&concurrent.connection);
     drop(concurrent);
+    // While the first connection is still checked out, reuse the second one.
+    let reused = pool.open(&path).unwrap();
+    assert!(Arc::ptr_eq(
+        &concurrent_connection.upgrade().unwrap(),
+        &reused.connection
+    ));
+    drop(reused);
     drop(first);
     assert!(has_marker(&pool.open(&path).unwrap()));
     std::fs::rename(&directory, root.path().join("previous")).unwrap();

@@ -555,8 +555,9 @@ impl LocalTaskStore {
             if status == previous_status.as_deref() {
                 continue;
             }
-            transaction.execute(
-                "UPDATE loop_items
+            transaction
+                .prepare_cached(
+                    "UPDATE loop_items
                  SET status = ?1,
                      completed_at = CASE WHEN ?1 = 'completed' THEN ?2 ELSE NULL END,
                      metadata = CASE
@@ -566,14 +567,14 @@ impl LocalTaskStore {
                      END,
                      sort_order = 0, version = version + 1, updated_at = ?2
                  WHERE id = ?3",
-                params![
+                )?
+                .execute(params![
                     status,
                     timestamp,
                     item_id,
                     preserve_reviewed,
                     DEFAULT_WORK_ITEM_PROJECT_ID
-                ],
-            )?;
+                ])?;
             changed_tasks.push((item_id, previous_status));
         }
         for (item_id, previous) in &changed_tasks {
