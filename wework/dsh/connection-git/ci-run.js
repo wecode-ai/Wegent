@@ -1,4 +1,4 @@
-import { collectionErrorCode, collectionSignal } from './review-feedback.js'
+import { collectionErrorCode, collectionSignal, retryAt } from './review-feedback.js'
 
 export const GITLAB_TERMINAL_PIPELINE_STATUSES = [
   'success',
@@ -36,13 +36,19 @@ export async function readCiRun(ctx, target, { parseProfile, invalid }) {
   return response
 }
 
-export async function collectCiRun(ctx, source, next, target, helpers) {
+export async function collectCiRun(ctx, source, next, target, helpers, resumedPrRead) {
   const platform = target.platform
   const github = platform === 'github'
   const kind = github ? 'workflow_run' : 'pipeline'
   next.resourceStates ??= {}
   const previous = next.resourceStates[target.url]
-  if (github && next.trackStep === 1 && previous?.data && previous.data.status !== 'completed') {
+  if (
+    github &&
+    !resumedPrRead &&
+    next.trackStep === 1 &&
+    previous?.data &&
+    previous.data.status !== 'completed'
+  ) {
     const conflict = await collectWorkflowPrConflict(
       ctx,
       source,
@@ -61,6 +67,7 @@ export async function collectCiRun(ctx, source, next, target, helpers) {
   } catch (error) {
     if (!['git_not_found', 'git_permission_denied'].includes(error?.code)) throw error
     next.resourceStates[target.url] = {
+      ...previous,
       kind,
       provider: platform,
       topicId: target.url,
@@ -112,7 +119,19 @@ export async function collectCiRun(ctx, source, next, target, helpers) {
         },
       ]
     : []
-  if (github && data.status !== 'completed' && linkedWorkflowPr(data, source.id)) {
+  if (github && data.status !== 'completed' && previous?.relatedChangeRequestRetryAt > Date.now()) {
+    next.resourceStates[target.url].relatedChangeRequestRetryAt =
+      previous.relatedChangeRequestRetryAt
+    next.resourceStates[target.url].relatedChangeRequestErrorCode =
+      previous.relatedChangeRequestErrorCode
+    return advance(next, events)
+  }
+  if (
+    github &&
+    !resumedPrRead &&
+    data.status !== 'completed' &&
+    linkedWorkflowPr(data, source.id)
+  ) {
     // Publish the run snapshot before starting the optional PR read.
     next.trackStep = 1
     return page(next, events)
@@ -156,6 +175,8 @@ async function collectWorkflowPrConflict(ctx, source, next, target, run, helpers
       error,
       'git_status_unavailable'
     )
+    if (error.code === 'git_rate_limited')
+      next.resourceStates[target.url].relatedChangeRequestRetryAt = retryAt(error)
     return
   }
   const pr = response.data

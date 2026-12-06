@@ -445,7 +445,7 @@ export function createProvider(platform) {
             throw invalid('Repository identity changed')
         }
         next.until ??= new Date().toISOString()
-        return collectTracked(ctx, platform, source, next)
+        return collectTracked(ctx, platform, source, next, { committedCheckpoint })
       }
       if (source.transport === 'cli') {
         if (
@@ -460,10 +460,14 @@ export function createProvider(platform) {
             invalid,
           })
         if (source.kind === 'repository' && checkpoint.openChanges?.phase === 'compare')
-          return collectTracked(ctx, platform, source, structuredClone(checkpoint))
+          return collectTracked(ctx, platform, source, structuredClone(checkpoint), {
+            committedCheckpoint,
+          })
         if (!checkpoint.activityComplete) return collectActivity(ctx, platform, source, checkpoint)
         if (source.kind === 'repository')
-          return collectTracked(ctx, platform, source, structuredClone(checkpoint))
+          return collectTracked(ctx, platform, source, structuredClone(checkpoint), {
+            committedCheckpoint,
+          })
       }
       if (usesWebhook(source)) {
         const { instance } = parseProfile(source.profile)

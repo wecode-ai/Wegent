@@ -4659,6 +4659,7 @@
     "observation_observing": "状态同步正常",
     "observation_auth_required": "连接需要重新授权",
     "observation_error": "状态同步异常",
+    "connection_event_related_pr_unavailable": "正在监听工作流完成，关联 PR 状态暂不可用",
     "connection_event_sync_retrying": "正在恢复事件监听",
     "connection_event_open_git_settings": "打开代码托管设置",
     "connection_event_refresh": "重试同步",

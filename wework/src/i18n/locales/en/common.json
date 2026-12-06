@@ -4669,6 +4669,7 @@
     "observation_observing": "Status is up to date",
     "observation_auth_required": "Connection needs authorization",
     "observation_error": "Status synchronization failed",
+    "connection_event_related_pr_unavailable": "Watching workflow completion. Related PR status is unavailable.",
     "connection_event_sync_retrying": "Reconnecting to resume event monitoring",
     "connection_event_open_git_settings": "Open Git hosting settings",
     "connection_event_refresh": "Retry sync",

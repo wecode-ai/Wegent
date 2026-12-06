@@ -23,6 +23,7 @@ pub(super) fn capture_consumers(state: &mut Value, id: &str, observation: &Value
             .is_some_and(|first| after.saturating_add(1) < first)
         {
             record["error_code"] = json!("observation_history_gap");
+            record["retry_pending"] = json!(false);
             continue;
         }
         let deadline = subscription_deadline(record);

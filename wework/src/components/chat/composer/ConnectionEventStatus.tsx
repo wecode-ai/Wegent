@@ -107,7 +107,11 @@ export function ConnectionEventStatus({
         const setupFailed = item.status === 'preparing' && Boolean(item.error_code)
         const executionFailed = ['error', 'needs_attention'].includes(item.status)
         const observing = item.status === 'armed'
-        const autoRetry = observing && item.retry_pending && observation.state === 'error'
+        const autoRetry =
+          observing &&
+          item.retry_pending &&
+          observation.state === 'error' &&
+          observation.error !== 'observation_history_gap'
         const gitAuth =
           (observing || setupFailed) &&
           (observation.state === 'auth_required' || observation.error === 'git_cli_missing') &&
@@ -123,6 +127,9 @@ export function ConnectionEventStatus({
         const failed =
           setupFailed || executionFailed || (observing && Boolean(observation.error) && !autoRetry)
         const Icon = failed ? CircleAlert : received ? CircleArrowDown : Radio
+        const relatedPrUnavailable =
+          Array.isArray(item.resource_states) &&
+          item.resource_states.some(state => state?.relatedChangeRequestErrorCode)
         const label = setupFailed
           ? observation.state === 'auth_required'
             ? t('workbench.observation_auth_required', '连接需要重新授权')
@@ -141,7 +148,9 @@ export function ConnectionEventStatus({
                       '已收到事件，等待你处理当前问题或确认'
                     )
                   : t('workbench.connection_event_pending', '已收到事件，等待会话继续执行')
-                : t('workbench.connection_event_waiting', '等待事件，到达后自动继续')
+                : relatedPrUnavailable
+                  ? t('workbench.connection_event_related_pr_unavailable')
+                  : t('workbench.connection_event_waiting', '等待事件，到达后自动继续')
         return (
           <div key={item.subscription_key} className="min-w-0">
             <div className="flex min-h-8 min-w-0 items-center gap-1.5">

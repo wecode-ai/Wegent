@@ -38,6 +38,7 @@ export interface ResourceState {
   topicId: string
   observedAt: string
   data: Record<string, unknown>
+  relatedChangeRequestErrorCode?: string
   errorCode?: string | null
 }
 
