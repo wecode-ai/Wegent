@@ -634,9 +634,9 @@ export function createDesktopScenario({
           task.runtime_handle.cloudTranscript ??= {}
           // Persist the subscription history in the real Executor index before the renderer opens it.
           const subscriptions = Array.from({ length: 71 }, (_, index) => ({
-            subscription_key: `completed-check-${index}`,
-            source: { name: 'Completed repository check' },
-            status: 'delivered',
+            subscription_key: `active-check-${index}`,
+            source: { name: 'Active repository check' },
+            status: 'armed',
             resource_states: [
               {
                 kind: 'change_request',
@@ -648,7 +648,43 @@ export function createDesktopScenario({
             ],
           }))
           assert.ok(Buffer.byteLength(JSON.stringify(subscriptions)) > 1024 * 1024)
-          task.runtime_handle.connectionEventSubscriptions = subscriptions
+          const delivered = {
+            ...subscriptions[0],
+            status: 'delivered',
+            source: {
+              name: 'test-org/test-repo',
+              providerId: '@wegent/dsh-connection-git/github',
+              profile: JSON.stringify(['https://github.com', 'fixture']),
+              kind: 'repository',
+              monitoredObjects: [{ entityKind: 'change_request', number: 1 }],
+            },
+            handled_events: [
+              {
+                topicId: 'https://github.com/test-org/test-repo/pull/1',
+                external: {
+                  objectKind: 'check_run',
+                  headSha: 'fixture-head',
+                  conclusion: 'failure',
+                },
+              },
+            ],
+          }
+          task.runtime_handle.connectionEventSubscriptions = [
+            ...subscriptions,
+            { ...delivered, subscription_key: 'delivered-first' },
+            {
+              ...delivered,
+              subscription_key: 'delivered-duplicate',
+              source: {
+                ...delivered.source,
+                monitoredObjects: [
+                  ...delivered.source.monitoredObjects,
+                  { entityKind: 'workflow_run', number: 2 },
+                ],
+              },
+            },
+            { ...delivered, subscription_key: 'delivered-no-failure', handled_events: [] },
+          ]
           const legacyTask = Object.values(index.tasks ?? {}).find(
             candidate => candidate.local_task_id === switchTaskId
           )
@@ -663,8 +699,14 @@ export function createDesktopScenario({
       await control.command('clickWhenEnabled', `[data-testid="${taskRowTestId}"]`, {
         timeoutMs: uiTimeoutMs,
       })
-      // Reproduce the rejected request using the handle returned by the real Executor.
       const lookup = await requestExecutor(control, 'runtime.tasks.get', { taskId }, uiTimeoutMs)
+      const delivered = lookup.task.runtimeHandle.connectionEventSubscriptions.filter(
+        subscription => subscription.status === 'delivered'
+      )
+      assert.equal(delivered.length, 1, 'Duplicate and unused delivered waits must be omitted')
+      assert.equal(delivered[0].handled_events[0].external.headSha, 'fixture-head')
+      assert.equal(delivered[0].resource_states, undefined, 'Delivered snapshots must be omitted')
+      // Reproduce the rejected request using the handle returned by the real Executor.
       await assert.rejects(
         requestExecutor(
           control,
