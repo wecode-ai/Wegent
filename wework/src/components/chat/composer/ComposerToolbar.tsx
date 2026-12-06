@@ -11,7 +11,10 @@ import type { WorkspaceTarget } from '@/types/workspace-files'
 
 import { ContextUsageIndicator } from './ContextUsageIndicator'
 import { ModelSelector } from './ModelSelector'
-import type { ModelSelectorCloseReason } from '@wegent/collaboration/controls/model-selector-types'
+import type {
+  ModelSelectorCloseReason,
+  ParallelModelSelection,
+} from '@wegent/collaboration/controls/model-selector-types'
 import { PluginPickerMenu } from './PluginPickerMenu'
 import { PopoutWorkspaceMenu } from './PopoutWorkspaceMenu'
 import { QuickPhraseMenu } from './QuickPhraseMenu'
@@ -40,6 +43,7 @@ interface ComposerToolbarProps extends Pick<
   selectedModel: UnifiedModel | null
   activeModel?: UnifiedModel | null
   selectedModelOptions: ModelOptions
+  parallelSelection?: ParallelModelSelection
   modelSelectorOpenSignal?: number
   onModelSelectorOpenChange?: (open: boolean, closeReason?: ModelSelectorCloseReason) => void
   isModelSelectionReady: boolean

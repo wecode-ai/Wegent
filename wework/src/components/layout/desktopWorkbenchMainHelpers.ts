@@ -403,6 +403,7 @@ export interface DesktopWorkbenchPaneProps {
   onBrowserOpenRequestHandled: (paneKey: string, requestId: string) => void
   initialWorkspaceState?: WorkbenchPaneWorkspaceState
   onWorkspaceStateChange: (paneKey: string, state: WorkbenchPaneWorkspaceState) => void
+  onParallelTasksReady?: (paneKey: string, addresses: readonly RuntimeTaskAddress[]) => void
   onRuntimeTaskCreated: (paneKey: string, address: RuntimeTaskAddress) => void | (() => void)
   onLocalHarnessSessionStarted: (
     session: LocalHarnessWorkbenchSession,

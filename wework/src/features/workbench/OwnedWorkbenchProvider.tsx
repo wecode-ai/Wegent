@@ -566,6 +566,8 @@ export function OwnedWorkbenchProvider({
   const markRuntimeTasksArchived = useMarkRuntimeTasksArchived({
     sharedLifecycleStore,
     markRuntimeTasksArchivedInView,
+    userId: currentUser.id,
+    services: resolvedServices,
   })
 
   const enqueueRemoteProjectStateMutation = useEnqueueRemoteProjectStateMutation({

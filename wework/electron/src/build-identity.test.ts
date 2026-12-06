@@ -315,7 +315,7 @@ test.each([
     expect(config.mac.extraResources).toBeUndefined()
     expect(config.linux.extraResources).toBeUndefined()
     expect(require(builderConfigPath).afterPack).toBe(
-      require('../scripts/verify-windows-migration-lock.cjs')
+      require('../scripts/verify-windows-migration-lock.cjs').verifyWindowsMigrationExecutorChecksum
     )
   }
 )
