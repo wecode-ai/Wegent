@@ -1835,7 +1835,8 @@ async function desktopControlElementValue(element: HTMLElement): Promise<string>
 async function waitForDesktopControlElement(
   command: DesktopControlCommand,
   onMatch?: (element: HTMLElement) => string | Promise<string>,
-  isEnabled = desktopControlElementEnabled
+  isEnabled = desktopControlElementEnabled,
+  matchesVisibility = desktopControlElementVisible
 ): Promise<string> {
   const timeoutMs = command.timeoutMs ?? DEFAULT_WAIT_TIMEOUT_MS
   const startedAt = Date.now()
@@ -1855,9 +1856,7 @@ async function waitForDesktopControlElement(
       continue
     }
 
-    const matchingElements = command.visible
-      ? elements.filter(desktopControlElementVisible)
-      : elements
+    const matchingElements = command.visible ? elements.filter(matchesVisibility) : elements
     const text = matchingElements.map(element => element.textContent?.trim() ?? '').join('\n')
     const hasExpectedText = !command.text || text.includes(command.text)
     const matchedElement = matchingElements.find(element => !command.enabled || isEnabled(element))
@@ -3534,12 +3533,22 @@ async function executeDesktopControlCommand(command: DesktopControlCommand): Pro
       await downloadPendingWeworkUpdate()
       return 'downloaded'
     case 'scrollIntoView': {
-      const elements = findDesktopControlElements(command.selector)
-      const element = command.visible ? elements.find(desktopControlElementRendered) : elements[0]
+      const scroll = (element: HTMLElement) => {
+        element.scrollIntoView({ block: 'center', inline: 'nearest' })
+        element.dispatchEvent(new Event('scroll', { bubbles: true }))
+        return element.textContent?.trim() ?? ''
+      }
+      if (command.visible) {
+        return waitForDesktopControlElement(
+          command,
+          scroll,
+          desktopControlElementEnabled,
+          desktopControlElementRendered
+        )
+      }
+      const element = findDesktopControlElements(command.selector)[0]
       if (!element) throw new Error(`Unable to find selector "${command.selector}"`)
-      element.scrollIntoView({ block: 'center', inline: 'nearest' })
-      element.dispatchEvent(new Event('scroll', { bubbles: true }))
-      return element.textContent?.trim() ?? ''
+      return scroll(element)
     }
     case 'wheel': {
       const element = findDesktopControlElements(command.selector)[0]

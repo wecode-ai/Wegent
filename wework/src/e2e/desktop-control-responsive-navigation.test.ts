@@ -123,3 +123,50 @@ test.each([true, false])(
     ])
   }
 )
+
+test('scrolls the rendered replacement when the first matching activity is hidden', async () => {
+  const surface = document.createElement('section')
+  surface.setAttribute('aria-hidden', 'true')
+  surface.innerHTML = '<article data-testid="issue-activity">Public conclusion</article>'
+  document.body.append(surface)
+
+  const firstRead = Promise.withResolvers<void>()
+  const getComputedStyle = window.getComputedStyle.bind(window)
+  vi.spyOn(window, 'getComputedStyle').mockImplementation(element => {
+    if (element === surface) firstRead.resolve()
+    return getComputedStyle(element)
+  })
+  const results: Array<{ ok: boolean; value?: string }> = []
+  let polls = 0
+  vi.stubGlobal('fetch', async (url: string, options?: RequestInit) => {
+    if (url.includes('/commands?')) {
+      if (++polls > 1) return new Response(null, { status: 410 })
+      return Response.json({
+        id: 'scroll-issue-activity',
+        action: 'scrollIntoView',
+        selector: '[data-testid="issue-activity"]',
+        visible: true,
+        timeoutMs: 500,
+      })
+    }
+    if (url.endsWith('/results')) results.push(JSON.parse(String(options?.body)))
+    return Response.json({})
+  })
+  const running = runDesktopControlClient('http://127.0.0.1:43111', 'main')
+  await firstRead.promise
+  const activity = document.createElement('article')
+  activity.dataset.testid = 'issue-activity'
+  activity.textContent = 'Public conclusion'
+  activity.scrollIntoView = vi.fn()
+  vi.spyOn(activity, 'getBoundingClientRect').mockReturnValue(
+    new DOMRect(0, window.innerHeight + 20, 100, 30)
+  )
+  surface.replaceWith(activity)
+
+  await running
+  expect(activity.scrollIntoView).toHaveBeenCalledExactlyOnceWith({
+    block: 'center',
+    inline: 'nearest',
+  })
+  expect(results).toEqual([expect.objectContaining({ ok: true, value: 'Public conclusion' })])
+})

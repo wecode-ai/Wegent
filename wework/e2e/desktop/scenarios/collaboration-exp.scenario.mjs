@@ -6,6 +6,7 @@ import { requestExecutor } from '../modules/executor-rpc.mjs'
 import {
   CLOUD_DEVICE_ID,
   CLOUD_MULTIMODAL_VISION_CASE,
+  DEFAULT_STEP_TIMEOUT_MS,
   ACTIVE_COMPOSER_SELECTOR,
   ACTIVE_WORKBENCH_SELECTOR,
   createSingleRootLocalProject,
@@ -956,9 +957,10 @@ export function createDesktopScenario({
         })
         const legacyDetail = `${ACTIVE} [data-testid="collaboration-issue-detail"]`
         const legacyActivity = `${legacyDetail} [data-testid="cloud-task-activity-${localIssue.id}"]`
-        // The activity mounts below the fold after the restored board route commits.
-        await control.command('waitFor', legacyActivity)
-        await control.command('scrollIntoView', legacyActivity, { visible: true })
+        await control.command('scrollIntoView', legacyActivity, {
+          visible: true,
+          timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+        })
         await control.command('waitFor', legacyActivity, {
           visible: true,
           text: PUBLIC,
