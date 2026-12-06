@@ -20,7 +20,7 @@ on:
         type: boolean
         default: false
       claude_without_codex:
-        description: Replace the standard Linux Claude checkpoint with its Codex-free variant
+        description: Run the Linux Claude runtime and personal team checkpoints without Codex
         type: boolean
         default: false
   schedule:
@@ -621,6 +621,7 @@ jobs:
           if [[ "$CLAUDE_WITHOUT_CODEX" == "true" ]]; then
             segments=",$WEWORK_E2E_SEGMENTS,"
             segments="${segments/,claude-runtime,/,claude-runtime-without-codex,}"
+            segments="${segments/,claude-runtime-personal-team,/,claude-personal-team-without-codex,}"
             WEWORK_E2E_SEGMENTS="${segments#,}"
             WEWORK_E2E_SEGMENTS="${WEWORK_E2E_SEGMENTS%,}"
           fi

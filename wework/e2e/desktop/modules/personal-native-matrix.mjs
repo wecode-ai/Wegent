@@ -32,6 +32,7 @@ export function personalNativeMatrix({
   uiTimeoutMs,
   writeText,
   writeToolCall,
+  withoutCodex,
 }) {
   let cell
   function handleModel(body, response, headers) {
@@ -156,7 +157,14 @@ export function personalNativeMatrix({
     assert.equal(candidates.length, 1, 'Expected one seeded public Responses model')
     const [model] = candidates
     assert.ok(model.namespace && model.resourceUserId != null && model.isActive !== false)
-    const adoption = await createPersonalTeamCloudAdoption(cloud, userId, model)
+    const adoption = withoutCodex
+      ? undefined
+      : await createPersonalTeamCloudAdoption(cloud, userId, model)
+    if (withoutCodex)
+      assert.ok(
+        !catalog.runtimes.includes('codex'),
+        'Codex must be unavailable to the personal team'
+      )
     const profile = await rpc('runtime.stand_in.personal.get', { userId })
     const deviceId = profile.executionDeviceId
     const binding = await rpc('runtime.stand_in.binding', { operation: 'get' })
@@ -167,10 +175,13 @@ export function personalNativeMatrix({
     })
     await rpc('runtime.stand_in.personal.lifecycle', { userId, operation: 'start' })
     await ensureExperimentalFeaturesEnabled(control)
-    for (const [runtime, shell] of [
-      ['codex', 'Codex'],
-      ['claude_code', 'ClaudeCode'],
-    ]) {
+    const harnesses = withoutCodex
+      ? [['claude_code', 'ClaudeCode']]
+      : [
+          ['codex', 'Codex'],
+          ['claude_code', 'ClaudeCode'],
+        ]
+    for (const [runtime, shell] of harnesses) {
       assert.ok(catalog.runtimes.includes(runtime), 'Missing installed harness: ' + runtime)
       const unequal = runtime === 'codex' ? 'coordinate-shared' : 'coordinate-denied'
       for (const variant of ['solo', 'pipeline', 'coordinate', unequal]) {
@@ -223,7 +234,7 @@ export function personalNativeMatrix({
             description: 'Check the delivery',
           })
         const source =
-          runtime === 'codex' && !shared && mode !== 'solo'
+          adoption && runtime === 'codex' && !shared && mode !== 'solo'
             ? await adoption.createSource(id, mode, bots)
             : { name: id, bot: bots, collaboration_model: mode }
         const team = {
@@ -282,7 +293,7 @@ export function personalNativeMatrix({
         cells.push({ ...definition, teamRef, boundBots })
       }
     }
-    const adopted = await adoption.adopt(cells, async team => {
+    const adopted = await adoption?.adopt(cells, async team => {
       const settings = await rpc('runtime.stand_in.personal.get', { userId })
       const others = (settings.teams ?? []).filter(row => row.id !== team.id)
       await rpc('runtime.stand_in.personal.save', {
@@ -402,6 +413,7 @@ export function personalNativeMatrix({
       )
       cell = null
     }
+    if (!adopted) return
     const deliveries = Object.keys(adopted.sources).map(id => {
       const cell = cells.find(cell => cell.id === id)
       const run = evidence.find(run => run.teamRef === cell.teamRef)
