@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { openStandInActivity } from '../modules/stand-in-profile-navigation.mjs'
 import { execFileSync } from 'node:child_process'
 import { mkdir, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises'
 import { basename, join } from 'node:path'
@@ -142,6 +143,7 @@ export function createDesktopScenario(options) {
   const worktree = join(options.workspacePath, 'dots-linked-worktree')
   const root = join(worktree, 'stories')
   const tasks = new Map()
+  const acceptedDelegations = new Set()
   const receipts = new Map()
   const observedReports = new Map()
   const completions = []
@@ -191,6 +193,7 @@ export function createDesktopScenario(options) {
     assert.equal(result.accepted, true, 'The production task operation must accept the request')
     if (phase === 1) tasks.set(story, result.taskId)
     else assert.equal(result.taskId, tasks.get(story), 'Continue the original delegated work')
+    acceptedDelegations.add(id)
     return [assistantMessage(`${TASK_TITLES[story]}: delegated to ${result.taskId}.`)]
   }
 
@@ -296,13 +299,14 @@ export function createDesktopScenario(options) {
   async function start(control, name, revision, message) {
     story = name
     phase = revision
+    const requestId = `dots-${story}-${phase}-delegate`
     console.log(`[dots-closed-loops] start ${story} revision ${phase}`)
     await send(control, `${REQUEST(story, phase)}: ${message}`)
     await storyUntil(
-      () => tasks.get(story),
+      () => acceptedDelegations.has(requestId) && tasks.get(story),
       Boolean,
       options.modelResponseTimeoutMs,
-      'Delegate actual work'
+      `The Executor must accept ${requestId}`
     )
   }
 
@@ -388,27 +392,12 @@ export function createDesktopScenario(options) {
   }
 
   async function openWork(control) {
-    await openStoryPrimary(control)
-    const taskId = tasks.get(story)
-    const { items } = await storyUntil(
-      () =>
-        rpc(control, 'runtime.stand_in.role_task.branches', {
-          userId: STORY_USER,
-          taskId: STORY_PRIMARY,
-        }),
-      result => result.items.some(branch => branch.taskId === taskId),
-      options.uiTimeoutMs,
-      `The primary must list the delegated task ${taskId}`
-    )
-    const { root } = items.find(branch => branch.taskId === taskId)
-    const card = `${STORY_CHAT} [data-testid="stand-in-delegated-work"][data-delegation-root="${root}"]`
-    const toggle = `${card} [data-testid="stand-in-delegated-work-toggle"]`
-    await control.command('waitFor', toggle, { visible: true, timeoutMs: options.uiTimeoutMs })
-    if ((await control.command('getAttribute', toggle, { value: 'aria-expanded' })) !== 'true') {
-      await control.command('clickWhenEnabled', toggle)
-    }
-    const branch = `${card} [data-testid="stand-in-delegated-work-branch-${taskId}"]`
-    await control.command('clickWhenEnabled', `${branch} [data-testid="stand-in-delegated-work-open"]`)
+    await control.command('clickWhenEnabled', '[data-testid="personal-stand-in-button"]')
+    await openStandInActivity(control)
+    const card = `[data-testid="stand-in-work-dialog"] [data-testid="stand-in-activity-task-${tasks.get(story)}"]`
+    await control.command('waitFor', card, { timeoutMs: options.modelResponseTimeoutMs })
+    await control.command('click', card)
+    await control.command('clickWhenEnabled', '[data-testid="stand-in-preview-open"]')
   }
 
   async function approveWrite(control, commandId) {
