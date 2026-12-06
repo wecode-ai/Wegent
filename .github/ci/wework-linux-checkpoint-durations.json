@@ -27,6 +27,8 @@
   "workers": 4,
   "cloudProvisionalCosts": {
     "async-turn-hooks": "Core observation (40 seconds) plus 40 seconds for Cloud setup.",
+    "cloud-executor-restart": "Reserve two Core quota recovery observations (248 seconds) for the Cloud restart flows until measured independently.",
+    "message-sequence": "Use the Cloud Goal lifecycle observation (218 seconds) until the first independent Cloud message sequence run.",
     "permission-modes": "Conservative Core observation (486 seconds) pending the first complete Cloud run."
   },
   "coreMeasurements": {
@@ -294,6 +296,7 @@
       "automation-lifecycle": 104,
       "browser-multi-tabs": 82,
       "cloud-device-lifecycle": 129,
+      "cloud-executor-restart": 248,
       "cloud-http-authorization": 225,
       "cloud-model-presets": 81,
       "cloud-model-recovery": 588,
@@ -312,6 +315,7 @@
       "core-task-flow": 501,
       "embedded-browser": 356,
       "goal-lifecycle": 218,
+      "message-sequence": 218,
       "model-routing": 534,
       "permission-modes": 486,
       "plugin-account-auth-conversation": 278,

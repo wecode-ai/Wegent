@@ -40,16 +40,10 @@ import {
   readRendererCatalogActivity,
   readRendererCpuDiagnostics,
   sanitizeRendererCpuProfile,
-  summarizeRendererGc,
 } from './renderer-profile-diagnostics.mjs'
 
 import { measureBoundRefresh, seedIssueHistory } from './profile-renderer-bound-refresh.mjs'
-import {
-  concurrentPercent,
-  cpuPercent,
-  cpuSnapshot,
-  peakTenSecondWindow,
-} from './profile-renderer-cpu.mjs'
+import { concurrentPercent, cpuPercent, cpuSnapshot } from './profile-renderer-cpu.mjs'
 import {
   executorHistoryHandle,
   measureDeferredPluginSync,
@@ -128,7 +122,7 @@ const rendererTimingMarkers = new Set([
 const rendererThreadName =
   /^(?:CrRendererMain|Compositor|CompositorTileWorker\d*|ThreadPool(?:Foreground|Background)Worker|V8Worker|DedicatedWorker thread|ServiceWorkerThread|Chrome_ChildIOThread)$/
 
-async function startRendererGcTrace(client, command, target, pids, maxBytes) {
+async function startIdleGcTrace(client, command, target, pids) {
   const { cursor: after } = await collectProtocolEvents(client, target)
   await command('Tracing.start', {
     categories: 'v8,blink.user_timing',
@@ -140,20 +134,10 @@ async function startRendererGcTrace(client, command, target, pids, maxBytes) {
       client,
       command,
       target,
-      { after, maxBytes }
+      { after }
     )
-    const { cpuProfile: _, traceEvents, ...windows } = formatRendererThreadTiming(trace, pids)
-    return {
-      ...windows,
-      traceEvents:
-        maxBytes === undefined
-          ? traceEvents
-          : traceEvents.filter(
-              event => event.ph !== 'X' || /^(?:V8\.GC|MajorGC$|MinorGC$)/.test(event.name)
-            ),
-      traceDataLoss,
-      lostEvents: lost,
-    }
+    const { idleWindowUs, traceEvents } = formatRendererThreadTiming(trace, pids)
+    return { idleWindowUs, traceEvents, traceDataLoss, lostEvents: lost }
   }
 }
 
@@ -471,7 +455,6 @@ async function measureConcurrentTasks({
   finishConcurrent,
   streamMilestones,
   capturePendingExecutor,
-  beginConcurrentGcTrace,
 }) {
   const origin = await control.command('getLocationOrigin', 'body')
   const rpc = (method, params) => requestExecutor(control, method, params, uiTimeoutMs, { origin })
@@ -559,7 +542,6 @@ async function measureConcurrentTasks({
   )
   assert.ok([...concurrentResponses.values()].every(response => !response.destroyed))
   const foregroundBefore = await windowState()
-  await beginConcurrentGcTrace?.()
   const foregroundStartMetrics = await readRendererMetrics?.()
   await mark('concurrent-conversation-start')
   const foregroundSamples = [await sampleCpu()]
@@ -702,7 +684,6 @@ export function createDesktopScenario({
   const capture = process.env.WEWORK_RENDERER_PROFILE_CAPTURE === 'true'
   const threadTiming = process.env.WEWORK_RENDERER_PROFILE_THREAD_TIMING === 'true'
   const enforceBudgets = process.env.WEWORK_RENDERER_PROFILE_CHECK === 'true'
-  const captureConcurrentGc = process.env.WEWORK_RENDERER_PROFILE_CONCURRENT_GC === 'true'
   const onlyExecutor = process.env.WEWORK_EXECUTOR_PROFILE_ONLY === 'true'
   const measureProcesses = capture || process.env.WEWORK_RENDERER_PROFILE_PROCESSES === 'true'
   const measureHistory = process.env.WEWORK_RENDERER_PROFILE_HISTORY === 'true'
@@ -989,17 +970,9 @@ export function createDesktopScenario({
         assert.ok(!exceptionDetails, result.description ?? 'Renderer evaluation failed')
         return result.value
       }
-      const markerUnixMs = {}
-      const mark = async phase => {
-        const marker = JSON.stringify(`wework-profile:${phase}`)
-        if (captureConcurrentGc && phase.startsWith('concurrent-')) {
-          markerUnixMs[phase] = await evaluate(
-            `performance.timeOrigin + performance.mark(${marker}).startTime`
-          )
-        } else if (capture || (enforceBudgets && phase.startsWith('idle-'))) {
-          await evaluate(`performance.mark(${marker})`)
-        }
-      }
+      const mark = phase =>
+        (capture || (enforceBudgets && phase.startsWith('idle-'))) &&
+        evaluate(`performance.mark(${JSON.stringify(`wework-profile:${phase}`)})`)
       const windowState = () =>
         evaluate(`(async () => ({
           activity: await window.weworkElectronLifecycle.getWorkbenchActivity(),
@@ -1020,7 +993,6 @@ export function createDesktopScenario({
         threadTiming ? 'renderer-performance-timing.json' : 'renderer-performance.json'
       )
       let concurrentCpuEvidence = null
-      let concurrentCpuPeakWindows = null
       const finishRecording = () =>
         stopPerformanceRecording(
           client,
@@ -1031,7 +1003,6 @@ export function createDesktopScenario({
             ? (trace, profile) => ({
                 ...formatRendererThreadTiming(trace, pids, profile, rendererOrigin),
                 concurrentCpuSamples: concurrentCpuEvidence,
-                concurrentCpuPeakWindows,
               })
             : undefined
         )
@@ -1153,7 +1124,7 @@ export function createDesktopScenario({
         sampleCpu = () => cpuSnapshot(pids, executorPid)
         let idleGcTrace
         const stopIdleGcTrace = enforceBudgets
-          ? await startRendererGcTrace(client, command, target, pids).catch(error => {
+          ? await startIdleGcTrace(client, command, target, pids).catch(error => {
               console.warn('[renderer-profile] Idle GC trace could not start:', error.message)
             })
           : undefined
@@ -1173,13 +1144,9 @@ export function createDesktopScenario({
           await mark('idle-end')
           idleEndMetrics = await readRendererMetrics?.()
         } finally {
-          const trace = await stopIdleGcTrace?.().catch(error => {
+          idleGcTrace = await stopIdleGcTrace?.().catch(error => {
             console.warn('[renderer-profile] Idle GC trace could not finish:', error.message)
           })
-          if (trace) {
-            const { idleWindowUs, traceEvents, traceDataLoss, lostEvents } = trace
-            idleGcTrace = { idleWindowUs, traceEvents, traceDataLoss, lostEvents }
-          }
         }
         const idleMaintenanceEnd = await readStartupMaintenance(control, readCatalogActivity)
         if (measureProcesses) await sampleProcesses('idle')
@@ -1299,11 +1266,6 @@ export function createDesktopScenario({
                 )
               })
           : undefined
-        // The separate capture can overrun a different phase on a different PID.
-        // Keep the lightweight GC trace on the process whose counters enforce the gate.
-        let stopConcurrentGcTrace
-        let concurrentGcTrace
-        let concurrentGcTraceFailure
         const {
           boundRefresh,
           concurrentCpuSamples,
@@ -1328,28 +1290,6 @@ export function createDesktopScenario({
           finishConcurrent,
           streamMilestones,
           capturePendingExecutor,
-          beginConcurrentGcTrace: captureConcurrentGc
-            ? async () => {
-                stopConcurrentGcTrace = await startRendererGcTrace(
-                  client,
-                  command,
-                  target,
-                  pids,
-                  32 * 1024 * 1024
-                ).catch(error => {
-                  concurrentGcTraceFailure = 'start'
-                  console.warn(
-                    '[renderer-profile] Concurrent GC trace could not start:',
-                    error.message
-                  )
-                })
-              }
-            : undefined,
-        }).finally(async () => {
-          concurrentGcTrace = await stopConcurrentGcTrace?.().catch(error => {
-            concurrentGcTraceFailure = 'read'
-            console.warn('[renderer-profile] Concurrent GC trace could not finish:', error.message)
-          })
         })
         concurrentCpuEvidence = concurrentCpuSamples
         await sampleHeap('ten-tasks')
@@ -1367,28 +1307,6 @@ export function createDesktopScenario({
             measuredReasoningTasks.size * measuredToolPieces.length * measuredReasoningPieces
         )
         const concurrentCpuPercent = concurrentPercent(concurrentCpuSamples)
-        concurrentCpuPeakWindows = {
-          foreground: peakTenSecondWindow(concurrentCpuSamples.foreground),
-          pending: peakTenSecondWindow(concurrentCpuSamples.pending),
-        }
-        if (concurrentGcTrace) {
-          concurrentGcTrace.peakWindowGc = {
-            foreground: summarizeRendererGc(
-              concurrentGcTrace,
-              concurrentCpuPeakWindows.foreground,
-              markerUnixMs['concurrent-conversation-start'],
-              markerUnixMs['concurrent-conversation-end'],
-              concurrentGcTrace.concurrentConversationWindowUs
-            ),
-            pending: summarizeRendererGc(
-              concurrentGcTrace,
-              concurrentCpuPeakWindows.pending,
-              markerUnixMs['concurrent-pending-start'],
-              markerUnixMs['concurrent-pending-end'],
-              concurrentGcTrace.concurrentPendingWindowUs
-            ),
-          }
-        }
         const executorConcurrentCpuPercent = concurrentPercent(
           concurrentCpuSamples,
           'executorSeconds'
@@ -1433,10 +1351,6 @@ export function createDesktopScenario({
           concurrentCpuPercent,
           executorConcurrentCpuPercent,
           concurrentCpuSamples,
-          concurrentCpuPeakWindows,
-          concurrentGcTrace,
-          concurrentGcTraceFailure,
-          markerUnixMs,
           foregroundRendererMetrics,
           pendingRendererMetrics,
           turnUpdates,
@@ -1502,7 +1416,7 @@ async function main() {
   const args = process.argv.slice(2)
   if (args.includes('--help')) {
     console.log(
-      'Usage: pnpm --filter wework profile:renderer [--capture [--thread-timing] | --check [--executor-only | --concurrent-gc]] [--history] [--processes] (macOS)'
+      'Usage: pnpm --filter wework profile:renderer [--capture [--thread-timing] | --check [--executor-only]] [--history] [--processes] (macOS)'
     )
     return
   }
@@ -1517,15 +1431,12 @@ async function main() {
           '--history',
           '--processes',
           '--executor-only',
-          '--concurrent-gc',
         ].includes(arg)
       ) &&
       !(args.includes('--capture') && args.includes('--check')) &&
       (!args.includes('--thread-timing') || args.includes('--capture')) &&
-      (!args.includes('--executor-only') || args.includes('--check')) &&
-      (!args.includes('--concurrent-gc') ||
-        (args.includes('--check') && !args.includes('--executor-only'))),
-    'Use --thread-timing with --capture, or --concurrent-gc with a renderer --check'
+      (!args.includes('--executor-only') || args.includes('--check')),
+    'Use --capture or --check, with optional --history and --processes. --thread-timing requires --capture'
   )
   const contents = fileURLToPath(
     new URL(
@@ -1557,7 +1468,6 @@ async function main() {
       WEWORK_RENDERER_PROFILE_THREAD_TIMING: String(args.includes('--thread-timing')),
       WEWORK_PROFILE_BOUND_TASK_REFRESH: '1',
       WEWORK_RENDERER_PROFILE_CHECK: String(args.includes('--check')),
-      WEWORK_RENDERER_PROFILE_CONCURRENT_GC: String(args.includes('--concurrent-gc')),
       WEWORK_EXECUTOR_PROFILE_ONLY: String(args.includes('--executor-only')),
       WEWORK_RENDERER_PROFILE_HISTORY: String(args.includes('--history')),
       WEWORK_RENDERER_PROFILE_PROCESSES: String(args.includes('--processes')),

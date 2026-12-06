@@ -13,6 +13,7 @@ import {
   createReciprocalDelegation,
   runReciprocalDelegation,
 } from '../modules/stand-in-reciprocal-delegation.mjs'
+import { captureQueuedTeamRestart } from '../modules/queued-team-restart.mjs'
 import { standInTaskFollowup } from '../modules/stand-in-task-followup.mjs'
 import {
   assistantMessage,
@@ -657,47 +658,23 @@ export function createDesktopScenario({
             )
           }
         }
-        const queuedId = teamRestartIds.get(1)
-        const sourceBranch = (await readTeamBranches()).items.find(
-          branch => branch.taskId === queuedId
-        )
-        assert.ok(sourceBranch?.root)
-        assert.equal(sourceBranch.deviceId, CLOUD_DEVICE_ID)
-        assert.equal(sourceBranch.parentTaskId, teamTaskId)
-        assert.equal(sourceBranch.attempt, 0)
-        const teamGrant = await reciprocalVerification.accountGrant(roleId)
-        assert.ok(teamGrant.taskPermissions, 'The Team specialist must have a saved account grant')
-        const commandId = `${queuedId}:create`
-        const receiptParams = { taskId: queuedId, commandId, userId }
-        const targetQueue = await withCloudRuntimeRequest(cloud, async request => {
-          const { task } = await request('runtime.tasks.get', { taskId: queuedId }, CLOUD_DEVICE_ID)
-          assert.equal(task.status, 'queued')
-          assert.equal(task.running, false)
-          assert.ok(task.queuePosition > 0)
-          assert.equal(task.runtimeHandle.origin.sourceTaskId, teamTaskId)
-          assert.deepEqual(task.runtimeHandle.taskPermissions, teamGrant.taskPermissions)
-          const receipt = await request(
-            'runtime.tasks.commands.get',
-            receiptParams,
-            CLOUD_DEVICE_ID
-          )
-          assert.equal(receipt.commandId, commandId)
-          assert.equal(receipt.state, 'queued')
-          assert.ok(receipt.commandFingerprint)
-          assert.equal(teamRestartModelCalls[1], 0)
-          return {
-            taskId: queuedId,
-            queuePosition: task.queuePosition,
-            workspacePath: task.workspacePath,
-            sourceBranch,
-            receipt,
-          }
+        const queuedTeam = await captureQueuedTeamRestart({
+          targetRpc: remote,
+          deviceId: CLOUD_DEVICE_ID,
+          queuedId: teamRestartIds.get(1),
+          parentTaskId: teamTaskId,
+          readTeamBranches,
+          taskPermissions: (await reciprocalVerification.accountGrant(roleId)).taskPermissions,
+          executions: () => teamRestartModelCalls[1],
+          deliveries: () => teamRestartDeliveries,
+          timeoutMs: modelResponseTimeoutMs,
+          userId,
         })
         await click('stand-in-back-to-assistants')
         await click('stand-in-primary-open')
         await cloud.restartCloudExecutor({
           async beforeSpawn() {
-            assert.equal(teamRestartModelCalls[1], 0, 'Team child ran in the old target process')
+            queuedTeam.afterStop()
             releaseTeamSlot.resolve()
             await control.command('fill', input, { value: CANCEL_REQUEST })
             await control.command('clickWhenEnabled', `${CHAT} ${testId('send-message-button')}`)
@@ -727,53 +704,10 @@ export function createDesktopScenario({
         })
         const restartedPid = cloud.remoteExecutor.pid
         assert.ok(restartedPid && restartedPid !== previousPid)
-        const resumed = await withCloudRuntimeRequest(cloud, request =>
-          storyUntil(
-            async () =>
-              (await request('runtime.tasks.get', { taskId: queuedId }, CLOUD_DEVICE_ID)).task,
-            task => task?.status === 'done' && Boolean(task.threadId),
-            modelResponseTimeoutMs,
-            'The admitted Team child did not finish on the restarted target'
-          )
-        )
-        assert.equal(resumed.taskId, queuedId)
-        assert.equal(resumed.workspacePath, targetQueue.workspacePath)
-        assert.deepEqual(resumed.runtimeHandle.taskPermissions, teamGrant.taskPermissions)
-        const receipt = await remote('runtime.tasks.commands.get', receiptParams)
-        assert.equal(receipt.commandId, commandId)
-        assert.equal(receipt.commandFingerprint, targetQueue.receipt.commandFingerprint)
-        assert.equal(receipt.acceptedAt, targetQueue.receipt.acceptedAt)
-        await storyUntil(
-          () => teamRestartDeliveries,
-          count => count === 1,
-          modelResponseTimeoutMs,
-          'The resumed target did not return exactly one original Team result'
-        )
-        assert.equal(teamRestartModelCalls[1], 1)
-        const completedBranch = await storyUntil(
-          async () => (await readTeamBranches()).items.find(branch => branch.taskId === queuedId),
-          branch => branch?.status === 'done',
-          modelResponseTimeoutMs,
-          'The source Team did not settle the original branch'
-        )
-        assert.equal(completedBranch.root, sourceBranch.root)
-        assert.equal(completedBranch.attempt, sourceBranch.attempt)
+        const evidence = await queuedTeam.verify()
         await writeFile(
           join(resultDir, 'stand-in-team-target-queue-evidence.json'),
-          JSON.stringify(
-            {
-              previousPid,
-              restartedPid,
-              targetQueue,
-              taskPermissions: teamGrant.taskPermissions,
-              completedBranch,
-              resumed: { taskId: resumed.taskId, threadId: resumed.threadId, receipt },
-              executions: teamRestartModelCalls[1],
-              deliveries: teamRestartDeliveries,
-            },
-            null,
-            2
-          )
+          JSON.stringify({ previousPid, restartedPid, ...evidence }, null, 2)
         )
       } finally {
         releaseTeamSlot.resolve()

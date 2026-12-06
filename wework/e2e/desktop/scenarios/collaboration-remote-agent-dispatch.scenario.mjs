@@ -8,6 +8,7 @@ import { createDispatchIssueBoundaryRegression } from '../modules/dispatch-issue
 import { writeFile } from 'node:fs/promises'
 import { requestExecutor } from '../modules/executor-rpc.mjs'
 import { createStandInAssignmentFirstReview } from '../modules/stand-in-assignment-first-review.mjs'
+import { createQueuedIssueDelegationRevocation } from '../modules/queued-issue-delegation-revocation.mjs'
 import { seedStandInRoleFixture } from '../modules/stand-in-role-fixture.mjs'
 
 import { ensureExperimentalFeaturesEnabled } from '../modules/preferences-automation-flows.mjs'
@@ -655,7 +656,10 @@ export function createDesktopScenario({
   workspacePath,
 }) {
   const assignmentReview = createStandInAssignmentFirstReview(workspacePath)
+  const queuedRevocation = createQueuedIssueDelegationRevocation()
+  let queuedRevocationActive = false
   let assignmentReviewActive = false
+  let cloudEnvironment
   let backendUrl = ''
   let authToken = ''
   let remoteDevice = null
@@ -697,6 +701,10 @@ export function createDesktopScenario({
     backendEnv: { WEGENT_BACKEND_PUBLIC_URL: 'http://backend-public-unreachable.invalid:8000' },
     reviewApproval: body => assignmentReview.reviewApproval(body),
 
+    setCloudEnvironment(environment) {
+      cloudEnvironment = environment
+    },
+
     async prepareCloud(cloud) {
       backendUrl = cloud.backendUrl
       authToken = cloud.authToken
@@ -705,11 +713,16 @@ export function createDesktopScenario({
 
     async handleHttp(requestMessage, response, url) {
       if (
-        assignmentReviewActive &&
+        (assignmentReviewActive || queuedRevocationActive) &&
         requestMessage.method === 'POST' &&
         ['/responses', '/v1/responses'].includes(url.pathname)
       ) {
         const body = await readRequestBody(requestMessage)
+        if (
+          queuedRevocationActive &&
+          (await queuedRevocation.intercept(body, response, modelResponseTimeoutMs))
+        )
+          return true
         writeEvents(
           response,
           `assignment-review-core-${Date.now()}`,
@@ -1223,8 +1236,8 @@ export function createDesktopScenario({
       const cloudDevices = (await request('/api/devices/online')).items
       const cloudPeer = cloudDevices.find(device => device.device_id === CLOUD_DEVICE_ID)
       assert.equal(cloudPeer?.device_type, 'cloud', 'The specialist must use the real cloud device')
-      const assignmentRequest = (path, body, _token, method) =>
-        request(`/api${path}`, {
+      const assignmentRequest = (path, body, token = authToken, method) =>
+        requestJson(backendUrl, token, `/api${path}`, {
           method: method ?? (body === undefined ? 'GET' : 'POST'),
           ...(body !== undefined && { body: JSON.stringify(body) }),
           signal: AbortSignal.timeout(uiTimeoutMs),
@@ -1246,8 +1259,7 @@ export function createDesktopScenario({
         marker: `ASSIGNMENT_FIRST_REVIEW_CORE_${process.pid}`,
         uiTimeoutMs,
         modelResponseTimeoutMs,
-        until: (load, accept, timeoutMs, message) =>
-          waitForValue(load, accept, message, timeoutMs),
+        until: (load, accept, timeoutMs, message) => waitForValue(load, accept, message, timeoutMs),
       }
       const local = {
         label: 'local',
@@ -1266,14 +1278,17 @@ export function createDesktopScenario({
       assignmentReviewActive = true
       try {
         await prepareAssistant(rpc)
-        const firstReview = await withCloudRuntimeRequest({ backendUrl, authToken }, async request => {
-          const peerRpc = (method, params) => request(method, params, CLOUD_DEVICE_ID)
-          await prepareAssistant(peerRpc)
-          return assignmentReview.verify(
-            { ...local, peer: { rpc: peerRpc, deviceId: CLOUD_DEVICE_ID } },
-            context
-          )
-        })
+        const firstReview = await withCloudRuntimeRequest(
+          { backendUrl, authToken },
+          async request => {
+            const peerRpc = (method, params) => request(method, params, CLOUD_DEVICE_ID)
+            await prepareAssistant(peerRpc)
+            return assignmentReview.verify(
+              { ...local, peer: { rpc: peerRpc, deviceId: CLOUD_DEVICE_ID } },
+              context
+            )
+          }
+        )
         await writeFile(
           join(resultDir, 'stand-in-assignment-first-review-evidence.json'),
           JSON.stringify({ local: firstReview }, null, 2)
@@ -1286,11 +1301,36 @@ export function createDesktopScenario({
       } finally {
         assignmentReviewActive = false
       }
+      queuedRevocationActive = true
+      try {
+        const evidence = await withCloudRuntimeRequest({ backendUrl, authToken }, request =>
+          queuedRevocation.verify({
+            local,
+            peer: {
+              deviceId: CLOUD_DEVICE_ID,
+              rpc: (method, params) => request(method, params, CLOUD_DEVICE_ID),
+            },
+            request: assignmentRequest,
+            userId: user.id,
+            cloudRecordId: cloudPeer.id,
+            cloud: cloudEnvironment,
+            until: context.until,
+            timeoutMs: modelResponseTimeoutMs,
+          })
+        )
+        await writeFile(
+          join(resultDir, 'queued-issue-delegation-revocation.json'),
+          JSON.stringify(evidence, null, 2)
+        )
+      } finally {
+        queuedRevocationActive = false
+      }
     },
 
     diagnostics() {
       return {
         delegatedActivityEvidence,
+        queuedIssueDelegationRevocation: queuedRevocation.diagnostics(),
         issueId: issue?.id ?? null,
         modelRequests,
         toolSearchRequests,

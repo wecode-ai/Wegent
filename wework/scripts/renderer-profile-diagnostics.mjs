@@ -25,59 +25,6 @@ export async function readRendererCpuDiagnostics(command) {
   }
 }
 
-export function summarizeRendererGc(trace, peak, startUnixMs, endUnixMs, traceWindow) {
-  if (
-    !Number.isFinite(startUnixMs) ||
-    !Number.isFinite(endUnixMs) ||
-    !Number.isFinite(traceWindow.start) ||
-    !Number.isFinite(traceWindow.end)
-  ) {
-    return null
-  }
-  const toTraceTime = unixMs => traceWindow.start + (unixMs - startUnixMs) * 1000
-  const start = toTraceTime(peak.start.atUnixMs)
-  const end = toTraceTime(peak.end.atUnixMs)
-  if (!Number.isFinite(start) || !Number.isFinite(end)) return null
-
-  // Nested trace spans share thread CPU time. Count their union per thread, and
-  // omit spans crossing either sample boundary rather than estimating their CPU.
-  const intervalsByThread = new Map()
-  let boundaryEvents = 0
-  let eventsWithoutThreadTime = 0
-  for (const event of trace.traceEvents) {
-    if (event.ph !== 'X' || event.ts + event.dur <= start || event.ts >= end) continue
-    if (event.ts < start || event.ts + event.dur > end) {
-      boundaryEvents++
-      continue
-    }
-    if (!Number.isFinite(event.tts) || !Number.isFinite(event.tdur) || event.tdur < 0) {
-      eventsWithoutThreadTime++
-      continue
-    }
-    const key = `${event.pid}:${event.tid}`
-    const intervals = intervalsByThread.get(key) ?? []
-    intervals.push([event.tts, event.tts + event.tdur])
-    intervalsByThread.set(key, intervals)
-  }
-  let gcCpuUs = 0
-  for (const intervals of intervalsByThread.values()) {
-    let countedThrough = -Infinity
-    for (const [from, to] of intervals.sort(([left], [right]) => left - right)) {
-      gcCpuUs += Math.max(0, to - Math.max(from, countedThrough))
-      countedThrough = Math.max(countedThrough, to)
-    }
-  }
-  return {
-    fullyContainedGcCpuMs: gcCpuUs / 1000,
-    boundaryEvents,
-    eventsWithoutThreadTime,
-    traceCoversWindow: start >= traceWindow.start && end <= traceWindow.end,
-    clockDeltaMs: (traceWindow.end - toTraceTime(endUnixMs)) / 1000,
-    traceDataLoss: trace.traceDataLoss,
-    lostEvents: trace.lostEvents,
-  }
-}
-
 function rendererCpuFrame(frame = {}, rendererOrigin) {
   let asset
   try {

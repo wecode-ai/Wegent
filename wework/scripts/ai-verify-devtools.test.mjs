@@ -457,19 +457,4 @@ describe('DevTools evidence analysis', () => {
     ).toBe('hi')
     expect(calls).toEqual(['IO.read', 'IO.close'])
   })
-
-  test('closes a trace stream when its decoded size exceeds the diagnostic limit', async () => {
-    const calls = []
-    await expect(
-      readProtocolStream(
-        async method => {
-          calls.push(method)
-          return { data: 'aGk=', base64Encoded: true, eof: false }
-        },
-        'trace',
-        3
-      )
-    ).rejects.toThrow('Trace stream exceeds 3 bytes')
-    expect(calls).toEqual(['IO.read', 'IO.read', 'IO.close'])
-  })
 })

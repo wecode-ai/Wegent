@@ -6,6 +6,7 @@ import { createCloudConfigModelService } from '../modules/cloud-config-model-ser
 import { queueCloudQuotaGoals } from '../modules/cloud-quota-goal-recovery.mjs'
 import { requestExecutor } from '../modules/executor-rpc.mjs'
 import { verifyRestoredQueuedTask } from '../modules/interrupted-task-recovery.mjs'
+import { queueLocalTeamRestart } from '../modules/local-queued-team-restart.mjs'
 import { queueControlRestart } from '../modules/queued-control-restart.mjs'
 import {
   createSingleRootLocalProject,
@@ -24,6 +25,7 @@ export function createDesktopScenario({ workspacePath, resultDir }) {
   let restartDesktopApp
   let cloud
   let prediction
+  let teamRestart
   const model = createCloudConfigModelService({
     readUsage: async () => {
       const held = usageHold
@@ -53,6 +55,7 @@ export function createDesktopScenario({ workspacePath, resultDir }) {
   })
   return {
     requiresCloudEnvironment: true,
+    requiresNativeCloudAuthorization: true,
     modelProviderId: 'openai',
     modelId: MODEL,
     prepareRemoteEnvironment({ modelServerUrl, ...options }) {
@@ -81,6 +84,13 @@ export function createDesktopScenario({ workspacePath, resultDir }) {
       await createSingleRootLocalProject(control, workspacePath, 'quota-recovery')
       const rpc = (method, params) =>
         requestExecutor(control, method, params, DEFAULT_STEP_TIMEOUT_MS)
+      teamRestart = await queueLocalTeamRestart({
+        model,
+        cloud,
+        local: rpc,
+        userId: owner.id,
+        timeoutMs: RECOVERY_TIMEOUT_MS,
+      })
       const task = async taskId => (await rpc('runtime.tasks.get', { taskId })).task
       const modelSelection = {
         modelName: MODEL,
@@ -316,10 +326,22 @@ export function createDesktopScenario({ workspacePath, resultDir }) {
         workspacePath,
       })
       await controlRestart.beforeRestart()
-      await Promise.all([
-        restartDesktopApp({ afterStop: controlRestart.afterStop }),
+      const previousPid = JSON.parse(
+        await control.command('getOwnedProcessSnapshot', 'body')
+      ).applicationPid
+      assert.ok(previousPid)
+      const [restartedApp] = await Promise.all([
+        restartDesktopApp({
+          afterStop() {
+            controlRestart.afterStop()
+            teamRestart.afterStop()
+          },
+        }),
         cloud.restartCloudExecutor(),
       ])
+      teamRestart.releaseAfterRestart()
+      const restartedPid = restartedApp.pid
+      assert.ok(restartedPid && restartedPid !== previousPid)
       await cloudGoals.verifyDurableWait()
       await verifyRestoredQueuedTask({
         readQueuedTask: () => waitForRestoredQuota(taskId),
@@ -508,6 +530,16 @@ export function createDesktopScenario({ workspacePath, resultDir }) {
       )
       await cloudGoals.verifyAfterReset()
       const localControl = await controlRestart.verify()
+      try {
+        const evidence = await teamRestart.verify()
+        await writeFile(
+          join(resultDir, 'stand-in-team-target-queue-evidence.json'),
+          JSON.stringify({ previousPid, restartedPid, ...evidence }, null, 2)
+        )
+      } finally {
+        await teamRestart.restore()
+        teamRestart = undefined
+      }
       await writeFile(
         join(resultDir, 'queued-control-restart-evidence.json'),
         JSON.stringify({ local: localControl }, null, 2)

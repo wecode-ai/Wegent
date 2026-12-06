@@ -47,21 +47,16 @@ export function cpuPercent(before, after, counter = 'seconds') {
   return ((after[counter] - before[counter]) * 100_000) / (after.time - before.time)
 }
 
-export function peakTenSecondWindow(samples, counter = 'seconds') {
+export function peakTenSecondCpu(samples, counter = 'seconds') {
   let peak
   let end = 1
   for (const start of samples) {
     while (end < samples.length && samples[end].time - start.time < 10_000) end++
     if (end === samples.length) break
-    const percent = cpuPercent(start, samples[end], counter)
-    if (!peak || percent > peak.percent) peak = { start, end: samples[end], percent }
+    peak = Math.max(peak ?? 0, cpuPercent(start, samples[end], counter))
   }
   assert.notEqual(peak, undefined, 'Concurrent phase did not yield a ten-second CPU window')
   return peak
-}
-
-export function peakTenSecondCpu(samples, counter = 'seconds') {
-  return peakTenSecondWindow(samples, counter).percent
 }
 
 export function concurrentPercent({ foreground, pending }, counter = 'seconds') {
