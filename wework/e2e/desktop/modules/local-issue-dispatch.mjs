@@ -16,6 +16,7 @@ import {
 } from './workspace-flows.mjs'
 
 const CONTENT = '[data-workspace-tab-content][aria-hidden="false"]'
+const ACTIVITY_MESSAGE_PREFIX = 'cloud-task-activity-message-'
 const PROJECT = 'ACP issue dispatch'
 const AGENT = 'OpenCode workspace agent'
 export const ACP_ISSUE_PROMPT = 'Verify the local collaboration ACP execution.'
@@ -146,7 +147,7 @@ export async function verifyLocalIssueDispatch(
   const replyId = await waitForTestIdByText(
     control,
     scoped('cloud-task-activity-list'),
-    'cloud-task-activity-message-',
+    ACTIVITY_MESSAGE_PREFIX,
     issueReply,
     timeoutMs
   )
@@ -154,6 +155,30 @@ export async function verifyLocalIssueDispatch(
   await control.command('scrollIntoView', reply)
   await control.command('waitFor', reply, { text: issueReply, visible: true, timeoutMs })
   await capture(replyScreenshot)
+
+  const messageId = replyId.slice(ACTIVITY_MESSAGE_PREFIX.length)
+  const persistedReply = await until(
+    async () => {
+      const comments = await rpc('todos.comment.list', {
+        project_id: project.id,
+        task_id: issue.id,
+      })
+      return comments.find(comment => comment.message_id === messageId)
+    },
+    comment => comment?.status === 'completed' && comment.content?.includes(issueReply),
+    'The local Issue must persist the complete displayed reply',
+    timeoutMs
+  )
+  assert.equal(persistedReply.sender_type, 'agent')
+  const copyReply = scoped(`cloud-task-activity-copy-markdown-${messageId}`)
+  await control.command('scrollIntoView', copyReply, { timeoutMs })
+  await control.command('clickWhenEnabled', copyReply, { timeoutMs })
+  await control.command('waitFor', copyReply, { text: '已复制', timeoutMs })
+  assert.equal(
+    await control.command('getClipboardText', ''),
+    persistedReply.content,
+    'The Electron clipboard must contain the complete persisted local Issue reply'
+  )
   return { issueId: issue.id, taskId: execution.runtime_task_id }
 }
 
