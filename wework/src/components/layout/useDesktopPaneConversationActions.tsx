@@ -20,20 +20,6 @@ import type { Dispatch, SetStateAction } from 'react'
 import type { WorkbenchServices } from '@/features/workbench/workbenchServices'
 import type { RuntimePaneSendOptions } from './workbenchPaneSessionTypes'
 
-type PaneSubmitOptions = Pick<
-  RuntimePaneSendOptions,
-  | 'guideWhenBusy'
-  | 'interruptWhenBusy'
-  | 'runtime'
-  | 'runtimeExecutablePath'
-  | 'runtimePermissionMode'
-  | 'modelSelection'
-  | 'parallelModels'
-  | 'wegentTeamId'
-  | 'standaloneAttachments'
-  | 'initialMessageSequence'
-  | 'draftAttachmentSourceId'
->
 interface Input {
   workbenchVisible: boolean
   onRuntimeTaskCreated: (paneKey: string, address: RuntimeTaskAddress) => void | (() => void)
@@ -88,7 +74,7 @@ export function useDesktopPaneConversationActions({
   const { getInput } = paneSession
   const remindOnUse = useWorkbenchCloudDeviceRestarts()?.remindOnUse
   const sendPaneInputWithContext = useCallback(
-    async (value?: string, options?: PaneSubmitOptions) => {
+    async (value?: string, options?: RuntimePaneSendOptions) => {
       const sourcePaneKey = paneKey
       const supervisorConfig =
         currentRuntimeTask || options?.runtime === 'claude_code' ? null : pendingSupervisorConfig
@@ -113,9 +99,11 @@ export function useDesktopPaneConversationActions({
             const discard = onRuntimeTaskCreated(sourcePaneKey, address)
             if (discard) discardTransfers.push(discard)
             cloudSubmission.onRuntimeTaskCreated(address)
+            options?.onRuntimeTaskCreated?.(address)
             requestWorkbenchComposerFocus(getRuntimeTaskChatScopeKey(address))
           },
           onRuntimeTaskReady: address => {
+            options?.onRuntimeTaskReady?.(address)
             remindOnUse?.(address.deviceId)
             if (supervisorConfig) {
               setPendingSupervisorConfig(null)
@@ -182,7 +170,7 @@ export function useDesktopPaneConversationActions({
   ) : null
 
   const submitPaneInput = useCallback(
-    async (value?: string, options?: PaneSubmitOptions) => {
+    async (value?: string, options?: RuntimePaneSendOptions) => {
       connectorAuthRecovery.clearPending()
       return sendPaneInputWithContext(value, options)
     },

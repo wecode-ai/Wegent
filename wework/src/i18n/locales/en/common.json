@@ -273,6 +273,7 @@
     "parallel_model_primary_label": "Primary model",
     "parallel_models_primary_settings": "Primary model settings",
     "parallel_model_unavailable": "{{model}} is no longer available",
+    "parallel_models_sequence_starting": "The message group is starting. Open a new task to send to multiple models.",
     "parallel_primary_failed": "The primary model task failed to start. Other selected tasks were created.",
     "project_chat_send_failed": "Failed to send message",
     "retry_failed": "Retry failed",

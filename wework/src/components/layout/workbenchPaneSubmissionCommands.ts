@@ -146,6 +146,10 @@ export function createPaneSubmissionCommands(sessionOwner: PaneCommandContext) {
     if (options.sequenceDraftScope && !sequenceAdmission?.scopes.has(inputScopeKey)) {
       throw new Error(i18n.t('workbench.message_sequence_submit_failed'))
     }
+    if (options.parallelModels?.length && readSequenceAdmission(draftStore, inputScopeKey)) {
+      setErrorForScope(inputScopeKey, i18n.t('workbench.parallel_models_sequence_starting'))
+      return false
+    }
 
     const { attachments: draftAttachments, captureAttachments } = attachmentState
     const { getDraftEditVersion } = sessionOwner.commands
