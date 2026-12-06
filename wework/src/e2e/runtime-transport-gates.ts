@@ -78,8 +78,8 @@ function matches(value: unknown, conditions: Match[] = []): boolean {
 export function armRuntimeTransportGate(rule: RuntimeTransportGateRule): void {
   requireE2E()
   restoreReloadGates()
-  if (rule.drop && rule.kind !== 'response') {
-    throw new Error('Dropped runtime transport gates must target responses')
+  if (rule.drop && rule.kind === 'request') {
+    throw new Error('Dropped runtime transport gates must target responses or events')
   }
   if (rule.rejectRequest && (rule.kind !== 'request' || rule.holdFollowing)) {
     throw new Error('Request rejection gates must target a single request')
@@ -129,9 +129,10 @@ export function deliverRuntimeTransport(
     deliver() {
       if (gate.rule.drop || gate.rule.rejectRequest) {
         if (capture.dropped) return
-        if (!onDrop) throw new Error(`Runtime gate ${gate.rule.id} requires a drop handler`)
+        if (!onDrop && kind !== 'event')
+          throw new Error(`Runtime gate ${gate.rule.id} requires a drop handler`)
         capture.dropped = true
-        onDrop(gate.rule.rejectRequest)
+        onDrop?.(gate.rule.rejectRequest)
         return
       }
       capture.deliveredAt = performance.now()

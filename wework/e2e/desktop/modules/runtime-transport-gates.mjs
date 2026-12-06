@@ -22,7 +22,8 @@ function taskStates(value) {
 function transportEvidence(capture) {
   if (!capture) return null
   const { value, ...timing } = capture
-  const executionState = value.payload?.data?.task?.executionState
+  const executionState =
+    value.payload?.data?.task?.executionState ?? value.result?.task?.executionState
   return {
     ...timing,
     taskId: value.params?.taskId ?? value.payload?.taskId,
@@ -35,6 +36,8 @@ function transportEvidence(capture) {
     sequence: value.sequence,
     executionPhase: executionState?.phase,
     executionRevision: executionState?.revision,
+    executionOutcome: executionState?.outcome,
+    turnId: value.payload?.data?.turnId ?? executionState?.latestTurnId,
     subtaskId: value.payload?.subtaskId,
     goalStatus: value.payload?.data?.goal?.status,
     toolName: value.payload?.data?.block?.tool_name,

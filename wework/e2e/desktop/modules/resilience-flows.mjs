@@ -1,3 +1,4 @@
+import { verifyLostTerminalRecovery } from './terminal-event-recovery.mjs'
 import { waitForSnapshot } from './conversation-layout.mjs'
 import { sendPromptWithButton, verifyPausedQueueLifecycle } from './conversation-navigation.mjs'
 import { collectWindowsProcessIdentity, processInstanceMatches } from '../process-lifecycle.mjs'
@@ -33,7 +34,7 @@ import {
 
 import { captureVerificationScreenshot, waitForWorkbenchDebugState } from './workspace-flows.mjs'
 
-async function verifyReconnectRecovery({ composerSelector, control }) {
+async function verifyReconnectRecovery({ composerSelector, control, createSettlementGate }) {
   control.setScenario('reconnect')
   await sendPromptUntilScenarioRequest(control, composerSelector, RECONNECT_PROMPT, 'reconnect')
   await withTimeout(
@@ -71,7 +72,8 @@ async function verifyReconnectRecovery({ composerSelector, control }) {
   const reconnectingSnapshot = JSON.parse(
     await control.command('getWorkbenchDebugSnapshot', 'body')
   )
-  const reconnectingTaskId = reconnectingSnapshot.workbench?.currentRuntimeTask?.taskId
+  const reconnectingAddress = reconnectingSnapshot.workbench?.currentRuntimeTask
+  const reconnectingTaskId = reconnectingAddress?.taskId
   assert.ok(reconnectingTaskId, 'The reconnecting task did not expose its runtime task ID')
 
   const readyCountBeforeReload = control.readyCount
@@ -99,12 +101,26 @@ async function verifyReconnectRecovery({ composerSelector, control }) {
     'Reloading did not restore the reconnecting conversation before response recovery',
     WORKBENCH_READY_TIMEOUT_MS
   )
-  control.releaseReconnectResponse()
-  await control.command(
-    'waitFor',
-    `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="message-assistant"]`,
-    { text: RECONNECT_COMPLETION_TEXT, timeoutMs: DEFAULT_STEP_TIMEOUT_MS }
-  )
+  if (createSettlementGate) {
+    assert.ok(reconnectingAddress.deviceId, 'The reconnecting task did not expose its device ID')
+    await verifyLostTerminalRecovery({
+      control,
+      workbenchSelector: ACTIVE_WORKBENCH_SELECTOR,
+      taskId: reconnectingTaskId,
+      deviceId: reconnectingAddress.deviceId,
+      completionText: RECONNECT_COMPLETION_TEXT,
+      timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+      releaseCompletion: () => control.releaseReconnectResponse(),
+      settlementGate: createSettlementGate(reconnectingAddress.deviceId, reconnectingTaskId),
+    })
+  } else {
+    control.releaseReconnectResponse()
+    await control.command(
+      'waitFor',
+      `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="message-assistant"]`,
+      { text: RECONNECT_COMPLETION_TEXT, timeoutMs: DEFAULT_STEP_TIMEOUT_MS }
+    )
+  }
   const recoveredSnapshot = JSON.parse(await control.command('snapshot', ACTIVE_WORKBENCH_SELECTOR))
   assert.equal(
     recoveredSnapshot.testIds.includes('runtime-reconnecting-status'),
@@ -551,6 +567,7 @@ async function verifyConversationTurnRecovery({
   readTask,
   targetName,
   prepareReconnectTask,
+  createSettlementGate,
 }) {
   const verifyContinuingTask = async (expected, step) => {
     const task = await readTask()
@@ -571,7 +588,7 @@ async function verifyConversationTurnRecovery({
   await verifyContinuingTask(retryTask, 'model connection failure')
   const reconnectTask = (await prepareReconnectTask?.()) ?? retryTask
   setPhase(phases.reconnect)
-  await verifyReconnectRecovery({ composerSelector, control })
+  await verifyReconnectRecovery({ composerSelector, control, createSettlementGate })
   await verifyContinuingTask(reconnectTask, 'stream reconnect')
 }
 
