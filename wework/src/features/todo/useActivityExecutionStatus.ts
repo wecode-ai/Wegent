@@ -17,6 +17,26 @@ import {
 
 const EMPTY_TURNS: RuntimeConversationTurn[] = []
 
+function createActivityExecutionReader(
+  message: ProjectChatMessage | undefined,
+  turnId: string | undefined,
+  allowSingleTurn: boolean
+) {
+  const address = message?.runtimeAddress
+  let cached:
+    | { turns: RuntimeConversationTurn[]; turn: RuntimeConversationTurn | undefined }
+    | undefined
+  return () => {
+    const turns = address ? getRuntimeConversationTurns(address) : EMPTY_TURNS
+    if (cached?.turns === turns) return cached
+    cached = {
+      turns,
+      turn: resolveActivityExecutionTurn(message, turns, turnId, allowSingleTurn),
+    }
+    return cached
+  }
+}
+
 function executionKey(message: ProjectChatMessage) {
   return JSON.stringify([
     message.runtimeAddress?.deviceId,
@@ -84,20 +104,10 @@ export function useActivityExecutionDisplayStatus(
     },
     [message, turnId, lifecycle]
   )
-  const readExecution = useMemo(() => {
-    let cached:
-      | { turns: RuntimeConversationTurn[]; turn: RuntimeConversationTurn | undefined }
-      | undefined
-    return () => {
-      const turns = address ? getRuntimeConversationTurns(address) : EMPTY_TURNS
-      if (cached?.turns === turns) return cached
-      cached = {
-        turns,
-        turn: resolveActivityExecutionTurn(message, turns, turnId, allowSingleTurn),
-      }
-      return cached
-    }
-  }, [address, message, turnId, allowSingleTurn])
+  const readExecution = useMemo(
+    () => createActivityExecutionReader(message, turnId, allowSingleTurn),
+    [message, turnId, allowSingleTurn]
+  )
   const subscribe = useCallback(
     (listener: () => void) => {
       if (!address) return () => {}

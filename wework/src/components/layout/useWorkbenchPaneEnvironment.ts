@@ -28,7 +28,6 @@ import {
 } from '@/lib/worktree-availability'
 import {
   resolveProjectRuntimeWorkspaceTarget,
-  resolveRuntimeTaskSource,
   resolveRuntimeWorkspaceContext,
 } from '@/lib/workspace-target'
 import type { WorkbenchPaneIdentity } from './workbenchPaneIdentity'
@@ -120,19 +119,24 @@ export function useWorkbenchPaneEnvironment({
       }),
     [currentRuntimeTask, state.projects, state.runtimeWork]
   )
-  const currentChangeRequestTarget = useMemo(() => {
-    const source = resolveRuntimeTaskSource({
-      currentRuntimeTask,
-      runtimeWork: state.runtimeWork,
-    })
-    return source ? runtimeTaskChangeRequestTarget(source.workspace, source.task) : null
-  }, [currentRuntimeTask, state.runtimeWork])
+  const runtimeTaskSource = runtimeWorkspaceContext?.source
+  const currentChangeRequestTarget = useMemo(
+    () =>
+      runtimeTaskSource
+        ? runtimeTaskChangeRequestTarget(runtimeTaskSource.workspace, runtimeTaskSource.task)
+        : null,
+    [runtimeTaskSource]
+  )
   const activeConversationProject = currentProject ?? runtimeWorkspaceContext?.project ?? null
-  const selectedWorkspaceProject = resolveSelectedWorkspaceProject({
-    currentProject: projectWork.currentProject,
-    currentProjectId: projectWork.currentProjectId,
-    projects: [...projectWork.projects, ...state.projects],
-  })
+  const selectedWorkspaceProject = useMemo(
+    () =>
+      resolveSelectedWorkspaceProject({
+        currentProject: projectWork.currentProject,
+        currentProjectId: projectWork.currentProjectId,
+        projects: [...projectWork.projects, ...state.projects],
+      }),
+    [projectWork.currentProject, projectWork.currentProjectId, projectWork.projects, state.projects]
+  )
   const selectedProjectDeviceWorkspace = useMemo(() => {
     if (!selectedWorkspaceProject) return null
     const runtimeProject = state.runtimeWork?.projects.find(
@@ -163,10 +167,12 @@ export function useWorkbenchPaneEnvironment({
     selectedWorkspaceProject,
     state.projects,
   ])
-  const workspaceRootsKey = (() => {
-    if (!workspaceProject) return ''
-    const projectWork = state.runtimeWork?.projects.find(
-      item => String(runtimeProjectUiId(item.project)) === String(workspaceProject.id)
+  const workspaceProjectId = workspaceProject?.id
+  const runtimeProjects = state.runtimeWork?.projects
+  const workspaceRootsKey = useMemo(() => {
+    if (workspaceProjectId == null) return ''
+    const projectWork = runtimeProjects?.find(
+      item => String(runtimeProjectUiId(item.project)) === String(workspaceProjectId)
     )
     const projectRoots =
       projectWork?.project.roots
@@ -183,7 +189,7 @@ export function useWorkbenchPaneEnvironment({
             ),
           ]
     return JSON.stringify(roots)
-  })()
+  }, [runtimeProjects, workspaceProjectId])
   const workspaceRoots = useMemo<string[]>(
     () => (workspaceRootsKey ? JSON.parse(workspaceRootsKey) : []),
     [workspaceRootsKey]
