@@ -969,6 +969,26 @@ export function createDesktopScenario({
           'Changing one task must leave its role default intact'
         )
         await control.command('navigate', 'body', { value: '/stand-in' })
+        const specialist = ownerFollowupRoles[1]
+        await control.command(
+          'clickWhenEnabled',
+          `[data-testid="stand-in-overview-role-${specialist.id}"]`
+        )
+        await openStandInSettings(control)
+        await control.command('clickWhenEnabled', '[data-testid="stand-in-advanced-open"]')
+        const manualReview = '[data-testid="stand-in-manual-tool-review"]'
+        await control.command('clickWhenEnabled', `${manualReview}[aria-checked="false"]`)
+        await control.command('clickWhenEnabled', '[data-testid="stand-in-save"]')
+        await control.command('waitFor', '[data-testid="stand-in-saved"]')
+        assert.deepEqual(
+          (await fixtureAssistantRequest(cloud, assistantOwnerToken, { roleId: specialist.id }))
+            .taskPermissions,
+          { permissionMode: 'read-only', commandApproval: 'manual' }
+        )
+        await control.command('clickWhenEnabled', '[data-testid="stand-in-close"]')
+        await control.command('waitFor', '[data-testid="stand-in-profile-panel"]', {
+          visible: false,
+        })
         await ownerFollowup.verify({ control, rpc, send, waitForReply, userId: USER, uiTimeoutMs })
       } finally {
         rework.close()
