@@ -460,11 +460,11 @@ export function createRuntimeTaskStreamHandlers(
         address,
         payload,
         true,
-        {
+        () => ({
           hasContent: Boolean(payload.content),
           hasReasoningChunk: Boolean(reasoningChunk),
           blockCount: blocks?.length ?? 0,
-        },
+        }),
       );
       handlers.onMessageAction({
         type: "assistant_chunk",
@@ -514,10 +514,10 @@ export function createRuntimeTaskStreamHandlers(
         address,
         payload,
         true,
-        {
+        () => ({
           hasFileChanges: Boolean(fileChanges),
           blockCount: blocks?.length ?? 0,
-        },
+        }),
       );
       logAcceptedRuntimeTerminalEvent("chat:done", address, payload, {
         hasFileChanges: Boolean(fileChanges),
@@ -602,10 +602,10 @@ export function createRuntimeTaskStreamHandlers(
         address,
         payload,
         true,
-        {
+        () => ({
           error: payload.error,
           errorType: payload.type,
-        },
+        }),
       );
       logAcceptedRuntimeTerminalEvent("chat:error", address, payload, {
         errorType: payload.type ?? null,
@@ -675,10 +675,10 @@ export function createRuntimeTaskStreamHandlers(
         address,
         payload,
         true,
-        {
+        () => ({
           rawBlockType: isRecord(payload.block) ? payload.block.type : null,
           normalizedBlockType: block?.type ?? null,
-        },
+        }),
       );
       if (!block) return;
       if (block.type === "file_changes") {
@@ -719,7 +719,7 @@ export function createRuntimeTaskStreamHandlers(
         address,
         payload,
         true,
-        {
+        () => ({
           blockId: payload.blockId,
           status: payload.status ?? null,
           hasContent: payload.content !== undefined,
@@ -733,7 +733,7 @@ export function createRuntimeTaskStreamHandlers(
           hasFileChanges: payload.fileChanges !== undefined,
           hasCompletedAt: payload.completedAt !== undefined,
           hasDurationMs: payload.durationMs !== undefined,
-        },
+        }),
       );
       const fileChanges = normalizeTurnFileChanges(payload.fileChanges);
       if (fileChanges) {
@@ -804,11 +804,11 @@ export function createRuntimeTaskStreamHandlers(
         address,
         payload,
         true,
-        {
+        () => ({
           agentPath: payload.agentPath,
           status: payload.status ?? null,
           kind: payload.kind ?? null,
-        },
+        }),
       );
       handlers.onSubagentActivity?.(payload);
     },
@@ -858,11 +858,11 @@ export function createRuntimeTaskStreamHandlers(
         address,
         payload,
         matched,
-        {
+        () => ({
           threadId: payload.threadId ?? null,
           turnId: payload.turnId ?? null,
           stepCount: payload.plan.length,
-        },
+        }),
       );
       if (diagnostics?.isDevelopment) {
         console.info("[Wework] Runtime task plan scoped", {

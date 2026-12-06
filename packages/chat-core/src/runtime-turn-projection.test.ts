@@ -70,6 +70,24 @@ describe("assistant view identity", () => {
     expect(updated.at(-1)?.runtimeDisplayItems).toBe(previous.runtimeDisplayItems);
   });
 
+  it("updates duplicate block IDs at their original positions across consecutive deltas", () => {
+    let turns = [{ ...turn, items: [reasoning, text, reasoning] }];
+    for (const contentDelta of [" then", " finish"]) {
+      turns = reduceRuntimeConversationTurns(turns, {
+        type: "block_updated",
+        subtaskId: turn.id!,
+        blockId: reasoning.id,
+        updates: { contentDelta, status: "streaming" },
+      });
+    }
+
+    expect(turns[0].items).toMatchObject([
+      { block: { content: "Plan then finish" } },
+      text,
+      { block: { content: "Plan then finish" } },
+    ]);
+  });
+
   it("projects the canonical turn identity on users whose request alias was rebound", () => {
     const result = projectRuntimeConversationTurn({
       ...turn,

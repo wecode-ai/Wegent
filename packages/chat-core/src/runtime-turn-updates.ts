@@ -392,7 +392,7 @@ const assistantTextItemIndexes = new WeakMap<
 
 const withoutActiveReconnect = new WeakSet<RuntimeConversationItem[]>();
 
-function retainSettledReconnects(
+export function retainSettledReconnects(
   before: RuntimeConversationItem[],
   after: RuntimeConversationItem[],
 ): RuntimeConversationItem[] {
