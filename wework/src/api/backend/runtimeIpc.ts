@@ -3,10 +3,31 @@ import {
   gateRuntimeRequest,
   gateRuntimeResponse,
 } from '@/e2e/runtime-transport-gates'
+import type { RuntimeGuidanceResponse } from '@/types/api'
 import { createCloudRuntimeIpcClient as createSharedCloudRuntimeIpcClient } from '@wegent/chat-core'
 
 export { RUNTIME_TRANSCRIPT_ACK_TIMEOUT_MS } from '@wegent/chat-core'
 export type { CloudRuntimeIpcClient } from '@wegent/chat-core'
+
+export async function resolveCloudRuntimeGuidance(
+  request: Promise<RuntimeGuidanceResponse>
+): Promise<RuntimeGuidanceResponse> {
+  try {
+    return await request
+  } catch (error) {
+    // The Socket relay converts the Executor's late-guidance receipt into a failed ACK.
+    if (
+      error instanceof Error &&
+      'code' in error &&
+      error.code === 'no_active_turn' &&
+      'responseMessage' in error &&
+      typeof error.responseMessage === 'string'
+    ) {
+      return { success: false, accepted: false, code: error.code, error: error.responseMessage }
+    }
+    throw error
+  }
+}
 
 export function createCloudRuntimeIpcClient(options: {
   socketBaseUrl: string

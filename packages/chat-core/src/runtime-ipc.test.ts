@@ -121,6 +121,7 @@ describe("createCloudRuntimeIpcClient", () => {
       ),
     ).rejects.toMatchObject({
       message: `${code}: Executor request failed`,
+      responseMessage: "Executor request failed",
       code,
       retryable: false,
       details: { deviceId: "failed-device" },

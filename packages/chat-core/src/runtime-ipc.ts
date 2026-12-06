@@ -268,6 +268,7 @@ async function emitRuntimeRequest<T>(
           reject(
             Object.assign(new Error(formatRuntimeIpcError(ack)), {
               code: ack.error?.code,
+              responseMessage: ack.error?.message,
               retryable: ack.error?.retryable,
               details: ack.error?.details,
             }),
