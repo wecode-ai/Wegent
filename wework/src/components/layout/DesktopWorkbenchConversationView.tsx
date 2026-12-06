@@ -191,7 +191,7 @@ export function DesktopWorkbenchConversationView({
     chatColumnWidth,
     chatColumnMaxWidth,
     chatViewportLockedWidth,
-    environmentInfoPanelExpanded,
+    environmentInfoPanelSpacerActive,
     openSupervisorDialog,
     temporaryChatExpanded,
     chatContentResizing,
@@ -483,7 +483,7 @@ export function DesktopWorkbenchConversationView({
                 scrollerClassName="h-auto flex-1 overflow-visible"
                 contentClassName={rightPanelExpanded ? 'invisible' : undefined}
                 messageListClassName={cn(DESKTOP_MESSAGE_LIST_CLASS, 'transition-none')}
-                layoutRevision={`${chatViewportLockedWidth ?? chatColumnWidth}:${chatColumnMaxWidth}:${environmentInfoPanelExpanded}`}
+                layoutRevision={`${chatViewportLockedWidth ?? chatColumnWidth}:${chatColumnMaxWidth}:${environmentInfoPanelSpacerActive}`}
                 contentFooter={
                   isCreatingWorktree ? (
                     <WorktreeCreationStatus className="py-8" />
@@ -1110,7 +1110,7 @@ export function DesktopWorkbenchConversationView({
             data-testid="environment-info-panel-spacer"
             className={cn(
               'w-0 shrink-0',
-              environmentInfoPanelExpanded && 'w-[320px]',
+              environmentInfoPanelSpacerActive && 'w-[320px]',
               'transition-none'
             )}
           />
