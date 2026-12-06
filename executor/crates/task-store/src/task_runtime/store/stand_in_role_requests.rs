@@ -602,14 +602,30 @@ impl LocalTaskStore {
         status: &str,
         receipt: Option<&str>,
     ) -> Result<(), TaskRuntimeError> {
+        // An initial status read can race a fast completion. Recheck once before
+        // using the normal backoff in case the terminal hint was lost.
+        let current_time = Utc::now().timestamp();
+        const FIRST_RUNNING_RECHECK_SECONDS: i64 = 1;
+        const RESULT_RETRY_SECONDS: i64 = 15;
         self.connection()?.execute(
             "UPDATE loop_items SET metadata=CASE WHEN ?5 IS NOT NULL
                THEN json_remove(json_set(metadata,'$.resultStatus',?3,'$.resultReceipt',?5,
                    '$.resolvedResult',json_extract(metadata,'$.pendingResult')),'$.pendingResult','$.retryAt')
-               ELSE json_set(metadata,'$.resultStatus',?3,'$.retryAt',?4) END,updated_at=?6
+               ELSE json_set(metadata,'$.resultStatus',?3,'$.retryAt',
+                   CASE WHEN ?3='running' AND json_extract(metadata,'$.resultStatus') IS NULL
+                        THEN ?8 ELSE ?4 END) END,updated_at=?6
              WHERE id=?1 AND resource_type='stand_in_role_request' AND json_extract(metadata,'$.userId')=?2 AND coalesce(json_extract(metadata,'$.attempt'),0)=?7
                AND json_extract(metadata,'$.resultReceipt') IS NULL",
-            params![id, user, status, Utc::now().timestamp() + 15, receipt, now(), attempt],
+            params![
+                id,
+                user,
+                status,
+                current_time + RESULT_RETRY_SECONDS,
+                receipt,
+                now(),
+                attempt,
+                current_time + FIRST_RUNNING_RECHECK_SECONDS,
+            ],
         )?;
         Ok(())
     }
@@ -1029,9 +1045,20 @@ mod tests {
             store
                 .record_stand_in_role_task_address(id, 7, 0, "cloud")
                 .unwrap();
+            let before = Utc::now().timestamp();
             store
                 .record_remote_stand_in_role_result(id, 7, 0, "running", None)
                 .unwrap();
+            let after = Utc::now().timestamp();
+            let row = store.stand_in_role_request(id, 7).unwrap().unwrap();
+            let first_retry = row["retryAt"].as_i64().unwrap();
+            assert!((before + 1..=after + 1).contains(&first_retry));
+            let before = Utc::now().timestamp();
+            store
+                .record_remote_stand_in_role_result(id, 7, 0, "running", None)
+                .unwrap();
+            let row = store.stand_in_role_request(id, 7).unwrap().unwrap();
+            assert!(row["retryAt"].as_i64().unwrap() >= before + 15);
         }
         assert!(!store
             .wake_remote_stand_in_role_result(

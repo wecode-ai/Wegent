@@ -320,19 +320,40 @@ impl RuntimeWorkRpcHandler {
         ) else {
             return;
         };
-        if !matches!(
-            self.role_execution_status(link, false),
-            "done" | "failed" | "cancelled"
-        ) || self.role_task_has_unprocessed_children(link, user)
+        let status = self.role_execution_status(link, false);
+        let attempt = role_attempt(link);
+        let diagnose_hint = std::env::var_os("WEWORK_E2E_ROLE_RESULT_HINT_DIAGNOSTICS").is_some();
+        if !matches!(status, "done" | "failed" | "cancelled")
+            || self.role_task_has_unprocessed_children(link, user)
         {
+            if diagnose_hint {
+                log_executor_event(
+                    "Specialist result hint deferred",
+                    &[
+                        ("task_id", link.local_task_id.clone()),
+                        ("attempt", attempt.to_string()),
+                        ("status", status.to_owned()),
+                    ],
+                );
+            }
             return;
         }
-        let _ = events.send(json!({
+        let delivery = events.send(json!({
             "type": "event",
             "event": "runtime.stand_in.role_task.result_ready",
             "sourceBackendUrl":backend,
-            "payload": {"sourceRoute":source_route,"userId":user,"taskId":link.local_task_id,"attempt":role_attempt(link)}
+            "payload": {"sourceRoute":source_route,"userId":user,"taskId":link.local_task_id,"attempt":attempt}
         }));
+        if diagnose_hint {
+            log_executor_event(
+                "Specialist result hint emitted",
+                &[
+                    ("task_id", link.local_task_id.clone()),
+                    ("attempt", attempt.to_string()),
+                    ("receivers", delivery.unwrap_or_default().to_string()),
+                ],
+            );
+        }
     }
 
     pub(super) fn wake_remote_role_result(
