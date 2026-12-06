@@ -55,11 +55,18 @@ pub fn extract_claude_mcp_templates(
     extract_mcp_templates(request, global_mcps, normalize_mcp_server_for_claude)
 }
 
-pub fn extract_codex_mcp_templates(
+pub fn extract_raw_mcp_templates(
     request: &ExecutionRequest,
     global_mcps: &BTreeMap<String, Value>,
 ) -> BTreeMap<String, Value> {
     extract_mcp_templates(request, global_mcps, Value::clone)
+}
+
+/// Extract a single authorized Bot's definitions without resolving names from credentials.
+pub fn raw_bot_mcp_definitions(bot: &Value) -> BTreeMap<String, Value> {
+    let mut servers = Vec::new();
+    append_mcp_servers(&mut servers, bot_mcp_servers(bot));
+    convert_mcp_servers_to_dict_with(&Value::Array(servers), Value::clone)
 }
 
 fn extract_mcp_templates(

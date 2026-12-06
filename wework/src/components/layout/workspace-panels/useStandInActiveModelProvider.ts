@@ -36,10 +36,15 @@ export function useStandInActiveModelProvider({
   selection: ModelSelectionConfig | null | undefined
   runtimeHandle: Record<string, unknown> | null | undefined
 }) {
-  const storedProvider = activeModelProviderFromHandle(runtimeHandle, threadId)
+  const instance = runtimeHandle?.providerInstanceId ?? selection?.options?.providerInstanceId
+  const storedProvider =
+    (typeof instance === 'string' && instance.trim()) ||
+    activeModelProviderFromHandle(runtimeHandle, threadId)
   const savedProvider = storedProvider ?? savedConversationProvider(selection)
+  const runtime = address?.runtime ?? runtimeHandle?.runtime
+  const needsLegacyLookup = !runtime || runtime === 'codex'
   const key =
-    enabled && address && threadId
+    enabled && needsLegacyLookup && address && threadId
       ? JSON.stringify([address.deviceId, address.taskId, threadId])
       : ''
   const deviceId = address?.deviceId

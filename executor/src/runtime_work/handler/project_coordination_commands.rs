@@ -40,8 +40,13 @@ impl RuntimeWorkRpcHandler {
         }
         let dispatch = method == "runtime.project_coordinator.command.dispatch";
         let mut input = payload["input"].clone();
-        if input.is_object() {
-            input["deviceId"] = json!(self.device_id);
+        if dispatch && input.is_object() {
+            let device = if storage == "cloud" {
+                self.cloud_device_id()?
+            } else {
+                self.device_id.clone()
+            };
+            input["deviceId"] = json!(device);
         }
         if storage == "cloud" {
             return self.project_coordination_http(if dispatch { reqwest::Method::PUT } else { reqwest::Method::GET },

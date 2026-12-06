@@ -171,8 +171,10 @@ fn source_task_starts_once_retains_review_and_delivers_to_its_source_without_per
                 child.runtime_handle["executionRequest"]["standInDelegation"]["readSources"],
                 json!([])
             );
+            let reads = handler.store.full_task_read_count();
             handler.source_task_parent(&child).unwrap();
             assert!(handler.delegated_read_sources(&worker).unwrap().is_empty());
+            assert_eq!(handler.store.full_task_read_count(), reads);
             let page = handler
                 .read_stand_in_conversations(&worker, "list_tasks", &json!({}))
                 .await

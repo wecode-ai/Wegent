@@ -142,3 +142,32 @@
   outline-offset: 2px;
   box-shadow: none;
 }
+
+.stepLabel {
+  position: absolute;
+  inset-block-start: calc(100% - 0.125rem);
+  inset-inline-start: 50%;
+  max-inline-size: 4.5rem;
+  inline-size: max-content;
+  font-size: 0.75rem;
+  line-height: 1;
+  text-align: center;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  transform: translateX(-50%);
+}
+
+.stepLabel:where(:dir(rtl)) {
+  transform: translateX(50%);
+}
+
+.step:first-of-type .stepLabel {
+  inset-inline-start: 0;
+  transform: none;
+}
+
+.step:last-of-type .stepLabel {
+  inset-inline-start: auto;
+  inset-inline-end: 0;
+  transform: none;
+}

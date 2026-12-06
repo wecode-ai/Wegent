@@ -608,7 +608,7 @@ test("the macOS runner exports complete runtimes after checkpoints on complete b
   assert(describe);
   assert.equal(
     job.env.MACOS_COMPLETE_BUILD,
-    "${{ github.event_name != 'merge_group' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:all')) }}",
+    "${{ !inputs.macos_codex_native_catalog_only && github.event_name != 'merge_group' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:all')) }}",
   );
   const build = job.steps.find(
     (step) => step.uses === "./.github/actions/build-wework-macos-e2e",

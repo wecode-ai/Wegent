@@ -19,12 +19,13 @@ export interface ModelSelectorProps {
   parallelSelection?: ParallelModelSelection;
   nextTurn?: boolean;
   disabled: boolean;
+  emptyTriggerLabel?: string;
   onSelectModel: (model: UnifiedModel | null) => boolean | void;
   onSelectModelAndOptions?: (
     model: UnifiedModel,
     options: ModelOptions,
   ) => boolean | void;
-  onSelectModelOption: (optionId: string, value: string) => void;
+  onSelectModelOption?: (optionId: string, value: string) => void;
   onBlockedModelSelect?: (model: UnifiedModel, message?: string) => void;
   onOpenChange?: (
     open: boolean,
@@ -35,6 +36,7 @@ export interface ModelSelectorProps {
   menuAlign?: "start" | "end";
   buttonClassName?: string;
   buttonTestId?: string;
+  buttonAriaLabel?: string;
   menuClassName?: string;
   maxClosedWidth?: number;
 }

@@ -9,6 +9,7 @@ import { createModelLoadingTrace, logModelLoading } from '@/lib/model-loading-di
 import type {
   DeviceInfo,
   RuntimeSupervisorState,
+  RuntimeDeviceWorkspace,
   RuntimeTaskAddress,
   RuntimeTaskPinRequest,
   RuntimeTaskSummary,
@@ -39,14 +40,20 @@ import {
   findRuntimeTaskForPinRequest,
   getRememberedStandaloneDeviceId,
   getRuntimeTaskRouteKey,
+  getRuntimeTaskThreadId,
   isSameRuntimeTaskAddress,
   removeRuntimeTasks,
+  runtimeTaskPinPatch,
   runtimeWorkContainsTask,
   updateRuntimeWorkTask,
   updateRuntimeWorkTaskPinned,
   updateRuntimeWorkTaskTitle,
 } from './workbenchRuntimeHelpers'
 
+import type { RuntimeTaskLifecycleSnapshot } from './runtimeTaskLifecycle'
+import { getRuntimeTaskLifecycleKey } from './runtimeTaskLifecycle/RuntimeTaskMachine'
+import { taskSnapshotReader } from './runtimeTaskLifecycle/projectTaskSnapshot'
+import { normalizeRuntimeTaskSummary } from './runtimeTaskLifecycle/projection'
 import type { RefreshWorkLists } from './workbenchContextTypes'
 import { RuntimeSupervisorSnapshots } from './runtimeSupervisorSnapshots'
 import {
@@ -72,6 +79,79 @@ import {
 
 import type { WorkbenchDataRefreshOptions } from './workbenchDataRefreshTypes'
 const CLOUD_BACKGROUND_REQUEST_TIMEOUT_MS = 30_000
+
+/**
+ * A point update changes only summaries already present in this source's inventory.
+ * Keep its projection separate from cloud work and materialize it at list boundaries.
+ */
+function createLocalRuntimeWorkProjection() {
+  type Projection = { workspace: RuntimeDeviceWorkspace; current: RuntimeTaskSummary }
+  const byAddress = new Map<string, Projection[]>()
+  const byWorkspace = new Map<RuntimeDeviceWorkspace, Projection[]>()
+  const changedWorkspaces = new Set<RuntimeDeviceWorkspace>()
+  let inventory: RuntimeWorkListResponse | null = null
+  let projected: RuntimeWorkListResponse | null = null
+
+  const replace = (work: RuntimeWorkListResponse | null) => {
+    inventory = projected = work
+    byAddress.clear()
+    byWorkspace.clear()
+    changedWorkspaces.clear()
+    const index = (workspace: RuntimeDeviceWorkspace) => {
+      if (byWorkspace.has(workspace)) return
+      const deviceIds = new Set([workspace.deviceId, workspace.remoteHostId])
+      const tasks = workspace.tasks.map(current => {
+        const entry = { workspace, current }
+        for (const deviceId of deviceIds) {
+          if (deviceId == null) continue
+          const key = getRuntimeTaskLifecycleKey({ deviceId, taskId: current.taskId })
+          const entries = byAddress.get(key)
+          if (entries) entries.push(entry)
+          else byAddress.set(key, [entry])
+        }
+        return entry
+      })
+      byWorkspace.set(workspace, tasks)
+    }
+    if (!work) return
+    for (const project of work.projects) {
+      for (const workspace of project.deviceWorkspaces) index(workspace)
+    }
+    for (const workspace of work.chats) index(workspace)
+  }
+
+  const get = () => {
+    if (projected || !inventory) return projected
+    const projectWorkspace = (workspace: RuntimeDeviceWorkspace) => {
+      if (!changedWorkspaces.has(workspace)) return workspace
+      return { ...workspace, tasks: byWorkspace.get(workspace)!.map(({ current }) => current) }
+    }
+    projected = {
+      ...inventory,
+      projects: inventory.projects.map(project => {
+        const deviceWorkspaces = project.deviceWorkspaces.map(projectWorkspace)
+        return deviceWorkspaces.every(
+          (workspace, index) => workspace === project.deviceWorkspaces[index]
+        )
+          ? project
+          : { ...project, deviceWorkspaces }
+      }),
+      chats: inventory.chats.map(projectWorkspace),
+    }
+    return projected
+  }
+
+  const apply = (address: RuntimeTaskAddress, task: RuntimeTaskSummary) => {
+    const entries = byAddress.get(getRuntimeTaskLifecycleKey(address))
+    if (!entries) return
+    for (const entry of entries) {
+      entry.current = normalizeRuntimeTaskSummary({ ...entry.current, ...task })
+      changedWorkspaces.add(entry.workspace)
+    }
+    projected = null
+  }
+  return { replace, get, apply, hasInventory: () => inventory !== null }
+}
 
 /** Local inventory and cloud synchronization share an owner, not a bootstrap dependency. */
 export function createWorkbenchDataRefreshSource(
@@ -122,7 +202,7 @@ export function createWorkbenchDataRefreshSource(
   let deviceListRevision = 0
   let runtimeLoadGeneration = 0
   let lastProjectMutationRevision = 0
-  let localRuntimeWork: RuntimeWorkListResponse | null = null
+  const localRuntimeWork = createLocalRuntimeWorkProjection()
   const runtimeTaskTitleOverrides = new Map<
     string,
     { address: RuntimeTaskAddress; title: string }
@@ -304,7 +384,9 @@ export function createWorkbenchDataRefreshSource(
         return
       }
 
-      const latestLocalRuntimeWork = applyRuntimeTaskOverrides(localRuntimeWork ?? baseRuntimeWork)
+      const latestLocalRuntimeWork = applyRuntimeTaskOverrides(
+        localRuntimeWork.get() ?? baseRuntimeWork
+      )
       const filteredRuntimeWorkResult =
         runtimeWorkResult?.status === 'fulfilled'
           ? {
@@ -382,7 +464,7 @@ export function createWorkbenchDataRefreshSource(
         if (followUp) {
           await refreshCloudBackgroundData(
             readState().devices,
-            localRuntimeWork ?? baseRuntimeWork,
+            localRuntimeWork.get() ?? baseRuntimeWork,
             { ...options, refreshDevices: false, trigger: 'manual-refresh' }
           )
         }
@@ -423,7 +505,7 @@ export function createWorkbenchDataRefreshSource(
       !latest &&
       (!preferCached ||
         result.status !== 'fulfilled' ||
-        localRuntimeWork !== null ||
+        localRuntimeWork.hasInventory() ||
         lastProjectMutationRevision > revision)
     ) {
       if (generation === runtimeLoadGeneration) return loadLocalRuntimeWork(false, isCurrent)
@@ -437,7 +519,7 @@ export function createWorkbenchDataRefreshSource(
       return
     }
     const runtimeWork = applyRuntimeTaskOverrides(result.value, latest, supervisorRevision)
-    localRuntimeWork = runtimeWork
+    localRuntimeWork.replace(runtimeWork)
     if (latest && !transport.cloudBackgroundApi?.listRuntimeWork)
       releaseConfirmedArchivedRuntimeTasks(runtimeWork)
     dispatch({
@@ -487,10 +569,11 @@ export function createWorkbenchDataRefreshSource(
           ? resolveCurrentStandaloneDeviceId(devices)
           : getRememberedStandaloneDeviceId(readUser(), devices),
       })
-      if (localRuntimeWork) {
+      const localWork = localRuntimeWork.get()
+      if (localWork) {
         dispatch({
           type: 'runtime_work_refreshed',
-          runtimeWork: selectVisibleRuntimeWork(localRuntimeWork, cloudRuntimeState, devices),
+          runtimeWork: selectVisibleRuntimeWork(localWork, cloudRuntimeState, devices),
         })
       }
       logModelLoading(traceId, 'bootstrap.devices_finished', {
@@ -504,7 +587,7 @@ export function createWorkbenchDataRefreshSource(
     void Promise.all([devicesRequest, runtimeRequest])
       .then(([devices]) => {
         if (!isCurrent() || !devices || deviceRevision !== deviceListRevision) return
-        return refreshCloudBackgroundData(devices, localRuntimeWork ?? EMPTY_RUNTIME_WORK, {
+        return refreshCloudBackgroundData(devices, localRuntimeWork.get() ?? EMPTY_RUNTIME_WORK, {
           projects: [],
           trigger: 'bootstrap',
           isCancelled: () => !isCurrent(),
@@ -556,7 +639,7 @@ export function createWorkbenchDataRefreshSource(
     ) {
       void refreshCloudBackgroundData(
         refreshDeviceList ? devicesResult.value : readState().devices,
-        localRuntimeWork ?? EMPTY_RUNTIME_WORK,
+        localRuntimeWork.get() ?? EMPTY_RUNTIME_WORK,
         {
           projects: state.projects,
           trigger: 'manual-refresh',
@@ -588,7 +671,8 @@ export function createWorkbenchDataRefreshSource(
       normalizedWorkspace,
       { devices: selection.devices }
     )
-    const nextLocal = localRuntimeWork ? removeRuntimeProject(localRuntimeWork, removal) : null
+    const localWork = localRuntimeWork.get()
+    const nextLocal = localWork ? removeRuntimeProject(localWork, removal) : null
     const cached = removeRuntimeProject(cachedRemoteRuntimeWork.runtimeWork, removal)
     const nextCloud = removeRuntimeProjectFromCloudState(cloudRuntimeState, removal)
     const visible = selection.runtimeWork
@@ -598,7 +682,7 @@ export function createWorkbenchDataRefreshSource(
     cloudBackgroundRequest?.controller.abort()
     cloudBackgroundRequest = null
     lastProjectMutationRevision = ++workListRefreshRevision
-    localRuntimeWork = nextLocal
+    localRuntimeWork.replace(nextLocal)
     cachedRemoteRuntimeWork = {
       ...cachedRemoteRuntimeWork,
       runtimeWork: writeCachedRemoteRuntimeWork(cacheScope, cached, removal.devices),
@@ -654,17 +738,17 @@ export function createWorkbenchDataRefreshSource(
   const updateLocalRuntimeTaskTitle = (address: RuntimeTaskAddress, title: string) => {
     if (!isActive()) return
 
-    runtimeTaskTitleOverrides.set(getRuntimeTaskRouteKey(address), {
+    runtimeTaskTitleOverrides.set(getRuntimeTaskLifecycleKey(address), {
       address,
       title,
     })
-    localRuntimeWork = updateRuntimeWorkTaskTitle(localRuntimeWork, address, title)
+    localRuntimeWork.replace(updateRuntimeWorkTaskTitle(localRuntimeWork.get(), address, title))
   }
 
   const updateLocalRuntimeTaskPinned = (request: RuntimeTaskPinRequest): number | null => {
     if (!isActive()) return null
 
-    const currentRuntimeWork = localRuntimeWork ?? readState().runtimeWork
+    const currentRuntimeWork = localRuntimeWork.get() ?? readState().runtimeWork
     const task = findRuntimeTaskForPinRequest(currentRuntimeWork, request)
     if (!task) return null
 
@@ -675,7 +759,7 @@ export function createWorkbenchDataRefreshSource(
       base: Boolean(task.pinned),
       requestId,
     })
-    localRuntimeWork = updateRuntimeWorkTaskPinned(localRuntimeWork, request)
+    localRuntimeWork.replace(updateRuntimeWorkTaskPinned(localRuntimeWork.get(), request))
 
     dispatch({ type: 'runtime_task_pin_changed', ...request })
     return requestId
@@ -695,7 +779,7 @@ export function createWorkbenchDataRefreshSource(
 
     runtimeTaskPinOverrides.delete(key)
     const rollbackRequest = { ...request, pinned: override.base }
-    localRuntimeWork = updateRuntimeWorkTaskPinned(localRuntimeWork, rollbackRequest)
+    localRuntimeWork.replace(updateRuntimeWorkTaskPinned(localRuntimeWork.get(), rollbackRequest))
 
     dispatch({ type: 'runtime_task_pin_changed', ...rollbackRequest })
   }
@@ -707,14 +791,40 @@ export function createWorkbenchDataRefreshSource(
     if (!isActive()) return
 
     supervisorSnapshots.update(address, supervisor)
-    localRuntimeWork = updateRuntimeWorkTask(localRuntimeWork, address, {
-      supervisor,
-    })
+    localRuntimeWork.replace(updateRuntimeWorkTask(localRuntimeWork.get(), address, { supervisor }))
     dispatch({
       type: 'runtime_task_supervisor_updated',
       address,
       supervisor,
     })
+  }
+
+  const applyPointTaskOverrides = (
+    address: RuntimeTaskAddress,
+    task: RuntimeTaskSummary,
+    supervisorRequestRevision: number
+  ): RuntimeTaskSummary => {
+    const identity = { deviceId: address.deviceId, taskId: task.taskId }
+    const taskKey = getRuntimeTaskLifecycleKey(identity)
+    const supervisor = supervisorSnapshots.getNewerUpdate(identity, supervisorRequestRevision)
+    const title = runtimeTaskTitleOverrides.get(taskKey)
+    const threadId = getRuntimeTaskThreadId(task)
+    const pinKey = threadId
+      ? getRuntimeTaskLifecycleKey({ deviceId: address.deviceId, taskId: threadId })
+      : null
+    const pin = pinKey ? runtimeTaskPinOverrides.get(pinKey) : undefined
+    const updates: Partial<RuntimeTaskSummary> = {}
+    if (supervisor) updates.supervisor = supervisor.supervisor
+    if (title?.title === task.title) runtimeTaskTitleOverrides.delete(taskKey)
+    else if (title) updates.title = title.title
+    if (pinKey && pin) {
+      if (Boolean(task.pinned) === pin.request.pinned) runtimeTaskPinOverrides.delete(pinKey)
+      else Object.assign(updates, runtimeTaskPinPatch(pin.request.pinned))
+    }
+    const next = Object.keys(updates).length
+      ? normalizeRuntimeTaskSummary({ ...task, ...updates })
+      : task
+    return { ...next, optimistic: false }
   }
 
   const refreshRuntimeTask = async (address: RuntimeTaskAddress) => {
@@ -724,29 +834,20 @@ export function createWorkbenchDataRefreshSource(
     const backgroundApi = transport.cloudBackgroundApi
     try {
       const supervisorRequestRevision = supervisorSnapshots.capture()
-      // Goal updates and settlement checks concern one execution, not its device catalog.
-      // Project sessions retain their project-authorized list read path.
-      if (executorClient.runtime.getRuntimeTask && !address.projectSession) {
-        const task = await executorClient.runtime.getRuntimeTask(address)
+      const readTask = taskSnapshotReader(
+        address,
+        stateSource.lifecycleStore,
+        executorClient.runtime.getRuntimeTask,
+        observation.services.readProjectRuntimeTaskSnapshot
+      )
+      if (readTask) {
+        const task = await readTask()
         if (!isCurrent() || !task) return null
-        const work = applyRuntimeTaskOverrides(
-          {
-            projects: [],
-            chats: [
-              {
-                deviceId: address.deviceId,
-                workspacePath: task.workspacePath,
-                available: true,
-                tasks: [task],
-              },
-            ],
-            totalTasks: 1,
-          },
-          true,
-          supervisorRequestRevision
-        )
-        return { ...work.chats[0].tasks[0], optimistic: false }
+        return address.projectSession
+          ? task
+          : applyPointTaskOverrides(address, task, supervisorRequestRevision)
       }
+      if (address.projectSession) return null
       const device = readState().devices.find(item => item.device_id === address.deviceId)
       const listCloudRuntimeWork =
         device && isRemoteTaskDevice(device) ? backgroundApi?.listRuntimeWork : undefined
@@ -769,16 +870,13 @@ export function createWorkbenchDataRefreshSource(
 
   const updateLocalRuntimeTaskSnapshot = (
     address: RuntimeTaskAddress,
-    task: RuntimeTaskSummary
+    task: RuntimeTaskSummary,
+    expectedLifecycle: RuntimeTaskLifecycleSnapshot | null
   ) => {
-    if (!isActive()) return
+    if (!isActive() || !stateSource.applyRuntimeTaskSnapshot(address, task, expectedLifecycle))
+      return
 
-    localRuntimeWork = updateRuntimeWorkTask(localRuntimeWork, address, task)
-    dispatch({
-      type: 'runtime_task_snapshot_updated',
-      address,
-      task,
-    })
+    localRuntimeWork.apply(address, task)
   }
 
   const updateRuntimeProject = (update: RuntimeProjectUpdate) => {
@@ -789,7 +887,8 @@ export function createWorkbenchDataRefreshSource(
     cloudBackgroundRequest?.controller.abort()
     const projectUpdate = (work: RuntimeWorkListResponse) =>
       updateRuntimeWorkProject(work, update, readState().devices)
-    if (localRuntimeWork) localRuntimeWork = projectUpdate(localRuntimeWork)
+    const localWork = localRuntimeWork.get()
+    if (localWork) localRuntimeWork.replace(projectUpdate(localWork))
 
     cachedRemoteRuntimeWork = {
       ownershipKey: cacheScope,

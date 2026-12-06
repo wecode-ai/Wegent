@@ -6,6 +6,7 @@ import type {
   RuntimeDeviceWorkspace,
   RuntimeWorkListResponse,
 } from '@/types/api'
+import { updateRuntimeWorkTask } from '@/features/workbench/workbenchRuntimeHelpers'
 import { buildTrayMenuTaskGroups } from './trayMenuState'
 import { parseTrayTaskMenuId } from './trayTaskMenuId'
 import { RuntimeTaskLifecycleStore } from '@/features/workbench/runtimeTaskLifecycle'
@@ -46,7 +47,7 @@ function lifecycle(work: RuntimeWorkListResponse) {
 }
 
 describe('buildTrayMenuTaskGroups', () => {
-  test('reuses pinned and recent groups when only live task status changes', () => {
+  test('reuses pinned and recent groups across task snapshots with the same menu entries', () => {
     const work = runtimeWork({
       chats: [
         workspace({
@@ -56,7 +57,9 @@ describe('buildTrayMenuTaskGroups', () => {
       ],
     })
     const initial = buildTrayMenuTaskGroups(work)
-    const updated = buildTrayMenuTaskGroups(work, {
+    const address = { deviceId: 'device-a', taskId: 'task' }
+    const active = updateRuntimeWorkTask(work, address, { running: true })
+    const updated = buildTrayMenuTaskGroups(active, {
       lifecycle: { runningTaskKeys: new Set(['device-a\0task']) },
     })
 
@@ -64,6 +67,9 @@ describe('buildTrayMenuTaskGroups', () => {
     expect(updated.activeTaskIds).toEqual(['task'])
     expect(updated.recent).toBe(initial.recent)
     expect(updated.pinned).toBe(initial.pinned)
+
+    const renamed = updateRuntimeWorkTask(active, address, { title: 'Renamed' })
+    expect(buildTrayMenuTaskGroups(renamed).recent[0]?.title).toBe('Renamed')
   })
 
   test('builds running, pinned, and recent task groups from runtime work', () => {

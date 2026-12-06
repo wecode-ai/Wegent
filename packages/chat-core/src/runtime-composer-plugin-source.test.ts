@@ -77,6 +77,34 @@ describe('runtime composer plugin source', () => {
     })
   })
 
+  it('limits the Wework inventory to plugins registered in the selected runtime', () => {
+    const value = snapshot()
+    value.marketplaces = []
+    value.store.plugins = [
+      {
+        name: 'pdf',
+        packageId: 'pdf-1',
+        marketplace: 'wegent',
+        pluginPath: '/store/pdf',
+        enabled: true,
+      },
+      {
+        name: 'another',
+        packageId: 'another-1',
+        marketplace: 'wegent',
+        pluginPath: '/store/another',
+        enabled: true,
+      },
+    ]
+    value.runtime = 'claude_code'
+    value.runtimePluginIds = ['pdf@wegent']
+    expect(
+      composerAppsFromRuntimeSnapshot(value, address.deviceId, translate).map(app => app.id)
+    ).toEqual(['plugin:pdf'])
+    value.runtime = 'acp'
+    expect(composerAppsFromRuntimeSnapshot(value, address.deviceId, translate)).toEqual([])
+  })
+
   it('coalesces menu readers, addresses the task and refreshes after settlement', async () => {
     const read = vi.fn().mockResolvedValue(snapshot())
     const resolveAsset = vi.fn().mockResolvedValue('data:image/svg+xml;base64,PHN2Zy8+')

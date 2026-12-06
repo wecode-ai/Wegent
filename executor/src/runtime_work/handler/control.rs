@@ -722,14 +722,17 @@ impl RuntimeWorkRpcHandler {
         let url = canonical_pr(args["url"].as_str().unwrap_or_default())?;
         let items: Vec<Value> = self
             .store
-            .list_task_summaries(false)
-            .into_iter()
-            .filter(|link| {
-                !cloud_bound(link)
+            .list_public_catalog_task_summaries(|link| {
+                link.status != "archived"
+                    && !cloud_bound(link)
                     && link.runtime_handle["changeRequests"]
                         .as_array()
                         .is_some_and(|urls| urls.contains(&json!(url)))
             })
+            .map_err(|_| {
+                AppIpcError::new("catalog_unavailable", "The task catalog is unavailable")
+            })?
+            .into_iter()
             .map(|link| self.control_task_view(link))
             .collect();
         Ok(

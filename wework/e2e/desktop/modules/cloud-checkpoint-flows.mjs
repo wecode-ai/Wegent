@@ -300,13 +300,15 @@ async function verifyCloudProjectCreationSources(
   workspacePath,
   cloudEnvironment,
   restartDesktopApp,
-  codexHome
+  executorHome
 ) {
   await control.command('waitFor', '[data-testid="projects-create-button"]', {
     timeoutMs: WORKBENCH_READY_TIMEOUT_MS,
   })
 
-  const homePath = join(resultDir, 'cloud-executor-home')
+  const homePath = cloudEnvironment.remoteExecutorEnv.WEGENT_EXECUTOR_HOME
+  const ownerProjectState = join(homePath, 'runtime-work', 'project-state.json')
+  const localProjectState = join(executorHome, 'runtime-work', 'project-state.json')
   await cloudEnvironment.createOfflineLocalSidebarAlias()
 
   const createProjectAndSnapshotRows = async sourceTestId => {
@@ -416,9 +418,7 @@ async function verifyCloudProjectCreationSources(
   let state
   let saved
   while (Date.now() < savedStateDeadline) {
-    state = JSON.parse(
-      await readFile(join(cloudEnvironment.remoteCodexHome, '.codex-global-state.json'), 'utf8')
-    )
+    state = JSON.parse(await readFile(ownerProjectState, 'utf8'))
     saved = Object.values(state['local-projects'] || {}).find(
       project => project.name === 'Cloud edited project'
     )
@@ -435,9 +435,7 @@ async function verifyCloudProjectCreationSources(
   const mirrorDeadline = Date.now() + DEFAULT_STEP_TIMEOUT_MS
   let mirror
   while (Date.now() < mirrorDeadline) {
-    const localState = JSON.parse(
-      await readFile(join(codexHome, '.codex-global-state.json'), 'utf8')
-    )
+    const localState = JSON.parse(await readFile(localProjectState, 'utf8'))
     mirror = localState['remote-projects']?.find(project => project.projectKey === saved.id)
     if (mirror?.label === saved.name) break
     await new Promise(resolve => setTimeout(resolve, 100))
@@ -453,9 +451,7 @@ async function verifyCloudProjectCreationSources(
     timeoutMs: WORKBENCH_READY_TIMEOUT_MS,
     text: 'Cloud edited project',
   })
-  const restartedLocalState = JSON.parse(
-    await readFile(join(codexHome, '.codex-global-state.json'), 'utf8')
-  )
+  const restartedLocalState = JSON.parse(await readFile(localProjectState, 'utf8'))
   const restartedMirror = restartedLocalState['remote-projects'].find(
     project => project.id === mirror.id
   )
@@ -813,6 +809,7 @@ async function verifyCloudCheckpoint({
   codexHome,
   control,
   desktopScenario,
+  executorHome,
   electronUserDataDirectory,
   executorLogPath,
   restartDesktopApp,
@@ -895,7 +892,7 @@ async function verifyCloudCheckpoint({
       workspacePath,
       cloudEnvironment,
       restartDesktopApp,
-      codexHome
+      executorHome
     )
     await verifyGitCloneRecovery(control, cloudEnvironment, setPhase)
     return

@@ -229,6 +229,7 @@ async function registeredHandler(t, client, path) {
   const handlers = new Map()
   await apply({
     sessions: {},
+    weworkDesktop: { weworkSync: {} },
     weworkRequestSecurity: createRequestSecurity(
       {
         requestRejection: request =>

@@ -904,7 +904,7 @@ Windows 上工作树的 `.git` 文件可能带隐藏属性，Node 默认的 `wri
 
 打开项目设置时，直接等待并点击当前项目的编辑或重命名入口。侧栏根据项目的状态所属设备和来源选择菜单标识，不能根据菜单尚未渲染时的即时快照猜选入口。云端项目保存、重启和设置恢复断言保持不变。
 
-macOS 本地验证云端项目状态文件时，运行中的 ChatGPT 或 Codex 桌面应用会触发既有的状态写入保护。在 HOME 和 Codex Home 均位于独立测试结果目录的 runner 中，可用 `WEGENT_FORCE_CODEX_GLOBAL_STATE_OPLOG_FLUSH=1` 验证状态实际落盘。
+验证云端项目持久化时，从所属设备的 Executor Home 读取 `runtime-work/project-state.json`，并在桌面重启后复核本机镜像。迁移测试把旧 Codex 状态与待处理日志放在独立测试目录，核对导入后两个旧文件内容保持原样。
 
 CI 可以把 Wework E2E 作为独立 job：
 

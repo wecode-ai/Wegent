@@ -21,6 +21,7 @@ pub(crate) const TASK_METHODS: &[&str] = &[
     "runtime.tasks.open_platform_task",
     "runtime.tasks.create",
     "runtime.tasks.list",
+    "runtime.tasks.reconcile",
     "runtime.tasks.search",
     "runtime.tasks.transcript",
     "runtime.tasks.transcript.search",
@@ -121,7 +122,10 @@ impl RemoteTaskAccess {
     ) -> Result<(), AppIpcError> {
         let project_method = matches!(
             method,
-            "runtime.tasks.send" | "runtime.tasks.transcript" | "runtime.tasks.transcript.search"
+            "runtime.tasks.send"
+                | "runtime.tasks.transcript"
+                | "runtime.tasks.transcript.search"
+                | "runtime.tasks.project_snapshot"
         );
         if method == "runtime.runner.catalog"
             || (access_scope
@@ -260,6 +264,8 @@ mod tests {
             "executor.backend.configure",
             "runtime.settings.update",
             "runtime.codex.app_server.request",
+            "runtime.runner.acp_provider.auth.verify_account",
+            "runtime.tasks.transcript.portable_turn",
             "device.execute_command",
             "runtime.worktrees.settings.update",
             "runtime.worktrees.prepare",
@@ -278,6 +284,22 @@ mod tests {
         assert!(access
             .authorize("runtime.tasks.list", Some("project-session"))
             .is_err());
+    }
+
+    #[test]
+    fn project_snapshot_requires_project_session_even_with_remote_consent() {
+        let root = tempfile::tempdir().unwrap();
+        let access = RemoteTaskAccess::new(root.path().join("settings.json"));
+        let method = "runtime.tasks.project_snapshot";
+        for enabled in [false, true] {
+            access.update(json!({"enabled": enabled})).unwrap();
+            assert!(access.authorize(method, Some("project-session")).is_ok());
+            assert!(access.authorize(method, Some("stand-in-owner")).is_err());
+            assert!(access.authorize(method, None).is_err());
+            assert!(access
+                .authorize("runtime.tasks.get", Some("project-session"))
+                .is_err());
+        }
     }
 
     #[test]

@@ -4,6 +4,7 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
 pub(crate) async fn reply(
+    user: i64,
     source: &Value,
     message: &Value,
     work: &str,
@@ -11,10 +12,14 @@ pub(crate) async fn reply(
     mentions: &Value,
 ) -> Result<Value, AppIpcError> {
     let args = reply_arguments(source, message, work, text, mentions)?;
-    super::local_connector_auth::run_declared_plugin_tool("dingtalk", "dws", &args).await
+    super::local_connector_auth::run_declared_plugin_tool("dingtalk", "dws", user, &args).await
 }
 
-pub(crate) async fn reply_send_status(profile: &str, task_id: &str) -> Result<Value, AppIpcError> {
+pub(crate) async fn reply_send_status(
+    user: i64,
+    profile: &str,
+    task_id: &str,
+) -> Result<Value, AppIpcError> {
     let args = [
         "chat",
         "message",
@@ -27,7 +32,7 @@ pub(crate) async fn reply_send_status(profile: &str, task_id: &str) -> Result<Va
         "json",
     ]
     .map(str::to_owned);
-    run_inquiry_cli(profile, &args).await
+    run_inquiry_cli(user, profile, &args).await
 }
 
 pub(crate) fn status_matches_reply(status: &Value, thread: &str, native_id: &str) -> bool {
@@ -45,17 +50,23 @@ pub(crate) async fn send_inquiry(
 ) -> Result<Value, AppIpcError> {
     let profile = required(source, "profile")?;
     let args = inquiry_arguments(source, recipient, text, uuid)?;
-    run_inquiry_cli(profile, &args).await
+    let user = source["inquiryOwner"]
+        .as_i64()
+        .filter(|user| *user > 0)
+        .ok_or_else(|| {
+            AppIpcError::new("permission_denied", "DingTalk inquiry owner is missing")
+        })?;
+    run_inquiry_cli(user, profile, &args).await
 }
 
-async fn run_inquiry_cli(profile: &str, args: &[String]) -> Result<Value, AppIpcError> {
+async fn run_inquiry_cli(user: i64, profile: &str, args: &[String]) -> Result<Value, AppIpcError> {
     #[cfg(test)]
     if let Some(fixture) = inquiry_cli_fixture::get(profile) {
         return fixture(args.to_vec()).await;
     }
     #[cfg(not(test))]
     let _ = profile;
-    super::local_connector_auth::run_declared_plugin_tool("dingtalk", "dws", args).await
+    super::local_connector_auth::run_declared_plugin_tool("dingtalk", "dws", user, args).await
 }
 
 #[cfg(test)]
@@ -113,7 +124,7 @@ fn inquiry_arguments(
         _ => {
             return Err(invalid(
                 "An inquiry requires an exact direct or group target",
-            ))
+            ));
         }
     };
     let mut args = [

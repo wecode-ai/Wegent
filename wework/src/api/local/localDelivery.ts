@@ -8,6 +8,7 @@ import type {
   AgentExecutionPolicy,
   AgentModelPolicy,
   RunnerEnvironment,
+  RunnerModelIdentity,
 } from '@wegent/collaboration'
 import {
   createProjectTaskTrackingSingleFlight,
@@ -153,7 +154,7 @@ export interface LocalProjectChatAgent {
   name: string
   displayName: string
   namespace: string
-  runtime: 'codex' | 'claude_code'
+  runtime: RunnerModelIdentity['runtime']
   model: string | null
   modelType: ModelType | null
   modelNamespace: string
@@ -191,7 +192,7 @@ export interface LocalProjectChatAgentCreateInput {
   name: string
   displayName?: string
   namespace?: string
-  runtime: 'codex' | 'claude_code'
+  runtime: LocalProjectChatAgent['runtime']
   model?: string | null
   modelType?: ModelType | null
   modelNamespace?: string
@@ -516,7 +517,8 @@ export function projectChatAgentFromRecord(record: LocalAgentRecord): LocalProje
     name: record.name ?? 'AI',
     displayName: record.display_name ?? record.name ?? 'AI',
     namespace: record.namespace ?? 'default',
-    runtime: record.runtime === 'claude_code' ? 'claude_code' : 'codex',
+    runtime:
+      record.runtime === 'claude_code' || record.runtime === 'acp' ? record.runtime : 'codex',
     executionPolicy: record.execution_policy,
     modelPolicy: record.model_policy,
     model: record.model ?? null,
@@ -588,7 +590,7 @@ export function createLocalProjectChatAgentApi(
   listNativeModels: (
     environment: RunnerEnvironment,
     projectId?: string
-  ) => Promise<Pick<RunnerEnvironment, 'models' | 'catalog_error'>> = async () => {
+  ) => Promise<Pick<RunnerEnvironment, 'models' | 'catalog_error' | 'runtimes'>> = async () => {
     throw new Error('Native model catalog is unavailable')
   }
 ) {
@@ -621,6 +623,12 @@ export function createLocalProjectChatAgentApi(
   const cache = createRequestCache()
   return {
     listRunnerEnvironments,
+    async listAvailableRuntimes() {
+      const { runtimes } = await request<{
+        runtimes: NonNullable<RunnerEnvironment['runtimes']>
+      }>('runtime.runner.catalog', { runtimesOnly: true })
+      return runtimes
+    },
     listEnvironments: (projectId?: string) =>
       cache.get(`environments:${projectId ?? ''}`, () => listEnvironments(projectId)),
     listNativeModels: (environment: RunnerEnvironment, projectId?: string) =>
@@ -675,7 +683,7 @@ export function createLocalProjectChatAgentApi(
         version: number
         executionPolicy?: AgentExecutionPolicy
         modelPolicy?: AgentModelPolicy
-        runtime?: 'codex' | 'claude_code'
+        runtime?: LocalProjectChatAgent['runtime']
         name?: string
         displayName?: string
         namespace?: string
@@ -749,14 +757,22 @@ export function createLocalProjectChatAgentApi(
   }
 }
 
+interface LocalExecutionListOptions {
+  agent_id?: string
+  status?: string
+  include_terminal?: boolean
+  loop_item_id?: string
+}
+
 export function createLocalLoopItemExecutionApi(request: LocalRequest) {
   return {
     async list(
       projectId: string,
-      options: { agent_id?: string; status?: string; include_terminal?: boolean } = {}
+      options: LocalExecutionListOptions = {}
     ): Promise<LocalLoopItemExecution[]> {
       return request<LocalLoopItemExecution[]>('executions.list', {
         project_id: projectId,
+        ...(options.loop_item_id ? { loop_item_id: options.loop_item_id } : {}),
         agent_id: options.agent_id ?? null,
         status: options.status ?? null,
         include_terminal: options.include_terminal ?? false,
@@ -997,6 +1013,7 @@ export function createLocalDeliveryApi(
   request: LocalRequest,
   options: LocalDeliveryApiOptions = {}
 ): LocalProjectSpaceApi {
+  const executions = createLocalLoopItemExecutionApi(request)
   const taskProjects = new Map<string, CloudProjectId>()
   const trackProjectTaskOnce = createProjectTaskTrackingSingleFlight()
   const myWorkListeners = new Set<() => void>()
@@ -1352,14 +1369,9 @@ export function createLocalDeliveryApi(
     },
     async listLoopItemExecutions(
       projectId: CloudProjectId,
-      options: { agent_id?: string; status?: string; include_terminal?: boolean } = {}
+      options: LocalExecutionListOptions = {}
     ): Promise<{ items: CloudLoopItemExecution[] }> {
-      const records = await request<LocalLoopItemExecution[]>('executions.list', {
-        project_id: String(projectId),
-        agent_id: options.agent_id ?? null,
-        status: options.status ?? null,
-        include_terminal: options.include_terminal ?? false,
-      })
+      const records = await executions.list(String(projectId), options)
       return {
         items: records.map(record => ({
           ...record,

@@ -11,6 +11,8 @@ import {
   localHarnessCliVersion,
 } from '../modules/local-harness-cli.mjs'
 import { createSharedSkillRuntime } from '../modules/shared-skill-runtime.mjs'
+import { CLOUD_DEVICE_ID } from '../modules/shared.mjs'
+import { withCloudRuntimeRequest } from '../modules/cloud-runtime-request.mjs'
 import { createConcurrentClaudeHomes } from '../modules/concurrent-claude-homes.mjs'
 import { ensureExperimentalFeaturesEnabled } from '../modules/preferences-automation-flows.mjs'
 import {
@@ -341,12 +343,10 @@ async function sendNewClaudeTask(control, prompt, completion, runtimeTimeoutMs) 
   return taskRow
 }
 
-export async function createDesktopScenario({
-  captureScreenshot,
-  resultDir,
-  uiTimeoutMs,
-  workspacePath,
-}) {
+export async function createDesktopScenario(
+  { captureScreenshot, resultDir, uiTimeoutMs, workspacePath },
+  { includeCodexComparison = true } = {}
+) {
   await access(CLAUDE_BINARY, constants.X_OK)
   const claudeVersion = await localHarnessCliVersion(CLAUDE_BINARY)
   const localClaudeAlias = await createClaudeCliAlias(dirname(CLAUDE_BINARY), resultDir)
@@ -368,12 +368,14 @@ export async function createDesktopScenario({
     writeToolCall,
     writeText,
   })
-  const codexSkills = createSharedSkillRuntime({
-    resultDir,
-    workspacePath: remoteWorkspacePath,
-    writeText,
-    runtime: 'codex',
-  })
+  const codexSkills = includeCodexComparison
+    ? createSharedSkillRuntime({
+        resultDir,
+        workspacePath: remoteWorkspacePath,
+        writeText,
+        runtime: 'codex',
+      })
+    : null
   let active = false
   let cloudEnvironment = null
   const cancellations = new Map(
@@ -433,6 +435,7 @@ export async function createDesktopScenario({
     claudeBinary: CLAUDE_BINARY,
     remoteWorkspacePath,
     requiresCloudEnvironment: true,
+    supportsWithoutCodex: !includeCodexComparison,
 
     setCloudEnvironment(value) {
       cloudEnvironment = value
@@ -445,7 +448,7 @@ export async function createDesktopScenario({
       const body = await readJson(request)
       if (concurrentHomes.handleModel(body, response)) return true
       if (sharedSkills.handleModel(body, response)) return true
-      if (codexSkills.handleModel(body, response)) return true
+      if (codexSkills?.handleModel(body, response)) return true
       const serialized = JSON.stringify(body)
       const prompt = [
         LOCAL_CANCELLATION_PROMPT,
@@ -579,6 +582,34 @@ export async function createDesktopScenario({
       await verifyCancellation(control, LOCAL_CANCELLATION_PROMPT, runtimeTimeoutMs)
 
       await createRemoteProject(control, remoteWorkspacePath, uiTimeoutMs, captureScreenshot)
+      if (!includeCodexComparison) {
+        const catalog = await withCloudRuntimeRequest(cloudEnvironment, request =>
+          request('runtime.runner.catalog', { inventoryOnly: true }, CLOUD_DEVICE_ID)
+        )
+        const instances = catalog.provider_instances
+        const codex = instances.find(instance => instance.runtime === 'codex')
+        const claude = instances.find(instance => instance.runtime === 'claude_code')
+        assert.equal(codex?.available, false, 'The remote fixture must not advertise usable Codex')
+        assert.equal(
+          claude?.available,
+          true,
+          'The remote fixture must advertise usable Claude Code'
+        )
+        const selector = `${ACTIVE_WORKSPACE_WORKBENCH_SELECTOR} [data-testid="workbench-harness-selector"]`
+        let displayedTool = ''
+        await waitFor(
+          async () => {
+            displayedTool = (await control.command('getText', selector)).trim()
+            return displayedTool !== '' && displayedTool !== 'Codex'
+          },
+          'The remote conversation must not preselect unavailable Codex',
+          uiTimeoutMs
+        )
+        console.log(
+          '[desktop-e2e] Claude-only remote inventory',
+          JSON.stringify({ codex: codex.available, claudeCode: claude.available, displayedTool })
+        )
+      }
       await selectClaudeRuntime(control, REMOTE_MODEL_LABEL, uiTimeoutMs)
       const remoteTaskRow = await sendNewClaudeTask(
         control,
@@ -644,7 +675,7 @@ export async function createDesktopScenario({
         )
       }
       await sharedSkills.verify(cloudEnvironment)
-      await codexSkills.verify(cloudEnvironment)
+      await codexSkills?.verify(cloudEnvironment)
       await concurrentHomes.verify(cloudEnvironment)
     },
 

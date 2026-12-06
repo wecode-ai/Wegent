@@ -89,9 +89,6 @@ const limits = {
   executorIdleCpuPercent: 1.5,
   executorSingleTaskCpuPercent: 5,
   executorTenTaskCpuPercent: 10,
-  boundRefreshSqliteVmSteps: 1024,
-  boundRefreshBatchSqliteVmSteps: 12_288,
-  boundRefreshSqliteStatements: 2,
   boundRefreshTaskStoreSqliteStatements: 6,
   // The original refresh executes 52,844 VM steps on the 480-Issue board fixture.
   boundRefreshTaskStoreSqliteVmSteps: 10_568,
@@ -649,7 +646,7 @@ async function measureConcurrentTasks({
       pendingSamples.push(await sampleCpu())
       continue
     }
-    refreshes.push(await measureBoundRefresh(rpc, projectId, taskIds, boundIssues, executorLog))
+    refreshes.push(await measureBoundRefresh(rpc, projectId, boundIssues, executorLog))
     const index = pendingGoalUpdatePieces.indexOf(piece)
     const taskId = taskIds[index + 1]
     const goal = await rpc('runtime.tasks.goal.set', {
@@ -1380,15 +1377,6 @@ export function createDesktopScenario({
           idleCpuPercent: cpuPercent(idleStart, idleEnd),
           singleTaskCpuPercent: cpuPercent(start, end),
           tenTaskCpuPercent: Math.max(...Object.values(concurrentCpuPercent)),
-          boundRefreshSqliteVmSteps: Math.max(
-            ...boundRefresh.refreshes.map(refresh => refresh.maxSqliteVmSteps ?? 0)
-          ),
-          boundRefreshBatchSqliteVmSteps: Math.max(
-            ...boundRefresh.refreshes.map(refresh => refresh.batchSqliteVmSteps ?? 0)
-          ),
-          boundRefreshSqliteStatements: Math.max(
-            ...boundRefresh.refreshes.map(refresh => refresh.sqliteStatements)
-          ),
           boundRefreshTaskStoreSqliteStatements: Math.max(
             ...boundRefresh.refreshes.map(refresh => refresh.taskStoreSqliteStatements)
           ),
@@ -1410,7 +1398,6 @@ export function createDesktopScenario({
         ].every(state => state.activity === 'foreground')
         const exceededLimits = Object.entries(limits)
           .filter(([metric, limit]) =>
-            metric === 'boundRefreshSqliteStatements' ||
             metric === 'boundRefreshTaskStoreSqliteStatements' ||
             metric === 'boundRefreshTaskStoreSqliteVmSteps'
               ? !(measurements[metric] <= limit)

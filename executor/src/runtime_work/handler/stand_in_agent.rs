@@ -27,10 +27,13 @@ impl RuntimeWorkRpcHandler {
         &self,
         agent: Value,
     ) -> Result<Value, AppIpcError> {
-        if !matches!(agent["runtime"].as_str(), Some("codex" | "claude_code")) {
+        if !matches!(
+            agent["runtime"].as_str(),
+            Some("codex" | "claude_code" | "acp")
+        ) {
             return Err(AppIpcError::new(
                 "unsupported_runtime",
-                "Choose a Codex or Claude Code agent",
+                "Choose a supported execution tool for this agent",
             ));
         }
         self.normalize_stand_in_agent_policy(agent).await
@@ -137,15 +140,30 @@ pub(super) fn resolve_stand_in_routing(
         }
     }
     let runtime = agent["runtime"].as_str().unwrap_or("codex");
-    let default_model = default_stand_in_model(catalog, runtime).unwrap_or(&Value::Null);
+    let default_model = if runtime == "acp" && agent["model_policy"]["mode"] == "fixed" {
+        &agent["model_policy"]["model"]
+    } else {
+        default_stand_in_model(catalog, runtime).unwrap_or(&Value::Null)
+    };
     payload["runtime"] = json!(runtime);
     payload["runnerPolicy"] = json!({"runtime":runtime,"execution_policy":agent["execution_policy"],"model_policy":agent["model_policy"]});
     payload["runnerSelection"] = json!({"execution_policy":{"mode":"fixed","environment_id":device},"model":selected_model.unwrap_or(default_model)});
-    crate::task_runtime::runner_routing::resolve_pending(payload, Some(catalog), device)
-        .map_err(settings_error)
+    crate::task_runtime::runner_routing::resolve_pending(payload, Some(catalog), device).map_err(
+        |error| match error {
+            crate::task_runtime::TaskRuntimeError::Invalid(message)
+                if message.starts_with("RUNNER_MODEL_UNAVAILABLE") =>
+            {
+                AppIpcError::new(
+                    "model_unavailable",
+                    "Configure an available model for the stand-in's execution tool",
+                )
+            }
+            error => settings_error(error),
+        },
+    )
 }
 
-fn matches_fixed_model(selected: &Value, fixed: &Value) -> bool {
+pub(super) fn matches_fixed_model(selected: &Value, fixed: &Value) -> bool {
     if fixed["source"] == "cloud" {
         // The picker identifies a cloud resource, while a saved policy also
         // records its upstream provider and model name.
@@ -186,20 +204,21 @@ pub(super) fn native_codex_default_is_usable(model: &Value) -> bool {
         .is_some_and(|value| !value.trim().is_empty())
 }
 
-/// Resolve the explicit primary Codex model or the unique native default without consulting agents.
+/// Match an explicit selection or unique native default to its owning Team.
 pub(super) fn background_stand_in_model(
     config: &Value,
     catalog: &Value,
+    runtime: &str,
 ) -> Result<Value, AppIpcError> {
     let selected = config.get("model").filter(|model| !model.is_null());
-    let model = selected.or_else(|| default_stand_in_model(catalog, "codex"));
+    let model = selected.or_else(|| default_stand_in_model(catalog, runtime));
     model
-        .filter(|model| model["runtime"] == "codex")
+        .filter(|model| model["runtime"] == runtime)
         .cloned()
         .ok_or_else(|| {
             AppIpcError::new(
                 "model_unavailable",
-                "Configure an available Codex model for the primary stand-in",
+                "Configure an available model for the stand-in's execution tool",
             )
         })
 }
@@ -255,9 +274,12 @@ mod background_model_tests {
     fn background_model_uses_the_current_runtime_default_without_a_responsibility() {
         let config = json!({"enabled":true,"prompt":"","preferences":"","connections":[{"policy":{"automatic":true,"askBeforeAct":true,"immediate":false}}]});
         let before = config.clone();
-        let model = background_stand_in_model(&config, &catalog()).unwrap();
+        let model = background_stand_in_model(&config, &catalog(), "codex").unwrap();
         assert_eq!(model["model_id"], "native-default");
         assert_eq!(model["runtime"], "codex");
+        let claude = background_stand_in_model(&config, &catalog(), "claude_code").unwrap();
+        assert_eq!(claude["model_id"], "claude-default");
+        assert_eq!(claude["runtime"], "claude_code");
         assert_eq!(
             config, before,
             "Resolving the model must not save settings or alter grants"
@@ -269,20 +291,21 @@ mod background_model_tests {
         let explicit =
             json!({"runtime":"codex","provider":"deleted-provider","model_id":"deleted-model"});
         assert_eq!(
-            background_stand_in_model(&json!({"model":explicit}), &catalog()).unwrap(),
+            background_stand_in_model(&json!({"model":explicit}), &catalog(), "codex").unwrap(),
             explicit
         );
         assert_eq!(
             background_stand_in_model(
                 &json!({"model":{"runtime":"claude_code","model_id":"chosen"}}),
-                &catalog()
+                &catalog(),
+                "codex"
             )
             .unwrap_err()
             .code,
             "model_unavailable"
         );
         assert_eq!(
-            background_stand_in_model(&json!({"model":{}}), &catalog())
+            background_stand_in_model(&json!({"model":{}}), &catalog(), "codex")
                 .unwrap_err()
                 .code,
             "model_unavailable"
@@ -300,7 +323,7 @@ mod background_model_tests {
             ]),
         ] {
             assert_eq!(
-                background_stand_in_model(&json!({}), &json!({"models":models}))
+                background_stand_in_model(&json!({}), &json!({"models":models}), "codex")
                     .unwrap_err()
                     .code,
                 "model_unavailable"

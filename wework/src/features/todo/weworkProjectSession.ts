@@ -1,6 +1,7 @@
+import type { ProjectRuntimeTaskDraft } from '@/features/workbench/workbenchContextTypes'
 import { hydrateRuntimeTaskAddress } from '@/features/workbench/workbenchRuntimeHelpers'
 import type { CollaborationIssue } from '@wegent/collaboration'
-import type { RuntimeTaskAddress, RuntimeTaskCreateRequest } from '@/types/api'
+import type { RuntimeTaskAddress } from '@/types/api'
 import type {
   IssueTaskDispatchInput,
   IssueDispatchPersonalTaskAction,
@@ -25,7 +26,7 @@ export interface ProjectTaskConversation {
   address?: RuntimeTaskAddress
   issue: CollaborationIssue
   conversationKey: string
-  taskRequest?: RuntimeTaskCreateRequest | null
+  taskRequest?: ProjectRuntimeTaskDraft | null
   dispatch?: IssueTaskDispatchInput
   humanTaskBinding?: CollaborationIssue['human_task_binding']
 }
@@ -189,7 +190,6 @@ export function createWeworkProjectSession({
       humanTaskBinding,
       taskRequest: {
         schemaVersion: 2,
-        runtime: 'codex',
         message: '',
         ...(dispatch
           ? {

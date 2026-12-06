@@ -874,6 +874,9 @@ importers:
       semver:
         specifier: 7.8.5
         version: 7.8.5
+      sorted-btree:
+        specifier: 2.1.0
+        version: 2.1.0
       tailwind-merge:
         specifier: ^3.6.0
         version: 3.6.0
@@ -9225,6 +9228,9 @@ packages:
     peerDependenciesMeta:
       '@types/react':
         optional: true
+
+  sorted-btree@2.1.0:
+    resolution: {integrity: sha512-AtYXy3lL+5jrATpbymC2bM8anN/3maLkmVCd94MzypnKjokfCid/zeS3rvXedv7W6ffSfqKIGdz3UaJPWRBZ0g==}
 
   source-map-js@1.2.1:
     resolution: {integrity: sha512-UXWMKhLOwVKb728IUtQPXxfYU+usdybtUrK/8uGE8CQMvrhOpwvzDBwj0QhSL7MQc7vIsISBG8VQ8+IDQxpfQA==}
@@ -20066,6 +20072,8 @@ snapshots:
       react-dom: 19.2.7(react@19.2.7)
     optionalDependencies:
       '@types/react': 19.2.17
+
+  sorted-btree@2.1.0: {}
 
   source-map-js@1.2.1: {}
 

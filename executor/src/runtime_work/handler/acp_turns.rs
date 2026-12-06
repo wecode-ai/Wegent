@@ -1,0 +1,965 @@
+// SPDX-FileCopyrightText: 2026 Weibo, Inc.
+//
+// SPDX-License-Identifier: Apache-2.0
+
+use super::*;
+use super::{
+    acp_sessions::AcpSessionLease,
+    claude_turns::ShellRuntimeEventSink,
+    personal_pipeline::{acp_stage, update_acp_stage_session},
+};
+use crate::{emitter::ResponsesEventBuilder, runner::EventSink, runtime_work::util::prompt_text};
+use std::{
+    collections::{btree_map::Entry, BTreeMap},
+    path::PathBuf,
+};
+use tokio::{sync::mpsc, task::JoinSet};
+mod configured_mcp;
+mod protected;
+pub(super) use protected::{CLOUD_MODEL_KEY, OPENCODE as PROTECTED_OPENCODE};
+
+use wegent_acp_harness::{
+    AcpSession, Control, Event, Launch, McpServer, PermissionOption, StdioMcpServer,
+};
+
+impl RuntimeWorkRpcHandler {
+    pub(super) fn prepare_acp_shell(
+        &self,
+        turn: SpawnTurnRequest,
+        startup: Option<Arc<RestoreStartupGate>>,
+        direct_private_owner: bool,
+        restored_bot_grants: bool,
+    ) -> Result<PreparedShell<'_>, AppIpcError> {
+        let (
+            instance_id,
+            revision,
+            workspace_path,
+            native_session,
+            saved_policy_required,
+            protected,
+        ) = self
+            .store
+            .read_task(&turn.local_task_id, |task| {
+                let stage = acp_stage(task, &turn.request)?;
+                let (instance, revision, session) = if let Some(stage) = stage {
+                    (
+                        string_field(stage, "instance"),
+                        string_field(stage, "revision"),
+                        &stage["session"],
+                    )
+                } else {
+                    (
+                        string_field(&task.runtime_handle, "providerInstanceId"),
+                        string_field(&task.runtime_handle, "providerRevision"),
+                        &task.runtime_handle["executorSession"],
+                    )
+                };
+                Ok::<_, AppIpcError>((
+                    instance,
+                    revision,
+                    task.workspace_path.clone(),
+                    string_field(session, "sessionId"),
+                    super::super::stand_in_task_permissions::task_permission_state(task).1
+                        || !task.runtime_handle[CLOUD_MODEL_KEY].is_null()
+                        || !task.runtime_handle[protected::SESSION_KEY].is_null(),
+                    stage
+                        .is_none()
+                        .then(|| protected_turn(task, &turn.request))
+                        .flatten(),
+                ))
+            })
+            .ok_or_else(|| {
+                AppIpcError::new("task_not_found", "ACP conversation is unavailable")
+            })??;
+        let instance_id = instance_id.ok_or_else(|| {
+            AppIpcError::new("invalid_provider_binding", "ACP provider is missing")
+        })?;
+        let revision = revision.ok_or_else(|| {
+            AppIpcError::new(
+                "invalid_provider_binding",
+                "ACP provider revision is missing",
+            )
+        })?;
+        let owner = turn.reservation_owner();
+        let id = turn.local_task_id;
+        let request = turn.request;
+        if protected.is_none() {
+            validate_acp_execution_policy(&request, direct_private_owner, saved_policy_required)?;
+        }
+        let command = request
+            .extra
+            .get("runtime_command_id")
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        Ok(PreparedShell::new(
+            id.clone(),
+            id.clone(),
+            command,
+            owner,
+            None,
+            move |execution_id, cancel, completion| {
+                let handler = self.clone();
+                async move {
+                    let mut cancel = cancel;
+                    if startup.as_ref().is_some_and(|gate| !gate.try_activate()) {
+                        return;
+                    }
+                    let model = protected
+                        .as_ref()
+                        .and_then(|turn| string_field(&turn.cloud_reference, "name"))
+                        .or_else(|| string_field(&request.model_config, "model_id"))
+                        .unwrap_or_default();
+                    let builder =
+                        ResponsesEventBuilder::new(&request.task_id, &request.subtask_id, &model);
+                    let sink = ShellRuntimeEventSink::new(
+                        handler.clone(),
+                        "acp",
+                        id.clone(),
+                        execution_id,
+                        request.clone(),
+                    );
+                    let sink = match &protected {
+                        Some(turn) => sink.with_task_permission_revision(turn.revision),
+                        None => sink,
+                    };
+                    let _ = sink.send(builder.response_created(Some("Acp"))).await;
+                    // Acquire before resolving the configuration. Removing or replacing
+                    // the instance can then invalidate the lease while this turn runs.
+                    let lease = handler.live_acp_sessions.acquire(&instance_id, &revision);
+                    let portable_provider = (instance_id.clone(), revision.clone());
+                    let resolve_launch = tokio::task::spawn_blocking({
+                        let handler = handler.clone();
+                        move || {
+                            let provider = handler.resolve_acp_provider(&instance_id);
+                            if provider
+                                .as_ref()
+                                .is_err_and(|error| error.code == "provider_unavailable")
+                            {
+                                handler
+                                    .live_acp_sessions
+                                    .invalidate(&instance_id, &revision);
+                            }
+                            let provider = provider?;
+                            if revision != provider.revision() {
+                                handler
+                                    .live_acp_sessions
+                                    .invalidate(&instance_id, &revision);
+                                return Err(AppIpcError::new(
+                                    "provider_binding_changed",
+                                    "The execution tool configuration changed. Start a new conversation.",
+                                ));
+                            }
+                            Ok(provider.launch(PathBuf::from(workspace_path)))
+                        }
+                    });
+                    let outcome = tokio::select! {
+                        biased;
+                        _ = &mut cancel => cancelled(),
+                        result = resolve_launch => match result {
+                            Ok(Ok(launch)) => with_current_acp_binding(&lease, async {
+                                if let Some(protected) = protected.as_ref() {
+                                    drop(lease.take(&id));
+                                    let bound = tokio::select! {
+                                        biased;
+                                        _ = &mut cancel => return cancelled(),
+                                        result = handler.bind_protected_opencode(
+                                            &id, execution_id, &portable_provider.1, protected, &sink, request.new_session,
+                                        ) => match result {
+                                            Ok(bound) => bound,
+                                            Err(message) => return ExecutionOutcome::Failed { message },
+                                        },
+                                    };
+                                    return handler.run_acp_turn(
+                                        &id, execution_id, &request, bound.launch, bound.native_session.as_deref(),
+                                        &model, cancel, &builder, &sink, &lease, &portable_provider, false, Some(&bound.broker),
+                                    ).await;
+                                }
+                                handler.run_acp_turn(
+                                    &id, execution_id, &request, launch, native_session.as_deref(),
+                                    &model, cancel, &builder, &sink, &lease, &portable_provider, restored_bot_grants, None,
+                                ).await
+                            }).await,
+                            Ok(Err(error)) => ExecutionOutcome::Failed { message: error.message },
+                            Err(_) => ExecutionOutcome::Failed {
+                                message: "Could not read ACP provider configuration".into(),
+                            },
+                        },
+                        _ = lease.revoked() => provider_revoked(),
+                    };
+                    let blocks = sink.finish_transcript();
+                    handler
+                        .finish_shell_outcome(&sink, &builder, outcome, blocks, &completion)
+                        .await;
+                    if let Some(gate) = startup.as_ref() {
+                        gate.finish();
+                    }
+                }
+            },
+        ))
+    }
+
+    pub(super) fn discard_live_acp_session(&self, task: &RuntimeTaskLink) {
+        let root = &task.runtime_handle;
+        let stage = &root["personalPipeline"]["acp"];
+        for (instance, revision) in [
+            (
+                root["providerInstanceId"].as_str(),
+                root["providerRevision"].as_str(),
+            ),
+            (stage["instance"].as_str(), stage["revision"].as_str()),
+        ] {
+            if let (Some(instance), Some(revision)) = (instance, revision) {
+                self.live_acp_sessions
+                    .discard_task(instance, revision, &task.local_task_id);
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn run_acp_turn(
+        &self,
+        id: &str,
+        execution_id: u64,
+        request: &ExecutionRequest,
+        mut launch: Launch,
+        session_id: Option<&str>,
+        model: &str,
+        mut cancel: oneshot::Receiver<()>,
+        builder: &ResponsesEventBuilder,
+        sink: &ShellRuntimeEventSink,
+        lease: &AcpSessionLease<AcpSession>,
+        portable_provider: &(String, String),
+        restored_bot_grants: bool,
+        protected_broker: Option<&crate::task_runtime::mcp_http::HostedCommandExecution>,
+    ) -> ExecutionOutcome {
+        if let Err(message) = self.validate_project_coordinator_request(request).await {
+            return ExecutionOutcome::Failed { message };
+        }
+        let issue_mcp = match tokio::select! {
+            biased;
+            _ = &mut cancel => return cancelled(),
+            result = bind_issue_mcp(request, &mut launch) => result,
+        } {
+            Ok(lease) => lease,
+            Err(message) => return ExecutionOutcome::Failed { message },
+        };
+        if protected_broker.is_some() && issue_mcp.is_some() {
+            return ExecutionOutcome::Failed {
+                message: "Protected OpenCode requires the dedicated command tool".into(),
+            };
+        }
+        let bot_mcp = if restored_bot_grants {
+            match configured_mcp::bind(request, &mut launch) {
+                Ok(bound) => bound,
+                Err(message) => return ExecutionOutcome::Failed { message },
+            }
+        } else {
+            false
+        };
+        let skills = if restored_bot_grants {
+            match tokio::select! {
+                biased;
+                _ = &mut cancel => return cancelled(),
+                result = crate::agents::runtime_capabilities::stage_acp_bot_skills(request) => result,
+            } {
+                Ok(skills) => skills,
+                Err(message) => return ExecutionOutcome::Failed { message },
+            }
+        } else {
+            None
+        };
+        let scoped_capabilities =
+            issue_mcp.is_some() || protected_broker.is_some() || bot_mcp || skills.is_some();
+        let initialize = async {
+            let cached = protected_broker.is_none().then(|| lease.take(id)).flatten();
+            let mut session = match cached
+                .filter(|session| !scoped_capabilities && Some(session.session_id()) == session_id)
+            {
+                Some(session) => session,
+                None => AcpSession::launch(&launch, session_id).await?,
+            };
+            if protected_broker.is_none() && !model.is_empty() && model != "acp-default" {
+                session.select_model(model).await?;
+            }
+            Ok::<_, wegent_acp_harness::AcpError>(session)
+        };
+        let mut session = match tokio::select! {
+            biased;
+            _ = &mut cancel => return cancelled(),
+            result = initialize => result
+        } {
+            Ok(session) => session,
+            Err(error) => return acp_failure(&error, launch.is_antigravity()),
+        };
+        if !self.is_current_local_task_execution(id, execution_id) {
+            return cancelled();
+        }
+        if let Some(broker) = protected_broker {
+            let discovery = tokio::select! {
+                biased;
+                _ = &mut cancel => return cancelled(),
+                result = broker.wait_for_tool_discovery() => result,
+            };
+            if let Err(message) = discovery {
+                return ExecutionOutcome::Failed { message };
+            }
+        }
+        let initial_commands =
+            super::composer_catalog::native_commands_from_metadata(session.session_metadata());
+        let mut current_stage = false;
+        let saved = self
+            .with_current_local_task_execution(id, execution_id, || {
+                self.store.update_task_metadata(id, |task| {
+                    current_stage = if protected_broker.is_some() {
+                        task.runtime_handle[protected::SESSION_KEY] = json!(session.session_id());
+                        true
+                    } else {
+                        update_acp_stage_session(
+                            task,
+                            request,
+                            json!({
+                                "sessionId": session.session_id(),
+                                "modelId": model,
+                                "availableCommands": initial_commands,
+                            }),
+                        )
+                    };
+                })
+            })
+            .flatten();
+        if !current_stage || saved.is_none() {
+            return ExecutionOutcome::Failed {
+                message: "Could not persist the ACP session".to_owned(),
+            };
+        }
+
+        let request = tokio::select! {
+            biased;
+            _ = &mut cancel => return cancelled(),
+            request = crate::agents::runtime_capabilities::runtime_attachment_prompt(request.clone()) => request,
+        };
+        let text = prompt_text(&request.prompt);
+        let text = match &skills {
+            Some(skills) => format!("{}\n\n{text}", skills.context),
+            None => text,
+        };
+        let text = if request.system_prompt.is_empty() {
+            text
+        } else {
+            format!("{}\n\n{text}", request.system_prompt)
+        };
+        let (control, actions) = mpsc::channel(16);
+        let mut output = String::new();
+        let mut output_offset = 0;
+        let mut tool_calls = BTreeMap::new();
+        let mut approvals = JoinSet::new();
+        let mut commands_updated = false;
+        if !matches!(cancel.try_recv(), Err(oneshot::error::TryRecvError::Empty)) {
+            return cancelled();
+        }
+        let actual_session = session.session_id();
+        let lineage = json!([portable_provider.0, portable_provider.1, actual_session]).to_string();
+        if protected_broker.is_none()
+            && self
+                .store
+                .bind_initial_portable_session(id, &request.subtask_id, &lineage)
+                .and_then(|()| {
+                    self.deliver_portable_shell_input(
+                        id,
+                        &request.subtask_id,
+                        (session_id == Some(actual_session)).then_some(lineage.as_str()),
+                    )
+                })
+                .is_err()
+        {
+            return ExecutionOutcome::Failed {
+                message: "Could not record ACP input provenance".to_owned(),
+            };
+        }
+        let (result, stopped_by_owner) = {
+            let prompt = session.prompt(
+                vec![json!({"type": "text", "text": text})],
+                actions,
+                |event| match event {
+                    Event::Update(update) => {
+                        if update["sessionUpdate"] == "available_commands_update"
+                            && update["availableCommands"].is_array()
+                        {
+                            commands_updated = true;
+                        }
+                        project_update(
+                            &update,
+                            builder,
+                            sink,
+                            &mut output,
+                            &mut output_offset,
+                            &mut tool_calls,
+                        )
+                    }
+                    Event::Permission {
+                        request_id,
+                        tool_call,
+                        options,
+                    } => {
+                        if protected_broker.is_some() {
+                            let _ = control.try_send(Control::Dismiss { request_id });
+                            return;
+                        }
+                        while approvals.try_join_next().is_some() {}
+                        let sink = sink.clone();
+                        let control = control.clone();
+                        let revocation = lease.revocation();
+                        let approval_id = format!("acp-{execution_id}-{request_id}");
+                        approvals.spawn(async move {
+                            let allow_once =
+                                options.iter().any(|option| option.kind == "allow_once");
+                            let allowed = sink
+                                .decide_acp(approval_id, tool_call, allow_once, Some(revocation))
+                                .await;
+                            let decision = permission_decision(request_id, allowed, options);
+                            let _ = control.send(decision).await;
+                        });
+                    }
+                    Event::PermissionSettled { .. } => {}
+                },
+            );
+            tokio::pin!(prompt);
+            tokio::select! {
+                biased;
+                _ = &mut cancel => {
+                    if protected_broker.is_some() {
+                        return cancelled();
+                    }
+                    let _ = control.try_send(Control::Cancel);
+                    let stopped = tokio::time::timeout(Duration::from_secs(2), &mut prompt).await;
+                    match stopped {
+                        Ok(result) => (result, true),
+                        Err(_) => return cancelled(),
+                    }
+                }
+                result = &mut prompt => (result, false),
+            }
+        };
+        if protected_broker.is_none() && commands_updated {
+            let commands =
+                super::composer_catalog::native_commands_from_metadata(session.session_metadata());
+            self.with_current_local_task_execution(id, execution_id, || {
+                self.store.update_task_metadata(id, |task| {
+                    let session_state = match acp_stage(task, &request) {
+                        Ok(Some(stage)) => &stage["session"],
+                        Ok(None) => &task.runtime_handle["executorSession"],
+                        Err(_) => return,
+                    };
+                    if session_state["sessionId"] == session.session_id() {
+                        let mut next = session_state.clone();
+                        next["availableCommands"] = json!(commands);
+                        update_acp_stage_session(task, &request, next);
+                    }
+                });
+            });
+        }
+        if !scoped_capabilities && result.is_ok() && !session.can_resume() {
+            lease.park_if(id, session, || {
+                self.store
+                    .read_loaded_task(id, |task| {
+                        task.status != "archived" && acp_stage(task, &request).is_ok()
+                    })
+                    .unwrap_or(false)
+            });
+        }
+        if stopped_by_owner {
+            return cancelled();
+        }
+        match result {
+            Ok(outcome) if outcome.stop_reason == "cancelled" => cancelled(),
+            Ok(outcome)
+                if matches!(
+                    outcome.stop_reason.as_str(),
+                    "end_turn" | "max_tokens" | "max_turn_requests"
+                ) =>
+            {
+                ExecutionOutcome::Completed { content: output }
+            }
+            Ok(_) => ExecutionOutcome::Failed {
+                message: "ACP agent ended the turn without completing it".into(),
+            },
+            Err(error) => acp_failure(&error, launch.is_antigravity()),
+        }
+    }
+}
+
+async fn bind_issue_mcp(
+    request: &ExecutionRequest,
+    launch: &mut Launch,
+) -> Result<Option<crate::task_runtime::mcp_http::IssueMcpExecution>, String> {
+    use crate::task_runtime::{mcp, mcp_http};
+
+    let Some(context) = mcp::issue_execution_mcp_context(request)? else {
+        return Ok(None);
+    };
+    mcp_http::ensure_space_mcp_http_endpoint().await?;
+    let (execution, config) = mcp_http::register_issue_execution(context)?;
+    let command = std::env::current_exe()
+        .map_err(|_| "The Wework Issue MCP bridge executable is unavailable".to_owned())?;
+    launch.add_mcp_server(McpServer {
+        name: mcp::SPACE_MCP_SERVER_NAME,
+        url: config.url,
+        headers: config.headers,
+        stdio: StdioMcpServer {
+            command,
+            args: vec![
+                "space-mcp-server".into(),
+                mcp_http::ISSUE_MCP_STDIO_MODE.into(),
+            ],
+            env: execution.stdio_environment(),
+        },
+    });
+    Ok(Some(execution))
+}
+
+fn cancelled() -> ExecutionOutcome {
+    ExecutionOutcome::Cancelled {
+        message: "cancelled".into(),
+    }
+}
+
+fn provider_revoked() -> ExecutionOutcome {
+    ExecutionOutcome::Failed {
+        message: "The execution tool configuration changed. Start a new conversation.".into(),
+    }
+}
+
+async fn with_current_acp_binding(
+    lease: &AcpSessionLease<AcpSession>,
+    turn: impl std::future::Future<Output = ExecutionOutcome>,
+) -> ExecutionOutcome {
+    tokio::select! {
+        biased;
+        _ = lease.revoked() => provider_revoked(),
+        outcome = turn => outcome,
+    }
+}
+
+fn protected_turn(
+    task: &RuntimeTaskLink,
+    request: &ExecutionRequest,
+) -> Option<protected::ProtectedTurn> {
+    use super::super::stand_in_task_permissions::task_permission_revision;
+
+    let handle = &task.runtime_handle;
+    let revision = task_permission_revision(task)?;
+    if handle["providerInstanceId"] != protected::OPENCODE
+        || request.extra.get("enable_tools") == Some(&Value::Bool(false))
+        || request.extra.contains_key("resource_event_keys")
+        || !super::claude_turns::supports_protected_delegation(request, Some(revision))
+        || (super::automatic_turns::is_automatic_input(request)
+            && !matches_saved_role_delegation(task, request))
+    {
+        return None;
+    }
+    Some(protected::ProtectedTurn {
+        revision,
+        cloud_reference: crate::task_runtime::runner_routing::cloud_model_reference(
+            &handle[CLOUD_MODEL_KEY],
+        )?,
+        owner: handle["origin"]["userId"].as_i64()?,
+    })
+}
+
+fn matches_saved_role_delegation(task: &RuntimeTaskLink, request: &ExecutionRequest) -> bool {
+    use crate::runtime_work::stand_in_task_permissions::task_permissions;
+
+    let saved_origin = &task.runtime_handle["origin"];
+    let Some(origin) = request.extra.get("origin") else {
+        return false;
+    };
+    let Some(delegation) = request.extra.get("standInDelegation") else {
+        return false;
+    };
+    let role = &saved_origin["roleDelegation"];
+    role.is_object()
+        && task_permissions(task)
+            .is_some_and(|saved| Some(saved) == request.stand_in_task_permissions)
+        && origin["roleDelegation"] == *role
+        && delegation["roleDelegation"] == *role
+        && ["userId", "sourceTaskId"]
+            .into_iter()
+            .all(|key| origin[key] == saved_origin[key] && delegation[key] == saved_origin[key])
+        && origin["deviceId"] == saved_origin["deviceId"]
+        && origin["standInId"] == saved_origin["standInId"]
+        && ["sourceProvider", "workId", "cloudProjectId", "loopItemId"]
+            .into_iter()
+            .all(|key| origin[key].is_null())
+        && delegation["sourceMessageId"].is_null()
+        && crate::runtime_work::util::cloud_project_id(request).is_none()
+}
+
+fn validate_acp_execution_policy(
+    request: &ExecutionRequest,
+    direct_private_owner: bool,
+    saved_policy_required: bool,
+) -> Result<(), AppIpcError> {
+    use crate::protocol::StandInPermissionMode::FullAccess;
+
+    let extra = &request.extra;
+    let private_primary = direct_private_owner
+        && request.stand_in_private_conversation
+        && extra.get("origin").is_some_and(|origin| {
+            super::super::util::private_stand_in_chat(origin)
+                && origin["standInId"].is_null()
+                && origin["sourceProvider"].is_null()
+        })
+        && extra.get("source").is_none_or(Value::is_null);
+    let requires_restrictions = saved_policy_required
+        || extra
+            .get("runtime_permission_profile")
+            .or_else(|| extra.get("runtimePermissionProfile"))
+            .is_some_and(|profile| profile != CODEX_DANGER_FULL_ACCESS_PERMISSION_PROFILE)
+        || request
+            .stand_in_task_permissions
+            .is_some_and(|permissions| permissions.permission_mode != FullAccess)
+        || extra.get("enable_tools") == Some(&Value::Bool(false))
+        || extra.contains_key("standInSchedule")
+        || crate::runtime_work::external_work_kind(request).is_some()
+        || super::automatic_turns::is_automatic_input(request)
+        || (!private_primary && crate::runtime_work::stand_in_requires_confirmation(request));
+    if requires_restrictions {
+        return Err(unsupported_acp_policy());
+    }
+    Ok(())
+}
+
+pub(super) fn is_manual_read_only(permissions: crate::protocol::StandInTaskPermissions) -> bool {
+    use crate::protocol::{StandInCommandApproval, StandInPermissionMode};
+    permissions.permission_mode == StandInPermissionMode::ReadOnly
+        && matches!(
+            permissions.command_approval,
+            None | Some(StandInCommandApproval::Manual)
+        )
+}
+
+pub(super) fn unsupported_acp_policy() -> AppIpcError {
+    AppIpcError::new(
+        "unsupported_execution_policy",
+        "This ACP agent cannot enforce the selected workspace restrictions",
+    )
+}
+
+fn acp_failure(error: &wegent_acp_harness::AcpError, antigravity: bool) -> ExecutionOutcome {
+    // Antigravity returns the ACP Authentication Required error on session creation or resume.
+    if antigravity
+        && matches!(
+            error,
+            wegent_acp_harness::AcpError::Rpc {
+                method: "session/new" | "session/resume",
+                code: -32000,
+            }
+        )
+    {
+        return ExecutionOutcome::Failed {
+            message: "Antigravity requires sign-in. Open Wework Settings → Coding tools → Antigravity → Edit to sign in again.".into(),
+        };
+    }
+    ExecutionOutcome::Failed {
+        message: crate::agents::redact_diagnostic_text(&error.to_string()),
+    }
+}
+
+fn permission_decision(request_id: u64, allowed: bool, options: Vec<PermissionOption>) -> Control {
+    let kind = if allowed { "allow_once" } else { "reject_once" };
+    match options.into_iter().find(|option| option.kind == kind) {
+        Some(option) => Control::Approve {
+            request_id,
+            option_id: option.option_id,
+        },
+        None => Control::Dismiss { request_id },
+    }
+}
+
+fn project_update(
+    update: &Value,
+    builder: &ResponsesEventBuilder,
+    sink: &ShellRuntimeEventSink,
+    output: &mut String,
+    output_offset: &mut usize,
+    tool_calls: &mut BTreeMap<String, Value>,
+) {
+    match update["sessionUpdate"].as_str() {
+        Some("agent_message_chunk") => {
+            if let Some(text) = update["content"]["text"].as_str() {
+                output.push_str(text);
+                drop(sink.send(builder.response_text_delta(text, *output_offset)));
+                // The renderer applies offsets to JavaScript strings.
+                *output_offset += text.encode_utf16().count();
+            }
+        }
+        Some("agent_thought_chunk") => {
+            if let Some(text) = update["content"]["text"].as_str() {
+                drop(sink.send(builder.response_reasoning_delta(text)));
+            }
+        }
+        Some("tool_call" | "tool_call_update") => {
+            let Some(id) = update["toolCallId"].as_str() else {
+                return;
+            };
+            let raw_input = update.get("rawInput").filter(|value| !value.is_null());
+            let (created, input) = match tool_calls.entry(id.to_owned()) {
+                Entry::Vacant(tool) => {
+                    (true, tool.insert(raw_input.cloned().unwrap_or(Value::Null)))
+                }
+                Entry::Occupied(mut tool) => {
+                    if let Some(raw_input) = raw_input {
+                        tool.insert(raw_input.clone());
+                    }
+                    (false, tool.into_mut())
+                }
+            };
+            if created {
+                let title = update["title"]
+                    .as_str()
+                    .or_else(|| update["kind"].as_str())
+                    .unwrap_or("Tool");
+                drop(sink.send(builder.response_tool_block_created(id, title, input, None)));
+            }
+            if matches!(update["status"].as_str(), Some("completed" | "failed")) {
+                let result = update["rawOutput"]
+                    .as_str()
+                    .or_else(|| update["content"][0]["content"]["text"].as_str());
+                drop(sink.send(builder.response_tool_block_updated(
+                    id,
+                    input,
+                    result,
+                    update["status"] == "failed",
+                    None,
+                )));
+            }
+        }
+        _ => {}
+    }
+}
+
+#[cfg(test)]
+mod policy_tests {
+    use super::*;
+    use crate::protocol::{StandInPermissionMode, StandInTaskPermissions};
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn replacing_an_acp_binding_terminates_a_turn_waiting_for_approval() {
+        let root = tempfile::tempdir().unwrap();
+        let (events, mut receiver) = broadcast::channel(32);
+        let mut handler = RuntimeWorkRpcHandler::with_event_sender("device", "unused", events);
+        handler.store = RuntimeWorkStore::new(root.path().join("tasks.json"));
+        handler
+            .store
+            .upsert_task(RuntimeTaskLink::new_pending_with_runtime(
+                "task".into(),
+                root.path().display().to_string(),
+                "ACP".into(),
+                "acp",
+            ));
+        let (cancel, cancel_rx) = oneshot::channel();
+        let (_stopped, stop) = oneshot::channel();
+        let generation = handler.start_local_task_execution("task".into(), cancel, stop);
+        let request = ExecutionRequest {
+            task_id: "task".into(),
+            subtask_id: "turn".into(),
+            prompt: json!("approval fixture"),
+            ..Default::default()
+        };
+        let builder = ResponsesEventBuilder::new("task", "turn", "model");
+        let sink = ShellRuntimeEventSink::new(
+            handler.clone(),
+            "acp",
+            "task".into(),
+            generation,
+            request.clone(),
+        );
+        let marker = root.path().join("approved");
+        let script = r#"
+            IFS= read -r init || exit 1
+            echo '{"jsonrpc":"2.0","id":0,"result":{"protocolVersion":1,"agentCapabilities":{}}}'
+            IFS= read -r new || exit 2
+            echo '{"jsonrpc":"2.0","id":1,"result":{"sessionId":"fixture"}}'
+            IFS= read -r prompt || exit 3
+            echo '{"jsonrpc":"2.0","id":"action","method":"session/request_permission","params":{"sessionId":"fixture","toolCall":{"toolCallId":"tool","title":"Create fixture"},"options":[{"kind":"allow_once","optionId":"once","name":"Allow once"}]}}'
+            IFS= read -r reply || exit 4
+            case "$reply" in *'"optionId":"once"'*) : > "$ACP_TEST_APPROVED";; esac
+            echo '{"jsonrpc":"2.0","id":2,"result":{"stopReason":"end_turn"}}'
+        "#;
+        let mut launch = Launch::stdio(
+            "/bin/sh".into(),
+            vec!["-c".into(), script.into()],
+            root.path().into(),
+        );
+        launch
+            .env
+            .insert("ACP_TEST_APPROVED".into(), marker.display().to_string());
+        let binding = ("provider".to_owned(), "revision".to_owned());
+        let lease = handler.live_acp_sessions.acquire(&binding.0, &binding.1);
+        let turn = with_current_acp_binding(
+            &lease,
+            handler.run_acp_turn(
+                "task", generation, &request, launch, None, "", cancel_rx, &builder, &sink, &lease,
+                &binding, false, None,
+            ),
+        );
+        tokio::pin!(turn);
+        let approval = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                tokio::select! {
+                    outcome = &mut turn => panic!("ACP finished before approval: {outcome:?}"),
+                    event = receiver.recv() => {
+                        let event = event.unwrap();
+                        let item = &event["payload"]["data"]["block"]["render_payload"];
+                        if item["interactionStatus"] == "pending" {
+                            break item.clone();
+                        }
+                    }
+                }
+            }
+        })
+        .await
+        .expect("ACP must request approval before the configuration is replaced");
+
+        handler.live_acp_sessions.invalidate(&binding.0, &binding.1);
+        let response = json!({
+            "requestId":approval["requestId"],
+            "interactionScope":approval["interactionScope"],
+            "answers":{"__mcp_approval":{"answers":["Allow"]}}
+        });
+        // The turn has not yet polled its revocation future.
+        assert_eq!(
+            handler
+                .respond_to_shell_approval("task", &response, true, None)
+                .unwrap()["accepted"],
+            false,
+        );
+        let outcome = tokio::time::timeout(Duration::from_secs(2), turn)
+            .await
+            .expect("The old provider turn must stop on revocation");
+        assert!(matches!(outcome, ExecutionOutcome::Failed { message }
+            if message.contains("configuration changed")));
+        assert!(sink
+            .finish_transcript()
+            .iter()
+            .any(|block| { block["render_payload"]["interactionStatus"] == "cancelled" }));
+        let late = handler
+            .respond_to_shell_approval("task", &response, true, None)
+            .unwrap();
+        assert_eq!(late["accepted"], false);
+        assert!(!marker.exists());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn protected_opencode_admits_an_owner_grant_with_an_explicit_cloud_model() {
+        let mut link = RuntimeTaskLink::new_pending_with_runtime(
+            "task".into(),
+            "/private/workspace".into(),
+            "OpenCode".into(),
+            "acp",
+        );
+        let origin = json!({
+            "type":"stand_in_task", "initiatedBy":"stand_in", "deviceId":"device",
+            "userId":7, "sourceTaskId":"parent",
+        });
+        let permissions = StandInTaskPermissions::default();
+        let revision = uuid::Uuid::new_v4();
+        link.runtime_handle = json!({
+            "origin": origin,
+            "providerInstanceId": protected::OPENCODE,
+            "executionRequest":{"user_id":7,"standInDelegation":{"userId":7,"sourceTaskId":"parent"}},
+            CLOUD_MODEL_KEY:{"name":"shared-model","type":"public","namespace":"default","resource_user_id":0}
+        });
+        crate::runtime_work::stand_in_task_permissions::save_task_permissions(
+            &mut link,
+            permissions,
+            revision,
+        );
+        let mut request = ExecutionRequest {
+            stand_in_task_permissions: Some(permissions),
+            extra: serde_json::Map::from_iter([("origin".into(), origin)]),
+            ..Default::default()
+        };
+        let accepted = protected_turn(&link, &request).expect("owner-scoped manual request");
+        assert_eq!(accepted.revision, revision);
+        assert_eq!(accepted.owner, 7);
+        assert_eq!(accepted.cloud_reference["name"], "shared-model");
+        request.extra.insert("standInAutomatic".into(), json!(true));
+        assert!(protected_turn(&link, &request).is_none());
+        let role = json!({"roles":["@primary","specialist"],"root":"root"});
+        link.runtime_handle["origin"]["roleDelegation"] = role.clone();
+        link.runtime_handle["executionRequest"]["standInDelegation"]["roleDelegation"] =
+            role.clone();
+        request.extra.get_mut("origin").unwrap()["roleDelegation"] = role.clone();
+        request.extra.insert(
+            "standInDelegation".into(),
+            json!({
+                "userId":7, "sourceTaskId":"parent", "roleDelegation":role
+            }),
+        );
+        assert!(protected_turn(&link, &request).is_some());
+        request.extra.get_mut("standInDelegation").unwrap()["sourceMessageId"] = json!("external");
+        assert!(protected_turn(&link, &request).is_none());
+        request.extra.get_mut("standInDelegation").unwrap()["sourceMessageId"] = Value::Null;
+        request.extra.get_mut("standInDelegation").unwrap()["sourceTaskId"] = json!("other");
+        assert!(protected_turn(&link, &request).is_none());
+        request.extra.remove("standInAutomatic");
+        link.runtime_handle["providerInstanceId"] = json!("other-acp");
+        assert!(protected_turn(&link, &request).is_none());
+    }
+
+    #[test]
+    fn acp_private_primary_acceptance_requires_trusted_owner_and_keeps_restrictions() {
+        let mut request = ExecutionRequest::default();
+        request.extra.insert(
+            "origin".into(),
+            json!({
+                "type": "stand_in_identity",
+                "initiatedBy": "stand_in_identity",
+                "askBeforeAct": true,
+                "userId": 7,
+            }),
+        );
+        assert!(validate_acp_execution_policy(&request, true, false).is_err());
+        request.stand_in_private_conversation = true;
+        assert!(validate_acp_execution_policy(&request, false, false).is_err());
+        assert!(validate_acp_execution_policy(&request, true, false).is_ok());
+        assert!(validate_acp_execution_policy(&request, true, true).is_err());
+
+        for (key, value) in [
+            ("source", json!({"source": "im"})),
+            ("standInSchedule", json!({"continuation": true})),
+            ("standInAutomatic", json!(true)),
+            ("standInDelegation", json!({"askBeforeAct": false})),
+            ("runtime_permission_profile", json!(":workspace")),
+            ("runtimePermissionProfile", json!(":read-only")),
+            ("enable_tools", json!(false)),
+        ] {
+            let mut restricted = request.clone();
+            restricted.extra.insert(key.into(), value);
+            assert!(
+                validate_acp_execution_policy(&restricted, true, false).is_err(),
+                "{key}"
+            );
+        }
+        for (key, value) in [
+            ("standInId", json!("specialist")),
+            ("conversationScope", json!("team:fixture")),
+            ("sourceProvider", json!("@wegent/dsh-connection-git/gitlab")),
+        ] {
+            let mut source = request.clone();
+            source.extra.get_mut("origin").unwrap()[key] = value;
+            assert!(
+                validate_acp_execution_policy(&source, true, false).is_err(),
+                "{key}"
+            );
+        }
+        request.stand_in_task_permissions = Some(StandInTaskPermissions {
+            permission_mode: StandInPermissionMode::ReadOnly,
+            ..Default::default()
+        });
+        assert!(validate_acp_execution_policy(&request, true, false).is_err());
+    }
+}

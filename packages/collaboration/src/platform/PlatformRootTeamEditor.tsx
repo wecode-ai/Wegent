@@ -102,6 +102,7 @@ export function RootTeamEditor({
           role: inputRole,
         }),
       removeMember: userId => api.workspaces!.removeMember(workspace.id, userId),
+      listTemplateEnvironments: () => api.workspaces!.listExecutionEnvironments(workspace.id),
       async loadTemplateAgents(group) {
         const agents = await api.workspaces!.listAgents(workspace.id, {
           forceRefresh: true,

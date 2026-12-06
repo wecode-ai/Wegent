@@ -514,17 +514,14 @@ async fn app_runtime_loads_full_codex_transcript_across_opaque_pages() {
 #[tokio::test]
 async fn app_runtime_persists_local_task_thread_mapping() {
     let _lock = env_lock().await;
-    let _home = EnvGuard::set(
-        "WEGENT_EXECUTOR_HOME",
-        &temp_path("wegent-app-runtime-store-home", "dir")
-            .display()
-            .to_string(),
-    );
+    let executor_home = temp_path("wegent-app-runtime-store-home", "dir");
+    let _home = EnvGuard::set("WEGENT_EXECUTOR_HOME", &executor_home.display().to_string());
     let codex_home = temp_path("wegent-app-runtime-store-codex-home", "dir");
     let _codex_home = EnvGuard::set("CODEX_HOME", &codex_home.display().to_string());
     fs::create_dir_all(&codex_home).unwrap();
+    let legacy_path = codex_home.join(".codex-global-state.json");
     fs::write(
-        codex_home.join(".codex-global-state.json"),
+        &legacy_path,
         serde_json::to_vec_pretty(&json!({
             "electron-saved-workspace-roots": ["/tmp/project"],
             "project-order": ["/tmp/project"],
@@ -534,6 +531,7 @@ async fn app_runtime_persists_local_task_thread_mapping() {
         .unwrap(),
     )
     .unwrap();
+    let legacy_state = fs::read(&legacy_path).unwrap();
     let (_sqlite_home_guard, sqlite_home) =
         set_temp_codex_sqlite_home("wegent-app-runtime-store-sqlite");
     write_default_codex_state_db_thread(&sqlite_home, false);
@@ -579,15 +577,16 @@ async fn app_runtime_persists_local_task_thread_mapping() {
         restored["workspaces"][0]["tasks"][0]["runtimeHandle"]["threadId"],
         "thread-1"
     );
-    let codex_state: Value = serde_json::from_str(
-        &fs::read_to_string(codex_home.join(".codex-global-state.json")).unwrap(),
+    let project_state: Value = serde_json::from_str(
+        &fs::read_to_string(executor_home.join("runtime-work/project-state.json")).unwrap(),
     )
     .unwrap();
     assert_eq!(
-        codex_state["thread-workspace-root-hints"]["thread-1"],
+        project_state["thread-workspace-root-hints"]["thread-1"],
         "/tmp/project"
     );
-    assert_eq!(codex_state["projectless-thread-ids"], json!([]));
+    assert_eq!(project_state["projectless-thread-ids"], json!([]));
+    assert_eq!(fs::read(&legacy_path).unwrap(), legacy_state);
 }
 
 #[tokio::test]

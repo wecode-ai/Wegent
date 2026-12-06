@@ -67,6 +67,7 @@ export type RuntimeTranscriptLoader = (
 export interface RuntimeTaskComposerCreateOptions {
   additionalContext?: RuntimeAdditionalContext
   attachments: Attachment[]
+  replaceConversation?: RuntimeTaskAddress
   initialGoal?: RuntimeGoalCreateInput
   executionModel: {
     modelId?: string

@@ -80,6 +80,7 @@ struct ModelReference {
 enum ModelRuntime {
     Codex,
     ClaudeCode,
+    Acp,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -110,22 +111,28 @@ impl DefinitionSettings {
     pub(super) fn valid(&self) -> bool {
         self.preferences().len() <= 256 * 1024
             && valid_model_selection(self.model.as_ref(), self.model_options.as_ref())
-            && [&self.review_model, &self.self_learning_model]
-                .into_iter()
-                .flatten()
-                .all(|selection| {
-                    valid_model_selection(
-                        selection.model.as_ref(),
-                        selection.model_options.as_ref(),
-                    ) && selection
-                        .model
-                        .as_ref()
-                        .is_none_or(|model| model.runtime == ModelRuntime::Codex)
-                })
+            && self
+                .review_model
+                .as_ref()
+                .is_none_or(|selection| selection.valid_background_model(false))
+            && self
+                .self_learning_model
+                .as_ref()
+                .is_none_or(|selection| selection.valid_background_model(true))
     }
 
     pub(super) fn preferences(&self) -> &str {
         self.preferences.as_deref().unwrap_or_default()
+    }
+}
+
+impl ModelSelection {
+    fn valid_background_model(&self, allow_cloud: bool) -> bool {
+        valid_model_selection(self.model.as_ref(), self.model_options.as_ref())
+            && self.model.as_ref().is_none_or(|model| {
+                model.runtime == ModelRuntime::Codex
+                    || (allow_cloud && matches!(model.source, Some(ModelSource::Cloud)))
+            })
     }
 }
 
@@ -152,6 +159,8 @@ impl ModelReference {
         };
         reference(&self.provider)
             && reference(&self.model_id)
+            && (self.runtime != ModelRuntime::Acp
+                || !matches!(self.source, Some(ModelSource::Cloud)))
             && self.cloud_model.is_some() == matches!(self.source, Some(ModelSource::Cloud))
             && self.cloud_model.as_ref().is_none_or(|model| {
                 reference(&model.name) && reference(&model.namespace) && model.resource_user_id >= 0

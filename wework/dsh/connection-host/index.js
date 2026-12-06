@@ -2,6 +2,7 @@ import { randomBytes } from 'node:crypto'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { createHostRegistrationPublisher } from './host-registration.js'
 import { handleConnectionRpc } from './rpc.js'
 import {
   createScopedPackages,
@@ -24,6 +25,7 @@ import { ConnectionDependencies } from '@wegent/dsh-plugin-runtime/connection-de
 export const name = 'wework-connection-host'
 export const inject = ['webServer', 'profileContext']
 export const BASE_PATH = '/wework/connections/v1/rpc'
+const HOST_HEARTBEAT_INTERVAL_MS = 5000
 
 export async function apply(ctx) {
   const configuredOwner = process.env.WEWORK_CONNECTION_OWNER_ID
@@ -34,13 +36,14 @@ export async function apply(ctx) {
   await client.start()
   const token = randomBytes(32).toString('hex')
   const dependencies = new ConnectionDependencies(
-    (method, params) =>
-      method === 'plugin/installed'
-        ? client.request('runtime.connections.dependencies.inventory', {
-            localOnly: params.localOnly,
-            sources: params.sources,
-          })
-        : client.request('runtime.codex.app_server.request', { method, params }),
+    async (_method, { references, localOnly, sources }) => {
+      await publishHost()
+      return client.request('runtime.connections.dependencies.inventory', {
+        references,
+        localOnly,
+        sources,
+      })
+    },
     satisfies
   )
   const runtime = createConnectionRuntime({
@@ -167,10 +170,16 @@ export async function apply(ctx) {
       }
     })
   }
-  const publishHost = async (poll = false, signal) => {
-    const port = ctx.webServer.port
-    if (port)
-      await client.request(
+  const publishHost = createHostRegistrationPublisher({
+    getState: () => ({
+      port: ctx.webServer.port,
+      revision: registry.revision,
+      // A newly negotiated transport must publish its own registration.
+      connection: client.description,
+    }),
+    freshnessMs: HOST_HEARTBEAT_INTERVAL_MS,
+    publish: (port, poll, signal) =>
+      client.request(
         'runtime.connections.host',
         {
           url: `http://127.0.0.1:${port}${BASE_PATH}`,
@@ -181,8 +190,8 @@ export async function apply(ctx) {
         undefined,
         undefined,
         { signal }
-      )
-  }
+      ),
+  })
   async function collect(providerId, input, signal) {
     if (!registry.entries.has(providerId)) {
       if (!account.has(providerId)) await refreshAccount(true)
@@ -432,11 +441,12 @@ export async function apply(ctx) {
             if (!entry)
               throw new ConnectionError('connection_unavailable', 'Connection is not active')
             return body.method === 'dependencyPlan'
-              ? dependencies.plan(entry.definition)
+              ? dependencies.plan(entry.definition, undefined, entry)
               : dependencies.installationPlan(
                   entry.definition,
                   body.input.aliases,
-                  body.input.catalog
+                  body.input.catalog,
+                  entry
                 )
           }
           if (body.method === 'initializeObservation')
@@ -478,7 +488,7 @@ export async function apply(ctx) {
       select: () => undefined,
     })
     runtime.events.subscribe(hostProvider, null, {
-      intervalMs: 5000,
+      intervalMs: HOST_HEARTBEAT_INTERVAL_MS,
       onResult: () => {},
       onError(error) {
         console.error('[wework-connections] host registration failed', {

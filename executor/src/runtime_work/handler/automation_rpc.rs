@@ -108,9 +108,8 @@ impl RuntimeWorkRpcHandler {
         }
         let updated = self
             .automation_store
-            .list_runs(Some(&automation_id))
-            .into_iter()
-            .find(|item| item.id == run_id);
+            .get_run(&run_id)
+            .filter(|item| item.automation_id == automation_id);
         Ok(json!({"run": updated}))
     }
 

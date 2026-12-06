@@ -44,9 +44,10 @@ impl RuntimeWorkRpcHandler {
         let mut discovered_local_task_ids = HashSet::new();
 
         let (threads, mut complete) = self.read_codex_catalog(archived, limit).await;
+        if self.store.refresh_catalog_visibility().is_err() {
+            return (Vec::new(), false);
+        }
         let stage_started_at = Instant::now();
-        let (owners, closed_threads) = self.store.catalog_threads();
-        let deleted = self.store.deleted_archived_ids();
         for thread in threads {
             let thread_started_at = Instant::now();
             let Some(thread_id) = thread["id"]
@@ -63,12 +64,14 @@ impl RuntimeWorkRpcHandler {
                 );
                 continue;
             };
-            if closed_threads.contains(thread_id) {
+            let Some(local_link) = self.store.loaded_public_catalog_thread(thread_id, project)
+            else {
+                continue;
+            };
+            let mut link = self.link_from_thread(&thread, local_link);
+            if !self.store.public_catalog_identity(&link.local_task_id) {
                 continue;
             }
-            let owner = owners.get(thread_id);
-            let local_link = owner.and_then(|id| self.store.read_loaded_task(id, project));
-            let mut link = self.link_from_thread(&thread, local_link);
             log_slow_runtime_collect_thread(archived, thread_id, thread_started_at, &thread, &link);
             if link.ephemeral
                 || (link.runtime_handle["origin"]["type"] == "stand_in_coordinator"
@@ -76,11 +79,11 @@ impl RuntimeWorkRpcHandler {
             {
                 continue;
             }
-            if deleted.contains(&link.local_task_id)
+            if self.store.has_loaded_tombstone(&link.local_task_id)
                 || link
                     .thread_id
-                    .as_ref()
-                    .is_some_and(|id| deleted.contains(id))
+                    .as_deref()
+                    .is_some_and(|id| self.store.has_loaded_tombstone(id))
             {
                 log_executor_event(
                     "runtime work codex link hidden by deleted marker",
@@ -123,7 +126,7 @@ impl RuntimeWorkRpcHandler {
             ],
         );
 
-        self.merge_local_task_links(
+        let local = self.merge_local_task_links(
             archived,
             matches_task,
             &mut links,
@@ -131,6 +134,9 @@ impl RuntimeWorkRpcHandler {
             started_at,
             project,
         );
+        if local.is_err() {
+            return (Vec::new(), false);
+        }
 
         (links, complete)
     }
@@ -150,7 +156,7 @@ impl RuntimeWorkRpcHandler {
             started_at,
             RuntimeTaskLink::list_summary,
         );
-        (links, summary_count)
+        (links, summary_count.unwrap_or_default())
     }
 
     fn merge_local_task_links(
@@ -161,31 +167,30 @@ impl RuntimeWorkRpcHandler {
         (discovered_thread_ids, discovered_local_task_ids): (&HashSet<String>, &HashSet<String>),
         started_at: Instant,
         project: fn(&RuntimeTaskLink) -> RuntimeTaskLink,
-    ) -> usize {
+    ) -> std::io::Result<usize> {
         let stage_started_at = Instant::now();
-        let deleted = self.store.deleted_archived_ids();
-        let summaries = self.store.list_filtered_task_values(
-            true,
+        let summaries = self.store.list_public_catalog_task_values(
             |link| {
                 (link.status == "archived") == archived
                     && !link.ephemeral
                     && (link.runtime_handle["origin"]["type"] != "stand_in_coordinator"
                         || link.interaction_status.is_some())
                     && matches_task(link)
-                    && !deleted.contains(&link.local_task_id)
-                    && !link
-                        .thread_id
-                        .as_ref()
-                        .is_some_and(|id| deleted.contains(id))
                     && !discovered_local_task_ids.contains(&link.local_task_id)
                     && !thread_already_listed(link, discovered_thread_ids)
             },
             project,
-        );
+        )?;
         let summary_count = summaries.len();
+        let queue_positions = self
+            .turn_scheduler
+            .lock()
+            .expect("runtime turn scheduler poisoned")
+            .queued_turns
+            .positions_for_tasks(summaries.iter().map(|link| link.local_task_id.as_str()));
         for mut link in summaries {
             let running = self.is_active_local_task(&link.local_task_id);
-            let queue_position = self.queued_local_task_position(&link.local_task_id);
+            let queue_position = queue_positions.get(&link.local_task_id).copied();
             apply_local_execution_state(&mut link, running, queue_position);
             link.list_order = Some(links.len());
             links.push(link);
@@ -197,7 +202,7 @@ impl RuntimeWorkRpcHandler {
             stage_started_at,
             &[("links", links.len().to_string())],
         );
-        summary_count
+        Ok(summary_count)
     }
 
     pub(in crate::runtime_work::handler) async fn read_codex_catalog(
@@ -205,13 +210,16 @@ impl RuntimeWorkRpcHandler {
         archived: bool,
         limit: Option<usize>,
     ) -> (Vec<Value>, bool) {
+        if !self.codex_app_server.binary_available().await {
+            return (Vec::new(), true);
+        }
         let started_at = Instant::now();
         let mut threads = Vec::new();
         let mut cursor = None;
         let mut pages = 0_usize;
+        let mut fetched = 0_usize;
         let mut complete = true;
         let mut seen_cursors = HashSet::new();
-        self.ensure_notification_router().await;
         loop {
             let params = codex_thread_list_params(archived, cursor.as_deref());
             let mut response = match self.codex_app_server.request("thread/list", params).await {
@@ -245,15 +253,26 @@ impl RuntimeWorkRpcHandler {
                 );
                 break;
             };
+            if pages == 0 {
+                self.ensure_notification_router().await;
+                if self.store.refresh_catalog_visibility().is_err() {
+                    return (Vec::new(), false);
+                }
+            }
             pages += 1;
-            threads.append(data);
+            fetched += data.len();
+            threads.extend(data.drain(..).filter(|thread| {
+                thread["id"]
+                    .as_str()
+                    .map(str::trim)
+                    .filter(|id| !id.is_empty())
+                    .is_none_or(|id| self.store.public_catalog_identity(id))
+            }));
             cursor = string_field(&response, "nextCursor");
             if cursor.is_none() {
                 break;
             }
-            if limit.is_some_and(|limit| threads.len() >= limit)
-                || !seen_cursors.insert(cursor.clone())
-            {
+            if limit.is_some_and(|limit| fetched >= limit) || !seen_cursors.insert(cursor.clone()) {
                 complete = false;
                 break;
             }

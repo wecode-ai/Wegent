@@ -1070,6 +1070,7 @@ async fn reply_to_work(
             return Err("The source now requires confirmation. Start a new confirmed execution before replying.".into());
         }
         crate::runtime_work::dingtalk::reply(
+            identity.user,
             source,
             message,
             work,

@@ -210,7 +210,9 @@ async fn cloud_command_protocol_keeps_actor_device_and_structured_error_boundari
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
     let server = tokio::spawn(async { axum::serve(listener, app).await.unwrap() });
-    let mut handler = RuntimeWorkRpcHandler::new("actual-host", "/bin/false");
+    let registered = Arc::new(Mutex::new(Some("app-record-42".to_owned())));
+    let mut handler = RuntimeWorkRpcHandler::new("actual-host", "/bin/false")
+        .with_backend_device_route(registered.clone());
     handler.backend_connection = Arc::new(Mutex::new(Some(ConnectionConfig {
         backend_url: url,
         auth_token: "fixture".into(),
@@ -228,7 +230,7 @@ async fn cloud_command_protocol_keeps_actor_device_and_structured_error_boundari
             .unwrap()["accepted"],
         true
     );
-    assert_eq!(submitted.lock().unwrap()[0]["deviceId"], "actual-host");
+    assert_eq!(submitted.lock().unwrap()[0]["deviceId"], "app-record-42");
     for (generation, code) in [("revoked", "permission_denied"), ("stale", "stale_context")] {
         let mut changed = payload.clone();
         changed["input"]["generation"] = json!(generation);
@@ -241,7 +243,7 @@ async fn cloud_command_protocol_keeps_actor_device_and_structured_error_boundari
             code
         );
     }
-    let mut other = payload;
+    let mut other = payload.clone();
     other["userId"] = json!(8);
     assert_eq!(
         handler
@@ -250,6 +252,15 @@ async fn cloud_command_protocol_keeps_actor_device_and_structured_error_boundari
             .unwrap_err()
             .code,
         "permission_denied"
+    );
+    *registered.lock().unwrap() = None;
+    assert_eq!(
+        handler
+            .dispatch_method("runtime.project_coordinator.command.dispatch", payload)
+            .await
+            .unwrap_err()
+            .code,
+        "cloud_unavailable"
     );
     assert_eq!(submitted.lock().unwrap().len(), 3);
     server.abort();

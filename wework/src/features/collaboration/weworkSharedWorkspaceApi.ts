@@ -782,6 +782,7 @@ export function createWeworkDeliverySharedWorkspaceApi(
             agent_id: filters?.agentId,
             status: filters?.status,
             include_terminal: filters?.includeTerminal,
+            loop_item_id: filters?.issueId,
           })
         ).items.map(mapCollaborationExecutionDto)
       },

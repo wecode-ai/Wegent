@@ -1,0 +1,564 @@
+// SPDX-FileCopyrightText: 2026 Weibo, Inc.
+//
+// SPDX-License-Identifier: Apache-2.0
+
+//! ACP v1 client for Executor-owned Harness processes.
+
+mod antigravity_login;
+mod models;
+mod prompt;
+
+pub use antigravity_login::AntigravityLogin;
+mod transport;
+
+use std::{collections::BTreeMap, fs::File, io, path::PathBuf, sync::Arc, time::Duration};
+
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use thiserror::Error;
+use tokio::{sync::mpsc, time::timeout};
+
+use models::{config_options, Models};
+pub use models::{SessionModel, SessionModelEffort, SessionModelFamily};
+use transport::Transport;
+
+const STARTUP_TIMEOUT: Duration = Duration::from_secs(35);
+
+/// Device-owned executable configuration. Environment overrides must come from trusted settings.
+pub struct Launch {
+    pub program: String,
+    pub args: Vec<String>,
+    pub cwd: PathBuf,
+    pub env: BTreeMap<String, String>,
+    antigravity: bool,
+    mcp_servers: Vec<ConfiguredMcpServer>,
+    read_only: Option<ReadOnlyProcess>,
+}
+
+struct ReadOnlyProcess {
+    private_state_root: PathBuf,
+    workspace_directory: Arc<File>,
+    profile: ReadOnlyProfile,
+}
+
+enum ReadOnlyProfile {
+    Generic(BTreeMap<String, String>),
+    OpenCode { executable: PathBuf },
+}
+
+impl Launch {
+    pub fn stdio(program: String, args: Vec<String>, cwd: PathBuf) -> Self {
+        Self {
+            program,
+            args,
+            cwd,
+            env: BTreeMap::new(),
+            antigravity: false,
+            mcp_servers: Vec::new(),
+            read_only: None,
+        }
+    }
+
+    /// Antigravity's ACP mode uses the installed CLI and its native sign-in.
+    pub fn antigravity(program: String, cwd: PathBuf) -> Self {
+        Self {
+            antigravity: true,
+            ..Self::stdio(program, vec!["acp".to_owned()], cwd)
+        }
+    }
+
+    pub fn is_antigravity(&self) -> bool {
+        self.antigravity
+    }
+
+    /// Require an OS read-only process with private writable state and a pinned workspace.
+    ///
+    /// The caller must select a trusted canonical executable and provide only the
+    /// environment values the provider needs in this mode. Ordinary launch
+    /// environment overrides are unavailable to the protected process.
+    pub fn protect_read_only(
+        &mut self,
+        private_state_root: PathBuf,
+        workspace_directory: Arc<File>,
+        trusted_env: BTreeMap<String, String>,
+    ) {
+        self.read_only = Some(ReadOnlyProcess {
+            private_state_root,
+            workspace_directory,
+            profile: ReadOnlyProfile::Generic(trusted_env),
+        });
+    }
+
+    /// Run the trusted OpenCode binary with an isolated host-owned configuration.
+    ///
+    /// Place the configuration in the private state's XDG configuration directory first.
+    pub fn protected_opencode(
+        program: PathBuf,
+        cwd: PathBuf,
+        private_state_root: PathBuf,
+        workspace_directory: Arc<File>,
+    ) -> io::Result<Self> {
+        let executable = program.canonicalize()?;
+        let mut launch = Self::stdio(String::new(), Vec::new(), cwd);
+        launch.read_only = Some(ReadOnlyProcess {
+            private_state_root,
+            workspace_directory,
+            profile: ReadOnlyProfile::OpenCode { executable },
+        });
+        Ok(launch)
+    }
+
+    pub fn add_mcp_server(&mut self, server: McpServer) {
+        self.mcp_servers.push(ConfiguredMcpServer::Managed(server));
+    }
+
+    pub fn add_http_mcp_server(
+        &mut self,
+        name: impl Into<String>,
+        url: String,
+        headers: BTreeMap<String, String>,
+    ) {
+        self.mcp_servers.push(ConfiguredMcpServer::Http {
+            name: name.into(),
+            url,
+            headers,
+        });
+    }
+
+    pub fn add_stdio_mcp_server(&mut self, name: impl Into<String>, server: StdioMcpServer) {
+        self.mcp_servers.push(ConfiguredMcpServer::Stdio {
+            name: name.into(),
+            server,
+        });
+    }
+}
+
+enum ConfiguredMcpServer {
+    Managed(McpServer),
+    Http {
+        name: String,
+        url: String,
+        headers: BTreeMap<String, String>,
+    },
+    Stdio {
+        name: String,
+        server: StdioMcpServer,
+    },
+}
+
+impl ConfiguredMcpServer {
+    fn descriptor(&self, http: bool, protected_opencode: bool) -> Result<Value, AcpError> {
+        match self {
+            Self::Managed(server) if http => Ok(http_mcp_descriptor(
+                server.name,
+                &server.url,
+                &server.headers,
+            )),
+            Self::Managed(server) if !protected_opencode => {
+                Ok(server.stdio.descriptor(server.name))
+            }
+            Self::Http { name, url, headers } if http => {
+                Ok(http_mcp_descriptor(name, url, headers))
+            }
+            Self::Stdio { name, server } if !protected_opencode => Ok(server.descriptor(name)),
+            Self::Stdio { .. } => Err(AcpError::InvalidResponse(
+                "protected OpenCode requires HTTP MCP transport",
+            )),
+            _ => Err(AcpError::InvalidResponse(
+                "the configured MCP server requires ACP HTTP support",
+            )),
+        }
+    }
+}
+
+fn http_mcp_descriptor(name: &str, url: &str, headers: &BTreeMap<String, String>) -> Value {
+    json!({
+        "type": "http", "name": name, "url": url,
+        "headers": named_values(headers),
+    })
+}
+
+pub struct McpServer {
+    pub name: &'static str,
+    pub url: String,
+    pub headers: BTreeMap<String, String>,
+    pub stdio: StdioMcpServer,
+}
+
+pub struct StdioMcpServer {
+    pub command: PathBuf,
+    pub args: Vec<String>,
+    pub env: BTreeMap<String, String>,
+}
+
+impl StdioMcpServer {
+    fn descriptor(&self, name: &str) -> Value {
+        json!({
+            "name": name, "command": self.command, "args": self.args,
+            "env": named_values(&self.env),
+        })
+    }
+}
+
+#[derive(Serialize)]
+struct NamedValue<'a> {
+    name: &'a str,
+    value: &'a str,
+}
+
+fn named_values(values: &BTreeMap<String, String>) -> Vec<NamedValue<'_>> {
+    values
+        .iter()
+        .map(|(name, value)| NamedValue { name, value })
+        .collect()
+}
+
+#[derive(Debug, Error)]
+pub enum AcpError {
+    #[error("Could not launch the ACP executable: {0}")]
+    Launch(io::Error),
+    #[error("ACP transport failed: {0}")]
+    Io(#[from] io::Error),
+    #[error("Invalid ACP JSON: {0}")]
+    Json(#[from] serde_json::Error),
+    #[error("ACP agent returned an invalid response: {0}")]
+    InvalidResponse(&'static str),
+    #[error("ACP agent rejected {method} (code {code})")]
+    Rpc { method: &'static str, code: i64 },
+    #[error("Timed out {0}")]
+    Timeout(&'static str),
+    #[error("Unsupported ACP protocol version")]
+    UnsupportedProtocol,
+    #[error("This ACP agent cannot restore an existing session")]
+    ResumeUnavailable,
+    #[error("The selected model was not advertised by the ACP session")]
+    ModelUnavailable,
+    #[error("The ACP connection is closed")]
+    Closed,
+}
+
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct PermissionOption {
+    pub option_id: String,
+    pub name: String,
+    pub kind: String,
+}
+
+#[derive(Debug)]
+pub enum Control {
+    Approve { request_id: u64, option_id: String },
+    Dismiss { request_id: u64 },
+    Cancel,
+}
+
+#[derive(Debug)]
+pub enum Event {
+    Update(Value),
+    Permission {
+        request_id: u64,
+        tool_call: Value,
+        options: Vec<PermissionOption>,
+    },
+    PermissionSettled {
+        request_id: u64,
+    },
+}
+
+#[derive(Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct PromptOutcome {
+    pub stop_reason: String,
+}
+
+pub struct AcpSession {
+    transport: Transport,
+    initialization: Value,
+    metadata: Value,
+    models: Models,
+    antigravity: bool,
+    session_id: String,
+    next_permission_id: u64,
+    ready: bool,
+}
+
+impl AcpSession {
+    pub async fn launch(
+        launch: &Launch,
+        resume_session_id: Option<&str>,
+    ) -> Result<Self, AcpError> {
+        let (mut transport, initialization) = initialize(launch).await?;
+        if launch
+            .read_only
+            .as_ref()
+            .is_some_and(|state| matches!(state.profile, ReadOnlyProfile::OpenCode { .. }))
+            && (initialization["agentInfo"]["name"] != "OpenCode"
+                || initialization["agentInfo"]["version"] != "1.18.16")
+        {
+            return Err(AcpError::InvalidResponse(
+                "protected execution requires the verified OpenCode 1.18.16 release",
+            ));
+        }
+        let capabilities = &initialization["agentCapabilities"];
+        let http = capabilities
+            .pointer("/mcpCapabilities/http")
+            .and_then(Value::as_bool)
+            == Some(true);
+        let protected_opencode = matches!(
+            launch
+                .read_only
+                .as_ref()
+                .map(|protection| &protection.profile),
+            Some(ReadOnlyProfile::OpenCode { .. })
+        );
+        let mcp_servers = launch
+            .mcp_servers
+            .iter()
+            .map(|server| server.descriptor(http, protected_opencode))
+            .collect::<Result<Vec<_>, _>>()?;
+        let cwd = launch
+            .cwd
+            .to_str()
+            .ok_or(AcpError::InvalidResponse("workspace path must be UTF-8"))?;
+        let mut params = json!({"cwd": cwd, "mcpServers": mcp_servers});
+        let method = if let Some(session_id) = resume_session_id {
+            params["sessionId"] = json!(session_id);
+            resume_method(capabilities).ok_or(AcpError::ResumeUnavailable)?
+        } else {
+            "session/new"
+        };
+        let mut updates = Value::Null;
+        let mut metadata = complete_request(&mut transport, method, params, |frame| {
+            remember_setup_update(&mut updates, frame);
+        })
+        .await?;
+        let session_id = resume_session_id
+            .or_else(|| metadata["sessionId"].as_str())
+            .filter(|value| !value.is_empty())
+            .ok_or(AcpError::InvalidResponse("missing session ID"))?
+            .to_owned();
+        apply_setup_updates(&mut metadata, updates, &session_id);
+        let models = Models::from_metadata(&metadata, launch.antigravity);
+        Ok(Self {
+            transport,
+            initialization,
+            metadata,
+            models,
+            antigravity: launch.antigravity,
+            session_id,
+            next_permission_id: 0,
+            ready: true,
+        })
+    }
+
+    pub fn session_id(&self) -> &str {
+        &self.session_id
+    }
+
+    pub fn initialization(&self) -> &Value {
+        &self.initialization
+    }
+
+    pub fn agent_capabilities(&self) -> &Value {
+        &self.initialization["agentCapabilities"]
+    }
+
+    pub fn can_resume(&self) -> bool {
+        resume_method(self.agent_capabilities()).is_some()
+    }
+
+    pub fn models(&self) -> &[SessionModel] {
+        self.models.entries()
+    }
+
+    /// Native IDs that existing sessions can still select outside the model catalog.
+    pub fn compatible_model_ids(&self) -> impl Iterator<Item = &str> {
+        self.models.compatible_model_ids()
+    }
+
+    pub fn session_metadata(&self) -> &Value {
+        &self.metadata
+    }
+
+    pub async fn select_model(&mut self, model_id: &str) -> Result<(), AcpError> {
+        if !self.ready {
+            return Err(AcpError::Closed);
+        }
+        let Some((method, mut params)) = self.models.select(model_id)? else {
+            return Ok(());
+        };
+        params["sessionId"] = json!(self.session_id);
+        let result = complete_request(&mut self.transport, method, params, |_| {}).await;
+        match result {
+            Ok(response) => {
+                if method == "session/set_config_option" {
+                    if let Some(options) = config_options(&response) {
+                        self.refresh_config_options(options.clone());
+                    } else {
+                        self.models.set_current(model_id);
+                    }
+                } else {
+                    self.metadata["models"]["currentModelId"] = json!(model_id);
+                    self.models.set_current(model_id);
+                }
+                Ok(())
+            }
+            Err(error) => {
+                self.close();
+                Err(error)
+            }
+        }
+    }
+
+    pub async fn prompt(
+        &mut self,
+        content: Vec<Value>,
+        controls: mpsc::Receiver<Control>,
+        emit: impl FnMut(Event),
+    ) -> Result<PromptOutcome, AcpError> {
+        if !self.ready {
+            return Err(AcpError::Closed);
+        }
+        self.ready = false;
+        let result = prompt::run(self, content, controls, emit).await;
+        if result.is_ok() {
+            self.ready = true;
+        } else {
+            self.close();
+        }
+        result
+    }
+
+    pub fn close(&mut self) {
+        self.ready = false;
+        self.transport.close();
+    }
+
+    fn refresh_config_options(&mut self, options: Value) {
+        if let Some(metadata) = self.metadata.as_object_mut() {
+            metadata.remove("config_options");
+        }
+        self.metadata["configOptions"] = options;
+        self.models = Models::from_metadata(&self.metadata, self.antigravity);
+    }
+}
+
+fn resume_method(capabilities: &Value) -> Option<&'static str> {
+    if capabilities["sessionCapabilities"]["resume"].is_object() {
+        Some("session/resume")
+    } else if capabilities["loadSession"] == true {
+        Some("session/load")
+    } else {
+        None
+    }
+}
+
+/// Initialize the device executable without creating a session.
+pub async fn probe(launch: &Launch) -> Result<Value, AcpError> {
+    let (_, initialization) = initialize(launch).await?;
+    Ok(initialization)
+}
+
+async fn initialize(launch: &Launch) -> Result<(Transport, Value), AcpError> {
+    if !launch.cwd.is_absolute() {
+        return Err(AcpError::InvalidResponse("workspace path must be absolute"));
+    }
+    let mut transport = Transport::spawn(launch)?;
+    let result = complete_request(
+        &mut transport,
+        "initialize",
+        json!({
+            "protocolVersion":1,
+            "clientInfo":{"name":"wework","title":"Wework","version":env!("CARGO_PKG_VERSION")},
+            "clientCapabilities":{"fs":{"readTextFile":false,"writeTextFile":false},"terminal":false}
+        }),
+        |_| {},
+    )
+    .await?;
+    if result["protocolVersion"].as_u64() != Some(1) {
+        return Err(AcpError::UnsupportedProtocol);
+    }
+    Ok((transport, result))
+}
+
+async fn complete_request(
+    transport: &mut Transport,
+    method: &'static str,
+    params: Value,
+    mut on_update: impl FnMut(Value),
+) -> Result<Value, AcpError> {
+    let id = transport.request(method, params).await?;
+    timeout(STARTUP_TIMEOUT, async {
+        loop {
+            let mut frame = transport.read().await?;
+            match frame["method"].as_str() {
+                Some("session/update") if !frame_is_request(&frame) => {
+                    on_update(frame["params"].take())
+                }
+                Some(_) if frame_is_request(&frame) => {
+                    transport.reject(frame["id"].take(), -32601).await?
+                }
+                None if frame["id"].as_u64() == Some(id) => return response(method, frame),
+                _ => {}
+            }
+        }
+    })
+    .await
+    .map_err(|_| AcpError::Timeout(method))?
+}
+
+fn frame_is_request(frame: &Value) -> bool {
+    frame["id"].is_number() || frame["id"].is_string()
+}
+
+fn response(method: &'static str, mut frame: Value) -> Result<Value, AcpError> {
+    if let Some(code) = frame["error"]["code"].as_i64() {
+        return Err(AcpError::Rpc { method, code });
+    }
+    frame
+        .as_object_mut()
+        .and_then(|frame| frame.remove("result"))
+        .ok_or(AcpError::InvalidResponse("missing result"))
+}
+
+fn remember_setup_update(updates: &mut Value, mut params: Value) {
+    let Some(session_id) = params["sessionId"].as_str().map(str::to_owned) else {
+        return;
+    };
+    if !updates.is_null() && updates["sessionId"] != session_id {
+        return;
+    }
+    match params["update"]["sessionUpdate"].as_str() {
+        Some("config_option_update") => {
+            updates["sessionId"] = json!(session_id);
+            if let Some(options) = config_options(&params["update"]) {
+                updates["configOptions"] = options.clone();
+            }
+        }
+        Some("available_commands_update") => {
+            updates["sessionId"] = json!(session_id);
+            updates["availableCommands"] = params["update"]["availableCommands"].take();
+        }
+        _ => {}
+    }
+}
+
+fn apply_setup_updates(metadata: &mut Value, mut updates: Value, session_id: &str) {
+    if updates["sessionId"] != session_id {
+        return;
+    }
+    for key in ["configOptions", "availableCommands"] {
+        let missing = if key == "configOptions" {
+            config_options(metadata)
+                .is_none_or(|options| options.as_array().is_some_and(Vec::is_empty))
+        } else {
+            metadata[key].is_null()
+        };
+        if !updates[key].is_null() && missing {
+            metadata[key] = updates[key].take();
+        }
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests;

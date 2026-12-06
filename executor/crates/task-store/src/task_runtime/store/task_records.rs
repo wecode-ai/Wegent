@@ -357,12 +357,10 @@ impl LocalTaskStore {
                 group.get("name").and_then(Value::as_str),
             );
         } else if let Some(agent) = assigned_agent.as_ref() {
-            record_assignment_change(
+            super::collaboration::record_agent_assignment(
                 &mut metadata,
                 project.created_by_user_id,
-                Some("agent"),
-                Some(&agent.id),
-                agent.title.as_deref().or(agent.name.as_deref()),
+                agent,
             );
         } else if let Some(user_id) = input.assignee_user_id {
             let user_id = user_id.to_string();
@@ -699,12 +697,10 @@ impl LocalTaskStore {
                 let agent = selected_agent
                     .as_ref()
                     .expect("selected agent was validated");
-                record_assignment_change(
+                super::collaboration::record_agent_assignment(
                     &mut metadata,
                     current.created_by_user_id,
-                    Some("agent"),
-                    Some(&agent.id),
-                    agent.title.as_deref().or(agent.name.as_deref()),
+                    agent,
                 );
             } else {
                 record_assignment_change(

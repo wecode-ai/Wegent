@@ -46,8 +46,12 @@ export function PluginPickerMenu(props: {
       onListLocalApps={catalog.listApps ?? props.onListLocalApps}
       sortApps={sortComposerPluginsByUsage}
       resolveAppLogo={resolveAppLogo}
+      emptyLabel={
+        catalog.nativeCommandsStore ? t('workbench.composer_no_runtime_plugins') : undefined
+      }
       onOpenMarketplace={
-        openPluginCenterAction ? () => executeDshAction(openPluginCenterAction) : undefined
+        catalog.openMarketplace ??
+        (openPluginCenterAction ? () => executeDshAction(openPluginCenterAction) : undefined)
       }
       onSelect={app => {
         const reference = appReference(app)

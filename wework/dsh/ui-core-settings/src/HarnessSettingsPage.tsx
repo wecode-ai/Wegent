@@ -22,6 +22,7 @@ import { Textarea as ControlTextarea } from '@wegent/collaboration/controls/Text
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
 import { ChevronDown, FolderOpen, RotateCcw, SquareTerminal } from 'lucide-react'
 import { useCallback, useMemo, useState, useSyncExternalStore } from 'react'
+import { ConversationProvidersSettings } from './ConversationProvidersSettings'
 import { createHarnessSettingsEditor } from './harnessSettingsEditor'
 import {
   SettingsGroup,
@@ -114,11 +115,20 @@ export function HarnessSettingsPage() {
         }
         description={t(
           'workbench.harness_settings_description',
-          '配置 Wework 中可直接启动的本地编码工具。默认使用工具自己的模型配置；也可以显式选择 Wework 模型，通过本地 Messages 路由使用代理与云端模型能力。'
+          '配置本机的会话执行工具和终端编码工具。'
         )}
       />
 
+      <ConversationProvidersSettings />
       <div className="space-y-3">
+        <div className="space-y-1">
+          <h2 className="text-sm font-medium text-text-primary">
+            {t('workbench.terminal_harnesses_heading')}
+          </h2>
+          <p className="text-sm text-text-secondary">
+            {t('workbench.terminal_harnesses_description')}
+          </p>
+        </div>
         {LOCAL_HARNESS_IDS.map(id => {
           const draft = drafts[id]
           const descriptor = descriptors.find(item => item.id === id)

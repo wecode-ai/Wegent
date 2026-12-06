@@ -11,6 +11,7 @@ export function ModelSelectorDesktopSources({
   translate: t,
   local,
   cloud,
+  native,
   custom,
   isVisible,
   renderOptions,
@@ -19,6 +20,7 @@ export function ModelSelectorDesktopSources({
   translate: CollaborationTranslate
   local: ModelGroups
   cloud: ModelGroups
+  native: ModelGroups
   custom: ModelGroups
   isVisible?: (model: UnifiedModel) => boolean
   renderOptions: RenderOptions
@@ -34,6 +36,11 @@ export function ModelSelectorDesktopSources({
       id: 'cloud',
       label: t('workbench.model_source_cloud', '云端模型'),
       groups: cloud,
+    },
+    {
+      id: 'native-harnesses',
+      label: t('workbench.model_source_native_harnesses', '本机会话工具'),
+      groups: native,
     },
     {
       id: 'custom',

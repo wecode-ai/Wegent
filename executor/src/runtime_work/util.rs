@@ -9,7 +9,7 @@ use std::{
 
 use serde_json::{json, Value};
 
-use crate::protocol::ExecutionRequest;
+use crate::protocol::{ExecutionRequest, StandInCommandApproval, StandInPermissionMode};
 
 pub(crate) fn is_codex_runtime(runtime: &str) -> bool {
     runtime.eq_ignore_ascii_case("codex")
@@ -509,6 +509,63 @@ pub(crate) fn external_work_kind_from_origin(
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ExternalWorkPolicy {
+    pub(crate) workspace: StandInPermissionMode,
+    // None preserves the workspace profile's native network setting.
+    pub(crate) network: Option<bool>,
+    pub(crate) review: StandInCommandApproval,
+}
+
+pub(crate) fn external_work_policy(request: &ExecutionRequest) -> Option<ExternalWorkPolicy> {
+    use StandInCommandApproval::{Ai, Manual};
+    use StandInPermissionMode::{FullAccess, ReadOnly, WorkspaceWrite};
+
+    external_work_kind(request)?;
+    if let Some(permissions) = request.stand_in_task_permissions {
+        return Some(ExternalWorkPolicy {
+            workspace: permissions.permission_mode,
+            network: (permissions.permission_mode == ReadOnly).then_some(true),
+            review: if permissions.permission_mode == FullAccess
+                && permissions.command_approval == Some(Ai)
+            {
+                Ai
+            } else {
+                Manual
+            },
+        });
+    }
+
+    let confirmation = stand_in_requires_confirmation(request);
+    let (workspace, network) = if external_work_git_source(request) {
+        (WorkspaceWrite, Some(false))
+    } else if confirmation {
+        (ReadOnly, Some(true))
+    } else if calendar_allows_full_access(request) {
+        (FullAccess, None)
+    } else {
+        (WorkspaceWrite, Some(true))
+    };
+    Some(ExternalWorkPolicy {
+        workspace,
+        network,
+        review: if confirmation { Manual } else { Ai },
+    })
+}
+
+pub(crate) fn external_work_git_source(request: &ExecutionRequest) -> bool {
+    request
+        .extra
+        .get("origin")
+        .and_then(|origin| origin["sourceProvider"].as_str())
+        .is_some_and(|id| {
+            matches!(
+                id,
+                "@wegent/dsh-connection-git/github" | "@wegent/dsh-connection-git/gitlab"
+            )
+        })
+}
+
 fn scheduled_continuation(request: &ExecutionRequest) -> Option<&Value> {
     request
         .extra
@@ -522,7 +579,7 @@ fn uses_calendar_connection_policy(origin: &Value) -> bool {
         && origin["memoryReview"] != true
 }
 
-pub(crate) fn calendar_allows_full_access(request: &ExecutionRequest) -> bool {
+fn calendar_allows_full_access(request: &ExecutionRequest) -> bool {
     let Some(schedule) = request.extra.get("standInSchedule") else {
         return false;
     };
@@ -546,17 +603,7 @@ pub(super) fn private_stand_in_chat(origin: &Value) -> bool {
 }
 
 pub(crate) fn stand_in_requires_confirmation(request: &ExecutionRequest) -> bool {
-    if request
-        .extra
-        .get("origin")
-        .and_then(|o| o["sourceProvider"].as_str())
-        .is_some_and(|id| {
-            matches!(
-                id,
-                "@wegent/dsh-connection-git/github" | "@wegent/dsh-connection-git/gitlab"
-            )
-        })
-    {
+    if external_work_git_source(request) {
         return true;
     }
     if request
@@ -1362,6 +1409,71 @@ mod tests {
         request.extra.insert("origin".into(), current.clone());
         restore_origin(&mut request, &old);
         assert_eq!(request.extra["origin"], current);
+    }
+
+    #[test]
+    fn external_work_policy_preserves_workspace_and_reviewer_on_delegation() {
+        use crate::protocol::StandInTaskPermissions;
+        use StandInCommandApproval::{Ai, Automatic, Manual};
+        use StandInPermissionMode::{FullAccess, ReadOnly, WorkspaceWrite};
+
+        let mut request = ExecutionRequest::default();
+        assert_eq!(external_work_policy(&request), None);
+        request
+            .extra
+            .insert("standInDelegation".into(), json!({"askBeforeAct": true}));
+        assert_eq!(
+            external_work_policy(&request),
+            Some(ExternalWorkPolicy {
+                workspace: ReadOnly,
+                network: Some(true),
+                review: Manual
+            }),
+        );
+        request
+            .extra
+            .insert("standInDelegation".into(), json!({"askBeforeAct":false}));
+        assert_eq!(
+            external_work_policy(&request),
+            Some(ExternalWorkPolicy {
+                workspace: WorkspaceWrite,
+                network: Some(true),
+                review: Ai
+            }),
+        );
+
+        request.extra.insert(
+            "origin".into(),
+            json!({"sourceProvider":"@wegent/dsh-connection-git/github"}),
+        );
+        assert_eq!(
+            external_work_policy(&request),
+            Some(ExternalWorkPolicy {
+                workspace: WorkspaceWrite,
+                network: Some(false),
+                review: Manual
+            }),
+        );
+
+        for (workspace, approval, network, review) in [
+            (ReadOnly, Ai, Some(true), Manual),
+            (WorkspaceWrite, Ai, None, Manual),
+            (FullAccess, Ai, None, Ai),
+            (FullAccess, Automatic, None, Manual),
+        ] {
+            request.stand_in_task_permissions = Some(StandInTaskPermissions {
+                permission_mode: workspace,
+                command_approval: Some(approval),
+            });
+            assert_eq!(
+                external_work_policy(&request),
+                Some(ExternalWorkPolicy {
+                    workspace,
+                    network,
+                    review
+                }),
+            );
+        }
     }
 
     #[test]

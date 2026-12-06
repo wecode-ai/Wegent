@@ -165,7 +165,7 @@ impl RuntimeWorkRpcHandler {
         task: &str,
         thread: &str,
         request: &mut ExecutionRequest,
-    ) {
+    ) -> bool {
         let change_requests = self
             .store
             .read_task(task, |link| {
@@ -200,25 +200,34 @@ impl RuntimeWorkRpcHandler {
                         })
                     })
                     .collect::<Vec<_>>();
-                Ok(json!(subscriptions).to_string())
+                Ok(subscriptions)
             })
         })
         .await;
         let unavailable = "Waiting subscription state is unavailable. Query list_connection_event_subscriptions if needed.";
-        let value = match snapshot {
-            Ok(Ok(value)) => value.replace('<', "\\u003c").replace('>', "\\u003e"),
+        let (value, has_waiting_context) = match snapshot {
+            Ok(Ok(subscriptions)) => (
+                json!(subscriptions)
+                    .to_string()
+                    .replace('<', "\\u003c")
+                    .replace('>', "\\u003e"),
+                !subscriptions.is_empty(),
+            ),
             Ok(Err(error)) => {
                 log_executor_event(
                     "runtime waiting subscription snapshot unavailable",
                     &[("code", error.code)],
                 );
-                unavailable.to_owned()
+                (unavailable.to_owned(), true)
             }
             Err(_) => {
                 log_executor_event("runtime waiting subscription worker failed", &[]);
-                unavailable.to_owned()
+                (unavailable.to_owned(), true)
             }
         };
+        let has_change_requests = change_requests
+            .as_ref()
+            .is_some_and(|urls| !urls.is_empty());
         let key = if request.extra.contains_key("additionalContext")
             || !request.extra.contains_key("additional_context")
         {
@@ -251,6 +260,7 @@ impl RuntimeWorkRpcHandler {
                 );
             }
         }
+        has_waiting_context || has_change_requests
     }
 
     pub(in crate::runtime_work::handler) fn validate_resource_event_keys(

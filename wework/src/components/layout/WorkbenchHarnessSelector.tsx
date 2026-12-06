@@ -1,88 +1,79 @@
-import { Bot, SquareTerminal } from 'lucide-react'
+import { Bot, ChevronDown } from 'lucide-react'
 import { ActionMenu } from '@/components/common/ActionMenu'
-import { ExperimentalBadge } from '@/features/experimental-features/ExperimentalBadge'
 import { useTranslation } from '@/hooks/useTranslation'
-import { localHarnessLabel, type LocalHarnessId } from '@/lib/local-harness'
-import type { LocalHarnessDescriptor } from '@/lib/local-terminal'
+import type { ConversationExecutionTool } from '@/features/workbench/runtimeModelSelection'
 
 interface WorkbenchHarnessSelectorProps {
-  runtime: 'codex' | LocalHarnessId
-  harnesses: LocalHarnessDescriptor[]
-  enabledHarnesses: LocalHarnessId[]
-  loading: boolean
-  detectionFailed: boolean
-  onRuntimeChange: (runtime: 'codex' | LocalHarnessId) => void
+  conversationToolLabel?: string
+  conversationTools: ConversationExecutionTool[]
+  selectedToolId?: string
+  canUseNativeClaude?: boolean
+  disallowEmptySelection?: boolean
+  onConversationToolChange(tool: ConversationExecutionTool): void
+  onOpenChange?(open: boolean): void
 }
 
 export function WorkbenchHarnessSelector({
-  runtime,
-  harnesses,
-  enabledHarnesses,
-  loading,
-  detectionFailed,
-  onRuntimeChange,
+  conversationToolLabel,
+  conversationTools,
+  selectedToolId,
+  canUseNativeClaude = false,
+  disallowEmptySelection = false,
+  onConversationToolChange,
+  onOpenChange,
 }: WorkbenchHarnessSelectorProps) {
   const { t } = useTranslation('common')
-  const selectedLabel = runtime === 'codex' ? 'Codex' : localHarnessLabel(runtime)
-  const conversationRuntime = runtime === 'codex' || runtime === 'claude_code'
+  const selectionLabel = t('workbench.harness_selector', '选择执行工具')
+  const tools = disallowEmptySelection
+    ? conversationTools
+    : conversationTools.filter(
+        tool => tool.preferredModel || (tool.id === 'claude_code' && canUseNativeClaude)
+      )
+  const labels = new Map<string, number>()
+  for (const tool of tools) labels.set(tool.label, (labels.get(tool.label) ?? 0) + 1)
 
   return (
     <ActionMenu
-      ariaLabel={t('workbench.harness_selector', '选择编码工具')}
+      ariaLabel={selectionLabel}
       testId="workbench-harness-selector"
-      icon={conversationRuntime ? Bot : SquareTerminal}
+      icon={Bot}
       triggerLabel={
-        <span className="flex min-w-0 items-center gap-1.5">
-          <span className="max-w-40 truncate">{selectedLabel}</span>
-          {runtime !== 'codex' && (
-            <ExperimentalBadge testId="workbench-harness-experimental-badge" />
-          )}
-        </span>
+        <>
+          <span className="max-w-40 truncate">{conversationToolLabel ?? selectionLabel}</span>
+          <ChevronDown className="size-4 shrink-0 text-text-secondary" aria-hidden="true" />
+        </>
       }
       placement="bottom-end"
+      onOpenChange={onOpenChange}
       density="compact"
-      triggerClassName="flex items-center gap-1.5 rounded-lg px-2 text-sm text-text-secondary hover:bg-background/70 hover:text-text-primary focus-visible:outline-none keyboard:focus-visible:ring-2 keyboard:focus-visible:ring-primary/30"
-      items={[
-        {
-          label: 'Codex',
-          icon: Bot,
-          testId: 'workbench-harness-option-codex',
-          onSelect: () => onRuntimeChange('codex'),
-        },
-        ...enabledHarnesses.map(harnessId => {
-          const label = localHarnessLabel(harnessId)
-          const installed = harnesses.some(harness => harness.id === harnessId && harness.installed)
-          return {
-            label: (
-              <>
-                <span className="min-w-0 flex-1 truncate">
-                  {loading
-                    ? t('workbench.harness_detecting', {
-                        name: label,
-                        defaultValue: `正在检测 ${label}`,
-                      })
-                    : detectionFailed
-                      ? t('workbench.harness_detection_failed', {
-                          name: label,
-                          defaultValue: `${label}（检测失败）`,
-                        })
-                      : installed
-                        ? label
-                        : t('workbench.harness_unavailable', {
-                            name: label,
-                            defaultValue: `${label}（未安装）`,
-                          })}
-                </span>
-                <ExperimentalBadge testId={`workbench-harness-option-${harnessId}-badge`} />
-              </>
-            ),
-            icon: harnessId === 'claude_code' ? Bot : SquareTerminal,
-            testId: `workbench-harness-option-${harnessId}`,
-            disabled: loading || detectionFailed || !installed,
-            onSelect: () => onRuntimeChange(harnessId),
-          }
-        }),
-      ]}
+      triggerClassName="flex items-center gap-1.5 rounded-lg px-2 text-sm text-text-primary hover:bg-background/70 focus-visible:outline-none keyboard:focus-visible:ring-2 keyboard:focus-visible:ring-primary/30"
+      items={
+        tools.length
+          ? tools.map(tool => ({
+              label: tool.label,
+              description:
+                (labels.get(tool.label) ?? 0) > 1
+                  ? tool.id.replace(/^acp:/, '')
+                  : disallowEmptySelection && !tool.preferredModel
+                    ? t('workbench.conversation_tool_no_models')
+                    : undefined,
+              checked: selectedToolId === tool.id,
+              disabled: disallowEmptySelection && !tool.preferredModel,
+              icon: Bot,
+              testId:
+                tool.id === 'codex' || tool.id === 'claude_code'
+                  ? `workbench-harness-option-${tool.id}`
+                  : `workbench-conversation-tool-${tool.id}`,
+              onSelect: () => onConversationToolChange(tool),
+            }))
+          : [
+              {
+                label: t('workbench.conversation_tools_empty'),
+                disabled: true,
+                testId: 'workbench-conversation-tools-empty',
+              },
+            ]
+      }
     />
   )
 }

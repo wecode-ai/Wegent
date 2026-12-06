@@ -96,10 +96,16 @@ pub(super) fn replayed_command<'a>(
 impl RuntimeCommand {
     pub(super) fn require_confirmed_delivery(&self) -> Result<(), AppIpcError> {
         if self.is_owner_abandoned() {
-            return Err(AppIpcError::new("command_abandoned", "The owner abandoned this unconfirmed command. Its outcome remains unknown and the original command cannot be replayed."));
+            return Err(AppIpcError::new(
+                "command_abandoned",
+                "The owner abandoned this unconfirmed command. Its outcome remains unknown and the original command cannot be replayed.",
+            ));
         }
         if self.state == CommandState::RecoveryRequired {
-            return Err(AppIpcError::new("command_recovery_required", "The command was accepted before the Runtime stopped, but native execution cannot be confirmed. Review the original task before retrying; it will not be resent automatically."));
+            return Err(AppIpcError::new(
+                "command_recovery_required",
+                "The command was accepted before the Runtime stopped, but native execution cannot be confirmed. Review the original task before retrying; it will not be resent automatically.",
+            ));
         }
         Ok(())
     }
@@ -746,7 +752,7 @@ impl RuntimeWorkRpcHandler {
                                 *recorded != 0 && *recorded != generation
                             }) =>
                         {
-                            return
+                            return;
                         }
                         Some(command)
                             if matches!(
@@ -789,7 +795,10 @@ impl RuntimeWorkRpcHandler {
             .lock()
             .expect("command journal poisoned");
         for command in commands.values_mut() {
-            if command.state != CommandState::RecoveryRequired || command.is_owner_abandoned() {
+            if command.state != CommandState::RecoveryRequired
+                || command.is_owner_abandoned()
+                || !is_codex_runtime(&command.turn.runtime)
+            {
                 continue;
             }
             let link = self.local_task_link(&command.turn.local_task_id);
@@ -846,6 +855,10 @@ impl RuntimeWorkRpcHandler {
         }) else {
             return Ok(());
         };
+        if !is_codex_runtime(&command.turn.runtime) {
+            self.reconcile_shell_command(&command.turn).await?;
+            return Ok(());
+        }
         let Some((_, thread, turn)) = command.native.as_ref() else {
             if self.local_task_link(task).is_some_and(|link| {
                 link.runtime_handle["executionRequest"]["runtime_command_id"] == command.id
@@ -905,6 +918,135 @@ impl RuntimeWorkRpcHandler {
             return Ok(());
         }
         let _operation = self.turn_queue_operation.lock().await;
+        self.persist_reconciled_command(&command, outcome).await
+    }
+
+    pub(super) fn reconcile_shell_command<'a>(
+        &'a self,
+        turn: &'a SpawnTurnRequest,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<bool, AppIpcError>> + Send + 'a>>
+    {
+        // Recovered pipeline progress can schedule the next handoff through this same path.
+        Box::pin(async move {
+            if !(turn.runtime == "acp" || is_claude_runtime(&turn.runtime)) {
+                return Ok(false);
+            }
+            let Some(incoming) = RuntimeCommand::from_turn(turn, CommandState::Queued)? else {
+                return Ok(false);
+            };
+            let _operation = self.turn_queue_operation.lock().await;
+            let Some(command) = self
+                .command_journal
+                .lock()
+                .expect("command journal poisoned")
+                .get(&incoming.key())
+                .cloned()
+            else {
+                return Ok(false);
+            };
+            command.validate_replay(&incoming)?;
+            if command.is_owner_abandoned()
+                || !matches!(
+                    command.state,
+                    CommandState::RecoveryRequired
+                        | CommandState::Settled
+                        | CommandState::Failed
+                        | CommandState::Cancelled
+                )
+            {
+                return Ok(false);
+            }
+            let task = &turn.local_task_id;
+            let request = &turn.request;
+            let Some(outcome) = self
+                .store
+                .portable_turn(task, &request.subtask_id)
+                .ok()
+                .flatten()
+                .as_ref()
+                .and_then(shell_terminal_outcome)
+            else {
+                return Ok(false);
+            };
+            if let Some(settlement) =
+                super::turn_settlement::TurnSettlement::from_outcome(Ok(&outcome))
+            {
+                self.reconcile_shell_task(task, request, &outcome, settlement)?;
+            }
+            self.persist_reconciled_command(&command, CommandState::from_execution(&outcome))
+                .await?;
+            Ok(true)
+        })
+    }
+
+    fn reconcile_shell_task(
+        &self,
+        task: &str,
+        request: &ExecutionRequest,
+        outcome: &ExecutionOutcome,
+        settlement: super::turn_settlement::TurnSettlement,
+    ) -> Result<(), AppIpcError> {
+        use super::personal_pipeline::{current_pipeline_stage, is_pipeline_turn};
+        if self.is_active_local_task(task) {
+            return Ok(());
+        }
+        let pipeline = is_pipeline_turn(request);
+        let owns_stage = pipeline
+            && self
+                .store
+                .read_task(task, |link| current_pipeline_stage(link, request))
+                == Some(true);
+        if owns_stage && self.settle_personal_pipeline(task, request, outcome) {
+            return Ok(());
+        }
+
+        let command_id = request.extra.get("runtime_command_id");
+        let mut settled = false;
+        let updated = self.store.settle_task(
+            task,
+            |link| {
+                let saved = &link.runtime_handle["executionRequest"];
+                // The task may already have advanced to another command or been closed by the owner.
+                settled = !matches!(
+                    link.status.as_str(),
+                    "done" | "failed" | "archived" | "cancelled"
+                ) && (if pipeline {
+                    super::personal_pipeline::finished_pipeline_stage(link, request)
+                } else {
+                    command_id.is_some() && saved.get("runtime_command_id") == command_id
+                });
+                if !settled {
+                    return (false, None);
+                }
+                super::execution_control::apply_shell_terminal_state(link, settlement.status);
+                (
+                    false,
+                    super::stand_in_task_results::stage_stand_in_completion_outbox(
+                        link,
+                        settlement.status,
+                    ),
+                )
+            },
+            || (),
+        );
+        if settled {
+            if updated.is_none() {
+                return Err(AppIpcError::new(
+                    "command_recovery_unavailable",
+                    "Could not save the recovered task result",
+                ));
+            }
+            self.project_persisted_task_status_now(task);
+            settlement.deliver(self, task, request);
+        }
+        Ok(())
+    }
+
+    async fn persist_reconciled_command(
+        &self,
+        command: &RuntimeCommand,
+        outcome: CommandState,
+    ) -> Result<(), AppIpcError> {
         let previous = {
             let mut commands = self
                 .command_journal
@@ -998,6 +1140,22 @@ impl CommandState {
             ExecutionOutcome::Failed { .. } => Self::Failed,
             ExecutionOutcome::Running => Self::RecoveryRequired,
         }
+    }
+}
+
+fn shell_terminal_outcome(receipt: &Value) -> Option<ExecutionOutcome> {
+    let text = receipt["text"].as_str()?;
+    match receipt["status"].as_str()? {
+        "completed" => Some(ExecutionOutcome::Completed {
+            content: text.to_owned(),
+        }),
+        "failed" => Some(ExecutionOutcome::Failed {
+            message: "The native execution failed".into(),
+        }),
+        "cancelled" => Some(ExecutionOutcome::Cancelled {
+            message: "The native execution was cancelled".into(),
+        }),
+        _ => None,
     }
 }
 

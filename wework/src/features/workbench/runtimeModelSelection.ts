@@ -2,6 +2,96 @@ export * from '@wegent/collaboration/controls/runtimeModelSelection'
 
 import type { ModelSelectionConfig, UnifiedModel } from '@/types/api'
 import { CODEX_OFFICIAL_UNAVAILABLE_MODEL_NAME } from '@/features/model-settings/codexOfficialModels'
+import { inferRuntimeName } from '@wegent/collaboration/controls/runtimeModelSelection'
+import { isModelPickerDefault } from '@/lib/model-ui'
+import { isCloudModelType } from '@wegent/chat-core/local-runtime-model'
+
+export function supportsLocalTextGeneration(model: UnifiedModel): boolean {
+  if (model.isActive === false || model.compatibilityDisabled) return false
+  return (
+    isCloudModelType(model.type) ||
+    model.config?.weworkModelKind === 'model-interface' ||
+    model.config?.weworkModelKind === 'codex-provider' ||
+    model.config?.weworkModelKind === 'codex-official'
+  )
+}
+
+export interface ConversationToolInstance {
+  id: string
+  label: string
+  runtime: 'codex' | 'claude_code' | 'acp'
+  available?: boolean
+}
+
+export interface ConversationExecutionTool extends ConversationToolInstance {
+  models: UnifiedModel[]
+  preferredModel: UnifiedModel | null
+}
+
+const nativeExecutionToolLabels = {
+  codex: 'Codex',
+  claude_code: 'Claude Code',
+}
+
+export function conversationExecutionToolLabel(
+  selectedToolId: string | undefined,
+  catalogTool: ConversationToolInstance | undefined,
+  modelTool: ConversationToolInstance | null
+): string | undefined {
+  if (catalogTool) return catalogTool.label
+  if (modelTool && modelTool.id === selectedToolId) return modelTool.label
+  if (selectedToolId === 'codex' || selectedToolId === 'claude_code') {
+    return nativeExecutionToolLabels[selectedToolId]
+  }
+  return selectedToolId?.startsWith('acp:') ? 'ACP' : undefined
+}
+
+export function conversationExecutionTool(
+  model: UnifiedModel | null
+): ConversationToolInstance | null {
+  if (!model) return null
+  const runtime = inferRuntimeName(model)
+  if (runtime === 'acp') {
+    const label = model.config?.harnessProviderLabel
+    const instance = model.config?.providerInstanceId ?? model.runtime?.provider
+    if (typeof instance !== 'string' || !instance) return null
+    return {
+      id: `acp:${instance}`,
+      runtime,
+      label: typeof label === 'string' && label.trim() ? label : 'ACP',
+    }
+  }
+  return { id: runtime, runtime, label: nativeExecutionToolLabels[runtime] }
+}
+
+export function conversationExecutionTools(
+  models: UnifiedModel[],
+  instances: ConversationToolInstance[]
+) {
+  const tools = new Map<string, ConversationExecutionTool>()
+  for (const instance of instances) {
+    const id = instance.runtime === 'acp' ? `acp:${instance.id}` : instance.runtime
+    tools.set(id, { ...instance, id, models: [], preferredModel: null })
+  }
+  for (const model of models) {
+    const instance = conversationExecutionTool(model)
+    if (!instance) continue
+    let tool = tools.get(instance.id)
+    if (!tool) {
+      tool = { ...instance, models: [], preferredModel: null }
+      tools.set(instance.id, tool)
+    }
+    tool.models.push(model)
+    if (
+      tool.available !== false &&
+      !model.compatibilityDisabled &&
+      (!tool.preferredModel || isModelPickerDefault(model))
+    ) {
+      tool.preferredModel = model
+    }
+  }
+  return tools
+}
 
 function codexConversationProvider(
   model: UnifiedModel | null | undefined
@@ -28,13 +118,50 @@ export function savedConversationProvider(
     : savedProviderId || null
 }
 
+function harnessInstanceId(model: UnifiedModel | null | undefined): string | null {
+  const provider = model?.config?.providerInstanceId
+  return typeof provider === 'string' && provider ? provider : null
+}
+
+function nativeHarnessFamily(runtime: string | null | undefined): 'codex' | 'claude_code' | null {
+  if (runtime === 'codex') return runtime
+  if (runtime === 'claude_code' || runtime === 'claude') return 'claude_code'
+  return null
+}
+
+function modelHarnessFamily(model: UnifiedModel | null): 'codex' | 'claude_code' | null {
+  if (model?.name === CODEX_OFFICIAL_UNAVAILABLE_MODEL_NAME) return null
+  const family = nativeHarnessFamily(model?.runtime?.family)
+  const kind = model?.config?.weworkModelKind
+  return (
+    family ??
+    (kind === 'codex-official' || kind === 'codex-provider' || kind === 'model-interface'
+      ? 'codex'
+      : null)
+  )
+}
+
 export function requiresNewConversationForModelSwitch(
   activeModel: UnifiedModel | null | undefined,
   targetModel: UnifiedModel | null,
   activeSelection?: ModelSelectionConfig | null,
   activeProviderId?: string | null,
-  supportsModelProviderSwitch = false
+  supportsModelProviderSwitch = false,
+  activeRuntime?: string
 ): boolean {
+  const activeHarness =
+    harnessInstanceId(activeModel) ?? activeSelection?.options?.providerInstanceId
+  const targetHarness = harnessInstanceId(targetModel)
+  if (
+    targetModel &&
+    (activeHarness || (targetHarness && (activeModel || activeSelection || activeProviderId)))
+  ) {
+    return activeHarness !== targetHarness
+  }
+  // The task runtime is authoritative even when the saved model is absent from the catalog.
+  const currentFamily = nativeHarnessFamily(activeRuntime)
+  const targetFamily = modelHarnessFamily(targetModel)
+  if (currentFamily && targetFamily && currentFamily !== targetFamily) return true
   // Upgraded runtimes bind every inference profile to one native provider identity.
   if (supportsModelProviderSwitch) return false
   // A session's provider identity outlives its selectable catalog entry.

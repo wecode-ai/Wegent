@@ -585,7 +585,12 @@ async fn accepted_proposal_uses_native_queue_and_keeps_owner_across_background_a
         )
         .await
         .unwrap();
-    let turns = handler.turn_scheduler.lock().unwrap().queued_turns.clone();
+    let turns = handler
+        .turn_scheduler
+        .lock()
+        .unwrap()
+        .queued_turns
+        .snapshot();
     let resumed = turns
         .iter()
         .find(|turn| {
@@ -768,7 +773,12 @@ async fn restart_after_queue_acceptance_before_outbox_ack_uses_the_original_rece
     let count = state.queued_turns.len();
     handler.store = RuntimeWorkStore::new(root.path().join("runtime.json"));
     handler.command_journal = Arc::new(Mutex::new(state.commands));
-    handler.turn_scheduler.lock().unwrap().queued_turns = state.queued_turns;
+    handler
+        .turn_scheduler
+        .lock()
+        .unwrap()
+        .queued_turns
+        .replace(state.queued_turns);
     handler
         .flush_stand_in_proposal_continuations()
         .await
@@ -1004,7 +1014,12 @@ async fn journal_only_owner_cancellation_survives_restart_and_revokes_proposal_r
         super::super::turns::read_runtime_turn_state(handler.turn_queue_path.as_ref()).unwrap();
     handler.store = RuntimeWorkStore::new(root.path().join("runtime.json"));
     handler.command_journal = Arc::new(Mutex::new(saved.commands));
-    handler.turn_scheduler.lock().unwrap().queued_turns = saved.queued_turns;
+    handler
+        .turn_scheduler
+        .lock()
+        .unwrap()
+        .queued_turns
+        .replace(saved.queued_turns);
     assert_eq!(
         handler.current_stand_in_owner_request(&identity.task_id),
         Some(cancelled_owner(&owner))

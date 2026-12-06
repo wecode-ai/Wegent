@@ -232,12 +232,163 @@ impl RuntimeSettings {
     }
 }
 
+#[derive(Clone, Default)]
+struct QueuedTask {
+    // Issue visibility follows the first turn, which can also be a platform command.
+    visibility: VecDeque<bool>,
+    local_positions: VecDeque<i64>,
+}
+
+#[derive(Clone, Default)]
+pub(super) struct QueuedTurns {
+    turns: VecDeque<SpawnTurnRequest>,
+    tasks: HashMap<String, QueuedTask>,
+    // Store absolute positions so adding or removing the head does not shift the index.
+    front: i64,
+}
+
+impl std::ops::Deref for QueuedTurns {
+    type Target = VecDeque<SpawnTurnRequest>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.turns
+    }
+}
+
+impl QueuedTurns {
+    fn new(turns: VecDeque<SpawnTurnRequest>) -> Self {
+        let mut tasks: HashMap<String, QueuedTask> = HashMap::new();
+        for (position, turn) in turns.iter().enumerate() {
+            let task = tasks.entry(turn.local_task_id.clone()).or_default();
+            task.visibility
+                .push_back(super::super::util::is_private_discussion(&turn.request));
+            if turn.platform_command.is_none() {
+                task.local_positions.push_back(position as i64);
+            }
+        }
+        Self {
+            turns,
+            tasks,
+            front: 0,
+        }
+    }
+
+    pub(super) fn snapshot(&self) -> VecDeque<SpawnTurnRequest> {
+        self.turns.clone()
+    }
+
+    pub(super) fn replace(&mut self, turns: VecDeque<SpawnTurnRequest>) {
+        *self = Self::new(turns);
+    }
+
+    pub(super) fn push_back(&mut self, turn: SpawnTurnRequest) {
+        let position = self.front + self.turns.len() as i64;
+        let task = self.tasks.entry(turn.local_task_id.clone()).or_default();
+        task.visibility
+            .push_back(super::super::util::is_private_discussion(&turn.request));
+        if turn.platform_command.is_none() {
+            task.local_positions.push_back(position);
+        }
+        self.turns.push_back(turn);
+    }
+
+    pub(super) fn push_front(&mut self, turn: SpawnTurnRequest) {
+        self.front -= 1;
+        let task = self.tasks.entry(turn.local_task_id.clone()).or_default();
+        task.visibility
+            .push_front(super::super::util::is_private_discussion(&turn.request));
+        if turn.platform_command.is_none() {
+            task.local_positions.push_front(self.front);
+        }
+        self.turns.push_front(turn);
+    }
+
+    pub(super) fn remove(&mut self, position: usize) -> Option<SpawnTurnRequest> {
+        if position == 0 {
+            return self.pop_front();
+        }
+        if position == self.turns.len().saturating_sub(1) {
+            let turn = self.turns.pop_back()?;
+            let task = self
+                .tasks
+                .get_mut(&turn.local_task_id)
+                .expect("queued task indexed");
+            task.visibility.pop_back();
+            if turn.platform_command.is_none() {
+                task.local_positions.pop_back();
+            }
+            if task.visibility.is_empty() {
+                self.tasks.remove(&turn.local_task_id);
+            }
+            return Some(turn);
+        }
+        let turn = self.turns.remove(position)?;
+        // Removing from the middle shifts following positions. Reorder and cancellation
+        // already walk the queue to persist it or to locate the requested turn.
+        let turns = std::mem::take(&mut self.turns);
+        self.replace(turns);
+        Some(turn)
+    }
+
+    pub(super) fn retain(&mut self, predicate: impl FnMut(&SpawnTurnRequest) -> bool) {
+        let len = self.turns.len();
+        self.turns.retain(predicate);
+        if self.turns.len() != len {
+            let turns = std::mem::take(&mut self.turns);
+            self.replace(turns);
+        }
+    }
+
+    pub(super) fn pop_front(&mut self) -> Option<SpawnTurnRequest> {
+        let turn = self.turns.pop_front()?;
+        let task = self
+            .tasks
+            .get_mut(&turn.local_task_id)
+            .expect("queued task indexed");
+        task.visibility.pop_front();
+        if turn.platform_command.is_none() {
+            task.local_positions.pop_front();
+        }
+        if task.visibility.is_empty() {
+            self.tasks.remove(&turn.local_task_id);
+        }
+        self.front += 1;
+        Some(turn)
+    }
+
+    #[cfg(test)]
+    pub(super) fn clear(&mut self) {
+        *self = Self::default();
+    }
+
+    pub(super) fn positions_for_tasks<'a>(
+        &self,
+        task_ids: impl IntoIterator<Item = &'a str>,
+    ) -> HashMap<String, usize> {
+        task_ids
+            .into_iter()
+            .filter_map(|id| {
+                self.local_position(id)
+                    .map(|position| (id.to_owned(), position))
+            })
+            .collect()
+    }
+
+    fn local_position(&self, task: &str) -> Option<usize> {
+        let position = self.tasks.get(task)?.local_positions.front()?;
+        Some((position - self.front) as usize)
+    }
+
+    pub(super) fn first_private(&self, task: &str) -> Option<bool> {
+        self.tasks.get(task)?.visibility.front().copied()
+    }
+}
+
 #[derive(Clone)]
 pub(super) struct RuntimeTurnScheduler {
     pub(super) settings: RuntimeSettings,
     pub(super) active_task_ids: HashMap<String, RuntimeReservation>,
-    pub(super) queued_turns: VecDeque<SpawnTurnRequest>,
-    queued_task_counts: HashMap<String, usize>,
+    pub(super) queued_turns: QueuedTurns,
     waiting_automatic_task_ids: HashSet<String>,
     backend_connection: Option<Arc<Mutex<Option<ConnectionConfig>>>>,
     connection_owner_cache: Option<super::runtime_owner::ConnectionOwnerCache>,
@@ -254,20 +405,10 @@ impl RuntimeTurnScheduler {
         for turn in &mut queued_turns {
             turn.clear_reservation_owner();
         }
-        let mut queued_task_counts = HashMap::new();
-        for turn in queued_turns
-            .iter()
-            .filter(|turn| turn.platform_command.is_none())
-        {
-            *queued_task_counts
-                .entry(turn.local_task_id.clone())
-                .or_default() += 1;
-        }
         Self {
-            queued_task_counts,
             settings,
             active_task_ids: HashMap::new(),
-            queued_turns,
+            queued_turns: QueuedTurns::new(queued_turns),
             waiting_automatic_task_ids: HashSet::new(),
             backend_connection: None,
             connection_owner_cache: None,
@@ -502,50 +643,28 @@ impl RuntimeTurnScheduler {
 
     pub(super) fn enqueue_queued(&mut self, mut turn: SpawnTurnRequest) {
         turn.clear_reservation_owner();
-        self.record_queued_task(&turn);
         self.queued_turns.push_back(turn);
     }
 
     pub(super) fn enqueue_queued_first(&mut self, mut turn: SpawnTurnRequest) {
         turn.clear_reservation_owner();
-        self.record_queued_task(&turn);
         self.queued_turns.push_front(turn);
     }
 
-    fn record_queued_task(&mut self, turn: &SpawnTurnRequest) {
-        if turn.platform_command.is_none() {
-            *self
-                .queued_task_counts
-                .entry(turn.local_task_id.clone())
-                .or_default() += 1;
-        }
-    }
-
     pub(super) fn has_queued_task(&self, task: &str) -> bool {
-        self.queued_task_counts.contains_key(task)
+        self.queued_turns.local_position(task).is_some()
     }
 
     pub(super) fn remove_queued_at(&mut self, position: usize) -> Option<SpawnTurnRequest> {
-        let turn = self.queued_turns.remove(position)?;
-        forget_queued_task(&mut self.queued_task_counts, &turn);
-        Some(turn)
+        self.queued_turns.remove(position)
     }
 
-    pub(super) fn retain_queued(&mut self, mut keep: impl FnMut(&SpawnTurnRequest) -> bool) {
-        let counts = &mut self.queued_task_counts;
-        self.queued_turns.retain(|turn| {
-            let retained = keep(turn);
-            if !retained {
-                forget_queued_task(counts, turn);
-            }
-            retained
-        });
+    pub(super) fn retain_queued(&mut self, keep: impl FnMut(&SpawnTurnRequest) -> bool) {
+        self.queued_turns.retain(keep);
     }
 
     pub(super) fn queued_position(&self, local_task_id: &str) -> Option<usize> {
-        self.queued_turns
-            .iter()
-            .position(|turn| turn.platform_command.is_none() && turn.local_task_id == local_task_id)
+        self.queued_turns.local_position(local_task_id)
     }
 
     pub(super) fn reordered_queue(
@@ -556,7 +675,7 @@ impl RuntimeTurnScheduler {
         let current_position = self
             .queued_position(local_task_id)
             .ok_or("runtime task is not queued")?;
-        let mut reordered = self.queued_turns.clone();
+        let mut reordered = self.queued_turns.snapshot();
         let turn = reordered
             .remove(current_position)
             .ok_or("queued runtime task disappeared")?;
@@ -595,7 +714,6 @@ impl RuntimeTurnScheduler {
                 .pop_front()
                 .expect("queue length captured before drain");
             if self.has_capacity_with_control(&turn, &control) && !self.automatic_waits(&turn) {
-                forget_queued_task(&mut self.queued_task_counts, &turn);
                 turns.push(self.enqueue_forced(turn));
             } else {
                 self.queued_turns.push_back(turn);
@@ -610,7 +728,7 @@ impl RuntimeTurnScheduler {
         for (task_id, reservation) in &self.active_task_ids {
             active[reservation.kind as usize].push(task_id);
         }
-        for turn in &self.queued_turns {
+        for turn in self.queued_turns.iter() {
             queued[turn.task_kind() as usize] += 1;
         }
         let capacity = |kind: RuntimeTaskKind| {
@@ -618,20 +736,6 @@ impl RuntimeTurnScheduler {
             json!({"limit":self.settings.limit(kind),"active":ids.len(),"active_task_ids":ids,"queued":queued[kind as usize]})
         };
         json!({"personal":capacity(RuntimeTaskKind::Personal),"standIn":capacity(RuntimeTaskKind::StandIn),"agent":capacity(RuntimeTaskKind::Agent)})
-    }
-}
-
-fn forget_queued_task(counts: &mut HashMap<String, usize>, turn: &SpawnTurnRequest) {
-    if turn.platform_command.is_none() {
-        if let std::collections::hash_map::Entry::Occupied(mut entry) =
-            counts.entry(turn.local_task_id.clone())
-        {
-            if *entry.get() == 1 {
-                entry.remove_entry();
-            } else {
-                *entry.get_mut() -= 1;
-            }
-        }
     }
 }
 

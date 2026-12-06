@@ -343,6 +343,22 @@ pub(crate) fn has_bound_issue_context(request: &ExecutionRequest) -> Result<bool
         .map(|grant| grant.is_some_and(|grant| grant.space_id.is_some() && grant.item_id.is_some()))
 }
 
+pub(crate) fn issue_execution_mcp_context(
+    request: &ExecutionRequest,
+) -> Result<Option<SpaceMcpRequestContext>, String> {
+    let context = project_space_request_context(request)?;
+    match context.grant().and_then(|grant| grant.role) {
+        Some(SpaceContextRole::Executor) => Ok(Some(context)),
+        Some(SpaceContextRole::Manager) if native_project_manager(request)? => {
+            manager_request_context(request).map(Some)
+        }
+        Some(SpaceContextRole::Manager) => {
+            Err("ACP Issue manager requires a bound team".to_owned())
+        }
+        None => Ok(None),
+    }
+}
+
 pub(crate) fn space_mcp_client_config(
     request: &ExecutionRequest,
 ) -> Result<SpaceMcpClientConfig, String> {
@@ -539,6 +555,15 @@ pub(crate) fn control_mcp_client_config(
 }
 
 pub async fn run() -> Result<(), String> {
+    match env::args().nth(2).as_deref() {
+        Some(super::mcp_http::ISSUE_MCP_STDIO_MODE) => {
+            return super::mcp_http::run_issue_mcp_stdio().await
+        }
+        Some(super::mcp_http::HOSTED_COMMAND_STDIO_MODE) => {
+            return super::mcp_http::run_hosted_command_mcp_stdio().await
+        }
+        _ => {}
+    }
     let runtime = TaskRuntime::from_env().map_err(|error| error.to_string())?;
     let context = SpaceMcpRequestContext::from_env();
     let grant = context.grant();

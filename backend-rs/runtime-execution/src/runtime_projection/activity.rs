@@ -359,7 +359,7 @@ async fn execution_for_completed_activity<T: MysqlTransaction>(
 }
 
 /// `execution_runtime_turn_id` (`loop_item_executions/runtime_identity.py:46`).
-fn execution_runtime_turn_id(row: &ExecutionRow) -> String {
+pub(crate) fn execution_runtime_turn_id(row: &ExecutionRow) -> String {
     let task_id = match row.runtime_task_id.as_deref() {
         Some(task) if !task.is_empty() => task.to_owned(),
         _ => execution_runtime_task_id(row),
@@ -407,6 +407,8 @@ async fn can_restore_reconciled_completion<T: MysqlTransaction>(
 
 pub async fn restore_reconciled_completion<T: MysqlTransaction>(
     transaction: &mut T,
+    user_id: i64,
+    device_id: &str,
     execution: &ExecutionRow,
     identity: &RuntimeIdentity<'_>,
 ) -> MysqlResult<Option<Projected>> {
@@ -421,10 +423,10 @@ pub async fn restore_reconciled_completion<T: MysqlTransaction>(
     {
         return Ok(None);
     }
-    let Some(device_id) = execution.runtime_device_id.clone() else {
+    let Some(runtime_device_id) = execution.runtime_device_id.clone() else {
         return Ok(None);
     };
-    let device_ids = [device_id];
+    let device_ids = [runtime_device_id];
     let client = (execution.attempt_no == Some(1))
         .then(|| client_message_id(identity.payload))
         .flatten();
@@ -443,16 +445,28 @@ pub async fn restore_reconciled_completion<T: MysqlTransaction>(
     else {
         return Ok(None);
     };
-    restore_discovered_activity(
+    let mut projected = restore_discovered_activity(
         transaction,
         &device_ids,
         task_id,
         identity,
         false,
         activity,
-        Some(execution),
+        Some(execution.clone()),
     )
-    .await
+    .await?;
+    if let Some(projected) = projected.as_mut() {
+        super::public_reply::record(
+            transaction,
+            user_id,
+            device_id,
+            &execution,
+            identity,
+            projected,
+        )
+        .await?;
+    }
+    Ok(projected)
 }
 
 /// `_runtime_event_is_stale` (`project_chat/service.py:1495`).

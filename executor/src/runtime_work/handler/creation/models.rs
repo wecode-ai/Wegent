@@ -1,5 +1,19 @@
 //! Model credentials enter only through the authenticated desktop IPC channel.
 use super::*;
+use std::collections::BTreeMap;
+
+#[derive(Default)]
+pub(in crate::runtime_work::handler) struct CreationModelProfiles {
+    profiles: Vec<Value>,
+    positions: BTreeMap<(String, String), usize>,
+}
+
+impl CreationModelProfiles {
+    fn find(&self, runtime: &str, name: &str) -> Option<&Value> {
+        let index = self.positions.get(&(runtime.to_owned(), name.to_owned()))?;
+        self.profiles.get(*index)
+    }
+}
 
 pub(in super::super) fn codex_runtime_model_config(
     name: &str,
@@ -74,14 +88,16 @@ impl RuntimeWorkRpcHandler {
         let profiles = payload["profiles"]
             .as_array()
             .ok_or_else(|| creation_error("Model profiles must be an array"))?;
-        let mut identities = HashSet::new();
-        for profile in profiles {
+        let mut positions = BTreeMap::new();
+        for (position, profile) in profiles.iter().enumerate() {
             let runtime = profile["runtime"].as_str().unwrap_or_default();
             let name = profile["modelName"].as_str().unwrap_or_default();
-            if !matches!(runtime, "codex" | "claude_code")
+            if !matches!(runtime, "codex" | "claude_code" | "text")
                 || name.trim().is_empty()
                 || !profile["modelConfig"].is_object()
-                || !identities.insert((runtime, name))
+                || positions
+                    .insert((runtime.to_owned(), name.to_owned()), position)
+                    .is_some()
             {
                 return Err(creation_error(
                     "Invalid or duplicate creation model profile",
@@ -91,7 +107,10 @@ impl RuntimeWorkRpcHandler {
         *self
             .creation_model_profiles
             .lock()
-            .map_err(|_| creation_error("Model registry unavailable"))? = profiles.clone();
+            .map_err(|_| creation_error("Model registry unavailable"))? = CreationModelProfiles {
+            profiles: profiles.clone(),
+            positions,
+        };
         Ok(json!({"success":true,"count":profiles.len()}))
     }
 
@@ -99,12 +118,54 @@ impl RuntimeWorkRpcHandler {
         self.creation_model_profiles
             .lock()
             .map(|profiles| {
-                profiles.iter().map(|profile| json!({
-            "runtime":profile["runtime"],"modelName":profile["modelName"],"modelType":"runtime",
-            "label":profile["label"],"source":"model_interface"
-        })).collect()
+                profiles
+                    .profiles
+                    .iter()
+                    .filter(|profile| profile["runtime"] != "text")
+                    .map(|profile| {
+                        json!({
+                            "runtime": profile["runtime"],
+                            "modelName": profile["modelName"],
+                            "modelType": "runtime",
+                            "label": profile["label"],
+                            "source": "model_interface",
+                        })
+                    })
+                    .collect()
             })
             .unwrap_or_default()
+    }
+
+    pub(super) async fn creation_supervisor_model_config(
+        &self,
+        selection: &Value,
+    ) -> Result<Value, AppIpcError> {
+        if selection["modelType"] != "runtime" {
+            return self
+                .creation_model_config("codex", selection, &Value::Null)
+                .await;
+        }
+        let name = selection["modelName"].as_str().unwrap_or_default();
+        let direct = self
+            .creation_model_profiles
+            .lock()
+            .map_err(|_| creation_error("Model registry unavailable"))?
+            .find("text", name)
+            .map(|profile| profile["modelConfig"].clone());
+        if let Some(config) = direct {
+            self.validate_supervisor_runtime_config(&config)?;
+            return Ok(config);
+        }
+        if name.starts_with("local-model:") {
+            return Err(creation_error(
+                "Supervisor model API profile is unavailable",
+            ));
+        }
+        let config = self
+            .creation_model_config("codex", selection, &Value::Null)
+            .await?;
+        self.validate_supervisor_runtime_config(&config)?;
+        Ok(config)
     }
 
     pub(in super::super) async fn creation_model_config(
@@ -117,6 +178,22 @@ impl RuntimeWorkRpcHandler {
             .as_str()
             .ok_or_else(|| creation_error("Model name is required"))?;
         let model_type = selection["modelType"].as_str().unwrap_or("runtime");
+        if runtime == "acp" {
+            let options = &selection["options"];
+            if model_type != "runtime" {
+                return Err(creation_error("Choose a model from the ACP execution tool"));
+            }
+            let id = string_field(options, "providerInstanceId")
+                .or_else(|| string_field(options, "runnerModelProvider"))
+                .ok_or_else(|| creation_error("ACP provider instance is required"))?;
+            let handler = self.clone();
+            tokio::task::spawn_blocking(move || handler.resolve_acp_provider(&id))
+                .await
+                .map_err(|_| creation_error("Could not read the ACP provider instance"))??;
+            let native_name =
+                string_field(options, "nativeModelId").unwrap_or_else(|| name.to_owned());
+            return Ok(json!({"model_id": native_name}));
+        }
         if ["public", "user", "group"].contains(&model_type) {
             let options = &selection["options"];
             let owner = &options["weworkCloudModelResourceUserId"];
@@ -150,26 +227,24 @@ impl RuntimeWorkRpcHandler {
             .creation_model_profiles
             .lock()
             .map_err(|_| creation_error("Model registry unavailable"))?
-            .iter()
-            .find(|profile| profile["runtime"] == runtime && profile["modelName"] == name)
+            .find(runtime, name)
             .map(|profile| profile["modelConfig"].clone())
         {
             return Ok(config);
         }
-        let catalog = self.runner_catalog().await?;
+        let native_models = self.built_in_runtime_models(runtime).await;
         let provider = selection
             .pointer("/options/runnerModelProvider")
             .or_else(|| selection.pointer("/options/codexProviderId"))
             .and_then(Value::as_str);
-        let models = catalog["models"]
-            .as_array()
-            .into_iter()
-            .flatten()
+        let models = native_models
+            .iter()
             .filter(|model| {
                 model["runtime"] == runtime
                     && model["model_id"] == name
                     && provider.is_none_or(|provider| model["provider"] == provider)
             })
+            .take(2)
             .collect::<Vec<_>>();
         if models.len() != 1 {
             return Err(creation_error(if models.len() > 1 {
@@ -178,10 +253,11 @@ impl RuntimeWorkRpcHandler {
                 "Selected model is unavailable on this device; refresh the Wework model catalog"
             }));
         }
-        Ok(codex_runtime_model_config(
-            name,
-            &models[0]["provider"],
-            &Value::Null,
-        ))
+        let provider = &models[0]["provider"];
+        Ok(if runtime == "codex" {
+            codex_runtime_model_config(name, provider, &Value::Null)
+        } else {
+            json!({"model_id": name, "model_provider": provider})
+        })
     }
 }

@@ -70,6 +70,7 @@ export function checkpointScenarioEnv(env, checkpoint) {
     checkpoint === 'collaboration-personal-issues' ||
     checkpoint === 'stand-in-connections' ||
     checkpoint === 'stand-in-profile-settings' ||
+    checkpoint === 'stand-in-self-learning' ||
     checkpoint === 'stand-in-git' ||
     checkpoint.startsWith('human-interactions')
   ) {

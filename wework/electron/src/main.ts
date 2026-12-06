@@ -263,7 +263,8 @@ import { installedMacosReleaseResources } from './runtime/macos-release-installa
 import { syncDockBadge } from './host/dock-badge.js'
 import { isEffectivePackagedApplication } from './host/application-packaging-mode.js'
 import { releaseActivationPending } from './release-bootstrap.js'
-import { normalizeWeworkSyncApiBaseUrl, requestWeworkSync } from './host/wework-sync-request.js'
+import { createWeworkSyncAccountAccess, requestWeworkSync } from './host/wework-sync-request.js'
+import { createPortableHistoryReader } from './host/portable-history.js'
 import { fixedWorkspaceWindowDescriptors } from './host/fixed-workspace-window-restore.js'
 
 protocol.registerSchemesAsPrivileged([
@@ -477,6 +478,9 @@ let performanceRecorder: PerformanceRecorder | null = null
 let rendererStorage: RendererStorageStore | null = null
 const openAiCatalog = new OpenAiCatalogStore(app.getPath('userData'))
 let cloudCredentials: CloudCredentialService | null = null
+let portableHistory: ReturnType<typeof createPortableHistoryReader> | null = null
+let portableAccountEpoch = 0
+let portableCredentialWrites = 0
 const pluginNativeAuthorization = new PluginNativeAuthorization(
   requiredCloudCredentials,
   (method, params) =>
@@ -2336,6 +2340,25 @@ async function startupDiagnosticsText(): Promise<string> {
 }
 
 function installIpc(): void {
+  function requirePortableHistory(event: Electron.IpcMainInvokeEvent) {
+    const origin = desktopRuntime ? new URL(desktopRuntime.coreDshUrl()).origin : null
+    if (
+      !portableHistory ||
+      !origin ||
+      event.sender !== mainWindow?.webContents ||
+      event.senderFrame !== event.sender.mainFrame ||
+      new URL(event.senderFrame.url).origin !== origin
+    ) {
+      throw new Error('Synchronized history requires the Wework main window')
+    }
+    return portableHistory
+  }
+  ipcMain.handle('portable-history:list', (event, input: unknown) =>
+    requirePortableHistory(event).list(input)
+  )
+  ipcMain.handle('portable-history:read', (event, input: unknown) =>
+    requirePortableHistory(event).read(input)
+  )
   ipcMain.handle('clipboard:write-text', (event, text: unknown) => {
     if (!dshWindowLabels.has(event.sender.id) || event.senderFrame !== event.sender.mainFrame) {
       throw new Error('Clipboard write requires a Wework main frame')
@@ -2452,9 +2475,11 @@ function installIpc(): void {
         if (typeof ownerUserId !== 'number') throw new Error('Cloud credential owner is invalid')
         return {
           ok: true,
-          value: await requiredCloudCredentials().commitAuthorization(
-            requiredText(authorizationId, 'authorizationId'),
-            ownerUserId
+          value: await changePortableCredentials(() =>
+            requiredCloudCredentials().commitAuthorization(
+              requiredText(authorizationId, 'authorizationId'),
+              ownerUserId
+            )
           ),
         }
       } catch (error) {
@@ -2509,7 +2534,7 @@ function installIpc(): void {
     }
   )
   ipcMain.handle('cloud-credentials:clear', async () => {
-    const clear = requiredCloudCredentials().clear()
+    const clear = changePortableCredentials(() => requiredCloudCredentials().clear())
     await Promise.all([clear, pluginNativeAuthorization.clear()])
   })
   ipcMain.handle('runtime:get-state', () => ({
@@ -2791,6 +2816,17 @@ async function configureDesktopRuntime(): Promise<void> {
     async (apiBaseUrl, expectedUserId) =>
       (await requiredCloudCredentials().refreshAccessToken(apiBaseUrl, expectedUserId)).accessToken
   )
+  const weworkSync = createWeworkSyncAccountAccess(
+    () => readCloudConnection(rendererStorage!),
+    (apiBaseUrl, owner) => requiredCloudCredentials().verifyCredentialOwner(apiBaseUrl, owner),
+    async (apiBaseUrl, owner) => {
+      const credential = await requiredCloudCredentials().refreshAccessToken(apiBaseUrl, owner)
+      return `${credential.tokenType} ${credential.accessToken}`
+    },
+    requestWeworkSync,
+    () => (portableCredentialWrites ? null : portableAccountEpoch)
+  )
+  portableHistory = createPortableHistoryReader(weworkSync)
   const modelRuntimeRequest = new ModelRuntimeRequest(
     modelConfiguration,
     {
@@ -3025,6 +3061,8 @@ async function configureDesktopRuntime(): Promise<void> {
   )
   desktopRuntime = new DesktopRuntime({
     applicationId,
+    managedMcpNode:
+      (process as NodeJS.Process & { helperExecPath?: string }).helperExecPath || process.execPath,
     requireExecutor: releaseActivationPending,
     confirmPluginInstall: request =>
       confirmCoreDshPluginInstall(request, mainWindow, nativeDialogLanguage),
@@ -3192,18 +3230,28 @@ async function configureDesktopRuntime(): Promise<void> {
           pendingSchemes,
           openScheme: openSchemeInMainWindow,
           updatePreferences: updateDesktopPreferences,
-          weworkSyncRequest: async request => {
-            const apiBaseUrl = normalizeWeworkSyncApiBaseUrl(request.apiBaseUrl)
-            const expectedUserId = requireCloudCredentialOwner(
-              await readCloudConnection(rendererStorage!),
-              apiBaseUrl
-            )
-            const credential = await requiredCloudCredentials().refreshAccessToken(
-              apiBaseUrl,
-              expectedUserId
-            )
-            return requestWeworkSync(request, `${credential.tokenType} ${credential.accessToken}`)
-          },
+          weworkSyncAccountScope: weworkSync.accountScope,
+          weworkSyncCreatePersonalTask: createParams =>
+            weworkSync.withVerifiedAccount(accountScope => {
+              if (!desktopRuntime) throw new Error('Desktop runtime is unavailable')
+              return desktopRuntime.createScopedPersonalTask(accountScope, createParams)
+            }),
+          weworkSyncRespondToPersonalApproval: approvalParams =>
+            weworkSync.withVerifiedAccount(accountScope => {
+              if (!desktopRuntime) throw new Error('Desktop runtime is unavailable')
+              return desktopRuntime.respondToScopedPersonalApproval(accountScope, approvalParams)
+            }),
+          weworkSyncSendPersonalMessage: sendParams =>
+            weworkSync.withVerifiedAccount(accountScope => {
+              if (!desktopRuntime) throw new Error('Desktop runtime is unavailable')
+              return desktopRuntime.sendScopedPersonalMessage(accountScope, sendParams)
+            }),
+          weworkSyncReadPortableFeed: (accountScope, query) =>
+            weworkSync.readForAccount(accountScope, () => {
+              if (!desktopRuntime) throw new Error('Desktop runtime is unavailable')
+              return desktopRuntime.readScopedPortableFeed(accountScope, query)
+            }),
+          weworkSyncRequest: weworkSync.request,
         },
         {
           disconnectMcpAppSession: sessionId => mcpAppRuntime?.dispose(sessionId),
@@ -3659,6 +3707,7 @@ if (hasSingleInstanceLock) {
         isShuttingDown,
         python: () => pythonRuntimeManagerPromise,
         development: () => pluginDevelopment,
+        invalidatePortableAccount,
       })
       logStartupStep('desktop-stores-create', 'completed')
       if (!pluginDevelopmentInstance) {
@@ -3842,6 +3891,7 @@ function runningDesktopComponents(): Promise<PreparedDesktopComponents> {
       bundledComponentDirectory: bundledComponentDirectory(process.env, app.getPath('userData')),
       deferBundledExecutorValidation: true,
       bundledPluginsCache: bundledPluginsCacheDirectory(app.getPath('userData')),
+      allowUnavailableCodex: true,
       validateExecutor: path =>
         assertExecutorWorkbenchCompatibility({ ...process.env, WEWORK_EXECUTOR_PATH: path }),
       log: event => appUpdateLogger.info(event),
@@ -3974,6 +4024,7 @@ async function desktopEnvironment(): Promise<NodeJS.ProcessEnv> {
     environment: {
       ...runtimeEnvironment,
       ...diagnosticsEnvironment,
+      WEWORK_DESKTOP_DATA_SCHEMA: String(packageMetadata.weworkDataSchema ?? 2),
       WEWORK_HARNESS_RUNTIME_ROOT: runtimeRoot,
       WEWORK_HARNESS_RESOURCE_ROOT:
         components?.coreDsh ?? join(componentResourcesRoot, 'harness-runtime'),
@@ -3992,7 +4043,9 @@ async function desktopEnvironment(): Promise<NodeJS.ProcessEnv> {
         : existsSync(components.executor)
           ? { WEWORK_EXECUTOR_PATH: components.executor }
           : {}),
-      ...(process.env.CODEX_BINARY_PATH?.trim() || !components || !existsSync(components.codex)
+      ...(process.env.CODEX_BINARY_PATH?.trim() ||
+      !components?.codex ||
+      !existsSync(components.codex)
         ? {}
         : { CODEX_BINARY_PATH: components.codex, CODEX_BIN: components.codex }),
       ...(components && existsSync(components.dws)
@@ -4153,6 +4206,21 @@ function requiredPreferences(): PreferencesStore {
 function requiredCloudCredentials(): CloudCredentialService {
   if (!cloudCredentials) throw new Error('Desktop cloud credentials are unavailable')
   return cloudCredentials
+}
+
+async function invalidatePortableAccount() {
+  portableAccountEpoch++
+  await desktopRuntime?.invalidatePortableAccount()
+}
+
+async function changePortableCredentials<T>(change: () => Promise<T>): Promise<T> {
+  portableCredentialWrites++
+  try {
+    await invalidatePortableAccount()
+    return await change()
+  } finally {
+    portableCredentialWrites--
+  }
 }
 
 function requiredStartupRecovery(): StartupRecoveryService {

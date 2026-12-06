@@ -19,6 +19,7 @@ import { Radio, RadioGroup, RadioIndicator } from './RadioGroup'
 export interface PermissionModeSelectorProps {
   translate: CollaborationTranslate
   value?: RuntimePermissionMode
+  supportedModes?: readonly RuntimePermissionMode[]
   commandApproval?: RuntimeCommandApprovalMode
   defaultFullAccessCommandApproval?: RuntimeCommandApprovalMode
   onCommandApprovalChange?: (mode: RuntimeCommandApprovalMode) => void
@@ -31,12 +32,13 @@ export interface PermissionModeSelectorProps {
 
 export type ComposerPermissionControls = Pick<
   PermissionModeSelectorProps,
-  'value' | 'commandApproval' | 'onChange' | 'onCommandApprovalChange' | 'disabled'
+  'value' | 'supportedModes' | 'commandApproval' | 'onChange' | 'onCommandApprovalChange' | 'disabled'
 >
 
 export function PermissionModeSelector({
   translate: t,
   value = DEFAULT_RUNTIME_PERMISSION_MODE,
+  supportedModes,
   commandApproval = DEFAULT_RUNTIME_COMMAND_APPROVAL_MODE,
   defaultFullAccessCommandApproval = commandApproval,
   onCommandApprovalChange,
@@ -72,7 +74,9 @@ export function PermissionModeSelector({
   const ariaLabel = `${t('workbench.permission_mode', '权限模式')}: ${label}`
   const triggerLabel = iconOnly ? undefined : labels[value]
 
+  const modeAvailable = (mode: RuntimePermissionMode) => supportedModes?.includes(mode) ?? true
   const choose = (mode: RuntimePermissionMode) => {
+    if (!modeAvailable(mode)) return
     if (
       mode === 'full-access' &&
       (value !== 'full-access' || defaultFullAccessCommandApproval !== commandApproval)
@@ -111,6 +115,10 @@ export function PermissionModeSelector({
           items={[
             ...(['read-only', 'workspace-write', 'full-access'] as const).map(mode => ({
               label: labels[mode],
+              disabled: !modeAvailable(mode),
+              description: modeAvailable(mode)
+                ? undefined
+                : t('workbench.permission_mode_unsupported', '当前执行工具无法保障此模式。'),
               checked: value === mode,
               icon: mode === 'read-only' ? Eye : mode === 'full-access' ? ShieldAlert : FolderPen,
               testId: `permission-mode-${mode}`,
@@ -161,6 +169,7 @@ export function PermissionModeSelector({
             if (confirmation === 'automatic') {
               if (mode !== undefined) onCommandApprovalChange?.(mode)
             } else {
+              if (!modeAvailable('full-access')) return
               if (mode === undefined) onChange('full-access')
               else onChange('full-access', mode)
             }
@@ -233,7 +242,7 @@ function FullAccessConfirmDialog({
           <p className="mt-3 text-sm leading-5 text-text-secondary">
             {t(
               'workbench.permission_full_access_confirm_description',
-              'Codex 可以运行命令、访问网络，并读写或删除工作区外的文件。'
+              '执行工具可以运行命令、访问网络，并读写或删除工作区外的文件。'
             )}
           </p>
         )}

@@ -68,7 +68,7 @@ export function summarizeTaskStoreSqlite(contents, requestIds) {
   }
 }
 
-export async function measureBoundRefresh(rpc, projectId, taskIds, issueIds, executorLog) {
+export async function measureBoundRefresh(rpc, projectId, issueIds, executorLog) {
   const { size: start } = await stat(executorLog)
   const requestId = `desktop-e2e-todos.list-${randomUUID()}`
   const rows = await rpc('todos.list', { project_id: projectId }, requestId)
@@ -81,52 +81,14 @@ export async function measureBoundRefresh(rpc, projectId, taskIds, issueIds, exe
   const { total: taskStoreSqliteStatements, vmSteps: taskStoreSqliteVmSteps } =
     summarizeTaskStoreSqlite(events, [requestId])
   assert.ok(taskStoreSqliteVmSteps > 0, 'Refresh must execute SQLite instructions')
-  const batchPattern =
-    /bound task status observation batch request_id=(\S+) sqlite_statements=(\d+) sqlite_vm_steps=(\d+) running_task_ids=(\S*)/g
-  const batches = [...events.matchAll(batchPattern)].filter(([, batchId]) => batchId === requestId)
-  if (batches.length) {
-    const [, , statements, vmSteps, runningIds] = batches[0]
-    const ids = new Set(runningIds.split(','))
-    assert.equal(batches.length, 1, 'Expected one measured binding status batch')
-    assert.ok(
-      taskIds.every(taskId => ids.has(taskId)),
-      'Batch must reconcile every running binding'
-    )
-    return {
-      taskStoreSqliteStatements,
-      taskStoreSqliteVmSteps,
-      runningBindings: taskIds.length,
-      sqliteStatements: Number(statements),
-      batchSqliteVmSteps: Number(vmSteps),
-    }
-  }
-
-  const probePattern =
-    /bound task status observation probe request_id=(\S+) sqlite_statements=(\d+) sqlite_vm_steps=(\d+)/g
-  const pattern =
-    /bound task status lookup request_id=(\S+) task_id=(\S+) execution_status=(\S+) sqlite_vm_steps=(\d+)/g
-  const byTask = new Map()
-  let sqliteStatements = 0
-  let probeSqliteVmSteps = 0
-  for (const [, probeId, statementCount, steps] of events.matchAll(probePattern)) {
-    if (probeId !== requestId) continue
-    sqliteStatements += Number(statementCount)
-    probeSqliteVmSteps += Number(steps)
-  }
-  for (const [, lookupId, taskId, executionStatus, steps] of events.matchAll(pattern)) {
-    if (lookupId !== requestId) continue
-    sqliteStatements++
-    if (executionStatus === 'running' && taskIds.includes(taskId)) {
-      byTask.set(taskId, Math.max(byTask.get(taskId) ?? 0, Number(steps)))
-    }
-  }
-  assert.equal(byTask.size, taskIds.length, 'Refresh must reconcile every running task binding')
-  return {
-    taskStoreSqliteStatements,
-    taskStoreSqliteVmSteps,
-    runningBindings: byTask.size,
-    sqliteStatements,
-    maxSqliteVmSteps: Math.max(...byTask.values()),
-    batchSqliteVmSteps: probeSqliteVmSteps,
-  }
+  const observations = [
+    ...events.matchAll(
+      /bound task status (?:observation batch|observation probe|lookup) request_id=(\S*)/g
+    ),
+  ]
+  assert.ok(
+    observations.every(([, observedRequest]) => observedRequest !== requestId),
+    'Board refresh must read the projected statuses without running binding reconciliation'
+  )
+  return { taskStoreSqliteStatements, taskStoreSqliteVmSteps, runningBindings: issueIds.length }
 }

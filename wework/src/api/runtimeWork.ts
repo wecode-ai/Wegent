@@ -39,6 +39,7 @@ import type {
   RuntimeCompactRequest,
   RuntimeSendResponse,
   RuntimeTaskAddress,
+  RuntimeTaskSummary,
   RuntimeTaskArchiveResponse,
   RuntimeTaskCancelResponse,
   RuntimeTaskCreateRequest,
@@ -96,6 +97,47 @@ export interface RuntimeWorkListRequestOptions extends Pick<HttpRequestOptions, 
   deviceId?: string
   /** Preserve absent raw roots when verifying a runtime that advertises root editing. */
   requireExplicitProjectRoots?: boolean
+}
+
+export type ProjectRuntimeTaskSnapshot = Pick<
+  RuntimeTaskSummary,
+  | 'taskId'
+  | 'snapshotRevision'
+  | 'executionState'
+  | 'updatedAt'
+  | 'completedAt'
+  | 'running'
+  | 'continuable'
+  | 'threadStatus'
+  | 'turnStatus'
+  | 'status'
+  | 'queuePosition'
+  | 'goalStatus'
+  | 'goalExecutionStatus'
+  | 'interactionStatus'
+  | 'supervisorCompletionPending'
+> & { lastTurnId?: string | null }
+
+export function createProjectRuntimeTaskSnapshotReader(client: HttpClient) {
+  return async (
+    address: RuntimeTaskAddress & {
+      projectSession: NonNullable<RuntimeTaskAddress['projectSession']>
+    },
+    options?: Pick<HttpRequestOptions, 'signal'>
+  ): Promise<ProjectRuntimeTaskSnapshot | null> => {
+    const {
+      deviceId,
+      taskId,
+      projectSession: { projectId, issueId },
+    } = address
+    const request = { deviceId, taskId, projectSession: { projectId, issueId } }
+    const response = await client.post<{ task: ProjectRuntimeTaskSnapshot | null }>(
+      '/runtime-work/project-task-snapshot',
+      request,
+      options
+    )
+    return response.task
+  }
 }
 
 export function createRuntimeWorkApi(client: HttpClient) {

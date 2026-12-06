@@ -34,6 +34,7 @@ from app.services.base import BaseService
 from app.services.capability_lookup import ExecutionCapabilityLookup
 from app.services.group_permission import check_group_permission
 from app.services.knowledge.knowledge_service import KnowledgeService
+from app.services.project_agent_teams import SHELL_TO_RUNTIME
 from app.services.skill_binding_policy import (
     SkillBindingPolicy,
     normalize_binding_groups,
@@ -778,7 +779,7 @@ class BotKindsService(BaseService[Kind, BotCreate, BotUpdate]):
             user_id=user_id,
             policy=obj_in.execution_policy,
             model_policy=obj_in.model_policy,
-            runtime={"Codex": "codex", "ClaudeCode": "claude_code"}.get(
+            runtime=SHELL_TO_RUNTIME.get(
                 shell_info["shell_type"], shell_info["shell_type"]
             ),
         )
@@ -1517,7 +1518,7 @@ class BotKindsService(BaseService[Kind, BotCreate, BotUpdate]):
             bot.json = bot_crd.model_dump()
             flag_modified(bot, "json")
 
-        if {"execution_policy", "model_policy"} & update_data.keys():
+        if {"execution_policy", "model_policy", "shell_name"} & update_data.keys():
             bot_crd = Bot.model_validate(bot.json)
             for field in ("execution_policy", "model_policy"):
                 if field in update_data:
@@ -1530,17 +1531,37 @@ class BotKindsService(BaseService[Kind, BotCreate, BotUpdate]):
                 bot_crd.spec.execution_policy != existing_bot_spec.execution_policy
                 or bot_crd.spec.model_policy != existing_bot_spec.model_policy
             )
+            shell_changed = bot_crd.spec.shellRef != existing_bot_spec.shellRef
             if bot_crd.spec.execution_policy:
                 bot_crd.spec.modelRef = None
                 bot_crd.spec.routing_configuration_required = False
                 from app.services.runner_routing import validate_agent_policies
 
-                if bot.user_id == user_id or policies_changed:
+                if bot.user_id == user_id or policies_changed or shell_changed:
+                    shell_ref = bot_crd.spec.shellRef
+                    policy_shell = get_shell_by_name(
+                        db,
+                        shell_ref.name,
+                        bot.user_id,
+                        shell_ref.namespace or "default",
+                    )
+                    if policy_shell is not None:
+                        shell_type = Shell.model_validate(
+                            policy_shell.json
+                        ).spec.shellType
+                    elif (shell_ref.namespace or "default") == "default" and (
+                        shell_ref.name in SHELL_TO_RUNTIME
+                    ):
+                        # Legacy Bots can reference a public Shell before its seed exists.
+                        shell_type = shell_ref.name
+                    else:
+                        raise HTTPException(status_code=400, detail="Shell not found")
                     validate_agent_policies(
                         db,
                         user_id=user_id,
                         policy=bot_crd.spec.execution_policy,
                         model_policy=bot_crd.spec.model_policy,
+                        runtime=SHELL_TO_RUNTIME.get(shell_type, shell_type),
                     )
             bot.json = bot_crd.model_dump()
             flag_modified(bot, "json")

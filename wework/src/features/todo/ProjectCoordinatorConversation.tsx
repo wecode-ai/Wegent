@@ -3,6 +3,7 @@ import type { WorkbenchServices } from '@/features/workbench/workbenchServices'
 import { useTranslation } from '@/hooks/useTranslation'
 import { localRuntimeAttachments } from '@/lib/runtime-attachments'
 import { getStandInErrorMessage } from '@/lib/stand-in-error-message'
+import { getWorkbenchDeviceNamesById } from '@/lib/workbench-device'
 import type { DeviceInfo, RuntimeTaskAddress } from '@/types/api'
 import { createAsyncResource, subscribeIdleResource } from '@wegent/chat-core/async-resource'
 import type {
@@ -95,6 +96,7 @@ function ProjectCoordinatorConversationContent({
   const localDeviceId = catalog.data?.localDeviceId ?? ''
   const [chosenDeviceId, setDeviceId] = useState('')
   const deviceId = chosenDeviceId || localDeviceId
+  const deviceNamesById = useMemo(() => getWorkbenchDeviceNamesById(devices), [devices])
   const [selection, setSelection] = useState<{ id: string; receipt: unknown }>()
   const selectedGroup =
     selection &&
@@ -312,8 +314,11 @@ function ProjectCoordinatorConversationContent({
                       <ProjectCoordinationPanel
                         key={`coordination:${userId}:${storage}:${project.id}:${group.id}:${deviceId}`}
                         api={runtime}
+                        projectChatClient={services.projectChatClient}
                         userId={userId}
                         deviceId={deviceId}
+                        localDeviceId={localDeviceId}
+                        deviceNamesById={deviceNamesById}
                         projectId={project.id}
                         projectStore={storage}
                         groupId={group.id}

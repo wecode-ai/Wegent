@@ -17,6 +17,7 @@ function classes(...values: Array<string | undefined>): string {
 }
 
 export interface AgentFormSelectOption {
+  disabled?: boolean
   label: string
   value: string
 }
@@ -435,7 +436,7 @@ function SelectInput({ busy, field }: { busy: boolean; field: AgentFormSelectFie
             </SelectItem>
           ) : null}
           {field.options.map(option => (
-            <SelectItem key={option.value} value={String(option.value)}>
+            <SelectItem disabled={option.disabled} key={option.value} value={String(option.value)}>
               {option.label}
             </SelectItem>
           ))}

@@ -18,15 +18,18 @@ fn model_selection_log_fields(runtime_handle: &Value) -> Vec<(&'static str, Stri
 /// Apply model metadata and log changed in-memory assignments when the payload identifies a task.
 /// This event does not confirm that the task has been persisted to disk.
 fn set_runtime_handle_model_selection(runtime_handle: &mut Value, payload: &Value) {
-    let previous = runtime_handle
+    let Some(selection) = payload_model_selection(payload) else {
+        return;
+    };
+    let unchanged = runtime_handle
         .get("modelSelection")
         .or_else(|| runtime_handle.get("model_selection"))
-        .cloned();
-    apply_runtime_handle_model_selection(runtime_handle, payload);
-    let current = runtime_handle
-        .get("modelSelection")
-        .or_else(|| runtime_handle.get("model_selection"));
-    if previous.as_ref() == current {
+        == Some(&selection);
+    if !runtime_handle.is_object() {
+        *runtime_handle = json!({});
+    }
+    runtime_handle["modelSelection"] = selection;
+    if unchanged {
         return;
     }
     if let Some(task_id) = runtime_task_id(payload) {
@@ -37,23 +40,17 @@ fn set_runtime_handle_model_selection(runtime_handle: &mut Value, payload: &Valu
 }
 
 /// Copy explicit model selection or construct it from the existing legacy model fields.
-fn apply_runtime_handle_model_selection(runtime_handle: &mut Value, payload: &Value) {
+fn payload_model_selection(payload: &Value) -> Option<Value> {
     if let Some(selection) = payload
         .get("modelSelection")
         .or_else(|| payload.get("model_selection"))
         .filter(|value| value.is_object())
     {
-        let mut object = runtime_handle.as_object().cloned().unwrap_or_default();
-        object.insert("modelSelection".to_owned(), selection.clone());
-        *runtime_handle = Value::Object(object);
-        return;
+        return Some(selection.clone());
     }
 
-    let Some(model_name) =
-        string_field(payload, "modelId").or_else(|| string_field(payload, "model_id"))
-    else {
-        return;
-    };
+    let model_name =
+        string_field(payload, "modelId").or_else(|| string_field(payload, "model_id"))?;
     let mut selection = Map::new();
     selection.insert("modelName".to_owned(), Value::String(model_name));
     selection.insert(
@@ -73,9 +70,32 @@ fn apply_runtime_handle_model_selection(runtime_handle: &mut Value, payload: &Va
             .unwrap_or_else(|| json!({})),
     );
 
-    let mut object = runtime_handle.as_object().cloned().unwrap_or_default();
-    object.insert("modelSelection".to_owned(), Value::Object(selection));
-    *runtime_handle = Value::Object(object);
+    Some(Value::Object(selection))
+}
+
+/// Snapshot display metadata from the bound device's exact ACP catalog row.
+fn snapshot_acp_model_labels(payload: &mut Value, instance_id: &str, model_id: &str) {
+    let Some(mut selection) = payload_model_selection(payload) else {
+        return;
+    };
+    let Some(options) = selection["options"].as_object_mut() else {
+        return;
+    };
+    options.remove("acpModelLabel");
+    options.remove("acpProviderLabel");
+    if options.get("providerInstanceId").and_then(Value::as_str) == Some(instance_id) {
+        match acp_providers::model_index::pinned_labels(instance_id, model_id) {
+            Ok(Some((model_label, provider_label))) => {
+                options.insert("acpModelLabel".to_owned(), Value::String(model_label));
+                options.insert("acpProviderLabel".to_owned(), Value::String(provider_label));
+            }
+            Ok(None) => {}
+            Err(error) => {
+                log_executor_event("ACP task model labels unavailable", &[("code", error.code)])
+            }
+        }
+    }
+    payload["modelSelection"] = selection;
 }
 
 #[cfg(test)]
@@ -102,5 +122,4 @@ mod model_selection_diagnostics_tests {
         assert!(!encoded.contains("SYNTHETIC_SECRET"));
         assert!(!encoded.contains("private option"));
     }
-
 }

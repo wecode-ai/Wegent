@@ -180,18 +180,18 @@ mod tests {
     #[test]
     fn checked_in_graph_preserves_all_legacy_revisions() {
         let graph = Graph::load().unwrap();
-        assert_eq!(graph.revisions.len(), 68);
-        assert_eq!(graph.head, "d91c4a7e2b50");
+        assert_eq!(graph.revisions.len(), 70);
+        assert_eq!(graph.head, "e2f6c951a40b");
         assert_eq!(
             graph
                 .revisions
                 .iter()
                 .filter(|r| r.parents.len() > 1)
                 .count(),
-            6
+            7
         );
         let plan = graph.upgrade(&BTreeSet::new(), &graph.head).unwrap();
-        assert_eq!(plan.len(), 68);
+        assert_eq!(plan.len(), 70);
         let mut applied = BTreeSet::new();
         for revision in plan {
             assert!(revision.parents.iter().all(|p| applied.contains(p)));
@@ -224,6 +224,31 @@ mod tests {
         );
         applied.remove("580031eb7ddc");
         assert_eq!(graph.frontier(&applied).unwrap(), heads);
+    }
+
+    #[test]
+    fn comment_activation_and_provider_heads_converge() {
+        let graph = Graph::load().unwrap();
+        let from_comments = graph
+            .upgrade(&BTreeSet::from(["d91c4a7e2b50".into()]), &graph.head)
+            .unwrap();
+        assert_eq!(
+            from_comments
+                .iter()
+                .map(|revision| revision.revision.as_str())
+                .collect::<Vec<_>>(),
+            ["7ef1392c6bd0", "e2f6c951a40b"],
+        );
+        let from_providers = graph
+            .upgrade(&BTreeSet::from(["7ef1392c6bd0".into()]), &graph.head)
+            .unwrap();
+        assert_eq!(
+            from_providers
+                .iter()
+                .map(|revision| revision.revision.as_str())
+                .collect::<Vec<_>>(),
+            ["d91c4a7e2b50", "e2f6c951a40b"],
+        );
     }
 
     #[test]

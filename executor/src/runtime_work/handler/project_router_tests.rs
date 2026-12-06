@@ -1,6 +1,60 @@
 use super::super::project_coordination_commands::tests::fixture;
 use super::*;
 
+#[tokio::test]
+async fn cloud_discovery_uses_the_registered_route_and_rejects_disconnected_targets() {
+    use axum::{routing::get, Json, Router};
+
+    let (_directory, mut handler, store, _, _) = fixture();
+    let registered = Arc::new(Mutex::new(Some("app-record-7".to_owned())));
+    handler = handler.with_backend_device_route(registered.clone());
+    let cloud_binding = json!({"enabled":true,"userId":7,"deviceId":"app-record-7","generation":"cloud-generation"});
+    let foreign_binding = json!({"enabled":true,"userId":7,"deviceId":handler.device_id,"generation":"other-generation"});
+    let contexts = json!({"contexts":[
+        {"projectId":"11","groupId":"22","binding":cloud_binding},
+        {"projectId":"33","groupId":"44","binding":foreign_binding}
+    ]});
+    let app = Router::new().route(
+        "/api/v1/me/project-coordinator-bindings",
+        get(move || async move { Json(contexts) }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    handler.backend_connection = Arc::new(Mutex::new(Some(ConnectionConfig {
+        backend_url: format!("http://{}", listener.local_addr().unwrap()),
+        auth_token: "fixture".into(),
+        authenticated_user_id: Some(7),
+        ..Default::default()
+    })));
+    let server = tokio::spawn(async { axum::serve(listener, app).await.unwrap() });
+    let own = target("cloud", "11", "22", &cloud_binding, "app-record-7");
+    let foreign = target("cloud", "33", "44", &foreign_binding, &handler.device_id);
+
+    let found = handler.project_router_contexts(&store).await;
+    assert_eq!(found["errors"], json!([]));
+    assert_eq!(store.project_router_target(&context_id(&own)).unwrap(), own);
+    assert!(store.project_router_target(&context_id(&foreign)).is_err());
+
+    *registered.lock().unwrap() = Some("app-record-8".to_owned());
+    assert_eq!(
+        handler
+            .current_project_router_context(&own)
+            .await
+            .unwrap_err()
+            .code,
+        "permission_denied"
+    );
+    *registered.lock().unwrap() = None;
+    assert_eq!(
+        handler
+            .current_project_router_context(&own)
+            .await
+            .unwrap_err()
+            .code,
+        "cloud_unavailable"
+    );
+    server.abort();
+}
+
 #[test]
 fn assessment_uses_the_existing_leaders_fixed_model_instead_of_device_default() {
     let default =
@@ -33,6 +87,143 @@ fn assessment_does_not_replace_a_non_codex_leader_with_a_codex_default() {
     let agent = json!({"runtime":"claude_code"});
     let error = assessment::assessment_model(&agent, &json!({}), "runner-a").unwrap_err();
     assert_eq!(error.code, "unsupported_runtime");
+}
+
+#[test]
+fn assessment_accepts_an_authorized_cloud_model_without_a_local_harness() {
+    let fixed = json!({"runtime":"claude_code","provider":"cloud_gateway","model_id":"leader",
+        "source":"cloud","cloud_model":{"name":"leader","type":"group","namespace":"project","resource_user_id":7}});
+    let agent = json!({"runtime":"claude_code","execution_policy":{"mode":"project_pool"},
+        "model_policy":{"mode":"fixed","model":fixed}});
+
+    let model = assessment::assessment_model(&agent, &json!({"runtimes":[]}), "runner-a").unwrap();
+
+    assert_eq!(model, fixed);
+}
+
+#[tokio::test]
+async fn cloud_project_assessment_dispatches_the_original_issue_without_launching_codex() {
+    exercise_cloud_assessment(false).await;
+}
+
+#[tokio::test]
+async fn cloud_project_assessment_discards_decisions_after_the_binding_is_disabled() {
+    exercise_cloud_assessment(true).await;
+}
+
+async fn exercise_cloud_assessment(stop_during_inference: bool) {
+    use axum::{http::HeaderMap, routing::post, Json, Router};
+
+    let (_directory, mut handler, store, target, source, event) = routing_fixture().await;
+    let project = target["projectId"].as_str().unwrap();
+    let cloud_ref = json!({
+        "name":"leader","type":"group","namespace":"project","resource_user_id":7
+    });
+    let context = handler
+        .current_project_router_context(&target)
+        .await
+        .unwrap();
+    let agent = &context["agent"];
+    store.update_chat_agent(
+        project,
+        agent["id"].as_str().unwrap(),
+        serde_json::from_value(json!({
+            "version":agent["version"],"runtime":"claude_code","system_prompt":"LEADER_PRIVATE_PROMPT",
+            "model_policy":{"mode":"fixed","model":{
+                "runtime":"claude_code","provider":"cloud_gateway","model_id":"leader",
+                "source":"cloud","cloud_model":cloud_ref
+            }}
+        })).unwrap(),
+    ).unwrap();
+    assess(&store, &target, &source, &event);
+    let state = store.project_router_state(&target).unwrap();
+    let gate = handler.task_send_gate(state["batch"]["taskId"].as_str().unwrap());
+    let (requests, mut received) = tokio::sync::mpsc::channel(1);
+    let release = Arc::new(tokio::sync::Notify::new());
+    let allow_response = release.clone();
+    let output = dispatch_output(&event).to_string();
+    let router = Router::new().route(
+        "/api/model-runtime/responses",
+        post(move |headers: HeaderMap, Json(input): Json<Value>| {
+            let requests = requests.clone();
+            let allow_response = allow_response.clone();
+            let output = output.clone();
+            async move {
+                requests.send((headers, input)).await.unwrap();
+                allow_response.notified().await;
+                Json(json!({"output_text":output}))
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    handler.backend_connection = Arc::new(Mutex::new(Some(ConnectionConfig {
+        backend_url: format!("http://{}", listener.local_addr().unwrap()),
+        auth_token: "fixture".into(),
+        authenticated_user_id: Some(7),
+        ..Default::default()
+    })));
+    let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+
+    handler
+        .advance_project_router_batch(&store, &target)
+        .await
+        .unwrap();
+    let (headers, request) = tokio::time::timeout(Duration::from_secs(5), received.recv())
+        .await
+        .expect("waiting for the cloud project assessment request")
+        .unwrap();
+    assert_eq!(headers["authorization"], "Bearer fixture");
+    assert_eq!(request["model_ref"], cloud_ref);
+    assert_eq!(request["stream"], false);
+    assert_eq!(request["tools"], json!([]));
+    assert_eq!(request["metadata"]["source"], "wework-project-assessment");
+    let prompt = request["input"].as_str().unwrap();
+    assert!(prompt.contains(event["issueId"].as_str().unwrap()));
+    assert!(!prompt.contains("LEADER_PRIVATE_PROMPT"));
+
+    if stop_during_inference {
+        store
+            .set_project_coordination_binding(
+                project,
+                "group",
+                7,
+                "runner-a",
+                &json!({"enabled":false,"expectedGeneration":target["binding"]["generation"]}),
+            )
+            .unwrap();
+    }
+    release.notify_one();
+    let assessment_finished = tokio::time::timeout(Duration::from_secs(5), gate.lock())
+        .await
+        .expect("waiting for the assessment to retain or discard its result");
+    drop(assessment_finished);
+    let state = store.project_router_state(&target).unwrap();
+    if stop_during_inference {
+        assert_eq!(state["batch"]["status"], "failed");
+        assert!(state["batch"]["decisions"].is_null());
+    } else {
+        assert_eq!(state["batch"]["status"], "dispatching");
+        handler
+            .advance_project_router_batch(&store, &target)
+            .await
+            .unwrap();
+        assert!(store.project_router_state(&target).unwrap()["batch"].is_null());
+    }
+    let connection = rusqlite::Connection::open(store.path()).unwrap();
+    let dispatched: Vec<String> = connection
+        .prepare("SELECT loop_item_id FROM loop_item_executions")
+        .unwrap()
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    if stop_during_inference {
+        assert!(dispatched.is_empty());
+    } else {
+        assert_eq!(dispatched, vec![event["issueId"].as_str().unwrap()]);
+    }
+    assert!(handler.local_task_links(true).is_empty());
+    server.abort();
 }
 
 #[tokio::test]
@@ -512,4 +703,273 @@ fn project_processing_polls_sources_at_window_or_due_time_but_advances_pending_b
     assert!(!project_processing_due(
         &json!({"batch":{"status":"failed"}})
     ));
+}
+
+#[tokio::test]
+async fn local_router_feed_admits_same_timestamp_edits_and_recovers_cursor_and_receipt() {
+    let (_directory, handler, store, payload, _) = fixture();
+    let project = payload["projectId"].as_str().unwrap();
+    let issue = payload["input"]["issueId"].as_str().unwrap();
+    let binding = store
+        .project_coordination_binding(project, "group")
+        .unwrap();
+    let target = target("local", project, "group", &binding, "runner-a");
+    store.register_project_router_target(&target).unwrap();
+    let context = json!({"contextId":context_id(&target),"revision":binding["generation"]});
+
+    let get_snapshot =
+        || handler.project_router_rpc(&store, "runtime.coordination.snapshot", &context);
+    store.project_router_wake(&target).unwrap();
+    let first = get_snapshot().await.unwrap();
+    assert_eq!(first["events"].as_array().unwrap().len(), 1);
+    let old_time = store.get_task(project, issue).unwrap().updated_at;
+    let sql = rusqlite::Connection::open(handler.task_store_path.as_ref()).unwrap();
+    sql.execute(
+        "UPDATE loop_items SET title='Edited in same timestamp', version=version+1 WHERE id=?1",
+        [issue],
+    )
+    .unwrap();
+    assert_eq!(store.get_task(project, issue).unwrap().updated_at, old_time);
+    assert!(store
+        .validate_project_router_feed_events(
+            &target,
+            &first["events"],
+            local_issue_view,
+            local_comment_view,
+        )
+        .is_err());
+
+    let reopened = LocalTaskStore::open(handler.task_store_path.as_ref()).unwrap();
+    reopened.project_router_wake(&target).unwrap();
+    let current = handler
+        .project_router_rpc(&reopened, "runtime.coordination.snapshot", &context)
+        .await
+        .unwrap();
+    assert_eq!(current["events"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        current["events"][0]["issue"]["title"],
+        "Edited in same timestamp"
+    );
+    assert_ne!(current["events"][0]["id"], first["events"][0]["id"]);
+    let plan = json!({"snapshotId":current["id"],"actions":[{"kind":"assess","eventIds":[current["events"][0]["id"]]}],"assessmentInstructions":"Classify project inputs.","nextWakeAt":null});
+    let accepted = reopened.commit_project_router_plan(&target, &plan).unwrap();
+    let reopened = LocalTaskStore::open(handler.task_store_path.as_ref()).unwrap();
+    assert_eq!(
+        reopened.commit_project_router_plan(&target, &plan).unwrap(),
+        accepted
+    );
+    let conflicting = json!({"snapshotId":current["id"],"actions":[],"nextWakeAt":"different"});
+    assert!(reopened
+        .commit_project_router_plan(&target, &conflicting)
+        .is_err());
+    assert_eq!(
+        reopened.project_router_state(&target).unwrap()["events"],
+        json!([])
+    );
+    reopened.finish_project_router_assessment(
+        &target,
+        current["id"].as_str().unwrap(),
+        &json!({"decisions":[{"kind":"ignore","eventIds":[current["events"][0]["id"]],"reason":"Resolved"}]}),
+    ).unwrap();
+    reopened.settle_project_router_batch(&target).unwrap();
+    reopened.project_router_wake(&target).unwrap();
+    assert_eq!(
+        handler
+            .project_router_rpc(&reopened, "runtime.coordination.snapshot", &context,)
+            .await
+            .unwrap()["skip"],
+        true
+    );
+    reopened
+        .set_project_coordination_binding(
+            project,
+            "group",
+            7,
+            "runner-a",
+            &json!({"enabled":false,"expectedGeneration":binding["generation"]}),
+        )
+        .unwrap();
+    assert!(reopened
+        .project_router_feed_snapshot(
+            &target,
+            &Value::Null,
+            &Value::Null,
+            local_issue_view,
+            local_comment_view,
+            local_source_event,
+        )
+        .is_err());
+}
+
+#[tokio::test]
+async fn active_legacy_local_router_preserves_receipts_and_admits_changes_across_backfill() {
+    let (_directory, handler, store, payload, _) = fixture();
+    let project = payload["projectId"].as_str().unwrap();
+    let old_issue = payload["input"]["issueId"].as_str().unwrap();
+    let sql = rusqlite::Connection::open(store.path()).unwrap();
+    sql.execute(
+        "UPDATE loop_items SET metadata=json_set(
+            json_remove(metadata,'$.projectCoordination.group.sourceStartSeq'),
+            '$.projectCoordination.group.sourceCutoff','2020-01-01T00:00:00.123456Z') WHERE id=?1",
+        [project],
+    )
+    .unwrap();
+    let binding = store
+        .project_coordination_binding(project, "group")
+        .unwrap();
+    let target = target("local", project, "group", &binding, "runner-a");
+    store.register_project_router_target(&target).unwrap();
+    let retained = store
+        .create_task(
+            project,
+            serde_json::from_value(json!({"title":"Legacy pending input"})).unwrap(),
+        )
+        .unwrap()
+        .id;
+    let (source, events) = handler
+        .project_router_source_events(&store, &target)
+        .await
+        .unwrap();
+    assert_eq!(events.len(), 2);
+    let pending = events
+        .iter()
+        .find(|event| event["issueId"] == old_issue)
+        .unwrap();
+    let same_number = pending["issue"]["version"].as_i64().unwrap();
+    assert_ne!(
+        local_source_event(Some(same_number), &pending["issue"], None)
+            .unwrap()
+            .unwrap()["id"],
+        pending["id"]
+    );
+    let retained_event = events
+        .iter()
+        .find(|event| event["issueId"] == retained)
+        .unwrap();
+    store.project_router_wake(&target).unwrap();
+    let saved = store
+        .project_router_snapshot(&target, &source, &events)
+        .unwrap();
+    let receipt = json!({"snapshotId":saved["id"],"actions":[{"kind":"assess","eventIds":[pending["id"]]}],"assessmentInstructions":"Only classify shared project inputs.","nextWakeAt":null});
+    let accepted = store.commit_project_router_plan(&target, &receipt).unwrap();
+    let snapshot = |store: &LocalTaskStore| {
+        store.project_router_feed_snapshot(
+            &target,
+            &source["project"],
+            &source["group"],
+            local_issue_view,
+            local_comment_view,
+            local_source_event,
+        )
+    };
+    let new_issue = |title: &str| {
+        store
+            .create_task(
+                project,
+                serde_json::from_value(json!({"title":title})).unwrap(),
+            )
+            .unwrap()
+            .id
+    };
+    let boundary = new_issue("at cutoff");
+    let before = new_issue("before cutoff");
+    for (id, timestamp) in [
+        (boundary.as_str(), "2020-01-01T00:00:00.123456Z"),
+        (before.as_str(), "2020-01-01T00:00:00.123455Z"),
+    ] {
+        sql.execute(
+            "UPDATE loop_items SET updated_at=?1 WHERE id=?2",
+            [timestamp, id],
+        )
+        .unwrap();
+        sql.execute(
+            "DELETE FROM project_coordination_changes WHERE project_id=?1 AND kind='issue' AND entity_id=?2",
+            [project, id],
+        ).unwrap();
+    }
+    let already_captured = new_issue("committed after schema installation");
+    let discussion = store
+        .create_comment(
+            &serde_json::from_value(json!({
+                "project_id":project,"task_id":boundary,"sender_type":"user","sender_id":"7",
+                "sender_name":"Owner","content":"Historical comment","metadata":{}
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+    sql.execute("DELETE FROM project_coordination_changes WHERE project_id=?1 AND kind='comment' AND entity_id=?2", [project, &discussion.message_id]).unwrap();
+    assert_eq!(snapshot(&store).unwrap()["skip"], true);
+    assert!(store.project_router_state(&target).unwrap()["sourceCursor"].is_null());
+    store.finish_project_router_assessment(&target,saved["id"].as_str().unwrap(),&json!({"decisions":[{"kind":"ignore","eventIds":[pending["id"]],"reason":"Resolved"}]})).unwrap();
+    store.settle_project_router_batch(&target).unwrap();
+    store.project_router_wake(&target).unwrap();
+    let context = json!({"contextId":context_id(&target),"revision":binding["generation"]});
+    let first_page = handler
+        .project_router_rpc(&store, "runtime.coordination.snapshot", &context)
+        .await
+        .unwrap();
+    assert!(first_page["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|event| event["issueId"] == already_captured));
+    let migrating = store.project_router_state(&target).unwrap();
+    assert!(migrating["sourceCursor"].is_i64());
+    assert_eq!(migrating["sourceMore"], true);
+    assert_eq!(migrating["lastBatch"]["id"], saved["id"]);
+    let during = new_issue("committed during backfill");
+    let reopened = LocalTaskStore::open(store.path()).unwrap();
+    let now = handler
+        .project_router_rpc(&reopened, "runtime.coordination.snapshot", &context)
+        .await
+        .unwrap();
+    let issue_ids: std::collections::BTreeSet<_> = now["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|event| event["issueId"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        issue_ids,
+        [
+            boundary.as_str(),
+            already_captured.as_str(),
+            during.as_str(),
+            retained.as_str(),
+        ]
+        .into_iter()
+        .collect()
+    );
+    assert!(!issue_ids.contains(old_issue));
+    assert_eq!(
+        now["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|event| event["comment"]["id"] == discussion.message_id)
+            .count(),
+        1
+    );
+    assert_eq!(
+        now["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|event| event["issueId"] == retained)
+            .map(|event| &event["id"])
+            .collect::<Vec<_>>(),
+        vec![&retained_event["id"]]
+    );
+    assert_eq!(
+        reopened
+            .commit_project_router_plan(&target, &receipt)
+            .unwrap(),
+        accepted
+    );
+    assert_eq!(
+        reopened
+            .project_coordination_binding(project, "group")
+            .unwrap(),
+        binding
+    );
 }

@@ -78,6 +78,10 @@ import { ProjectChatComposer } from './composer/ProjectChatComposer'
 import { TaskPlanProgress } from './composer/TaskPlanProgress'
 import type { ComposerCloudMentionCandidate } from './composer/composerMentionCandidates'
 import type { ComposerExternalMentionCandidate } from './composer/composerTextareaTypes'
+import {
+  restrictedRuntimePermissionModes,
+  runtimePermissionMode,
+} from '@wegent/chat-core/runtime-permission'
 import type { ComposerPermissionControls } from '@wegent/collaboration/controls'
 
 export type ProjectCreateMode = 'scratch' | 'existing' | 'git'
@@ -92,6 +96,7 @@ export interface ProjectChatControls {
   activeModel?: UnifiedModel | null
   activeModelSelection?: ModelSelectionConfig | null
   activeModelProvider?: string | null
+  fixedModelName?: string
   supportsModelProviderSwitch?: boolean
   modelSwitchMode?: 'session'
   requiresNewSession?: boolean
@@ -258,6 +263,7 @@ export interface ChatInputProps {
   inputLeadingContext?: ReactNode
   onDismissInputLeadingContext?: () => void
   toolbarLeadingContext?: ReactNode
+  renderConversationToolSelector?: (selectModel: (model: UnifiedModel) => boolean) => ReactNode
   projectWorkBarMiddleContext?: ReactNode
   projectWorkBarTrailingContext?: ReactNode
   projectWorkBarEndContext?: ReactNode
@@ -403,6 +409,7 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
     inputLeadingContext,
     onDismissInputLeadingContext,
     toolbarLeadingContext,
+    renderConversationToolSelector,
     projectWorkBarMiddleContext,
     projectWorkBar,
     projectWorkBarTrailingContext,
@@ -578,7 +585,21 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
     controls.setSelectedModel(model)
   }
 
+  const selectableModels = controls.fixedModelName ? [] : controls.models
+  const fixedModel = controls.fixedModelName ? (
+    <span
+      className="min-w-0 truncate text-chat text-text-secondary"
+      data-testid="fixed-task-model"
+      title={t('workbench.fixed_task_model', { model: controls.fixedModelName })}
+    >
+      <span className="sr-only">
+        {t('workbench.fixed_task_model', { model: controls.fixedModelName })}
+      </span>
+      <span aria-hidden="true">{controls.fixedModelName}</span>
+    </span>
+  ) : undefined
   const requestModelSelection = (model: UnifiedModel | null, options?: ModelOptions) => {
+    if (controls.fixedModelName) return false
     const selectionChangesModel = !isSameModel(controls.selectedModel, model)
     const continueInNewConversation =
       (controls.modelSwitchMode === 'session' && Boolean(controls.requiresNewSession && model)) ||
@@ -587,7 +608,8 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
         model,
         controls.activeModelSelection,
         controls.activeModelProvider,
-        controls.supportsModelProviderSwitch
+        controls.supportsModelProviderSwitch,
+        projectWork?.currentRuntimeTask?.runtime
       )
     if (
       (controls.modelSwitchMode === 'session' && continueInNewConversation) ||
@@ -635,8 +657,15 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
     controls.onModelSelectorOpenChange?.(false, 'dismiss')
   }
 
+  const supportedPermissionModes = restrictedRuntimePermissionModes(
+    controls.selectedModel ?? controls.activeModel
+  )
+  const permissionMode =
+    controls.permissionControls?.value ?? runtimePermissionMode(controls.selectedModelOptions)
+  const unsupportedPermission = supportedPermissionModes?.includes(permissionMode) === false
+
   const handleSubmit = (valueOverride?: string, options?: ChatSubmitOptions) => {
-    if (messageSequence?.draftOpen) return
+    if (unsupportedPermission || messageSequence?.draftOpen) return
     const submittedValue = (valueOverride ?? value).trim()
     if (queuePaused && queuedMessages.length > 0 && submittedValue) {
       setPendingQueuedSend({ valueOverride, options })
@@ -650,7 +679,7 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
   }
 
   const sendWithQueue = (clearQueue: boolean) => {
-    if (!pendingQueuedSend) return
+    if (!pendingQueuedSend || unsupportedPermission) return
     const { valueOverride, options } = pendingQueuedSend
     setPendingQueuedSend(null)
     if (clearQueue) {
@@ -676,7 +705,10 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
     onCompositionEnd,
     onSubmit: handleSubmit,
     disabled,
-    submitDisabled: messageSequence?.draftOpen || (submitDisabled && !messageSequence?.pending),
+    submitDisabled:
+      unsupportedPermission ||
+      messageSequence?.draftOpen ||
+      (submitDisabled && !messageSequence?.pending),
     requireText,
     allowEmptySubmit,
     disabledReason,
@@ -702,10 +734,16 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
     followUpBehavior,
     isStreaming,
   }
-  const dismissError = controls.permissionError?.dismiss ?? onDismissError
+  const dismissError = unsupportedPermission
+    ? undefined
+    : (controls.permissionError?.dismiss ?? onDismissError)
   const errorBanner = (
     <ComposerErrorBanner
-      error={controls.permissionError?.message ?? error}
+      error={
+        unsupportedPermission
+          ? t('workbench.permission_mode_choose_supported')
+          : (controls.permissionError?.message ?? error)
+      }
       action={
         dismissError && (
           <Button
@@ -776,6 +814,7 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
   ) : null
 
   if (variant === 'desktop') {
+    const conversationToolSelector = renderConversationToolSelector?.(requestModelSelection)
     const hasExecutionContext = hasEventSubscriptions || Boolean(displayedGoal && !goalDraftActive)
     return (
       <PluginTrialSelectionContext.Provider value={controls.showTrialGuide}>
@@ -813,7 +852,7 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
             {...composerProps}
             showPluginPicker={showPluginPicker}
             pluginPickerIconOnly={pluginPickerIconOnly}
-            models={controls.models}
+            models={selectableModels}
             selectedModel={controls.selectedModel}
             activeModel={controls.activeModel}
             selectedModelOptions={controls.selectedModelOptions}
@@ -876,7 +915,7 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
             projectWorkBar={projectWorkBar}
             projectWorkBarTrailingContext={projectWorkBarTrailingContext}
             projectWorkBarEndContext={projectWorkBarEndContext}
-            modelSelectorOverride={modelSelectorOverride}
+            modelSelectorOverride={fixedModel ?? modelSelectorOverride}
             onListLocalSkills={controls.listLocalSkills}
             onListLocalApps={controls.listLocalApps}
             isStreaming={isStreaming}
@@ -932,6 +971,7 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
             }
             onDismissInputLeadingContext={onDismissInputLeadingContext}
             toolbarLeadingContext={toolbarLeadingContext}
+            conversationToolSelector={conversationToolSelector}
             messageSequenceAction={messageSequence?.action}
           />
           {queueResumeDialog}
@@ -1008,7 +1048,7 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
           onClearCodeComments={onClearCodeComments}
           onListLocalSkills={controls.listLocalSkills}
           onListLocalApps={controls.listLocalApps}
-          models={controls.models}
+          models={selectableModels}
           selectedModel={controls.selectedModel}
           activeModel={controls.activeModel}
           selectedModelOptions={controls.selectedModelOptions}
@@ -1017,7 +1057,7 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
           onSelectModelOption={controls.setSelectedModelOption}
           onBlockedModelSelect={controls.onBlockedModelSelect}
           isModelSelectionReady={controls.isModelSelectionReady ?? true}
-          modelSelectorOverride={modelSelectorOverride}
+          modelSelectorOverride={fixedModel ?? modelSelectorOverride}
           isStreaming={isStreaming}
           showPauseButton={showPauseButton}
           onPause={onPause}
@@ -1171,7 +1211,7 @@ function ModelSwitchWarningDialog({
           {continueInNewConversation || startNewSession
             ? t(
                 'workbench.model_switch_new_conversation_description',
-                '{{model}} uses a different model provider, so it cannot continue this Codex thread directly.',
+                'The current session cannot continue with {{model}}.',
                 { model: targetModelLabel }
               )
             : t(
@@ -1189,7 +1229,7 @@ function ModelSwitchWarningDialog({
             : continueInNewConversation
               ? t(
                   'workbench.model_switch_new_conversation_effect',
-                  'Wework will open a new conversation, reference this conversation, and preserve the current draft.'
+                  'The new conversation will include the reference and text draft. Attachments stay in this conversation.'
                 )
               : t(
                   'workbench.model_switch_warning_effect',

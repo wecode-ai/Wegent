@@ -70,7 +70,7 @@ function createApi(options?: {
   const list = vi.fn(async () => rows);
   const create = vi.fn(async (_projectId, input: Record<string, unknown>) =>
     projectAgent({
-      id: input.runtime === "wegent" ? "created-wegent" : "created-codex",
+      id: `created-${input.runtime}`,
       name: String(input.name),
       ...input,
     }),
@@ -570,11 +570,14 @@ describe("ProjectAgentConfiguration", () => {
     ).toBeNull();
   });
 
-  it("reuses the current-device Agent without inventing a Team binding", async () => {
+  it.each([
+    ['codex', 'Codex'],
+    ['acp', 'ACP'],
+  ])('reuses the current-device %s Agent with its executor label and no Team binding', async (runtime, label) => {
     const binding = {
       name: "current-device-agent",
       displayName: "当前设备智能体",
-      runtime: "codex",
+      runtime,
       executionPolicy: { mode: "project_pool" },
       modelPolicy: { mode: "user_select" },
       capabilityMode: "follow_device",
@@ -611,9 +614,10 @@ describe("ProjectAgentConfiguration", () => {
 
     expect(create).toHaveBeenCalledWith(project.id, binding);
     expect(create.mock.calls[0][1]).not.toHaveProperty("wegentTeamId");
-    expect(element("project-agent-row-created-codex").textContent).toContain(
-      "当前设备智能体",
-    );
+    const row = element(`project-agent-row-created-${runtime}`);
+    expect(row.textContent).toContain('当前设备智能体');
+    expect(row.textContent).toContain(label);
+    if (runtime === 'acp') expect(row.textContent).not.toContain('Codex');
   });
 
   it("creates a project Agent through the resource-library host and binds it to the project", async () => {

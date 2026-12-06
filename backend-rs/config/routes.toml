@@ -155,6 +155,9 @@ methods = ["GET"]
 path = "/api/wework-transcripts"
 [[routes]]
 methods = ["GET"]
+path = "/api/wework-transcripts/portable-history/page"
+[[routes]]
+methods = ["GET"]
 path = "/api/wework-transcripts/:transcript_id/encryption-key"
 # `GET /api/wework-transcripts/{transcript_id}/turns` lists the transcript's
 # finalized turns (`app/api/endpoints/wework_transcripts.py:205`). The source
@@ -1178,6 +1181,10 @@ path = "/api/v1/cloud-projects/:project_id/coordinator-bindings/:group_id/comman
 [[routes]]
 methods = ["POST"]
 path = "/api/runtime-work/transcript/search"
+
+[[routes]]
+methods = ["POST"]
+path = "/api/runtime-work/project-task-snapshot"
 
 [[routes]]
 methods = ["POST"]

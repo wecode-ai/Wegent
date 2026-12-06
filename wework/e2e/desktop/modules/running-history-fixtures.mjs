@@ -5,6 +5,80 @@ import { join } from 'node:path'
 import { gunzipSync } from 'node:zlib'
 import { DatabaseSync } from 'node:sqlite'
 
+export function writeStoppedRunningHistoryFixtures(
+  executorHome,
+  tasks,
+  { cachedTask, legacyPresentation } = {}
+) {
+  const database = new DatabaseSync(join(executorHome, 'data', 'tasks.sqlite'))
+  try {
+    database.exec('BEGIN IMMEDIATE')
+    const update = database.prepare('UPDATE runtime_work_tasks SET metadata = ? WHERE task_id = ?')
+    for (const task of tasks) {
+      delete task.runtime_handle?.completedTranscriptMessages
+      delete task.runtime_handle?.completedTranscriptThreadId
+      const result = update.run(Buffer.from(JSON.stringify(task)), task.local_task_id)
+      assert.equal(result.changes, 1, 'The runtime history task metadata was not updated')
+    }
+    if (cachedTask) {
+      const { messages, ...runtimeHandle } = cachedTask.runtime_handle
+      database
+        .prepare(
+          'INSERT INTO runtime_work_tasks (task_id, metadata, has_messages) VALUES (?, ?, 1)'
+        )
+        .run(
+          cachedTask.local_task_id,
+          Buffer.from(JSON.stringify({ ...cachedTask, runtime_handle: runtimeHandle }))
+        )
+      const insertMessage = database.prepare(
+        'INSERT INTO runtime_work_messages (task_id, ordinal, turn_id, payload) VALUES (?, ?, ?, ?)'
+      )
+      messages.forEach((message, ordinal) =>
+        insertMessage.run(
+          cachedTask.local_task_id,
+          ordinal,
+          message.turnId ?? message.subtaskId ?? null,
+          Buffer.from(JSON.stringify(message))
+        )
+      )
+    }
+    if (legacyPresentation) {
+      const { taskId, presentation } = legacyPresentation
+      database
+        .prepare(
+          `INSERT INTO runtime_work_presentations (task_id, ordinal, client_id, payload)
+           VALUES (?, (SELECT COALESCE(MAX(ordinal), -1) + 1 FROM runtime_work_presentations
+                       WHERE task_id = ?), ?, ?)`
+        )
+        .run(
+          taskId,
+          taskId,
+          presentation.clientUserMessageId,
+          Buffer.from(JSON.stringify(presentation))
+        )
+    }
+    database.exec('COMMIT')
+  } finally {
+    database.close()
+  }
+}
+
+export function readLatestAcceptedHistoryPresentation(executorHome, taskId) {
+  const database = new DatabaseSync(join(executorHome, 'data', 'tasks.sqlite'), { readOnly: true })
+  try {
+    return database
+      .prepare(
+        `SELECT client_id FROM runtime_work_presentations
+         WHERE task_id = ? AND client_id <> ''
+         AND json_extract(CAST(payload AS TEXT), '$.turnId') <> ''
+         ORDER BY ordinal DESC LIMIT 1`
+      )
+      .get(taskId)?.client_id
+  } finally {
+    database.close()
+  }
+}
+
 export const LONG_HISTORY_ITEM_COUNT = 1_200
 // High-entropy output forces several transport chunks even after compression.
 const LARGE_TOOL_OUTPUT = Array.from(

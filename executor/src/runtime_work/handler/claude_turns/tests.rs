@@ -119,6 +119,43 @@ fn cloud_model_selection_rejects_invalid_resource_user_id() {
 }
 
 #[test]
+fn protected_model_route_uses_only_backend_selected_endpoints_and_credentials() {
+    let mut request = ExecutionRequest {
+        model_config: json!({
+            "responses_url":"https://unexpected.example/responses",
+            "proxy_url":"https://unexpected.example/proxy",
+            "default_headers":{"X-Untrusted":"synthetic"}
+        }),
+        extra: serde_json::Map::from_iter([(
+            "modelSelection".into(),
+            json!({
+                "modelName":"protected-model","modelType":"public","options":{
+                    "weworkCloudModelNamespace":"default",
+                    "weworkCloudModelResourceUserId":"0",
+                }
+            }),
+        )]),
+        ..Default::default()
+    };
+    let credentials = BackendSessionCredentials {
+        backend_url: "https://backend.example".into(),
+        session_token: "synthetic-backend-token".into(),
+    };
+    prepare_protected_claude_model_route(&mut request, Some(&credentials)).unwrap();
+    assert_eq!(request.model_config["model_id"], "protected-model");
+    assert_eq!(request.model_config["api_key"], "synthetic-backend-token");
+    assert!(request.model_config["base_url"]
+        .as_str()
+        .unwrap()
+        .starts_with("https://backend.example/"));
+    assert!(request.model_config.get("responses_url").is_none());
+    assert!(request.model_config.get("proxy_url").is_none());
+    assert!(request.model_config["default_headers"]
+        .get("X-Untrusted")
+        .is_none());
+}
+
+#[test]
 fn local_harness_route_overrides_claude_provider_and_login_environment() {
     let mut model_config = serde_json::Map::from_iter([(
         "env".to_owned(),
@@ -292,7 +329,8 @@ async fn claude_event_sink_drops_events_after_cancellation_starts() {
     let execution_id =
         handler.start_local_task_execution("task-1".to_owned(), cancel_tx, stopped_rx);
     let transcript = Arc::new(Mutex::new(TurnTranscript::default()));
-    let sink = ClaudeRuntimeEventSink {
+    let sink = ShellRuntimeEventSink {
+        runtime: "claude_code",
         handler: handler.clone(),
         local_task_id: "task-1".to_owned(),
         execution_id,
@@ -302,6 +340,8 @@ async fn claude_event_sink_drops_events_after_cancellation_starts() {
             ..ExecutionRequest::default()
         },
         transcript: Arc::clone(&transcript),
+        requires_task_link: false,
+        permission_revision: Some(uuid::Uuid::nil()),
     };
 
     sink.send(block_created_event("before-cancel"))
@@ -495,12 +535,12 @@ async fn claude_completed_and_follow_up_turns_survive_store_restart() {
             subtask_id: turn.into(),
             ..Default::default()
         };
-        handler.prepare_claude_send("claude-1", "/tmp/project", &request,
+        handler.record_shell_user_message("claude-1", "/tmp/project", &request,
             &json!({"message": format!("request {turn}"), "clientUserMessageId": format!("user-{turn}")}));
         let settlement = TurnSettlement::from_outcome(Ok(&outcome)).unwrap();
         handler.store.update_task("claude-1", |link| {
-            settlement.project_assistant_message(link, &request,
-                vec![json!({"id": format!("tool-{turn}"), "type":"tool", "tool_name":"pwd", "tool_output":"/tmp/project", "status":"done"})]);
+            assert!(settlement.project_assistant_message(link, &request,
+                vec![json!({"id": format!("tool-{turn}"), "type":"tool", "tool_name":"pwd", "tool_output":"/tmp/project", "status":"done"})]).is_none());
         });
     }
     handler.store = RuntimeWorkStore::new(directory.path().join("index.json"));
@@ -511,6 +551,13 @@ async fn claude_completed_and_follow_up_turns_survive_store_restart() {
     assert_eq!(response["running"], false);
     assert_eq!(response["historyUnavailable"], false);
     assert_eq!(response["messages"].as_array().unwrap().len(), 4);
+    let messages = response["messages"].as_array().unwrap();
+    assert_eq!(messages[0]["role"], "user");
+    assert_eq!(messages[0]["turnId"], "first");
+    assert_eq!(messages[1]["turnId"], messages[0]["turnId"]);
+    assert_eq!(messages[2]["role"], "user");
+    assert_eq!(messages[2]["turnId"], "second");
+    assert_eq!(messages[3]["turnId"], messages[2]["turnId"]);
     let turns = response["turns"].as_array().unwrap();
     assert_eq!(turns.len(), 2);
     assert_eq!(turns[0]["id"], "first");
@@ -528,6 +575,244 @@ async fn claude_completed_and_follow_up_turns_survive_store_restart() {
         .any(|message| message["blocks"][0]["tool_output"] == "/tmp/project"));
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn claude_launch_and_live_approval_reject_stale_permission_versions() {
+    use crate::protocol::{StandInPermissionMode, StandInTaskPermissions};
+    use crate::runtime_work::stand_in_task_permissions::save_task_permissions;
+    use wegent_claude_harness::permission::ToolApproval;
+
+    let root = tempfile::tempdir().unwrap();
+    let (event_tx, mut events) = broadcast::channel(16);
+    let mut handler = RuntimeWorkRpcHandler::with_event_sender("device", "unused", event_tx);
+    handler.store = RuntimeWorkStore::new(root.path().join("index.json"));
+    let mut task = RuntimeTaskLink::new_pending_with_runtime(
+        "delegation".into(),
+        "".into(),
+        "Delegation".into(),
+        "claude_code",
+    );
+    task.runtime_handle = json!({
+        "origin": {
+            "type":"stand_in_task", "initiatedBy":"stand_in", "deviceId":"device",
+            "userId":7, "sourceTaskId":"parent"
+        },
+        "executionRequest": {
+            "user_id":7, "standInDelegation":{"userId":7,"sourceTaskId":"parent"}
+        },
+        "taskPermissions":{"permissionMode":"read-only"},
+    });
+    handler.store.upsert_task(task);
+    let (cancel, _cancel_rx) = oneshot::channel();
+    let (_stopped, stop) = oneshot::channel();
+    let execution = handler.start_local_task_execution("delegation".into(), cancel, stop);
+    let sink = ShellRuntimeEventSink::new(
+        handler.clone(),
+        "claude_code",
+        "delegation".into(),
+        execution,
+        ExecutionRequest {
+            stand_in_task_permissions: Some(StandInTaskPermissions::default()),
+            ..Default::default()
+        },
+    );
+    let mut allowed = tokio::process::Command::new("/usr/bin/true");
+    let mut child = sink.spawn(&mut allowed).await.unwrap();
+    assert!(child.wait().await.unwrap().success());
+
+    let decision = sink.decide(
+        "stale-approval".into(),
+        "Write".into(),
+        json!({"path":"synthetic.txt"}),
+    );
+    tokio::pin!(decision);
+    let approval = tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            tokio::select! {
+                _ = &mut decision => panic!("The tool must wait for user approval"),
+                event = events.recv() => {
+                    let event = event.unwrap();
+                    let item = &event["payload"]["data"]["block"]["render_payload"];
+                    if item["requestId"] == "stale-approval" {
+                        break item.clone();
+                    }
+                }
+            }
+        }
+    })
+    .await
+    .expect("The Claude permission request must be displayed before revocation");
+
+    let marker = root.path().join("unexpected-launch");
+    let mut command = tokio::process::Command::new("/usr/bin/touch");
+    command.arg(&marker);
+    let gate = handler.task_send_gate("delegation");
+    let guard = gate.lock().await;
+    let launch = sink.spawn(&mut command);
+    tokio::pin!(launch);
+    tokio::select! {
+        biased;
+        _ = &mut launch => panic!("Claude launch ignored pending permission changes"),
+        _ = std::future::ready(()) => {}
+    }
+    handler.store.update_task("delegation", |link| {
+        save_task_permissions(
+            link,
+            StandInTaskPermissions {
+                permission_mode: StandInPermissionMode::WorkspaceWrite,
+                ..Default::default()
+            },
+            uuid::Uuid::new_v4(),
+        );
+    });
+    handler.store.update_task("delegation", |link| {
+        save_task_permissions(
+            link,
+            StandInTaskPermissions::default(),
+            uuid::Uuid::new_v4(),
+        );
+    });
+    drop(guard);
+    let response = json!({
+        "requestId":approval["requestId"],
+        "interactionScope":approval["interactionScope"],
+        "answers":{"__mcp_approval":{"answers":["Allow"]}}
+    });
+    assert_eq!(
+        handler
+            .respond_to_shell_approval("delegation", &response, true, None)
+            .unwrap()["accepted"],
+        false,
+    );
+    assert!(!tokio::time::timeout(Duration::from_secs(1), &mut decision)
+        .await
+        .expect("A stale approval must release the waiting provider request"));
+    assert!(sink
+        .transcript
+        .lock()
+        .unwrap()
+        .blocks()
+        .iter()
+        .any(|block| {
+            block["render_payload"]["requestId"] == "stale-approval"
+                && block["render_payload"]["interactionStatus"] == "cancelled"
+        }));
+    assert_eq!(
+        launch.await.err().unwrap().kind(),
+        std::io::ErrorKind::PermissionDenied
+    );
+    assert!(!marker.exists());
+
+    let (cancel, _cancel_rx) = oneshot::channel();
+    let (_stopped, stop) = oneshot::channel();
+    let execution = handler.start_local_task_execution("legacy".into(), cancel, stop);
+    let mut legacy = ShellRuntimeEventSink::new(
+        handler.clone(),
+        "claude_code",
+        "legacy".into(),
+        execution,
+        ExecutionRequest::default(),
+    );
+    let mut command = tokio::process::Command::new("/usr/bin/true");
+    let mut child = legacy.spawn(&mut command).await.unwrap();
+    assert!(child.wait().await.unwrap().success());
+    legacy.requires_task_link = true;
+    assert_eq!(
+        legacy.spawn(&mut command).await.err().unwrap().kind(),
+        std::io::ErrorKind::PermissionDenied,
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn personal_scoped_approval_keeps_unverified_input_local_after_restart() {
+    use wegent_claude_harness::permission::ToolApproval;
+    let account_a = "a".repeat(64);
+    let account_b = "b".repeat(64);
+    for (runtime, scope, receipt_expected) in [
+        ("acp", Some(account_a.as_str()), true),
+        ("claude_code", Some(account_a.as_str()), true),
+        ("acp", Some(account_b.as_str()), false),
+        ("claude_code", None, false),
+    ] {
+        let home = tempfile::tempdir().unwrap();
+        let legacy = home.path().join("index.json");
+        let database = home.path().join("tasks.sqlite");
+        let (events, mut rx) = broadcast::channel(16);
+        let mut handler = RuntimeWorkRpcHandler::with_event_sender("device", "unused", events);
+        handler.store = RuntimeWorkStore::open_device(legacy.clone(), &database, true);
+        let task = RuntimeTaskLink::new_pending_with_runtime(
+            "task".into(),
+            "/tmp".into(),
+            "Personal".into(),
+            runtime,
+        );
+        handler
+            .store
+            .try_create_scoped_task(task, &account_a, "turn")
+            .unwrap();
+        let (cancel, _cancel_rx) = oneshot::channel();
+        let (_stopped, stop) = oneshot::channel();
+        let execution_id = handler.start_local_task_execution("task".into(), cancel, stop);
+        let sink = ShellRuntimeEventSink {
+            runtime,
+            handler: handler.clone(),
+            local_task_id: "task".into(),
+            execution_id,
+            request: ExecutionRequest {
+                task_id: "task".into(),
+                subtask_id: "turn".into(),
+                ..Default::default()
+            },
+            transcript: Default::default(),
+            requires_task_link: false,
+            permission_revision: Some(uuid::Uuid::nil()),
+        };
+        let decide = if runtime == "acp" {
+            sink.decide_acp("request".into(), json!({"title":"Write"}), true, None)
+        } else {
+            sink.decide("request".into(), "Write".into(), json!({}))
+        };
+        tokio::pin!(decide);
+        loop {
+            tokio::select! {
+                _ = &mut decide => panic!("Approval settled before the response"),
+                event = rx.recv() => {
+                    if event.unwrap()["payload"]["data"].get("block").is_some() {
+                        break;
+                    }
+                }
+            }
+        }
+        let response = json!({
+            "requestId":"request", "interactionScope":"turn",
+            "answers":{"__mcp_approval":{"answers":["Allow"]}},
+        });
+        let accepted = if let Some(account_scope) = scope {
+            handler.respond_scoped_personal_approval(json!({
+                "taskId":"task", "accountScope":account_scope,
+                "requestUserInputResponse":response,
+            }))
+        } else {
+            handler.respond_to_shell_approval("task", &response, true, None)
+        };
+        assert_eq!(accepted.unwrap()["accepted"], true);
+        assert!(decide.await, "{runtime} lost the valid local approval");
+        let reopened = RuntimeWorkStore::open_device(legacy, &database, false);
+        assert_eq!(
+            reopened
+                .sync_initial_turn_scope("task", "turn", true)
+                .unwrap(),
+            receipt_expected.then(|| account_a.clone()),
+        );
+        assert_eq!(
+            reopened
+                .sync_initial_turn_scope("task", "turn", false)
+                .unwrap(),
+            Some(account_a.clone()),
+        );
+    }
+}
+
 #[tokio::test(start_paused = true)]
 async fn claude_approval_is_single_use_owner_and_turn_scoped() {
     use wegent_claude_harness::permission::ToolApproval;
@@ -538,7 +823,8 @@ async fn claude_approval_is_single_use_owner_and_turn_scoped() {
     let (cancel, _cancel_rx) = oneshot::channel();
     let (_stopped, stop) = oneshot::channel();
     let execution_id = handler.start_local_task_execution("task".into(), cancel, stop);
-    let sink = ClaudeRuntimeEventSink {
+    let sink = ShellRuntimeEventSink {
+        runtime: "claude_code",
         handler: handler.clone(),
         local_task_id: "task".into(),
         execution_id,
@@ -548,6 +834,8 @@ async fn claude_approval_is_single_use_owner_and_turn_scoped() {
             ..Default::default()
         },
         transcript: Default::default(),
+        requires_task_link: false,
+        permission_revision: Some(uuid::Uuid::nil()),
     };
     let decide = sink.decide(
         "request".into(),
@@ -570,21 +858,29 @@ async fn claude_approval_is_single_use_owner_and_turn_scoped() {
     );
     let mut response = json!({"requestId":"request","interactionScope":"turn","answers":{"__mcp_approval":{"answers":["Allow"]}}});
     assert_eq!(
-        handler.respond_to_claude_approval("task", &response, false)["accepted"],
+        handler
+            .respond_to_shell_approval("task", &response, false, None)
+            .unwrap()["accepted"],
         false
     );
     response["interactionScope"] = json!("other");
     assert_eq!(
-        handler.respond_to_claude_approval("task", &response, true)["accepted"],
+        handler
+            .respond_to_shell_approval("task", &response, true, None)
+            .unwrap()["accepted"],
         false
     );
     response["interactionScope"] = json!("turn");
     assert_eq!(
-        handler.respond_to_claude_approval("task", &response, true)["accepted"],
+        handler
+            .respond_to_shell_approval("task", &response, true, None)
+            .unwrap()["accepted"],
         true
     );
     assert_eq!(
-        handler.respond_to_claude_approval("task", &response, true)["accepted"],
+        handler
+            .respond_to_shell_approval("task", &response, true, None)
+            .unwrap()["accepted"],
         false
     );
     assert!(decide.await);
@@ -606,7 +902,9 @@ async fn claude_approval_is_single_use_owner_and_turn_scoped() {
         response["requestId"] = json!(id);
         response["answers"] = answers.clone();
         assert_eq!(
-            handler.respond_to_claude_approval("task", &response, true)["accepted"],
+            handler
+                .respond_to_shell_approval("task", &response, true, None)
+                .unwrap()["accepted"],
             true
         );
         assert!(!decision.await);
@@ -630,7 +928,9 @@ async fn claude_approval_is_single_use_owner_and_turn_scoped() {
     assert!(!expiring.await);
     response["requestId"] = json!("second");
     assert_eq!(
-        handler.respond_to_claude_approval("task", &response, true)["accepted"],
+        handler
+            .respond_to_shell_approval("task", &response, true, None)
+            .unwrap()["accepted"],
         false
     );
     assert!(sink
@@ -656,7 +956,8 @@ async fn terminal_claude_transcript_closes_approval_before_its_waiter_drops() {
     let (cancel, _cancel_rx) = oneshot::channel();
     let (_stopped, stop) = oneshot::channel();
     let execution_id = handler.start_local_task_execution(task.into(), cancel, stop);
-    let sink = ClaudeRuntimeEventSink {
+    let sink = ShellRuntimeEventSink {
+        runtime: "claude_code",
         handler: handler.clone(),
         local_task_id: task.into(),
         execution_id,
@@ -666,6 +967,8 @@ async fn terminal_claude_transcript_closes_approval_before_its_waiter_drops() {
             ..Default::default()
         },
         transcript: Default::default(),
+        requires_task_link: false,
+        permission_revision: Some(uuid::Uuid::nil()),
     };
     let mut decision = sink.decide("native".into(), "Edit".into(), json!({"path":"example"}));
     assert!(futures_util::poll!(&mut decision).is_pending());
@@ -679,12 +982,15 @@ async fn terminal_claude_transcript_closes_approval_before_its_waiter_drops() {
     let outcome = ExecutionOutcome::Cancelled {
         message: "cancelled".into(),
     };
+    let completion =
+        ScheduledTurnGuard::new(handler.clone(), task.into(), sink.execution_id, None, None);
     handler
-        .finish_claude_outcome(
+        .finish_shell_outcome(
             &sink,
             &ResponsesEventBuilder::new(task, "turn", ""),
             outcome,
             blocks,
+            &completion,
         )
         .await;
     assert!(!handler.is_current_local_task_execution(task, execution_id));
@@ -697,7 +1003,9 @@ async fn terminal_claude_transcript_closes_approval_before_its_waiter_drops() {
     assert!(handler.pending_claude_approval_message(task).is_none());
     let response = json!({"requestId":"native","interactionScope":"turn","answers":{"__mcp_approval":{"answers":["Allow"]}}});
     assert_eq!(
-        handler.respond_to_claude_approval(task, &response, true)["accepted"],
+        handler
+            .respond_to_shell_approval(task, &response, true, None)
+            .unwrap()["accepted"],
         false
     );
 }
@@ -710,19 +1018,25 @@ async fn settle_project_stage(
 ) {
     let (cancel, _cancel_rx) = oneshot::channel();
     let (_stopped, stop) = oneshot::channel();
-    let sink = ClaudeRuntimeEventSink {
+    let sink = ShellRuntimeEventSink {
+        runtime: "claude_code",
         handler: handler.clone(),
         local_task_id: task.into(),
         execution_id: handler.start_local_task_execution(task.into(), cancel, stop),
         request: request.clone(),
         transcript: Default::default(),
+        requires_task_link: false,
+        permission_revision: Some(uuid::Uuid::nil()),
     };
+    let completion =
+        ScheduledTurnGuard::new(handler.clone(), task.into(), sink.execution_id, None, None);
     handler
-        .finish_claude_outcome(
+        .finish_shell_outcome(
             &sink,
             &ResponsesEventBuilder::new(task, &request.subtask_id, ""),
             outcome,
             vec![],
+            &completion,
         )
         .await;
 }

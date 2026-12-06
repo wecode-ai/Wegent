@@ -6,14 +6,76 @@ use wegent_claude_harness::permission::ToolApproval;
 
 const APPROVAL_TIMEOUT: Duration = Duration::from_secs(300);
 
+struct AcpApprovalContext {
+    fields: Map<String, Value>,
+    revocation: Option<tokio::sync::watch::Receiver<bool>>,
+}
+
+#[derive(Clone, Copy)]
+pub(in crate::runtime_work::handler) struct TaskApprovalAuthority {
+    permissions: Option<crate::protocol::StandInTaskPermissions>,
+    revision: Option<uuid::Uuid>,
+    requires_task_link: bool,
+}
+
+impl TaskApprovalAuthority {
+    pub(in crate::runtime_work::handler) fn allows(self, link: Option<&RuntimeTaskLink>) -> bool {
+        use crate::runtime_work::stand_in_task_permissions::{
+            task_permission_revision, task_permission_state,
+        };
+
+        let Some(link) = link else {
+            return !self.requires_task_link && self.permissions.is_none();
+        };
+        let (current, required) = task_permission_state(link);
+        link.status != "archived"
+            && self.revision.is_some()
+            && task_permission_revision(link) == self.revision
+            && current == self.permissions
+            && (!required || current.is_some())
+    }
+}
+
 pub(in crate::runtime_work::handler) struct PendingApproval {
+    runtime: &'static str,
+    allow_once: bool,
     turn: String,
     deadline: i64,
     transcript: Arc<Mutex<TurnTranscript>>,
+    revocation: Option<tokio::sync::watch::Receiver<bool>>,
+    authority: Option<TaskApprovalAuthority>,
     answer: Option<oneshot::Sender<Option<bool>>>,
 }
 
 impl RuntimeWorkRpcHandler {
+    pub(in crate::runtime_work::handler) fn respond_scoped_personal_approval(
+        &self,
+        payload: Value,
+    ) -> Result<Value, AppIpcError> {
+        let account_scope = super::super::transcript_sync::require_sync_account_scope(&payload)?;
+        let requested_task = runtime_task_id(&payload)
+            .ok_or_else(|| AppIpcError::new("bad_request", "taskId is required"))?;
+        let task = self.canonical_local_task_id(&requested_task);
+        let response = request_user_input_response(&payload)
+            .filter(|response| response["delivery"] != "async")
+            .ok_or_else(|| {
+                AppIpcError::new(
+                    "invalid_sync_approval",
+                    "An active tool approval is required",
+                )
+            })?;
+        if self.store.read_task(&task, |link| {
+            link.runtime == "acp" || is_claude_runtime(&link.runtime)
+        }) == Some(false)
+        {
+            return Err(AppIpcError::new(
+                "invalid_sync_approval",
+                "This execution tool uses a different approval flow",
+            ));
+        }
+        self.respond_to_shell_approval(&task, &response, true, Some(account_scope))
+    }
+
     pub(in crate::runtime_work::handler) fn pending_claude_approval_message(
         &self,
         task: &str,
@@ -29,61 +91,101 @@ impl RuntimeWorkRpcHandler {
         }))
     }
 
-    pub(in crate::runtime_work::handler) fn respond_to_claude_approval(
+    pub(in crate::runtime_work::handler) fn respond_to_shell_approval(
         &self,
         task: &str,
         response: &Value,
         owner: bool,
-    ) -> Value {
+        account_scope: Option<&str>,
+    ) -> Result<Value, AppIpcError> {
         let rejected = || json!({"success": false, "accepted": false, "code": "stale_request_user_input", "taskId": task});
         if !owner {
-            return rejected();
+            return Ok(rejected());
         }
         let mut active = self.active_local_executions.lock().unwrap();
         let Some(execution) = active
             .get_mut(task)
             .filter(|execution| !execution.stop_requested)
         else {
-            return rejected();
+            return Ok(rejected());
         };
         let Some(pending) = response["requestId"]
             .as_str()
             .and_then(|id| execution.claude_approvals.get_mut(id))
         else {
-            return rejected();
+            return Ok(rejected());
         };
+        // Hold the lease observation through publishing the answer. Revocation
+        // and releasing approval must have a single order.
+        let revoked = pending.revocation.as_ref().map(|binding| binding.borrow());
         if response["interactionScope"] != pending.turn
             || now_ms() >= pending.deadline
             || pending.transcript.lock().unwrap().closed
+            || revoked.as_deref() == Some(&true)
         {
-            return rejected();
+            return Ok(rejected());
         }
         let allowed = match &response["answers"] {
-            answers if answers == &json!({"__mcp_approval":{"answers":["Allow"]}}) => Some(true),
+            answers
+                if pending.allow_once
+                    && answers == &json!({"__mcp_approval":{"answers":["Allow"]}}) =>
+            {
+                Some(true)
+            }
             answers if answers == &json!({"__mcp_approval":{"answers":["Decline"]}}) => Some(false),
             answers if answers == &json!({}) => None,
-            _ => return rejected(),
+            _ => return Ok(rejected()),
         };
-        if !pending
-            .answer
-            .take()
-            .is_some_and(|answer| answer.send(allowed).is_ok())
-        {
-            return rejected();
+        if pending.answer.is_none() {
+            return Ok(rejected());
         }
-        json!({"success":true,"accepted":true,"taskId":task,"deviceId":self.device_id,"runtime":"claude_code"})
+        let mut publish = |current: bool| -> Result<bool, AppIpcError> {
+            if !current {
+                if let Some(answer) = pending.answer.take() {
+                    let _ = answer.send(None);
+                }
+                return Ok(false);
+            }
+            // The provider may finish as soon as this response is released.
+            self.store
+                .record_shell_approval_scope(task, &pending.turn, account_scope)
+                .map_err(|_| {
+                    AppIpcError::new(
+                        "transcript_write_failed",
+                        "Could not persist the tool approval's synchronization scope",
+                    )
+                })?;
+            Ok(pending
+                .answer
+                .take()
+                .is_some_and(|answer| answer.send(allowed).is_ok()))
+        };
+        let sent = if let Some(authority) = pending.authority {
+            // A permission update and release of a Claude decision have a single order.
+            self.store
+                .with_loaded_task(task, |link| publish(authority.allows(link)))
+                .unwrap_or(Ok(false))?
+        } else {
+            publish(true)?
+        };
+        if !sent {
+            return Ok(rejected());
+        }
+        Ok(
+            json!({"success":true,"accepted":true,"taskId":task,"deviceId":self.device_id,"runtime":pending.runtime}),
+        )
     }
 }
 
 struct ApprovalLease<'a> {
-    sink: &'a ClaudeRuntimeEventSink,
+    sink: &'a ShellRuntimeEventSink,
     id: String,
     item: Value,
     status: &'static str,
 }
 
-impl ClaudeRuntimeEventSink {
-    pub(super) fn finish_transcript(&self) -> Vec<Value> {
+impl ShellRuntimeEventSink {
+    pub(in crate::runtime_work::handler) fn finish_transcript(&self) -> Vec<Value> {
         let mut transcript = self.transcript.lock().unwrap();
         transcript.closed = true;
         // A cancelled process aborts its permission futures asynchronously. Close their
@@ -107,9 +209,7 @@ impl ClaudeRuntimeEventSink {
             });
             payload["settledAtUnixMs"] = json!(settled);
             block["status"] = json!("done");
-            self.handler.emit_claude_runtime_event(
-                &self.local_task_id,
-                &self.request,
+            self.emit(
                 "response.block.updated",
                 json!({"block_id":block["id"],"updates":block}),
             );
@@ -138,8 +238,7 @@ impl ApprovalLease<'_> {
             return;
         }
         transcript.record(&event);
-        sink.handler
-            .emit_claude_runtime_event(&sink.local_task_id, &sink.request, kind, data);
+        sink.emit(kind, data);
     }
 }
 
@@ -164,7 +263,45 @@ impl Drop for ApprovalLease<'_> {
     }
 }
 
-impl ToolApproval for ClaudeRuntimeEventSink {
+impl ToolApproval for ShellRuntimeEventSink {
+    fn spawn<'a>(
+        &'a self,
+        command: &'a mut tokio::process::Command,
+    ) -> Pin<Box<dyn Future<Output = std::io::Result<wegent_subprocess::GroupedChild>> + Send + 'a>>
+    {
+        Box::pin(async move {
+            // Use the setter's gate through process creation, including resume retries.
+            let gate = self
+                .handler
+                .task_send_gate_for_canonical_id(&self.local_task_id);
+            let _guard = gate.lock().await;
+            // Permission edits commit into this same live task index under the gate.
+            if !self
+                .handler
+                .store
+                .with_loaded_task(&self.local_task_id, |link| {
+                    self.task_approval_authority().allows(link)
+                })
+                .unwrap_or(false)
+            {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    "Claude Code execution authorization changed before launch",
+                ));
+            }
+            let active = self.handler.active_local_executions.lock().unwrap();
+            if !active.get(&self.local_task_id).is_some_and(|control| {
+                control.execution_id == self.execution_id && !control.stop_requested
+            }) {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::Interrupted,
+                    "Claude Code execution was cancelled before launch",
+                ));
+            }
+            wegent_subprocess::GroupedChild::spawn(command)
+        })
+    }
+
     fn native_mcp_policy(&self, server: &str, tool: &str) -> bool {
         crate::agents::managed_mcp_keeps_native_policy(&self.request, server, tool)
     }
@@ -175,21 +312,90 @@ impl ToolApproval for ClaudeRuntimeEventSink {
         tool: String,
         input: Value,
     ) -> Pin<Box<dyn Future<Output = bool> + Send + '_>> {
+        let question = format!("{tool}\n{input}");
+        self.decide_shell_tool(id, tool, input, question, None, true)
+    }
+}
+
+impl ShellRuntimeEventSink {
+    pub(in crate::runtime_work::handler) fn task_approval_authority(
+        &self,
+    ) -> TaskApprovalAuthority {
+        TaskApprovalAuthority {
+            permissions: self.request.stand_in_task_permissions,
+            revision: self.permission_revision,
+            requires_task_link: self.requires_task_link,
+        }
+    }
+
+    pub(in crate::runtime_work::handler) fn decide_acp(
+        &self,
+        id: String,
+        mut tool_call: Value,
+        allow_once: bool,
+        revocation: Option<tokio::sync::watch::Receiver<bool>>,
+    ) -> Pin<Box<dyn Future<Output = bool> + Send + '_>> {
+        let title = string_field(&tool_call, "title").unwrap_or_else(|| "Tool".into());
+        let mut context = Map::new();
+        for (source, target) in [("kind", "toolKind"), ("toolCallId", "toolCallId")] {
+            if let Some(value) = string_field(&tool_call, source) {
+                context.insert(target.into(), json!(value));
+            }
+        }
+        let mut input = Map::new();
+        for key in ["rawInput", "locations"] {
+            if let Some(value) = tool_call.get_mut(key) {
+                input.insert(key.into(), value.take());
+            }
+        }
+        self.decide_shell_tool(
+            id,
+            title.clone(),
+            Value::Object(input),
+            title,
+            Some(AcpApprovalContext {
+                fields: context,
+                revocation,
+            }),
+            allow_once,
+        )
+    }
+
+    fn decide_shell_tool(
+        &self,
+        id: String,
+        tool: String,
+        input: Value,
+        question: String,
+        tool_context: Option<AcpApprovalContext>,
+        allow_once: bool,
+    ) -> Pin<Box<dyn Future<Output = bool> + Send + '_>> {
         Box::pin(async move {
             let (sender, receiver) = oneshot::channel();
             let created = now_ms();
             let deadline = created + APPROVAL_TIMEOUT.as_millis() as i64;
             let turn = &self.request.subtask_id;
-            let question = format!("{tool}\n{input}");
-            let item = json!({
+            let mut options = Vec::with_capacity(2);
+            if allow_once {
+                options.push(json!({"label":"Allow","description":"Allow this call once."}));
+            }
+            options.push(json!({"label":"Decline","description":"Deny this call."}));
+            let header = (question != tool).then_some(tool.as_str());
+            let mut item = json!({
                 "id":format!("request-user-input-{id}"), "createdAt":created,
                 "renderPayload":{
                     "kind":"request_user_input","requestId":id,"interactionScope":turn,
                     "interactionStatus":"pending","interactionKind":"mcp_form","expiresAtUnixMs":deadline,
-                    "toolName":tool,"toolArguments":input,
-                    "questions":[{"id":"__mcp_approval","header":tool,"question":question,
-                        "options":[{"label":"Allow","description":"Allow this call once."},{"label":"Decline","description":"Deny this call."}]}]
+                    "toolName":tool,"toolTitle":tool,"toolArguments":input,
+                    "questions":[{"id":"__mcp_approval","header":header,"question":question,
+                        "options":options}]
                 }
+            });
+            let revocation = tool_context.and_then(|context| {
+                if let Some(payload) = item["renderPayload"].as_object_mut() {
+                    payload.extend(context.fields);
+                }
+                context.revocation
             });
             let mut lease;
             {
@@ -209,9 +415,14 @@ impl ToolApproval for ClaudeRuntimeEventSink {
                     return false;
                 };
                 slot.insert(PendingApproval {
+                    runtime: self.runtime,
+                    allow_once,
                     turn: turn.clone(),
                     deadline,
                     transcript: self.transcript.clone(),
+                    revocation,
+                    authority: (self.runtime == "claude_code" || self.requires_task_link)
+                        .then(|| self.task_approval_authority()),
                     answer: Some(sender),
                 });
                 lease = ApprovalLease {

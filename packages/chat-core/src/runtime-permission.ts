@@ -1,3 +1,17 @@
+import type { UnifiedModel } from "./models";
+
+export function restrictedRuntimePermissionModes(
+  model: UnifiedModel | null | undefined,
+): readonly RuntimePermissionMode[] | undefined {
+  if (model?.runtime?.family !== "acp") return undefined;
+  const modes = model.config?.supportedPermissionModes;
+  if (!Array.isArray(modes)) return ["full-access"];
+  return modes.filter(
+    (mode): mode is RuntimePermissionMode =>
+      mode === "full-access" || mode === "workspace-write" || mode === "read-only",
+  );
+}
+
 export const RUNTIME_PERMISSION_MODE_OPTION = "permissionMode";
 
 export type RuntimePermissionMode =

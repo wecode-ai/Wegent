@@ -20,11 +20,12 @@ import {
   type UnifiedAgentCapabilityMode,
 } from '@wegent/collaboration'
 
-import type {
-  AgentResourceDetail,
-  createAgentResourceApi,
-  UnifiedAgentRuntime,
-  UnifiedAgentSpec,
+import {
+  agentRuntimeByShell,
+  type AgentResourceDetail,
+  type createAgentResourceApi,
+  type UnifiedAgentRuntime,
+  type UnifiedAgentSpec,
 } from '@/api/agentResources'
 import type {
   ProjectPluginCatalogApi,
@@ -90,12 +91,20 @@ function AgentResourceFormContent({
   const [name, setName] = useState(createAgentResourceName)
   const [displayName, setDisplayName] = useState('')
   const [runtime, setRuntime] = useState<UnifiedAgentRuntime>('Codex')
-  const routing = useAgentRouting(api, runtime === 'Codex' ? 'codex' : 'claude_code', projectId, {
+  const instanceBound = runtime === 'ACP'
+  const routing = useAgentRouting(api, agentRuntimeByShell[runtime], projectId, {
     defer: true,
     creation: !editing,
   })
   const runtimeSettings = useAgentRuntimeSettings(routing)
   const loadRouting = routing.load
+  const routingReady =
+    routing.valid &&
+    (!instanceBound ||
+      (routing.executionPolicy?.mode === 'fixed' &&
+        routing.modelPolicy?.mode === 'fixed' &&
+        routing.modelPolicy.model?.source === 'native' &&
+        routing.modelPolicy.model.runtime === 'acp'))
   const [selectedCapabilityMode, setCapabilityMode] =
     useState<UnifiedAgentCapabilityMode>('follow_device')
   const [systemPrompt, setSystemPrompt] = useState('')
@@ -213,7 +222,7 @@ function AgentResourceFormContent({
 
   const saveAgent = async () => {
     const technicalName = name
-    if (!routing.valid || !routing.executionPolicy || !routing.modelPolicy) {
+    if (!routingReady || !routing.executionPolicy || !routing.modelPolicy) {
       setError(t('workbench.agent_creator_model_required', '请选择模型'))
       return
     }
@@ -469,11 +478,35 @@ function AgentResourceFormContent({
           routing={routing}
           disabled={saving || loadingDetail}
           prefix="wework-agent"
+          fixedOnly={instanceBound}
         />
       }
+      runtime={{
+        label: t('workbench.agent_creator_runtime'),
+        value: runtime,
+        testId: 'wework-agent-runtime',
+        options: [
+          { value: 'Codex', label: 'Codex' },
+          { value: 'ClaudeCode', label: 'Claude Code' },
+          { value: 'ACP', label: 'ACP' },
+        ],
+        onChange: value => {
+          if (value !== 'Codex' && value !== 'ClaudeCode' && value !== 'ACP') return
+          if (value === runtime) return
+          setRuntime(value)
+          if (value === 'ACP' && routing.executionPolicy?.mode !== 'fixed') {
+            routing.setExecutionPolicy(null)
+          } else if (value !== 'ACP' && !routing.executionPolicy) {
+            routing.setExecutionPolicy({ mode: 'project_pool' })
+          }
+          routing.setModelMode('fixed')
+          routing.setModel(null)
+        },
+      }}
       modelControl={
         <AgentModelFields
           routing={routing}
+          selectionOnly={instanceBound}
           disabled={saving || loadingDetail}
           prefix="wework-agent"
         />
@@ -546,7 +579,7 @@ function AgentResourceFormContent({
         />
       }
       saveDisabled={
-        !routing.valid ||
+        !routingReady ||
         unsupportedRuntime ||
         (editing && !detail) ||
         (capabilityMode === 'manual' &&

@@ -184,7 +184,7 @@ Assess related events together and consult recent notifications across batches; 
 
 Under **Default assistant → Assistant details → Manage assistant → Execution environment → Review model**, select an available Codex model and save. The next background memory review and learning evaluations for the default assistant when it has no separate learning model use this model. Select the default option to use the assistant’s model.
 
-On desktop and mobile, choose a learning model in each assistant’s learning settings. Once saved, the next manual or scheduled evaluation uses that model. Restoring the default uses the review model settings for the default assistant and the assistant’s own runtime model for other assistants. Turning learning off retains the selection.
+On desktop and mobile, choose a learning model in each assistant’s learning settings. Once saved, the next manual or scheduled evaluation uses that model. Selecting a cloud model listed under Claude Code runs learning evaluations through the cloud text API without launching Codex or Claude Code. Restoring the default uses the review model settings for the default assistant and the assistant’s own runtime model for other assistants. Turning learning off retains the selection.
 
 **Assistant learning** is an experimental setting for each identity and is off by default. Show experimental features in **Settings → General → Experimental features**, then open **My assistants → select an assistant → Assistant details → Manage assistant**. The **Assistant learning** section at the bottom contains the switch and **Assistant learning report**. Save after changing the switch. You can view existing reports after turning learning off. Hiding experimental features hides the whole section and keeps the saved learning setting. Manage source scope, automatic replies and send approvals in connection settings.
 
@@ -255,7 +255,7 @@ In **My assistants → select an assistant → Assistant details → Manage assi
 
 In **Collaboration → My work → Stand-in**, select **Chat** and use the composer’s model selector to switch models temporarily. Before the first message, the selection applies directly. Execution devices that support thread-based routing switch providers in the original session, preserving its identity, history and draft. Older devices may show a compatibility prompt and start a new session on the next message. Finish the active turn before switching. Temporary selections apply only to that chat.
 
-Stand-in chats currently require the Codex runtime for operation approvals. If the profile uses a Claude Code model, select an available Codex model in the execution settings and save before continuing the chat.
+Assistant conversations use a tool and model on the selected execution device. When the default assistant has no saved model, choose the tool and model in the composer before sending the first message. If the tool cannot satisfy the task’s operation approval policy, choose an available tool in the execution settings.
 
 Archiving an assistant conversation and then messaging the assistant creates a separate conversation. You can restore and continue the old conversation with its original history and delegated tasks. The assistant entry continues to open the new conversation.
 

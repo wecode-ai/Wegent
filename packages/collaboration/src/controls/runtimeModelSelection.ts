@@ -122,20 +122,43 @@ function isCloudModel(model: UnifiedModel): boolean {
 }
 
 function selectionForModel(model: UnifiedModel): ModelSelectionConfig {
+  const defaults = getDefaultModelOptions(model);
   return {
     modelName: model.name,
     modelType: model.type,
     options: {
-      ...getDefaultModelOptions(model),
-      ...modelSelectionIdentityOptions(model),
+      ...defaults,
+      ...modelSelectionIdentityOptions(model, defaults),
     },
   };
 }
 
+export function providerModelSelectionName(model: UnifiedModel, options: ModelOptions): string {
+  return model.config?.providerModelByReasoning && options.providerInstanceId && options.nativeModelId
+    ? `acp:${JSON.stringify([options.providerInstanceId, options.nativeModelId])}`
+    : model.name;
+}
+
 export function modelSelectionIdentityOptions(
   model: UnifiedModel,
+  selectedOptions?: ModelOptions,
 ): ModelOptions {
   const options: ModelOptions = {};
+  if (model.runtime?.family === "claude_code") {
+    options.runnerModelRuntime = model.runtime.family;
+  }
+  if (model.runtime?.family === "acp") {
+    const providerInstanceId = getRawStringConfigValue(model.config, "providerInstanceId");
+    const variants = model.config?.providerModelByReasoning as
+      | Record<string, string>
+      | undefined;
+    const effort = selectedOptions?.reasoning;
+    const nativeModelId =
+      (effort && variants && Object.hasOwn(variants, effort) ? variants[effort] : undefined) ??
+      getRawStringConfigValue(model.config, "nativeModelId");
+    if (providerInstanceId) options.providerInstanceId = providerInstanceId;
+    if (nativeModelId) options.nativeModelId = nativeModelId;
+  }
   const codexProviderId = getRawStringConfigValue(
     model.config,
     "codexProviderId",
@@ -190,6 +213,11 @@ export function defaultNewChatModel(
       (model) => isCloudModel(model) && isModelPickerDefault(model),
     ) ??
     candidates.find(isCloudModel) ??
+    candidates.find(
+      (model) =>
+        isLocalModel(model) &&
+        (model.runtime?.family === "claude_code" || model.runtime?.family === "acp"),
+    ) ??
     null
   );
 }
@@ -203,7 +231,8 @@ export function defaultNewChatModelSelection(
 
 export function inferRuntimeName(
   model: UnifiedModel | null,
-): "codex" | "claude_code" {
+): "codex" | "claude_code" | "acp" {
+  if (model?.runtime?.family === "acp") return "acp";
   if (model && isCodexCompatibleModel(model)) return "codex";
   return "claude_code";
 }
@@ -222,6 +251,7 @@ export function selectedModelExecutionFields(
   if (!selectedModel) {
     return { modelOptions };
   }
+  Object.assign(modelOptions, modelSelectionIdentityOptions(selectedModel, modelOptions));
   const codexProviderId = getRawStringConfigValue(
     selectedModel.config,
     "codexProviderId",
@@ -318,7 +348,7 @@ export function selectedModelExecutionFields(
     }
   }
   return {
-    modelId: executionModel.modelName,
+    modelId: providerModelSelectionName(selectedModel, modelOptions),
     modelType: executionModel.modelType,
     modelOptions,
   };

@@ -5,7 +5,18 @@
 use super::*;
 
 impl RuntimeWorkRpcHandler {
+    async fn require_codex_binary(&self) -> Result<(), AppIpcError> {
+        if self.codex_app_server.binary_available().await {
+            return Ok(());
+        }
+        Err(AppIpcError::new(
+            "codex_not_installed",
+            "Codex is not installed on this device",
+        ))
+    }
+
     pub(super) async fn ensure_codex_started(&self) -> Result<Value, AppIpcError> {
+        self.require_codex_binary().await?;
         let initialize_elapsed = self
             .codex_app_server
             .ensure_started()
@@ -21,6 +32,7 @@ impl RuntimeWorkRpcHandler {
     }
 
     pub(super) async fn read_codex_account(&self) -> Result<Value, AppIpcError> {
+        self.require_codex_binary().await?;
         self.codex_app_server
             .request("account/read", json!({"refreshToken": false}))
             .await
@@ -120,6 +132,7 @@ impl RuntimeWorkRpcHandler {
         payload: Value,
         account_type: Option<&str>,
     ) -> Result<(Value, bool), AppIpcError> {
+        self.require_codex_binary().await?;
         let query_id = uuid::Uuid::new_v4().to_string();
         let include_hidden = bool_field(&payload, "includeHidden")
             .or_else(|| bool_field(&payload, "include_hidden"));
@@ -554,6 +567,7 @@ impl RuntimeWorkRpcHandler {
                 "Codex runtime configuration is not ready for account usage",
             ));
         }
+        self.require_codex_binary().await?;
         self.codex_app_server
             .request("account/rateLimits/read", Value::Null)
             .await

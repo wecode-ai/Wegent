@@ -54,7 +54,7 @@ impl RuntimeWorkRpcHandler {
                         "id": execution.execution_id,
                         "stopRequested": execution.stop_requested,
                         "stopAcknowledged": execution.stop_acknowledged,
-                        "turnId": execution.codex_turn.as_ref().map(|turn| &turn.turn_id),
+                        "turnId": execution.codex_turn.as_ref().map(|turn| &turn.turn.turn_id),
                     })
                 })
             });

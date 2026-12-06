@@ -18,12 +18,29 @@ where
         let _auth_broker = if self.external_plugin_auth_broker {
             None
         } else {
+            let config = Arc::clone(&self.client.config);
+            let verified_scope = Arc::clone(&self.verified_capability_scope);
+            let connection_epoch = Arc::clone(&self.connection_epoch);
+            let scope = move || -> Pin<Box<dyn Future<Output = Option<Value>> + Send>> {
+                let config = Arc::clone(&config);
+                let verified_scope = Arc::clone(&verified_scope);
+                let connection_epoch = Arc::clone(&connection_epoch);
+                Box::pin(async move {
+                    let epoch = *connection_epoch.lock().ok()?;
+                    let account = capability::verified_capability_scope(&verified_scope, &config)
+                        .await
+                        .ok()?;
+                    let current_epoch = *connection_epoch.lock().ok()?;
+                    (current_epoch == epoch).then(|| json!(account))
+                })
+            };
             Some(
-                crate::plugin_account_auth::broker::start(
+                crate::plugin_account_auth::broker::start_with_scope(
                     self.client.transport.clone(),
                     auth_home,
                     self.connection_status.clone(),
                     matches!(self.client.config.device_type.as_str(), "cloud" | "remote"),
+                    scope,
                 )
                 .await
                 .map_err(|error| error.to_string())?,

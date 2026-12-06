@@ -5,11 +5,10 @@ import { ExecutorRuntimeClient, ExecutorRuntimeError } from './executor-runtime-
 import { LocalEndpointEventByteStream } from './local-endpoint-event-stream.js'
 import { ExecutorSessionProjector } from './session-projector.js'
 import { ExecutorSessionProjectionStream } from './session-projection-stream.js'
-import { TranscriptSource } from './transcript-source.js'
 import { isCancellableRuntimeRead } from './read-cancellation.js'
 
 export const name = 'wework-executor-runtime'
-export const inject = ['webServer', 'sessions', 'weworkRequestSecurity']
+export const inject = ['webServer', 'sessions', 'weworkDesktop', 'weworkRequestSecurity']
 
 const BASE_PATH = '/wework/executor/v1'
 const MAX_REQUEST_BODY_BYTES = 1024 * 1024
@@ -38,16 +37,18 @@ export async function apply(ctx) {
     await client.start()
     ctx.effect(() => () => client.stop(), 'wework-executor-runtime: transport')
   }
-  const transcriptSource = new TranscriptSource({
-    onError: error => {
-      console.error('[wework-executor-runtime] transcript subscriber failed', error)
-    },
-    readTurn: (turn, options) => exportExecutorTranscript(client, turn, options),
-    summarizeTurn: turn => readExecutorTurn(client, turn),
+  const cloudSync = ctx.weworkDesktop.weworkSync
+  const transcriptSource = Object.freeze({
+    read: (turn, options) => exportExecutorTranscript(client, turn, options),
+    summarize: turn => readExecutorTurn(client, turn),
+    portablePage: (accountScope, cursor) =>
+      cloudSync.readPortableFeed({ accountScope, query: { cursor } }),
+    readPortable: (accountScope, receiptId) =>
+      cloudSync.readPortableFeed({ accountScope, query: { receiptId } }),
+    hasPortable: (accountScope, receiptId) =>
+      cloudSync.readPortableFeed({ accountScope, query: { receiptId, checkOnly: true } }),
   })
-  const projector = new ExecutorSessionProjector(ctx.sessions, {
-    onTurnCompleted: turn => transcriptSource.publish(turn),
-  })
+  const projector = new ExecutorSessionProjector(ctx.sessions)
   ctx.effect(
     () => ctx.reflect.provide('weworkTranscriptSource', transcriptSource),
     'wework-executor-runtime: transcript source'
@@ -69,7 +70,7 @@ export async function apply(ctx) {
     }, 'wework-executor-runtime: session projection')
   }
   register(ctx, BASE_PATH, (req, res) => describe(req, res, client))
-  register(ctx, `${BASE_PATH}/rpc`, (req, res) => handleExecutorRpc(req, res, client))
+  register(ctx, `${BASE_PATH}/rpc`, (req, res) => handleExecutorRpc(req, res, client, cloudSync))
   register(ctx, `${BASE_PATH}/plugin-image`, (req, res) => handlePluginImage(req, res, client))
   register(ctx, `${BASE_PATH}/events`, (req, res) =>
     unavailable
@@ -83,10 +84,11 @@ export async function apply(ctx) {
 
 export function createTranscriptTarget(client) {
   return Object.freeze({
-    status(transcript) {
+    status(transcript, { accountScope } = {}) {
       return client.request('runtime.tasks.transcript.sync_status', {
         transcriptId: transcript.transcriptId,
         ...(transcript.taskId ? { taskId: transcript.taskId } : {}),
+        ...(accountScope ? { accountScope } : {}),
       })
     },
     restore(transcript, segments, options = {}) {
@@ -95,6 +97,7 @@ export function createTranscriptTarget(client) {
         ...(transcript.taskId ? { taskId: transcript.taskId } : {}),
         segments,
         encryptionKey: options.encryptionKey,
+        ...(options.accountScope ? { accountScope: options.accountScope } : {}),
       })
     },
     acknowledge(turn) {
@@ -289,7 +292,7 @@ export async function handlePluginImage(req, res, client) {
   }
 }
 
-export async function handleExecutorRpc(req, res, client) {
+export async function handleExecutorRpc(req, res, client, cloudSync) {
   if (req.method !== 'POST') return methodNotAllowed(res, 'POST')
   const startedAt = Date.now()
   let requestId = requestIdFromRequest(req)
@@ -357,7 +360,9 @@ export async function handleExecutorRpc(req, res, client) {
     const result =
       method === 'runtime.tasks.archive'
         ? await coalesceArchive(client, body.params, execute, diagnostic)
-        : await execute()
+        : method === 'runtime.tasks.send'
+          ? await sendWithPersonalAccount(body.params, cloudSync, execute)
+          : await createEnrolledPersonalTask(method, body.params, cloudSync, execute)
     console.info('[wework-executor-runtime] RPC request finished', {
       request_id: requestId,
       method,
@@ -395,6 +400,83 @@ export async function handleExecutorRpc(req, res, client) {
     req.off('aborted', disconnect)
     res.off('close', disconnect)
     res.off('error', disconnect)
+  }
+}
+
+export async function createEnrolledPersonalTask(method, createParams, cloudSync, execute) {
+  if (
+    !cloudSync ||
+    method !== 'runtime.tasks.create' ||
+    createParams.ephemeral === true ||
+    createParams.cloudProjectId ||
+    createParams.projectId ||
+    createParams.deliveryId ||
+    createParams.wegentTeamId ||
+    createParams.sideSource ||
+    (isRecord(createParams.origin) && Object.keys(createParams.origin).length > 0)
+  )
+    return execute()
+  try {
+    return await cloudSync.createPersonalTask({ createParams })
+  } catch (error) {
+    // These responses happen before Executor accepts a task.
+    if (['sync_account_unavailable', 'invalid_sync_admission'].includes(error?.code))
+      return execute()
+    throw error
+  }
+}
+
+export async function respondToPersonalApproval(params, cloudSync, execute) {
+  const response = params.requestUserInputResponse ?? params.request_user_input_response
+  const taskId = params.taskId ?? params.address?.taskId
+  if (
+    !cloudSync?.respondToPersonalApproval ||
+    !['acp', 'claude_code', 'claude'].includes(params.address?.runtime) ||
+    !isRecord(response) ||
+    response.delivery === 'async' ||
+    typeof taskId !== 'string' ||
+    !taskId
+  ) {
+    return execute()
+  }
+  try {
+    return await cloudSync.respondToPersonalApproval({ taskId, requestUserInputResponse: response })
+  } catch (error) {
+    // Only a rejection before Executor receives the decision permits an unscoped send.
+    if (['sync_account_unavailable', 'invalid_sync_approval'].includes(error?.code))
+      return execute()
+    throw error
+  }
+}
+
+export async function sendWithPersonalAccount(params, cloudSync, execute) {
+  if (params.requestUserInputResponse ?? params.request_user_input_response) {
+    return respondToPersonalApproval(params, cloudSync, execute)
+  }
+  const runtime =
+    params.address?.runtime ?? params.address?.runtimeHandle?.runtime ?? params.runtime
+  if (
+    !cloudSync?.sendPersonalMessage ||
+    !['codex', 'acp', 'claude_code', 'claude'].includes(runtime) ||
+    !isRecord(params.executionRequest ?? params.execution_request) ||
+    params.action ||
+    params.ephemeral === true ||
+    params.cloudProjectId ||
+    params.projectId ||
+    params.deliveryId ||
+    params.wegentTeamId ||
+    (isRecord(params.origin) && Object.keys(params.origin).length > 0)
+  ) {
+    return execute()
+  }
+  try {
+    return await cloudSync.sendPersonalMessage({ sendParams: params })
+  } catch (error) {
+    // A pre-admission rejection leaves the original local send available.
+    if (['sync_account_unavailable', 'invalid_sync_continuation'].includes(error?.code)) {
+      return execute()
+    }
+    throw error
   }
 }
 

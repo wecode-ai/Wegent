@@ -115,8 +115,40 @@ async function runApprovalTurn(context, target, action) {
     }
     await delay(100)
   }
+  let conversation
+  try {
+    const messages = JSON.parse(
+      await control.command('getRuntimeConversationMessages', 'body', {
+        value: JSON.stringify({ deviceId, taskId }),
+      })
+    )
+    conversation = messages.slice(-12).flatMap(message =>
+      (message.blocks ?? []).slice(-16).flatMap(block => {
+        const payload = block.renderPayload
+        return payload?.questions?.[0]?.id === '__mcp_approval'
+          ? [
+              {
+                messageId: message.id,
+                turnId: message.turnId,
+                blockStatus: block.status,
+                requestId: payload.requestId,
+                interactionScope: payload.interactionScope,
+                tool: payload.toolName,
+              },
+            ]
+          : []
+      })
+    )
+  } catch {
+    conversation = 'Approval metadata unavailable'
+  }
   throw new Error(
-    'Timed out waiting for Claude ' + action + ' in ' + cell.id + ': ' + JSON.stringify(decisions)
+    'Timed out waiting for Claude ' +
+      action +
+      ' in ' +
+      cell.id +
+      ': ' +
+      JSON.stringify({ decisions, conversation })
   )
 }
 

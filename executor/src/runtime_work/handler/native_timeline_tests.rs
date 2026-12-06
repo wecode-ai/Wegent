@@ -530,16 +530,27 @@ async fn bounded_native_history_never_copies_unrelated_cached_bodies() {
 #[tokio::test]
 async fn native_timeline_keeps_inflight_items_separate_from_historical_page_order() {
     let (mut handler, root) = native_handler("native-runtime-inflight");
-    handler.active_codex_transcript_items.lock().unwrap().insert("task-1".into(), ActiveCodexTranscriptItems {
+    let mut transcript = ActiveCodexTranscriptItems {
         private_discussion: false,
         user_input_requests: HashMap::new(),
-                guidance_references: HashMap::new(),
-        thread_id: "thread-1".into(), turn_id: "current".into(), items: vec![
-            json!({"id":"old-cached","type":"agentMessage","text":"Old cache","lifecycleCompleted":true}),
-            json!({"id":"current-text","type":"agentMessage","text":"Stale cache","lifecycleCompleted":true}),
-            json!({"id":"live","type":"agentMessage","text":"Still streaming","lifecycleCompleted":false})
-        ]
-    });
+        guidance_references: HashMap::new(),
+        thread_id: "thread-1".into(),
+        turn_id: "current".into(),
+        items: Vec::new(),
+        item_positions: Default::default(),
+    };
+    for item in [
+        json!({"id":"old-cached","type":"agentMessage","text":"Old cache","lifecycleCompleted":true}),
+        json!({"id":"current-text","type":"agentMessage","text":"Stale cache","lifecycleCompleted":true}),
+        json!({"id":"live","type":"agentMessage","text":"Still streaming","lifecycleCompleted":false}),
+    ] {
+        transcript.push_item(item["id"].as_str().unwrap().to_owned(), item);
+    }
+    handler
+        .active_codex_transcript_items
+        .lock()
+        .unwrap()
+        .insert("task-1".into(), transcript);
     let response = read_and_stop(&mut handler).await.unwrap();
     assert_eq!(response["turns"][1]["items"].as_array().unwrap().len(), 2);
     assert_eq!(response["turns"][1]["items"][0]["content"], "Current");

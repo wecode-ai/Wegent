@@ -153,9 +153,19 @@ function ProjectChatAgentEditorContent({
   )
   const setError = saveOperation.setError
   const deviceState = useCurrentAgentDevice(deviceApi, pluginApi, capabilitiesActive)
-  const defaultDeviceAgent = isDefaultLocalAgentName(name)
+  const instanceBound = runtime === 'acp'
+  const defaultDeviceAgent = isDefaultLocalAgentName(name) && !instanceBound
   const preserveRouting = editing && !routing.changed && !defaultDeviceAgent
-  const routingReady = preserveRouting || routing.valid
+  const availableRuntimes =
+    routing.executionPolicy?.mode === 'fixed' ? routing.candidates[0]?.runtimes : undefined
+  const runtimeUnavailable = (value: LocalProjectChatAgent['runtime']) =>
+    availableRuntimes !== undefined && !availableRuntimes.includes(value)
+  const routingReady =
+    preserveRouting ||
+    (routing.valid &&
+      !runtimeUnavailable(runtime) &&
+      (!instanceBound ||
+        (routing.executionPolicy?.mode === 'fixed' && routing.modelPolicy?.mode === 'fixed')))
   const [legacyConfig, setLegacyConfig] = useState<{
     capabilityDescription: string
     maxConcurrentExecutions: number
@@ -351,12 +361,11 @@ function ProjectChatAgentEditorContent({
     if (!token) return
     try {
       const primaryModel = defaultDeviceAgent ? allowedModels[0] : null
-      const definition: UnifiedAgentDefinition = {
+      const definition = {
         name,
         displayName: displayName.trim(),
         namespace,
         capabilityMode,
-        runtime: runtime === 'claude_code' ? 'ClaudeCode' : 'Codex',
         model: {
           name: primaryModel?.name ?? model,
           type: primaryModel?.type ?? modelType,
@@ -558,6 +567,33 @@ function ProjectChatAgentEditorContent({
           />
         )
       }
+      runtime={{
+        label: t('workbench.agent_creator_runtime'),
+        value: runtime,
+        testId: 'cloud-project-chat-agent-runtime',
+        options: (
+          [
+            { value: 'codex', label: 'Codex' },
+            { value: 'claude_code', label: 'Claude Code' },
+            { value: 'acp', label: 'ACP' },
+          ] as const
+        ).map(option =>
+          runtimeUnavailable(option.value)
+            ? {
+                ...option,
+                label: `${option.label} · ${t('workbench.runner_model_unavailable')}`,
+                disabled: true,
+              }
+            : option
+        ),
+        onChange: value => {
+          if (value !== 'codex' && value !== 'claude_code' && value !== 'acp') return
+          if (value === runtime || runtimeUnavailable(value)) return
+          setRuntime(value)
+          routing.setModelMode('fixed')
+          routing.setModel(null)
+        },
+      }}
       capabilityMode={
         <AgentCapabilityModeSelector
           busy={busy || loadingAgent}
@@ -722,11 +758,19 @@ function ProjectChatAgentEditorContent({
             </div>
           </fieldset>
         ) : (
-          <AgentModelFields
-            routing={routing}
-            disabled={busy || loadingAgent}
-            prefix="cloud-project-chat-agent"
-          />
+          <>
+            <AgentModelFields
+              routing={routing}
+              disabled={busy || loadingAgent}
+              prefix="cloud-project-chat-agent"
+              selectionOnly={instanceBound}
+            />
+            {instanceBound && routing.executionPolicy?.mode !== 'fixed' && (
+              <p className="text-xs text-text-secondary">
+                {t('workbench.agent_creator_acp_requires_device')}
+              </p>
+            )}
+          </>
         )
       }
       namespace={namespace}

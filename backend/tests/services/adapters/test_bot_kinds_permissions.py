@@ -810,6 +810,7 @@ def test_group_editor_preserves_policy_but_must_authorize_changes(
                 update()
             assert exc_info.value.status_code == 403
             assert validate.call_args.kwargs["user_id"] == test_user.id
+            assert validate.call_args.kwargs["runtime"] == "claude_code"
         else:
             result = update()
             assert result["execution_policy"].environment_id == "101"

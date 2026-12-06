@@ -1,9 +1,12 @@
 import { useState } from 'react'
-import { runnerModelKey, type WorkspaceStandInSettings } from '@wegent/collaboration'
+import {
+  runnerModelKey,
+  type RunnerModelIdentity,
+  type WorkspaceStandInSettings,
+} from '@wegent/collaboration'
 import {
   getDefaultModelOptions,
   inferModelFamily,
-  isSameModelSelection,
   normalizeModelOptionAliases,
   normalizeModelOptions,
 } from '@wegent/collaboration/controls/model-ui'
@@ -16,14 +19,15 @@ export function useStandInConversationModel(
   services: WorkbenchServices | undefined,
   settings: WorkspaceStandInSettings,
   active = true
-): ConversationModelControls & { refreshModelCatalog(): void } {
-  // Stand-in conversations require the Codex approval path. Other profile uses
-  // retain their saved runtime catalog through useStandInModels's default.
-  const catalog = useStandInModels(services, settings, 'codex', active)
+): ConversationModelControls & {
+  refreshModelCatalog(): void
+  selectedIdentity: RunnerModelIdentity | null
+} {
+  const catalog = useStandInModels(services, settings, active)
   const savedOptions = standInModelOptions(settings.modelOptions ?? {})
   const inheritedOptions = {
     ...(catalog.selectedModel ? getDefaultModelOptions(catalog.selectedModel) : {}),
-    ...savedOptions,
+    ...standInPickerOptions(catalog.selectedModel, savedOptions),
   }
   // Late catalog defaults must not reset an explicit choice in this conversation.
   const key = JSON.stringify([
@@ -40,29 +44,27 @@ export function useStandInConversationModel(
   // A saved model change takes effect in this render, before another message can be sent.
   const selection = override?.key === key ? override : null
   const requestedModel = selection?.model === undefined ? catalog.selectedModel : selection.model
-  const model = requestedModel
-    ? (catalog.models.find(model => isSameModelSelection(model, requestedModel)) ?? requestedModel)
-    : null
-  const selectedIdentity = catalog.resolve(model)
+  const model = requestedModel ? catalog.displayModel(requestedModel) : null
   const loading = catalog.isLoadingModel(model)
-  const unsupported = (selectedIdentity?.runtime ?? model?.runtime?.family) === 'claude_code'
   const options =
     selection?.model === undefined
       ? { ...inheritedOptions, ...selection?.options }
       : selection.options
+  const selectedIdentity = catalog.resolve(model, selection ? options : undefined)
   const select = (model: UnifiedModel | null, options: ModelOptions) =>
     setOverride({ key, model, options })
   return {
     models: catalog.models,
     selectedModel: model,
+    selectedIdentity,
     selectedModelOptions: options,
     loading,
-    unavailable: unsupported || (!loading && !selectedIdentity),
+    unavailable: !loading && !selectedIdentity,
     error: catalog.error,
     refreshModelCatalog: catalog.refresh,
-    unavailableReason: unsupported ? 'conversation_runtime_unsupported' : undefined,
     onModelSelectorOpenChange: open => {
-      if (open) catalog.refresh()
+      if (open)
+        catalog.openPicker(selectedIdentity ? selectedIdentity.source === 'cloud' : undefined)
     },
     setSelectedModel: next =>
       select(
@@ -82,6 +84,16 @@ export function useStandInConversationModel(
         options: { ...(current?.key === key ? current.options : {}), [optionId]: value },
       })),
   }
+}
+
+export function standInPickerOptions(
+  model: UnifiedModel | null,
+  options: ModelOptions
+): ModelOptions {
+  const saved = standInModelOptions(options)
+  const variant = model?.config?.providerModelByReasoning
+  const reasoning = variant && model ? getDefaultModelOptions(model).reasoning : undefined
+  return reasoning ? { ...saved, reasoning } : saved
 }
 
 export function standInModelOptions(options: ModelOptions): ModelOptions {

@@ -153,10 +153,7 @@ pub fn error_text(value: &Value) -> String {
 /// `_project_chat_final_text`.
 fn final_text(payload: &Value) -> Option<String> {
     let data = event_data(payload);
-    for source in [data, payload.get("data").and_then(Value::as_object)]
-        .into_iter()
-        .flatten()
-    {
+    for source in [data, payload.as_object()].into_iter().flatten() {
         for key in ["value", "text", "content", "output_text"] {
             if let Some(value) = source.get(key).and_then(Value::as_str)
                 && !value.is_empty()
@@ -174,7 +171,19 @@ fn final_text(payload: &Value) -> Option<String> {
             }
         }
     }
-    None
+    let output = data?.get("response")?.get("output")?.as_array()?;
+    let mut parts = output
+        .iter()
+        .filter(|item| item["type"] == "message" && item["role"] == "assistant")
+        .filter_map(|item| item["content"].as_array())
+        .flatten()
+        .filter(|part| part["type"] == "output_text")
+        .filter_map(|part| part["text"].as_str());
+    let mut text = parts.next()?.to_owned();
+    for part in parts {
+        text.push_str(part);
+    }
+    Some(text)
 }
 
 /// `payload.get("eventSeq", payload.get("event_seq"))` coerced like `int()`.
@@ -200,6 +209,10 @@ pub struct RuntimeIdentity<'a> {
 }
 
 impl<'a> RuntimeIdentity<'a> {
+    pub fn is_private_discussion(&self) -> bool {
+        self.payload["conversationContext"] == "private_discussion"
+    }
+
     // A manager's successful planning turn leaves its dispatch active for member work.
     // Stopping that same conversation during planning ends the dispatch.
     fn cancels_initial_manager(&self) -> bool {
@@ -234,6 +247,23 @@ fn execution_intent(row: &ExecutionRow) -> Value {
         .ok()
         .filter(Value::is_object)
         .unwrap_or_else(|| Value::Object(Map::new()))
+}
+
+pub fn is_collaboration_member(row: &ExecutionRow) -> bool {
+    execution_intent(row)["origin_context"]["dispatch_role"] == "member"
+}
+
+pub(crate) async fn record_member_result(
+    tx: &mut impl MysqlTransaction,
+    execution_id: i64,
+    result: &str,
+) -> MysqlResult<()> {
+    tx.execute(
+        "UPDATE loop_item_executions SET execution_payload=JSON_SET(execution_payload,'$.assignment_result',?) WHERE id=?",
+        (result, execution_id),
+    )
+    .await?;
+    Ok(())
 }
 
 /// `LoopItemExecution.runtime_selection`.
@@ -575,16 +605,8 @@ pub async fn handle_runtime_event<T: MysqlTransaction>(
     if updated != 1 {
         return Ok(None);
     }
-    if status == "completed"
-        && let Some(result) = note.as_deref()
-        && execution_intent(row)["origin_context"]["dispatch_role"] == "member"
-    {
-        transaction
-            .execute(
-                "UPDATE loop_item_executions SET execution_payload=JSON_SET(execution_payload,'$.assignment_result',?) WHERE id=?",
-                (result, row.id),
-            )
-            .await?;
+    if status == "completed" && is_collaboration_member(row) {
+        record_member_result(transaction, row.id, note.as_deref().unwrap_or_default()).await?;
     }
     let run_status = match status {
         "completed" => "succeeded",
@@ -609,6 +631,12 @@ pub async fn handle_runtime_event<T: MysqlTransaction>(
         ..row.clone()
     }))
 }
+
+mod public_reply;
+#[cfg(feature = "test-support")]
+mod public_reply_mysql;
+#[cfg(feature = "test-support")]
+pub use public_reply_mysql::verify_public_reply;
 
 /// The message view `_forward_runtime_event` emits, plus its mode.
 pub struct Projected {
@@ -888,6 +916,9 @@ pub async fn project(
     device_id: &str,
     identity: &RuntimeIdentity<'_>,
 ) -> MysqlResult<(Option<Projected>, lifecycle::Effects)> {
+    if identity.is_private_discussion() {
+        return Ok((None, lifecycle::Effects::default()));
+    }
     let device_id = device_id.to_owned();
     mysql
         .with_transaction(async |transaction| {
@@ -945,10 +976,17 @@ async fn project_in_transaction<T: MysqlTransaction>(
             },
         ));
     }
-    let projected =
+    let mut projected =
         if !non_binding && let (Some(execution), None) = (execution.as_ref(), matched.as_ref()) {
             if event_name == "response.completed" {
-                activity::restore_reconciled_completion(transaction, execution, identity).await?
+                activity::restore_reconciled_completion(
+                    transaction,
+                    user_id,
+                    device_id,
+                    execution,
+                    identity,
+                )
+                .await?
             } else {
                 tracing::info!(
                     user_id,
@@ -974,6 +1012,17 @@ async fn project_in_transaction<T: MysqlTransaction>(
             )
             .await?
         };
+    if let (Some(execution), Some(projected)) = (matched.as_ref(), projected.as_mut()) {
+        public_reply::record(
+            transaction,
+            user_id,
+            device_id,
+            execution,
+            identity,
+            projected,
+        )
+        .await?;
+    }
     if let Some(projected) = projected.as_ref().filter(|projected| !projected.delta) {
         messages.retain(|message| projected.message["messageId"] != message.message_id);
     }
@@ -1013,6 +1062,7 @@ async fn lifecycle_effects(
 }
 
 mod activity;
+pub(crate) use activity::execution_runtime_turn_id;
 mod execution_lookup;
 pub use execution_lookup::execution_for_runtime;
 #[cfg(test)]

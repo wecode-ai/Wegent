@@ -479,6 +479,12 @@ fn validate_projects(value: &Value) -> bool {
 }
 
 /// Validate a normalized independent role and its execution and connection settings.
+fn protected_model_owner_required() -> TaskRuntimeError {
+    TaskRuntimeError::Invalid(
+        "Connect the role owner account to change its protected OpenCode model".into(),
+    )
+}
+
 pub(super) fn validate_role(role: &Value) -> Result<(), TaskRuntimeError> {
     let id = role["id"].as_str().unwrap_or_default();
     if id.is_empty()
@@ -502,6 +508,13 @@ pub(super) fn validate_role(role: &Value) -> Result<(), TaskRuntimeError> {
         ));
     }
     validate_learning_model(role)?;
+    if role.get("protectedOpenCodeModel").is_some_and(|model| {
+        !model.is_null() && crate::runner_routing::cloud_model_reference(model).is_none()
+    }) {
+        return Err(TaskRuntimeError::Invalid(
+            "Invalid cloud model for protected OpenCode tasks".into(),
+        ));
+    }
     validate_task_permissions(role)?;
     validate_connections(role)?;
     super::stand_in::validate_execution_settings(role)
@@ -509,7 +522,11 @@ pub(super) fn validate_role(role: &Value) -> Result<(), TaskRuntimeError> {
 
 fn validate_learning_model(identity: &Value) -> Result<(), TaskRuntimeError> {
     if let Some(selection) = identity.get("selfLearningModel") {
-        if selection["model"]["runtime"] != "codex" {
+        let model = &selection["model"];
+        let claude_cloud_text = model["runtime"] == "claude_code"
+            && model["source"] == "cloud"
+            && crate::runner_routing::cloud_model_reference(&model["cloud_model"]).is_some();
+        if model["runtime"] != "codex" && !claude_cloud_text {
             return Err(TaskRuntimeError::Invalid("invalid learning model".into()));
         }
         super::stand_in::validate_execution_settings(selection)?;
@@ -1211,6 +1228,14 @@ impl LocalTaskStore {
                 super::stand_in::validate_execution_settings(review)?;
             }
             validate_learning_model(primary)?;
+            if primary
+                .get("protectedOpenCodeModel")
+                .is_some_and(|model| !model.is_null())
+            {
+                return Err(TaskRuntimeError::Invalid(
+                    "A protected OpenCode model belongs to a specialist role".into(),
+                ));
+            }
             validate_task_permissions(primary)?;
             validate_connections(primary)?;
             super::stand_in::validate_execution_settings(primary)?;
@@ -1219,7 +1244,7 @@ impl LocalTaskStore {
         let mut ids = HashSet::new();
         for role in roles {
             validate_role(role)?;
-            if !ids.insert(role["id"].as_str().unwrap()) {
+            if !ids.insert(role["id"].as_str().unwrap().to_owned()) {
                 return Err(TaskRuntimeError::Invalid("duplicate personal role".into()));
             }
         }
@@ -1227,6 +1252,18 @@ impl LocalTaskStore {
         super::stand_in_lifecycle::preserve_stopped_import(&previous, &mut value)?;
         if value["version"] != previous["version"] {
             return Err(TaskRuntimeError::VersionConflict);
+        }
+        if !options.workspace_owner
+            && previous["roles"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .any(|role| {
+                    !role["protectedOpenCodeModel"].is_null()
+                        && !role["id"].as_str().is_some_and(|id| ids.contains(id))
+                })
+        {
+            return Err(protected_model_owner_required());
         }
         if let Some(routes) = previous.get("delegationRoutes") {
             value["delegationRoutes"] = routes.clone();
@@ -1256,16 +1293,28 @@ impl LocalTaskStore {
             let before = role["id"]
                 .as_str()
                 .and_then(|id| previous_roles.get(id).copied());
+            if !options.workspace_owner
+                && before
+                    .map(|role| &role["protectedOpenCodeModel"])
+                    .unwrap_or(&Value::Null)
+                    != &role["protectedOpenCodeModel"]
+            {
+                return Err(protected_model_owner_required());
+            }
             if let (None, Some(before)) = (role.get("teamRef"), before) {
                 role["teamRef"] = before["teamRef"].clone();
             }
-            if before.is_none()
-                && role["migrationSource"].is_string()
-                && role.get("taskPermissions").is_some()
-            {
-                return Err(TaskRuntimeError::Invalid(
-                    "A portable Stand-in import cannot carry task permissions".into(),
-                ));
+            if before.is_none() && role["migrationSource"].is_string() {
+                if role.get("taskPermissions").is_some() {
+                    return Err(TaskRuntimeError::Invalid(
+                        "A portable Stand-in import cannot carry task permissions".into(),
+                    ));
+                }
+                if !role["protectedOpenCodeModel"].is_null() {
+                    return Err(TaskRuntimeError::Invalid(
+                        "A portable Stand-in import cannot carry a protected OpenCode model".into(),
+                    ));
+                }
             }
             let version = before
                 .and_then(|before| before["version"].as_i64())

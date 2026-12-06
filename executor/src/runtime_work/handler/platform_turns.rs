@@ -400,21 +400,26 @@ impl RuntimeWorkRpcHandler {
                                 .lock()
                                 .expect("turn transcript poisoned")
                                 .blocks();
-                            let updated = handler.store.update_task(&control, |link| {
-                                super::execution_control::settle_local_execution_link(
-                                    link,
-                                    None,
-                                    settlement.status,
-                                );
-                                if matches!(
-                                    outcome,
-                                    crate::runner::ExecutionOutcome::WaitingForUserInput { .. }
-                                ) {
-                                    link.interaction_status =
-                                        Some(INTERACTION_AWAITING_USER_REPLY.into());
-                                }
-                                settlement.project_assistant_message(link, &request, blocks);
-                            });
+                            let updated = handler.store.append_completed_codex_messages(
+                                &control,
+                                |link| {
+                                    super::execution_control::settle_local_execution_link(
+                                        link,
+                                        None,
+                                        settlement.status,
+                                    );
+                                    if matches!(
+                                        outcome,
+                                        crate::runner::ExecutionOutcome::WaitingForUserInput { .. }
+                                    ) {
+                                        link.interaction_status =
+                                            Some(INTERACTION_AWAITING_USER_REPLY.into());
+                                    }
+                                    settlement.project_assistant_message(link, &request, blocks)
+                                },
+                                |_, _| {},
+                                Clone::clone,
+                            );
                             if let Some(link) = updated {
                                 if link.runtime != "codex"
                                     && matches!(&outcome, crate::runner::ExecutionOutcome::Completed {content} if !content.trim().is_empty())

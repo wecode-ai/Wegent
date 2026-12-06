@@ -6,20 +6,77 @@ use super::response::RuntimeTaskLink;
 use super::util::{is_codex_runtime, runtime_origin};
 
 pub(super) const TASK_PERMISSIONS: &str = "taskPermissions";
+pub(super) const TASK_PERMISSION_REVISION: &str = "taskPermissionRevision";
+
+pub(super) fn task_permission_revision(link: &RuntimeTaskLink) -> Option<uuid::Uuid> {
+    match link.runtime_handle.get(TASK_PERMISSION_REVISION) {
+        Some(value) => uuid::Uuid::parse_str(value.as_str()?).ok(),
+        None => Some(uuid::Uuid::nil()),
+    }
+}
+
+pub(super) fn save_task_permissions(
+    link: &mut RuntimeTaskLink,
+    permissions: StandInTaskPermissions,
+    revision: uuid::Uuid,
+) {
+    link.runtime_handle[TASK_PERMISSIONS] = serde_json::json!(permissions);
+    link.runtime_handle[TASK_PERMISSION_REVISION] = serde_json::json!(revision.to_string());
+}
 
 pub(super) fn task_permissions(link: &RuntimeTaskLink) -> Option<StandInTaskPermissions> {
+    task_permission_state(link).0
+}
+
+// Report the policy requirement even when the grant was never stored or cannot be decoded.
+pub(super) fn task_permission_state(
+    link: &RuntimeTaskLink,
+) -> (Option<StandInTaskPermissions>, bool) {
+    let saved = link.runtime_handle.get(TASK_PERMISSIONS);
     let handle = &link.runtime_handle;
-    let origin = runtime_origin(handle)?;
+    let origin = runtime_origin(handle);
     let execution = handle
         .get("executionRequest")
-        .or_else(|| handle.get("execution_request"))?;
+        .or_else(|| handle.get("execution_request"));
+    let policy_required = saved.is_some()
+        || origin.is_some_and(|origin| {
+            origin["type"] == "stand_in_task"
+                && origin["initiatedBy"] == "stand_in"
+                && (origin["roleDelegation"].is_object() || origin["askBeforeAct"] == true)
+        });
+    let Some((origin, execution)) = origin.zip(execution) else {
+        return (None, policy_required);
+    };
     if super::conversation_sessions::is_stand_in_issue_origin(origin) {
-        return StandInTaskPermissions::deserialize(handle.get(TASK_PERMISSIONS)?).ok();
+        let permissions = saved.and_then(|value| StandInTaskPermissions::deserialize(value).ok());
+        return (permissions, policy_required);
     }
+    let Some(delegation) = owner_delegation(link, origin, execution) else {
+        return (None, policy_required);
+    };
+    let role = origin["roleDelegation"].is_object();
+    let policy_required = policy_required || delegation["askBeforeAct"] == true;
+    if origin["roleDelegation"] != delegation["roleDelegation"] {
+        return (None, policy_required);
+    }
+
+    let permissions = match saved {
+        Some(value) => StandInTaskPermissions::deserialize(value).ok(),
+        // Existing Codex specialist work was created with the read-only policy.
+        None if role && is_codex_runtime(&link.runtime) => Some(StandInTaskPermissions::default()),
+        None => None,
+    };
+    (permissions, policy_required)
+}
+
+fn owner_delegation<'a>(
+    link: &RuntimeTaskLink,
+    origin: &serde_json::Value,
+    execution: &'a serde_json::Value,
+) -> Option<&'a serde_json::Value> {
     let delegation = execution.get("standInDelegation")?;
     if link.ephemeral
         || link.parent.is_some()
-        || !is_codex_runtime(&link.runtime)
         || origin["type"] != "stand_in_task"
         || origin["initiatedBy"] != "stand_in"
         || !origin["userId"].is_i64()
@@ -37,11 +94,5 @@ pub(super) fn task_permissions(link: &RuntimeTaskLink) -> Option<StandInTaskPerm
         return None;
     }
 
-    if let Some(value) = handle.get(TASK_PERMISSIONS) {
-        return StandInTaskPermissions::deserialize(value).ok();
-    }
-    // Existing specialist work was always created with the read-only policy.
-    (origin["roleDelegation"].is_object()
-        && origin["roleDelegation"] == delegation["roleDelegation"])
-        .then(StandInTaskPermissions::default)
+    Some(delegation)
 }

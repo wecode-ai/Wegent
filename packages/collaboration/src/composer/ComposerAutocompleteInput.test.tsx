@@ -531,6 +531,25 @@ describe('shared autocomplete controller in a browser host', () => {
     expect(execute).toHaveBeenCalledTimes(2)
     expect(container.textContent).not.toContain('Extension offline')
   })
+  it('inserts a provider command as editable text without executing it', async () => {
+    const execute = vi.fn()
+    await mount({
+      contributedSlashCommands: [
+        {
+          id: 'native-review',
+          title: '/review',
+          testId: 'native-review',
+          Icon: Package,
+          insertText: '/review ',
+        },
+      ],
+      onExecuteCommand: execute,
+    })
+    await type('/rev')
+    await click('slash-command-option-native-review')
+    expect(input.current!.getValue()).toBe('/review ')
+    expect(execute).not.toHaveBeenCalled()
+  })
   it('inserts a path returned by the addressed workspace search', async () => {
     const onPasteFiles = vi.fn()
     const searchWorkspaceEntries = vi.fn().mockResolvedValue({

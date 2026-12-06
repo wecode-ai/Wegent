@@ -3,9 +3,12 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! Request-local owned-device resolution with one database read.
-use super::{DeviceKindRow, canonical_device_id, record_id_from_route, resolve_device_alias};
+use super::{
+    DeviceKindRow, canonical_device_id, device_connection_route_id, device_identity_ids,
+    is_app_device, record_id_from_route, resolve_device_alias,
+};
 use brz_mysql::{FromMysqlRow, MysqlResult};
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use wegent_backend_persistence::sql_support::StatementArg;
 
 #[cfg(test)]
@@ -115,7 +118,111 @@ impl DeviceIdentitySnapshot {
             .clone()
     }
 
+    /// Check active device ownership for a batch of role binding destinations.
+    pub async fn binding_routes_on<Q: wegent_backend_persistence::mysql_query::MysqlQuery>(
+        mysql: &mut Q,
+        user_id: i64,
+        bindings: BTreeSet<&str>,
+    ) -> MysqlResult<Option<HashMap<String, String>>> {
+        let snapshot = Self::load_on(
+            mysql,
+            bindings
+                .iter()
+                .map(|device| (user_id, (*device).into()))
+                .collect(),
+        )
+        .await?;
+        let devices = snapshot
+            .devices_by_user
+            .get(&user_id)
+            .map(Vec::as_slice)
+            .unwrap_or_default();
+        Ok(binding_routes(devices, &bindings))
+    }
+
     pub fn device_count(&self) -> usize {
         self.devices_by_user.values().map(Vec::len).sum()
     }
+}
+
+#[derive(Default)]
+struct LegacyBindingRoutes {
+    matches: usize,
+    apps: usize,
+    first: Option<String>,
+    app: Option<String>,
+}
+
+impl LegacyBindingRoutes {
+    fn add(&mut self, route: &str, app: bool) {
+        self.matches += 1;
+        if self.matches == 1 {
+            self.first = Some(route.into());
+        }
+        if app {
+            self.apps += 1;
+            if self.apps == 1 {
+                self.app = Some(route.into());
+            }
+        }
+    }
+
+    fn unique(&self) -> Option<&str> {
+        match (self.matches, self.apps) {
+            (1, _) => self.first.as_deref(),
+            (_, 1) => self.app.as_deref(),
+            _ => None,
+        }
+    }
+}
+
+fn binding_routes(
+    devices: &[DeviceKindRow],
+    bindings: &BTreeSet<&str>,
+) -> Option<HashMap<String, String>> {
+    let canonical: HashMap<_, _> = devices
+        .iter()
+        .filter(|device| is_app_device(device))
+        .map(|device| (device.id, device_connection_route_id(device)))
+        .collect();
+    let aliases: HashSet<_> = bindings
+        .iter()
+        .map(|device| device.trim())
+        .filter(|device| record_id_from_route(device).is_none())
+        .collect();
+    let mut transports = HashMap::<String, usize>::new();
+    let mut legacy = HashMap::<String, LegacyBindingRoutes>::new();
+    if !aliases.is_empty() {
+        for device in devices {
+            let route = device_connection_route_id(device);
+            if aliases.contains(route.as_str()) {
+                *transports.entry(route.clone()).or_default() += 1;
+            }
+            let app = is_app_device(device);
+            let candidate_ids: HashSet<_> = device_identity_ids(device).into_iter().collect();
+            for alias in candidate_ids {
+                if aliases.contains(alias.as_str()) {
+                    legacy.entry(alias).or_default().add(&route, app);
+                }
+            }
+        }
+    }
+    bindings
+        .iter()
+        .map(|device| {
+            let submitted = device.trim();
+            let route = if let Some(id) = record_id_from_route(submitted) {
+                canonical.get(&id).map(String::as_str)
+            } else if submitted.is_empty() {
+                None
+            } else {
+                match transports.get(submitted) {
+                    Some(1) => Some(submitted),
+                    Some(_) => None,
+                    None => legacy.get(submitted).and_then(LegacyBindingRoutes::unique),
+                }
+            }?;
+            Some(((*device).to_owned(), route.to_owned()))
+        })
+        .collect()
 }

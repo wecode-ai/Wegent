@@ -29,10 +29,9 @@ export function BrowserPersonalHomeIssue({
       issues: createAsyncResource(project.id, () => api.issues.list(project.id)),
       members: createAsyncResource(project.id, () => api.members.list(project.id)),
       agents: createAsyncResource(project.id, () => api.agents.list(project.id)),
-      executions: createAsyncResource(id, async () => {
-        const runs = await api.executions.list(project.id, { includeTerminal: true })
-        return runs.filter(run => run.loop_item_id === id)
-      }),
+      executions: createAsyncResource(id, () =>
+        api.executions.list(project.id, { includeTerminal: true, issueId: id })
+      ),
     }),
     [api, id, project.id]
   )

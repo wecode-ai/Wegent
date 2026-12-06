@@ -206,11 +206,13 @@ async fn runtime_capacity_rpc_reports_scheduler_truth() {
             ("active-1".to_owned(), RuntimeTaskKind::Personal.into()),
             ("active-2".to_owned(), RuntimeTaskKind::Personal.into()),
         ]);
-        scheduler.queued_turns = VecDeque::from([SpawnTurnRequest::new(
-            "queued-1".to_owned(),
-            "codex".to_owned(),
-            ExecutionRequest::default(),
-        )]);
+        scheduler
+            .queued_turns
+            .replace(VecDeque::from([SpawnTurnRequest::new(
+                "queued-1".to_owned(),
+                "codex".to_owned(),
+                ExecutionRequest::default(),
+            )]));
     }
 
     let capacity = handler
@@ -3593,6 +3595,24 @@ fn transcript_canonical_turns_preserve_provider_turn_and_item_order() {
 }
 
 #[test]
+fn cached_shell_result_uses_the_assistant_stream_item_identity() {
+    let builder = crate::emitter::ResponsesEventBuilder::new("task", "shell-turn", "model");
+    let turns = transcript_canonical_turns(
+        &[json!({
+            "id": "task:assistant:shell-turn",
+            "assistantItemId": builder.output_item_id(),
+            "turnId": "shell-turn",
+            "role": "assistant",
+            "content": "A response sent once",
+            "status": "done",
+        })],
+        TranscriptTurnItemSource::CachedMessages,
+    );
+    let streamed = builder.response_text_delta("A response sent once", 0);
+    assert_eq!(turns[0]["items"][0]["id"], streamed.data["item_id"]);
+}
+
+#[test]
 fn transcript_canonical_turns_do_not_infer_missing_provider_items() {
     let turns = transcript_canonical_turns(
         &[json!({
@@ -3670,6 +3690,25 @@ async fn codex_app_server_restart_requires_confirmation_for_active_turns() {
     assert_eq!(result["restarted"], false);
     assert_eq!(result["requiresConfirmation"], true);
     assert_eq!(result["activeTaskCount"], 1);
+    handler.record_active_codex_turn(
+        "task-1",
+        execution_id,
+        "thread-1".to_owned(),
+        "later-turn".to_owned(),
+    );
+    assert_eq!(handler.current_codex_turn_count(), 1);
+    let replacement = start_test_execution(&handler, "task-1");
+    assert_eq!(handler.current_codex_turn_count(), 0);
+    handler.record_active_codex_turn(
+        "task-1",
+        replacement,
+        "thread-1".to_owned(),
+        "replacement-turn".to_owned(),
+    );
+    handler.clear_active_codex_turn("task-1", execution_id);
+    assert_eq!(handler.current_codex_turn_count(), 1);
+    assert!(handler.finish_local_task_execution("task-1", replacement));
+    assert_eq!(handler.current_codex_turn_count(), 0);
 }
 
 #[tokio::test]
@@ -6091,4 +6130,216 @@ async fn task_bound_archive_keeps_regular_project_files_and_live_shared_worktree
     assert_eq!(result["accepted"], true, "{result}");
     assert!(!Path::new(&prepared.path).exists());
     let _ = fs::remove_dir_all(root);
+}
+
+#[tokio::test]
+async fn native_restore_refuses_to_rebind_an_existing_task_to_another_branch() {
+    let home = tempfile::tempdir().unwrap();
+    let mut handler = RuntimeWorkRpcHandler::new("device-1", "/bin/false");
+    handler.store = RuntimeWorkStore::new(home.path().join("index.json"));
+    let mut task = RuntimeTaskLink::new_pending(
+        "local-task".into(),
+        home.path().display().to_string(),
+        "Existing conversation".into(),
+    );
+    task.thread_id = Some("native-thread".into());
+    task.runtime_handle["cloudTranscript"] =
+        json!({"transcriptId":"original-branch","importedThrough":1});
+    handler.upsert_local_task(task);
+
+    let restore = handler
+        .restore_transcript_segments(json!({
+            "taskId":"native-thread",
+            "transcriptId":"another-branch",
+            "segments":[],
+            "encryptionKey":"not-read",
+        }))
+        .await
+        .unwrap();
+    assert_eq!(restore["reason"], "different_branch");
+    assert_eq!(restore["taskId"], "local-task");
+    let original = handler.local_task_link("local-task").unwrap();
+    assert_eq!(original.thread_id.as_deref(), Some("native-thread"));
+    assert_eq!(
+        original.runtime_handle["cloudTranscript"]["transcriptId"],
+        "original-branch"
+    );
+}
+
+#[test]
+fn native_restore_commit_checks_revision_scope_and_delete_marker() {
+    let home = tempfile::tempdir().unwrap();
+    let store = RuntimeWorkStore::open_device(
+        home.path().join("index.json"),
+        &home.path().join("tasks.sqlite"),
+        true,
+    );
+    let task = |thread: &str| RuntimeTaskLink {
+        local_task_id: "existing".into(),
+        thread_id: Some(thread.into()),
+        ..RuntimeTaskLink::default()
+    };
+    let original = store.try_upsert_task(task("original")).unwrap();
+    let restored = store
+        .commit_native_restore(task("replacement"), Some(&original))
+        .unwrap();
+    assert_eq!(restored.thread_id.as_deref(), Some("replacement"));
+    assert!(store.finish_archived_task_deletion(&original).is_none());
+    assert!(store
+        .commit_native_restore(task("stale"), Some(&original))
+        .is_err());
+    store.mark_deleted_archived_link(&restored).unwrap();
+    assert!(store
+        .commit_native_restore(task("deleted"), Some(&restored))
+        .is_err());
+    assert!(store.finish_archived_task_deletion(&restored).is_some());
+    assert!(store
+        .commit_native_restore(task("recreated"), None)
+        .is_err());
+
+    let store = RuntimeWorkStore::open_device(
+        home.path().join("scoped-index.json"),
+        &home.path().join("scoped.sqlite"),
+        true,
+    );
+    store
+        .try_create_scoped_task(task("scoped"), &"a".repeat(64), "first")
+        .unwrap();
+    let enrolled = store.read_task("existing", Clone::clone).unwrap();
+    assert!(store
+        .commit_native_restore(task("unverified"), Some(&enrolled))
+        .is_err());
+}
+
+#[tokio::test]
+async fn scoped_personal_admission_disables_legacy_native_snapshots() {
+    let home = tempfile::tempdir().unwrap();
+    let mut handler = RuntimeWorkRpcHandler::new("device-1", "/bin/false");
+    handler.store = RuntimeWorkStore::open_device(
+        home.path().join("index.json"),
+        &home.path().join("tasks.sqlite"),
+        true,
+    );
+    handler
+        .store
+        .try_create_scoped_task(
+            RuntimeTaskLink::new_pending("task-1".into(), "/tmp/project".into(), "Personal".into()),
+            &"a".repeat(64),
+            "first-turn",
+        )
+        .unwrap();
+
+    let args = json!({"taskId":"task-1", "transcriptId":"task-1"});
+    assert_eq!(
+        handler
+            .transcript_enrollment(json!({"taskId":"task-1", "turnId":"first-turn"}))
+            .unwrap()["accountScope"],
+        "a".repeat(64)
+    );
+    assert_eq!(
+        handler
+            .transcript_enrollment(json!({"taskId":"task-1", "turnId":"later-turn"}))
+            .unwrap()["accountScope"],
+        Value::Null
+    );
+    let status = handler.transcript_sync_status(args.clone()).unwrap();
+    assert_eq!(status["available"], false);
+    assert_eq!(status["reason"], "unsupported_scoped_snapshot");
+    let export = handler
+        .export_transcript_segment(args.clone())
+        .await
+        .unwrap_err();
+    assert_eq!(export.code, "unsupported_scoped_snapshot");
+    let restore = handler
+        .restore_transcript_segments(args.clone())
+        .await
+        .unwrap_err();
+    assert_eq!(restore.code, "unsupported_scoped_snapshot");
+    let ack = handler.acknowledge_transcript_turn(args).unwrap_err();
+    assert_eq!(ack.code, "unsupported_scoped_snapshot");
+}
+
+#[tokio::test]
+async fn account_restored_conversation_is_not_opened_by_device_task_or_thread_alias() {
+    let home = tempfile::tempdir().unwrap();
+    let mut handler = RuntimeWorkRpcHandler::new("device-1", "/bin/false");
+    handler.store = RuntimeWorkStore::open_device(
+        home.path().join("index.json"),
+        &home.path().join("tasks.sqlite"),
+        true,
+    );
+    let mut link = RuntimeTaskLink::new_pending(
+        "restored-task".into(),
+        "/tmp/project".into(),
+        "Restored".into(),
+    );
+    link.thread_id = Some("restored-thread".into());
+    handler
+        .store
+        .commit_scoped_native_restore(
+            link,
+            None,
+            &crate::runtime_work::store::NativeRestoreBinding {
+                task_id: "restored-task".into(),
+                thread_id: "restored-thread".into(),
+                account_scope: "a".repeat(64),
+                transcript_id: "remote-transcript".into(),
+                sequence: 1,
+            },
+        )
+        .unwrap();
+
+    for address in [
+        json!({"taskId":"restored-task"}),
+        json!({"taskId":"restored-thread"}),
+        json!({"taskId":"unrelated-task", "threadId":"restored-thread"}),
+    ] {
+        assert_eq!(handler.get_task(&address).unwrap_err().code, "not_found");
+        assert_eq!(
+            handler
+                .send_message(address.clone())
+                .await
+                .unwrap_err()
+                .code,
+            "not_found"
+        );
+        assert_eq!(
+            handler.cancel_task(address.clone()).await.unwrap_err().code,
+            "not_found"
+        );
+        assert_eq!(
+            handler
+                .task_link_from_payload(&address, false)
+                .await
+                .unwrap_err()
+                .code,
+            "not_found"
+        );
+        assert_eq!(
+            handler.transcript(address.clone()).await.unwrap_err().code,
+            "not_found"
+        );
+        assert_eq!(
+            handler
+                .search_transcript(address.clone())
+                .await
+                .unwrap_err()
+                .code,
+            "not_found"
+        );
+        assert_eq!(
+            handler
+                .archived_cleanup_links(&json!({"items":[address]}))
+                .await
+                .unwrap_err()
+                .code,
+            "not_found"
+        );
+    }
+    assert_eq!(
+        handler
+            .project_task_snapshot(&json!({"taskId":"restored-task"}))
+            .unwrap()["task"],
+        Value::Null
+    );
 }

@@ -4,6 +4,7 @@ import assert from 'node:assert/strict'
 import { test, vi } from 'vitest'
 import {
   assertSurfaces,
+  assertComposerPluginPickerEntry,
   installFixture,
   openPlugin,
   requestPluginExecutor,
@@ -127,10 +128,19 @@ test.each(['home', 'marketplace', 'detail'])(
   }
 )
 
-function controlFixture({ present, managerIds }) {
+function controlFixture({ present, managerIds, retained = 'unrelated-retained' }) {
   const calls = []
   const pickerButton = '[data-testid="composer-plugin-picker-button"]'
+  const picker = '[data-testid="composer-plugin-picker"]'
+  const pickerSearch = `${picker} [data-testid="composer-plugin-picker-search"]`
+  const pickerEntryPrefix = `${picker} [data-testid="composer-plugin-picker-item-plugin:`
+  const installed = present ? [retained, plugin.slug] : [retained]
   let pickerExpanded = false
+  let search = ''
+  const visiblePlugins = () => {
+    assert.ok(pickerExpanded, 'Plugin rows can only be queried in the open picker')
+    return installed.filter(slug => slug.includes(search))
+  }
   return {
     calls,
     async command(action, selector, options) {
@@ -141,23 +151,41 @@ function controlFixture({ present, managerIds }) {
         return String(pickerExpanded)
       }
       if (action === 'click' && selector === pickerButton) pickerExpanded = !pickerExpanded
+      if (action === 'fill' && selector === pickerSearch) {
+        assert.ok(pickerExpanded, 'Plugin search belongs to the open picker')
+        search = options.value
+      }
       if (action === 'getComposerPluginInventoryDiagnostics') {
-        const plugins = present ? [{ pluginKey: plugin.slug, enabled: true, isEnabled: true }] : []
         return JSON.stringify({
-          sharedInventory: { installedPlugins: plugins },
-          composerApps: plugins,
+          sharedInventory: {
+            installedPlugins: installed.map(pluginKey => ({ pluginKey, enabled: true })),
+          },
+          composerApps: [],
         })
+      }
+      if (selector.startsWith(pickerEntryPrefix)) {
+        const slug = selector.slice(pickerEntryPrefix.length, -2)
+        const matches = visiblePlugins().filter(pluginKey => pluginKey === slug)
+        assert.equal(search, slug, 'The picker must search for the exact fixture plugin')
+        assert.equal(options.visible, true)
+        if (action === 'getElementCount') return String(matches.length)
+        assert.equal(action, 'waitFor')
+        assert.equal(options.enabled, true)
+        assert.equal(matches.length, 1, 'The current picker must offer exactly one target plugin')
+        return ''
       }
       if (action === 'snapshot') {
+        if (selector.includes('plugin-management-page-content')) {
+          return JSON.stringify({ testIds: managerIds.map(id => `installed-plugin-row-${id}`) })
+        }
+        assert.equal(selector, picker)
+        const plugins = visiblePlugins()
         return JSON.stringify({
-          testIds: selector.includes('plugin-management-page-content')
-            ? managerIds.map(id => `installed-plugin-row-${id}`)
-            : present
-              ? [`composer-plugin-picker-item-plugin:${plugin.slug}`]
-              : [],
+          testIds: plugins.length
+            ? plugins.map(slug => `composer-plugin-picker-item-plugin:${slug}`)
+            : ['composer-plugin-picker-empty'],
         })
       }
-      if (action === 'getText') return `${plugin.slug}-retained`
       if (['click', 'clickWhenEnabled', 'clickIfPresent', 'waitFor', 'fill'].includes(action))
         return ''
       throw new Error(`Unexpected control command: ${action}`)
@@ -230,12 +258,36 @@ test.each(['installation', 'surfaces', 'enabled state'])(
   }
 )
 
-test('an unrelated retained plugin does not count as the uninstalled target', async () => {
-  const control = controlFixture({ present: false, managerIds: [70] })
+test.each(['unrelated-retained', `${plugin.slug}-retained`])(
+  'retained plugin %s does not count as the uninstalled target',
+  async retained => {
+    const control = controlFixture({ present: false, managerIds: [70], retained })
 
-  await assertSurfaces(control, plugin, false)
+    await assertSurfaces(control, plugin, false)
 
-  assert.ok(control.calls.some(call => call.selector.includes('composer-plugin-picker-search')))
+    assert.ok(control.calls.some(call => call.selector.includes('composer-plugin-picker-search')))
+  }
+)
+
+test('absence waits for the catalog to settle when a retained result is visible', async () => {
+  const retained = `${plugin.slug}-retained`
+  const control = controlFixture({ present: false, managerIds: [70], retained })
+  const command = control.command.bind(control)
+  let pickerSnapshots = 0
+  control.command = async (action, selector, options) => {
+    const result = await command(action, selector, options)
+    if (action === 'snapshot' && selector === '[data-testid="composer-plugin-picker"]') {
+      if (++pickerSnapshots === 1) {
+        const snapshot = JSON.parse(result)
+        snapshot.testIds.push('composer-plugin-picker-loading')
+        return JSON.stringify(snapshot)
+      }
+    }
+    return result
+  }
+  await control.command('click', '[data-testid="composer-plugin-picker-button"]')
+  await assertComposerPluginPickerEntry(control, plugin.slug, false)
+  assert.equal(pickerSnapshots, 2)
 })
 
 test('a target that remains in the manager still fails the uninstall assertion', async () => {

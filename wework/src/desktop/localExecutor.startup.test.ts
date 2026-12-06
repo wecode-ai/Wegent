@@ -14,11 +14,12 @@ import {
   ensureBundledPluginInstalled,
   getInitializedBundledPluginMarketplace,
   getKnownLocalExecutorDeviceId,
+  maintainBundledPluginMarketplace,
   reconfigureLocalExecutor,
   requestLocalExecutor,
   resetLocalExecutorStateForTests,
 } from './localExecutor'
-import { deferred, mockStartup } from './localExecutor.test-fixtures'
+import { deferred, marketplace, mockStartup } from './localExecutor.test-fixtures'
 
 vi.mock('@/api/dsh/executorTransport', async importOriginal => ({
   ...(await importOriginal<typeof import('@/api/dsh/executorTransport')>()),
@@ -73,6 +74,63 @@ describe('local Codex startup admission', () => {
     expect(requestMock).not.toHaveBeenCalled()
     expect(getInitializedBundledPluginMarketplace()).toBeNull()
     expect(getKnownLocalExecutorDeviceId()).toBe('electron-device')
+  })
+
+  test.each([true, false])(
+    'registers the idle marketplace according to Codex availability (%s)',
+    async codexAvailable => {
+      const mock = vi.mocked(describeDshExecutor)
+      const describe = mock.getMockImplementation()!
+      mock.mockImplementation(async () => ({
+        ...(await describe()),
+        runtime_features: { schemaVersion: 4, codexAvailable },
+      }))
+
+      await Promise.all([maintainBundledPluginMarketplace(), maintainBundledPluginMarketplace()])
+
+      expect(getInitializedBundledPluginMarketplace()).toEqual(marketplace)
+      expect(requestMock.mock.calls.map(([method]) => method)).toEqual([
+        'executor.plugins.initialize_bundled_marketplace',
+        ...(codexAvailable
+          ? [
+              'runtime.codex.runtime_config.update',
+              'runtime.codex.plugin.reconcile_bundled_marketplace',
+              'runtime.codex.plugin.sync_bundled',
+            ]
+          : []),
+      ])
+      if (codexAvailable) {
+        expect(requestMock).toHaveBeenCalledWith(
+          'runtime.codex.plugin.reconcile_bundled_marketplace',
+          {
+            marketplaceId: marketplace.id,
+            source: marketplace.path,
+          }
+        )
+      }
+    }
+  )
+
+  test('skips Codex configuration and startup when the executor describes no binary', async () => {
+    const mock = vi.mocked(describeDshExecutor)
+    const describe = mock.getMockImplementation()!
+    mock.mockImplementation(async () => ({
+      ...(await describe()),
+      runtime_features: { schemaVersion: 4, codexAvailable: false },
+    }))
+
+    await expect(ensureLocalExecutorStarted()).rejects.toMatchObject({
+      code: 'codex_not_installed',
+    })
+    expect(requestMock).not.toHaveBeenCalled()
+
+    requestMock.mockResolvedValue({ messages: [], turns: [], fullContent: false })
+    await requestLocalExecutor('runtime.tasks.transcript', { taskId: 'native-task' })
+    expect(requestMock).toHaveBeenCalledExactlyOnceWith('runtime.tasks.transcript', {
+      taskId: 'native-task',
+      transcriptProtocolVersion: 2,
+    })
+    expect(mock).toHaveBeenCalledOnce()
   })
 
   test('forwards read cancellation through bounded transcript transport', async () => {
@@ -189,8 +247,8 @@ describe('local Codex startup admission', () => {
     ).toHaveLength(1)
   })
 
-  test.each(['codex', 'claude_code'] as const)(
-    'the local service %s history entry configures the proxy without starting model execution',
+  test.each(['codex', 'claude_code', 'acp'] as const)(
+    'the local service %s history entry prepares only the required provider',
     async runtime => {
       saveLocalProxyUrl('http://127.0.0.1:7890')
       const services = createLocalAppServices({ subscribe: () => () => undefined })
@@ -205,7 +263,9 @@ describe('local Codex startup admission', () => {
         'runtime.tasks.transcript',
       ]
       expect(requestMock.mock.calls.filter(([method]) => startupMethods.includes(method))).toEqual([
-        ['runtime.codex.runtime_config.update', { proxyUrl: 'http://127.0.0.1:7890' }],
+        ...(runtime === 'codex'
+          ? [['runtime.codex.runtime_config.update', { proxyUrl: 'http://127.0.0.1:7890' }]]
+          : []),
         [
           'runtime.tasks.transcript',
           { deviceId: 'electron-device', taskId: 'task-1', runtime, transcriptProtocolVersion: 2 },

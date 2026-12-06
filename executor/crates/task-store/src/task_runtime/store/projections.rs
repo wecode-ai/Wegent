@@ -132,23 +132,33 @@ pub(crate) fn refresh_runtime_projection_additional_context(
     Ok(())
 }
 
+const ITEM_BY_ID: &str = "SELECT id, resource_type, project_space, cloud_project_id, parent_id,
+                    public_id, project_key, name, title, description, sequence_number,
+                    next_item_number, status, priority, sort_order, current_delivery_id,
+                    metadata, version, created_at, updated_at, completed_at,
+                    assignee_agent_id, created_by_user_id, assignee_user_id
+             FROM loop_items
+             WHERE id = ?1 AND resource_type = ?2 AND deleted_at IS NULL";
+
+pub(super) fn get_item_fields(
+    connection: &Connection,
+    id: &str,
+    resource_type: &str,
+) -> Result<Option<LoopItem>, rusqlite::Error> {
+    connection
+        .query_row(ITEM_BY_ID, params![id, resource_type], map_loop_item_fields)
+        .optional()
+}
+
 pub(crate) fn get_item_from(
     connection: &Connection,
     id: &str,
     resource_type: &str,
 ) -> Result<Option<LoopItem>, rusqlite::Error> {
     connection
-        .query_row(
-            "SELECT id, resource_type, project_space, cloud_project_id, parent_id,
-                    public_id, project_key, name, title, description, sequence_number,
-                    next_item_number, status, priority, sort_order, current_delivery_id,
-                    metadata, version, created_at, updated_at, completed_at,
-                    assignee_agent_id, created_by_user_id, assignee_user_id
-             FROM loop_items
-             WHERE id = ?1 AND resource_type = ?2 AND deleted_at IS NULL",
-            params![id, resource_type],
-            |row| map_loop_item(connection, row),
-        )
+        .query_row(ITEM_BY_ID, params![id, resource_type], |row| {
+            map_loop_item(connection, row)
+        })
         .optional()
 }
 

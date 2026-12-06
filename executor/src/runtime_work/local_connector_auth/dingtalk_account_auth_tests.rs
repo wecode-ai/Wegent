@@ -584,6 +584,7 @@ async fn dingtalk_account_auth_router_synthesizes_metadata_parses_business_and_h
 async fn broker_integration_supports_multi_account_list_explicit_profile_and_cancel_without_fallback(
 ) {
     use crate::plugin_account_auth::PluginAuthTransport;
+    use base64::{engine::general_purpose::STANDARD, Engine as _};
     use std::{
         pin::Pin,
         sync::{
@@ -610,8 +611,16 @@ async fn broker_integration_supports_multi_account_list_explicit_profile_and_can
         crate::test_env::ScalarEnv::set("WEGENT_EXECUTOR_HOME", executor_home.to_str().unwrap());
     let _codex_env =
         crate::test_env::ScalarEnv::set("WEGENT_CODEX_HOME", codex_home.to_str().unwrap());
+    let missing_codex = temp.path().join("no-codex").to_string_lossy().into_owned();
+    let _codex_binary = crate::test_env::ScalarEnv::set("CODEX_BINARY_PATH", &missing_codex);
     let _workbench_env =
         crate::test_env::ScalarEnv::set("WEGENT_WORKBENCH_ROOT", workbench.to_str().unwrap());
+    let _workbench_home =
+        crate::test_env::ScalarEnv::set("WEGENT_WORKBENCH_HOME", workbench.to_str().unwrap());
+    let _capabilities_env = crate::test_env::ScalarEnv::set(
+        "WEGENT_CAPABILITIES_HOME",
+        executor_home.join("capabilities").to_str().unwrap(),
+    );
 
     let auth_definition = json!({
         "protocolVersion": 1,
@@ -660,6 +669,22 @@ def execute(credential, args):
     if args == ["account-status"]:
         print(json.dumps({"authenticated": True, "accountId": account}))
         return 0
+    if args and args[0] == "download-source-image":
+        assert account == "corp2:user2"
+        assert args[1:4] == ["chat", "message", "download-media"]
+        options = dict(zip(args[4::2], args[5::2]))
+        assert len(args[4:]) == 10
+        assert options == {
+            "--type": "mediaId", "--resource-id": options["--resource-id"],
+            "--message-id": "test-message", "--open-conversation-id": "test-group",
+            "--format": "json",
+        }
+        if options["--resource-id"] == "@bad-image":
+            print(json.dumps({"imageBase64": "https://example.invalid/private-download"}))
+            return 0
+        assert options["--resource-id"] == "@test-image"
+        print(json.dumps({"imageBase64": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNgaPj/HwAEggJ/59habAAAAABJRU5ErkJggg=="}))
+        return 0
     print(json.dumps({"success": True, "account": account, "args": args}))
     return 0
 
@@ -669,7 +694,7 @@ adapter = AccountAuthAdapter(
     export=export,
     account_id=lambda credential: credential["account_id"],
     execute=execute,
-    allowed_commands=("account-status", "chat"),
+    allowed_commands=("account-status", "chat", "download-source-image"),
 )
 raise SystemExit(adapter.main(sys.argv[1:]))
 "#,
@@ -677,14 +702,21 @@ raise SystemExit(adapter.main(sys.argv[1:]))
     .unwrap();
 
     let checksum = format!("sha256:{}", "a".repeat(64));
+    let account_scope = json!({"backendUrl": "https://backend.example", "userId": 9});
     fs::write(
         executor_home.join("capabilities/manifest-v2.json"),
         json!({
+            "version": 2,
+            "plugin_sync_account_scope": account_scope,
             "plugins": {
                 "dingtalk@wework": {
                     "installed_plugin_id": 42,
                     "managed": true,
                     "enabled": true,
+                    "marketplace": "wework",
+                    "name": "dingtalk",
+                    "version": "0.3.6",
+                    "plugin_sync_generation": 1,
                     "checksum": checksum,
                     "store_path": package,
                 }
@@ -698,11 +730,22 @@ raise SystemExit(adapter.main(sys.argv[1:]))
     struct MultiAccountTransport {
         checksum: String,
         auth_definition: Value,
+        account_scope: Value,
+        account_changed: Arc<AtomicBool>,
+        change_account_on_execute: Arc<AtomicBool>,
         hang_execute: Arc<AtomicBool>,
         execute_started: Arc<tokio::sync::Notify>,
     }
 
     impl PluginAuthTransport for MultiAccountTransport {
+        fn account_scope(&self) -> Option<Value> {
+            let mut scope = self.account_scope.clone();
+            if self.account_changed.load(Ordering::Acquire) {
+                scope["userId"] = json!(10);
+            }
+            Some(scope)
+        }
+
         fn exchange<'a>(
             &'a self,
             operation: &'a str,
@@ -713,6 +756,8 @@ raise SystemExit(adapter.main(sys.argv[1:]))
             let auth_definition = self.auth_definition.clone();
             let hang = self.hang_execute.load(Ordering::Acquire);
             let notify = self.execute_started.clone();
+            let account_changed = self.account_changed.clone();
+            let change_account_on_execute = self.change_account_on_execute.clone();
             let op = operation.to_owned();
             Box::pin(async move {
                 match op.as_str() {
@@ -721,6 +766,8 @@ raise SystemExit(adapter.main(sys.argv[1:]))
                         "account_ids": ["corp2:user2", "corp1:user1"],
                     })),
                     "plugin.auth.execute" => {
+                        assert_eq!(payload["installed_plugin_id"], 42);
+                        assert_eq!(payload["connector_slug"], "dingtalk");
                         if hang {
                             notify.notify_one();
                             return std::future::pending::<Result<Value, String>>().await;
@@ -736,6 +783,9 @@ raise SystemExit(adapter.main(sys.argv[1:]))
                             "account_id": account_id,
                         })
                         .to_string();
+                        if change_account_on_execute.swap(false, Ordering::AcqRel) {
+                            account_changed.store(true, Ordering::Release);
+                        }
                         Ok(json!({
                             "success": true,
                             "package": {
@@ -754,12 +804,17 @@ raise SystemExit(adapter.main(sys.argv[1:]))
     }
 
     let hang_execute = Arc::new(AtomicBool::new(false));
+    let account_changed = Arc::new(AtomicBool::new(false));
+    let change_account_on_execute = Arc::new(AtomicBool::new(false));
     let execute_started = Arc::new(tokio::sync::Notify::new());
     let connected = Arc::new(AtomicBool::new(true));
     let running = broker::start(
         MultiAccountTransport {
             checksum,
             auth_definition,
+            account_scope: account_scope.clone(),
+            account_changed: account_changed.clone(),
+            change_account_on_execute: change_account_on_execute.clone(),
             hang_execute: hang_execute.clone(),
             execute_started: execute_started.clone(),
         },
@@ -829,6 +884,185 @@ raise SystemExit(adapter.main(sys.argv[1:]))
             "account": "corp2:user2",
             "args": ["chat", "message", "reply", "--text", "hi", "--format", "json"],
         })
+    );
+
+    let codex = crate::agents::CodexAppServerClient::isolated_for_test(missing_codex, codex_home);
+    let read = crate::runtime_work::connection_reader::read(
+        &codex,
+        "runtime.connections.cli",
+        json!({
+            "operation": "callTool",
+            "providerId": "dingtalk",
+            "dependencyAlias": "dingtalk",
+            "source": {"marketplaceId": "wework", "pluginId": "dingtalk@wework"},
+            "expectedVersion": "0.3.6",
+            "tool": "listConversation",
+            "arguments": {"group": "test-group", "profile": "corp1:user1"},
+        }),
+        json!({
+            "providerId": "dingtalk",
+            "alias": "dingtalk",
+            "marketplaceId": "wework",
+            "pluginId": "dingtalk@wework",
+            "cliReadTools": {
+                "toolId": "dws",
+                "operations": {
+                    "listConversation": {
+                        "command": ["chat", "+messages-list", "--forward=false"],
+                        "parameters": {"group": "--group", "profile": "--profile"},
+                    },
+                },
+                "outputArgs": ["--format", "json"],
+            },
+        }),
+        false,
+        || Some(account_scope.clone()),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        read,
+        json!({
+            "success": true,
+            "account": "corp1:user1",
+            "args": ["chat", "+messages-list", "--forward=false", "--group", "test-group", "--format", "json"],
+        })
+    );
+
+    let expected_image = STANDARD
+        .decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNgaPj/HwAEggJ/59habAAAAABJRU5ErkJggg==")
+        .unwrap();
+    let (platform, file_name) = dws_native_platform().unwrap();
+    let native = package.join("scripts/native").join(platform);
+    fs::create_dir_all(&native).unwrap();
+    let metadata = native.join(file_name);
+    fs::write(
+        &metadata,
+        r#"{"upstreamVersion":"1.0.58","capabilities":["download-source-image"]}"#,
+    )
+    .unwrap();
+    for case in [
+        "@test-image",
+        "@bad-image",
+        "@changed-account",
+        "@old-adapter",
+    ] {
+        let resource_id = if case == "@changed-account" {
+            change_account_on_execute.store(true, Ordering::Release);
+            "@test-image"
+        } else {
+            case
+        };
+        if resource_id == "@old-adapter" {
+            fs::write(&metadata, r#"{"upstreamVersion":"1.0.58"}"#).unwrap();
+        }
+        let download = crate::runtime_work::connection_reader::read(
+            &codex,
+            "runtime.connections.cli",
+            json!({
+                "operation": "callTool",
+                "providerId": "dingtalk",
+                "dependencyAlias": "dingtalk",
+                "source": {"marketplaceId": "wework", "pluginId": "dingtalk@wework"},
+                "expectedVersion": "0.3.6",
+                "tool": "downloadImage",
+                "arguments": {
+                    "resourceId": resource_id,
+                    "messageId": "test-message",
+                    "conversationId": "test-group",
+                    "profile": "corp2:user2",
+                },
+            }),
+            json!({
+                "providerId": "dingtalk",
+                "alias": "dingtalk",
+                "marketplaceId": "wework",
+                "pluginId": "dingtalk@wework",
+                "cliReadTools": {
+                    "toolId": "dws",
+                    "operations": {
+                        "downloadImage": {
+                            "command": ["chat", "message", "download-media", "--type", "mediaId"],
+                            "parameters": {
+                                "resourceId": "--resource-id", "messageId": "--message-id",
+                                "conversationId": "--open-conversation-id", "profile": "--profile",
+                            },
+                            "outputFile": {"flag": "--output"},
+                        },
+                    },
+                    "outputArgs": ["--format", "json"],
+                },
+            }),
+            false,
+            || Some(account_scope.clone()),
+        )
+        .await;
+        if case == "@test-image" {
+            let result = download.unwrap();
+            let path = Path::new(result["path"].as_str().unwrap());
+            assert!(path.is_absolute());
+            let image = fs::read(path).unwrap();
+            fs::remove_file(path).unwrap();
+            assert_eq!(result, json!({"path":path,"readOnly":true}));
+            assert_eq!(image, expected_image);
+        } else if case == "@bad-image" {
+            let error = download.unwrap_err();
+            assert_eq!(error.code, "connection_cli_response_invalid");
+            assert!(!format!("{error:?}").contains("private-download"));
+        } else if case == "@changed-account" {
+            assert!(account_changed.swap(false, Ordering::AcqRel));
+            let error = download.unwrap_err();
+            assert_eq!(
+                error.provider_code.as_deref(),
+                Some("plugin_auth_broker_unavailable")
+            );
+        } else {
+            assert_eq!(
+                download.unwrap_err().code,
+                "connection_source_image_update_required"
+            );
+        }
+    }
+
+    let declared_reply = crate::runtime_work::dingtalk::reply(
+        9,
+        &json!({"profile": "corp2:user2"}),
+        &json!({"conversationId": "test-group", "id": "test-message", "senderId": "test-user"}),
+        "work-1",
+        "test reply",
+        &json!([]),
+    )
+    .await
+    .unwrap();
+    assert_eq!(declared_reply["account"], "corp2:user2");
+    let foreign_scope = crate::runtime_work::dingtalk::reply(
+        10,
+        &json!({"profile": "corp2:user2"}),
+        &json!({"conversationId": "test-group", "id": "test-message", "senderId": "test-user"}),
+        "work-1",
+        "test reply",
+        &json!([]),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(foreign_scope.code, "dependency_unavailable");
+    assert_eq!(
+        declared_reply["args"].as_array().unwrap()[..11],
+        json!([
+            "chat",
+            "message",
+            "reply",
+            "--conversation-id",
+            "test-group",
+            "--ref-msg-id",
+            "test-message",
+            "--ref-sender",
+            "test-user",
+            "--text",
+            "test reply"
+        ])
+        .as_array()
+        .unwrap()[..]
     );
 
     hang_execute.store(true, Ordering::Release);

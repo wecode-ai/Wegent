@@ -143,6 +143,7 @@ export interface DingTalkAITableLink {
 }
 
 export interface ProjectCreateModalProps {
+  returnFocus?: HTMLElement | null;
   title: string;
   closeLabel: string;
   children: ReactNode;
@@ -289,6 +290,7 @@ export interface ProjectCreateLabels {
 }
 
 export interface ProjectCreateDialogProps {
+  returnFocus?: HTMLElement | null;
   initialTemplate?: import("../templates/types").CollaborationTemplate | null;
   targets: ProjectCreateTarget[];
   defaultLocation: ProjectCreateLocation;

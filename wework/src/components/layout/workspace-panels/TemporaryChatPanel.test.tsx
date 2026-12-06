@@ -7,7 +7,7 @@ import zhCommon from '@/i18n/locales/zh-CN/common.json'
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { createInstance } from 'i18next'
-import { StrictMode, type ComponentProps } from 'react'
+import { StrictMode, useState, type ComponentProps } from 'react'
 import { useStandInConversationModel } from '@/features/todo/useStandInConversationModel'
 import type { WorkbenchServices } from '@/features/workbench/workbenchServices'
 import type { WorkspaceStandInSettings } from '@wegent/collaboration'
@@ -150,6 +150,7 @@ const mocks = vi.hoisted(() => ({
   cancelRuntimePaneTask: vi.fn(async () => true),
   syncTranscript: vi.fn(),
   conversationMessages: [] as WorkbenchMessage[],
+  loadedTranscriptRanges: [] as { start: number; end: number }[],
   conversationTurns: [] as RuntimeConversationTurn[],
   conversationListeners: [] as Array<() => void>,
   lifecycleSnapshot: null as {
@@ -204,6 +205,7 @@ vi.mock('@/components/chat/ScrollableMessageArea', () => ({
     onRequestUserInputSubmit,
     onRequestUserInputIgnore,
     hasMoreBefore,
+    loadedTranscriptRanges,
     loadingMoreBefore,
     onLoadMoreBefore,
     transcriptError,
@@ -231,6 +233,7 @@ vi.mock('@/components/chat/ScrollableMessageArea', () => ({
     }) => void
     onRequestUserInputIgnore?: (payload: { kind: string; request_id: string }) => void
     hasMoreBefore?: boolean
+    loadedTranscriptRanges?: { start: number; end: number }[]
     loadingMoreBefore?: boolean
     onLoadMoreBefore?: () => void
     transcriptError?: string | null
@@ -241,6 +244,7 @@ vi.mock('@/components/chat/ScrollableMessageArea', () => ({
   }) => (
     <div
       data-testid="mock-message-list"
+      data-loaded-transcript-ranges={JSON.stringify(loadedTranscriptRanges)}
       data-target-message={messageTarget?.messageId}
       data-waiting-for-assistant={isWaitingForAssistant}
     >
@@ -640,6 +644,7 @@ vi.mock('@/features/workbench/runtimeConversationCache', () => ({
   ) => (action.type === 'user_added' && action.message ? [action.message] : []),
   beginRuntimeConversationHydration: vi.fn(),
   completeRuntimeConversationHydration: () => mocks.conversationMessages,
+  getRuntimeConversationLoadedRanges: () => mocks.loadedTranscriptRanges,
   getRuntimeConversationMessages: () => mocks.conversationMessages,
   getRuntimeConversationTurns: () => mocks.conversationTurns,
   removeRuntimeConversationTurn: () => [],
@@ -1149,6 +1154,7 @@ describe('TemporaryChatPanel', () => {
     mocks.cancelRuntimePaneTask.mockReset()
     mocks.cancelRuntimePaneTask.mockResolvedValue(true)
     mocks.conversationMessages = []
+    mocks.loadedTranscriptRanges = []
     mocks.conversationTurns = []
     mocks.conversationListeners = []
     mocks.lifecycleSnapshot = null
@@ -1710,12 +1716,14 @@ describe('TemporaryChatPanel', () => {
         createdAt: '',
       },
     ]
+    mocks.loadedTranscriptRanges = [{ start: 2, end: 4 }]
     mocks.loadRuntimeTranscriptForPane
       .mockResolvedValueOnce({ messages: [], turns: [], beforeCursor: 'older-page' })
       .mockRejectedValueOnce(new Error('Transfer interrupted'))
       .mockImplementationOnce(async () => {
         const transcript = { messages: [], turns: [olderTurn], beforeCursor: null }
         // The shared loader publishes canonical turns before resolving the page.
+        mocks.loadedTranscriptRanges = [{ start: 0, end: 4 }]
         mocks.conversationMessages = [
           ...transcript.turns.flatMap(turn =>
             turn.items.flatMap(item => (item.type === 'user_message' ? [item.message] : []))
@@ -1734,12 +1742,20 @@ describe('TemporaryChatPanel', () => {
       />
     )
     await userEvent.click(await screen.findByTestId('mock-load-older'))
+    expect(screen.getByTestId('mock-message-list')).toHaveAttribute(
+      'data-loaded-transcript-ranges',
+      '[{"start":2,"end":4}]'
+    )
     expect(await screen.findByTestId('mock-retry-history')).toHaveTextContent(
       'Transfer interrupted'
     )
     expect(screen.getByText('Latest reply')).toBeInTheDocument()
     await userEvent.click(screen.getByTestId('mock-retry-history'))
     expect(await screen.findByText('Earlier question')).toBeInTheDocument()
+    expect(screen.getByTestId('mock-message-list')).toHaveAttribute(
+      'data-loaded-transcript-ranges',
+      '[{"start":0,"end":4}]'
+    )
     expect(screen.queryByTestId('mock-load-older')).not.toBeInTheDocument()
     expect(screen.queryByTestId('mock-retry-history')).not.toBeInTheDocument()
     expect(mocks.loadRuntimeTranscriptForPane).toHaveBeenLastCalledWith(address, {
@@ -2020,6 +2036,112 @@ describe('TemporaryChatPanel', () => {
       })
     )
     expect(screen.queryByTestId('goal-draft-pill')).not.toBeInTheDocument()
+  })
+
+  it.each(['picker', 'profile'] as const)('confirmed ACP switch via %s', async source => {
+    const user = userEvent.setup({ skipHover: true })
+    const i18n = createInstance()
+    await i18n.init({
+      lng: 'en',
+      resources: { en: { common: enCommon } },
+      defaultNS: 'common',
+      interpolation: { escapeValue: false },
+    })
+    const previous = {
+      ...address,
+      runtime: source === 'profile' ? 'codex' : 'acp',
+      ...(source === 'profile' ? { threadId: 'primary-codex-thread' } : {}),
+      taskId: 'existing-assistant-task',
+    }
+    const replacement = { ...previous, runtime: 'acp', taskId: 'replacement-assistant-task' }
+    const model = (id: string): UnifiedModel => ({
+      name: id,
+      type: 'runtime',
+      provider: 'local',
+      runtime: { family: 'acp' },
+      config: { providerInstanceId: id, nativeModelId: 'native' },
+    })
+    const original: UnifiedModel =
+      source === 'profile'
+        ? {
+            name: 'codex-model',
+            type: 'runtime',
+            provider: 'local',
+            runtime: { family: 'codex' },
+          }
+        : model('original-acp')
+    const selected = model('replacement-acp')
+    const onAddressChange = vi.fn()
+    mocks.realComposer = true
+    mocks.useActualModelExecutionFields = true
+    mocks.runtimeModels = [original, selected]
+    mocks.activeModelSelection = {
+      modelName: original.name,
+      modelType: 'runtime',
+      options: source === 'profile' ? {} : { providerInstanceId: original.name },
+    }
+    mocks.createTask.mockResolvedValueOnce(false).mockResolvedValueOnce(replacement)
+    function Conversation() {
+      const [current, setCurrent] = useState<UnifiedModel | null>(
+        source === 'profile' ? selected : original
+      )
+      return (
+        <I18nextProvider i18n={i18n}>
+          <TemporaryChatPanel
+            nativeConversation
+            allowExecutionToolSwitch
+            showModelSelector={source === 'picker'}
+            currentProject={null}
+            source={null}
+            instanceId="acp-identity-switch"
+            initialAddress={previous}
+            initialInput="Keep this draft during the switch"
+            createTask={mocks.createTask}
+            onAddressChange={onAddressChange}
+            modelControls={{
+              models: [original, selected],
+              selectedModel: current,
+              selectedModelOptions: {},
+              loading: false,
+              setSelectedModel: setCurrent,
+              setSelectedModelAndOptions: setCurrent,
+              setSelectedModelOption: vi.fn(),
+            }}
+          />
+        </I18nextProvider>
+      )
+    }
+    render(<Conversation />)
+    if (source === 'profile') {
+      expect(screen.queryByTestId('model-selector-button')).not.toBeInTheDocument()
+      expect(screen.getByTestId('send-message-button')).toBeDisabled()
+      await user.click(await screen.findByTestId('stand-in-conversation-new-session'))
+      await user.click(screen.getByTestId('stand-in-conversation-confirm-new-session'))
+    } else {
+      await user.click(screen.getByTestId('model-selector-button'))
+      const advanced = screen.queryByTestId('model-advanced-toggle')
+      if (advanced) await user.click(advanced)
+      await user.click(await screen.findByTestId(`model-option-${selected.name}`))
+      await user.click(screen.getByTestId('model-switch-warning-confirm-button'))
+    }
+    await user.click(screen.getByTestId('send-message-button'))
+    await waitFor(() => expect(mocks.createTask).toHaveBeenCalledOnce())
+    expect(screen.getByTestId('chat-message-input')).toHaveTextContent(
+      'Keep this draft during the switch'
+    )
+    expect(onAddressChange).not.toHaveBeenCalledWith(replacement)
+    await user.click(screen.getByTestId('send-message-button'))
+    await waitFor(() => expect(onAddressChange).toHaveBeenLastCalledWith(replacement))
+    expect(mocks.createTask).toHaveBeenLastCalledWith(
+      'Keep this draft during the switch',
+      expect.objectContaining({
+        replaceConversation: previous,
+        executionModel: expect.objectContaining({
+          modelOptions: expect.objectContaining({ providerInstanceId: selected.name }),
+        }),
+      })
+    )
+    expect(mocks.sendRuntimePaneMessage).not.toHaveBeenCalled()
   })
 
   it.each([
@@ -3673,7 +3795,7 @@ describe('TemporaryChatPanel', () => {
         })
     )
     const { rerender } = render(panel())
-    const submit = () => screen.getByTestId('request-user-input-submit-button')
+    const submit = () => screen.getByTestId('request-user-input-option-__codex_approval-0')
     await userEvent.click(submit())
     expect(screen.getByTestId('runtime-input-submitting')).toBeVisible()
     expect(submit()).toBeDisabled()

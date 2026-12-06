@@ -14,6 +14,10 @@ export function createReplyPredictionApi(
   return {
     predict(data) {
       return cancellableTextGeneration(data.signal, 30000, async signal => {
+        const runtime = data.address.runtime ?? data.address.runtimeHandle?.runtime
+        if (typeof runtime === 'string' && runtime && runtime.toLowerCase() !== 'codex') {
+          return { suggestion: null }
+        }
         const modelConfig = await resolveModelConfig(data.modelSelection)
         signal.throwIfAborted()
         const requestId = `reply-prediction-${crypto.randomUUID()}`

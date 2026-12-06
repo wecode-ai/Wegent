@@ -1,10 +1,10 @@
 import * as automationModule from '../../../dsh/ui-automations/src/route'
 import { installDshUiTestContributions } from '@/test/setup.dom'
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { createRef } from 'react'
 import { expect, test, vi } from 'vitest'
-import { runnerModelKey, type RunnerModel } from '@wegent/collaboration'
+import { runnerModelIdentity, runnerModelKey, type RunnerModel } from '@wegent/collaboration'
 import {
   newStandInPrimaryRole,
   newStandInRole,
@@ -13,6 +13,7 @@ import {
 import { defaultAppPreferences } from '@/desktop/appPreferences'
 import { AppPreferencesContext } from '@/features/app-preferences/appPreferencesContext'
 import { AuthContext, type AuthContextValue } from '@/features/auth/useAuth'
+import { LOCAL_MODEL_SETTINGS_CHANGED_EVENT } from '@/features/model-settings/localModelSettings'
 import { WorkbenchContext } from '@/features/workbench/useWorkbench'
 import type { WorkbenchContextValue } from '@/features/workbench/workbenchContextTypes'
 import { personalStandInFixture } from './personalStandInSettings.testFixtures'
@@ -20,14 +21,101 @@ import { standInOverviewFixture } from './StandInOverviewPage.testFixtures'
 import { StandInCreateTeam } from './StandInCreateTeam'
 import { StandInPrimaryProfile } from './StandInPrimaryProfile'
 import { StandInReviewAdoption } from './StandInReviewAdoption'
+import { StandInGhostRevisionPanel } from './StandInGhostRevisionPanel'
+
+import { useStandInModels } from './useStandInModels'
+import { modelSelectionKey } from '@wegent/collaboration/controls/model-ui'
 import { StandInSettingsPage } from './StandInSettingsPage'
 import type { StandInSettingsHandle } from './StandInSettingsPage'
+
+test.each(['claude_code', 'acp'] as const)(
+  'loads the saved %s model without reading the Codex catalog until the picker opens',
+  async runtime => {
+    const { services } = standInOverviewFixture().props
+    const provider = runtime === 'acp' ? 'example-instance' : 'anthropic'
+    const model: RunnerModel = {
+      runtime,
+      provider,
+      model_id: 'native-model',
+      local_model_id: 'native-model',
+      label: 'Native model',
+      account_label: 'Example',
+      is_default: true,
+      ...(runtime === 'acp'
+        ? {
+            provider_model_aliases: ['legacy-model'],
+            model_family: {
+              id: 'example',
+              label: 'Example Model',
+              effort: { id: 'low', label: 'Low', order: 0 },
+            },
+          }
+        : {}),
+    }
+    const nativeModels = model.model_family
+      ? [
+          model,
+          {
+            ...model,
+            model_id: 'native-model-high',
+            is_default: false,
+            provider_model_aliases: undefined,
+            model_family: {
+              ...model.model_family,
+              effort: { id: 'high', label: 'High', order: 1 },
+            },
+          },
+        ]
+      : [model]
+    const catalog = vi.fn(async () => ({ models: nativeModels, runtimes: [runtime] }))
+    const listModels = vi.fn(async () => ({ data: [] }))
+    services.standInApi!.catalog = catalog
+    services.modelApi.listModels = listModels
+    const saved = runtime === 'acp' ? { ...model, model_id: 'legacy-model' } : model
+    const draft = {
+      enabled: true,
+      prompt: '',
+      version: 1,
+      executionDeviceId: 'device',
+      model: saved,
+    }
+    const { result } = renderHook(() => useStandInModels(services, draft))
+
+    await waitFor(() => expect(result.current.loading).toBe(false))
+    expect(result.current.selectedModel?.displayName).toBe(
+      runtime === 'acp' ? 'legacy-model' : 'Native model'
+    )
+    expect(result.current.resolve(result.current.selectedModel)?.model_id).toBe(saved.model_id)
+    expect(result.current.models).toHaveLength(1)
+    if (runtime === 'acp') {
+      expect(result.current.selectedModel?.config?.providerModelByReasoning).toBeUndefined()
+      expect(
+        result.current.resolve(result.current.models[0], { reasoning: 'high' })?.model_id
+      ).toBe('native-model-high')
+    }
+    expect(catalog.mock.calls).toEqual([['device', { includeCodex: false }]])
+    expect(listModels).toHaveBeenCalledWith({ cloudOnly: true, forceRefresh: false })
+
+    act(() => window.dispatchEvent(new Event(LOCAL_MODEL_SETTINGS_CHANGED_EVENT)))
+    await waitFor(() => expect(catalog).toHaveBeenCalledTimes(2))
+    expect(listModels).toHaveBeenCalledTimes(1)
+
+    act(() => result.current.openPicker())
+    await waitFor(() => expect(catalog).toHaveBeenLastCalledWith('device', { includeCodex: true }))
+    expect(listModels).toHaveBeenCalledTimes(1)
+
+    act(() => result.current.refresh())
+    await waitFor(() => expect(listModels).toHaveBeenCalledTimes(2))
+    expect(listModels).toHaveBeenLastCalledWith({ cloudOnly: true, forceRefresh: true })
+  }
+)
 
 function openPrimaryProfile(
   selfLearningEnabled?: boolean,
   cloudDefinitionRevision?: string,
   teamRef?: string,
-  routineRoleEnabled = false
+  routineRoleEnabled = false,
+  nativeModels?: RunnerModel[]
 ) {
   const { settings } = personalStandInFixture()
   if (routineRoleEnabled)
@@ -49,7 +137,7 @@ function openPrimaryProfile(
         ...settings,
         referencedTeamPrompt: 'Current source instructions',
       })
-    services.standInApi.catalog = async () => ({ models: [model] })
+    services.standInApi.catalog = async () => ({ models: nativeModels ?? [model] })
   }
   settings.primary = {
     enabled: true,
@@ -57,6 +145,7 @@ function openPrimaryProfile(
     ...(teamRef ? { teamRef } : {}),
     prompt: 'Ask for evidence',
     preferences: 'Private context',
+    ...(nativeModels?.[0] ? { model: runnerModelIdentity(nativeModels[0]) } : {}),
   }
   const onSave = vi
     .fn<(value: PersonalStandInSettings) => Promise<void>>()
@@ -178,6 +267,61 @@ test('retrying settings requires discarding the profile draft separately from an
   fireEvent.click(await screen.findByTestId('stand-in-project-tags-discard'))
   expect(onReload).toHaveBeenCalledTimes(2)
   expect(screen.queryByTestId('stand-in-primary-discard')).not.toBeInTheDocument()
+})
+
+test('saves the protected cloud model independently of an OpenCode role and can clear it', async () => {
+  const role = {
+    ...newStandInRole('device', 'opencode'),
+    model: { runtime: 'acp', provider: 'acp-opencode', model_id: 'native-opencode' } as const,
+    protectedOpenCodeModel: {
+      name: 'older-model',
+      type: 'public',
+      namespace: 'default',
+      resource_user_id: 0,
+    } as const,
+  }
+  const model = {
+    name: 'cloud-model',
+    type: 'group',
+    displayName: 'Team model',
+    namespace: 'engineering',
+    resourceUserId: 31,
+    runtime: { family: 'claude.anthropic-messages' },
+  } as const
+  const { props, personalSave } = standInOverviewFixture([role])
+  props.services.modelApi.listModels = vi.fn(async () => ({
+    data: [model, { ...model, namespace: 'research' }],
+  }))
+  props.services.standInApi!.catalog = async () => ({
+    models: [{ ...role.model, local_model_id: role.model.model_id }],
+    runtimes: ['acp'],
+  })
+  render(<StandInSettingsPage {...props} initialProfileId={role.id} initialDeviceId="device" />)
+  fireEvent.click(await screen.findByTestId('stand-in-advanced-open'))
+  const select = await screen.findByTestId('stand-in-protected-opencode-model-select')
+  expect(select).toHaveTextContent('older-model')
+  fireEvent.click(select)
+  const option = await screen.findByTestId(`model-option-${modelSelectionKey(model)}`)
+  expect(option).toHaveTextContent('Team model · engineering')
+  fireEvent.click(option)
+  fireEvent.click(screen.getByTestId('stand-in-save'))
+  await waitFor(() => expect(personalSave).toHaveBeenCalledOnce())
+  expect(personalSave.mock.calls[0][1].roles[0]).toMatchObject({
+    model: role.model,
+    protectedOpenCodeModel: {
+      name: model.name,
+      type: model.type,
+      namespace: model.namespace,
+      resource_user_id: model.resourceUserId,
+    },
+  })
+  if (!screen.queryByTestId('stand-in-protected-opencode-model-clear')) {
+    fireEvent.click(await screen.findByTestId('stand-in-advanced-open'))
+  }
+  fireEvent.click(await screen.findByTestId('stand-in-protected-opencode-model-clear'))
+  fireEvent.click(screen.getByTestId('stand-in-save'))
+  await waitFor(() => expect(personalSave).toHaveBeenCalledTimes(2))
+  expect(personalSave.mock.calls[1][1].roles[0].protectedOpenCodeModel).toBeUndefined()
 })
 
 test('creating an assistant has no instance stop action', async () => {
@@ -447,6 +591,38 @@ test('choosing a learning model preserves the legacy instructions and review mod
   expect(primary?.preferences).toBe('Private context')
 })
 
+test('the shared reasoning slider saves the exact assistant provider model', async () => {
+  const models = ['low', 'high'].map(
+    (effort, order): RunnerModel => ({
+      runtime: 'acp',
+      provider: 'antigravity',
+      model_id: 'hydrogen-' + effort,
+      local_model_id: 'hydrogen-' + effort,
+      label: 'Hydrogen ' + effort,
+      account_label: 'Antigravity',
+      is_default: order === 0,
+      model_family: {
+        id: 'hydrogen',
+        label: 'Hydrogen',
+        effort: { id: effort, label: effort, order },
+      },
+    })
+  )
+  const { save, onSave } = openPrimaryProfile(undefined, undefined, undefined, false, models)
+  fireEvent.click(screen.getByTestId('stand-in-primary-execution-toggle'))
+  await waitFor(() =>
+    expect(screen.getByTestId('model-selector-button')).toHaveTextContent('Hydrogen')
+  )
+  fireEvent.click(screen.getByTestId('model-selector-button'))
+  fireEvent.click(await screen.findByTestId('model-control-reasoning-high'))
+  expect(onSave).not.toHaveBeenCalled()
+  expect(save()).toMatchObject({
+    model: { runtime: 'acp', provider: 'antigravity', model_id: 'hydrogen-high' },
+    modelOptions: { reasoning: 'high' },
+  })
+  expect(onSave).toHaveBeenCalledTimes(1)
+})
+
 test('defaults confirmed assistant full access to automatic command execution', async () => {
   const user = userEvent.setup()
   const { save } = openPrimaryProfile()
@@ -548,3 +724,38 @@ test('saving a connection scope notifies parent and warns when other role edits 
   await waitFor(() => expect(onScopeSaved).toHaveBeenCalledTimes(1))
   expect(screen.getByTestId('stand-in-saved')).toHaveTextContent('接收范围已保存，其他修改仍需保存')
 })
+
+test.each(['insufficient', 'busy', 'already_evaluated'] as const)(
+  'uses the history review only for insufficient learning examples (%s)',
+  async status => {
+    const { services } = standInOverviewFixture().props
+    const api = services.standInApi!
+    api.learningReport = vi.fn(async () => ({ latest: null, revision: null, iterations: 0 }))
+    api.runLearning = vi.fn(async () => ({ status }))
+    const onReviewHistory = vi.fn(async () => {})
+    render(
+      <StandInGhostRevisionPanel
+        api={api}
+        userId={7}
+        deviceId="device"
+        roleId="default"
+        identityName="Assistant"
+        conversationTaskId="assistant-conversation"
+        currentPrompt="Review releases"
+        version={0}
+        onReviewHistory={onReviewHistory}
+        onApply={async () => 1}
+        onOpenConversation={() => {}}
+        requestLeave={leave => leave()}
+      />
+    )
+
+    fireEvent.click(await screen.findByTestId('stand-in-learning-run-now'))
+    if (status === 'insufficient') {
+      await waitFor(() => expect(onReviewHistory).toHaveBeenCalledWith('Review releases'))
+    } else {
+      expect(await screen.findByTestId('stand-in-learning-run-notice')).toBeInTheDocument()
+      expect(onReviewHistory).not.toHaveBeenCalled()
+    }
+  }
+)

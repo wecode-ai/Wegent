@@ -12,6 +12,7 @@ use wegent_http_compat as http_compat;
 use wegent_identity::auth::{self, AppAuthenticator};
 use wegent_python_compat::json_compat;
 
+mod portable_history;
 mod wework_transcript_archive_storage;
 mod wework_transcript_encryption;
 mod wework_transcript_lease_release;

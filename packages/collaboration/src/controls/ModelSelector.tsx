@@ -37,7 +37,7 @@ import type {
   ModelSelectorProps,
 } from './model-selector-types'
 import {
-  codexProviderId,
+  modelProviderId,
   desktopFastModeState,
   getModelPowerPresets,
   isCloudModel,
@@ -69,7 +69,10 @@ import { defaultNewChatModel } from './runtimeModelSelection'
 import { useModelPresetSelection } from './useModelPresetSelection'
 
 const MAIN_MENU_WIDTH = 320
-const ADVANCED_MENU_FALLBACK_HEIGHT = 316
+
+function isStandaloneHarnessModel(model: UnifiedModel) {
+  return model.runtime?.family === 'acp' || model.runtime?.family === 'claude_code'
+}
 
 export type ModelSelectorHostProps = {
   translate: CollaborationTranslate
@@ -105,6 +108,7 @@ export function ModelSelector({
   parallelSelection,
   nextTurn = false,
   disabled,
+  emptyTriggerLabel,
   onSelectModel,
   onSelectModelAndOptions,
   onSelectModelOption,
@@ -115,6 +119,7 @@ export function ModelSelector({
   menuAlign = 'end',
   buttonClassName = '',
   buttonTestId,
+  buttonAriaLabel: buttonLabelOverride,
   menuClassName = '',
   maxClosedWidth,
 }: ModelSelectorProps & ModelSelectorHostProps) {
@@ -227,7 +232,7 @@ export function ModelSelector({
   }, [closeMenu, onOpenCloudConnections])
   const handleSelectModelOption = useCallback(
     (optionId: string, value: string) => {
-      onSelectModelOption(optionId, value)
+      onSelectModelOption?.(optionId, value)
       if (isMobile) {
         closeMenu()
       }
@@ -264,21 +269,26 @@ export function ModelSelector({
         (key, fallback) => t(key, fallback),
       )
     : familyGroups.length === 0
-      ? emptyModelLabel
+      ? (emptyTriggerLabel ?? emptyModelLabel)
       : t('workbench.model_picker_title', 'Select model')
   const selectedModelName = selectedModel
     ? getModelDisplayLabel(selectedModel, {}, (key, fallback) =>
         t(key, fallback),
       )
     : selectedModelLabel
+  const providerLabel = selectedModel?.config?.harnessProviderLabel
+  const harnessProviderLabel = typeof providerLabel === 'string' ? providerLabel.trim() : ''
   const selectedModelSourceLabel = selectedModel
     ? isCodexOfficialModel(selectedModel)
       ? t('workbench.model_source_local_chatgpt', '本机 ChatGPT 账户')
       : isCloudModel(selectedModel)
         ? t('workbench.model_source_cloud', '云端模型')
-        : t('workbench.model_source_custom', '自定义模型')
+        : isStandaloneHarnessModel(selectedModel)
+          ? harnessProviderLabel || t('workbench.model_source_native_harnesses', '本机会话工具')
+          : t('workbench.model_source_custom', '自定义模型')
     : undefined
   const controlsAboveFamilies = useMemo(() => {
+    if (!onSelectModelOption) return []
     const controls = selectedModel
       ? getControlsForModel(selectedModel)
       : (activeGroup?.config.controls ?? [])
@@ -287,8 +297,8 @@ export function ModelSelector({
         isVisibleModelSelectorControl(control) &&
         (control.scope ?? 'family') === 'family',
     )
-  }, [activeGroup, selectedModel])
-  const selectedModelControls = selectedModel
+  }, [activeGroup, onSelectModelOption, selectedModel])
+  const selectedModelControls = selectedModel && onSelectModelOption
     ? getControlsForModel(selectedModel).filter(
         (control) =>
           isVisibleModelSelectorControl(control) && control.scope === 'model',
@@ -334,21 +344,23 @@ export function ModelSelector({
     )
     return cloudModels.length > 0 ? [{ ...group, models: cloudModels }] : []
   })
+  const nativeHarnessModelGroups = desktopModelGroups.flatMap((group) => {
+    const nativeModels = group.models.filter(isStandaloneHarnessModel)
+    return nativeModels.length > 0 ? [{ ...group, models: nativeModels }] : []
+  })
   const customDesktopModelGroups = desktopModelGroups.flatMap((group) => {
     const customModels = group.models.filter(
-      (model) => !isCloudModel(model) && !isCodexOfficialModel(model),
+      (model) =>
+        !isCloudModel(model) && !isCodexOfficialModel(model) && !isStandaloneHarnessModel(model),
     )
     return customModels.length > 0 ? [{ ...group, models: customModels }] : []
   })
   const useModelPowerSlider =
-    modelSelectionMode === 'default' && powerSettings.length >= 2
+    Boolean(onSelectModelOption) && modelSelectionMode === 'default' && powerSettings.length >= 2
   const advancedReasoningAvailable =
     useModelPowerSlider ||
     (modelSelectionMode === 'model' &&
       (reasoningControl?.options.length ?? 0) >= 2)
-  const showExplicitEffortSelection =
-    modelSelectionMode === 'model' &&
-    (reasoningControl?.options.length ?? 0) >= 2
   const parallelCount = parallelSelection?.selectedKeys.size ?? 0
   const parallelActive =
     Boolean(parallelSelection) &&
@@ -360,13 +372,6 @@ export function ModelSelector({
     : desktopMenuView === 'advanced'
       ? 'advanced'
       : singleModelMenuView
-  const selectedButtonLabel =
-    open && resolvedDesktopMenuView === 'simple'
-      ? showExplicitEffortSelection
-        ? t('workbench.select_reasoning_effort', 'Select effort')
-        : t('workbench.model_picker_title', 'Select model')
-      : selectedModelLabel
-
   const parallelLabel =
     !isMobile && parallelCount > 0
       ? t('workbench.parallel_model_count', '{{count}} models in split view', {
@@ -377,9 +382,16 @@ export function ModelSelector({
     parallelLabel ??
     (nextTurn
       ? t('workbench.next_turn_model', 'Next · {{model}}', {
-          model: selectedButtonLabel,
+          model: selectedModelLabel,
         })
-      : selectedButtonLabel)
+      : selectedModelLabel)
+  const buttonAriaLabel = [
+    buttonLabelOverride ?? t('workbench.model_selector', 'Model selector'),
+    selectedModel ? buttonLabel : null,
+    fastModeState.enabled ? t('workbench.speed_fast', '快速') : null,
+  ]
+    .filter(Boolean)
+    .join(', ')
 
   const normalizedMobileQuery = mobileQuery.trim().toLowerCase()
   const resolveControlLabel = useCallback(
@@ -439,6 +451,10 @@ export function ModelSelector({
         modelSelectionMode === 'model' &&
         isSameModelSelection(model, selectedModel)
       const modelDisabled = Boolean(model.compatibilityDisabled)
+      const reasoningVariantCount = onSelectModelOption && model.config?.providerModelByReasoning
+        ? getControlsForModel(model).find((control) => control.id === 'reasoning')
+            ?.options.length ?? 0
+        : 0
       const disabledMessage = modelDisabled
         ? modelCompatibilityDisabledMessage(
             model.compatibilityDisabledReason,
@@ -452,7 +468,7 @@ export function ModelSelector({
           key={modelSelectionKey(model)}
           type="button"
           data-testid={`model-option-${getModelOptionId?.(model) ?? model.name}`}
-          data-model-provider-id={codexProviderId(model)}
+          data-model-provider-id={modelProviderId(model)}
           title={disabledMessage}
           onClick={() => {
             // Reapplying the current model can recover a session after its provider changed.
@@ -491,6 +507,15 @@ export function ModelSelector({
               />
             )}
           </span>
+          {reasoningVariantCount > 1 ? (
+            <span className="shrink-0 text-xs text-text-secondary">
+              {t(
+                'workbench.model_reasoning_variant_count',
+                reasoningVariantCount + ' reasoning levels',
+                { count: reasoningVariantCount },
+              )}
+            </span>
+          ) : null}
           {selected && (
             <Check className="h-4 w-4 shrink-0 text-text-secondary" />
           )}
@@ -576,9 +601,10 @@ export function ModelSelector({
       translate={t}
       local={localChatGptModelGroups}
       cloud={cloudDesktopModelGroups}
+      native={nativeHarnessModelGroups}
       custom={customDesktopModelGroups}
       isVisible={parallelActive ? isVisibleParallelModel : undefined}
-      renderPresets={parallelActive ? undefined : renderPowerPresetOptions}
+      renderPresets={parallelActive || !onSelectModelOption ? undefined : renderPowerPresetOptions}
       renderOptions={renderDesktopModelOptions}
     />
   )
@@ -621,6 +647,10 @@ export function ModelSelector({
     if (selectExplicitModel(model) === false) {
       closeMenu('selection')
       return false
+    }
+    if (!onSelectModelOption) {
+      closeMenu('selection')
+      return true
     }
     setDesktopMenuView('simple')
     keepFocus(focusPrimaryModelControl)
@@ -789,6 +819,7 @@ export function ModelSelector({
                 <div
                   className={styles.viewContainer}
                   data-model-picker-view={resolvedDesktopMenuView}
+                  data-model-picker-switchable={advancedReasoningAvailable}
                 >
                   {advancedReasoningAvailable ? (
                     <div
@@ -839,12 +870,6 @@ export function ModelSelector({
                       ref={advancedPanelRef}
                       data-model-picker-panel="advanced"
                       className={styles.advancedPanel}
-                      style={{
-                        maxHeight: Math.min(
-                          ADVANCED_MENU_FALLBACK_HEIGHT,
-                          desktopMenuMaxHeight,
-                        ),
-                      }}
                     >
                       <div className={styles.sectionLabel}>
                         {parallelActive
@@ -980,15 +1005,9 @@ export function ModelSelector({
           }
           highlightedLabel={isMobile ? undefined : ultraLabel}
           shortcut={modelSelectorShortcut}
-          ariaLabel={[
-            t('workbench.model_selector'),
-            parallelLabel,
-            fastModeState.enabled ? t('workbench.speed_fast', '快速') : null,
-          ]
-            .filter(Boolean)
-            .join(', ')}
-          tooltipLabel={t('workbench.model_picker_title', '选择模型')}
-          modelProviderId={codexProviderId(selectedModel)}
+          ariaLabel={buttonAriaLabel}
+          tooltipLabel={buttonAriaLabel}
+          modelProviderId={modelProviderId(selectedModel)}
           buttonClassName={buttonClassName}
           buttonTestId={buttonTestId}
           maxClosedWidth={maxClosedWidth}

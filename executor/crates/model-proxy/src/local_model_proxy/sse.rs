@@ -86,6 +86,72 @@ pub(crate) fn take_sse_block(buffer: &mut String) -> Option<String> {
     Some(block)
 }
 
+/// Scan each decoded byte once and borrow completed frames from the chunk buffer.
+#[derive(Default)]
+pub(super) struct FrameDecoder {
+    buffer: String,
+    pending_utf8: Vec<u8>,
+    frame_start: usize,
+    line_start: usize,
+    previous_line_end: usize,
+    scan: usize,
+    skip_lf: bool,
+}
+
+impl FrameDecoder {
+    pub fn pending_bytes(&self) -> usize {
+        self.buffer.len() - self.frame_start + self.pending_utf8.len()
+    }
+
+    pub fn push(&mut self, chunk: &[u8]) -> std::io::Result<()> {
+        // Every byte in the retained frame can be moved at most once. Its start
+        // stays zero until that frame is consumed by the reader.
+        if self.frame_start > 0 {
+            self.buffer.drain(..self.frame_start);
+            self.scan -= self.frame_start;
+            self.line_start -= self.frame_start;
+            self.previous_line_end -= self.frame_start;
+            self.frame_start = 0;
+        }
+        append_stream_utf8(&mut self.buffer, &mut self.pending_utf8, chunk)
+    }
+
+    pub fn next_frame(&mut self) -> Option<&str> {
+        loop {
+            if self.skip_lf && self.scan < self.buffer.len() {
+                self.skip_lf = false;
+                if self.buffer.as_bytes()[self.scan] == b'\n' {
+                    self.scan += 1;
+                    if self.frame_start == self.line_start {
+                        self.frame_start = self.scan;
+                        self.previous_line_end = self.scan;
+                    }
+                    self.line_start = self.scan;
+                }
+            }
+            let Some((end, next)) = line_end(&self.buffer, self.scan) else {
+                self.scan = self.buffer.len();
+                return None;
+            };
+            self.scan = next;
+            // Dispatch on CR immediately and absorb its optional LF in the next chunk.
+            self.skip_lf = next == self.buffer.len() && self.buffer.as_bytes()[next - 1] == b'\r';
+            let empty_line = end == self.line_start;
+            self.line_start = next;
+            if !empty_line {
+                self.previous_line_end = end;
+                continue;
+            }
+            let block = &self.buffer[self.frame_start..self.previous_line_end];
+            self.frame_start = next;
+            self.previous_line_end = next;
+            if !block.is_empty() {
+                return Some(block);
+            }
+        }
+    }
+}
+
 pub(super) fn rewrite_data(block: &str, value: &Value) -> String {
     let mut lines = Vec::new();
     let mut replaced = false;
@@ -186,6 +252,46 @@ mod tests {
         input.push_str("data: 2\n\n");
         assert_eq!(take_sse_block(&mut input).as_deref(), Some("data: 2"));
         assert!(input.is_empty());
+    }
+
+    #[test]
+    fn incrementally_scans_one_large_frame_across_utf8_and_crlf_boundaries() {
+        let data = "分工a".repeat(64 * 1024);
+        let source = format!("event: message\r\ndata: {data}");
+        let mut decoder = FrameDecoder::default();
+        for chunk in source.as_bytes().chunks(29) {
+            decoder.push(chunk).unwrap();
+            assert!(decoder.next_frame().is_none());
+            assert_eq!(decoder.scan, decoder.buffer.len());
+        }
+        decoder.push(b"\r").unwrap();
+        assert!(decoder.next_frame().is_none());
+        decoder.push(b"\n\r").unwrap();
+        let message = Event::parse(decoder.next_frame().unwrap()).unwrap();
+        assert_eq!(message.name, Some("message"));
+        assert_eq!(message.data, data);
+        decoder.push(b"\ndata: next\r\r").unwrap();
+        assert_eq!(decoder.next_frame(), Some("data: next"));
+        assert!(decoder.next_frame().is_none());
+    }
+
+    #[test]
+    fn borrows_coalesced_frames_then_compacts_only_before_appending() {
+        let count = 16 * 1024;
+        let mut chunk = "data: 1\r\n\r\n".repeat(count);
+        chunk.push_str("data: tail");
+        let mut decoder = FrameDecoder::default();
+        decoder.push(chunk.as_bytes()).unwrap();
+        for _ in 0..count {
+            assert_eq!(decoder.next_frame(), Some("data: 1"));
+        }
+        assert!(decoder.next_frame().is_none());
+        assert_eq!(decoder.buffer.len(), chunk.len());
+        assert_eq!(decoder.pending_bytes(), "data: tail".len());
+        decoder.push(b" end\n\n").unwrap();
+        assert_eq!(decoder.buffer, "data: tail end\n\n");
+        assert_eq!(decoder.next_frame(), Some("data: tail end"));
+        assert!(decoder.next_frame().is_none());
     }
 
     #[test]

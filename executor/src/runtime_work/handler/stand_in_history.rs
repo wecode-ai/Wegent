@@ -181,7 +181,9 @@ impl RuntimeWorkRpcHandler {
         if identity.device != self.device_id {
             return Err(denied());
         }
-        let actor = self.local_task_link(&identity.task_id).ok_or_else(denied)?;
+        let actor = self
+            .stand_in_orchestration_task(&identity.task_id)
+            .ok_or_else(denied)?;
         let origin = &actor.runtime_handle["origin"];
         let issue_delegation =
             crate::task_runtime::personal_stand_in::supports_issue_role_delegation(origin);
@@ -371,7 +373,7 @@ impl RuntimeWorkRpcHandler {
             }
 
             let parent = self
-                .local_task_link(origin["sourceTaskId"].as_str().ok_or_else(denied)?)
+                .stand_in_orchestration_task(origin["sourceTaskId"].as_str().ok_or_else(denied)?)
                 .ok_or_else(denied)?;
             if delegation["sourceMessageId"].is_string() {
                 self.source_task_parent(&actor)?;
@@ -448,7 +450,9 @@ impl RuntimeWorkRpcHandler {
         let store = LocalTaskStore::open(self.task_store_path.as_ref())
             .map_err(super::stand_in::settings_error)?;
         let scope = self.conversation_scope(identity, &store)?;
-        let actor = self.local_task_link(&identity.task_id).ok_or_else(denied)?;
+        let actor = self
+            .stand_in_orchestration_task(&identity.task_id)
+            .ok_or_else(denied)?;
         if !matches!(
             actor.runtime_handle["origin"]["type"].as_str(),
             Some("connection_work" | "dingtalk_work")

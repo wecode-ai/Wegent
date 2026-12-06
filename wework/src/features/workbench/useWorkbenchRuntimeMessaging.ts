@@ -23,6 +23,7 @@ import {
   isWeWorkCompatibleDevice,
 } from '@/lib/device-capabilities'
 import { isSameModelSelection } from '@/lib/model-ui'
+import { supervisorModelNeedsCodex } from '@/lib/supervisor-model-selection'
 import {
   resolvePreparingAttachments,
   localRuntimeAttachments,
@@ -74,6 +75,7 @@ import { normalizeTurnFileChanges } from './turnFileChanges'
 import type {
   CreateProjectRuntimeTaskOptions,
   CreateTemporaryRuntimeTaskOptions,
+  ProjectRuntimeTaskDraft,
   RuntimePaneActionOptions,
   RuntimePaneGuidanceResult,
   RuntimeTaskModelSelectionControls,
@@ -109,6 +111,7 @@ import {
   inferRuntimeName,
   resolveAutomaticModel,
   selectedModelExecutionFields,
+  supportsLocalTextGeneration,
 } from './runtimeModelSelection'
 export function buildRuntimeTaskCreateHandle(
   modelSelection: ModelSelectionConfig | null,
@@ -393,20 +396,19 @@ export function titleModelForGeneration(
   executionModel: Pick<RuntimeSendRequest, 'modelId' | 'modelType' | 'modelOptions'>
 ): RuntimeTaskFriendlyTitleConfig | null {
   const configuredModel = preferences?.friendlyTaskTitleModel
-  const configuredModelIsAvailable =
-    configuredModel &&
-    models.some(
+  if (configuredModel) {
+    const model = models.find(
       model => model.name === configuredModel.modelName && model.type === configuredModel.modelType
     )
-  if (configuredModel) {
-    if (!configuredModelIsAvailable) return null
+    if (!model || !supportsLocalTextGeneration(model)) return null
+    const resolved = selectedModelExecutionFields(model, configuredModel.options ?? {})
+    if (!resolved.modelId) return null
     return {
-      modelId: configuredModel.executionModelId,
-      modelType: configuredModel.executionModelType,
-      modelOptions: configuredModel.options,
+      modelId: resolved.modelId,
+      modelType: resolved.modelType,
+      modelOptions: resolved.modelOptions,
     }
   }
-
   return executionModel.modelId
     ? {
         modelId: executionModel.modelId,
@@ -467,7 +469,8 @@ export function useWorkbenchRuntimeMessaging({
         return request
       }
       const selection = resolveRuntimeTaskModelSelection(request.address)
-      if (!selection.selectionReady || !selection.selectedModel) return request
+      if (selection.fixedModelName || !selection.selectionReady || !selection.selectedModel)
+        return request
       const requestOptions = request.modelOptions ?? {}
       // Downstream readers prefer the canonical key, and alias normalization
       // does not rename keys, so promote an explicit request alias.
@@ -751,6 +754,7 @@ export function useWorkbenchRuntimeMessaging({
         const outboundRequest = await prepareRuntimeSendRequest(request)
         const prepared = await executorClient.runtime.prepareRuntimeModel({
           deviceId: outboundRequest.address.deviceId,
+          runtime: outboundRequest.address.runtime,
           modelId: outboundRequest.modelId,
         })
         if (!prepared) {
@@ -795,6 +799,7 @@ export function useWorkbenchRuntimeMessaging({
         const outboundRequest = await prepareRuntimeSendRequest(request)
         const prepared = await executorClient.runtime.prepareRuntimeModel({
           deviceId: outboundRequest.address.deviceId,
+          runtime: outboundRequest.address.runtime,
           modelId: outboundRequest.modelId,
         })
         if (!prepared) return false
@@ -1127,7 +1132,7 @@ export function useWorkbenchRuntimeMessaging({
         preserveAttachments?: boolean
         hasSelectedAttachments?: boolean
         launchStartedAt?: number
-        taskCreateRequest?: RuntimeTaskCreateRequest | null
+        taskCreateRequest?: ProjectRuntimeTaskDraft | null
         project?: ProjectWithTasks | null
       }
     ): Promise<RuntimeTaskAddress | false> => {
@@ -1249,16 +1254,14 @@ export function useWorkbenchRuntimeMessaging({
       }
       const runtime = options?.runtime ?? inferRuntimeName(selectedModel)
       const friendlyTitle =
-        runtime === 'codex'
-          ? typeof options?.origin?.generatedIssueTitle === 'string' && !options?.ephemeral
-            ? titleModelForGeneration(preferences, modelSelection.models, executionModel)
-            : friendlyTitleForTask(
-                preferences,
-                modelSelection.models,
-                executionModel,
-                options?.ephemeral
-              )
-          : null
+        typeof options?.origin?.generatedIssueTitle === 'string' && !options?.ephemeral
+          ? titleModelForGeneration(preferences, modelSelection.models, executionModel)
+          : friendlyTitleForTask(
+              preferences,
+              modelSelection.models,
+              executionModel,
+              options?.ephemeral
+            )
       const taskSeed = createRuntimeTaskId(runtime)
       const taskId = createRuntimeTaskIdFromSeed(options?.initialMessageSequence?.id ?? taskSeed)
       const clientUserMessageId =
@@ -1398,6 +1401,7 @@ export function useWorkbenchRuntimeMessaging({
       try {
         const prepared = await executorClient.runtime.prepareRuntimeModel({
           deviceId: optimisticDeviceId,
+          runtime,
           modelId: executionModel.modelId,
         })
         if (!prepared) {
@@ -1405,8 +1409,9 @@ export function useWorkbenchRuntimeMessaging({
           reportError(i18n.t('workbench.cloud_model_catalog_sync_cancelled'), options)
           return false
         }
-        const supervisorModelId = options?.initialSupervisor?.modelSelection?.modelName
-        if (supervisorModelId) {
+        const supervisorSelection = options?.initialSupervisor?.modelSelection
+        const supervisorModelId = supervisorSelection?.modelName
+        if (supervisorModelId && supervisorModelNeedsCodex(supervisorSelection)) {
           const supervisorPrepared = await executorClient.runtime.prepareRuntimeModel({
             deviceId: optimisticDeviceId,
             modelId: supervisorModelId,
@@ -1462,6 +1467,9 @@ export function useWorkbenchRuntimeMessaging({
         ...runtimeTaskTarget,
         taskId,
         runtime,
+        ...(executionModel.modelOptions?.providerInstanceId
+          ? { providerInstanceId: executionModel.modelOptions.providerInstanceId }
+          : {}),
         ...(runtimeExecutablePath ? { runtimeExecutablePath } : {}),
         ...(options?.runtimePermissionMode
           ? { runtimePermissionMode: options.runtimePermissionMode }
@@ -2175,7 +2183,6 @@ export function useWorkbenchRuntimeMessaging({
         ? {
             ...(taskRequest ?? {
               schemaVersion: 2 as const,
-              runtime: options.runtime ?? 'codex',
               message,
             }),
             workspaceSourceTask,

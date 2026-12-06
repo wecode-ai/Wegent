@@ -4,13 +4,38 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 
-import { SyncState, WeworkSync, portablePreferences, resolveApiBaseUrl } from './index.js'
-import { MemorySyncOutbox } from './outbox.js'
+import {
+  SyncAccounts,
+  SyncState,
+  WeworkSync,
+  portablePreferences,
+  readSyncAccount,
+} from './index.js'
+import { MemorySyncOutbox, SqliteSyncOutbox } from './outbox.js'
+import { PORTABLE_TURN_FORMAT } from './portable-segment.js'
 
 const TEST_ENCRYPTION_KEY = Buffer.alloc(32, 7).toString('base64')
+const TEST_ACCOUNT_SCOPE = 'a'.repeat(64)
+const readyStatus = async () => ({ available: true, reason: 'ready' })
+
+function testSync(options) {
+  const { desktop, ...syncOptions } = options
+  return new WeworkSync({
+    accountScope: TEST_ACCOUNT_SCOPE,
+    ...syncOptions,
+    desktop: {
+      ...desktop,
+      weworkSync: {
+        accountScope: async () => ({ accountScope: TEST_ACCOUNT_SCOPE }),
+        ...desktop.weworkSync,
+      },
+    },
+  })
+}
 
 function turn(overrides = {}) {
   return {
+    accountScope: TEST_ACCOUNT_SCOPE,
     transcriptId: 'task-1',
     taskId: 'task-1',
     title: 'Task',
@@ -33,6 +58,81 @@ function state() {
     async save() {},
   }
 }
+
+test('durably queues indexed history and delivers it through the normal upload worker', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'wework-history-feed-'))
+  t.after(() => rm(directory, { recursive: true, force: true }))
+  const database = join(directory, 'outbox.sqlite3')
+  const entry = { receiptId: 'receipt-1', taskId: 'task-1', turnId: 'native-1' }
+  const checkpoint = { epoch: 'epoch', sequence: 1, anchor: 'anchor' }
+  const outbox = new SqliteSyncOutbox(database)
+  let failLater = false
+  t.after(() => outbox.close())
+  const sync = testSync({
+    apiBaseUrl: 'https://example.test/api',
+    clientId: 'source-device',
+    state: state(),
+    outbox,
+    source: {
+      async portablePage(scope, cursor) {
+        assert.equal(scope, TEST_ACCOUNT_SCOPE)
+        assert.deepEqual(cursor, failLater ? checkpoint : null)
+        return { items: [entry], nextCursor: checkpoint, resetRequired: false }
+      },
+      async readPortable(scope, receiptId) {
+        assert.equal(scope, TEST_ACCOUNT_SCOPE)
+        assert.equal(receiptId, entry.receiptId)
+        return {
+          userText: 'Private question',
+          assistantText: 'Private answer',
+          status: 'completed',
+        }
+      },
+      async hasPortable(scope, receiptId) {
+        assert.equal(scope, TEST_ACCOUNT_SCOPE)
+        assert.equal(receiptId, entry.receiptId)
+        return true
+      },
+    },
+    desktop: {
+      weworkSync: {
+        async request({ path, method, body }) {
+          assert.ok(!body || !Object.hasOwn(body, 'title'))
+          assert.ok(!failLater, 'A replayed receipt must not acquire another lease')
+          const reply = result => ({ status: 200, body: result })
+          if (path.endsWith('/encryption-key')) {
+            return reply({ algorithm: 'aes-256-gcm', key: TEST_ENCRYPTION_KEY })
+          }
+          if (path.endsWith('/lease') && method === 'POST') return reply({ fencingToken: 1 })
+          if (path.endsWith('/lease/1') && method === 'PUT') {
+            return reply({
+              fencingToken: 1,
+              currentSequence: 0,
+              portableTurnFormat: PORTABLE_TURN_FORMAT,
+            })
+          }
+          if (path.endsWith('/segments')) {
+            assert.equal(body.turnId, entry.receiptId)
+            assert.deepEqual(body.summary, {})
+            assert.equal(body.format, PORTABLE_TURN_FORMAT)
+            return reply({ currentSequence: 1, appended: 1 })
+          }
+          assert.ok(path.endsWith('/lease/release'))
+          return reply({})
+        },
+      },
+    },
+  })
+  await sync.flushPending()
+  assert.equal(outbox.count(), 0)
+  const reopened = new SqliteSyncOutbox(database)
+  assert.deepEqual(reopened.portableCursor(), checkpoint)
+  assert.ok(reopened.hasPortableReceipt(entry.receiptId))
+  reopened.close()
+  failLater = true
+  await sync.flushPending()
+  assert.equal(outbox.count(), 0)
+})
 
 async function segmentSource() {
   const directory = await mkdtemp(join(tmpdir(), 'segment-source-'))
@@ -68,11 +168,7 @@ async function segmentSource() {
   }
 }
 
-test('resolves backend API and strips device-local preferences', () => {
-  assert.equal(
-    resolveApiBaseUrl({ WEWORK_BACKEND_URL: 'https://cloud.example.com/api/v1' }),
-    'https://cloud.example.com/api'
-  )
+test('strips device-local preferences', () => {
   assert.deepEqual(
     portablePreferences({
       appearanceMode: 'dark',
@@ -92,7 +188,7 @@ test('starts new synchronization state disabled without cloud requests', async t
   const syncState = new SyncState(join(directory, 'state.json'))
   await syncState.load()
   const requests = []
-  const sync = new WeworkSync({
+  const sync = testSync({
     apiBaseUrl: 'https://cloud.example.com/api',
     clientId: 'client-1',
     outbox: new MemorySyncOutbox(),
@@ -147,7 +243,7 @@ test('resets previously enabled synchronization until the user opts in again', a
   assert.deepEqual(JSON.parse(await readFile(path, 'utf8')), migrated.value)
 
   const requests = []
-  const sync = new WeworkSync({
+  const sync = testSync({
     apiBaseUrl: 'https://cloud.example.com/api',
     clientId: 'client-1',
     outbox: new MemorySyncOutbox(),
@@ -175,29 +271,117 @@ test('resets previously enabled synchronization until the user opts in again', a
   assert.equal(optedIn.value.optInVersion, 1)
 })
 
-test('prefers the active cloud connection over the environment backend', async () => {
-  const sync = new WeworkSync({
-    apiBaseUrl: 'http://127.0.0.1:9100/api',
-    clientId: 'client-1',
+test('gets the backend from the verified desktop account', async () => {
+  const account = await readSyncAccount({
+    weworkSync: {
+      async accountScope(params) {
+        assert.deepEqual(params, {})
+        return {
+          apiBaseUrl: 'https://preview.example.com/api',
+          accountScope: TEST_ACCOUNT_SCOPE,
+        }
+      },
+    },
+  })
+
+  assert.deepEqual(account, {
+    apiBaseUrl: 'https://preview.example.com/api',
+    accountScope: TEST_ACCOUNT_SCOPE,
+  })
+})
+
+test('reopens only the current account queue and keeps unbound history local', async t => {
+  const home = await mkdtemp(join(tmpdir(), 'wework-sync-accounts-'))
+  t.after(() => rm(home, { recursive: true, force: true }))
+  const legacyPath = join(home, 'wework-transcript-sync.json')
+  const legacy = JSON.stringify({ ...state().value, transcripts: { old: { title: 'Local only' } } })
+  await writeFile(legacyPath, legacy)
+  let accountScope = TEST_ACCOUNT_SCOPE
+  const accountB = 'b'.repeat(64)
+  const accounts = new SyncAccounts({
+    home,
+    clientId: 'desktop',
+    desktop: {
+      weworkSync: {
+        accountScope: async () => ({ accountScope, apiBaseUrl: 'https://cloud.example.com/api' }),
+      },
+    },
+    source: {},
+    target: {},
+  })
+  t.after(() => accounts.dispose())
+
+  const first = await accounts.current()
+  assert.equal(first.enabled, false)
+  assert.deepEqual(first.service().list(), [])
+  await first.enqueue(turn())
+  await first.enqueue(turn({ accountScope: undefined, turnId: 'unowned' }))
+  assert.equal(first.service().status().pendingTurns, 1)
+
+  accountScope = accountB
+  const second = await accounts.current()
+  assert.equal(second.service().status().pendingTurns, 0)
+  await second.enqueue(turn())
+  assert.equal(second.service().status().pendingTurns, 0)
+
+  accountScope = TEST_ACCOUNT_SCOPE
+  const restored = await accounts.current()
+  assert.equal(restored.service().status().pendingTurns, 1)
+  assert.equal(await readFile(legacyPath, 'utf8'), legacy)
+})
+
+test('does not apply downloaded preferences after switching accounts', async () => {
+  let activeScope = TEST_ACCOUNT_SCOPE
+  const applied = []
+  const sync = testSync({
+    apiBaseUrl: 'https://cloud.example.com/api',
+    clientId: 'desktop',
     outbox: new MemorySyncOutbox(),
-    source: await segmentSource(),
+    source: {},
     state: state(),
     target: {},
     desktop: {
-      preferences: {
-        async get() {
+      preferences: { get: async () => ({}), update: async patch => applied.push(patch) },
+      weworkSync: {
+        accountScope: async () => ({ accountScope: activeScope }),
+        async request(request) {
+          assert.equal(request.accountScope, TEST_ACCOUNT_SCOPE)
+          activeScope = 'b'.repeat(64)
           return {
-            cloudConnection: {
-              apiBaseUrl: 'https://preview.example.com/api',
-            },
+            status: 200,
+            body: { global: { hash: 'cloud', value: { language: 'zh-CN' } } },
           }
         },
       },
     },
   })
+  await assert.rejects(sync.syncPreferences(), /account changed/)
+  assert.deepEqual(applied, [])
+})
 
-  assert.equal(await sync.ensureApiBaseUrl(), true)
-  assert.equal(sync.apiBaseUrl, 'https://preview.example.com/api')
+test('does not expose a queue opened while the desktop account changed', async t => {
+  const home = await mkdtemp(join(tmpdir(), 'wework-sync-account-switch-'))
+  t.after(() => rm(home, { recursive: true, force: true }))
+  const accountB = 'b'.repeat(64)
+  let firstRead = true
+  const accounts = new SyncAccounts({
+    home,
+    clientId: 'desktop',
+    desktop: {
+      weworkSync: {
+        async accountScope() {
+          const accountScope = firstRead ? TEST_ACCOUNT_SCOPE : accountB
+          firstRead = false
+          return { accountScope, apiBaseUrl: 'https://cloud.example.com/api' }
+        },
+      },
+    },
+    source: {},
+    target: {},
+  })
+  t.after(() => accounts.dispose())
+  assert.equal(await accounts.current(), null)
+  assert.equal((await accounts.current()).accountScope, accountB)
 })
 
 test('uploads a native snapshot and persists only its locator', async () => {
@@ -205,13 +389,14 @@ test('uploads a native snapshot and persists only its locator', async () => {
   const source = await segmentSource()
   const outbox = new MemorySyncOutbox()
   const acknowledgements = []
-  const sync = new WeworkSync({
+  const sync = testSync({
     apiBaseUrl: 'https://cloud.example.com/api',
     clientId: 'client-1',
     outbox,
     source,
     state: state(),
     target: {
+      status: readyStatus,
       async acknowledge(value) {
         acknowledgements.push(value)
       },
@@ -261,6 +446,77 @@ test('uploads a native snapshot and persists only its locator', async () => {
   assert.equal(upload.fileContent, 'native-codex-state')
 })
 
+test('retains unsupported turns while syncing later sessions', async () => {
+  const unsupported = turn({
+    transcriptId: 'acp-task',
+    taskId: 'acp-task',
+    turnId: 'acp-turn',
+    sessionId: 'acp-session',
+  })
+  const outbox = new MemorySyncOutbox()
+  const source = await segmentSource()
+  const read = source.read.bind(source)
+  source.read = async (locator, options) => {
+    if (locator.taskId === unsupported.taskId) {
+      throw Object.assign(new Error('Runtime has no native transcript exporter'), {
+        code: 'unsupported_runtime',
+      })
+    }
+    return read(locator, options)
+  }
+  const requests = []
+  const checks = []
+  const sync = testSync({
+    apiBaseUrl: 'https://cloud.example.com/api',
+    clientId: 'client-1',
+    outbox,
+    source,
+    state: state(),
+    target: {
+      async status(locator) {
+        checks.push(locator.taskId)
+        return locator.taskId === unsupported.taskId
+          ? { available: false, reason: 'unsupported_runtime' }
+          : { available: true, reason: 'ready' }
+      },
+      async acknowledge() {},
+    },
+    desktop: {
+      weworkSync: {
+        async request({ path }) {
+          requests.push(path)
+          if (path.endsWith('/lease'))
+            return { status: 200, body: { fencingToken: 7, currentSequence: 0 } }
+          if (path.endsWith('/encryption-key'))
+            return {
+              status: 200,
+              body: { algorithm: 'aes-256-gcm', key: TEST_ENCRYPTION_KEY },
+            }
+          return { status: 200, body: { currentSequence: 1, appended: 1 } }
+        },
+      },
+    },
+  })
+  await sync.enqueue(unsupported)
+  await sync.enqueue(turn())
+
+  await sync.flushPending()
+  await sync.flushPending()
+
+  assert.equal(outbox.count(), 1)
+  assert.equal(outbox.first().turnId, unsupported.turnId)
+  assert.equal(sync.service().status().unsupportedUploadSessions, 1)
+  assert.deepEqual(checks, [unsupported.taskId, 'task-1'])
+  assert.equal(
+    requests.some(path => path.includes('/acp-task/')),
+    false
+  )
+  assert.equal(
+    requests.some(path => path.endsWith('/task-1/segments')),
+    true
+  )
+})
+
 test('reuploads the same native segment when its commit was already recorded', async () => {
   const source = await segmentSource()
   const pending = turn({
@@ -272,13 +528,14 @@ test('reuploads the same native segment when its commit was already recorded', a
   const outbox = new MemorySyncOutbox([pending])
   const requests = []
   const acknowledgements = []
-  const sync = new WeworkSync({
+  const sync = testSync({
     apiBaseUrl: 'https://cloud.example.com/api',
     clientId: 'client-1',
     outbox,
     source,
     state: state(),
     target: {
+      status: readyStatus,
       async acknowledge(value) {
         acknowledgements.push(value)
       },
@@ -336,13 +593,13 @@ test('retries a pending delta as a snapshot when the cloud recovery chain is mis
   })
   const outbox = new MemorySyncOutbox([pending])
   const uploads = []
-  const sync = new WeworkSync({
+  const sync = testSync({
     apiBaseUrl: 'https://cloud.example.com/api',
     clientId: 'client-1',
     outbox,
     source,
     state: state(),
-    target: { async acknowledge() {} },
+    target: { status: readyStatus, async acknowledge() {} },
     desktop: {
       weworkSync: {
         async request(request) {
@@ -391,7 +648,7 @@ test('retries a pending delta as a snapshot when the cloud recovery chain is mis
 test('restores the latest snapshot and contiguous native deltas', async () => {
   const restored = []
   const downloadPaths = []
-  const sync = new WeworkSync({
+  const sync = testSync({
     apiBaseUrl: 'https://cloud.example.com/api',
     clientId: 'client-2',
     outbox: new MemorySyncOutbox(),
@@ -486,7 +743,7 @@ test('restores the latest snapshot and contiguous native deltas', async () => {
 
 test('skips a missing cloud archive and continues restoring other transcripts', async () => {
   const restored = []
-  const sync = new WeworkSync({
+  const sync = testSync({
     apiBaseUrl: 'https://cloud.example.com/api',
     clientId: 'client-2',
     outbox: new MemorySyncOutbox(),
@@ -558,7 +815,7 @@ test('skips a missing cloud archive and continues restoring other transcripts', 
 
 test('the most recent writer restores a missing parent after creating a conflict fork', async () => {
   const restored = []
-  const sync = new WeworkSync({
+  const sync = testSync({
     apiBaseUrl: 'https://cloud.example.com/api',
     clientId: 'client-2',
     outbox: new MemorySyncOutbox(),
@@ -641,13 +898,13 @@ test('branches deterministically when the cloud causal head changed', async () =
   })
   const outbox = new MemorySyncOutbox([pending])
   const leases = []
-  const sync = new WeworkSync({
+  const sync = testSync({
     apiBaseUrl: 'https://cloud.example.com/api',
     clientId: 'device-b',
     outbox,
     source,
     state: state(),
-    target: { async acknowledge() {} },
+    target: { status: readyStatus, async acknowledge() {} },
     desktop: {
       weworkSync: {
         async request(request) {
@@ -703,13 +960,13 @@ test('branches from the available cloud head when the cached causal base is newe
   })
   const outbox = new MemorySyncOutbox([pending])
   const leases = []
-  const sync = new WeworkSync({
+  const sync = testSync({
     apiBaseUrl: 'https://cloud.example.com/api',
     clientId: 'device-b',
     outbox,
     source,
     state: state(),
-    target: { async acknowledge() {} },
+    target: { status: readyStatus, async acknowledge() {} },
     desktop: {
       weworkSync: {
         async request(request) {
@@ -789,13 +1046,13 @@ test('skips every unavailable orphaned turn and continues uploading healthy sess
     }),
   ])
   const requests = []
-  const sync = new WeworkSync({
+  const sync = testSync({
     apiBaseUrl: 'https://cloud.example.com/api',
     clientId: 'client-1',
     outbox,
     source,
     state: state(),
-    target: { async acknowledge() {} },
+    target: { status: readyStatus, async acknowledge() {} },
     desktop: {
       weworkSync: {
         async request(request) {
@@ -860,13 +1117,13 @@ test('permanently skips a missing turn and continues the same session', async ()
     }),
   ])
   const uploadedTurns = []
-  const sync = new WeworkSync({
+  const sync = testSync({
     apiBaseUrl: 'https://cloud.example.com/api',
     clientId: 'client-1',
     outbox,
     source,
     state: state(),
-    target: { async acknowledge() {} },
+    target: { status: readyStatus, async acknowledge() {} },
     desktop: {
       weworkSync: {
         async request(request) {
@@ -916,7 +1173,7 @@ test('permanently skips a missing turn and continues the same session', async ()
 })
 
 test('continues download and preference phases after an upload phase failure', async () => {
-  const sync = new WeworkSync({
+  const sync = testSync({
     apiBaseUrl: 'https://cloud.example.com/api',
     clientId: 'client-1',
     outbox: new MemorySyncOutbox(),
@@ -942,7 +1199,7 @@ test('continues download and preference phases after an upload phase failure', a
 })
 
 test('reports every failed synchronization phase in the status error', async () => {
-  const sync = new WeworkSync({
+  const sync = testSync({
     apiBaseUrl: 'https://cloud.example.com/api',
     clientId: 'client-1',
     outbox: new MemorySyncOutbox(),
@@ -972,7 +1229,7 @@ test('reports every failed synchronization phase in the status error', async () 
 })
 
 test('preserves a failed sync result when synchronization is disabled between phases', async () => {
-  const sync = new WeworkSync({
+  const sync = testSync({
     apiBaseUrl: 'https://cloud.example.com/api',
     clientId: 'client-1',
     outbox: new MemorySyncOutbox(),
@@ -1002,7 +1259,7 @@ test('preserves a failed sync result when synchronization is disabled between ph
 })
 
 test('clears the previous synchronization error after a successful retry', async () => {
-  const sync = new WeworkSync({
+  const sync = testSync({
     apiBaseUrl: 'https://cloud.example.com/api',
     clientId: 'client-1',
     outbox: new MemorySyncOutbox(),
@@ -1042,7 +1299,7 @@ test('does not restore over a transcript with an unresolved local turn', async (
   ])
   const restored = []
   const inspected = []
-  const sync = new WeworkSync({
+  const sync = testSync({
     apiBaseUrl: 'https://cloud.example.com/api',
     clientId: 'device-b',
     outbox,

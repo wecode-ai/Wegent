@@ -1,9 +1,115 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 
-import { createTranscriptTarget, exportExecutorTranscript, readExecutorTurn } from './index.js'
+import {
+  createEnrolledPersonalTask,
+  createTranscriptTarget,
+  exportExecutorTranscript,
+  readExecutorTurn,
+  respondToPersonalApproval,
+  sendWithPersonalAccount,
+} from './index.js'
 
 const TEST_ENCRYPTION_KEY = Buffer.alloc(32, 7).toString('base64')
+
+test('routes a personal creation through account admission without retrying ambiguous failures', async () => {
+  const params = { taskId: 'new-conversation' }
+  const attempts = []
+  const normal = async () => attempts.push('normal')
+  const create = (method, body, reason) =>
+    createEnrolledPersonalTask(
+      method,
+      body,
+      {
+        async createPersonalTask(input) {
+          attempts.push(input)
+          if (reason) throw Object.assign(new Error(reason), { code: reason })
+          return { accepted: true }
+        },
+      },
+      normal
+    )
+  assert.deepEqual(await create('runtime.tasks.create', params), { accepted: true })
+  assert.deepEqual(attempts, [{ createParams: params }])
+  await assert.rejects(create('runtime.tasks.create', params, 'executor_disconnected'))
+  assert.deepEqual(attempts, [{ createParams: params }, { createParams: params }])
+  await create('runtime.tasks.create', params, 'sync_account_unavailable')
+  await create('runtime.tasks.create', params, 'invalid_sync_admission')
+  await create('runtime.tasks.create', { ...params, origin: { type: 'issue_dispatch' } })
+  assert.deepEqual(attempts.slice(2), [
+    { createParams: params },
+    'normal',
+    { createParams: params },
+    'normal',
+    'normal',
+  ])
+})
+
+test('keeps native approvals local when account binding is unavailable and never repeats a sent decision', async () => {
+  const response = { requestId: 'pending', interactionScope: 'first', answers: {} }
+  const params = {
+    address: { taskId: 'task-1', runtime: 'acp' },
+    requestUserInputResponse: response,
+  }
+  const offline = Object.assign(new Error('Offline'), { code: 'sync_account_unavailable' })
+  const unknown = Object.assign(new Error('Connection lost'), { code: 'executor_disconnected' })
+  const successes = { accepted: true }
+  let normalSends = 0
+  const normal = async () => {
+    normalSends++
+    return successes
+  }
+  const host = error => ({
+    async respondToPersonalApproval(input) {
+      assert.deepEqual(input, { taskId: 'task-1', requestUserInputResponse: response })
+      if (error) throw error
+      return successes
+    },
+  })
+  assert.equal(await respondToPersonalApproval(params, host(), normal), successes)
+  await assert.rejects(respondToPersonalApproval(params, host(unknown), normal), unknown)
+  assert.equal(normalSends, 0)
+  assert.equal(await respondToPersonalApproval(params, host(offline), normal), successes)
+  const asyncParams = { ...params, requestUserInputResponse: { ...response, delivery: 'async' } }
+  assert.equal(await respondToPersonalApproval(asyncParams, host(unknown), normal), successes)
+  assert.equal(normalSends, 2)
+})
+
+test('routes a local continuation once and uses ordinary send only after pre-admission rejection', async () => {
+  const params = {
+    taskId: 'task-1',
+    address: { taskId: 'task-1', runtimeHandle: { runtime: 'acp' } },
+    executionRequest: { task_id: 'task-1', subtask_id: 'native-turn' },
+    message: 'Continue',
+  }
+  const sent = []
+  const execute = async () => {
+    sent.push('local')
+    return { accepted: true }
+  }
+  let failure
+  const cloudSync = {
+    async sendPersonalMessage(input) {
+      sent.push(input)
+      if (failure) throw Object.assign(new Error(failure), { code: failure })
+      return { accepted: true }
+    },
+  }
+  assert.deepEqual(await sendWithPersonalAccount(params, cloudSync, execute), { accepted: true })
+  assert.deepEqual(sent, [{ sendParams: params }])
+  failure = 'executor_disconnected'
+  await assert.rejects(sendWithPersonalAccount(params, cloudSync, execute), /executor_disconnected/)
+  assert.deepEqual(sent, [{ sendParams: params }, { sendParams: params }])
+  failure = 'invalid_sync_continuation'
+  await sendWithPersonalAccount(params, cloudSync, execute)
+  await sendWithPersonalAccount({ ...params, cloudProjectId: 'project' }, cloudSync, execute)
+  assert.deepEqual(sent.slice(2), [{ sendParams: params }, 'local', 'local'])
+
+  failure = undefined
+  const codex = { ...params, address: { taskId: 'task-1', runtime: 'codex' } }
+  assert.deepEqual(await sendWithPersonalAccount(codex, cloudSync, execute), { accepted: true })
+  assert.deepEqual(sent.at(-1), { sendParams: codex })
+})
 
 test('exports a native segment with a separate structured summary', async () => {
   const client = {

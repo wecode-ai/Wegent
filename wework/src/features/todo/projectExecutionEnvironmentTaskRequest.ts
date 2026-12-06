@@ -1,9 +1,9 @@
+import type { ProjectRuntimeTaskDraft } from '@/features/workbench/workbenchContextTypes'
 import type {
   CollaborationExecutionEnvironment,
   CollaborationProject,
   CollaborationProjectRendererWorkspaceContext,
 } from '@wegent/collaboration'
-import type { RuntimeTaskCreateRequest } from '@/types/api'
 
 interface ProjectExecutionEnvironmentTaskRequestOptions {
   workspace?: CollaborationProjectRendererWorkspaceContext | null
@@ -68,12 +68,11 @@ function preparedExecutionEnvironmentCandidates(
 export function projectExecutionEnvironmentTaskRequest(
   project: Pick<CollaborationProject, 'execution_environment'>,
   options: ProjectExecutionEnvironmentTaskRequestOptions = {}
-): RuntimeTaskCreateRequest | null {
+): ProjectRuntimeTaskDraft | null {
   const target = preparedExecutionEnvironmentCandidates(project, options)[0]
   if (!target) return null
   return {
     schemaVersion: 2,
-    runtime: 'codex',
     message: '',
     deviceId: target.deviceId,
     workspacePath: target.workspacePath,

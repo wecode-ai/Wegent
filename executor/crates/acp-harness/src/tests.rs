@@ -1,0 +1,304 @@
+// SPDX-FileCopyrightText: 2026 Weibo, Inc.
+//
+// SPDX-License-Identifier: Apache-2.0
+
+use super::*;
+
+const SCRIPT: &str = r#"
+expect() {
+    IFS= read -r line || exit 10
+    case "$line" in
+        *"$1"*) ;;
+        *) exit 11 ;;
+    esac
+}
+expect '"method":"initialize"'
+[ -z "${WEGENT_ACP_TEST_PARENT_ONLY+x}" ] || exit 12
+[ "$WEGENT_ACP_TEST_EXPLICIT" = "enabled" ] || exit 13
+if [ "$1" = "resume" ]; then
+    echo '{"jsonrpc":"2.0","id":0,"result":{"protocolVersion":1,"agentCapabilities":{"loadSession":true,"sessionCapabilities":{"resume":{}},"mcpCapabilities":{"http":true}}}}'
+    expect '"method":"session/resume"'
+else
+    echo '{"jsonrpc":"2.0","id":0,"result":{"protocolVersion":1,"agentCapabilities":{"loadSession":true}}}'
+    if [ "$1" = "load" ]; then
+        expect '"method":"session/load"'
+    fi
+fi
+if [ "$1" = "resume" ] || [ "$1" = "load" ]; then
+    case "$line" in *'"sessionId":"saved"'*) ;; *) exit 15 ;; esac
+    if [ "$WEGENT_ACP_TEST_MCP" = "resume" ]; then
+        for field in '"mcpServers":[{' '"type":"http"' '"name":"wework_space"' \
+            '"url":"http://127.0.0.1/execution/mcp"' '"name":"Authorization"' '"value":"Bearer scope"'; do
+            case "$line" in *"$field"*) ;; *) exit 16 ;; esac
+        done
+    elif [ "$WEGENT_ACP_TEST_MCP" = "load" ]; then
+        for field in '"mcpServers":[{' '"command":"/test/executor"' '"name":"wework_space"' \
+            '"args":["space-mcp-server","--issue-execution"]' '"name":"SCOPE"' '"value":"scope"'; do
+            case "$line" in *"$field"*) ;; *) exit 17 ;; esac
+        done
+    fi
+    echo '{"jsonrpc":"2.0","id":1,"result":{}}'
+    exit 0
+fi
+expect '"method":"session/new"'
+echo '{"jsonrpc":"2.0","id":1,"result":{"sessionId":"saved","config_options":[{"type":"select","id":"model","current_value":"default","options":[{"value":"default"},{"group":"g","options":[{"value":"alternate"}]}]}]}}'
+expect '"method":"session/set_config_option"'
+echo '{"jsonrpc":"2.0","id":2,"result":{"config_options":[{"type":"select","id":"model","current_value":"alternate","options":[{"value":"default"},{"value":"alternate"}]}]}}'
+expect '"method":"session/prompt"'
+echo '{"jsonrpc":"2.0","id":"host","method":"fs/read_text_file","params":{"sessionId":"saved","path":"private"}}'
+expect '"code":-32601'
+echo '{"jsonrpc":"2.0","id":"cross-session","method":"session/request_permission","params":{"sessionId":"other","toolCall":{},"options":[]}}'
+expect '"code":-32602'
+echo '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"saved","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"hi"}}}}'
+echo '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"saved","update":{"sessionUpdate":"available_commands_update","availableCommands":[{"name":"review","description":"Review changes"}]}}}'
+echo '{"jsonrpc":"2.0","id":"tool","method":"session/request_permission","params":{"sessionId":"saved","toolCall":{"toolCallId":"call"},"options":[{"optionId":"forever","name":"Always","kind":"allow_always"},{"optionId":"once","name":"Once","kind":"allow_once"}]}}'
+if [ "$1" = "cancel" ]; then
+    expect '"method":"session/cancel"'
+    expect '"outcome":"cancelled"'
+    echo '{"jsonrpc":"2.0","id":3,"result":{"stopReason":"cancelled"}}'
+else
+    expect '"optionId":"once"'
+    echo '{"jsonrpc":"2.0","id":3,"result":{"stopReason":"end_turn"}}'
+fi
+"#;
+
+fn launch(action: &str) -> Launch {
+    let mut launch = Launch::stdio(
+        "/bin/sh".to_owned(),
+        vec![
+            "-c".to_owned(),
+            SCRIPT.to_owned(),
+            "fixture".to_owned(),
+            action.to_owned(),
+        ],
+        std::env::current_dir().unwrap(),
+    );
+    launch
+        .env
+        .insert("WEGENT_ACP_TEST_EXPLICIT".to_owned(), "enabled".to_owned());
+    launch
+}
+
+#[test]
+fn standalone_stdio_mcp_keeps_its_transport_and_is_excluded_from_protected_opencode() {
+    let mut launch = launch("prompt");
+    let name = String::from("stage-tools");
+    launch.add_stdio_mcp_server(
+        name,
+        StdioMcpServer {
+            command: "stage-tools".into(),
+            args: vec!["serve".into()],
+            env: BTreeMap::from([("MODE".into(), "stage".into())]),
+        },
+    );
+    let server = &launch.mcp_servers[0];
+    for http in [false, true] {
+        assert_eq!(
+            server.descriptor(http, false).unwrap(),
+            json!({
+                "name":"stage-tools", "command":"stage-tools", "args":["serve"],
+                "env":[{"name":"MODE","value":"stage"}]
+            })
+        );
+        assert!(matches!(
+            server.descriptor(http, true),
+            Err(AcpError::InvalidResponse(
+                "protected OpenCode requires HTTP MCP transport"
+            ))
+        ));
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn http_only_mcp_requires_provider_http_capability() {
+    let mut launch = launch("prompt");
+    launch.add_http_mcp_server(
+        String::from("commands"),
+        "http://127.0.0.1/commands".into(),
+        BTreeMap::new(),
+    );
+    assert!(matches!(
+        AcpSession::launch(&launch, None).await,
+        Err(AcpError::InvalidResponse(
+            "the configured MCP server requires ACP HTTP support"
+        ))
+    ));
+}
+
+async fn exercise_prompt(action: &str, expected_reason: &str) {
+    let mut session = AcpSession::launch(&launch(action), None).await.unwrap();
+    assert_eq!(session.session_id(), "saved");
+    assert_eq!(session.models().len(), 2);
+    assert!(session.models()[0].is_default);
+    session.select_model("alternate").await.unwrap();
+    assert!(session.models()[1].is_default);
+    let (tx, controls) = mpsc::channel(4);
+    let mut notifications = Vec::new();
+    let result = timeout(
+        Duration::from_secs(3),
+        session.prompt(
+            vec![json!({"type":"text","text":"hello"})],
+            controls,
+            |event| match event {
+                Event::Update(update) => {
+                    if update["sessionUpdate"] == "available_commands_update" {
+                        notifications.push("commands");
+                    } else {
+                        assert_eq!(update["content"]["text"], "hi");
+                        notifications.push("update");
+                    }
+                }
+                Event::Permission {
+                    request_id,
+                    options,
+                    ..
+                } => {
+                    assert_eq!(options.len(), 1);
+                    assert_eq!(options[0].option_id, "once");
+                    if action == "cancel" {
+                        tx.try_send(Control::Cancel).unwrap();
+                    } else {
+                        for choice in ["forever", "once"] {
+                            tx.try_send(Control::Approve {
+                                request_id,
+                                option_id: choice.to_owned(),
+                            })
+                            .unwrap();
+                        }
+                    }
+                    notifications.push("permission");
+                }
+                Event::PermissionSettled { .. } => notifications.push("settled"),
+            },
+        ),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(result.stop_reason, expected_reason);
+    assert_eq!(
+        notifications,
+        ["update", "commands", "permission", "settled"]
+    );
+    assert_eq!(
+        session.session_metadata()["availableCommands"],
+        json!([
+            {"name": "review", "description": "Review changes"}
+        ])
+    );
+}
+
+#[tokio::test]
+async fn prompt_correlates_permission_and_rejects_unsupported_host_requests() {
+    exercise_prompt("approve", "end_turn").await;
+}
+
+#[tokio::test]
+async fn cancellation_releases_pending_permission() {
+    exercise_prompt("cancel", "cancelled").await;
+}
+
+#[tokio::test]
+async fn restore_uses_the_original_native_session() {
+    for method in ["resume", "load"] {
+        let session = AcpSession::launch(&launch(method), Some("saved"))
+            .await
+            .unwrap();
+        assert_eq!(session.session_id(), "saved");
+        assert!(session.can_resume());
+    }
+}
+
+#[tokio::test]
+async fn restoring_issue_tools_uses_the_supported_mcp_transport() {
+    let request = |mode: &str| {
+        let mut request = launch(mode);
+        request
+            .env
+            .insert("WEGENT_ACP_TEST_MCP".into(), mode.into());
+        request.add_mcp_server(McpServer {
+            name: "wework_space",
+            url: "http://127.0.0.1/execution/mcp".into(),
+            headers: BTreeMap::from([("Authorization".into(), "Bearer scope".into())]),
+            stdio: StdioMcpServer {
+                command: "/test/executor".into(),
+                args: vec!["space-mcp-server".into(), "--issue-execution".into()],
+                env: BTreeMap::from([("SCOPE".into(), "scope".into())]),
+            },
+        });
+        request
+    };
+    for mode in ["resume", "load"] {
+        assert_eq!(
+            AcpSession::launch(&request(mode), Some("saved"))
+                .await
+                .unwrap()
+                .session_id(),
+            "saved"
+        );
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn protected_launch_uses_private_state_and_denies_workspace_writes() {
+    use std::path::Path;
+    use std::sync::Arc;
+    use std::{
+        fs::{self, File},
+        os::unix::fs::PermissionsExt,
+    };
+
+    let workspace = tempfile::tempdir().unwrap();
+    let state = tempfile::tempdir().unwrap();
+    let cwd = workspace.path().canonicalize().unwrap();
+    let private_root = state.path().canonicalize().unwrap();
+    fs::set_permissions(&private_root, fs::Permissions::from_mode(0o700)).unwrap();
+    let script = r#"
+set -eu
+IFS= read -r request
+case "$request" in *'"method":"initialize"'*) ;; *) exit 20 ;; esac
+[ "$(/bin/pwd -P)" = "$EXPECTED_WORKSPACE" ]
+[ "$HOME" = "$EXPECTED_HOME" ]
+[ "$TMPDIR" = "$HOME" ]
+[ -z "${ORDINARY_OVERRIDE+x}" ]
+printf '%s' ready > "$HOME/state-boundary"
+if (printf unsafe > "$PWD/workspace-boundary") 2>/dev/null; then exit 21; fi
+echo '{"jsonrpc":"2.0","id":0,"result":{"protocolVersion":1}}'
+IFS= read -r request
+case "$request" in *'"method":"session/new"'*) ;; *) exit 22 ;; esac
+echo '{"jsonrpc":"2.0","id":1,"result":{"sessionId":"protected"}}'
+"#;
+    let mut launch = Launch::stdio(
+        Path::new("/bin/sh")
+            .canonicalize()
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .to_owned(),
+        vec!["-c".into(), script.into()],
+        cwd.clone(),
+    );
+    launch
+        .env
+        .insert("ORDINARY_OVERRIDE".into(), "hidden".into());
+    launch.protect_read_only(
+        private_root.clone(),
+        Arc::new(File::open(&cwd).unwrap()),
+        BTreeMap::from([
+            ("EXPECTED_WORKSPACE".into(), cwd.to_str().unwrap().into()),
+            (
+                "EXPECTED_HOME".into(),
+                private_root.to_str().unwrap().into(),
+            ),
+        ]),
+    );
+    let session = AcpSession::launch(&launch, None).await.unwrap();
+    assert_eq!(session.session_id(), "protected");
+    assert_eq!(
+        std::fs::read(private_root.join("state-boundary")).unwrap(),
+        b"ready"
+    );
+    assert!(!cwd.join("workspace-boundary").exists());
+}

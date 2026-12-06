@@ -40,12 +40,23 @@ test.each(['success', 'seed failure'])('the CI plugin flow handles %s', async ou
     release: vi.fn(() => read.resolve({})),
   }
   const pluginName = 'composer-network-isolation-plugin'
-  vi.mocked(requestExecutor).mockImplementation(async () => {
+  const appCatalog = vi.fn(() => {
     proxy.requests.push('CONNECT chatgpt.com:443')
     return read.promise
   })
+  const localCatalog = vi.fn(() => ({
+    marketplaces: [{ plugins: [{ name: pluginName, installed: true, enabled: true }] }],
+  }))
+  vi.mocked(requestExecutor).mockImplementation(async (_control, method, params) => {
+    if (method === 'codex.app_server_request') {
+      expect(params).toEqual({ method: 'app/list', params: { forceRefetch: true } })
+      return appCatalog()
+    }
+    expect(method).toBe('runtime.composer.catalog.read')
+    return localCatalog()
+  })
   vi.mocked(openComposerPluginPicker).mockImplementation(async () => {
-    expect(requestExecutor).toHaveBeenCalledOnce()
+    expect(appCatalog).toHaveBeenCalledOnce()
     if (vi.mocked(openComposerPluginPicker).mock.calls.length === 1)
       expect(proxy.release).not.toHaveBeenCalled()
     else expect(proxy.release).toHaveBeenCalledOnce()
@@ -99,6 +110,10 @@ test.each(['success', 'seed failure'])('the CI plugin flow handles %s', async ou
     expect(storage.entries).toEqual({})
     await expect(readFile(catalogPath)).rejects.toMatchObject({ code: 'ENOENT' })
     expect(openComposerPluginPicker).toHaveBeenCalledTimes(2)
+    expect(localCatalog).toHaveBeenCalledTimes(2)
+    expect(localCatalog.mock.invocationCallOrder[0]).toBeLessThan(
+      proxy.release.mock.invocationCallOrder[0]
+    )
     expect(control.command).toHaveBeenCalledWith('navigate', 'body', { value: '/' })
     expect(control.command).toHaveBeenCalledWith(
       'waitFor',

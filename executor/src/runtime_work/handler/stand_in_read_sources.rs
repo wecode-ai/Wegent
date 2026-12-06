@@ -88,7 +88,9 @@ fn selected_current_sources(
 
 impl RuntimeWorkRpcHandler {
     fn primary_read_sources(&self, user: i64, parent: &str) -> Result<Vec<Value>, AppIpcError> {
-        let actor = self.local_task_link(parent).ok_or_else(denied)?;
+        let actor = self
+            .stand_in_orchestration_task(parent)
+            .ok_or_else(denied)?;
         let origin = &actor.runtime_handle["origin"];
         if !self.matches_identity_conversation(user, None, &origin["conversationScope"], parent)
             || actor.ephemeral
@@ -157,7 +159,9 @@ impl RuntimeWorkRpcHandler {
         {
             return Err(denied());
         }
-        let actor = self.local_task_link(&child.task_id).ok_or_else(denied)?;
+        let actor = self
+            .stand_in_orchestration_task(&child.task_id)
+            .ok_or_else(denied)?;
         let origin = &actor.runtime_handle["origin"];
         let saved = &actor.runtime_handle["executionRequest"];
         if origin["type"] == "stand_in_schedule" && origin["scheduledSourceRead"] == true {
@@ -674,8 +678,8 @@ mod tests {
             "permission_denied"
         );
         let continued = handler.stand_in_task_operation_from_command(
-            parent, "continue_task",
-            followup,
+            parent.clone(), "continue_task",
+            followup.clone(),
             caller,
         ).await.unwrap();
         assert_eq!(continued["accepted"], true);
@@ -693,10 +697,23 @@ mod tests {
             queued.extra["standInDelegation"]["readSources"],
             json!([source_ref(&source).unwrap()])
         );
+        handler.store.record_shell_message(
+            &child.task_id,
+            "followup-turn",
+            None,
+            Some(json!({"clientUserMessageId":format!("stand-in:{}:same-scope", parent.task_id)})),
+            |_| (),
+        ).unwrap();
+        let reads = handler.store.full_task_read_count();
+        let duplicate = handler.stand_in_task_operation_from_command(parent.clone(), "continue_task", followup.clone(), caller).await.unwrap();
+        assert_eq!(duplicate["alreadyAccepted"], true);
+        assert_eq!(handler.store.full_task_read_count(), reads);
         let mut settings = store.personal_stand_in(0, "mac").unwrap();
         settings["primary"]["connections"] = json!([]);
         store.save_personal_stand_in(0, "mac", settings).unwrap();
         assert!(handler.delegated_read_sources(&child).is_err());
+        let revoked = handler.stand_in_task_operation(parent, "continue_task", followup).await.unwrap_err();
+        assert_eq!(revoked.code, "permission_denied");
         handler.codex_app_server.request("test/stop", json!({})).await.unwrap();
         });
     }

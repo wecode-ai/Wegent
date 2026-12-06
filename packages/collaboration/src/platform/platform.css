@@ -1728,15 +1728,11 @@ button.collaboration-project-offline:hover {
   background: rgb(var(--color-destructive));
 }
 
-.collaboration-resource-row-members,
-.collaboration-resource-row-tools {
+.collaboration-resource-row-members {
   display: flex;
   min-width: 0;
   align-items: center;
   overflow: hidden;
-}
-
-.collaboration-resource-row-members {
   padding-left: 2px;
 }
 
@@ -1770,24 +1766,27 @@ button.collaboration-project-offline:hover {
 }
 
 .collaboration-resource-row-tools {
+  display: flex;
+  min-width: 0;
+  flex-wrap: wrap;
+  align-items: center;
   gap: 4px;
+  padding-block: 4px;
 }
 
 .collaboration-resource-row-tools > em {
-  display: inline-flex;
-  max-width: 72px;
-  height: 22px;
-  align-items: center;
-  overflow: hidden;
-  padding: 0 6px;
+  min-width: 0;
+  max-width: 100%;
+  min-height: 22px;
+  padding: 1px 6px;
   border: 1px solid rgb(var(--color-border));
   border-radius: 5px;
   color: rgb(var(--color-text-muted));
   background: rgb(var(--color-bg-subtle));
   font-size: var(--text-xs);
   font-style: normal;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  line-height: 18px;
+  overflow-wrap: anywhere;
 }
 
 .collaboration-resource-bind-button {

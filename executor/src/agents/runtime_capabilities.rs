@@ -29,13 +29,15 @@ use crate::{
     process::CommandSpec,
     protocol::ExecutionRequest,
     services::skill_deployer::{
-        build_skill_deployment_plan, validate_skill_name, SkillDeploymentOptions,
-        SkillDeploymentPlan, SkillRef,
+        build_cached_bot_skill_plan, build_skill_deployment_plan, validate_skill_name,
+        SkillDeploymentOptions, SkillDeploymentPlan, SkillRef,
     },
 };
 
 use super::claude_code::has_task_skill_names;
 
+mod acp_skills;
+pub(crate) use acp_skills::stage_acp_bot_skills;
 mod claude_mcp;
 mod codex;
 mod codex_mcp;
@@ -312,6 +314,16 @@ pub async fn prepare_runtime_attachments(mut request: ExecutionRequest) -> Execu
         "attachments".to_owned(),
         Value::Array(merge_synced_attachments(&original, &synced)),
     );
+    request
+}
+
+pub(crate) async fn runtime_attachment_prompt(request: ExecutionRequest) -> ExecutionRequest {
+    let mut request = prepare_runtime_attachments(request).await;
+    let attachments = attachment_records(&request);
+    let ready = prepared_success_attachments(&attachments);
+    let failed = prepared_failed_attachments(&attachments);
+    let subtask = attachment_subtask_id(&attachments, &request);
+    apply_attachment_prompt_updates(&mut request, &ready, &failed, subtask);
     request
 }
 
@@ -693,6 +705,42 @@ async fn deploy_skill_selection(
     Ok(aliases)
 }
 
+// Resolve the authorized Bot's exact references in the Team context.
+async fn deploy_bot_skills(
+    request: &ExecutionRequest,
+    bot: &Value,
+    directory: &Path,
+    allow_cached_bot_skills: bool,
+) -> Result<Option<(SkillDeploymentPlan, SkillDeploymentReport)>, String> {
+    let member = ExecutionRequest {
+        task_id: request.task_id.clone(),
+        team_namespace: request.team_namespace.clone(),
+        auth_token: request.auth_token.clone(),
+        skill_identity_token: request.skill_identity_token.clone(),
+        ..Default::default()
+    };
+    let options = SkillDeploymentOptions {
+        skills_dir: directory.to_owned(),
+        clear_cache: false,
+        skip_existing: false,
+    };
+    let plan = if allow_cached_bot_skills {
+        build_cached_bot_skill_plan(bot, &member, options)
+    } else {
+        build_skill_deployment_plan(bot, &member, options)
+    };
+    let Some(plan) = plan else {
+        return Ok(None);
+    };
+    let report = deploy_skill_plan(
+        &plan,
+        &request_api_base_url(request),
+        allow_cached_bot_skills,
+    )
+    .await?;
+    Ok(Some((plan, report)))
+}
+
 async fn deploy_shared_role_skills(
     request: &ExecutionRequest,
     skills_dir: &Path,
@@ -706,24 +754,13 @@ async fn deploy_shared_role_skills(
         if !roles.native.contains_key(&role) || !nonempty_grant(bot.get("skills")) {
             continue;
         }
-        // Task-level references belong to the lead. Let the existing downloader
-        // resolve each member's exact references in the original Team context.
-        let member = member_skill_request(request);
         let stage = tempfile::tempdir_in(skills_dir).map_err(|error| error.to_string())?;
-        let Some(plan) = build_skill_deployment_plan(
-            bot,
-            &member,
-            SkillDeploymentOptions {
-                skills_dir: stage.path().to_owned(),
-                clear_cache: false,
-                skip_existing: false,
-            },
-        ) else {
+        let Some((plan, report)) = deploy_bot_skills(request, bot, stage.path(), false).await?
+        else {
             return Err(format!(
                 "Missing shared Skill download credentials for member {role}"
             ));
         };
-        let report = deploy_skills(&plan, &request_api_base_url(request)).await?;
         let unavailable = missing_required_skills(&plan.skills, &plan, &report);
         if !unavailable.is_empty() {
             return Err(format!(
@@ -779,7 +816,7 @@ fn clear_shared_role_skills(task_dir: &Path, exclusive: &BTreeSet<String>) -> Re
             _ => {
                 return Err(
                     "The shared role Skill path must be a directory in the task workspace".into(),
-                )
+                );
             }
         }
     }
@@ -1304,6 +1341,14 @@ async fn deploy_skills(
     plan: &SkillDeploymentPlan,
     api_base_url: &str,
 ) -> Result<SkillDeploymentReport, String> {
+    deploy_skill_plan(plan, api_base_url, false).await
+}
+
+async fn deploy_skill_plan(
+    plan: &SkillDeploymentPlan,
+    api_base_url: &str,
+    allow_cached_bot_skills: bool,
+) -> Result<SkillDeploymentReport, String> {
     fs::create_dir_all(&plan.skills_dir).map_err(|error| {
         format!(
             "failed to create skills dir {}: {error}",
@@ -1397,7 +1442,16 @@ async fn deploy_skills(
                 if plan.clear_cache && target.exists() {
                     let _ = fs::remove_dir_all(&target);
                 }
-                match download_skill(client, plan, &skill, skill_ref, api_base_url).await {
+                match download_skill(
+                    client,
+                    plan,
+                    &skill,
+                    skill_ref,
+                    api_base_url,
+                    allow_cached_bot_skills,
+                )
+                .await
+                {
                     Ok(result) => result,
                     Err(error) => {
                         let reason = safe_skill_deployment_reason(&error);
@@ -1420,7 +1474,7 @@ async fn deploy_skills(
 
     for result in &mut results {
         if let Some(installed) = result.installed.take() {
-            publish_downloaded_skill(&plan.skills_dir, installed)?;
+            publish_downloaded_skill(&plan.skills_dir, installed, allow_cached_bot_skills)?;
         }
     }
     let success_count = results.iter().filter(|result| result.success).count();
@@ -1561,8 +1615,13 @@ fn installed_skill_hash(skills_dir: &Path, skill_name: &str) -> Option<String> {
 fn publish_downloaded_skill(
     skills_dir: &Path,
     installed: DownloadedSkillRecord,
+    isolated_snapshot: bool,
 ) -> Result<(), String> {
     publish_archive(installed.staging, &installed.skill_name, skills_dir, || {
+        // A turn owns this directory and never reuses its selection.
+        if isolated_snapshot {
+            return Ok(());
+        }
         let target = skills_dir.join(&installed.skill_name);
         if target.is_symlink() {
             let source = fs::canonicalize(&target).map_err(|error| error.to_string())?;
@@ -1584,8 +1643,23 @@ async fn download_skill(
     skill_name: &str,
     skill_ref: Option<&SkillRef>,
     api_base_url: &str,
+    allow_cached_bot_skills: bool,
 ) -> Result<SkillDeploymentResult, String> {
     if plan.auth_token.trim().is_empty() {
+        if allow_cached_bot_skills {
+            if let Some(reference) = skill_ref {
+                if let Some(result) = stage_verified_cached_skill(
+                    plan,
+                    skill_name,
+                    reference.skill_id,
+                    &reference.namespace,
+                    reference.content_hash.as_deref(),
+                    allow_cached_bot_skills,
+                )? {
+                    return Ok(result);
+                }
+            }
+        }
         return Err("backend authentication is required to download Skill".to_owned());
     }
     let Some((skill_id, namespace)) =
@@ -1603,22 +1677,15 @@ async fn download_skill(
         path.push_str(&format!("&task_id={task_id}"));
     }
     let expected = expected_hash(skill_ref.and_then(|value| value.content_hash.as_deref()));
-    let root = crate::services::workbench::workbench_root()?;
-    if let Some(hash) = &expected {
-        let digest = hash
-            .strip_prefix("sha256:")
-            .unwrap_or(hash)
-            .to_ascii_lowercase();
-        let cached = root.join("shared").join("skills").join(&digest);
-        if cached.exists() || cached.is_symlink() {
-            let package = crate::services::workbench::verify_published_package(
-                &root,
-                crate::services::workbench::PackageKind::Skill,
-                hash,
-            )
-            .map_err(|error| format!("Skill immutable cache integrity failure: {error}"))?;
-            return stage_shared_skill(plan, skill_name, skill_id, namespace, package);
-        }
+    if let Some(result) = stage_verified_cached_skill(
+        plan,
+        skill_name,
+        skill_id,
+        &namespace,
+        expected.as_deref(),
+        allow_cached_bot_skills,
+    )? {
+        return Ok(result);
     }
     let local_hash = installed_skill_hash(&plan.skills_dir, skill_name);
     let download = download_skill_archive_with_retry(
@@ -1658,9 +1725,60 @@ async fn download_skill(
                     error
                 }
             })?;
-            stage_shared_skill(plan, skill_name, skill_id, namespace, package)
+            stage_shared_skill(
+                plan,
+                skill_name,
+                skill_id,
+                namespace,
+                package,
+                allow_cached_bot_skills,
+            )
         }
     }
+}
+
+fn stage_verified_cached_skill(
+    plan: &SkillDeploymentPlan,
+    skill_name: &str,
+    skill_id: i64,
+    namespace: &str,
+    hash: Option<&str>,
+    allow_cached_bot_skills: bool,
+) -> Result<Option<SkillDeploymentResult>, String> {
+    let Some(hash) = expected_hash(hash) else {
+        return Ok(None);
+    };
+    let root = crate::services::workbench::workbench_root()?;
+    let digest = hash
+        .strip_prefix("sha256:")
+        .unwrap_or(&hash)
+        .to_ascii_lowercase();
+    if skill_id <= 0
+        || namespace.trim().is_empty()
+        || digest.len() != 64
+        || !digest.bytes().all(|byte| byte.is_ascii_hexdigit())
+    {
+        return Ok(None);
+    }
+    let cached = root.join("shared").join("skills").join(&digest);
+    if !cached.exists() && !cached.is_symlink() {
+        return Ok(None);
+    }
+    let package = crate::services::workbench::verify_published_package(
+        &root,
+        crate::services::workbench::PackageKind::Skill,
+        &hash,
+    )
+    .map_err(|error| format!("Skill immutable cache integrity failure: {error}"))?;
+    stage_shared_skill(
+        plan,
+        skill_name,
+        skill_id,
+        namespace.to_owned(),
+        package,
+        allow_cached_bot_skills,
+    )
+    .map(Some)
 }
 
 fn stage_shared_skill(
@@ -1669,10 +1787,23 @@ fn stage_shared_skill(
     skill_id: i64,
     namespace: String,
     package: crate::services::workbench::PublishedPackage,
+    isolated_snapshot: bool,
 ) -> Result<SkillDeploymentResult, String> {
     let staging = tempfile::tempdir_in(&plan.skills_dir).map_err(|error| error.to_string())?;
     let staged = staging.path().join(skill_name);
-    crate::directory_link::create(&package.path, &staged).map_err(|error| error.to_string())?;
+    if isolated_snapshot {
+        fs::create_dir(&staged).map_err(|error| error.to_string())?;
+        copy_skill_directory(&package.path, &staged)?;
+        if plan.auth_token.trim().is_empty() {
+            crate::services::workbench::verify_skill_snapshot(
+                &crate::services::workbench::workbench_root()?,
+                &package.archive_hash,
+                &staged,
+            )?;
+        }
+    } else {
+        crate::directory_link::create(&package.path, &staged).map_err(|error| error.to_string())?;
+    }
     Ok(SkillDeploymentResult {
         skill_name: skill_name.to_owned(),
         success: true,
@@ -2608,7 +2739,7 @@ pub(super) fn collect_request_mcp_servers(
         coordinate_roles(request, "Codex")?;
         return Ok(codex_coordinate::collect_mcps(request).servers);
     }
-    let mut servers = super::claude_options::extract_codex_mcp_templates(request, &BTreeMap::new());
+    let mut servers = super::claude_options::extract_raw_mcp_templates(request, &BTreeMap::new());
     servers.remove(crate::workbench_control::SERVER_NAME);
     preserve_explicit_mcp_approval_modes(request, &mut servers);
     Ok(servers)

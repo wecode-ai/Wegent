@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { createRequire } from 'node:module'
 import { basename, join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
+import { HostCapabilityError } from './capability-router.js'
 import { ModelConfigurationStore } from './model-configuration-store.js'
 import { SecureValueStore } from './secure-value-store.js'
 import { createTestSecretProtection } from '../../test/secret-protection.js'
@@ -77,6 +78,25 @@ describe('Provider YAML schema', () => {
 })
 
 describe('Provider configuration file store', () => {
+  test('reports unavailable OS credential storage for a valid model configuration', async () => {
+    const path = join(directory, 'model.yml')
+    const source = 'version: 1\nproviders: []\n'
+    await writeFile(path, source)
+    const store = new ModelConfigurationStore(directory, {
+      ...secrets,
+      set: async () => {
+        throw new HostCapabilityError('secure_storage_unavailable', 'Internal credential detail')
+      },
+    })
+
+    const snapshot = await store.read()
+
+    expect(snapshot.error).toMatch(/^OS credential storage is unavailable/)
+    expect(snapshot.error).not.toContain('Internal credential detail')
+    await expect(store.save(snapshot.revision, [])).rejects.toThrow(snapshot.error!)
+    expect(await readFile(path, 'utf8')).toBe(source)
+  })
+
   test('the packaged binding regression exercises the production model store', async () => {
     const nativeRequire = createRequire(import.meta.url)
     const protection = createTestSecretProtection()

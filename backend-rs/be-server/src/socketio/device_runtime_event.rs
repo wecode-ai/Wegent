@@ -27,8 +27,8 @@ use crate::socketio::runtime_projection::{self, Projected, RuntimeIdentity};
 use crate::state::AppState;
 
 pub use wegent_socket_adapter::{
-    LOOP_ITEM_CHANGED_EVENT, PROJECT_CHAT_AGENT_CHUNK_EVENT, PROJECT_CHAT_CREATED_EVENT,
-    RUNTIME_EVENT, RUNTIME_NAMESPACE, runtime_user_room,
+    PROJECT_CHAT_AGENT_CHUNK_EVENT, PROJECT_CHAT_CREATED_EVENT, RUNTIME_EVENT, RUNTIME_NAMESPACE,
+    runtime_user_room,
 };
 
 /// `app.services.wework_api.events.channel` prefix.

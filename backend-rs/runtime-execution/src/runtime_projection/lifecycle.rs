@@ -25,6 +25,7 @@ pub async fn item_version(
     row.map(|row| row.get_required("version")).transpose()
 }
 
+#[derive(Default)]
 pub struct Effects {
     pub matched: Option<ExecutionRow>,
     pub changed: bool,

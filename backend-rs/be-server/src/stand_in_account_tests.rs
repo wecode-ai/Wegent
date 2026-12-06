@@ -30,6 +30,7 @@ pub(crate) async fn verify_concurrent_initialization(
         definitions: vec![
             Definition {
                 execution_device_id: None,
+                model: None,
                 role_id: "@primary".into(),
                 name: "Assistant".into(),
                 prompt: prompt.into(),
@@ -38,6 +39,7 @@ pub(crate) async fn verify_concurrent_initialization(
             },
             Definition {
                 execution_device_id: None,
+                model: None,
                 role_id: "support".into(),
                 name: "Support".into(),
                 prompt: "Help".into(),
@@ -214,6 +216,22 @@ pub(crate) async fn verify_concurrent_initialization(
          ('retained-foreign-support','project_assistant_roster',?,'active',JSON_OBJECT('role_id','support','endpoint_kind','cloud_device'),'',NOW(),NOW())",
         (user, user, user, foreign),
     ).await?;
+    // The supporting role's Bot also belongs to the primary pipeline.
+    let mut shared_route = request("must not change the shared route");
+    shared_route.definitions[1].execution_device_id = Some("device-2".into());
+    assert!(matches!(
+        replace_definitions(
+            mysql,
+            user,
+            DefinitionChange {
+                revision: revision.to_owned(),
+                desired: shared_route,
+                retire_role_id: None,
+            },
+        ).await,
+        Err(MysqlError::InvalidQuery { reason }) if reason == "assistant_model_shared_bot"
+    ));
+    assert_eq!(read_account(mysql, user).await?, multiple);
     let changes = || {
         let mut desired = request("updated on the second device");
         desired.definitions[0].execution_device_id = Some("device-2".into());
@@ -439,6 +457,85 @@ pub(crate) async fn verify_concurrent_initialization(
         json!({"permissionMode":"read-only"})
     );
     verify_legacy_stop_intent_migrates_account(mysql, user + 2).await?;
+    verify_native_model_device_binding(mysql, user + 3, user + 1).await?;
+    Ok(())
+}
+
+async fn verify_native_model_device_binding(
+    mysql: &brz_mysql::MysqlService,
+    user: i64,
+    foreign_user: i64,
+) -> anyhow::Result<()> {
+    mysql.execute(
+        "INSERT INTO users (id,user_name,password_hash,role,auth_source,preferences,is_active) VALUES (?,'personal-assistant-native','fixture','user','local','{}',true)",
+        (user,),
+    ).await?;
+    for (owner, name) in [
+        (user, "native-primary"),
+        (user, "native-next"),
+        (foreign_user, "native-foreign"),
+    ] {
+        mysql.execute(
+            "INSERT INTO kinds (user_id,kind,name,namespace,json,is_active,created_at,updated_at) VALUES (?,'Device',?,'default',JSON_OBJECT('spec',JSON_OBJECT('deviceType','app')),true,NOW(),NOW())",
+            (owner, name),
+        ).await?;
+    }
+    let route = async |owner, name| -> anyhow::Result<String> {
+        let id: i64 = mysql.fetch_one(
+            "SELECT id FROM kinds WHERE user_id=? AND kind='Device' AND namespace='default' AND name=?",
+            (owner, name),
+        ).await?;
+        Ok(format!("app-record-{id}"))
+    };
+    let first = route(user, "native-primary").await?;
+    let next = route(user, "native-next").await?;
+    let foreign = route(foreign_user, "native-foreign").await?;
+    let native =
+        json!({"runtime":"acp","provider":"antigravity","model_id":"fixture","source":"native"});
+    let learning = json!({"model":{
+        "runtime":"claude_code","provider":"cloud","model_id":"learning","source":"cloud",
+        "cloud_model":{"name":"learning","type":"public","namespace":"default","resource_user_id":0}
+    }});
+    let settings = json!({"model":native,"selfLearningModel":learning});
+    let initial = |device: &str| {
+        serde_json::from_value::<Initialize>(json!({
+            "definitions":[{"roleId":"@primary","name":"Assistant","prompt":"","executionDeviceId":device,"model":native,"settings":settings}]
+        }))
+    };
+    assert!(matches!(
+        initialize_for(mysql, user, initial(&foreign)?).await,
+        Err(MysqlError::InvalidQuery { reason }) if reason == "assistant_model_device"
+    ));
+    assert!(read_account(mysql, user).await?["assistant"].is_null());
+    let original = initialize_for(mysql, user, initial("native-primary")?).await?;
+    let spec = &original["assistant"]["definitions"][0]["bot"]["spec"];
+    assert_eq!(spec["model_policy"]["model"], native);
+    assert_eq!(spec["shellRef"]["name"], "ACP");
+    assert_eq!(spec["execution_policy"]["environment_id"], first);
+    assert_eq!(
+        original["assistant"]["definitions"][0]["settings"],
+        settings
+    );
+
+    let change = |device: &str| {
+        serde_json::from_value::<DefinitionChange>(json!({
+            "revision":original["assistant"]["revision"],
+            "desired":{"definitions":[{"roleId":"@primary","name":"Assistant","prompt":"","executionDeviceId":device}]}
+        }))
+    };
+    assert!(matches!(
+        replace_definitions(mysql, user, change(&foreign)?).await,
+        Err(MysqlError::InvalidQuery { reason }) if reason == "assistant_model_device"
+    ));
+    assert_eq!(read_account(mysql, user).await?, original);
+    let moved = replace_definitions(mysql, user, change(&next)?)
+        .await?
+        .unwrap();
+    let spec = &moved["assistant"]["definitions"][0]["bot"]["spec"];
+    assert_eq!(spec["execution_policy"]["environment_id"], next);
+    assert_eq!(spec["model_policy"]["model"], native);
+    assert_eq!(moved["assistant"]["definitions"][0]["settings"], settings);
+    assert_eq!(read_account(mysql, user).await?, moved);
     Ok(())
 }
 
@@ -457,6 +554,7 @@ async fn verify_legacy_stop_intent_migrates_account(
     let request = || Initialize {
         definitions: vec![Definition {
             execution_device_id: Some("legacy-device".into()),
+            model: None,
             role_id: "@primary".into(),
             name: "Legacy assistant".into(),
             prompt: "Keep my original prompt".into(),
@@ -538,6 +636,31 @@ fn stop_intent_view(outcome: StopIntentOutcome) -> Value {
 }
 
 #[test]
+fn account_native_model_uses_provider_shell_and_preserves_omission() {
+    let mut input = json!({"roleId":"@primary","name":"Assistant","prompt":"Review",
+        "executionDeviceId":"app-record-7"});
+    let parse = |input: &Value| serde_json::from_value::<Definition>(input.clone()).unwrap();
+    assert!(parse(&input).model.is_none());
+    input["model"] = Value::Null;
+    assert!(matches!(parse(&input).model, Some(None)));
+    for (runtime, provider, shell) in [
+        ("codex", "codex", "Codex"),
+        ("claude_code", "claude", "ClaudeCode"),
+        ("acp", "acp-opencode", "ACP"),
+        ("acp", "antigravity", "ACP"),
+    ] {
+        input["model"] = json!({
+            "runtime":runtime,"provider":provider,"model_id":"review","source":"native"
+        });
+        let (_, [_, bot, _]) = definition_documents(parse(&input));
+        assert_eq!(bot["spec"]["shellRef"]["name"], shell);
+        assert_eq!(bot["spec"]["model_policy"]["model"], input["model"]);
+    }
+    input["model"]["cloud_model"] = json!({"name":"protected"});
+    assert!(serde_json::from_value::<Definition>(input).is_err());
+}
+
+#[test]
 fn portable_settings_reject_device_state_and_provider_credentials() {
     for value in [
         json!({"workspace":{"projectKey":"local"}}),
@@ -553,6 +676,34 @@ fn portable_settings_reject_device_state_and_provider_credentials() {
     }))
     .unwrap();
     assert!(!mismatched_model.valid());
+    for provider in ["opencode", "antigravity"] {
+        let model =
+            json!({"runtime":"acp","provider":provider,"model_id":"fixture","source":"native"});
+        let settings: DefinitionSettings = serde_json::from_value(json!({"model":model})).unwrap();
+        assert!(settings.valid());
+        for field in ["reviewModel", "selfLearningModel"] {
+            let mut request = json!({});
+            request[field] = json!({"model":model});
+            let settings: DefinitionSettings = serde_json::from_value(request).unwrap();
+            assert!(!settings.valid());
+        }
+        let mut cloud = model;
+        cloud["source"] = json!("cloud");
+        cloud["cloud_model"] =
+            json!({"name":"fixture","type":"public","namespace":"default","resource_user_id":0});
+        let settings: DefinitionSettings = serde_json::from_value(json!({"model":cloud})).unwrap();
+        assert!(!settings.valid());
+    }
+    let learning = json!({"model":{
+        "runtime":"claude_code","provider":"cloud","model_id":"learning","source":"cloud",
+        "cloud_model":{"name":"learning","type":"public","namespace":"default","resource_user_id":0}
+    }});
+    let settings: DefinitionSettings =
+        serde_json::from_value(json!({"selfLearningModel":learning})).unwrap();
+    assert!(settings.valid());
+    let settings: DefinitionSettings =
+        serde_json::from_value(json!({"reviewModel":learning})).unwrap();
+    assert!(!settings.valid());
 }
 
 #[test]

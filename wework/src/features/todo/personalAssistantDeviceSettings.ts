@@ -1,5 +1,8 @@
 import { ApiError } from '@/api/http'
 import {
+  assistantNativeModel,
+  type PersonalAssistantDefinitionInput,
+  type PersonalAssistantDefinition,
   assistantDefinitionInput,
   assistantPortableSettings,
   type PersonalAssistantAccount,
@@ -120,7 +123,10 @@ export function resolveAssistantExecutionDevice(
 function applyPortableSettings<T extends StandInIdentity | StandInRole>(
   assistant: T,
   settings: PersonalAssistantDefinitionSettings | undefined,
-  primary = false
+  {
+    primary = false,
+    nativeModel,
+  }: { primary?: boolean; nativeModel?: StandInIdentity['model'] } = {}
 ): T {
   if (!settings) return assistant
   return {
@@ -129,7 +135,7 @@ function applyPortableSettings<T extends StandInIdentity | StandInRole>(
     preferences: settings.preferences ?? (primary ? '' : undefined),
     goalMode: settings.goalMode,
     selfLearningEnabled: settings.selfLearningEnabled,
-    model: settings.model,
+    model: settings.model === undefined ? nativeModel : settings.model,
     modelOptions: settings.modelOptions,
     reviewModel: settings.reviewModel,
     selfLearningModel: settings.selfLearningModel,
@@ -150,6 +156,9 @@ function applyDefinitionInputs(
 ): PersonalStandInSettings {
   const primary = definitions.get('@primary')
   const retired = new Set(account.retiredRoleIds)
+  const accountDefinitions = new Map(
+    account.definitions.map(definition => [definition.roleId, definition])
+  )
   const roles = new Map(
     settings.roles
       .filter(
@@ -165,30 +174,50 @@ function applyDefinitionInputs(
   for (const [id, definition] of definitions) {
     if (id === '@primary' || (roleDirectory && !roles.has(id))) continue
     const existing = roles.get(id) ?? newStandInRole(settings.executionDeviceId, id)
+    const executionDeviceId = resolveAssistantExecutionDevice(
+      definition.executionDeviceId,
+      primary?.executionDeviceId,
+      bindingDevice ?? settings.executionDeviceId,
+      isKnownDevice
+    )
+    const model =
+      definition.executionDeviceId === executionDeviceId &&
+      existing.model === undefined &&
+      !existing.teamRef
+        ? accountNativeModel(accountDefinitions.get(id))
+        : undefined
     roles.set(
       id,
       applyPortableSettings(
         {
           ...existing,
-          executionDeviceId: resolveAssistantExecutionDevice(
-            definition.executionDeviceId,
-            primary?.executionDeviceId,
-            bindingDevice ?? settings.executionDeviceId,
-            isKnownDevice
-          ),
+          executionDeviceId,
+          ...(model ? { model } : {}),
           name: definition.name || existing.name,
           prompt: definition.prompt,
           taskPermissions: definition.taskPermissions,
         },
-        definition.settings
+        definition.settings,
+        { nativeModel: model }
       )
     )
   }
+  const primaryModel =
+    primary?.executionDeviceId === settings.executionDeviceId &&
+    settings.primary?.model === undefined &&
+    !settings.primary?.teamRef
+      ? accountNativeModel(accountDefinitions.get('@primary'))
+      : undefined
   return {
     ...settings,
     cloudDefinitionRevision: account.revision,
     primary:
-      primary && (settings.primary || primary.prompt || primary.taskPermissions || primary.settings)
+      primary &&
+      (settings.primary ||
+        primary.prompt ||
+        primary.taskPermissions ||
+        primary.settings ||
+        primaryModel)
         ? applyPortableSettings(
             {
               enabled: true,
@@ -196,13 +225,14 @@ function applyDefinitionInputs(
               ...settings.primary,
               prompt: primary.prompt,
               taskPermissions: primary.taskPermissions,
+              ...(primaryModel ? { model: primaryModel } : {}),
               ...(primary.settings?.collaborationPolicy &&
                 !settings.primary?.collaboration && {
                   collaboration: newStandInPrimaryRole(settings.executionDeviceId).collaboration,
                 }),
             },
             primary.settings,
-            true
+            { primary: true, nativeModel: primaryModel }
           )
         : settings.primary && { ...settings.primary, taskPermissions: undefined },
     roles: [...roles.values()],
@@ -233,8 +263,16 @@ function projectProposalDefinitions(
 ) {
   const definitions = definitionInputs(account)
   const primary = definitions.get('@primary')
-  if (primary && next.primary && before.primary?.prompt !== next.primary.prompt)
-    primary.prompt = next.primary.prompt
+  const accountDefinitions = new Map(account.definitions.map(row => [row.roleId, row]))
+  if (primary && next.primary) {
+    if (before.primary?.prompt !== next.primary.prompt) primary.prompt = next.primary.prompt
+    if (
+      primary.executionDeviceId === next.executionDeviceId &&
+      !dequal(before.primary?.model, next.primary.model)
+    ) {
+      updateNativeModel(primary, next.primary, accountDefinitions.get('@primary'))
+    }
+  }
   const previous = new Map(before.roles.map(role => [role.id, role]))
   const retired = new Set(account.retiredRoleIds)
   for (const role of next.roles) {
@@ -242,22 +280,31 @@ function projectProposalDefinitions(
     previous.delete(role.id)
     const existing = definitions.get(role.id)
     if ((old && !existing) || (!old && existing)) continue
-    if (retired.has(role.id) || (old?.name === role.name && old.prompt === role.prompt)) continue
-    definitions.set(role.id, {
+    const modelChanged = !dequal(old?.model, role.model)
+    if (
+      retired.has(role.id) ||
+      (old?.name === role.name && old.prompt === role.prompt && !modelChanged)
+    )
+      continue
+    const input: PersonalAssistantDefinitionInput = {
       roleId: role.id,
       name: existing && old?.name === role.name ? existing.name : role.name,
       prompt: existing && old?.prompt === role.prompt ? existing.prompt : role.prompt,
       executionDeviceId: existing?.executionDeviceId ?? role.executionDeviceId,
       taskPermissions: existing?.taskPermissions,
       settings: existing?.settings,
-    })
+    }
+    if (modelChanged && input.executionDeviceId === role.executionDeviceId) {
+      updateNativeModel(input, role, accountDefinitions.get(role.id))
+    }
+    definitions.set(role.id, input)
   }
   for (const id of previous.keys()) definitions.delete(id)
   return definitions
 }
 
 function definitionInputs(account: PersonalAssistantAccount) {
-  return new Map(
+  return new Map<string, PersonalAssistantDefinitionInput>(
     account.definitions.map(definition => [
       definition.roleId,
       {
@@ -294,6 +341,51 @@ function cloudDefinitionUpdates(
   }))
 }
 
+function accountNativeModel(definition: PersonalAssistantDefinition | undefined) {
+  const policy = definition?.bot.spec?.model_policy
+  return policy?.mode === 'fixed' ? assistantNativeModel(policy.model) : undefined
+}
+
+function updateNativeModel(
+  input: PersonalAssistantDefinitionInput,
+  identity: Pick<StandInIdentity, 'model' | 'teamRef'>,
+  previous: PersonalAssistantDefinition | undefined
+) {
+  if (identity.teamRef) return
+  const existing = accountNativeModel(previous)
+  const previousDevice = previous?.bot.spec?.execution_policy?.environment_id
+  if (!input.executionDeviceId) return
+  const model = assistantNativeModel(identity.model)
+  if (model && (previousDevice !== input.executionDeviceId || !dequal(model, existing))) {
+    input.model = model
+  } else if (
+    previousDevice === input.executionDeviceId &&
+    existing &&
+    identity.model !== undefined &&
+    !model
+  ) {
+    input.model = null
+  }
+}
+
+function matchesNativeModels(
+  account: PersonalAssistantAccount,
+  wanted: ReturnType<typeof definitionInputs>
+) {
+  const definitions = new Map(
+    account.definitions.map(definition => [definition.roleId, definition])
+  )
+  for (const { roleId, model } of wanted.values()) {
+    if (
+      model !== undefined &&
+      !dequal(accountNativeModel(definitions.get(roleId)), model ?? undefined)
+    ) {
+      return false
+    }
+  }
+  return true
+}
+
 function matchesDefinitions(
   account: PersonalAssistantAccount,
   wanted: ReturnType<typeof definitionInputs>
@@ -301,6 +393,7 @@ function matchesDefinitions(
   const current = definitionInputs(account)
   return (
     wanted.size === current.size &&
+    matchesNativeModels(account, wanted) &&
     [...wanted.values()].every(
       ({ roleId, name, prompt, executionDeviceId, taskPermissions, settings }) => {
         const definition = current.get(roleId)
@@ -319,6 +412,7 @@ function matchesDefinitions(
 function updateDefinitionInputs(
   account: PersonalAssistantAccount,
   settings: PersonalStandInSettings,
+  saved: PersonalStandInSettings,
   change: Parameters<StandInExecutorApi['personalSave']>[4]
 ) {
   const definitions = definitionInputs(account)
@@ -326,12 +420,30 @@ function updateDefinitionInputs(
     const primary = definitions.get('@primary')
     if (primary && settings.primary) {
       primary.prompt = settings.primary.prompt
+      const identity = saved.primary
+      if (
+        identity &&
+        (primary.executionDeviceId === saved.executionDeviceId ||
+          (!primary.executionDeviceId && !identity.teamRef && assistantNativeModel(identity.model)))
+      ) {
+        primary.executionDeviceId = saved.executionDeviceId
+        updateNativeModel(
+          primary,
+          identity,
+          account.definitions.find(row => row.roleId === '@primary')
+        )
+      }
       if (change?.permissionEdit) {
         primary.taskPermissions = settings.primary.taskPermissions ?? {
           permissionMode: 'read-only',
         }
       }
-      if (change?.settingsChanged) primary.settings = assistantPortableSettings(settings.primary)
+      if (change?.settingsChanged)
+        primary.settings = assistantPortableSettings(
+          identity && primary.executionDeviceId === saved.executionDeviceId
+            ? { ...settings.primary, model: identity.model }
+            : settings.primary
+        )
     }
   } else if (change.kind === 'delete') {
     definitions.delete(change.roleId)
@@ -348,7 +460,7 @@ function updateDefinitionInputs(
         ((change.kind === 'create' || change.permissionEdit) &&
           !account.retiredRoleIds.includes(role.id)))
     ) {
-      definitions.set(role.id, {
+      const input: PersonalAssistantDefinitionInput = {
         roleId: role.id,
         name: role.name,
         prompt: role.prompt,
@@ -362,7 +474,22 @@ function updateDefinitionInputs(
           change.settingsChanged || change.kind === 'create'
             ? assistantPortableSettings(role)
             : definition?.settings,
-      })
+      }
+      const identity = saved.roles.find(row => row.id === role.id)
+      if (
+        !change.permissionEdit?.only &&
+        identity?.executionDeviceId === saved.executionDeviceId &&
+        input.executionDeviceId === saved.executionDeviceId
+      ) {
+        if (change.settingsChanged || change.kind === 'create')
+          input.settings = assistantPortableSettings({ ...role, model: identity.model })
+        updateNativeModel(
+          input,
+          identity,
+          account.definitions.find(row => row.roleId === role.id)
+        )
+      }
+      definitions.set(role.id, input)
     }
   }
   return definitions
@@ -401,6 +528,9 @@ export function personalAssistantDeviceSettings(
       )
       if (retireRoleId && !updated.retiredRoleIds.includes(retireRoleId))
         throw new Error('Cloud assistant retirement was not confirmed')
+      if (!matchesNativeModels(updated, definitions)) {
+        throw new Error('Cloud assistant response did not confirm the selected execution model')
+      }
       if (
         editedPermissionRoleId &&
         !dequal(
@@ -633,6 +763,7 @@ export function personalAssistantDeviceSettings(
                 ...device,
                 roles: [{ ...verified, taskPermissions: requested?.taskPermissions }],
               },
+              device,
               { ...definitionChange, settingsChanged: false }
             )
             return syncDefinitions(account, device, definitions, undefined, promotedRoleId)
@@ -709,7 +840,7 @@ export function personalAssistantDeviceSettings(
         const result = await syncDefinitions(
           account,
           saved,
-          updateDefinitionInputs(account, settings, definitionChange),
+          updateDefinitionInputs(account, settings, saved, definitionChange),
           definitionChange?.kind === 'delete' ? definitionChange.roleId : undefined,
           !definitionChange?.executionDeviceOnly &&
             (definitionChange?.permissionEdit || definitionChange?.kind === 'create')

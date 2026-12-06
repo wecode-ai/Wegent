@@ -312,24 +312,27 @@ export function ProjectItem({
         source: shortenSidebarHomePath(path),
       })
   )
-  const projectActiveTaskCount = useMemo(
-    () => allRuntimeTaskItems.filter(item => runningTaskKeys.has(lifecycleKeys.get(item)!)).length,
-    [allRuntimeTaskItems, lifecycleKeys, runningTaskKeys]
-  )
-  const projectWaitingTaskCount = useMemo(
-    () =>
-      allRuntimeTaskItems.filter(
-        item => waitingTaskKeys.has(lifecycleKeys.get(item)!) || isRuntimeTaskWaiting(item.task)
-      ).length,
-    [allRuntimeTaskItems, lifecycleKeys, waitingTaskKeys]
-  )
-  const projectUnreadTaskCount = useMemo(
-    () =>
-      allRuntimeTaskItems.filter(({ workspace, task }) =>
-        unreadTaskKeys.has(getRuntimeTaskReminderItemKey(workspace, task))
-      ).length,
-    [allRuntimeTaskItems, unreadTaskKeys]
-  )
+  const {
+    activeCount: projectActiveTaskCount,
+    waitingCount: projectWaitingTaskCount,
+    unreadCount: projectUnreadTaskCount,
+  } = useMemo(() => {
+    let activeCount = 0
+    let waitingCount = 0
+    let unreadCount = 0
+    for (const item of allRuntimeTaskItems) {
+      const lifecycleKey = lifecycleKeys.get(item)!
+      if (waitingTaskKeys.has(lifecycleKey) || isRuntimeTaskWaiting(item.task)) {
+        waitingCount += 1
+      } else if (runningTaskKeys.has(lifecycleKey)) {
+        activeCount += 1
+      }
+      if (unreadTaskKeys.has(getRuntimeTaskReminderItemKey(item.workspace, item.task))) {
+        unreadCount += 1
+      }
+    }
+    return { activeCount, waitingCount, unreadCount }
+  }, [allRuntimeTaskItems, lifecycleKeys, runningTaskKeys, waitingTaskKeys, unreadTaskKeys])
   const projectRunningLabel = t('workbench.project_has_running_tasks')
   const toggleProjectPinned = async () => {
     const projectKey = projectSidebarStateKey

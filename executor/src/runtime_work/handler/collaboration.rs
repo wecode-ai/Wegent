@@ -18,7 +18,9 @@ use manager::{
     fresh_cloud_manager_task_started,
 };
 
-const CLOUD_COLLABORATION_ROUND_KEY: &str = "cloudCollaborationRound";
+use crate::runtime_work::store::collaboration_rounds::KEY as CLOUD_COLLABORATION_ROUND_KEY;
+
+const CLOUD_COLLABORATION_RESUME_PAGE_SIZE: usize = 32;
 const TERMINAL_EXECUTION_STATUSES: &[&str] = &["completed", "failed", "cancelled"];
 const CLOUD_COLLABORATION_POLL_INTERVAL: Duration = Duration::from_secs(2);
 const CLOUD_COLLABORATION_LAUNCH_RETRY_INTERVAL: Duration = Duration::from_secs(1);
@@ -66,46 +68,73 @@ impl RuntimeWorkRpcHandler {
     }
 
     pub(super) fn resume_cloud_collaboration_rounds(&self) {
-        for link in self.local_task_links(false) {
-            if link
-                .runtime_handle
-                .get(CLOUD_COLLABORATION_ROUND_KEY)
-                .is_some_and(|round| round.get("report_error").is_some())
-            {
-                continue;
-            }
-            let Some(command) = link
-                .runtime_handle
-                .get(CLOUD_COLLABORATION_ROUND_KEY)
-                .cloned()
-                .and_then(|value| {
-                    serde_json::from_value::<CloudCollaborationRoundCommand>(value).ok()
-                })
-            else {
-                continue;
-            };
-            let handler = self.clone();
-            if let Ok(runtime) = tokio::runtime::Handle::try_current() {
-                runtime.spawn(async move {
-                    handler.monitor_cloud_collaboration_round(command).await;
-                });
-            }
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        let Ok(guard) = self
+            .task_send_gate("cloud-collaboration-round-recovery")
+            .try_lock_owned()
+        else {
+            return;
+        };
+        // Take the first page at reconnect, before later dispatcher events can add work.
+        let Some(mut rounds) = self.collaboration_recovery_page("") else {
+            return;
+        };
+        if rounds.is_empty() {
+            return;
         }
+        let handler = self.clone();
+        runtime.spawn(async move {
+            let _guard = guard;
+            loop {
+                let after = rounds.last().expect("nonempty recovery page").0.clone();
+                let exhausted = rounds.len() < CLOUD_COLLABORATION_RESUME_PAGE_SIZE;
+                for (task_id, round) in rounds {
+                    let command = serde_json::from_value::<CloudCollaborationRoundCommand>(round);
+                    if let Ok(command) = command {
+                        if command.manager_runtime_task_id == task_id {
+                            let handler = handler.clone();
+                            tokio::spawn(async move {
+                                handler.monitor_cloud_collaboration_round(command).await;
+                            });
+                        }
+                    }
+                }
+                if exhausted {
+                    return;
+                }
+                tokio::task::yield_now().await;
+                let Some(next_page) = handler.collaboration_recovery_page(&after) else {
+                    return;
+                };
+                if next_page.is_empty() {
+                    return;
+                }
+                rounds = next_page;
+            }
+        });
+    }
+
+    fn collaboration_recovery_page(&self, after: &str) -> Option<Vec<(String, Value)>> {
+        self.store
+            .pending_collaboration_rounds(after, CLOUD_COLLABORATION_RESUME_PAGE_SIZE)
+            .inspect_err(|error| {
+                log_executor_event(
+                    "cloud collaboration round recovery failed",
+                    &[("error", error.to_string())],
+                );
+            })
+            .ok()
     }
 
     fn persist_cloud_collaboration_round(
         &self,
         command: &CloudCollaborationRoundCommand,
     ) -> Result<(), String> {
-        if self
-            .local_task_link(&command.manager_runtime_task_id)
-            .is_none()
-        {
-            return Err("Collaboration manager Runtime task was not found".to_owned());
-        }
         let encoded = serde_json::to_value(command).map_err(|error| error.to_string())?;
         self.store
-            .update_task(&command.manager_runtime_task_id, |link| {
+            .try_update_task(&command.manager_runtime_task_id, |link| {
                 if !link.runtime_handle.is_object() {
                     link.runtime_handle = json!({});
                 }
@@ -113,7 +142,9 @@ impl RuntimeWorkRpcHandler {
                     .as_object_mut()
                     .expect("Runtime handle was normalized")
                     .insert(CLOUD_COLLABORATION_ROUND_KEY.to_owned(), encoded);
-            });
+            })
+            .map_err(|error| error.to_string())?
+            .ok_or_else(|| "Collaboration manager Runtime task was not found".to_owned())?;
         Ok(())
     }
 
@@ -133,6 +164,20 @@ impl RuntimeWorkRpcHandler {
     }
 
     async fn monitor_cloud_collaboration_round(&self, command: CloudCollaborationRoundCommand) {
+        let still_pending = self
+            .store
+            .is_pending_collaboration_round(&command.manager_runtime_task_id, &command.round_id);
+        match still_pending {
+            Ok(true) => {}
+            Ok(false) => return,
+            Err(error) => {
+                log_executor_event(
+                    "cloud collaboration round readiness unavailable",
+                    &[("error", error.to_string())],
+                );
+                return;
+            }
+        }
         let key = format!("{}:{}", command.manager_runtime_task_id, command.round_id);
         {
             let mut active = self

@@ -2,6 +2,23 @@
 use super::*;
 use sha2::{Digest, Sha256};
 
+const ASSIGNMENT_RECEIPT_BATCH: usize = 32;
+const BACKEND: &str = "json_extract(metadata,'$.backendUrl')";
+const OWNER: &str = "json_extract(metadata,'$.userId')";
+const DUE: &str = "COALESCE(julianday(json_extract(metadata,'$.nextAttemptAt')),0)";
+const RECEIPT: &str = "resource_type='assignment_receipt' AND json_valid(metadata)";
+
+pub(super) fn ensure_assignment_receipt_indexes(
+    connection: &Connection,
+) -> Result<(), rusqlite::Error> {
+    connection.execute_batch(&format!(
+        "CREATE INDEX IF NOT EXISTS ix_assignment_receipts_due
+        ON loop_items({BACKEND},{OWNER},{DUE},id) WHERE {RECEIPT};
+        CREATE INDEX IF NOT EXISTS ix_assignment_receipts_expiry
+        ON loop_items(created_at,id) WHERE resource_type='assignment_receipt';"
+    ))
+}
+
 impl LocalTaskStore {
     pub fn queue_assignment_receipt(&self, receipt: &Value) -> Result<(), TaskRuntimeError> {
         let identity = json!([
@@ -23,12 +40,40 @@ impl LocalTaskStore {
         Ok(())
     }
 
+    pub fn due_assignment_receipts(
+        &self,
+        backend: &str,
+        owner: i64,
+        at: &str,
+        cutoff: &str,
+    ) -> Result<Vec<(String, Value)>, TaskRuntimeError> {
+        self.read_assignment_receipts(
+            &format!(
+                "SELECT id,metadata FROM (
+                    SELECT id,metadata,created_at FROM loop_items WHERE {RECEIPT}
+                      AND {BACKEND}=?1 AND {OWNER}=?2 AND {DUE} <= julianday(?3)
+                    ORDER BY {DUE},id LIMIT {ASSIGNMENT_RECEIPT_BATCH}
+                ) WHERE created_at >= ?4"
+            ),
+            params![backend, owner, at, cutoff],
+        )
+    }
+
     pub fn pending_assignment_receipts(&self) -> Result<Vec<(String, Value)>, TaskRuntimeError> {
-        let connection = self.connection()?;
-        let mut statement = connection.prepare_cached(
+        self.read_assignment_receipts(
             "SELECT id,metadata FROM loop_items WHERE resource_type='assignment_receipt'",
-        )?;
-        let rows = statement.query_map([], |row| {
+            [],
+        )
+    }
+
+    fn read_assignment_receipts(
+        &self,
+        sql: &str,
+        parameters: impl rusqlite::Params,
+    ) -> Result<Vec<(String, Value)>, TaskRuntimeError> {
+        let connection = self.connection()?;
+        let mut statement = connection.prepare_cached(sql)?;
+        let rows = statement.query_map(parameters, |row| {
             Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
         })?;
         rows.map(|row| {
@@ -74,8 +119,11 @@ impl LocalTaskStore {
             return Ok(0);
         }
         Ok(connection.execute(
-            "DELETE FROM loop_items WHERE resource_type='assignment_receipt' AND created_at < ?1",
-            [before],
+            "DELETE FROM loop_items WHERE id IN (
+                SELECT id FROM loop_items WHERE resource_type='assignment_receipt' AND created_at < ?1
+                ORDER BY created_at,id LIMIT ?2
+            )",
+            params![before, ASSIGNMENT_RECEIPT_BATCH],
         )?)
     }
 
@@ -534,6 +582,57 @@ mod tests {
             .assignment_receipts(&project.id, &issue.id)
             .unwrap()
             .is_empty());
+    }
+
+    #[test]
+    fn assignment_receipt_due_page_filters_backend_owner_and_backoff() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("tasks.sqlite");
+        let open = || LocalTaskStore::open(&path).unwrap();
+        let store = open();
+        for n in 0..70 {
+            store
+                .queue_assignment_receipt(
+                    &json!({"backendUrl":"backend","userId":7,"assignmentId":n}),
+                )
+                .unwrap();
+            store
+                .queue_assignment_receipt(
+                    &json!({"backendUrl":"other","userId":7,"assignmentId":n}),
+                )
+                .unwrap();
+            store
+                .queue_assignment_receipt(
+                    &json!({"backendUrl":"backend","userId":8,"assignmentId":n}),
+                )
+                .unwrap();
+        }
+        let at = now();
+        let cutoff = (Utc::now() - chrono::Duration::days(30)).to_rfc3339();
+        let due = store
+            .due_assignment_receipts("backend", 7, &at, &cutoff)
+            .unwrap();
+        assert_eq!(due.len(), ASSIGNMENT_RECEIPT_BATCH);
+        assert!(due
+            .iter()
+            .all(|(_, row)| row["backendUrl"] == "backend" && row["userId"] == 7));
+        for (id, _) in &due {
+            store
+                .defer_assignment_receipt(
+                    id,
+                    1,
+                    &(Utc::now() + chrono::Duration::hours(1)).to_rfc3339(),
+                )
+                .unwrap();
+        }
+        drop(store);
+        let next = open()
+            .due_assignment_receipts("backend", 7, &at, &cutoff)
+            .unwrap();
+        assert_eq!(next.len(), ASSIGNMENT_RECEIPT_BATCH);
+        assert!(next
+            .iter()
+            .all(|(id, _)| due.iter().all(|(previous, _)| previous != id)));
     }
 
     #[test]

@@ -3,31 +3,53 @@ import { getStandInErrorMessage, reportStandInError } from '@/lib/stand-in-error
 import { useMemo, useSyncExternalStore } from 'react'
 import { subscribeIdleResource } from '@wegent/chat-core/async-resource'
 import { getCloudModelUpstreamApiFormat } from '@wegent/chat-core/model-execution'
+import {
+  findModelForSelection,
+  restoreProviderModelAlias,
+} from '@wegent/chat-core/runtime-model-selection'
 import { useDOMEvent } from '@wegent/collaboration/dom-events'
 import {
+  conversationRunnerModels,
   runnerModelCatalog,
   runnerModelKey,
+  type RunnerModel,
   type RunnerModelCatalogEntry,
   type RunnerModelIdentity,
   type WorkspaceStandInSettings,
 } from '@wegent/collaboration'
 import type { WorkbenchServices } from '@/features/workbench/workbenchServices'
 import { LOCAL_MODEL_SETTINGS_CHANGED_EVENT } from '@/features/model-settings/localModelSettings'
-import type { UnifiedModel } from '@/types/api'
-import { isSameModelSelection } from '@wegent/collaboration/controls/model-ui'
+import type { ModelOptions, UnifiedModel } from '@/types/api'
+import { modelSelectionKey } from '@wegent/collaboration/controls/model-ui'
+import { modelSelectionIdentityOptions } from '@wegent/collaboration/controls/runtimeModelSelection'
 
 type CatalogSource = 'native' | 'cloud'
 interface SourceState {
-  entries: RunnerModelCatalogEntry[]
+  nativeModels?: RunnerModel[]
   valid: boolean
   pending: boolean
   error: string | null
+  runtimes?: Set<RunnerModelIdentity['runtime']>
+  cloudModels?: UnifiedModel[]
 }
 interface CatalogResult {
-  entries: RunnerModelCatalogEntry[]
+  nativeModels?: RunnerModel[]
   error?: unknown
+  runtimes?: Set<RunnerModelIdentity['runtime']>
+  cloudModels?: UnifiedModel[]
 }
-const emptySource = (): SourceState => ({ entries: [], valid: false, pending: false, error: null })
+const emptySource = (): SourceState => ({ valid: false, pending: false, error: null })
+
+function standInDisplayModel(models: UnifiedModel[], model: UnifiedModel) {
+  if (model.runtime?.family !== 'acp') return model
+  return (
+    findModelForSelection(models, {
+      modelName: model.name,
+      modelType: model.type,
+      options: modelSelectionIdentityOptions(model),
+    }) ?? model
+  )
+}
 
 const cloudSourcePriority = { user: 0, group: 1, public: 2, runtime: 3 }
 const cloudProtocolPriority = {
@@ -64,27 +86,31 @@ function isAuthorizationFailure(error: unknown): boolean {
 
 function publishedSource(previous: SourceState, result: CatalogResult): SourceState {
   const baseline = isAuthorizationFailure(result.error) ? emptySource() : previous
-  const retained = result.error && baseline.valid ? baseline.entries : []
+  const nativeModels = result.error && baseline.valid ? baseline.nativeModels : undefined
   return {
-    entries: result.error
-      ? [
-          ...new Map(
-            [...retained, ...result.entries].map(entry => [runnerModelKey(entry.identity), entry])
-          ).values(),
-        ]
-      : result.entries,
-    valid: !result.error || baseline.valid || result.entries.length > 0,
+    nativeModels:
+      nativeModels && result.nativeModels?.length
+        ? [
+            ...new Map(
+              [...nativeModels, ...result.nativeModels].map(model => [runnerModelKey(model), model])
+            ).values(),
+          ]
+        : (nativeModels ?? result.nativeModels),
+    valid: !result.error || baseline.valid || Boolean(result.nativeModels?.length),
     pending: false,
+    runtimes: result.runtimes ?? baseline.runtimes,
+    cloudModels: result.cloudModels ?? baseline.cloudModels,
     error: result.error ? getStandInErrorMessage(result.error) : null,
   }
 }
 
-/** A device/runtime catalog owns its independent source revisions and subscriptions. */
+/** A device catalog owns its independent native and cloud source revisions. */
 function createStandInModelCatalog(
   services: WorkbenchServices | undefined,
   deviceId: string | undefined,
-  runtime: RunnerModelIdentity['runtime']
+  loadCodexInitially: boolean
 ) {
+  let includeCodex = loadCodexInitially
   let snapshot = { native: emptySource(), cloud: emptySource() }
   const listeners = new Set<() => void>()
   const revisions = { native: 0, cloud: 0 }
@@ -110,48 +136,51 @@ function createStandInModelCatalog(
         Object.assign(new Error('Model catalog timed out'), { code: 'model_catalog_timeout' })
       )
     } catch (error) {
-      result = { entries: [], error }
+      result = { error }
     }
     if (listeners.size && revision === revisions[source]) {
       if (result.error) reportStandInError(`load_${source}_model_catalog`, result.error, deviceId)
       publish(source, publishedSource(snapshot[source], result))
     }
   }
-  const load = (invalidateNative = false, forceRefresh = false) => {
+  const loadNative = (invalidate = false) => {
     if (!listeners.size || !services?.standInApi || !deviceId) return
     void loadSource(
       'native',
       async () => {
-        const response = await services.standInApi!.catalog(deviceId)
-        const prefix = runtime === 'claude_code' ? 'claude_' : 'codex_'
-        const code = response.errors?.find(error => error.startsWith(prefix))
+        const response = await services.standInApi!.catalog(deviceId, { includeCodex })
+        const runtimes = new Set(response.runtimes ?? response.models.map(model => model.runtime))
+        const code = !runtimes.size ? response.errors?.[0] : undefined
         return {
-          entries: runnerModelCatalog(response.models, [], runtime),
+          nativeModels: response.models,
+          runtimes,
           error: code ? { code } : undefined,
         }
       },
-      invalidateNative
+      invalidate
     )
-    loadCloud(forceRefresh)
   }
   const loadCloud = (forceRefresh = false) => {
     if (!services || !listeners.size) return
+    if (forceRefresh) services.modelApi.refresh?.({ scope: 'cloud' })
     void loadSource('cloud', async () => ({
-      entries: runnerModelCatalog(
-        [],
-        (await services.modelApi.listModels(forceRefresh ? { forceRefresh: true } : undefined))
-          .data,
-        runtime
-      ),
+      cloudModels: (await services.modelApi.listModels({ cloudOnly: true, forceRefresh })).data,
     }))
   }
   return {
     getSnapshot: () => snapshot,
-    invalidateNative: () => load(true),
+    invalidateNative: () => loadNative(true),
+    refreshCloud: () => loadCloud(true),
     refresh() {
-      if (!listeners.size || !services?.standInApi || !deviceId) return
-      services.modelApi.refresh?.()
-      load(false, true)
+      loadNative()
+      loadCloud(true)
+    },
+    openPicker(revalidateCloud: boolean) {
+      includeCodex = true
+      loadNative()
+      if (snapshot.cloud.pending) return
+      if (revalidateCloud || snapshot.cloud.error) loadCloud(true)
+      else if (!snapshot.cloud.valid) loadCloud()
     },
     subscribe(listener: () => void) {
       listeners.add(listener)
@@ -159,7 +188,9 @@ function createStandInModelCatalog(
         unsubscribe = services.modelApi.subscribe?.(() => loadCloud())
         const initialRevision = revisions.native
         queueMicrotask(() => {
-          if (listeners.size && revisions.native === initialRevision) load()
+          if (!listeners.size) return
+          if (revisions.native === initialRevision) loadNative()
+          if (!snapshot.cloud.pending && !snapshot.cloud.valid) loadCloud()
         })
       }
       return () => {
@@ -184,13 +215,13 @@ function createStandInModelCatalog(
 export function useStandInModels(
   services: WorkbenchServices | undefined,
   draft: WorkspaceStandInSettings,
-  runtime: RunnerModelIdentity['runtime'] = draft.model?.runtime ?? 'codex',
   active = true
 ) {
   const deviceId = draft.executionDeviceId
+  const loadCodexInitially = !draft.model || draft.model.runtime === 'codex'
   const store = useMemo(
-    () => createStandInModelCatalog(services, deviceId, runtime),
-    [services, deviceId, runtime]
+    () => createStandInModelCatalog(services, deviceId, loadCodexInitially),
+    [services, deviceId, loadCodexInitially]
   )
   const catalog = useSyncExternalStore(
     active ? store.subscribe : subscribeIdleResource,
@@ -204,55 +235,103 @@ export function useStandInModels(
     if (active) store.refresh()
   }
   const readyCatalog = services?.standInApi && deviceId ? catalog : null
-  const entries = useMemo(
-    () => [
-      ...(active && readyCatalog?.native.valid ? readyCatalog.native.entries : []),
-      ...(active && readyCatalog?.cloud.valid ? readyCatalog.cloud.entries : []),
-    ],
-    [active, readyCatalog]
+  const preferredRuntime = draft.model?.runtime
+  const runtimes = readyCatalog?.native.runtimes
+  const cloudRuntime =
+    (preferredRuntime === 'codex' || preferredRuntime === 'claude_code') &&
+    (!runtimes || runtimes.has(preferredRuntime))
+      ? preferredRuntime
+      : runtimes?.has('codex')
+        ? 'codex'
+        : runtimes?.has('claude_code')
+          ? 'claude_code'
+          : undefined
+  const reportedModels = readyCatalog?.native.nativeModels
+  const nativeCatalog = useMemo(
+    () => ({
+      entries: reportedModels ? runnerModelCatalog(reportedModels, []) : [],
+      models: reportedModels ? conversationRunnerModels(reportedModels) : [],
+    }),
+    [reportedModels]
   )
-  const cloud = readyCatalog?.cloud
+  const nativeValid = Boolean(readyCatalog?.native.valid)
+  const cloudValid = Boolean(readyCatalog?.cloud.valid)
+  const cloudModels = readyCatalog?.cloud.cloudModels
   const waitingForCloud =
-    active && runtime === 'codex' && !!readyCatalog && !cloud?.valid && !cloud?.error
-  const defaultIdentity = useMemo(() => {
-    if (waitingForCloud) return null
+    active && cloudRuntime === 'codex' && !!readyCatalog && !cloudValid && !readyCatalog.cloud.error
+  const { models, byIdentity, bySelection, defaultIdentity } = useMemo(() => {
+    const cloudEntries = cloudRuntime ? runnerModelCatalog([], cloudModels ?? [], cloudRuntime) : []
+    const byIdentity = new Map<string, RunnerModelCatalogEntry>()
+    const bySelection = new Map<string, RunnerModelCatalogEntry>()
+    let defaultIdentity: RunnerModelIdentity | null = null
+    let defaultCount = 0
+    const add = (entries: RunnerModelCatalogEntry[], valid: boolean) => {
+      for (const entry of entries) {
+        if (!active || !valid) continue
+        byIdentity.set(runnerModelKey(entry.identity), entry)
+        if (entry.identity.runtime !== 'acp') bySelection.set(modelSelectionKey(entry.model), entry)
+        const aliases = entry.model.config?.providerModelAliases
+        if (entry.identity.runtime === 'acp' && Array.isArray(aliases)) {
+          for (const nativeId of aliases) {
+            if (typeof nativeId !== 'string') continue
+            const identity = { ...entry.identity, model_id: nativeId }
+            const key = runnerModelKey(identity)
+            if (byIdentity.has(key)) continue
+            const model = restoreProviderModelAlias(entry.model, nativeId, nativeId)
+            const alias = { model, identity, isDefault: false }
+            byIdentity.set(key, alias)
+          }
+        }
+        if (entry.isDefault) {
+          defaultIdentity = entry.identity
+          defaultCount++
+        }
+      }
+    }
+    add(nativeCatalog.entries, nativeValid)
+    add(cloudEntries, cloudValid)
     const preferred =
-      active && runtime === 'codex' && cloud?.valid ? preferredCloudModel(cloud.entries) : null
-    const native = entries.filter(entry => entry.isDefault)
-    return preferred ?? (native.length === 1 ? native[0].identity : null)
-  }, [active, cloud, entries, runtime, waitingForCloud])
+      active && cloudValid && cloudRuntime === 'codex' ? preferredCloudModel(cloudEntries) : null
+    return {
+      models: [...nativeCatalog.models, ...cloudEntries.map(entry => entry.model)],
+      byIdentity,
+      bySelection,
+      defaultIdentity: waitingForCloud
+        ? null
+        : (preferred ?? (defaultCount === 1 ? defaultIdentity : null)),
+    }
+  }, [active, cloudModels, cloudRuntime, cloudValid, nativeCatalog, nativeValid, waitingForCloud])
   const identity = draft.model ?? defaultIdentity
-  const selectedEntry = useMemo(
-    () =>
-      identity
-        ? entries.find(entry => runnerModelKey(entry.identity) === runnerModelKey(identity))
-        : undefined,
-    [identity, entries]
-  )
-  const models = useMemo(
-    () =>
-      [...(readyCatalog?.native.entries ?? []), ...(readyCatalog?.cloud.entries ?? [])].map(
-        entry => entry.model
-      ),
-    [readyCatalog]
-  )
+  const selectedEntry = identity ? byIdentity.get(runnerModelKey(identity)) : undefined
   const selectedModel = useMemo(
     () =>
       identity
-        ? (selectedEntry?.model ?? {
-            name: identity.model_id,
-            type: 'runtime' as const,
-            displayName: identity.model_id,
-            modelId: identity.model_id,
-            runtime: { family: identity.runtime },
-          })
+        ? selectedEntry
+          ? standInDisplayModel(models, selectedEntry.model)
+          : {
+              name: identity.model_id,
+              type: 'runtime' as const,
+              displayName: identity.model_id,
+              modelId: identity.model_id,
+              runtime: { family: identity.runtime },
+            }
         : null,
-    [identity, selectedEntry]
+    [identity, models, selectedEntry]
   )
-  const resolve = (model: UnifiedModel | null) =>
-    model
-      ? (entries.find(entry => isSameModelSelection(entry.model, model))?.identity ?? null)
-      : null
+  const resolve = (model: UnifiedModel | null, options?: ModelOptions) => {
+    if (!model) return null
+    if (model.runtime?.family === 'acp') {
+      const { providerInstanceId, nativeModelId } = modelSelectionIdentityOptions(model, options)
+      if (!providerInstanceId || !nativeModelId) return null
+      const key = runnerModelKey({
+        runtime: 'acp',
+        provider: providerInstanceId,
+        model_id: nativeModelId,
+      })
+      return byIdentity.get(key)?.identity ?? null
+    }
+    return bySelection.get(modelSelectionKey(model))?.identity ?? null
+  }
   const isLoadingModel = (model: UnifiedModel | null) => {
     if (!active) return true
     if (!model && !draft.model && waitingForCloud) return true
@@ -266,10 +345,12 @@ export function useStandInModels(
           ? 'native'
           : 'cloud'
     const state = readyCatalog?.[source]
+    const native = readyCatalog?.native
+    const waitingForRunner = source === 'cloud' && native && !native.valid && !native.error
     return Boolean(
       services?.standInApi &&
       deviceId &&
-      (!state || state.pending || (!state.valid && !state.error))
+      (!state || state.pending || (!state.valid && !state.error) || waitingForRunner)
     )
   }
   const errors = {
@@ -278,6 +359,16 @@ export function useStandInModels(
   }
   return {
     refresh,
+    cloudCatalog: {
+      models: cloudValid ? cloudModels : undefined,
+      loading: Boolean(
+        readyCatalog && (!cloudValid || readyCatalog.cloud.pending) && !errors.cloud
+      ),
+      error: errors.cloud,
+      refresh: store.refreshCloud,
+    },
+    openPicker: (revalidateCloud = identity?.source === 'cloud') =>
+      store.openPicker(revalidateCloud),
     loading: isLoadingModel(selectedModel),
     isLoadingModel,
     models,
@@ -287,6 +378,10 @@ export function useStandInModels(
     error: [...new Set([errors.native, errors.cloud].filter(Boolean))].join('\n') || null,
     unavailable: Boolean(identity && readyCatalog && !selectedEntry),
     resolve,
+    displayModel: (model: UnifiedModel) =>
+      model.runtime?.family === 'acp'
+        ? standInDisplayModel(models, model)
+        : (bySelection.get(modelSelectionKey(model))?.model ?? model),
     getModelOptionId: (model: UnifiedModel) => {
       const identity = resolve(model)
       return identity ? runnerModelKey(identity) : model.name

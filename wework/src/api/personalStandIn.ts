@@ -1,4 +1,4 @@
-import type { WorkspaceStandInSettings } from '@wegent/collaboration'
+import type { RunnerModelIdentity, WorkspaceStandInSettings } from '@wegent/collaboration'
 import { dequal } from 'dequal'
 import type {
   RuntimeCommandApprovalMode,
@@ -92,7 +92,10 @@ export function primaryWithConnectionMode<T extends StandInIdentity>(
     : { ...next, dingTalkConnectionMode: 'confirmed' }
 }
 
+export type ProtectedOpenCodeModel = NonNullable<RunnerModelIdentity['cloud_model']>
+
 export interface StandInRole extends WorkspaceStandInSettings {
+  protectedOpenCodeModel?: ProtectedOpenCodeModel
   teamRef?: string | null
   id: string
   selfLearningEnabled?: boolean

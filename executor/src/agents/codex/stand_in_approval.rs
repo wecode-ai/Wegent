@@ -271,7 +271,7 @@ fn stand_in_tool_modes(
         ],
         _ => &[],
     };
-    let git: &[(&str, &str)] = if super::external_work::git_work(request) {
+    let git: &[(&str, &str)] = if crate::runtime_work::external_work_git_source(request) {
         &[
             ("prepare_git_workspace", "approve"),
             ("git_read", "approve"),

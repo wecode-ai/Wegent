@@ -167,6 +167,7 @@ pub struct SocketEmitters {
     project_chat_chunk: EventEmitter,
     /// `wework:loop_item:changed` in one Wework Runtime user room.
     loop_item_changed: EventEmitter,
+    project_transcript_changed: EventEmitter,
     /// `runtime:rpc` to one `/local-executor` session (inbound adapter call).
     runtime_rpc: EventEmitter,
     execute_command: EventEmitter,
@@ -235,6 +236,10 @@ impl SocketEmitters {
             )?,
             loop_item_changed: server
                 .emitter(crate::RUNTIME_NAMESPACE, crate::LOOP_ITEM_CHANGED_EVENT)?,
+            project_transcript_changed: server.emitter(
+                crate::RUNTIME_NAMESPACE,
+                crate::PROJECT_TRANSCRIPT_CHANGED_EVENT,
+            )?,
             runtime_rpc: server.emitter(EXECUTOR_NAMESPACE, "runtime:rpc")?,
             execute_command: server.emitter(EXECUTOR_NAMESPACE, "device:execute_command")?,
             start_terminal_session: server
@@ -561,6 +566,18 @@ impl SocketEmitters {
         self.loop_item_changed
             .clone()
             .to(format!("wework-runtime:user:{user_id}"))
+            .emit(data)
+            .await
+    }
+
+    pub async fn project_transcript_changed(
+        &self,
+        user_id: i64,
+        data: &Value,
+    ) -> Result<(), EmitterError> {
+        self.project_transcript_changed
+            .clone()
+            .to(crate::runtime_user_room(user_id))
             .emit(data)
             .await
     }

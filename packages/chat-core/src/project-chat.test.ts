@@ -151,6 +151,7 @@ describe('createProjectChatClient', () => {
       const resolved: ProjectChatMessage = {
         ...room,
         traceState,
+        metadata: { ...room.metadata, public_execution_reply: 'Only returned by the exact read' },
         runtimeAddress:
           traceState === 'available'
             ? { deviceId: 'owned-device', taskId: 'private-task' }
@@ -453,6 +454,28 @@ describe('createProjectChatClient', () => {
     expect(socket.emit).not.toHaveBeenCalled()
   })
 
+  it('routes transcript invalidations only to observers of the same project and issue', async () => {
+    const client = createProjectChatClient({
+      socketBaseUrl: 'https://cloud.example.com',
+      socketPath: '/socket.io',
+      getToken: () => 'token',
+    })
+    const scope = { projectId: 'project-1', itemId: 'issue-1' }
+    const onChange = vi.fn()
+    const stop = await client.subscribeRuntimeTranscriptChanges!(scope, onChange)
+    const handlers = socket.on.mock.calls.filter(
+      ([event]) => event === 'wework:project_chat:runtime_transcript_changed',
+    )
+    expect(handlers).toHaveLength(1)
+    const handler = handlers[0]![1]
+    handler({ ...scope, projectId: 'other-project' })
+    handler({ ...scope, itemId: 'other-issue' })
+    handler(scope)
+    stop()
+    handler(scope)
+    expect(onChange).toHaveBeenCalledExactlyOnceWith(scope)
+  })
+
   it('subscribes to loop-item invalidation events on the authenticated user socket', async () => {
     const debug = vi.spyOn(console, 'debug').mockImplementation(() => undefined)
     const onChange = vi.fn()
@@ -551,33 +574,52 @@ describe('createProjectChatClient', () => {
     )
   })
 
-  it('refreshes the newest message window after reconnecting', async () => {
-    const refreshed = {
+  it('uses the authorized reconnect page directly and still authorizes live projections', async () => {
+    const room = {
       ...message,
-      content: 'completed content',
-      status: 'completed' as const,
+      traceRef: 'source',
+      traceState: 'restricted' as const,
+      runtimeAddress: null,
+    }
+    const initial = {
+      ...room,
+      traceState: 'available' as const,
+      runtimeAddress: { deviceId: 'owned-device', taskId: 'native-task' },
+      content: 'private native content',
+      metadata: { runtime_event_sequence: '42' },
+      updatedAt: '2026-08-04T00:00:00Z',
+    }
+    const refreshed = {
+      ...room,
+      content: '',
+      metadata: { public_execution_reply: 'Published progress' },
+    }
+    const another = {
+      ...refreshed,
+      messageId: 'message-8',
+      sequenceNumber: 8,
+      traceRef: 'another-source',
+    }
+    const newer = {
+      ...another,
+      content: 'Newer authorized progress',
+      metadata: { public_execution_reply: 'Newer published progress' },
+      updatedAt: '2026-08-04T00:00:00Z',
     }
     socket.emit
       .mockImplementationOnce((_event, _payload, ack) =>
         ack({
           ok: true,
-          result: {
-            messages: [message],
-            latestSequence: 7,
-            currentUserId: '1',
-          },
+          result: { messages: [initial, newer], latestSequence: 8, currentUserId: '1' },
         }),
       )
       .mockImplementationOnce((event, payload, ack) => {
         expect(event).toBe('wework:project_chat:subscribe')
         expect(payload.afterSequence).toBe(0)
+        expect(payload.messageId).toBeUndefined()
         ack({
           ok: true,
-          result: {
-            messages: [refreshed],
-            latestSequence: 7,
-            currentUserId: '1',
-          },
+          result: { messages: [refreshed, another], latestSequence: 8, currentUserId: '1' },
         })
       })
     const onMessage = vi.fn()
@@ -587,13 +629,41 @@ describe('createProjectChatClient', () => {
       getToken: () => 'token',
     })
     await client.subscribe('project-1', undefined, 0, onMessage)
-    const connectHandler = socket.on.mock.calls.find(
-      ([event]) => event === 'connect',
-    )?.[1]
-
+    const connectHandler = socket.on.mock.calls.find(([event]) => event === 'connect')![1]
     connectHandler()
 
-    await vi.waitFor(() => expect(onMessage).toHaveBeenCalledWith(refreshed))
+    await vi.waitFor(() =>
+      expect(onMessage.mock.calls).toEqual([
+        [{
+          ...refreshed,
+          updatedAt: initial.updatedAt,
+          metadata: { ...refreshed.metadata, runtime_event_sequence: '42' },
+        }],
+        [newer],
+      ]),
+    )
+    expect(socket.emit).toHaveBeenCalledTimes(2)
+
+    const next = {
+      ...room,
+      metadata: { runtime_event_sequence: '43' },
+      updatedAt: '2026-08-05T00:00:00Z',
+    }
+    const verified = { ...next, metadata: { ...next.metadata, public_execution_reply: 'Verified live reply' } }
+    socket.emit.mockImplementationOnce((_event, payload, ack) => {
+      expect(payload.messageId).toBe(next.messageId)
+      expect(payload.limit).toBe(1)
+      ack({
+        ok: true,
+        result: { messages: [verified], latestSequence: 8, currentUserId: '1' },
+      })
+    })
+    const created = socket.on.mock.calls.find(
+      ([event]) => event === 'wework:project_chat:message:created',
+    )![1]
+    created(next)
+    await vi.waitFor(() => expect(onMessage).toHaveBeenLastCalledWith(verified))
+    expect(socket.emit).toHaveBeenCalledTimes(3)
   })
 
   it('keeps the server room while a newer overlapping subscription is active', async () => {

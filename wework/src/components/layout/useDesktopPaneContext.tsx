@@ -203,7 +203,26 @@ export function useDesktopPaneContext({
     )
     return {
       ...projectChat,
-      ...runtimeTaskModelControlOverrides(projectChat, currentRuntimeTask, selection),
+      ...runtimeTaskModelControlOverrides(
+        projectChat,
+        currentRuntimeTask,
+        selection,
+        runtimeTaskSummary?.runtime
+      ),
+      continueInNewConversation(model, options, source) {
+        const reference = createConversationMentionReference(
+          runtimeTaskSummary?.title ?? currentRuntimeTask.taskId,
+          currentRuntimeTask
+        )
+        const workspacePath = runtimeTaskSummary?.workspacePath ?? currentRuntimeTask.workspacePath
+        startNewChat({
+          initialInput: `${reference} ${source?.draft ?? ''}`,
+          ...(workspacePath
+            ? { workspace: { deviceId: currentRuntimeTask.deviceId, path: workspacePath } }
+            : { localDeviceId: currentRuntimeTask.deviceId }),
+          modelSelection: { model, options: options ?? {} },
+        })
+      },
       ...taskPermissions,
     }
   }, [
@@ -212,6 +231,7 @@ export function useDesktopPaneContext({
     paneSession.scopeKey,
     projectChat,
     runtimeTaskSummary,
+    startNewChat,
     taskPermissions,
   ])
   const currentProjectSpaceRuntimeTask = currentRuntimeTask
@@ -388,8 +408,9 @@ export function useDesktopPaneContext({
   const defaultEmbeddedBrowserLabel = currentRuntimeTask?.taskId
     ? `workspace-browser-${sanitizeEmbeddedBrowserLabelSegment(currentRuntimeTask.taskId)}`
     : `workspace-browser-${sanitizeEmbeddedBrowserLabelSegment(paneKey)}`
-  const currentRuntimeTaskSupportsSupervisor =
-    runtimeTaskSummary?.runtime?.toLowerCase() === 'codex'
+  const currentRuntimeTaskSupportsSupervisor = ['codex', 'claude_code', 'acp'].includes(
+    runtimeTaskSummary?.runtime?.toLowerCase() ?? ''
+  )
   const runtimeWorkApi = services?.runtimeWorkApi
   const projectWork = useWorkbenchProjectWorkControls({
     pane,

@@ -36,6 +36,7 @@ import {
 } from '@wegent/chat-core/runtime-composer-api'
 import type { InstalledPlugin } from '@wegent/chat-core/installed-plugin-types'
 import { codexRuntimeModels } from '@wegent/chat-core/runtime-model-catalog'
+import { conversationRunnerModels } from '@wegent/collaboration'
 import {
   buildLocalRuntimeExecutionRequest as buildRuntimeExecutionRequest,
   createRuntimeExecutionIdsFromSeed,
@@ -194,6 +195,11 @@ import {
 } from '@/desktop/localWorkspaceFiles'
 import { WEWORK_MIN_EXECUTOR_VERSION } from '@/lib/device-capabilities'
 import { normalizeModelOptionAliases } from '@/lib/model-ui'
+import {
+  isNativeSupervisorSelection,
+  supervisorModelNeedsCodex,
+  supportsSupervisorModelApi,
+} from '@/lib/supervisor-model-selection'
 import {
   logRuntimeTaskCreateStage,
   runtimeOriginDiagnostic,
@@ -982,11 +988,14 @@ function runtimeCollaborationMode(modelOptions?: Record<string, string>): string
   return modelOptions?.collaborationMode || modelOptions?.collaboration_mode || null
 }
 
-function localVisionSidecarConfig(config: LocalModelConfig): Record<string, unknown> | null {
+function localVisionSidecarConfig(
+  config: LocalModelConfig,
+  modelsById?: ReadonlyMap<string, LocalModelConfig>
+): Record<string, unknown> | null {
   if (!config.visionModelConfigId) return null
-  const visionModel = listLocalModelConfigs().find(
-    candidate => candidate.id === config.visionModelConfigId
-  )
+  const visionModel = modelsById
+    ? modelsById.get(config.visionModelConfigId)
+    : listLocalModelConfigs().find(candidate => candidate.id === config.visionModelConfigId)
   if (!visionModel?.enabled) {
     throw new Error('Vision proxy model is missing or disabled')
   }
@@ -1072,6 +1081,10 @@ function localRuntimeModelConfig(
   modelOptions?: Record<string, string>,
   cloudModelGateway?: CloudModelGateway
 ): Record<string, unknown> {
+  if (runtime === 'acp') {
+    const nativeModelId = modelOptions?.nativeModelId ?? modelName
+    return nativeModelId ? { model_id: nativeModelId } : {}
+  }
   if (modelOptions?.runnerModelProvider)
     return { model_id: modelName, model_provider: modelOptions.runnerModelProvider }
   const localModel = isCloudModelType(modelType) ? null : findLocalModelConfigByModelName(modelName)
@@ -1082,7 +1095,7 @@ function localRuntimeModelConfig(
     if (requireCodexCatalog && !localModel.catalogReady) {
       throw new Error('Local model requires a Codex restart')
     }
-    const visionSidecar = localVisionSidecarConfig(localModel)
+    const visionSidecar = runtime === 'text' ? null : localVisionSidecarConfig(localModel)
     return modelInterfaceRuntimeConfig(
       { ...localModel, requestUrl: localModelConfigRequestUrl(localModel) },
       visionSidecar,
@@ -1146,6 +1159,29 @@ async function applyRuntimeModelOptions(
     await resolveRuntimeModelProxy(modelConfig, resolveProxy),
     modelOptions
   )
+}
+
+function buildSupervisorRuntimeModelConfig(
+  selection: ModelSelectionConfig,
+  resolveProxy?: RuntimeProxyResolver
+): Promise<Record<string, unknown>> {
+  if (isNativeSupervisorSelection(selection)) {
+    throw new Error(i18n.t('workbench.supervisor_model_unavailable'))
+  }
+  const config = localRuntimeModelConfig(
+    'text',
+    false,
+    selection.modelName,
+    selection.modelType,
+    selection.options
+  )
+  if (
+    config.wework_model_kind === 'model-interface' &&
+    !supportsSupervisorModelApi(config.upstream_api_format)
+  ) {
+    throw new Error(i18n.t('workbench.supervisor_model_unavailable'))
+  }
+  return applyRuntimeModelOptions(config, selection.options, resolveProxy)
 }
 
 export async function materializeCodexTaskModelConfig(
@@ -1236,7 +1272,7 @@ async function buildLocalRuntimeExecutionRequest(
   const modelConfig = await applyRuntimeModelOptions(
     { ...baseModelConfig },
     input.modelOptions,
-    input.resolveProxy
+    input.runtime === 'acp' ? undefined : input.resolveProxy
   )
   return buildRuntimeExecutionRequest({
     ...input,
@@ -1481,6 +1517,27 @@ async function resolveLocalRuntimeTaskWorkspace(
   return { ...resolvedData, workspacePath }
 }
 
+function textGenerationRuntime(
+  modelId: string,
+  modelType: BuildLocalRuntimeExecutionRequestInput['modelType'],
+  modelOptions: Record<string, string>,
+  codexModelSelected = false
+): 'text' | 'codex' | undefined {
+  if (isCloudModelType(modelType)) return 'text'
+  if (modelOptions.providerInstanceId || modelOptions.runnerModelRuntime === 'claude_code') {
+    return undefined
+  }
+  if (findLocalModelConfigByModelName(modelId)) return 'text'
+  if (
+    codexModelSelected ||
+    modelOptions.codexProviderId ||
+    modelOptions.codex_model_provider ||
+    builtinCodexCatalogModel(modelId)
+  ) {
+    return 'codex'
+  }
+}
+
 async function createLocalRuntimeTaskPayload(
   data: RuntimeTaskCreateRequest,
   localDeviceId: string,
@@ -1524,24 +1581,29 @@ async function createLocalRuntimeTaskPayload(
   if (initialSupervisor?.modelSelection?.modelType === 'runtime') {
     payload.initialSupervisor = {
       ...initialSupervisor,
-      modelConfig: await applyRuntimeModelOptions(
-        localRuntimeModelConfig(
-          'codex',
-          requireLocalCodexCatalog,
-          initialSupervisor.modelSelection.modelName,
-          initialSupervisor.modelSelection.modelType,
-          initialSupervisor.modelSelection.options,
-          cloudModelGateway
-        ),
-        initialSupervisor.modelSelection.options,
+      modelConfig: await buildSupervisorRuntimeModelConfig(
+        initialSupervisor.modelSelection,
         resolveProxy
       ),
     }
   }
-  const friendlyTitleExecutionRequest = normalizedData.friendlyTitle
-    ? await buildLocalRuntimeExecutionRequest({
+  const friendlyTitle = normalizedData.friendlyTitle
+  const titleModelOptions = normalizeModelOptionAliases(friendlyTitle?.modelOptions)
+  const titleRuntime = friendlyTitle
+    ? textGenerationRuntime(
+        friendlyTitle.modelId,
+        friendlyTitle.modelType,
+        titleModelOptions,
+        normalizedData.runtime === 'codex' && friendlyTitle.modelType === 'runtime'
+      )
+    : undefined
+  let friendlyTitleExecutionRequest: Record<string, unknown> | null = null
+  if (friendlyTitle && titleRuntime) {
+    try {
+      friendlyTitleExecutionRequest = await buildLocalRuntimeExecutionRequest({
         taskId: `friendly-title-${normalizedData.taskId ?? turnSeed}-${createRuntimeTurnSeed()}`,
-        runtime: 'codex',
+        runtime: titleRuntime,
+        bot: titleRuntime === 'text' ? [] : undefined,
         title: 'Generate friendly task title',
         message: [
           '为下面的用户请求生成一个简洁、具体、适合作为任务标题的中文标题。',
@@ -1550,9 +1612,9 @@ async function createLocalRuntimeTaskPayload(
           `用户请求：${normalizedData.message}`,
         ].join('\n'),
         turnSeed: createRuntimeTurnSeed(),
-        modelId: normalizedData.friendlyTitle.modelId,
-        modelType: normalizedData.friendlyTitle.modelType,
-        modelOptions: normalizedData.friendlyTitle.modelOptions,
+        modelId: friendlyTitle.modelId,
+        modelType: friendlyTitle.modelType,
+        modelOptions: titleModelOptions,
         cloudModelGateway,
         resolveProxy,
         localDeviceId,
@@ -1562,10 +1624,13 @@ async function createLocalRuntimeTaskPayload(
         branch: runtimeWorkspace?.branch,
         newSession: true,
         ephemeral: true,
-        requireLocalCodexCatalog,
+        requireLocalCodexCatalog: titleRuntime === 'codex' && requireLocalCodexCatalog,
         user,
       })
-    : null
+    } catch {
+      console.warn('[Wework] Unable to prepare the optional title model')
+    }
+  }
 
   return {
     ...payload,
@@ -1586,7 +1651,7 @@ async function createLocalRuntimeTaskPayload(
       (materialized?.payload.executionRequest
         ? await resolveExecutionRequestProxy(
             materialized.payload.executionRequest as Record<string, unknown>,
-            resolveProxy
+            normalizedData.runtime === 'acp' ? undefined : resolveProxy
           )
         : null) ??
       (await buildLocalRuntimeExecutionRequest({
@@ -1677,10 +1742,7 @@ async function createLocalRuntimeSendPayload(
     taskId,
     ...(workspacePath ? { workspacePath } : {}),
   }
-  const runtime =
-    stringValue(normalizedAddress.runtime) ??
-    stringValue(recordValue(normalizedAddress.runtimeHandle).runtime) ??
-    'codex'
+  const runtime = runtimeForLocalAddress(normalizedAddress) ?? 'codex'
   const teamBinding = recordValue(recordValue(normalizedAddress.runtimeHandle).wegentTeam)
   const executionDeviceId =
     stringValue(recordValue(normalizedAddress.runtimeHandle).executionDeviceId) ?? undefined
@@ -1700,7 +1762,7 @@ async function createLocalRuntimeSendPayload(
               deviceId: localDeviceId,
               workspacePath: workspacePath ?? undefined,
               taskId,
-              runtime: runtime === 'claude_code' ? 'claude_code' : 'codex',
+              runtime: runtime === 'acp' || runtime === 'claude_code' ? runtime : 'codex',
               message: normalizedData.message,
               modelId: normalizedData.modelId,
               modelType: normalizedData.modelType,
@@ -1737,7 +1799,7 @@ async function createLocalRuntimeSendPayload(
       (materializedExecutionRequest
         ? await resolveExecutionRequestProxy(
             materializedExecutionRequest as Record<string, unknown>,
-            resolveProxy
+            runtime === 'acp' ? undefined : resolveProxy
           )
         : null) ??
       (await buildLocalRuntimeExecutionRequest({
@@ -1766,6 +1828,15 @@ async function createLocalRuntimeSendPayload(
         user,
       })),
   } as unknown as Record<string, unknown>
+}
+
+function runtimeForLocalAddress(address: RuntimeTaskAddress): string | null {
+  return stringValue(address.runtime) ?? stringValue(recordValue(address.runtimeHandle).runtime)
+}
+
+function usesCodexHistory(address: RuntimeTaskAddress): boolean {
+  const runtime = runtimeForLocalAddress(address)
+  return !runtime || runtime.toLowerCase() === 'codex'
 }
 
 function normalizeRuntimeWorkDeviceId(
@@ -2285,8 +2356,12 @@ export function createRuntimeWorkApiFromIpc(
     return archive
   }
   const prepareRuntimeModel = async (data: RuntimeModelPrepareRequest): Promise<boolean> => {
-    await options.prepareLocalModelCatalog?.()
-    if (!(await prepareConfiguredRuntimeModel(data))) return false
+    // ACP uses its authenticated instance's model catalog and selects the model on session start.
+    if (data.runtime === 'acp') return true
+    if (data.runtime !== 'claude_code') {
+      await options.prepareLocalModelCatalog?.()
+      if (!(await prepareConfiguredRuntimeModel(data))) return false
+    }
     // Creation profiles belong to the desktop's trusted local IPC. Cloud adapters
     // prepare their selected model through the existing catalog/send contract.
     if (transportLabel === 'Cloud') return true
@@ -2295,29 +2370,42 @@ export function createRuntimeWorkApiFromIpc(
     const sync = previous
       .catch(() => undefined)
       .then(async () => {
-        const configuredModels = listLocalModelConfigs().filter(
-          model => model.enabled && model.catalogReady
-        )
+        const configuredModels = listLocalModelConfigs()
+        const modelsById = new Map(configuredModels.map(model => [model.id, model]))
+        // Share PAC decisions within this snapshot and resolve them again on the next operation.
+        const proxyByUrl = new Map<string, Promise<string | null>>()
+        const resolveProfileProxy: RuntimeProxyResolver | undefined = resolveProxy
+          ? (targetUrl, providerId) => {
+              if (providerId) return resolveProxy(targetUrl, providerId)
+              const pending = proxyByUrl.get(targetUrl)
+              if (pending) return pending
+              const resolution = resolveProxy(targetUrl)
+              proxyByUrl.set(targetUrl, resolution)
+              return resolution
+            }
+          : undefined
         // Publish trusted profiles through device IPC; managed MCP accepts only model identities.
         // Refresh on preparation so edits, removals and Executor restarts cannot reuse stale credentials.
         const profiles = await Promise.all(
-          configuredModels.flatMap(model =>
-            (['codex', 'claude_code'] as const).map(async runtime => ({
+          configuredModels.flatMap(model => {
+            if (!model.enabled) return []
+            const runtimes = model.catalogReady ? ['codex', 'claude_code'] : []
+            if (supportsSupervisorModelApi(model.apiFormat)) runtimes.push('text')
+            return runtimes.map(async runtime => ({
               runtime,
               modelName: localModelName(model),
               label: model.displayName,
               modelConfig: await applyRuntimeModelOptions(
-                localRuntimeModelConfig(
-                  runtime,
-                  requireLocalCodexCatalog,
-                  localModelName(model),
-                  'runtime'
+                modelInterfaceRuntimeConfig(
+                  { ...model, requestUrl: localModelConfigRequestUrl(model) },
+                  runtime === 'text' ? null : localVisionSidecarConfig(model, modelsById),
+                  localModelDefaultReasoningEffort(model)
                 ),
                 undefined,
-                resolveProxy
+                resolveProfileProxy
               ),
             }))
-          )
+          })
         )
         await requestWithLocalDevice('runtime.models.sync_creation_profiles', {
           deviceId,
@@ -2332,9 +2420,15 @@ export function createRuntimeWorkApiFromIpc(
     }
     return true
   }
+  const prepareAddressModel = (deviceId: string, data: RuntimeSendRequest) =>
+    prepareRuntimeModel({
+      deviceId,
+      runtime: runtimeForLocalAddress(data.address) ?? undefined,
+      modelId: data.modelId,
+    })
 
   const prepareRuntimeMessagePayload = async (data: RuntimeSendRequest, deviceId: string) => {
-    if (!(await prepareRuntimeModel({ deviceId, modelId: data.modelId }))) {
+    if (!(await prepareAddressModel(deviceId, data))) {
       throw modelCatalogSyncCancelled()
     }
     return createLocalRuntimeSendPayload(
@@ -2591,12 +2685,24 @@ export function createRuntimeWorkApiFromIpc(
       return request('runtime.tasks.send', payload, localDeviceId)
     },
     async rollbackRuntimeTask(data: RuntimeRollbackRequest): Promise<RuntimeSendResponse> {
+      if (!usesCodexHistory(data.address)) {
+        return requestWithLocalDevice('runtime.tasks.rollback', {
+          ...data,
+          taskId: data.address.taskId,
+        })
+      }
       const localDeviceId = await resolveDeviceId(data as unknown as Record<string, unknown>)
       const payload = await prepareRuntimeMessagePayload(data, localDeviceId)
       validateRuntimeMessagePayload(payload, 'rollback')
       return request('runtime.tasks.rollback', payload, localDeviceId)
     },
     async compactRuntimeTask(data: RuntimeCompactRequest): Promise<RuntimeSendResponse> {
+      if (!usesCodexHistory(data.address)) {
+        return requestWithLocalDevice('runtime.tasks.compact', {
+          ...data,
+          taskId: data.address.taskId,
+        })
+      }
       const localDeviceId = await resolveDeviceId({ address: data.address })
       const normalizedAddress = normalizeLocalDeviceRecord({ address: data.address }, localDeviceId)
         .address as RuntimeTaskAddress
@@ -2704,6 +2810,7 @@ export function createRuntimeWorkApiFromIpc(
       }
       const localDeviceId = await resolveDeviceId({ address: data.address })
       if (
+        supervisorModelNeedsCodex(selection) &&
         !(await prepareRuntimeModel({
           deviceId: localDeviceId,
           modelId: selection.modelName,
@@ -2711,18 +2818,7 @@ export function createRuntimeWorkApiFromIpc(
       ) {
         throw modelCatalogSyncCancelled()
       }
-      const modelConfig = await applyRuntimeModelOptions(
-        localRuntimeModelConfig(
-          'codex',
-          requireLocalCodexCatalog,
-          selection.modelName,
-          selection.modelType,
-          selection.options,
-          options.cloudModelGateway
-        ),
-        selection.options,
-        resolveProxy
-      )
+      const modelConfig = await buildSupervisorRuntimeModelConfig(selection, resolveProxy)
       const normalizedAddress = normalizeLocalDeviceRecord({ address: data.address }, localDeviceId)
         .address as RuntimeTaskAddress
       return request(
@@ -2929,6 +3025,7 @@ export function createRuntimeWorkApiFromIpc(
       if (
         !(await prepareRuntimeModel({
           deviceId: localDeviceId,
+          runtime: resolvedData.runtime,
           modelId: resolvedData.modelId,
         }))
       ) {
@@ -2940,9 +3037,11 @@ export function createRuntimeWorkApiFromIpc(
         modelId: resolvedData.modelId ?? null,
         elapsedMs: Date.now() - startedAt,
       })
-      const supervisorModelId = resolvedData.initialSupervisor?.modelSelection?.modelName
+      const supervisorSelection = resolvedData.initialSupervisor?.modelSelection
+      const supervisorModelId = supervisorSelection?.modelName
       if (
         supervisorModelId &&
+        supervisorModelNeedsCodex(supervisorSelection) &&
         !(await prepareRuntimeModel({ deviceId: localDeviceId, modelId: supervisorModelId }))
       ) {
         throw modelCatalogSyncCancelled()
@@ -3081,6 +3180,12 @@ export function createRuntimeWorkApiFromIpc(
     },
     async forkRuntimeTask(data: RuntimeTaskForkRequest): Promise<RuntimeTaskForkResponse> {
       if (!data.lastTurnId) return requestWithLocalDevice('runtime.tasks.import_fork', data)
+      if (!usesCodexHistory(data.source)) {
+        return requestWithLocalDevice('runtime.tasks.fork_at_turn', {
+          ...data,
+          taskId: data.source.taskId,
+        })
+      }
 
       const selection = data.modelSelection
       let modelConfig: Record<string, unknown> | undefined
@@ -3204,15 +3309,11 @@ export function createAutomationApiFromIpc(
   const adaptListResponse = options.adaptListResponse ?? adaptRuntimeWorkListResponse
 
   const prepareAutomation = async (data: AutomationMutation) => {
-    const localDeviceId = await resolveDeviceId(
-      data.taskRequest as unknown as Record<string, unknown>
-    )
-    const taskRequest: RuntimeTaskCreateRequest = {
-      ...data.taskRequest,
-      schemaVersion: 2,
-      deviceId: localDeviceId,
-    }
-    if (taskRequest.standInOwner) {
+    const request = data.taskRequest
+    const localDeviceId = await resolveDeviceId(request as unknown as Record<string, unknown>)
+    if (request.standInOwner !== undefined) {
+      const savedRequest = { ...request }
+      delete savedRequest.runtime
       const continuation = data.continuationPayload as RuntimeSendRequest | null | undefined
       return {
         id: data.id ?? '',
@@ -3225,10 +3326,20 @@ export function createAutomationApiFromIpc(
         enabled: data.enabled,
         conversationMode: data.conversationMode,
         notificationPolicy: data.notificationPolicy,
-        taskRequest,
-        taskPayload: { runtime: 'codex', standaloneChatWorkspace: true },
+        taskRequest: {
+          ...savedRequest,
+          schemaVersion: 2,
+          deviceId: localDeviceId,
+        },
+        taskPayload: {},
         continuationPayload: continuation ? { taskId: continuation.address.taskId } : null,
       }
+    }
+    if (request.runtime === undefined) throw new Error('Automation execution tool is required')
+    const taskRequest: RuntimeTaskCreateRequest = {
+      ...request,
+      schemaVersion: 2,
+      deviceId: localDeviceId,
     }
     const resolvedTaskRequest = await resolveLocalRuntimeTaskWorkspace(
       taskRequest,
@@ -3241,15 +3352,24 @@ export function createAutomationApiFromIpc(
       data.conversationMode === 'continue_thread' && data.continuationPayload
         ? (data.continuationPayload as unknown as RuntimeSendRequest)
         : null
-    const modelIds = new Set(
-      [
-        taskRequest.modelId,
-        taskRequest.initialSupervisor?.modelSelection?.modelName,
-        continuationRequest?.modelId,
-      ].filter((modelId): modelId is string => Boolean(modelId))
-    )
-    for (const modelId of modelIds) {
-      if (!(await options.prepareRuntimeModel({ deviceId: localDeviceId, modelId }))) {
+    const supervisorSelection = taskRequest.initialSupervisor?.modelSelection
+    const models = [
+      { modelId: taskRequest.modelId, runtime: taskRequest.runtime },
+      { modelId: continuationRequest?.modelId, runtime: continuationRequest?.address.runtime },
+      ...(supervisorModelNeedsCodex(supervisorSelection)
+        ? [
+            {
+              modelId: supervisorSelection?.modelName,
+              runtime: 'codex',
+            },
+          ]
+        : []),
+    ]
+    for (const model of models) {
+      if (
+        model.modelId &&
+        !(await options.prepareRuntimeModel({ deviceId: localDeviceId, ...model }))
+      ) {
         throw modelCatalogSyncCancelled()
       }
     }
@@ -3447,11 +3567,9 @@ export function createLocalAppServices(deps: LocalAppServicesDeps = {}): Workben
     return ensurePromise
   }
   const resolveProxy: RuntimeProxyResolver = async (targetUrl, codexProviderId) => {
+    if (!codexProviderId) return resolveLocalCodexProxyUrl(targetUrl)
     await ensureStatus()
-    const requestUrl = codexProviderId
-      ? await codexProviderRequestUrl(codexProviderId, request)
-      : targetUrl
-    return resolveLocalCodexProxyUrl(requestUrl)
+    return resolveLocalCodexProxyUrl(await codexProviderRequestUrl(codexProviderId, request))
   }
 
   const bootstrapStatus = deps.available || !deps.ensure ? availableStatus : ensureStatus
@@ -3682,14 +3800,28 @@ export function createLocalAppServices(deps: LocalAppServicesDeps = {}): Workben
   // Local project-space identity is the local session user, not the connected
   // cloud account. The approval/creator checks compare against LOCAL_USER, so
   // robots created with the cloud user id would never be approvable locally.
-  const listRunnerEnvironments = async (projectId?: string): Promise<RunnerEnvironment[]> => {
-    const device = localDeviceFromStatus(await bootstrapStatus())
+  const readRunnerCatalog = async (inventoryOnly = false) => {
     const catalog = await request<{
       models: RunnerModel[]
       runtimes: RunnerEnvironment['runtimes']
       errors?: string[]
-    }>('runtime.runner.catalog')
-    const projects = projectId ? await deliveryApi.listCloudProjects() : null
+    }>('runtime.runner.catalog', inventoryOnly ? { inventoryOnly } : undefined)
+    return {
+      models: inventoryOnly ? [] : catalog.models,
+      ...(catalog.runtimes === undefined ? {} : { runtimes: catalog.runtimes }),
+      catalog_error: catalog.errors?.join(', ') || null,
+    }
+  }
+  const localRunnerEnvironments = async (
+    projectId: string | undefined,
+    inventoryOnly = false
+  ): Promise<RunnerEnvironment[]> => {
+    const [status, catalog, projects] = await Promise.all([
+      bootstrapStatus(),
+      readRunnerCatalog(inventoryOnly),
+      projectId ? deliveryApi.listCloudProjects() : null,
+    ])
+    const device = localDeviceFromStatus(status)
     const project = projects?.items.find(item => String(item.id) === projectId)
     return [
       {
@@ -3700,42 +3832,18 @@ export function createLocalAppServices(deps: LocalAppServicesDeps = {}): Workben
         owner_id: String(LOCAL_USER.id),
         status: device.status === 'online' ? 'online' : 'offline',
         project_authorized: Boolean(project?.execution_environment?.devices?.[device.device_id]),
-        models: catalog.models,
-        runtimes: catalog.runtimes,
-        catalog_error: catalog.errors?.join(', ') || null,
+        ...catalog,
       },
     ]
   }
+  const listRunnerEnvironments = (projectId?: string) => localRunnerEnvironments(projectId)
   const localProjectChatAgentApi = createLocalProjectChatAgentApi(
     request,
     LOCAL_USER.id,
     listRunnerEnvironments,
     deps.listCloudModels,
-    async projectId => {
-      const device = localDeviceFromStatus(await bootstrapStatus())
-      const project = projectId
-        ? (await deliveryApi.listCloudProjects()).items.find(item => String(item.id) === projectId)
-        : null
-      return [
-        {
-          id: device.device_id,
-          device_key: device.device_id,
-          name: device.name,
-          owner_type: 'user' as const,
-          owner_id: String(LOCAL_USER.id),
-          status: device.status === 'online' ? ('online' as const) : ('offline' as const),
-          project_authorized: Boolean(project?.execution_environment?.devices?.[device.device_id]),
-          runtimes: ['codex', 'claude_code'] as RunnerEnvironment['runtimes'],
-          models: [],
-        },
-      ]
-    },
-    async () => {
-      const catalog = await request<{ models: RunnerModel[]; errors?: string[] }>(
-        'runtime.runner.catalog'
-      )
-      return { models: catalog.models, catalog_error: catalog.errors?.join(', ') || null }
-    }
+    projectId => localRunnerEnvironments(projectId, true),
+    () => readRunnerCatalog()
   )
   const assignmentRequestWithLocalDevice: RequestWithLocalDevice = (method, data, options) =>
     options
@@ -3754,7 +3862,7 @@ export function createLocalAppServices(deps: LocalAppServicesDeps = {}): Workben
               },
             ]
           : []
-    if (isDefaultLocalAgent(agent) && configured.length === 0) {
+    if (isDefaultLocalAgent(agent) && !agent.modelPolicy && configured.length === 0) {
       throw new Error('请先在项目智能体配置中为当前设备智能体选择可用模型')
     }
     return configured
@@ -3838,9 +3946,10 @@ export function createLocalAppServices(deps: LocalAppServicesDeps = {}): Workben
           right.preparedAt.localeCompare(left.preparedAt) ||
           left.deviceId.localeCompare(right.deviceId)
       )
+    const candidateDevices =
+      routing && new Set(routing.candidates.map(candidate => candidate.device_key))
     const preparedEnvironment = preparedEnvironments.find(
-      item =>
-        !routing || routing.candidates.some(candidate => candidate.device_key === item.deviceId)
+      item => !candidateDevices || candidateDevices.has(item.deviceId)
     )
     const deviceId =
       preparedEnvironment?.deviceId ??
@@ -3863,6 +3972,10 @@ export function createLocalAppServices(deps: LocalAppServicesDeps = {}): Workben
     // The discovery catalog hides models the admin took offline. Resolve the
     // saved reference through the single-model endpoint so the execution
     // fields (upstream protocol, token limits) come from the current row.
+    const instanceId =
+      nativeModel?.runtime === 'acp'
+        ? (nativeModel.provider_instance_id ?? nativeModel.provider)
+        : undefined
     const savedCloudModel = await resolveAssignmentCloudModel(
       cloudModel,
       routing?.model.source === 'cloud' ? routing.model.cloud_model : null,
@@ -3889,7 +4002,8 @@ export function createLocalAppServices(deps: LocalAppServicesDeps = {}): Workben
     ]
       .filter(Boolean)
       .join('\n\n')
-    await ensureStatus()
+    const modelId = nativeModel?.local_model_id ?? cloudFields?.modelId ?? selectedModel?.name
+    if (agent.runtime === 'codex') await ensureStatus()
     const payload = await createLocalRuntimeTaskPayload(
       {
         runtime: agent.runtime,
@@ -3901,9 +4015,15 @@ export function createLocalAppServices(deps: LocalAppServicesDeps = {}): Workben
         standaloneChatWorkspace: !workspacePath,
         runtimeProjectName: project.name,
         runtimeWorkspaceRoots: workspacePath ? [workspacePath] : [],
-        modelId: nativeModel?.local_model_id ?? cloudFields?.modelId ?? selectedModel?.name,
+        modelId,
+        ...(instanceId ? { providerInstanceId: instanceId } : {}),
         modelOptions: nativeModel
-          ? { runnerModelProvider: nativeModel.provider }
+          ? {
+              runnerModelProvider: nativeModel.provider,
+              ...(instanceId
+                ? { providerInstanceId: instanceId, nativeModelId: nativeModel.model_id }
+                : {}),
+            }
           : cloudFields?.modelOptions,
         modelType: nativeModel
           ? 'runtime'
@@ -3928,7 +4048,12 @@ export function createLocalAppServices(deps: LocalAppServicesDeps = {}): Workben
           {
             id: agent.id,
             name: agent.displayName || agent.name,
-            shell_type: agent.runtime === 'claude_code' ? 'ClaudeCode' : 'Codex',
+            shell_type:
+              agent.runtime === 'acp'
+                ? 'ACP'
+                : agent.runtime === 'claude_code'
+                  ? 'ClaudeCode'
+                  : 'Codex',
             mcp_servers: agent.mcpServers,
           },
         ],
@@ -4115,7 +4240,8 @@ export function createLocalAppServices(deps: LocalAppServicesDeps = {}): Workben
   let rememberedCodexModels: CodexOfficialModel[] = []
   let rememberedCodexAuthConfigured: boolean | null = null
   const modelApi = {
-    listModels: async () => {
+    listModels: async (options?: { cloudOnly?: boolean }) => {
+      if (options?.cloudOnly) return { data: [] }
       const traceId = createModelLoadingTrace()
       const started = performance.now()
       logModelLoading(traceId, 'catalog.started')
@@ -4127,14 +4253,25 @@ export function createLocalAppServices(deps: LocalAppServicesDeps = {}): Workben
       try {
         // Reading the picker must not write catalogs or restart a running provider.
         // Task preparation owns reconciliation before model execution.
-        await traceModelLoading(traceId, 'catalog.ensure_status', availableStatus)
-        localCodexSubscriptionEnabled = (await getAppPreferences()).localCodexSubscriptionEnabled
+        const status = await traceModelLoading(traceId, 'catalog.ensure_status', availableStatus)
+        localCodexSubscriptionEnabled =
+          status.runtimeFeatures?.codexAvailable !== false &&
+          (await getAppPreferences()).localCodexSubscriptionEnabled
       } catch (error) {
         console.warn('[Wework] Failed to read the local model environment', error)
         return { data: localRuntimeModels([], null, false) }
       }
+      const nativeModels = request<{ models: RunnerModel[] }>('runtime.runner.catalog', {
+        includeCodex: false,
+      }).then(
+        catalog => conversationRunnerModels(catalog.models ?? []),
+        error => {
+          console.warn('[Wework] Failed to read native provider models', error)
+          return []
+        }
+      )
       if (!localCodexSubscriptionEnabled) {
-        return { data: localRuntimeModels([], null, false) }
+        return { data: [...localRuntimeModels([], null, false), ...(await nativeModels)] }
       }
       let codexOfficialModels: CodexOfficialModel[]
       let codexOfficialError: string | null
@@ -4185,7 +4322,10 @@ export function createLocalAppServices(deps: LocalAppServicesDeps = {}): Workben
           }
         }
       }
-      const data = localRuntimeModels(codexOfficialModels, codexOfficialError, codexAuthConfigured)
+      const data = [
+        ...localRuntimeModels(codexOfficialModels, codexOfficialError, codexAuthConfigured),
+        ...(await nativeModels),
+      ]
       logModelLoading(traceId, 'catalog.finished', {
         elapsedMs: Math.round(performance.now() - started),
         modelCount: data.length,
@@ -4209,31 +4349,41 @@ export function createLocalAppServices(deps: LocalAppServicesDeps = {}): Workben
   const textGenerationApi: NonNullable<WorkbenchServices['textGenerationApi']> = {
     async generateText(data) {
       return cancellableTextGeneration(data.signal, data.timeoutMs, async signal => {
+        const prompt = data.prompt.trim()
+        if (!prompt) throw new Error('Text generation prompt is required')
+        const modelOptions = normalizeModelOptionAliases(data.modelOptions)
+        const runtime = textGenerationRuntime(data.modelId, data.modelType, modelOptions)
+        if (!runtime) {
+          throw new Error(i18n.t('workbench.conversation_provider_text_generation_unavailable'))
+        }
+        const requiresCodex = runtime === 'codex'
         const deviceId = data.deviceId?.trim() || (await getLocalDeviceId())
         data.onProgress?.('preparing')
-        if (!(await runtimeWorkApi.prepareRuntimeModel({ deviceId, modelId: data.modelId }))) {
+        if (
+          requiresCodex &&
+          !(await runtimeWorkApi.prepareRuntimeModel({ deviceId, modelId: data.modelId }))
+        ) {
           throw modelCatalogSyncCancelled()
         }
-        const prompt = data.prompt.trim()
         signal.throwIfAborted()
-        if (!prompt) throw new Error('Text generation prompt is required')
         const generationTaskId = `text-generation-${createRuntimeTurnSeed()}`
         const executionRequest = await buildLocalRuntimeExecutionRequest({
           taskId: generationTaskId,
-          runtime: 'codex',
+          runtime: requiresCodex ? 'codex' : 'text',
+          bot: requiresCodex ? undefined : [],
           title: data.title?.trim() || 'Generate text',
           message: prompt,
           turnSeed: createRuntimeTurnSeed(),
           modelId: data.modelId,
           modelType: data.modelType,
-          modelOptions: data.modelOptions,
+          modelOptions,
           cloudModelGateway: deps.cloudModelGateway,
           resolveProxy,
           localDeviceId: deviceId,
           workspaceSource: 'local_path',
           newSession: true,
           ephemeral: true,
-          requireLocalCodexCatalog: true,
+          requireLocalCodexCatalog: requiresCodex,
           user: deps.user ?? getLocalUser(),
         })
         executionRequest.enable_tools = false
@@ -4368,7 +4518,6 @@ export function createLocalAppServices(deps: LocalAppServicesDeps = {}): Workben
         includeContext = true
       ) {
         if (!option) return null
-        await ensureStatus()
         const registration = await request<HarnessProxyRegistration>(
           'runtime.harness_proxy.register',
           {
@@ -4407,7 +4556,6 @@ export function createLocalAppServices(deps: LocalAppServicesDeps = {}): Workben
     },
     localDecisionRouterApi: {
       async resolveLaunch(scope?: string) {
-        await ensureStatus()
         // Only the scope is caller-supplied. The upstream URL, the credential,
         // and the model catalogue stay in Executor-controlled configuration.
         const registration = await request<DecisionProxyRegistration>(

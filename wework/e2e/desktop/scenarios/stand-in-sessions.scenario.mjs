@@ -5,7 +5,7 @@ import { setTimeout as poll } from 'node:timers/promises'
 import { requestExecutor } from '../modules/executor-rpc.mjs'
 import { ensureExperimentalFeaturesEnabled } from '../modules/preferences-automation-flows.mjs'
 import { ACTIVE_WORKBENCH_SELECTOR, DEFAULT_MODEL_ID } from '../modules/shared.mjs'
-import { modelRequestTexts } from '../modules/model-tool-output.mjs'
+import { isDetachedResponsesContext, modelRequestTexts } from '../modules/model-tool-output.mjs'
 import {
   assistantMessage,
   createSse,
@@ -47,18 +47,12 @@ const OLD_SKILL_SAMPLE = 'Fixture documentation revision before upgrade.'
 const SKILL_REVISION_FILE = '.wework-runtime-skill-sha256'
 
 function isAutomaticHistoryRecall(item) {
-  // Codex serializes the separate additionalContext result as a user message.
-  // Keep native history assertions independent of the existing cross-conversation search.
-  const content = item.content
-  if (
-    item.type !== 'message' ||
-    item.role !== 'user' ||
-    !Array.isArray(content) ||
-    content.length !== 2 ||
-    content[0].text !== '[tool_result without a matching tool_call]'
-  )
-    return false
-  const text = content[1].text
+  // Additional context may be a detached tool result or a legacy user envelope.
+  const namedRecall =
+    item.type === 'function_call_output' && item.name === 'weworkstandinrecall' && !item.call_id
+  const detached = isDetachedResponsesContext(item) && item.content.length === 2
+  if (!namedRecall && !detached) return false
+  const text = namedRecall ? item.output : item.content[1].text
   return (
     typeof text === 'string' &&
     text.includes(
@@ -193,12 +187,12 @@ export function createDesktopScenario({
       await mkdir(capabilities, { recursive: true })
       await writeFile(
         join(capabilities, 'model-catalog-overrides.json'),
-        JSON.stringify([
-          {
-            slug: DEFAULT_MODEL_ID,
+        JSON.stringify(
+          [DEFAULT_MODEL_ID, 'wework-gpt-6-astra'].map(slug => ({
+            slug,
             fields: { experimental_supported_tools: ['request_user_input_async'] },
-          },
-        ])
+          }))
+        )
       )
       await rm(join(executorHome, 'codex', 'models_cache.json'), { force: true })
     },
@@ -289,12 +283,16 @@ export function createDesktopScenario({
         const answer = toolOutputText(body, 'session-async-question')
         if (answer === null) {
           assert.equal(asyncQuestionAccepted, false, 'The assistant question must not be repeated')
-          events = selectedToolCall(
-            'session-async-question',
-            selectTool(body, 'request_user_input_async', {
-              questions: [{ title: ASYNC_QUESTION }],
-            })
+          // The current full catalog supersedes declarations retained in Lite history.
+          const catalog = body.tools ? { tools: body.tools } : body
+          const tool = selectTool(catalog, 'request_user_input_async', {
+            questions: [{ title: ASYNC_QUESTION }],
+          })
+          assert.ok(
+            !tool.codeMode,
+            `The model ${body.model} must advertise the native async question`
           )
+          events = selectedToolCall('session-async-question', tool)
         } else {
           assert.deepEqual(JSON.parse(answer), { accepted: true })
           asyncQuestionAccepted = true

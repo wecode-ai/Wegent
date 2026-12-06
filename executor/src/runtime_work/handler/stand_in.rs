@@ -75,6 +75,28 @@ pub(super) fn stand_in_issue_receipt_binding(config: &Value, issue: &Value) -> V
     json!({"humanAssignmentId":format!("{}-{}", issue["id"].as_str().unwrap_or_default(), history.len())})
 }
 
+fn pinned_stand_in_acp_model<'a>(
+    payload: &'a Value,
+    config: &'a Value,
+    agent: &'a Value,
+) -> Option<&'a Value> {
+    // Member profiles resolve their own selections against the same catalog.
+    if agent["runtime"] != "acp"
+        || payload["memberRuntimeProfiles"]
+            .as_array()
+            .is_some_and(|profiles| !profiles.is_empty())
+    {
+        return None;
+    }
+    if let Some(routing) = payload.get("runnerRouting") {
+        return routing.get("model");
+    }
+    if agent["model_policy"]["mode"] == "fixed" {
+        return Some(&agent["model_policy"]["model"]);
+    }
+    config.get("model").filter(|model| model.is_object())
+}
+
 impl RuntimeWorkRpcHandler {
     /// Notification history follows assignment ownership, including archived work.
     pub(super) fn stand_in_assignment_tasks(&self, payload: Value) -> Result<Value, AppIpcError> {
@@ -85,27 +107,9 @@ impl RuntimeWorkRpcHandler {
             .as_array()
             .ok_or_else(|| AppIpcError::new("bad_request", "assignments is required"))?;
         let mut links: Vec<RuntimeTaskLink> = self
-            .local_task_links(true)
+            .store
+            .stand_in_assignment_task_summaries(user, assignments)
             .into_iter()
-            .filter(|task| {
-                let origin = &task.runtime_handle["origin"];
-                !self.archived_link_is_deleted(task)
-                    && origin["initiatedBy"] == "stand_in"
-                    && origin["projectStore"] == "cloud"
-                    && origin["userId"] == user
-                    && assignments.iter().any(|assignment| {
-                        ["projectId", "itemId", "humanAssignmentId"]
-                            .iter()
-                            .all(|key| {
-                                assignment[key]
-                                    .as_str()
-                                    .is_some_and(|value| !value.is_empty())
-                            })
-                            && assignment["projectId"] == origin["cloudProjectId"]
-                            && assignment["itemId"] == origin["loopItemId"]
-                            && assignment["humanAssignmentId"] == origin["humanAssignmentId"]
-                    })
-            })
             .collect();
         self.apply_owner_issue_permissions_to_links(&mut links);
         let items: Vec<Value> = links.into_iter().map(local_task_json).collect();
@@ -967,6 +971,12 @@ impl RuntimeWorkRpcHandler {
         background: bool,
         native_catalog: Option<Value>,
     ) -> Result<Value, AppIpcError> {
+        let agent = self.load_stand_in_team(config)?;
+        self.prepare_stand_in_execution_for_team(payload, config, agent, background, native_catalog)
+            .await
+    }
+
+    pub(super) fn load_stand_in_team(&self, config: &Value) -> Result<Value, AppIpcError> {
         let user = config["userId"]
             .as_i64()
             .ok_or_else(|| AppIpcError::new("bad_request", "Stand-in owner is missing"))?;
@@ -977,9 +987,52 @@ impl RuntimeWorkRpcHandler {
                 "Stand-in has no saved Team binding",
             )
         })?;
-        let mut agent = store
+        store
             .personal_execution_team(user, reference)
-            .map_err(settings_error)?;
+            .map_err(settings_error)
+    }
+
+    pub(super) async fn prepare_stand_in_execution_for_team(
+        &self,
+        mut payload: Value,
+        config: &Value,
+        mut agent: Value,
+        background: bool,
+        native_catalog: Option<Value>,
+    ) -> Result<Value, AppIpcError> {
+        let choose_primary_runtime = payload
+            .as_object_mut()
+            .and_then(|fields| fields.remove("choosePrimaryRuntime"))
+            == Some(Value::Bool(true));
+        if choose_primary_runtime
+            && agent["id"]
+                .as_str()
+                .is_some_and(|reference| reference.starts_with("stand-in-team-"))
+            && agent["collaboration_model"] == "solo"
+            && agent["imported"] != true
+            && agent["execution_policy"].is_null()
+            && agent["model_policy"].is_null()
+        {
+            let selected_runtime = config["model"]["runtime"].as_str().unwrap_or_default();
+            let shell = match selected_runtime {
+                "codex" => "Codex",
+                "claude_code" => "ClaudeCode",
+                "acp" => "ACP",
+                _ => {
+                    return Err(AppIpcError::new(
+                        "model_unavailable",
+                        "Choose an execution model",
+                    ));
+                }
+            };
+            agent["runtime"] = json!(selected_runtime);
+            if let Some(bot) = agent["bot"]
+                .as_array_mut()
+                .and_then(|bots| bots.first_mut())
+            {
+                bot["shell_type"] = json!(shell);
+            }
+        }
         if agent["execution_policy"].is_object() || agent["model_policy"].is_object() {
             agent = self.normalize_stand_in_agent(agent).await?;
         } else {
@@ -988,6 +1041,9 @@ impl RuntimeWorkRpcHandler {
         }
         let mut resolved_config;
         let config = if let Some(name) = config["taskModelName"].as_str() {
+            let user = config["userId"]
+                .as_i64()
+                .ok_or_else(|| AppIpcError::new("bad_request", "Stand-in owner is missing"))?;
             resolved_config = config.clone();
             resolved_config["model"] = super::dispatch::boxed_rpc(|| {
                 self.resolve_assistant_task_model(
@@ -1078,13 +1134,27 @@ impl RuntimeWorkRpcHandler {
                 json!({"runtimes":if available { vec!["codex"] } else { Vec::new() }})
             } else if let Some(catalog) = native_catalog {
                 catalog
+            } else if let Some(model) = pinned_stand_in_acp_model(&payload, config, &agent) {
+                let provider = model["provider"].as_str().unwrap_or_default().to_owned();
+                let model_id = model["model_id"].as_str().unwrap_or_default().to_owned();
+                let model = tokio::task::spawn_blocking(move || {
+                    super::acp_providers::model_index::pinned_model(&provider, &model_id)
+                })
+                .await
+                .ok()
+                .and_then(Result::ok)
+                .flatten();
+                json!({"models":model.into_iter().collect::<Vec<_>>()})
             } else {
-                self.runner_catalog().await?
+                self.runner_catalog_snapshot(is_codex_runtime(
+                    agent["runtime"].as_str().unwrap_or("codex"),
+                ))
+                .await?
             };
             let background_model;
             if background && agent["model_policy"]["mode"] != "fixed" && cloud_default.is_none() {
                 background_model =
-                    super::stand_in_agent::background_stand_in_model(config, &catalog)?;
+                    super::stand_in_agent::background_stand_in_model(config, &catalog, "codex")?;
                 if selected.is_none()
                     && self.active_backend_connection().is_some()
                     && !super::stand_in_agent::native_codex_default_is_usable(&background_model)

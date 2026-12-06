@@ -330,6 +330,7 @@ def select_execution_runtime(
 )
 async def list_executions(
     project_id: int,
+    loop_item_id: Optional[str] = Query(default=None, min_length=1, max_length=64),
     agent_id: Optional[str] = Query(default=None),
     assigner_user_id: Optional[int] = Query(default=None),
     status: Optional[str] = Query(default=None),
@@ -341,10 +342,11 @@ async def list_executions(
         db, project_id, current_user.id, BaseRole.Viewer
     )
     project = access.project
-    rows = loop_item_execution_service.list_queue(
+    rows, executions_by_id = loop_item_execution_service.list_queue(
         db,
         project_id=str(project_id),
         viewer_user_id=current_user.id,
+        loop_item_id=loop_item_id,
         agent_id=agent_id,
         assigner_user_id=assigner_user_id,
         status_filter=status,
@@ -355,7 +357,12 @@ async def list_executions(
             external_loop_item_provider,
         )
 
-        issues = external_loop_item_provider.list(db, project_id, current_user.id)
+        if loop_item_id is None:
+            issues = external_loop_item_provider.list(db, project_id, current_user.id)
+        else:
+            issues = external_loop_item_provider.get_many(
+                db, str(project_id), current_user.id, [loop_item_id] if rows else []
+            )
         by_id = {str(issue["id"]): issue for issue in issues}
         if not has_permission(access.role, BaseRole.Maintainer):
             rows = [row for row in rows if str(row["loop_item_id"]) in by_id]
@@ -382,7 +389,7 @@ async def list_executions(
             row["task_priority"] = item.priority if item else None
     from app.services.runner_catalog import annotate_queue
 
-    await annotate_queue(db, rows)
+    await annotate_queue(db, rows, executions_by_id)
     return LoopItemExecutionListResponse(
         items=[LoopItemExecutionView.model_validate(row) for row in rows],
         total=len(rows),
@@ -828,6 +835,7 @@ def admit_collaboration_batch(
             "last_manager_run": values.manager_runtime_task_id,
             **({"last_manager_turn": turn_scope[1]} if turn_scope else {}),
         }
+    db.flush()
     db.commit()
     db.refresh(assignment_message)
     push_project_chat_message(

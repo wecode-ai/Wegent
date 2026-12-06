@@ -10,7 +10,7 @@
 //!
 //! 1. `RuntimeTranscriptRequest` pydantic validation (aliases, bounds, the
 //!    optional `projectSession` scope);
-//! 2. with `projectSession`, `resolve_project_transcript` authorizes the
+//! 2. with `projectSession`, `resolve_owned_project_transcript` authorizes the
 //!    durable session binding ([`crate::runtime_work_transcript_access`]);
 //!    otherwise `_normalized_address`, `_ensure_owned_device` and
 //!    `_touch_workspace_mapping`;
@@ -42,7 +42,7 @@ use crate::http_compat::FastApiError;
 use crate::runtime_work::{
     RuntimeCallError, call_runtime_method, remote_control_is_enabled, runtime_instance_matches,
 };
-use crate::runtime_work_transcript_access::{ProjectScope, resolve_project_transcript};
+use crate::runtime_work_transcript_access::{ProjectScope, resolve_owned_project_transcript};
 use crate::runtime_work_transcript_request::{
     NormalizedAddress, TranscriptRequest, normalized_address, transcript_payload,
 };
@@ -76,7 +76,7 @@ async fn get_runtime_transcript(
     let numeric_user_id = i64::from(user_id);
     let (rpc_user_id, address) = match &request.project_session {
         Some(scope) => {
-            let resolved = resolve_project_transcript(
+            let resolved = resolve_owned_project_transcript(
                 &state.devices.mysql,
                 numeric_user_id,
                 &request.device_id,

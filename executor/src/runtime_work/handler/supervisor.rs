@@ -61,7 +61,7 @@ impl RuntimeWorkRpcHandler {
                 "success": false,
                 "accepted": false,
                 "taskId": link.local_task_id,
-                "runtime": "codex",
+                "runtime": link.runtime,
                 "supervisor": link.supervisor,
                 "error": "supervisor evaluation is already running",
             }));
@@ -84,7 +84,7 @@ impl RuntimeWorkRpcHandler {
             "success": true,
             "accepted": true,
             "taskId": link.local_task_id,
-            "runtime": "codex",
+            "runtime": link.runtime,
             "supervisor": null,
         }))
     }
@@ -177,10 +177,7 @@ impl RuntimeWorkRpcHandler {
             interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
             loop {
                 interval.tick().await;
-                for link in handler
-                    .store
-                    .list_filtered_task_summaries(false, |task| task.supervisor.is_some())
-                {
+                for link in handler.store.supervised_task_summaries() {
                     if supervisor_needs_scheduled_check(
                         &link,
                         handler.is_busy_local_task(&link.local_task_id),
@@ -208,17 +205,9 @@ impl RuntimeWorkRpcHandler {
             .ok_or_else(|| "supervisor is disabled".to_owned())?;
         let completion_id = link.supervisor_completion_id();
         let snapshot_at = now_ms();
-        let parent_thread_id = runtime_session_id_from_link(&link)
-            .ok_or_else(|| "runtime task session is not ready".to_owned())?;
-        let thread = self
-            .read_codex_turn_page(
-                &parent_thread_id,
-                SUPERVISOR_VISIBLE_MESSAGES,
-                CodexTranscriptDirection::Descending,
-            )
+        let messages = self
+            .supervisor_messages(&link, completion_id.as_deref())
             .await?;
-        let messages = transcript_messages(&thread, &self.device_id);
-        validate_supervisor_completion_transcript(completion_id.as_deref(), &thread, &messages)?;
         let Some(visible_ai_progress) = visible_ai_progress(messages)? else {
             if completion_id.is_some() {
                 return Err("completed turn has no visible output for supervision".to_owned());
@@ -323,6 +312,45 @@ impl RuntimeWorkRpcHandler {
         Ok(())
     }
 
+    async fn supervisor_messages(
+        &self,
+        link: &RuntimeTaskLink,
+        completion_id: Option<&str>,
+    ) -> Result<Vec<Value>, String> {
+        if is_codex_runtime(&link.runtime) {
+            let thread_id = runtime_session_id_from_link(link)
+                .ok_or_else(|| "runtime task session is not ready".to_owned())?;
+            let thread = self
+                .read_codex_turn_page(
+                    &thread_id,
+                    SUPERVISOR_VISIBLE_MESSAGES,
+                    CodexTranscriptDirection::Descending,
+                )
+                .await?;
+            let messages = transcript_messages(&thread, &self.device_id);
+            validate_supervisor_completion_transcript(completion_id, &thread, &messages)?;
+            return Ok(messages);
+        }
+        let messages = link.runtime_handle["messages"]
+            .as_array()
+            .map_or(&[][..], Vec::as_slice);
+        // The recent window is independent of the conversation's age.
+        let recent = &messages[messages
+            .len()
+            .saturating_sub(SUPERVISOR_VISIBLE_MESSAGES * 2)..];
+        if let Some(turn_id) = completion_id.and_then(|id| id.strip_prefix("turn:")) {
+            if !recent
+                .iter()
+                .rev()
+                .find(|message| message["role"] == "assistant")
+                .is_some_and(|message| message["turnId"] == turn_id && message["status"] == "done")
+            {
+                return Err("completed turn is not ready for supervision".to_owned());
+            }
+        }
+        Ok(recent.to_vec())
+    }
+
     fn record_supervisor_evaluation(
         &self,
         evaluated: &RuntimeTaskLink,
@@ -372,11 +400,25 @@ impl RuntimeWorkRpcHandler {
                     "runtime supervisor model configuration is missing",
                 )
             })?;
+        self.validate_supervisor_runtime_config(&model_config)?;
         self.supervisor_model_configs
             .lock()
             .expect("supervisor model config map lock should not be poisoned")
             .insert(local_task_id.to_owned(), model_config);
         Ok(())
+    }
+
+    pub(super) fn validate_supervisor_runtime_config(
+        &self,
+        config: &Value,
+    ) -> Result<(), AppIpcError> {
+        if self.text_generation_upstream(config, None)?.is_some() || supervisor_uses_codex(config) {
+            return Ok(());
+        }
+        Err(AppIpcError::new(
+            "unsupported_model_protocol",
+            "The selected execution tool does not provide an API for supervisor evaluations",
+        ))
     }
 
     async fn evaluate_supervisor_with_model(
@@ -410,12 +452,35 @@ impl RuntimeWorkRpcHandler {
             .get(&link.local_task_id)
             .cloned()
             .ok_or_else(|| "runtime supervisor model configuration is missing".to_owned())?;
+        let instructions = supervisor_model_instructions();
+        let prompt = Value::String(prompt);
+        if let Some(upstream) = self
+            .text_generation_upstream(&model_config, None)
+            .map_err(|error| error.message)?
+        {
+            return local_model_proxy::generate_text(
+                &upstream,
+                &prompt,
+                &instructions,
+                None,
+                SUPERVISOR_EVALUATION_TIMEOUT,
+                |_| {},
+            )
+            .await
+            .map_err(|error| error.to_string());
+        }
+        if !supervisor_uses_codex(&model_config) {
+            return Err(
+                "The selected execution tool does not provide an API for supervisor evaluations"
+                    .to_owned(),
+            );
+        }
         let mut request = ExecutionRequest {
             task_id: format!("supervisor-{}", link.local_task_id),
             subtask_id: format!("supervisor-evaluation-{}", now_ms()),
             model_config,
-            system_prompt: supervisor_model_instructions(),
-            prompt: Value::String(prompt),
+            system_prompt: instructions,
+            prompt,
             project_workspace_path: Some(link.workspace_path.clone()),
             runtime_workspace_roots: link.runtime_workspace_roots.clone(),
             runtime_project_key: link.runtime_project_key.clone(),
@@ -449,52 +514,15 @@ impl RuntimeWorkRpcHandler {
         prompt: String,
     ) -> Result<String, String> {
         let model_ref = supervisor_model_reference(selection)?;
-        let connection = self
-            .backend_connection
-            .lock()
-            .map_err(|_| "backend connection lock is poisoned".to_owned())?
-            .clone()
-            .ok_or_else(|| "backend connection is not configured".to_owned())?;
-        if connection.backend_url.trim().is_empty() || connection.auth_token.trim().is_empty() {
-            return Err("backend connection is not configured".to_owned());
-        }
-        let response = reqwest::Client::builder()
-            .timeout(SUPERVISOR_EVALUATION_TIMEOUT)
-            .build()
-            .map_err(|error| error.to_string())?
-            .post(crate::agents::runtime_capabilities::api_url(
-                &connection.backend_url,
-                "/api/model-runtime/responses",
-            )?)
-            .bearer_auth(connection.auth_token)
-            .json(&json!({
-                "model": model_ref["name"],
-                "model_ref": model_ref,
-                "instructions": supervisor_model_instructions(),
-                "input": prompt,
-                "stream": false,
-                "metadata": {"source": "wework-supervisor"},
-            }))
-            .send()
-            .await
-            .map_err(|error| format!("supervisor model request failed: {error}"))?;
-        let status = response.status();
-        let body = response
-            .text()
-            .await
-            .map_err(|error| format!("failed to read supervisor model response: {error}"))?;
-        if !status.is_success() {
-            return Err(format!(
-                "supervisor model request returned {status}: {}",
-                truncate_visible_tail(&body, 500)
-            ));
-        }
-        serde_json::from_str::<Value>(&body)
-            .map_err(|error| format!("invalid supervisor model response: {error}"))?
-            .get("output_text")
-            .and_then(Value::as_str)
-            .map(str::to_owned)
-            .ok_or_else(|| "supervisor model response has no output_text".to_owned())
+        self.complete_cloud_text(
+            model_ref,
+            &supervisor_model_instructions(),
+            &Value::String(prompt),
+            "wework-supervisor",
+            SUPERVISOR_EVALUATION_TIMEOUT,
+        )
+        .await
+        .map_err(|error| error.message)
     }
 
     fn record_supervisor_suggestion(
@@ -538,6 +566,31 @@ impl RuntimeWorkRpcHandler {
             "channel_label": "助理监督",
         });
         let created_at = now_ms();
+        if !is_codex_runtime(&link.runtime) {
+            let request = supervisor_correction_request(
+                runtime_event_request_from_link(link),
+                local_task_id,
+                link,
+                message,
+                format!("supervisor-correction-{}", now_ms()),
+            );
+            let response = self
+                .send_message(json!({
+                    "taskId": local_task_id,
+                    "message": message,
+                    "source": source,
+                    "clientUserMessageId": client_user_message_id,
+                    "queueIfBusy": true,
+                    "executionRequest": request,
+                }))
+                .await
+                .map_err(|error| error.message)?;
+            if response["accepted"] == true {
+                return Ok(());
+            }
+            return Err(string_field(&response, "error")
+                .unwrap_or_else(|| "supervisor correction was rejected".to_owned()));
+        }
         if self.is_active_local_task(local_task_id) {
             let response = self
                 .send_guidance(json!({
@@ -881,7 +934,7 @@ fn supervisor_response(link: &RuntimeTaskLink) -> Value {
         "success": true,
         "accepted": true,
         "taskId": link.local_task_id,
-        "runtime": "codex",
+        "runtime": link.runtime,
         "supervisor": link.supervisor,
     })
 }
@@ -920,6 +973,14 @@ fn supervisor_model_type(selection: &Value) -> Option<String> {
     string_field(selection, "modelType").or_else(|| string_field(selection, "model_type"))
 }
 
+fn supervisor_uses_codex(config: &Value) -> bool {
+    matches!(
+        config["wework_model_kind"].as_str(),
+        Some("codex-official" | "codex-provider")
+    ) || (config["model_provider"].is_string()
+        && config.pointer("/runtime_config/codex/use_user_config") == Some(&Value::Bool(true)))
+}
+
 fn validate_supervisor_model_selection(selection: &Value) -> Result<(), String> {
     let name = string_field(selection, "modelName")
         .or_else(|| string_field(selection, "model_name"))
@@ -928,6 +989,14 @@ fn validate_supervisor_model_selection(selection: &Value) -> Result<(), String> 
         return Err("supervisor model name is missing".to_owned());
     }
     match supervisor_model_type(selection).as_deref() {
+        Some("runtime")
+            if name.starts_with("acp:")
+                || ["providerInstanceId", "nativeModelId", "runnerModelProvider"]
+                    .iter()
+                    .any(|key| string_field(&selection["options"], key).is_some()) =>
+        {
+            Err("Native execution tool accounts cannot evaluate supervisor requests".to_owned())
+        }
         Some("runtime") => Ok(()),
         Some("public" | "user" | "group") => supervisor_model_reference(selection).map(drop),
         Some(_) => Err("supervisor model type is unsupported".to_owned()),
@@ -1059,6 +1128,84 @@ fn truncate_visible_tail(value: &str, max_chars: usize) -> String {
 mod tests {
     use super::*;
     use crate::runtime_work::response::local_task_json;
+
+    #[test]
+    fn configured_http_supervisor_reviews_without_codex_or_tools() {
+        let _lock = crate::test_env::lock();
+        let home = tempfile::tempdir().unwrap();
+        let _homes = [
+            "WEGENT_EXECUTOR_HOME",
+            "WEGENT_CAPABILITIES_HOME",
+            "WEGENT_WORKBENCH_HOME",
+            "WEGENT_CODEX_HOME",
+            "CODEX_HOME",
+        ]
+        .map(|key| crate::test_env::ScalarEnv::set(key, home.path().to_str().unwrap()));
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async {
+                use axum::{routing::post, Json, Router};
+
+                let (requests, mut received) = mpsc::unbounded_channel();
+                let output = json!({"correction": null, "rationale": "On track"}).to_string();
+                let reply = format!(
+                    "data: {}\n\ndata: {}\n\n",
+                    json!({"type":"response.output_text.delta", "delta":output}),
+                    json!({"type":"response.completed", "response":{"status":"completed"}})
+                );
+                let app = Router::new().route(
+                    "/v1/responses",
+                    post(move |Json(body): Json<Value>| async move {
+                        requests.send(body).unwrap();
+                        ([("content-type", "text/event-stream")], reply)
+                    }),
+                );
+                let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+                let base_url = format!("http://{}/v1", listener.local_addr().unwrap());
+                let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+                let (events, _) = broadcast::channel(1);
+                let binary = home.path().join("missing-codex");
+                let handler = RuntimeWorkRpcHandler::with_event_sender_deferred_startup_recovery(
+                    "supervisor-http",
+                    binary.to_str().unwrap(),
+                    events,
+                    None,
+                    None,
+                );
+                let mut link = completed_supervised_task();
+                let supervisor = link.supervisor.as_mut().unwrap();
+                supervisor.model_selection = Some(json!({
+                    "modelType": "runtime", "modelName": "local-model:review"
+                }));
+                handler
+                    .configure_supervisor_model(
+                        &link.local_task_id,
+                        supervisor,
+                        &json!({"modelConfig": {
+                            "wework_model_kind": "model-interface",
+                            "upstream_api_format": "openai-responses",
+                            "base_url": base_url,
+                            "model_id": "review"
+                        }}),
+                    )
+                    .unwrap();
+                let result = handler
+                    .evaluate_supervisor_with_runtime_model(
+                        &link,
+                        "Visible task progress".to_owned(),
+                    )
+                    .await;
+                server.abort();
+                assert_eq!(result.unwrap(), output);
+                let request = received.try_recv().unwrap();
+                assert_eq!(request["model"], "review");
+                assert_eq!(request["tools"], json!([]));
+                assert_eq!(request["input"][0]["content"], "Visible task progress");
+                assert!(!binary.exists());
+            });
+    }
 
     #[test]
     fn correction_request_preserves_the_original_execution_route_and_capabilities() {

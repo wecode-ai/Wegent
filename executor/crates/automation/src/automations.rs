@@ -3,7 +3,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     fs,
     path::PathBuf,
     str::FromStr,
@@ -41,13 +41,31 @@ pub struct AutomationStore {
 struct AutomationState {
     version: u64,
     automations: HashMap<String, Automation>,
-    runs: Vec<AutomationRun>,
+    runs: Vec<StoredRun>,
+    #[serde(skip)]
+    run_positions: BTreeMap<String, usize>,
     #[serde(skip)]
     restored_active_run_ids: HashSet<String>,
     #[serde(skip)]
     interrupted_run_ids: HashSet<String>,
     stand_in_onboarding: HashMap<i64, Value>,
     stand_in_memory_initialized: std::collections::HashSet<i64>,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(transparent)]
+struct StoredRun {
+    run: AutomationRun,
+    #[serde(skip)]
+    position: usize,
+}
+
+impl AutomationState {
+    fn push_run(&mut self, run: AutomationRun) {
+        let position = self.runs.len();
+        self.run_positions.insert(run.id.clone(), position);
+        self.runs.push(StoredRun { run, position });
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -360,6 +378,7 @@ impl AutomationStore {
             let active_count = state
                 .runs
                 .iter()
+                .map(|stored| &stored.run)
                 .filter(|run| {
                     run.automation_id == automation_id
                         && matches!(
@@ -437,7 +456,7 @@ impl AutomationStore {
                 }
             }
             state.automations.insert(automation_id, updated.clone());
-            state.runs.push(run.clone());
+            state.push_run(run.clone());
             if status == AutomationRunStatus::Pending {
                 due.push((updated, run));
             }
@@ -457,7 +476,7 @@ impl AutomationStore {
         let now = Utc::now();
         let mut state = self.lock_state()?;
         self.persist_interrupted_runs(&mut state)?;
-        let active = state.runs.iter().any(|run| {
+        let active = state.runs.iter().map(|stored| &stored.run).any(|run| {
             run.automation_id == automation_id
                 && matches!(
                     run.status,
@@ -483,7 +502,7 @@ impl AutomationStore {
             updated_at: now,
             coordination,
         };
-        state.runs.push(run.clone());
+        state.push_run(run.clone());
         prune_runs(&mut state);
         self.write_state(&state)?;
         Ok((automation, run))
@@ -551,7 +570,7 @@ impl AutomationStore {
         };
         let now = Utc::now();
         let mut automation_id = None;
-        for run in &mut state.runs {
+        for run in state.runs.iter_mut().map(|stored| &mut stored.run) {
             if run.coordination.is_none()
                 && run.task_id.as_deref() == Some(task_id)
                 && matches!(
@@ -586,6 +605,7 @@ impl AutomationStore {
             state.interrupted_run_ids = state
                 .runs
                 .iter()
+                .map(|stored| &stored.run)
                 .filter(|run| {
                     if !restored.contains(&run.id) || resumable_run_ids.contains(run.id.as_str()) {
                         return false;
@@ -613,7 +633,7 @@ impl AutomationStore {
         let mut next = state.clone();
         let now = Utc::now();
         let mut reconciled = 0;
-        for run in &mut next.runs {
+        for run in next.runs.iter_mut().map(|stored| &mut stored.run) {
             if next.interrupted_run_ids.contains(&run.id)
                 && matches!(
                     run.status,
@@ -645,6 +665,7 @@ impl AutomationStore {
         let mut runs = state
             .runs
             .iter()
+            .map(|stored| &stored.run)
             .filter(|run| matches_run(run))
             .cloned()
             .collect::<Vec<_>>();
@@ -653,12 +674,12 @@ impl AutomationStore {
     }
 
     pub fn get_run(&self, id: &str) -> Option<AutomationRun> {
-        self.state
-            .lock()
-            .ok()?
+        let state = self.state.lock().ok()?;
+        state
             .runs
-            .iter()
-            .find(|run| run.id == id)
+            .get(*state.run_positions.get(id)?)
+            .map(|stored| &stored.run)
+            .filter(|run| run.id == id)
             .cloned()
     }
 
@@ -689,10 +710,16 @@ impl AutomationStore {
         updater: impl FnOnce(&mut AutomationRun),
     ) -> Result<(), String> {
         let mut state = self.lock_state()?;
+        let position = state
+            .run_positions
+            .get(run_id)
+            .copied()
+            .ok_or_else(|| "automation run not found".to_owned())?;
         let run = state
             .runs
-            .iter_mut()
-            .find(|run| run.id == run_id)
+            .get_mut(position)
+            .map(|stored| &mut stored.run)
+            .filter(|run| run.id == run_id)
             .ok_or_else(|| "automation run not found".to_owned())?;
         updater(run);
         run.updated_at = Utc::now();
@@ -936,17 +963,36 @@ fn prune_runs(state: &mut AutomationState) {
     let mut counts = HashMap::<String, usize>::new();
     state
         .runs
-        .sort_by_key(|run| std::cmp::Reverse(run.created_at));
-    state.runs.retain(|run| {
-        if matches!(
+        .sort_by_key(|stored| std::cmp::Reverse(stored.run.created_at));
+    let mut position = 0;
+    state.runs.retain_mut(|stored| {
+        let run = &stored.run;
+        let keep = if matches!(
             run.status,
             AutomationRunStatus::Pending | AutomationRunStatus::Running
         ) {
-            return true;
+            true
+        } else {
+            let count = counts.entry(run.automation_id.clone()).or_default();
+            *count += 1;
+            *count <= MAX_RUNS_PER_AUTOMATION
+        };
+        if keep {
+            if stored.position != position {
+                if let Some(indexed) = state
+                    .run_positions
+                    .get_mut(&run.id)
+                    .filter(|indexed| **indexed == stored.position)
+                {
+                    *indexed = position;
+                }
+                stored.position = position;
+            }
+            position += 1;
+        } else if state.run_positions.get(&run.id) == Some(&stored.position) {
+            state.run_positions.remove(&run.id);
         }
-        let count = counts.entry(run.automation_id.clone()).or_default();
-        *count += 1;
-        *count <= MAX_RUNS_PER_AUTOMATION
+        keep
     });
 }
 
@@ -961,11 +1007,19 @@ fn read_state(path: &PathBuf) -> AutomationState {
     if migrate_automation_state(&mut state, Utc::now()) {
         let _ = write_state_file(path, &state);
     }
+    for (position, stored) in state.runs.iter_mut().enumerate() {
+        state
+            .run_positions
+            .entry(stored.run.id.clone())
+            .or_insert(position);
+        stored.position = position;
+    }
     // Only runs read from disk can belong to a stopped Executor. Multiple
     // handlers can share this store with a scheduler already running.
     state.restored_active_run_ids = state
         .runs
         .iter()
+        .map(|stored| &stored.run)
         .filter(|run| {
             matches!(
                 run.status,
@@ -999,11 +1053,7 @@ fn write_state_file(path: &PathBuf, state: &AutomationState) -> Result<(), Strin
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|error| error.to_string())?;
     }
-    let payload = serde_json::to_vec_pretty(&AutomationState {
-        version: AUTOMATION_STORE_VERSION,
-        ..state.clone()
-    })
-    .map_err(|error| error.to_string())?;
+    let payload = serde_json::to_vec_pretty(state).map_err(|error| error.to_string())?;
     let temp_path = path.with_extension("json.tmp");
     fs::write(&temp_path, payload).map_err(|error| error.to_string())?;
     fs::rename(temp_path, path).map_err(|error| error.to_string())

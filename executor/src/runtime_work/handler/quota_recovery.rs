@@ -191,7 +191,7 @@ impl RuntimeWorkRpcHandler {
                         || !wait(turn)
                             .is_some_and(|wait| wait.recovery.turn_id == target.recovery.turn_id)
                 });
-                (previous, scheduler.queued_turns.clone())
+                (previous, scheduler.queued_turns.snapshot())
             };
             if let Err(error) = handler
                 .persist_turn_queue(queued, Some(&previous), &[])
@@ -233,7 +233,7 @@ impl RuntimeWorkRpcHandler {
                     let readiness = std::cell::OnceCell::new();
                     let mut deadline: Option<i64> = None;
                     let mut verify_owner = false;
-                    for turn in &scheduler.queued_turns {
+                    for turn in scheduler.queued_turns.iter() {
                         if let Some(next) = wait(turn)
                             .map(|wait| wait.next_check_at)
                             .filter(|next| *next > last_recovery_attempt)
@@ -431,7 +431,7 @@ impl RuntimeWorkRpcHandler {
             .lock()
             .expect("turn scheduler poisoned")
             .queued_turns
-            .clone();
+            .snapshot();
         if let Err(error) = self.persist_turn_queue(queued, Some(&previous), &[]).await {
             *self.turn_scheduler.lock().expect("turn scheduler poisoned") = previous;
             if let Some(goal) = previous_goal {
@@ -875,8 +875,8 @@ impl RuntimeWorkRpcHandler {
                 .position(|turn| recheck_key(turn).as_ref() == Some(&recheck.key))
                 .map(|position| {
                     let previous = scheduler.clone();
-                    scheduler.remove_queued_at(position);
-                    (previous, scheduler.queued_turns.clone())
+                    scheduler.queued_turns.remove(position);
+                    (previous, scheduler.queued_turns.snapshot())
                 })
         };
         if let Some((previous, queued)) = parked_again {

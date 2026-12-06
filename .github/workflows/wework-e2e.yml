@@ -14,11 +14,20 @@ on:
     types:
       - checks_requested
   workflow_dispatch:
+    inputs:
+      macos_codex_native_catalog_only:
+        description: Run only the Codex native model catalog checkpoint on macOS
+        type: boolean
+        default: false
+      claude_without_codex:
+        description: Run the Linux Claude runtime and personal team checkpoints without Codex
+        type: boolean
+        default: false
   schedule:
     - cron: "0 4 * * *"
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.ref }}-${{ github.event_name == 'pull_request' && github.event.action == 'labeled' && github.event.label.name != 'ci:all' && github.run_id || 'code' }}
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.ref }}-${{ github.event_name == 'pull_request' && github.event.action == 'labeled' && github.event.label.name != 'ci:all' && github.run_id || 'code' }}${{ inputs.macos_codex_native_catalog_only && '-macos-codex-native-catalog' || '' }}
   cancel-in-progress: true
 
 permissions:
@@ -45,6 +54,7 @@ jobs:
       browser_image: ${{ steps.image.outputs.browser-ref }}
       desktop_image: ${{ steps.image.outputs.desktop-ref }}
       executor_image: ${{ steps.runtime.outputs.executor-ref }}
+      executor_base_image: ${{ steps.runtime.outputs.executor-base-ref }}
       backend_rs_image: ${{ steps.runtime.outputs.backend-rs-ref }}
       wework_e2e: ${{ steps.classify.outputs.wework_e2e }}
       wework_desktop_e2e: ${{ steps.classify.outputs.wework_desktop_e2e }}
@@ -61,6 +71,7 @@ jobs:
 
     steps:
       - name: Checkout code
+        if: ${{ !inputs.macos_codex_native_catalog_only }}
         uses: actions/checkout@v4
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
@@ -68,6 +79,7 @@ jobs:
           filter: blob:none
 
       - name: Classify changed paths
+        if: ${{ !inputs.macos_codex_native_catalog_only }}
         id: classify
         env:
           BASE_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event_name == 'merge_group' && github.event.merge_group.base_sha || github.event.before }}
@@ -117,6 +129,7 @@ jobs:
           fi
 
       - name: Balance Windows Core checkpoints by measured duration
+        if: ${{ !inputs.macos_codex_native_catalog_only }}
         id: windows-matrix
         env:
           CORE_RUNNER_SCALE: "1.5"
@@ -124,6 +137,7 @@ jobs:
         run: node .github/scripts/balance-wework-windows-e2e.mjs >> "$GITHUB_OUTPUT"
 
       - name: Balance Linux Core and Cloud checkpoints within the existing runner budget
+        if: ${{ !inputs.macos_codex_native_catalog_only }}
         id: linux-matrix
         env:
           CORE_MATRIX: ${{ steps.classify.outputs.wework_desktop_core_e2e_matrix }}
@@ -131,6 +145,7 @@ jobs:
         run: node .github/scripts/order-wework-linux-e2e.mjs --balance-linux >> "$GITHUB_OUTPUT"
 
       - name: Resolve Wework E2E image
+        if: ${{ !inputs.macos_codex_native_catalog_only }}
         id: image
         run: |
           # Rust is compiled by runtime producers, independently of this environment.
@@ -185,13 +200,16 @@ jobs:
             SOURCE_DIGEST="$EXECUTOR_SOURCE_DIGEST" \
             .github/scripts/resolve-executor-e2e-runtime.sh
           executor_image="$(sed -n 's/^image=//p' "$runtime_output")"
+          executor_base_image="$(sed -n 's/^base-image=//p' "$runtime_output")"
           test -n "$executor_image"
+          test -n "$executor_base_image"
           backend_image="$(
             SOURCE_DIGEST="$BACKEND_RS_SOURCE_DIGEST" \
               .github/scripts/resolve-backend-rs-e2e-runtime.sh
           )"
           {
             echo "executor-ref=$executor_image"
+            echo "executor-base-ref=$executor_base_image"
             echo "backend-rs-ref=$backend_image"
           } >> "$GITHUB_OUTPUT"
 
@@ -268,11 +286,55 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
+  prepare-manual-linux-runtimes:
+    name: Prepare Wework Linux runtime (${{ matrix.component }})
+    needs: changes
+    # A standalone full dispatch does not trigger the platform runtime producers.
+    if: ${{ github.event_name == 'workflow_dispatch' && !inputs.macos_codex_native_catalog_only && needs.changes.outputs.wework_desktop_e2e == 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        component: [executor, backend-rs]
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+
+      - name: Log in to GHCR
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f
+
+      - name: Publish missing content-addressed runtime
+        env:
+          COMPONENT: ${{ matrix.component }}
+          BASE_IMAGE: ${{ needs.changes.outputs.executor_base_image }}
+          RUNTIME_IMAGE: ${{ matrix.component == 'executor' && needs.changes.outputs.executor_image || needs.changes.outputs.backend_rs_image }}
+          EXECUTOR_BUILD_CACHE: ghcr.io/${{ github.repository_owner }}/wegent-executor:buildcache-e2e
+        run: |
+          test -n "$RUNTIME_IMAGE"
+          if ! docker buildx imagetools inspect "$RUNTIME_IMAGE" >/dev/null 2>&1; then
+            .github/scripts/publish-ci-prebuild.sh "$COMPONENT"
+          fi
+
   build-wework-desktop-core-e2e:
     name: Build Shared Wework Desktop E2E Artifact
     needs:
       - changes
-    if: (needs.changes.outputs.wework_desktop_core_e2e == 'true' || needs.changes.outputs.wework_desktop_cloud_e2e == 'true' || needs.changes.outputs.wework_desktop_other_e2e == 'true') && (github.event_name != 'pull_request' || (github.event.pull_request.draft == false && (github.event.action != 'labeled' || github.event.label.name == 'ci:all')))
+      - prepare-manual-linux-runtimes
+    if: ${{ !cancelled() && needs.changes.result == 'success' && (needs.prepare-manual-linux-runtimes.result == 'success' || needs.prepare-manual-linux-runtimes.result == 'skipped') && (needs.changes.outputs.wework_desktop_core_e2e == 'true' || needs.changes.outputs.wework_desktop_cloud_e2e == 'true' || needs.changes.outputs.wework_desktop_other_e2e == 'true') && (github.event_name != 'pull_request' || (github.event.pull_request.draft == false && (github.event.action != 'labeled' || github.event.label.name == 'ci:all'))) }}
     runs-on: ubuntu-latest
     timeout-minutes: 35
     outputs:
@@ -300,7 +362,7 @@ jobs:
         run: node --test wework/e2e/desktop/xvfb-lifecycle.test.mjs wework/e2e/desktop/desktop-cpu-benchmark.test.mjs
 
       - name: Build shared real object storage for desktop E2E
-        if: contains(needs.changes.outputs.wework_desktop_core_e2e_matrix, 'collaboration-issue-mcp-comments') || contains(needs.changes.outputs.wework_desktop_core_e2e_matrix, 'collaboration-delivery-editing') || contains(needs.changes.outputs.wework_desktop_cloud_e2e_matrix, 'plugin-write-coordination') || contains(needs.changes.outputs.wework_desktop_cloud_e2e_matrix, 'plugin-runtime-route-refresh') || contains(needs.changes.outputs.wework_desktop_cloud_e2e_matrix, 'plugin-background-sync-isolation') || contains(needs.changes.outputs.wework_desktop_cloud_e2e_matrix, 'plugin-periodic-reconcile') || contains(needs.changes.outputs.wework_desktop_cloud_e2e_matrix, 'plugin-package-integrity-recovery')
+        if: contains(needs.changes.outputs.wework_desktop_core_e2e_matrix, 'transcript-sync') || contains(needs.changes.outputs.wework_desktop_core_e2e_matrix, 'collaboration-issue-mcp-comments') || contains(needs.changes.outputs.wework_desktop_core_e2e_matrix, 'collaboration-delivery-editing') || contains(needs.changes.outputs.wework_desktop_cloud_e2e_matrix, 'plugin-write-coordination') || contains(needs.changes.outputs.wework_desktop_cloud_e2e_matrix, 'plugin-runtime-route-refresh') || contains(needs.changes.outputs.wework_desktop_cloud_e2e_matrix, 'plugin-background-sync-isolation') || contains(needs.changes.outputs.wework_desktop_cloud_e2e_matrix, 'plugin-periodic-reconcile') || contains(needs.changes.outputs.wework_desktop_cloud_e2e_matrix, 'plugin-package-integrity-recovery')
         uses: ./.github/actions/build-minio-e2e
         with:
           save-cache: ${{ github.ref == 'refs/heads/main' }}
@@ -432,7 +494,7 @@ jobs:
     needs:
       - changes
       - build-wework-desktop-core-e2e
-    if: needs.changes.outputs.wework_desktop_core_e2e == 'true' && (github.event_name != 'pull_request' || (github.event.pull_request.draft == false && (github.event.action != 'labeled' || github.event.label.name == 'ci:all')))
+    if: ${{ !cancelled() && needs.changes.result == 'success' && needs.build-wework-desktop-core-e2e.result == 'success' && needs.changes.outputs.wework_desktop_core_e2e == 'true' && (github.event_name != 'pull_request' || (github.event.pull_request.draft == false && (github.event.action != 'labeled' || github.event.label.name == 'ci:all'))) }}
     runs-on: ubuntu-latest
     timeout-minutes: 60
     env:
@@ -474,7 +536,7 @@ jobs:
           /opt/wegent-e2e/chromedriver/chromedriver --version
 
       - name: Prepare local harness CLIs
-        if: contains(matrix.segments, 'local-harness') || contains(matrix.segments, 'claude-runtime') || contains(matrix.segments, 'collaboration-agent-automation-chain')
+        if: contains(matrix.segments, 'local-harness') || contains(matrix.segments, 'claude-runtime') || contains(matrix.segments, 'collaboration-agent-automation-chain') || contains(matrix.segments, 'acp-conversation')
         uses: ./.github/actions/setup-wework-linux-harness-clis
 
       - name: Download Wework desktop Core E2E build
@@ -519,13 +581,14 @@ jobs:
           test -f "$electron_bin" && test -x "$electron_bin"
 
       - name: Set up real object storage for collaboration E2E
-        if: contains(matrix.segments, 'collaboration-issue-mcp-comments') || contains(matrix.segments, 'collaboration-delivery-editing')
+        if: contains(matrix.segments, 'transcript-sync') || contains(matrix.segments, 'collaboration-issue-mcp-comments') || contains(matrix.segments, 'collaboration-delivery-editing')
         uses: ./.github/actions/setup-minio-e2e
 
       - name: Run Wework desktop Core shard E2E
         id: core-e2e
         env:
           CI: true
+          CLAUDE_WITHOUT_CODEX: ${{ github.event_name == 'workflow_dispatch' && inputs.claude_without_codex }}
           WEWORK_E2E_EXTERNAL_BROWSER_PREREAD: ${{ contains(matrix.segments, 'browser-toolbar-actions') && '1' || '0' }}
           RUNNER_PROCESS_DIAGNOSTICS: ${{ contains(matrix.segments, 'background-terminals') && '1' || '0' }}
           WEWORK_E2E_SOCKET_IO_CLIENT: ${{ github.workspace }}/.ci-artifacts/wework-core-e2e-build/e2e-client/socket.io-client.cjs
@@ -543,6 +606,13 @@ jobs:
           WEWORK_E2E_CPU_BENCHMARK_DIR: ${{ github.workspace }}/.ci-artifacts/wework-cpu-benchmarks
         run: |
           WEWORK_E2E_SEGMENTS="$(node .github/scripts/order-wework-linux-e2e.mjs)"
+          if [[ "$CLAUDE_WITHOUT_CODEX" == "true" ]]; then
+            segments=",$WEWORK_E2E_SEGMENTS,"
+            segments="${segments/,claude-runtime,/,claude-runtime-without-codex,}"
+            segments="${segments/,claude-runtime-personal-team,/,claude-personal-team-without-codex,}"
+            WEWORK_E2E_SEGMENTS="${segments#,}"
+            WEWORK_E2E_SEGMENTS="${WEWORK_E2E_SEGMENTS%,}"
+          fi
           echo "checkpoints=$WEWORK_E2E_SEGMENTS" >> "$GITHUB_OUTPUT"
           test -x "$WEWORK_E2E_APP_BIN"
           test -x "$WEWORK_E2E_EXECUTOR_BIN"
@@ -728,7 +798,7 @@ jobs:
           python-version: "3.12"
 
       - name: Restore local harness CLIs
-        if: contains(matrix.segments, 'local-harness') || contains(matrix.segments, 'claude-runtime')
+        if: contains(matrix.segments, 'local-harness') || contains(matrix.segments, 'claude-runtime') || contains(matrix.segments, 'acp-conversation')
         id: windows-local-harness-clis-cache
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
         with:
@@ -736,11 +806,11 @@ jobs:
           key: ${{ runner.os }}-node-24-local-harness-clis-v2-${{ hashFiles('.github/claude-code-cli/package.json', '.github/claude-code-cli/package-lock.json') }}
 
       - name: Install local harness CLIs
-        if: (contains(matrix.segments, 'local-harness') || contains(matrix.segments, 'claude-runtime')) && steps.windows-local-harness-clis-cache.outputs.cache-hit != 'true'
+        if: (contains(matrix.segments, 'local-harness') || contains(matrix.segments, 'claude-runtime') || contains(matrix.segments, 'acp-conversation')) && steps.windows-local-harness-clis-cache.outputs.cache-hit != 'true'
         run: npm ci --prefix .github/claude-code-cli --strict-allow-scripts
 
       - name: Verify local harness CLIs
-        if: contains(matrix.segments, 'local-harness') || contains(matrix.segments, 'claude-runtime')
+        if: contains(matrix.segments, 'local-harness') || contains(matrix.segments, 'claude-runtime') || contains(matrix.segments, 'acp-conversation')
         run: .github/scripts/verify-local-harness-clis.sh
 
       - name: Download Windows Wework desktop Core E2E build
@@ -801,7 +871,7 @@ jobs:
             Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
 
       - name: Restore real object storage for Issue MCP E2E
-        if: (contains(matrix.segments, 'collaboration-issue-mcp-comments') || contains(matrix.segments, 'collaboration-delivery-editing'))
+        if: (contains(matrix.segments, 'transcript-sync') || contains(matrix.segments, 'collaboration-issue-mcp-comments') || contains(matrix.segments, 'collaboration-delivery-editing'))
         id: issue-mcp-minio
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
         with:
@@ -809,14 +879,14 @@ jobs:
           key: ${{ runner.os }}-minio-9e49d5e7a648f00e26f2246f4dc28e6b07f8c84a-go-1.25.9-v1
 
       - name: Set up Go for real object storage
-        if: (contains(matrix.segments, 'collaboration-issue-mcp-comments') || contains(matrix.segments, 'collaboration-delivery-editing')) && steps.issue-mcp-minio.outputs.cache-hit != 'true'
+        if: (contains(matrix.segments, 'transcript-sync') || contains(matrix.segments, 'collaboration-issue-mcp-comments') || contains(matrix.segments, 'collaboration-delivery-editing')) && steps.issue-mcp-minio.outputs.cache-hit != 'true'
         uses: actions/setup-go@v6
         with:
           go-version: "1.25.9"
           cache: false
 
       - name: Build real object storage
-        if: (contains(matrix.segments, 'collaboration-issue-mcp-comments') || contains(matrix.segments, 'collaboration-delivery-editing')) && steps.issue-mcp-minio.outputs.cache-hit != 'true'
+        if: (contains(matrix.segments, 'transcript-sync') || contains(matrix.segments, 'collaboration-issue-mcp-comments') || contains(matrix.segments, 'collaboration-delivery-editing')) && steps.issue-mcp-minio.outputs.cache-hit != 'true'
         shell: pwsh
         run: |
           $env:GOBIN = Join-Path $env:RUNNER_TEMP "wework-minio\bin"
@@ -834,7 +904,7 @@ jobs:
           key: ${{ steps.issue-mcp-minio.outputs.cache-primary-key }}
 
       - name: Enable real object storage
-        if: (contains(matrix.segments, 'collaboration-issue-mcp-comments') || contains(matrix.segments, 'collaboration-delivery-editing'))
+        if: (contains(matrix.segments, 'transcript-sync') || contains(matrix.segments, 'collaboration-issue-mcp-comments') || contains(matrix.segments, 'collaboration-delivery-editing'))
         shell: pwsh
         run: |
           $source = Join-Path $env:RUNNER_TEMP "wework-minio\bin\minio.exe"
@@ -961,7 +1031,7 @@ jobs:
     needs:
       - changes
       - build-wework-desktop-core-e2e
-    if: needs.changes.outputs.wework_desktop_cloud_e2e == 'true' && (github.event_name != 'pull_request' || (github.event.pull_request.draft == false && (github.event.action != 'labeled' || github.event.label.name == 'ci:all')))
+    if: ${{ !cancelled() && needs.changes.result == 'success' && needs.build-wework-desktop-core-e2e.result == 'success' && needs.changes.outputs.wework_desktop_cloud_e2e == 'true' && (github.event_name != 'pull_request' || (github.event.pull_request.draft == false && (github.event.action != 'labeled' || github.event.label.name == 'ci:all'))) }}
     runs-on: ubuntu-latest
     timeout-minutes: 60
     env:
@@ -1069,6 +1139,22 @@ jobs:
           java -version
           keytool -help >/dev/null
 
+      - name: Restore local harness CLIs
+        if: contains(matrix.segments, 'stand-in-profile') || contains(format(',{0},', matrix.segments), ',stand-in,')
+        id: cloud-local-harness-clis-cache
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          path: .github/claude-code-cli/node_modules
+          key: ${{ runner.os }}-node-24-local-harness-clis-v2-${{ hashFiles('.github/claude-code-cli/package.json', '.github/claude-code-cli/package-lock.json') }}
+
+      - name: Install local harness CLIs
+        if: (contains(matrix.segments, 'stand-in-profile') || contains(format(',{0},', matrix.segments), ',stand-in,')) && steps.cloud-local-harness-clis-cache.outputs.cache-hit != 'true'
+        run: npm ci --prefix .github/claude-code-cli --strict-allow-scripts
+
+      - name: Verify local harness CLIs
+        if: contains(matrix.segments, 'stand-in-profile') || contains(format(',{0},', matrix.segments), ',stand-in,')
+        run: .github/scripts/verify-local-harness-clis.sh
+
       - name: Run Wework desktop Cloud E2E checkpoints
         id: cloud-e2e
         env:
@@ -1173,7 +1259,7 @@ jobs:
     needs:
       - changes
       - build-wework-desktop-core-e2e
-    if: needs.changes.outputs.wework_desktop_other_e2e == 'true' && (github.event_name != 'pull_request' || (github.event.pull_request.draft == false && (github.event.action != 'labeled' || github.event.label.name == 'ci:all')))
+    if: ${{ !cancelled() && needs.changes.result == 'success' && needs.build-wework-desktop-core-e2e.result == 'success' && needs.changes.outputs.wework_desktop_other_e2e == 'true' && (github.event_name != 'pull_request' || (github.event.pull_request.draft == false && (github.event.action != 'labeled' || github.event.label.name == 'ci:all'))) }}
     runs-on: ubuntu-latest
     timeout-minutes: 25
     env:
@@ -1300,7 +1386,7 @@ jobs:
           RUN_WINDOWS_DESKTOP_CORE_E2E: ${{ needs.changes.outputs.windows_desktop_core_e2e == 'true' }}
           RUN_DESKTOP_CLOUD_E2E: ${{ needs.changes.outputs.wework_desktop_cloud_e2e == 'true' && (github.event_name != 'pull_request' || (github.event.pull_request.draft == false && (github.event.action != 'labeled' || github.event.label.name == 'ci:all'))) }}
           RUN_DESKTOP_OTHER_E2E: ${{ needs.changes.outputs.wework_desktop_other_e2e == 'true' && (github.event_name != 'pull_request' || (github.event.pull_request.draft == false && (github.event.action != 'labeled' || github.event.label.name == 'ci:all'))) }}
-          RUN_MACOS_INSPECTOR_E2E: ${{ needs.changes.outputs.wework_desktop_renderer_profile == 'true' || (github.event_name != 'merge_group' && (github.event_name != 'pull_request' || (github.event.pull_request.draft == false && (github.event.action != 'labeled' || github.event.label.name == 'ci:all') && (needs.changes.outputs.wework_desktop_macos_inspector_e2e == 'true' || contains(github.event.pull_request.labels.*.name, 'ci:all'))))) }}
+          RUN_MACOS_E2E: ${{ inputs.macos_codex_native_catalog_only || needs.changes.outputs.wework_desktop_renderer_profile == 'true' || (github.event_name != 'merge_group' && (github.event_name != 'pull_request' || (github.event.pull_request.draft == false && (github.event.action != 'labeled' || github.event.label.name == 'ci:all') && (needs.changes.outputs.wework_desktop_macos_inspector_e2e == 'true' || contains(github.event.pull_request.labels.*.name, 'ci:all'))))) }}
           CHANGES_RESULT: ${{ needs.changes.result }}
           WEB_E2E_RESULT: ${{ needs.wework-e2e.result }}
           DESKTOP_CORE_BUILD_RESULT: ${{ needs.build-wework-desktop-core-e2e.result }}
@@ -1309,7 +1395,7 @@ jobs:
           DESKTOP_CORE_E2E_RESULT: ${{ needs.wework-desktop-core-e2e.result }}
           WINDOWS_DESKTOP_CORE_E2E_RESULT: ${{ needs.wework-desktop-windows-core-e2e.result }}
           DESKTOP_OTHER_E2E_RESULT: ${{ needs.wework-desktop-e2e.result }}
-          MACOS_INSPECTOR_E2E_RESULT: ${{ needs.wework-desktop-memory-e2e.result }}
+          MACOS_E2E_RESULT: ${{ needs.wework-desktop-memory-e2e.result }}
         run: |
           failures=()
           record_failure() {
@@ -1332,7 +1418,7 @@ jobs:
           record_failure "$RUN_WINDOWS_DESKTOP_CORE_E2E" "Windows Wework desktop Core E2E build" "$WINDOWS_DESKTOP_CORE_BUILD_RESULT"
           record_failure "$RUN_WINDOWS_DESKTOP_CORE_E2E" "Windows Wework desktop Core E2E" "$WINDOWS_DESKTOP_CORE_E2E_RESULT"
           record_failure "$RUN_DESKTOP_OTHER_E2E" "Wework desktop non-Core E2E" "$DESKTOP_OTHER_E2E_RESULT"
-          record_failure "$RUN_MACOS_INSPECTOR_E2E" "Wework desktop macOS E2E" "$MACOS_INSPECTOR_E2E_RESULT"
+          record_failure "$RUN_MACOS_E2E" "Wework desktop macOS E2E" "$MACOS_E2E_RESULT"
 
           if (( ${#failures[@]} > 0 )); then
             {
@@ -1387,7 +1473,7 @@ jobs:
   wework-desktop-memory-e2e:
     name: Wework Desktop macOS E2E
     needs: changes
-    if: needs.changes.outputs.wework_desktop_renderer_profile == 'true' || (github.event_name != 'merge_group' && (github.event_name != 'pull_request' || (github.event.pull_request.draft == false && (github.event.action != 'labeled' || github.event.label.name == 'ci:all') && (needs.changes.outputs.wework_desktop_macos_inspector_e2e == 'true' || contains(github.event.pull_request.labels.*.name, 'ci:all')))))
+    if: inputs.macos_codex_native_catalog_only || needs.changes.outputs.wework_desktop_renderer_profile == 'true' || (github.event_name != 'merge_group' && (github.event_name != 'pull_request' || (github.event.pull_request.draft == false && (github.event.action != 'labeled' || github.event.label.name == 'ci:all') && (needs.changes.outputs.wework_desktop_macos_inspector_e2e == 'true' || contains(github.event.pull_request.labels.*.name, 'ci:all')))))
     runs-on: macos-15
     timeout-minutes: 45
     permissions:
@@ -1395,7 +1481,7 @@ jobs:
       packages: write
     env:
       CI: true
-      MACOS_COMPLETE_BUILD: ${{ github.event_name != 'merge_group' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:all')) }}
+      MACOS_COMPLETE_BUILD: ${{ !inputs.macos_codex_native_catalog_only && github.event_name != 'merge_group' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:all')) }}
 
     steps:
       - name: Checkout code
@@ -1407,8 +1493,8 @@ jobs:
         id: macos-build
         uses: ./.github/actions/build-wework-macos-e2e
         with:
-          save-cache: ${{ github.ref == 'refs/heads/main' }}
-          publish: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
+          save-cache: ${{ !inputs.macos_codex_native_catalog_only && github.ref == 'refs/heads/main' }}
+          publish: ${{ !inputs.macos_codex_native_catalog_only && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
           include-backend: ${{ env.MACOS_COMPLETE_BUILD }}
           optimized-executor: ${{ needs.changes.outputs.wework_desktop_renderer_profile }}
 
@@ -1456,6 +1542,7 @@ jobs:
       - name: Run Wework desktop macOS Inspector E2E
         if: >-
           ${{ !cancelled() && steps.macos-build.outcome == 'success' &&
+          !inputs.macos_codex_native_catalog_only &&
           github.event_name != 'merge_group' &&
           (github.event_name != 'pull_request' ||
           needs.changes.outputs.wework_desktop_macos_inspector_e2e == 'true' ||
@@ -1474,6 +1561,12 @@ jobs:
           fi
           node wework/e2e/desktop/run-checkpoints.mjs \
             --parallel-segments "$segments"
+
+      - name: Run Wework desktop macOS Codex native catalog E2E
+        if: inputs.macos_codex_native_catalog_only
+        env:
+          WEWORK_E2E_BACKGROUND_WINDOW: "0"
+        run: node wework/e2e/desktop/run-checkpoints.mjs --segment codex-native-catalog
 
       - name: Publish verified PR macOS Executor runtime
         if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && steps.macos-build.outputs.cache-hit != 'true' && (env.MACOS_COMPLETE_BUILD == 'true' || steps.macos-build.outputs.executor-built-during-packaging == 'true')

@@ -35,6 +35,7 @@ export function isCurrentDeviceCollaborationAgent(agent: CollaborationAgent): bo
 }
 
 export interface WorkspaceResourceCommands {
+  listTemplateEnvironments?(): Promise<import('../types').CollaborationExecutionEnvironment[]>
   loadTemplateAgents?(
     group: CollaborationGroup
   ): Promise<import('../ports/SharedWorkspaceApi').WorkspaceProjectAgent[]>

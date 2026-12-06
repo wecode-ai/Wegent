@@ -3,7 +3,10 @@ import type {
   RuntimeTranscriptRequest,
   RuntimeTranscriptResponse,
 } from '@/types/api'
-import { projectRuntimePaneTranscript } from '@wegent/chat-core/runtime-transcript-page'
+import {
+  projectRuntimePaneTranscript,
+  transcriptRangeFromPage,
+} from '@wegent/chat-core/runtime-transcript-page'
 import type { RuntimePaneTranscript } from '@/types/workbench'
 import { logRuntimeTaskCreateStage } from '@/lib/runtime-create-diagnostics'
 import {
@@ -141,7 +144,8 @@ export function synchronizeRuntimeConversation(
           token,
           transcript.turns,
           transcript.threadId,
-          transcript.supersededTurnIds
+          transcript.supersededTurnIds,
+          transcriptRangeFromPage(transcript)
         )
         if (operation.isCurrent() && !controller.signal.aborted)
           recordRuntimeTranscriptAuthority(

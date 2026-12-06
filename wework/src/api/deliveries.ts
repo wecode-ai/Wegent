@@ -866,12 +866,18 @@ export function createDeliveryApi(client: HttpClient) {
     },
     listLoopItemExecutions(
       projectId: CloudProjectIdInput,
-      options: { agent_id?: string; status?: string; include_terminal?: boolean } = {}
+      options: {
+        agent_id?: string
+        status?: string
+        include_terminal?: boolean
+        loop_item_id?: string
+      } = {}
     ): Promise<{ items: CloudLoopItemExecution[] }> {
       const query = new URLSearchParams()
       if (options.agent_id) query.set('agent_id', options.agent_id)
       if (options.status) query.set('status', options.status)
       if (options.include_terminal) query.set('include_terminal', 'true')
+      if (options.loop_item_id) query.set('loop_item_id', options.loop_item_id)
       const suffix = query.toString() ? `?${query.toString()}` : ''
       return client
         .get<{

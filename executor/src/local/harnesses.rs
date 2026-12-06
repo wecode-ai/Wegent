@@ -331,6 +331,11 @@ async fn detect_local_harness(
     }
 }
 
+pub(crate) fn resolve_installed_harness(id: &str) -> Option<PathBuf> {
+    let definition = LOCAL_HARNESSES.into_iter().find(|item| item.id == id)?;
+    resolve_local_harness_executable(definition, None)
+}
+
 fn resolve_local_harness_executable(
     definition: LocalHarnessDefinition,
     executable_override: Option<&str>,

@@ -2,9 +2,12 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 
+import base64
 import hashlib
 import json
 
+import pytest
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from sqlalchemy.exc import SQLAlchemyError
 
 from app.api.endpoints.wework_transcripts import _lease_response
@@ -14,7 +17,7 @@ from app.models.wework_transcript import (
     WeworkTranscriptArchive,
     WeworkTranscriptTurn,
 )
-from app.schemas.wework_transcript import TranscriptLeaseRequest
+from app.schemas.wework_transcript import PORTABLE_TURN_FORMAT, TranscriptLeaseRequest
 from app.services import wework_transcript_service
 
 SEGMENT_BODY = b"x" * 4096
@@ -80,6 +83,242 @@ def _upload(
         data={"metadata": json.dumps(metadata)},
         files={"file": ("segment.tgz.aes256gcm", content)},
     )
+
+
+def _portable_segment(lease, **overrides):
+    return _segment(
+        lease,
+        **{
+            "format": PORTABLE_TURN_FORMAT,
+            "title": None,
+            "summary": {},
+            **overrides,
+        },
+    )
+
+
+def _encrypted_portable_turn(sequence: int) -> bytes:
+    nonce = sequence.to_bytes(12, "big")
+    aad = (
+        f"wework-transcript-segment:v1:transcript-1:{sequence}:{PORTABLE_TURN_FORMAT}"
+    ).encode()
+    return (
+        b"WTRN\x01"
+        + nonce
+        + AESGCM(b"\0" * 32).encrypt(nonce, b'{"text":"encrypted reply"}', aad)
+    )
+
+
+def _encrypted_preview(value: bytes) -> str:
+    nonce = b"\0" * 12
+    aad = b"wework-transcript-preview:v1:transcript-1"
+    return base64.b64encode(
+        b"WTRN\x01" + nonce + AESGCM(b"\0" * 32).encrypt(nonce, value, aad)
+    ).decode("ascii")
+
+
+def test_writer_negotiates_and_commits_encrypted_portable_turns(
+    test_client, test_token, test_admin_token, test_db, monkeypatch
+):
+    lease = _lease(test_db)
+    response = test_client.put(
+        f"/api/wework-transcripts/transcript-1/lease/{lease['fencingToken']}",
+        headers=_headers(test_token),
+        json={"clientId": "client-a"},
+    )
+    assert response.status_code == 200
+    assert response.json()["portableTurnFormat"] == PORTABLE_TURN_FORMAT
+    assert response.json()["portablePreview"] is False
+    storage = {}
+    monkeypatch.setattr(
+        wework_transcript_service.wework_transcript_storage,
+        "put_stream",
+        lambda key, stream, _size: storage.update({key: stream.read()}),
+    )
+    for sequence in (1, 2):
+        content = _encrypted_portable_turn(sequence)
+        segment = _portable_segment(
+            lease,
+            baseSequence=sequence - 1,
+            sequence=sequence,
+            turnId=f"turn-{sequence}",
+        )
+        committed = _upload(test_client, test_token, segment, content)
+        assert committed.json() == {"currentSequence": sequence, "appended": 1}
+        repeated = _upload(test_client, test_token, segment, content)
+        assert repeated.json() == {"currentSequence": sequence, "appended": 0}
+        if sequence == 1:
+            modified = _upload(
+                test_client,
+                test_token,
+                {
+                    **segment,
+                    "encryptedPreview": _encrypted_preview(b"Different preview"),
+                },
+                content,
+            )
+            assert modified.status_code == 422
+            assert modified.json()["detail"]["code"] == "portable_preview_unavailable"
+
+    archives = (
+        test_db.query(WeworkTranscriptArchive)
+        .order_by(WeworkTranscriptArchive.to_sequence)
+        .all()
+    )
+    assert [(row.from_sequence, row.to_sequence, row.format) for row in archives] == [
+        (1, 1, PORTABLE_TURN_FORMAT),
+        (2, 2, PORTABLE_TURN_FORMAT),
+    ]
+    assert [storage[row.storage_key] for row in archives] == [
+        _encrypted_portable_turn(1),
+        _encrypted_portable_turn(2),
+    ]
+    assert [row.payload for row in test_db.query(WeworkTranscriptTurn).all()] == [
+        {},
+        {},
+    ]
+    persisted = test_db.query(WeworkTranscript).one()
+    assert persisted.archived_through_sequence == 0
+    archive_query = "/api/wework-transcripts/transcript-1?portableArchiveSequence="
+    exact_archive = test_client.get(f"{archive_query}2", headers=_headers(test_token))
+    assert exact_archive.status_code == 200
+    assert [archive["id"] for archive in exact_archive.json()["archives"]] == [
+        archives[1].id
+    ]
+    missing_archive = test_client.get(f"{archive_query}3", headers=_headers(test_token))
+    assert missing_archive.status_code == 200
+    assert missing_archive.json()["archives"] == []
+    denied = test_client.get(f"{archive_query}2", headers=_headers(test_admin_token))
+    assert denied.status_code == 404
+    monkeypatch.setattr(
+        wework_transcript_service.wework_transcript_storage,
+        "stream",
+        lambda key: iter([storage[key]]),
+    )
+    download = (
+        f"/api/wework-transcripts/transcript-1/archives/{archives[0].id}/download"
+    )
+    assert (
+        test_client.get(download, headers=_headers(test_admin_token)).status_code == 404
+    )
+    retrieved = test_client.get(download, headers=_headers(test_token))
+    assert retrieved.status_code == 200
+    assert retrieved.content == _encrypted_portable_turn(1)
+
+
+@pytest.mark.parametrize(
+    ("format", "sequence", "preview"),
+    [
+        ("codex-snapshot.v1.tgz.aes256gcm", 1, _encrypted_preview(b"Legacy turn")),
+        (PORTABLE_TURN_FORMAT, 2, _encrypted_preview(b"Later turn")),
+        (PORTABLE_TURN_FORMAT, 1, "Private preview"),
+        (PORTABLE_TURN_FORMAT, 1, base64.b64encode(b"WTRN\x01" + b"x" * 28).decode()),
+        (PORTABLE_TURN_FORMAT, 1, "a" * 769),
+    ],
+)
+def test_unavailable_preview_is_rejected_without_disclosing_its_content(
+    test_client, test_token, test_db, format, sequence, preview
+):
+    lease = _lease(test_db)
+    response = _upload(
+        test_client,
+        test_token,
+        _portable_segment(
+            lease,
+            format=format,
+            baseSequence=sequence - 1,
+            sequence=sequence,
+            encryptedPreview=preview,
+        ),
+        _encrypted_portable_turn(sequence),
+    )
+    assert response.status_code == 422
+    assert preview not in response.text
+    stored = test_db.query(WeworkTranscript).one()
+    assert stored.current_sequence == 0
+
+
+@pytest.mark.parametrize(
+    ("metadata", "content", "code"),
+    [
+        (
+            {"summary": {"assistantMessage": "private"}},
+            None,
+            "portable_plaintext_metadata",
+        ),
+        ({"title": "private"}, None, "portable_plaintext_metadata"),
+        ({}, b'{"message":"clear text"}' * 4, "invalid_portable_envelope"),
+    ],
+)
+def test_portable_turn_rejects_plaintext(
+    test_client, test_token, test_db, metadata, content, code
+):
+    lease = _lease(test_db)
+    response = _upload(
+        test_client,
+        test_token,
+        _portable_segment(lease, **metadata),
+        content or _encrypted_portable_turn(1),
+    )
+    assert response.status_code == 422
+    assert response.json()["detail"]["code"] == code
+    assert test_db.query(WeworkTranscriptTurn).count() == 0
+
+
+@pytest.mark.parametrize("portable_first", [True, False])
+def test_portable_and_native_segments_cannot_share_a_transcript(
+    test_client, test_token, test_db, monkeypatch, portable_first
+):
+    lease = _lease(test_db)
+    monkeypatch.setattr(
+        wework_transcript_service.wework_transcript_storage,
+        "put_stream",
+        lambda *_args: None,
+    )
+    first = _portable_segment if portable_first else _segment
+    second = _segment if portable_first else _portable_segment
+    assert (
+        _upload(
+            test_client,
+            test_token,
+            first(lease),
+            _encrypted_portable_turn(1) if portable_first else SEGMENT_BODY,
+        ).status_code
+        == 200
+    )
+    mixed = _upload(
+        test_client,
+        test_token,
+        second(lease, baseSequence=1, sequence=2, turnId="turn-2"),
+        SEGMENT_BODY if portable_first else _encrypted_portable_turn(2),
+    )
+    assert mixed.status_code == 409
+    assert mixed.json()["detail"]["code"] == "segment_format_conflict"
+    persisted = test_db.query(WeworkTranscript).one()
+    assert persisted.current_sequence == 1
+
+
+def test_portable_turn_requires_a_standalone_transcript(
+    test_client, test_token, test_db
+):
+    _lease(test_db, transcript_id="parent")
+    user = test_db.query(User).filter(User.user_name == "testuser").one()
+    branch = wework_transcript_service.acquire_lease(
+        test_db,
+        user_id=user.id,
+        transcript_id="transcript-1",
+        request=TranscriptLeaseRequest(
+            clientId="client-a", parentTranscriptId="parent", forkedAtSequence=0
+        ),
+    )
+    response = _upload(
+        test_client,
+        test_token,
+        _portable_segment({"fencingToken": branch.writer_fencing_token}),
+        _encrypted_portable_turn(1),
+    )
+    assert response.status_code == 409
+    assert response.json()["detail"]["code"] == "portable_fork_unsupported"
 
 
 def test_rejects_uploaded_segment_with_mismatched_digest(

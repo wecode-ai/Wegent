@@ -99,8 +99,11 @@ export function createConnectionRuntime({ dependencies, request, satisfies, befo
           dependencySources(entry.definition.dependencies[alias]).map(source => ({
             providerId: entry.id,
             alias,
-            ...source,
+            marketplaceId: source.marketplaceId,
+            pluginId: source.pluginId,
             version: entry.definition.dependencies[alias].version,
+            mcpRead:
+              !!entry.provider.mcpReadTools?.[alias] || !entry.provider.cliReadTools?.[alias],
             readTools: entry.provider.mcpReadTools?.[alias] ?? [],
             cliReadTools: entry.provider.cliReadTools?.[alias] ?? null,
           }))

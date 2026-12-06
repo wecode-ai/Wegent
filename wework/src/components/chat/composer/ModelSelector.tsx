@@ -1,4 +1,4 @@
-import { useCallback } from 'react'
+import { useCallback, type ReactNode } from 'react'
 import { ModelSelector as SharedModelSelector } from '@wegent/collaboration/controls/ModelSelector'
 import type { ModelSelectorProps } from '@wegent/collaboration/controls/model-selector-types'
 import { useTranslation } from '@/hooks/useTranslation'
@@ -53,7 +53,10 @@ function subscribeDesktopViewportRightBoundary(
   }
 }
 
-export function ModelSelector(props: ModelSelectorProps) {
+export function ModelSelector({
+  emptyState,
+  ...props
+}: ModelSelectorProps & { emptyState?: ReactNode }) {
   const { t } = useTranslation('common')
   const isMobile = useIsMobile()
   const shortcut = useConfiguredKeybinding(TOGGLE_MODEL_SELECTOR_COMMAND)
@@ -66,7 +69,9 @@ export function ModelSelector(props: ModelSelectorProps) {
       translate={(key, fallback, options) => t(key, fallback ?? key, options)}
       isMobile={isMobile}
       shortcut={shortcut}
-      onOpenModelSettings={() => navigateTo('/settings/personal/models')}
+      {...(emptyState === undefined
+        ? { onOpenModelSettings: () => navigateTo('/settings/personal/models') }
+        : { emptyState })}
       onOpenCloudConnections={() => navigateTo('/settings/connections')}
       onFlyoutOpenChange={reportFlyout}
       getViewportRightBoundary={getDesktopViewportRightBoundary}

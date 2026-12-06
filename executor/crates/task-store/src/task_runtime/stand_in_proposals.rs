@@ -36,6 +36,7 @@ const OWNER_CHOICES: &[&str] = &[
     "taskPermissions",
     "reviewModel",
     "selfLearningModel",
+    "protectedOpenCodeModel",
 ];
 
 fn preserve_identity_owner_choices(before: &Value, draft: &mut Value) {
@@ -737,10 +738,35 @@ mod tests {
         });
         let mut role_a = crate::task_runtime::personal_stand_in::empty_role("dev", "mac");
         role_a["name"] = json!("Dev");
+        role_a["model"] =
+            json!({"runtime":"acp","provider":"acp-opencode","model_id":"native-model"});
+        let owner_cloud_model = json!({
+            "name":"owner-model","type":"public","namespace":"team","resource_user_id":0
+        });
+        role_a["protectedOpenCodeModel"] = owner_cloud_model.clone();
         let mut role_b = crate::task_runtime::personal_stand_in::empty_role("review", "mac");
         role_b["name"] = json!("Review");
         initial["roles"] = json!([role_a, role_b]);
-        let saved = store.save_personal_stand_in(7, "mac", initial).unwrap();
+        assert!(store
+            .save_personal_stand_in(7, "mac", initial.clone())
+            .is_err());
+        let saved = store
+            .save_verified_personal_settings(
+                7,
+                "mac",
+                None,
+                initial,
+                crate::task_runtime::personal_stand_in::VerifiedPersonalSettings {
+                    workspace_owner: true,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let mut unauthorized = saved.clone();
+        unauthorized["roles"][0]["protectedOpenCodeModel"] = Value::Null;
+        assert!(store
+            .save_personal_stand_in(7, "mac", unauthorized)
+            .is_err());
         assert_eq!(
             saved["primary"]["workspace"],
             json!({"projectKey": "legacy-primary", "executionMode": "current_workspace"})
@@ -755,6 +781,8 @@ mod tests {
         });
         draft["roles"][0]["modelOptions"] = json!({"reasoningEffort": "high"});
         draft["roles"][0]["taskPermissions"] = json!({"permissionMode": "full-access"});
+        draft["roles"][0]["protectedOpenCodeModel"]["name"] = json!("proposal-model");
+        draft["roles"][1]["protectedOpenCodeModel"] = owner_cloud_model.clone();
         draft["roles"][1]["workspace"] = json!({
             "projectKey": "local-worktree-repo",
             "executionMode": "git_worktree",
@@ -785,6 +813,52 @@ mod tests {
             json!({"reasoning": "high"})
         );
         assert!(applied["roles"][0].get("taskPermissions").is_none());
+        assert_eq!(
+            applied["roles"][0]["protectedOpenCodeModel"],
+            owner_cloud_model
+        );
+        assert!(applied["roles"][1].get("protectedOpenCodeModel").is_none());
+
+        let mut invalid_cloud_model = applied.clone();
+        invalid_cloud_model["roles"][0]["protectedOpenCodeModel"]["api_key"] =
+            json!("unexpected-field");
+        assert!(store
+            .save_personal_stand_in(7, "mac", invalid_cloud_model)
+            .unwrap_err()
+            .to_string()
+            .contains("Invalid cloud model for protected OpenCode tasks"));
+
+        let mut invalid_native_provider = applied.clone();
+        invalid_native_provider["roles"][0]["model"]["provider"] = json!("../opencode");
+        assert!(store
+            .save_personal_stand_in(7, "mac", invalid_native_provider)
+            .unwrap_err()
+            .to_string()
+            .contains("invalid Stand-in execution settings"));
+
+        let mut invalid_import = applied.clone();
+        let mut copied_role = applied["roles"][0].clone();
+        copied_role["id"] = json!("portable-copy");
+        copied_role["migrationSource"] = json!("[\"source-device\",7,\"dev\"]");
+        invalid_import["roles"]
+            .as_array_mut()
+            .unwrap()
+            .push(copied_role);
+        assert!(store
+            .save_verified_personal_settings(
+                7,
+                "mac",
+                None,
+                invalid_import,
+                crate::task_runtime::personal_stand_in::VerifiedPersonalSettings {
+                    workspace_owner: true,
+                    ..Default::default()
+                },
+            )
+            .unwrap_err()
+            .to_string()
+            .contains("A portable Stand-in import cannot carry a protected OpenCode model"));
+
         assert_eq!(
             applied["roles"][1]["workspace"],
             json!({"projectKey": "local-worktree-repo", "executionMode": "git_worktree", "branch": null})
