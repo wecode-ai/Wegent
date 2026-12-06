@@ -1,4 +1,4 @@
-import { useIssueAssigneeController } from './useIssueAssigneeController'
+import { inactiveRecipientError, useIssueAssigneeController } from './useIssueAssigneeController'
 import { useIssueDetailAttachmentActions } from './useIssueDetailAttachmentActions'
 import { useIssueDescriptionOverflow } from './useIssueDescriptionOverflow'
 import { useIssuePendingFiles } from './issuePendingFiles'
@@ -603,7 +603,10 @@ export function useSharedIssueDetailModel(props: TodoEditorProps) {
         await props.draftForm.submit(getDraft())
       } catch (cause) {
         if (collections.isActive())
-          setSaveError(cause instanceof Error ? cause.message : t('todo.save_issue_failed'))
+          setSaveError(
+            inactiveRecipientError(cause, t)?.message ??
+              (cause instanceof Error ? cause.message : t('todo.save_issue_failed'))
+          )
       } finally {
         if (collections.isActive()) setSaving(false)
       }
@@ -688,7 +691,8 @@ export function useSharedIssueDetailModel(props: TodoEditorProps) {
       })
       if (handled) return
       setSaveError(
-        cause instanceof Error ? cause.message : t('todo.create_issue_failed', '创建任务失败')
+        inactiveRecipientError(cause, t)?.message ??
+          (cause instanceof Error ? cause.message : t('todo.create_issue_failed', '创建任务失败'))
       )
     } finally {
       setSaving(false)

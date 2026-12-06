@@ -92,7 +92,7 @@ export async function verifySilentIssueSaves({
       await setActive(false)
       await saveSilently(control, 'cloud-todo-create-confirm')
       await control.command('waitFor', ERROR, {
-        text: 'Issue recipient must be an active user',
+        text: '所选负责人已停用，请选择其他可用成员，或联系管理员恢复账号后重试。',
         visible: true,
       })
       assert.equal(

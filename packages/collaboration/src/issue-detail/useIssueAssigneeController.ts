@@ -33,7 +33,7 @@ function createAssignmentScope(getOwner: () => number) {
 
 export class IssueAssigneeSaveError extends Error {}
 
-function inactiveRecipientError(error: unknown, translate: CollaborationTranslate) {
+export function inactiveRecipientError(error: unknown, translate: CollaborationTranslate) {
   if (!(error instanceof Error) || error.message !== 'Issue recipient must be an active user') {
     return null
   }
