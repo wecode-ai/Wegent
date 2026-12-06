@@ -163,10 +163,29 @@ export function getAssistantContentPresentation(message: WorkbenchMessage): {
   };
 }
 
+const emptyProcessingBlocks: ProcessingBlock[] = [];
+// Pure tool/thinking history has the same projection throughout prose updates.
+const textIndependentProcessingBlocks = new WeakMap<
+  ProcessingBlock[],
+  ProcessingBlock[] | null
+>();
+
 function visibleProcessingBlocks(
-  blocks: ProcessingBlock[] = [],
+  blocks: ProcessingBlock[] | undefined,
   finalContent = "",
 ): ProcessingBlock[] {
+  if (!blocks?.length) return emptyProcessingBlocks;
+  let independent = textIndependentProcessingBlocks.get(blocks);
+  if (independent === undefined) {
+    independent = blocks.some((block) => block.type === "text")
+      ? null
+      : blocks.some((block) => block.type === "thinking")
+        ? blocks.filter((block) => block.type !== "thinking")
+        : blocks;
+    textIndependentProcessingBlocks.set(blocks, independent);
+  }
+  if (independent !== null) return independent;
+
   const finalText = finalContent.trim();
   return blocks.filter((block) => {
     if (block.type === "thinking") return false;
@@ -280,10 +299,11 @@ export function getAssistantRenderProjection(
   const blocks =
     previous &&
     previous.cancelled === cancelled &&
-    previous.processingInput.length === processingInput.length &&
-    processingInput.every(
-      (block, index) => block === previous.processingInput[index],
-    )
+    (previous.processingInput === processingInput ||
+      (previous.processingInput.length === processingInput.length &&
+        processingInput.every(
+          (block, index) => block === previous.processingInput[index],
+        )))
       ? previous.blocks
       : projectProcessingBlocks(processingInput, cancelled);
   const hasContent = Boolean(presentation.content.trim());

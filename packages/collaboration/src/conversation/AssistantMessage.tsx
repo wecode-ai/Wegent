@@ -61,6 +61,8 @@ export type RenderMessageVisualization = (
   fileChanges: TurnFileChangesSummary | undefined
 ) => ReactNode
 
+const EMPTY_EXPANDED_TOOL_DETAIL_KEYS: readonly string[] = []
+
 interface AssistantMessageProps {
   imageServices: AttachmentImageServices<Attachment>
   showProcessingStatus?: boolean
@@ -262,7 +264,7 @@ function AssistantMessageContent({
     hasBlocks || message.blocks?.some(block => block.type === 'thinking')
   const hasVisibleContent = Boolean(visibleContent.trim())
   const isStreaming = !isHistoricalTurn && !isCancelled && message.status === 'streaming'
-  const hasRunningBlocks = hasRunningProcessingBlocks(displayBlocks)
+  const hasRunningBlocks = useMemo(() => hasRunningProcessingBlocks(displayBlocks), [displayBlocks])
   const isAssistantSettled =
     isHistoricalTurn || isCancelled || message.status === 'done' || message.status === 'failed'
   const isAssistantRunning = !isAssistantSettled && (isStreaming || hasRunningBlocks)
@@ -279,8 +281,9 @@ function AssistantMessageContent({
   )
   const isProcessingOnlyBeforeGuidance =
     Boolean(message.runtimeGuidanceSplitBefore) && !hasVisibleContent
-  const hasPlanResponse = displayBlocks.some(
-    block => block.type === 'plan' && Boolean(block.content.trim())
+  const hasPlanResponse = useMemo(
+    () => displayBlocks.some(block => block.type === 'plan' && Boolean(block.content.trim())),
+    [displayBlocks]
   )
   const orderedProcessingSegments = useMemo(
     () =>
@@ -291,11 +294,6 @@ function AssistantMessageContent({
         : [],
     [hasProcessingAfterContent, orderedRuntimeSegments]
   )
-  const expandedToolDetailStateKeys = useMemo(
-    () => displayBlocks.map(block => getProcessingDetailStateKey(processingItemScopeKey, block.id)),
-    [displayBlocks, processingItemScopeKey]
-  )
-  const hasExpandedToolDetail = useAnyPersistentProcessingExpansion(expandedToolDetailStateKeys)
   const usesFinalProcessingShell =
     showProcessingStatus &&
     hasBlocks &&
@@ -309,6 +307,14 @@ function AssistantMessageContent({
       (hasVisibleContent &&
         !message.runtimeGuidanceSplitBefore &&
         !message.runtimeGuidanceContinuation))
+  const expandedToolDetailStateKeys = useMemo(
+    () =>
+      usesFinalProcessingShell
+        ? displayBlocks.map(block => getProcessingDetailStateKey(processingItemScopeKey, block.id))
+        : EMPTY_EXPANDED_TOOL_DETAIL_KEYS,
+    [displayBlocks, processingItemScopeKey, usesFinalProcessingShell]
+  )
+  const hasExpandedToolDetail = useAnyPersistentProcessingExpansion(expandedToolDetailStateKeys)
   const isFinalProcessingExpanded =
     forceExpanded || finalProcessingExpanded || hasExpandedToolDetail
   const toggleFinalProcessing = () => {

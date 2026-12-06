@@ -49,11 +49,15 @@ import {
   type TodoEditorProps,
 } from './issueEditorSupport'
 
+function fallbackTranslate(key: string, fallback = key): string {
+  return fallback
+}
+
 export function useSharedIssueDetailModel(props: TodoEditorProps) {
   const { allItems, onClose } = props
   const editorPort = props.port
   const extensions = props.extensions
-  const t = props.translate ?? ((_key: string, fallback = _key) => fallback)
+  const t = props.translate ?? fallbackTranslate
   const showChildren = props.showChildren !== false
   const showAssignee = props.showAssignee !== false
   const createProps = props.mode === 'create' ? props : null
