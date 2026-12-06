@@ -72,7 +72,7 @@ impl LocalTaskStore {
         parameters: impl rusqlite::Params,
     ) -> Result<Vec<(String, Value)>, TaskRuntimeError> {
         let connection = self.connection()?;
-        let mut statement = connection.prepare(sql)?;
+        let mut statement = connection.prepare_cached(sql)?;
         let rows = statement.query_map(parameters, |row| {
             Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
         })?;

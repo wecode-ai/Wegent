@@ -27,10 +27,11 @@ impl LocalTaskStore {
     }
 
     pub fn has_queued_executions(&self) -> Result<bool, TaskRuntimeError> {
-        Ok(self.connection()?.query_row(
+        let connection = self.connection()?;
+        let mut statement = connection.prepare_cached(
             "SELECT EXISTS(SELECT 1 FROM loop_item_executions WHERE execution_environment='local' AND status='queued')",
-            [], |row| row.get(0),
-        )?)
+        )?;
+        Ok(statement.query_row([], |row| row.get(0))?)
     }
 
     pub fn claim_next_execution_with_catalog(

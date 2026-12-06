@@ -157,6 +157,26 @@ export function findSelectedAssistantPlanContent(
 
   return null
 }
+type ConversationBlocks = NonNullable<WorkbenchMessage['blocks']>
+
+const subagentConversationBlocks = new WeakMap<ConversationBlocks, ConversationBlocks>()
+const noSubagentConversationBlocks: ConversationBlocks = []
+
+function readSubagentConversationBlocks(blocks: WorkbenchMessage['blocks']): ConversationBlocks {
+  if (!blocks?.length) return noSubagentConversationBlocks
+  const cached = subagentConversationBlocks.get(blocks)
+  if (cached) return cached
+
+  const projected = projectWorkbenchSubagentActivity(blocks)
+  // Only subagent nodes are consumed by the sidebar. Ordinary tool blocks
+  // do not need to be deduplicated or assembled into a tree.
+  const result = projected.some(block => block.type === 'subagent')
+    ? nestWorkbenchProcessingBlocks(projected)
+    : noSubagentConversationBlocks
+  subagentConversationBlocks.set(blocks, result)
+  return result
+}
+
 export function findSelectedSubagentConversation(
   messages: WorkbenchMessage[],
   conversationId: string | null
@@ -176,9 +196,7 @@ export function findSelectedSubagentConversation(
   }
 
   for (const message of messages) {
-    const found = findInBlocks(
-      nestWorkbenchProcessingBlocks(projectWorkbenchSubagentActivity(message.blocks ?? []))
-    )
+    const found = findInBlocks(readSubagentConversationBlocks(message.blocks))
     if (found) return found
   }
   return null
@@ -195,7 +213,7 @@ export function collectSubagentConversations(messages: WorkbenchMessage[]): Suba
   }
 
   for (const message of messages) {
-    collect(nestWorkbenchProcessingBlocks(projectWorkbenchSubagentActivity(message.blocks ?? [])))
+    collect(readSubagentConversationBlocks(message.blocks))
   }
   return Array.from(conversations.values())
 }

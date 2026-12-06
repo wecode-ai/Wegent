@@ -465,7 +465,7 @@ impl RuntimeWorkRpcHandler {
             };
             Some(guard)
         };
-        let store = LocalTaskStore::open(self.task_store_path.as_ref())?;
+        let store = self.issue_store_pool.open(&self.task_store_path)?;
         if !probe_external {
             store.seed_binding_reconciliation(&self.device_id, self.store.uses_legacy_storage())?;
         }

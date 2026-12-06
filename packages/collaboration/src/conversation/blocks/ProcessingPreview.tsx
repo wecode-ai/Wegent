@@ -1,5 +1,5 @@
 import { ChevronDown, FileText, Pencil, Search, SquareTerminal, Wrench } from 'lucide-react'
-import type { ReactNode, TransitionEvent } from 'react'
+import type { ReactElement, ReactNode, TransitionEvent } from 'react'
 import { memo, useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { CompositedSpinner } from '../../issue-detail/CompositedSpinner'
 import { Button as ControlButton } from '../../markdown/Button'
@@ -87,7 +87,10 @@ export function ProcessingSummaryHeader({
       {isRunning || duration ? (
         <span className="ml-auto inline-flex shrink-0 items-center gap-1">
           {isRunning ? (
-            <CompositedSpinner className="h-3 w-3 text-blue-500" strokeWidth={1.8} />
+            <CompositedSpinner
+              className="h-3 w-3 text-blue-500 [contain:paint]"
+              strokeWidth={1.8}
+            />
           ) : null}
           {duration}
         </span>
@@ -178,13 +181,48 @@ export function LiveProcessingPreview({
 
   useLayoutEffect(() => {
     if (hasExpandedDetail) return
-    // Coalesce tool updates before reading layout for the preview's scroll position.
+    // Coalesce tool updates before scrolling the preview.
     const frame = requestAnimationFrame(() => {
       const scrollArea = scrollRef.current
-      if (scrollArea) scrollArea.scrollTop = scrollArea.scrollHeight
+      // The browser clamps the offset to the current scroll range.
+      if (scrollArea) scrollArea.scrollTop = Number.MAX_SAFE_INTEGER
     })
     return () => cancelAnimationFrame(frame)
   }, [rows.length, showThinking, hasExpandedDetail])
+
+  const renderBlock = useMemo(() => {
+    const elements = new WeakMap<
+      ProcessingBlock,
+      { element: ReactElement; approvalState?: ToolApprovalDisplayState }
+    >()
+    return (
+      block: ProcessingBlock,
+      approvalState?: ToolApprovalDisplayState,
+      fileEditDurations?: FileEditDurationsByBlock
+    ) => {
+      const cached = elements.get(block)
+      if (cached && cached.approvalState === approvalState) return cached.element
+      const element = (
+        <LiveProcessingPreviewRow
+          key={block.id}
+          block={block}
+          approvalState={approvalState}
+          onOpenWorkspaceFile={onOpenWorkspaceFile}
+          fileEditDurations={fileEditDurations}
+          onExpandedChange={updateExpandedRow}
+          stateKey={
+            detailStateScopeKey
+              ? getProcessingDetailStateKey(detailStateScopeKey, block.id)
+              : undefined
+          }
+          onOpenSubagent={onOpenSubagent}
+        />
+      )
+      // Historical tools retain their block identity when another tool streams.
+      if (block.type !== 'file_changes') elements.set(block, { element, approvalState })
+      return element
+    }
+  }, [onOpenWorkspaceFile, detailStateScopeKey, updateExpandedRow, onOpenSubagent])
 
   // Reasoning deltas update the footer without reconciling the tool history.
   const toolRows = useMemo(
@@ -199,31 +237,14 @@ export function LiveProcessingPreview({
             />
           </div>
         ) : (
-          <LiveProcessingPreviewRow
-            key={row.id}
-            block={row.block}
-            approvalState={toolApprovals?.get(row.block.id)}
-            onOpenWorkspaceFile={onOpenWorkspaceFile}
-            fileEditDurations={row.block.type === 'file_changes' ? fileEditDurations : undefined}
-            onExpandedChange={updateExpandedRow}
-            stateKey={
-              detailStateScopeKey
-                ? getProcessingDetailStateKey(detailStateScopeKey, row.id)
-                : undefined
-            }
-            onOpenSubagent={onOpenSubagent}
-          />
+          renderBlock(
+            row.block,
+            toolApprovals?.get(row.block.id),
+            row.block.type === 'file_changes' ? fileEditDurations : undefined
+          )
         )
       ),
-    [
-      rows,
-      toolApprovals,
-      onOpenWorkspaceFile,
-      fileEditDurations,
-      detailStateScopeKey,
-      updateExpandedRow,
-      onOpenSubagent,
-    ]
+    [rows, renderBlock, fileEditDurations, onOpenWorkspaceFile, toolApprovals]
   )
 
   return (

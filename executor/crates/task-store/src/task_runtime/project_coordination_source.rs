@@ -139,8 +139,6 @@ pub(super) fn ensure_schema(connection: &Connection) -> Result<(), rusqlite::Err
          CREATE INDEX IF NOT EXISTS ix_project_coordination_legacy_comments
              ON loop_item_comments(project_id, id)
              WHERE deleted_at IS NULL AND sequence_number > 0;
-         CREATE INDEX IF NOT EXISTS ix_loop_item_executions_latest
-             ON loop_item_executions(loop_item_id, id DESC);
          CREATE TABLE IF NOT EXISTS project_router_legacy_seen(
             context_id TEXT NOT NULL,
             event_id TEXT NOT NULL,

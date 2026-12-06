@@ -45,12 +45,7 @@ impl RuntimeWorkRpcHandler {
             validate_path_segment(name, "pluginName").map_err(invalid)?;
             let entry = entries
                 .get(name)
-                .filter(|entry| {
-                    entry
-                        .pointer("/policy/installation")
-                        .and_then(Value::as_str)
-                        == Some("INSTALLED_BY_DEFAULT")
-                })
+                .filter(|entry| is_default_plugin(entry))
                 .ok_or_else(|| invalid("Plugin is not installed by default".to_owned()))?;
             local_plugin_install_target(name, Some(entry), &root, &home).map_err(invalid)
         };
@@ -293,7 +288,7 @@ impl RuntimeWorkRpcHandler {
     }
 
     pub(super) async fn install_local_plugin(&self, payload: Value) -> Result<Value, AppIpcError> {
-        let target = resolve_local_plugin_install_target(&payload)
+        let target = resolve_local_plugin_install_target(&payload, false)
             .map_err(|error| AppIpcError::new("invalid_local_plugin_install", error))?;
         let _configuration = self.bundled_plugin_marketplace_reconciliation.lock().await;
         let plugin_key = target.plugin_key.clone();
@@ -427,6 +422,7 @@ async fn commit_bundled_plugin(
 
 fn resolve_local_plugin_install_target(
     payload: &Value,
+    require_default_installation: bool,
 ) -> Result<LocalPluginInstallTarget, String> {
     let plugin_name =
         string_field(payload, "pluginName").ok_or_else(|| "pluginName is required".to_owned())?;
@@ -437,7 +433,17 @@ fn resolve_local_plugin_install_target(
         .into_iter()
         .flatten()
         .find(|entry| entry["name"].as_str() == Some(plugin_name.as_str()));
+    if require_default_installation && !entry.is_some_and(is_default_plugin) {
+        return Err("Plugin is not installed by default".to_owned());
+    }
     local_plugin_install_target(&plugin_name, entry, &marketplace_root, &codex_home)
+}
+
+fn is_default_plugin(entry: &Value) -> bool {
+    entry
+        .pointer("/policy/installation")
+        .and_then(Value::as_str)
+        == Some("INSTALLED_BY_DEFAULT")
 }
 
 fn local_plugin_install_target(

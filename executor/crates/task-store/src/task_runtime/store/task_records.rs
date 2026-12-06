@@ -1,36 +1,137 @@
 use super::*;
 
+// The board index stores the serialized list projection in display order. Point
+// reads still use the authoritative row, and SQLite maintains the index on writes.
+pub(super) const BOARD_ITEM_SQL: &str = "CAST(json_object(
+    'id',id,'resource_type',resource_type,'project_space',project_space,
+    'cloud_project_id',cloud_project_id,'parent_id',parent_id,'public_id',public_id,
+    'project_key',project_key,'name',name,'title',title,'description','',
+    'sequence_number',sequence_number,'next_item_number',next_item_number,'status',status,
+    'priority',priority,'sort_order',sort_order,'current_delivery_id',current_delivery_id,
+    'metadata',json('{}'),
+    'version',version,'created_at',created_at,'updated_at',updated_at,'completed_at',completed_at,
+    'assignee_agent_id',assignee_agent_id,'created_by_user_id',COALESCE(created_by_user_id,0),
+    'assignee_user_id',assignee_user_id
+) AS TEXT)";
+
+fn decode_board_json<T: serde::de::DeserializeOwned>(
+    row: &Row<'_>,
+    column: usize,
+) -> rusqlite::Result<T> {
+    let payload = row.get_ref(column)?;
+    let bytes = payload.as_bytes().map_err(|error| {
+        rusqlite::Error::FromSqlConversionFailure(column, payload.data_type(), Box::new(error))
+    })?;
+    serde_json::from_slice(bytes).map_err(|error| {
+        rusqlite::Error::FromSqlConversionFailure(
+            column,
+            rusqlite::types::Type::Text,
+            Box::new(error),
+        )
+    })
+}
+
 impl LocalTaskStore {
     pub fn list_tasks(&self, project_id: &str) -> Result<Vec<LoopItem>, TaskRuntimeError> {
-        let project = self.get_project(project_id)?;
-        let provider = task_provider(&project)?;
+        self.list_project_tasks(&self.get_project(project_id)?)
+    }
+
+    pub fn list_project_tasks(
+        &self,
+        project: &LoopItem,
+    ) -> Result<Vec<LoopItem>, TaskRuntimeError> {
+        let provider = task_provider(project)?;
         if provider != TaskProviderKind::Local {
             return Err(TaskRuntimeError::UnsupportedProvider(format!(
                 "{provider:?}"
             )));
         }
         let connection = self.connection()?;
-        let mut statement = connection.prepare(
-            "SELECT id, resource_type, project_space, cloud_project_id, parent_id,
-                    public_id, project_key, name, title, description, sequence_number,
-                    next_item_number, status, priority, sort_order, current_delivery_id,
-                    metadata, version, created_at, updated_at, completed_at,
-                    assignee_agent_id, created_by_user_id, assignee_user_id
-             FROM loop_items
-             WHERE resource_type = 'task' AND cloud_project_id = ?1
-               AND deleted_at IS NULL
-             ORDER BY sort_order, updated_at DESC, id",
-        )?;
-        let rows = statement.query_map([project_id], projections::map_loop_item_fields)?;
-        let mut items = collect_items(rows)?;
-        drop(statement);
-        crate::task_runtime::runner_history::enrich_tasks(&connection, items.iter_mut())?;
-        let executions = latest_executions_for_project(&connection, project_id)?;
+        use std::sync::LazyLock;
+        static BOARD_SQL: LazyLock<String> = LazyLock::new(|| {
+            format!(
+                "SELECT payload, description, metadata FROM (
+                     SELECT {BOARD_ITEM_SQL} AS payload, description, metadata
+                     FROM loop_items INDEXED BY ix_loop_items_board_projection
+                     WHERE cloud_project_id=?1 AND resource_type='task' AND deleted_at IS NULL
+                     ORDER BY sort_order, updated_at DESC, id
+                 )
+                 UNION ALL
+                 SELECT DISTINCT NULL, t.id, binding.device_id
+                 FROM loop_items t INDEXED BY ix_loop_items_board_projection
+                 CROSS JOIN loop_items binding INDEXED BY ix_loop_items_runner_history
+                    ON binding.loop_item_id=t.id
+                 WHERE t.cloud_project_id=?1 AND t.resource_type='task' AND t.deleted_at IS NULL
+                   AND binding.resource_type='execution' AND binding.device_id!=''
+                 UNION ALL
+                 SELECT json_array(e.id,e.status,e.observed_state,e.sync_state,
+                                   a.name,a.title,a.metadata,e.completed_at), t.id, NULL
+                 FROM (SELECT 1 WHERE EXISTS(SELECT 1 FROM loop_item_executions)) available
+                 CROSS JOIN loop_items t INDEXED BY ix_loop_items_board_projection
+                 CROSS JOIN loop_item_executions e ON e.id=(
+                     SELECT id FROM loop_item_executions INDEXED BY ix_exec_item_latest
+                     WHERE loop_item_id=t.id ORDER BY id DESC LIMIT 1
+                 )
+                 LEFT JOIN loop_items a ON a.id=e.agent_id AND a.resource_type='chat_agent'
+                     AND (a.cloud_project_id=e.cloud_project_id OR EXISTS (
+                         SELECT 1 FROM loop_items b WHERE b.resource_type='project_team_binding'
+                           AND b.id='project-team:' || json_array(e.cloud_project_id,a.id)
+                     ))
+                 WHERE t.cloud_project_id=?1 AND t.resource_type='task' AND t.deleted_at IS NULL
+                 UNION ALL
+                 SELECT DISTINCT NULL, t.id, e.runtime_device_id
+                 FROM (SELECT 1 WHERE EXISTS(
+                     SELECT 1 FROM loop_item_executions INDEXED BY ix_exec_runner_device_history
+                     WHERE runtime_device_id!=''
+                 )) available
+                 CROSS JOIN loop_items t INDEXED BY ix_loop_items_board_projection
+                 CROSS JOIN loop_item_executions e INDEXED BY ix_exec_runner_device_history
+                     ON e.loop_item_id=t.id
+                 WHERE t.cloud_project_id=?1 AND t.resource_type='task' AND t.deleted_at IS NULL
+                   AND e.runtime_device_id!=''"
+            )
+        });
+        let mut statement = connection.prepare_cached(&BOARD_SQL)?;
+        let mut rows = statement.query([&project.id])?;
+        let mut items = Vec::new();
+        let mut devices = HashMap::<String, HashSet<String>>::new();
+        let mut executions = HashMap::new();
+        while let Some(row) = rows.next()? {
+            // Board objects and execution arrays retain their JSON projection.
+            // Runner rows use native columns so SQLite can deduplicate device IDs directly.
+            match row.get_ref(0)? {
+                rusqlite::types::ValueRef::Null => {
+                    devices.entry(row.get(1)?).or_default().insert(row.get(2)?);
+                }
+                rusqlite::types::ValueRef::Text(payload) if payload.starts_with(b"[") => {
+                    let execution: projections::ExecutionProjectionRow = decode_board_json(row, 0)?;
+                    executions.insert(row.get::<_, String>(1)?, execution.project());
+                }
+                _ => {
+                    let mut item = decode_board_json::<LoopItem>(row, 0)?;
+                    item.description = row.get(1)?;
+                    item.metadata = row
+                        .get::<_, Option<String>>(2)?
+                        .and_then(|metadata| serde_json::from_str(&metadata).ok())
+                        .unwrap_or_else(|| json!({}));
+                    items.push(item);
+                }
+            }
+        }
         Ok(items
             .into_iter()
-            .map(|item| {
-                let projection = executions.get(&item.id).cloned();
-                attach_execution(item, projection)
+            .map(|mut item| {
+                // Use the deserialized metadata for routing, as point reads do.
+                if item.metadata.get("runner_binding").is_none() {
+                    if let Some(devices) = devices.remove(&item.id) {
+                        crate::task_runtime::runner_history::apply_devices(
+                            &mut item.metadata,
+                            devices.into_iter().collect(),
+                        );
+                    }
+                }
+                let execution = executions.remove(&item.id);
+                attach_execution(item, execution)
             })
             .collect())
     }

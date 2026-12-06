@@ -34,6 +34,7 @@ import {
 } from "./response-api-decoder";
 export {
   createResponseApiStreamState,
+  handlesResponseApiEvent,
   RESPONSE_API_STREAM_EVENTS,
 } from "./response-api-decoder";
 export type { ResponseApiStreamState } from "./response-api-decoder";
@@ -56,9 +57,29 @@ export function emitResponseApiEvent(
   diagnostics?: { isDevelopment?: boolean },
 ): void {
   if (!handlers.onChatChunk && chunkEvents.has(eventName)) return;
+  emitDecodedResponseApiEvent(
+    handlers,
+    eventName,
+    decodeResponseApiPayload(rawPayload),
+    state,
+    diagnostics,
+  );
+}
+
+export function decodeResponseApiPayload(rawPayload: unknown) {
   const payload = asRecord(rawPayload);
   const data = eventResult(payload);
-  const base = eventBase(payload, data);
+  return { payload, data, base: eventBase(payload, data) };
+}
+
+export function emitDecodedResponseApiEvent(
+  handlers: ChatStreamHandlers,
+  eventName: string,
+  { payload, data, base }: ReturnType<typeof decodeResponseApiPayload>,
+  state: ResponseApiStreamState,
+  diagnostics?: { isDevelopment?: boolean },
+): void {
+  if (!handlers.onChatChunk && chunkEvents.has(eventName)) return;
 
   if (
     eventName === "response.created" ||

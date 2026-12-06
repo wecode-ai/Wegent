@@ -19,7 +19,10 @@ impl RuntimeWorkRpcHandler {
         let user = Self::connected_runtime_user(&connection).await?;
         let gate = self.task_send_gate(&format!("stand-in-role-relay:{user}"));
         let _guard = gate.lock().await;
-        let store = LocalTaskStore::open(self.task_store_path.as_ref()).map_err(settings_error)?;
+        let store = self
+            .issue_store_pool
+            .open(&self.task_store_path)
+            .map_err(settings_error)?;
         let pending = store
             .pending_remote_stand_in_role_requests(user, &self.device_id, &connection.backend_url)
             .map_err(settings_error)?;

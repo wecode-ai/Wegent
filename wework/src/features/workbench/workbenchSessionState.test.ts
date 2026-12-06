@@ -2,6 +2,7 @@ import { expect, test, vi } from 'vitest'
 import { performance as diagnosticsPerformance } from 'node:perf_hooks'
 import { LOCAL_USER } from '@/api/local/localSession'
 import { beginPluginRefreshDiagnostics } from '@/lib/plugin-refresh-diagnostics'
+import { runtimeConversationKey } from './runtimeConversationCache'
 import { RuntimeTaskLifecycleStore } from './runtimeTaskLifecycle'
 import { createWorkbenchSessionState } from './workbenchSessionState'
 
@@ -90,6 +91,43 @@ test('isolates point snapshot and supervisor updates from unrelated task lifecyc
   expect(session.getSnapshot().state.runtimeWork?.chats[0].tasks[0].supervisor).toBeNull()
   expect(store.getTask(otherAddress)?.task?.title).toBe('Live title')
   session.dispose()
+})
+
+test('keeps background context usage available without invalidating the rendered task', () => {
+  const session = createWorkbenchSessionState(
+    LOCAL_USER,
+    new RuntimeTaskLifecycleStore('context-usage-test'),
+    false
+  )
+  const foreground = { deviceId: 'usage-device', taskId: 'foreground-task' }
+  const background = { deviceId: 'usage-device', taskId: 'background-task' }
+  const tokens = {
+    totalTokens: 3,
+    inputTokens: 2,
+    cachedInputTokens: 0,
+    outputTokens: 1,
+    reasoningOutputTokens: 0,
+  }
+  const foregroundUsage = { total: tokens, last: tokens, modelContextWindow: 10 }
+  const backgroundUsage = { total: tokens, last: tokens, modelContextWindow: 20 }
+
+  session.dispatch({ type: 'runtime_task_opened', address: foreground, project: null })
+  const before = session.getRenderSnapshot()
+  session.setContextUsageByRuntimeTask({ [runtimeConversationKey(background)]: backgroundUsage })
+
+  expect(session.getRenderSnapshot()).toBe(before)
+  expect(session.getSnapshot().contextUsageByRuntimeTask[runtimeConversationKey(background)]).toBe(
+    backgroundUsage
+  )
+
+  session.setContextUsageByRuntimeTask(current => ({
+    ...current,
+    [runtimeConversationKey(foreground)]: foregroundUsage,
+  }))
+  expect(session.getRenderSnapshot().currentContextUsage).toBe(foregroundUsage)
+
+  session.dispatch({ type: 'runtime_task_opened', address: background, project: null })
+  expect(session.getRenderSnapshot().currentContextUsage).toBe(backgroundUsage)
 })
 
 test('settles an E2E refresh observation when its scheduled owner is disposed', () => {

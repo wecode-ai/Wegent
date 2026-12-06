@@ -1,7 +1,5 @@
 use super::RuntimeTaskLink;
-use crate::runtime_work::util::{
-    normalize_workspace_path, workspace_kind_and_worktree_id, workspace_task_path,
-};
+use crate::runtime_work::util::{normalize_workspace_path, workspace_kind_and_worktree_id};
 use serde_json::Value;
 
 impl RuntimeTaskLink {
@@ -71,7 +69,13 @@ impl RuntimeTaskLink {
     }
 
     pub(super) fn workspace_location(&self) -> (&'static str, Option<String>) {
-        let location = workspace_kind_and_worktree_id(&self.workspace_path);
+        self.project_workspace_location(workspace_kind_and_worktree_id(&self.workspace_path))
+    }
+
+    pub(super) fn project_workspace_location(
+        &self,
+        location: (&'static str, Option<String>),
+    ) -> (&'static str, Option<String>) {
         if location.0 == "worktree" && self.has_explicit_local_workspace() {
             ("workspace", None)
         } else {
@@ -79,11 +83,14 @@ impl RuntimeTaskLink {
         }
     }
 
-    pub(crate) fn execution_workspace_path(&self, group_path: &str) -> String {
+    pub(crate) fn execution_workspace_path(
+        &self,
+        resolve_path: impl FnOnce(&str) -> String,
+    ) -> String {
         if self.has_explicit_local_workspace() {
             normalize_workspace_path(&self.workspace_path)
         } else {
-            workspace_task_path(&self.workspace_path, group_path)
+            resolve_path(&self.workspace_path)
         }
     }
 }

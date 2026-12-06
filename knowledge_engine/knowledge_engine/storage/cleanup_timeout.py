@@ -2,12 +2,14 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 
-"""Bound the public Milvus RPCs used by index cleanup without closing shared aliases."""
+"""Bound native Milvus RPCs without closing shared aliases."""
 
 import time
 from contextlib import contextmanager
 from contextvars import ContextVar
 from typing import Any, Iterator
+
+from knowledge_engine.storage.index_writes import check_index_write
 
 _cleanup_deadline: ContextVar[float | None] = ContextVar(
     "milvus_cleanup_deadline", default=None
@@ -46,6 +48,9 @@ class CleanupTimeoutClient:
             "delete",
             "load_collection",
             "drop_collection",
+            "create_collection",
+            "list_indexes",
+            "create_index",
         }
     )
 
@@ -67,6 +72,8 @@ class CleanupTimeoutClient:
             finite = [limit for limit in limits if limit]
             if finite:
                 kwargs["timeout"] = min(finite)
+            if name in {"delete", "create_collection", "create_index"}:
+                check_index_write()
             if name == "delete":
                 primary_schema = kwargs.pop("primary_schema", None)
                 if remaining is not None:

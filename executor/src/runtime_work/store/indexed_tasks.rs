@@ -23,7 +23,12 @@ impl std::ops::Deref for IndexedTasks {
 }
 
 impl IndexedTasks {
-    pub(super) fn insert(&mut self, id: String, task: RuntimeTaskLink) -> Option<RuntimeTaskLink> {
+    pub(super) fn insert(
+        &mut self,
+        id: String,
+        mut task: RuntimeTaskLink,
+    ) -> Option<RuntimeTaskLink> {
+        task.task_list_connection_events = Default::default();
         self.encoded.remove(&id);
         self.links.insert(id, task)
     }
@@ -35,7 +40,9 @@ impl IndexedTasks {
 
     pub(super) fn get_mut(&mut self, id: &str) -> Option<&mut RuntimeTaskLink> {
         self.encoded.remove(id);
-        self.links.get_mut(id)
+        let task = self.links.get_mut(id)?;
+        task.task_list_connection_events = Default::default();
+        Some(task)
     }
 
     pub(super) fn update<T>(
@@ -48,7 +55,10 @@ impl IndexedTasks {
 
     pub(super) fn iter_mut(&mut self) -> impl Iterator<Item = (&String, &mut RuntimeTaskLink)> {
         self.encoded.clear();
-        self.links.iter_mut()
+        self.links.iter_mut().map(|(id, task)| {
+            task.task_list_connection_events = Default::default();
+            (id, task)
+        })
     }
 
     pub(super) fn merge(&mut self, tasks: HashMap<String, PersistedRuntimeTask>) {
@@ -56,6 +66,7 @@ impl IndexedTasks {
         self.links.retain(|id, _| tasks.contains_key(id));
         for (id, persisted) in tasks {
             if let Some(link) = self.links.get_mut(&id) {
+                link.task_list_connection_events = Default::default();
                 persisted.apply_to(link);
             } else {
                 self.links.insert(id, persisted.into_runtime());

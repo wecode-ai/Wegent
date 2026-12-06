@@ -21,7 +21,7 @@ fn local_plugin_demand_mutations_wait_for_native_config_transactions() {
     write_configuration_fixture(&source);
     fs::write(source.join("script.py"), "print('unused')").unwrap();
     let payload = json!({"marketplacePath":manifest,"pluginName":"example"});
-    let target = resolve_local_plugin_install_target(&payload).unwrap();
+    let target = resolve_local_plugin_install_target(&payload, false).unwrap();
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -671,11 +671,15 @@ fn resolves_only_plugin_sources_inside_the_personal_marketplace() {
     )
     .unwrap();
 
-    let target = resolve_local_plugin_install_target(&json!({
+    let payload = json!({
         "marketplacePath": manifest_path,
         "pluginName": "example",
-    }))
-    .unwrap();
+    });
+    assert_eq!(
+        resolve_local_plugin_install_target(&payload, true).unwrap_err(),
+        "Plugin is not installed by default"
+    );
+    let target = resolve_local_plugin_install_target(&payload, false).unwrap();
     assert_eq!(target.source_root, plugin_root.canonicalize().unwrap());
     assert_eq!(target.plugin_key, "example@wework-personal");
 }

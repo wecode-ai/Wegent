@@ -1108,6 +1108,7 @@ jobs:
           WEGENT_E2E_EVENT_PROBE_DIR: ${{ matrix.shardIndex == 4 && format('{0}/.ci-artifacts/knowledge-event-probe', github.workspace) || '' }}
           KNOWLEDGE_RUNTIME_DATABASE_URL: mysql+pymysql://root:test123@mysql:3306/wegent_test
           KNOWLEDGE_RUNTIME_BACKEND_INTERNAL_URL: http://localhost:8000
+          KNOWLEDGE_RUNTIME_INDEX_CONCURRENCY: ${{ matrix.shardIndex == 4 && '4' || '2' }}
           LOG_FILE_ENABLED: "false"
         run: |
           nohup uv run --project knowledge_runtime --no-sync uvicorn knowledge_runtime.main:app \
@@ -1336,6 +1337,7 @@ jobs:
           EMBEDDED_CELERY_ENABLED: "false"
           RAG_RUNTIME_MODE: remote
           KNOWLEDGE_RUNTIME_URL: http://localhost:8200
+          KNOWLEDGE_INDEX_BACKPRESSURE_RETRY_DELAY_SECONDS: ${{ matrix.shardIndex == 4 && '2' || '15' }}
           KNOWLEDGE_CONVERSION_ENABLED: "true"
           KNOWLEDGE_CONVERSION_FILE_TYPES: "pdf"
           CHUNK_STORAGE_ENABLED: "true"

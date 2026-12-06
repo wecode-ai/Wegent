@@ -1504,6 +1504,7 @@ jobs:
           save-cache: ${{ !inputs.macos_codex_native_catalog_only && github.ref == 'refs/heads/main' }}
           publish: ${{ !inputs.macos_codex_native_catalog_only && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
           include-backend: ${{ env.MACOS_COMPLETE_BUILD }}
+          optimized-executor: ${{ needs.changes.outputs.wework_desktop_renderer_profile }}
 
       - name: Enforce renderer performance budgets
         id: renderer-profile

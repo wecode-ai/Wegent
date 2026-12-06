@@ -1,7 +1,16 @@
 import { ComposerMessageSequenceQueue } from '@/components/chat/composer/ComposerMessageSequenceQueue'
 import { useDesktopPaneMessageSequence } from './useDesktopPaneMessageSequence'
 import { PersonalPipelineConfirmation } from '@/components/chat/PersonalPipelineConfirmation'
-import { useMemo, useRef, useState, useSyncExternalStore, type ComponentProps } from 'react'
+import {
+  memo,
+  useLayoutEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type ComponentProps,
+} from 'react'
 import { ConversationEventContext } from '@/components/chat/composer/ConversationEventContext'
 import { ComposerCatalogContext } from '@/components/chat/composer/ComposerCatalogContext'
 import { ModelSelector } from '@/components/chat/composer/ModelSelector'
@@ -53,6 +62,45 @@ import { requestOpenCloudDeviceSettings } from './workbenchShellEvents'
 import { WorktreeCreationStatus } from './WorktreeCreationStatus'
 import type { PaneTranscript } from './workbenchPaneConversationPresentation'
 import type { RuntimeTaskAddress } from '@/types/api'
+
+import { useRuntimeInteractions } from '@/features/notifications/RuntimeInteractionsContext'
+import { useStableEvent } from '@/features/workbench/useStableEvent'
+import type { RequestUserInputPayload } from '@wegent/chat-core/runtime'
+
+const PendingInteractionView = memo(function PendingInteractionView({
+  deviceId,
+  taskId,
+  payload,
+  observe,
+}: {
+  deviceId: string | undefined
+  taskId: string | undefined
+  payload: RequestUserInputPayload
+  observe: DesktopWorkbenchPaneRenderModel['observeInteractionView']
+}) {
+  const interactions = useRuntimeInteractions()
+  const owner = useId()
+  const register = interactions?.registerView
+  const key = requestUserInputPayloadKey(payload)
+  const viewedId =
+    key === null
+      ? undefined
+      : interactions?.pending.findLast(item => {
+          if (item.task.address.deviceId !== deviceId || item.task.address.taskId !== taskId)
+            return false
+          const pending = item.payload
+          return (
+            requestUserInputPayloadKey(pending) === key ||
+            (!payload.interactionScope &&
+              (pending.requestId ?? pending.request_id ?? pending.itemId ?? pending.item_id) ===
+                (payload.requestId ?? payload.request_id ?? payload.itemId ?? payload.item_id))
+          )
+        })?.id
+  useLayoutEffect(() => {
+    if (register && viewedId) return observe({ register, owner, id: viewedId })
+  }, [observe, owner, register, viewedId])
+  return null
+})
 
 function DesktopTranscript({
   transcript,
@@ -244,6 +292,8 @@ function DesktopWorkbenchConversationSurface({
     clearCurrentGoal,
     showPageTopBar,
   } = model
+  const openConversationWorkspaceFile = useStableEvent(openWorkspaceFileFromMessage)
+  const openConversationSubagent = useStableEvent(openSubagentConversation)
   const sequenceTask =
     currentRuntimeTask &&
     !currentRuntimeTask.projectSession &&
@@ -349,6 +399,14 @@ function DesktopWorkbenchConversationSurface({
       frameClassName={cn('relative flex h-full min-w-0 flex-1', 'transition-none')}
     >
       <>
+        {pendingRequestUserInput && (
+          <PendingInteractionView
+            deviceId={currentRuntimeTask?.deviceId}
+            taskId={currentRuntimeTask?.taskId}
+            payload={pendingRequestUserInput}
+            observe={model.observeInteractionView}
+          />
+        )}
         {currentRuntimeTask && (
           <PersonalPipelineConfirmation
             handle={runtimeTaskSummary?.runtimeHandle}
@@ -887,7 +945,7 @@ function DesktopWorkbenchConversationSurface({
                   })
                 }}
                 fileChangesDiffPreviewDisabledSubtaskId={fileChangesDiffPreviewDisabledSubtaskId}
-                onOpenWorkspaceFile={openWorkspaceFileFromMessage}
+                onOpenWorkspaceFile={openConversationWorkspaceFile}
                 onOpenLocalSkillFile={openLocalSkillFile}
                 onRequestUserInputSubmit={
                   issueExecutionReadOnly ? undefined : paneSession.sendRequestUserInputResponse
@@ -939,7 +997,7 @@ function DesktopWorkbenchConversationSurface({
                 }
                 onAddSelectionToConversation={addSelectionToConversation}
                 onAskSelectionInSidebar={askSelectionInSidebar}
-                onOpenSubagent={openSubagentConversation}
+                onOpenSubagent={openConversationSubagent}
               />
             </div>
           ) : rightPanelExpanded ? null : (

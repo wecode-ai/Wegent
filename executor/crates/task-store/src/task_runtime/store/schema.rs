@@ -1,9 +1,9 @@
-use super::*;
+use super::{project_coordination_commands::COORDINATION_ACTIVE_EXECUTIONS_SQL, *};
 
 pub(super) fn migrate(connection: &Connection) -> Result<(), TaskRuntimeError> {
     if schema_is_current(connection)? {
         stand_in_history_index::ensure_schema(connection)?;
-        ensure_runtime_query_indexes(connection)?;
+        ensure_runtime_query_schema(connection)?;
         issue_comment_feed::ensure_schema(connection)?;
         ensure_default_work_item_project(connection)?;
         project_coordination_source::ensure_schema(connection)?;
@@ -299,7 +299,7 @@ pub(super) fn migrate(connection: &Connection) -> Result<(), TaskRuntimeError> {
     )?;
     stand_in_telemetry::migrate(connection)?;
     stand_in_history_index::ensure_schema(connection)?;
-    ensure_runtime_query_indexes(connection)?;
+    ensure_runtime_query_schema(connection)?;
     ensure_default_work_item_project(connection)?;
     local_execution_activity::repair_missing_execution_activity(connection)?;
     issue_comment_feed::ensure_schema(connection)?;
@@ -311,26 +311,52 @@ pub(super) fn migrate(connection: &Connection) -> Result<(), TaskRuntimeError> {
     Ok(())
 }
 
-pub(super) fn runtime_query_indexes_are_current(
-    connection: &Connection,
-) -> Result<bool, rusqlite::Error> {
-    let sql = "SELECT count(*) = 13 FROM sqlite_master WHERE type = 'index'
-         AND name IN ('ix_loop_items_bound_runtime_task', 'ix_loop_items_unfinished_arrangement_user',
-                      'ix_coordination_assignment_attempt', 'ix_stand_in_role_request_root', 'ix_stand_in_role_request_parent',
-                      'ix_loop_items_git_sent_event', 'ix_loop_items_git_uncertain_operation',
-                      'ix_loop_items_binding_task_device',
-                      'ix_project_coordination_changes_seq',
-                      'ix_project_coordination_legacy_issues', 'ix_project_coordination_legacy_comments',
-                      'ix_loop_item_executions_latest', 'ix_issue_feedback_owner')";
-    let indexes_current: bool = connection
-        .prepare_cached(sql)?
-        .query_row([], |row| row.get(0))?;
-    Ok(indexes_current && issue_comment_feed::schema_is_current(connection)?)
-}
+pub(super) const RUNTIME_QUERY_SCHEMA_IS_CURRENT_SQL: &str = "SELECT count(*) = 43 FROM sqlite_master
+         WHERE (type = 'table' AND name IN (
+                    'binding_runtime_observations', 'local_binding_reconciliation', 'local_binding_bootstrap',
+                    'project_coordination_clock', 'project_coordination_changes', 'project_router_legacy_seen',
+                    'project_router_pending', 'project_router_receipts'))
+            OR (type = 'index' AND name IN (
+                    'ix_loop_items_bound_runtime_task', 'ix_loop_items_unfinished_arrangement_user',
+                    'ix_coordination_assignment_attempt', 'ix_stand_in_role_request_root', 'ix_stand_in_role_request_parent',
+                    'ix_loop_items_git_sent_event', 'ix_issue_feedback_owner', 'ix_exec_item_latest',
+                    'ix_loop_items_board_projection', 'ix_loop_items_runner_history', 'ix_exec_runner_device_history',
+                    'ix_exec_coordination_review', 'ix_exec_local_queue', 'ix_loop_items_git_uncertain_operation',
+                    'ix_loop_items_binding_task_device', 'ix_local_binding_reconciliation_due_external',
+                    'ix_local_binding_reconciliation_due_native', 'ix_assignment_receipts_due', 'ix_assignment_receipts_expiry',
+                    'ix_project_coordination_changes_seq', 'ix_project_coordination_legacy_issues',
+                    'ix_project_coordination_legacy_comments', 'ix_project_router_pending_due',
+                    'ix_stand_in_delivery_native', 'ix_stand_in_delivery_pending'))
+            OR (type = 'trigger' AND name IN (
+                    'enqueue_local_binding_reconciliation',
+                    'project_coordination_loop_items_insert', 'project_coordination_loop_items_delete',
+                    'project_coordination_loop_items_update', 'project_coordination_loop_item_comments_insert',
+                    'project_coordination_loop_item_comments_delete', 'project_coordination_loop_item_comments_update',
+                    'project_coordination_loop_item_executions_insert', 'project_coordination_loop_item_executions_delete',
+                    'project_coordination_loop_item_executions_update'))";
 
-fn ensure_runtime_query_indexes(connection: &Connection) -> Result<(), rusqlite::Error> {
-    connection.execute_batch(
-        "CREATE INDEX IF NOT EXISTS ix_loop_items_bound_runtime_task
+fn ensure_runtime_query_schema(connection: &Connection) -> Result<(), rusqlite::Error> {
+    connection.execute_batch(&format!(
+        "CREATE TABLE IF NOT EXISTS binding_runtime_observations (
+             binding_id TEXT PRIMARY KEY REFERENCES loop_items(id) ON DELETE CASCADE,
+             observed_at_ms INTEGER NOT NULL
+         ) WITHOUT ROWID;
+         CREATE INDEX IF NOT EXISTS ix_exec_item_latest
+            ON loop_item_executions(loop_item_id, id DESC);
+         CREATE INDEX IF NOT EXISTS ix_exec_local_queue
+            ON loop_item_executions(id) WHERE execution_environment='local' AND status='queued';
+         CREATE INDEX IF NOT EXISTS ix_exec_coordination_review
+            ON loop_item_executions(id) WHERE {COORDINATION_ACTIVE_EXECUTIONS_SQL};
+         CREATE INDEX IF NOT EXISTS ix_exec_runner_device_history
+            ON loop_item_executions(loop_item_id, runtime_device_id)
+            WHERE runtime_device_id!='';
+         CREATE INDEX IF NOT EXISTS ix_loop_items_board_projection
+            ON loop_items(cloud_project_id, sort_order, updated_at DESC, id, {})
+            WHERE resource_type='task' AND deleted_at IS NULL;
+         CREATE INDEX IF NOT EXISTS ix_loop_items_runner_history
+            ON loop_items(loop_item_id, device_id)
+            WHERE resource_type='execution' AND device_id!='';
+         CREATE INDEX IF NOT EXISTS ix_loop_items_bound_runtime_task
             ON loop_items(device_id, task_id)
             WHERE resource_type = 'execution' AND unlinked_at IS NULL AND loop_item_id IS NOT NULL;
          CREATE TABLE IF NOT EXISTS local_binding_reconciliation (
@@ -400,7 +426,8 @@ fn ensure_runtime_query_indexes(connection: &Connection) -> Result<(), rusqlite:
             WHERE resource_type='stand_in_role_request' AND json_valid(metadata);
          CREATE INDEX IF NOT EXISTS ix_issue_feedback_owner
             ON loop_items(resource_type,user_id,device_id,status,created_at,id);",
-    )?;
+        super::task_records::BOARD_ITEM_SQL
+    ))?;
     assignment_receipts::ensure_assignment_receipt_indexes(connection)?;
     LocalTaskStore::ensure_runtime_binding_journal(connection)
 }
@@ -435,20 +462,18 @@ pub(super) fn ensure_default_work_item_project(
     Ok(())
 }
 
-pub(super) fn default_work_item_project_is_current(
-    connection: &Connection,
-) -> Result<bool, rusqlite::Error> {
-    connection
-        .prepare_cached(
-            "SELECT EXISTS(
+pub(super) const DEFAULT_WORK_ITEM_PROJECT_IS_CURRENT_SQL: &str = "SELECT EXISTS(
             SELECT 1 FROM loop_items
             WHERE id = ?1 AND resource_type = 'project'
               AND project_key = ?2
               AND status = 'active'
               AND deleted_at IS NULL
               AND json_extract(metadata, '$.system_kind') = 'default_work_items'
-         )",
-        )?
+         )";
+
+fn default_work_item_project_is_current(connection: &Connection) -> Result<bool, rusqlite::Error> {
+    connection
+        .prepare_cached(DEFAULT_WORK_ITEM_PROJECT_IS_CURRENT_SQL)?
         .query_row(
             params![DEFAULT_WORK_ITEM_PROJECT_ID, DEFAULT_WORK_ITEM_PROJECT_KEY],
             |row| row.get::<_, bool>(0),

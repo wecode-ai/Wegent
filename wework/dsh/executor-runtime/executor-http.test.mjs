@@ -520,6 +520,26 @@ test('passes the browser cursor to the executor-owned event stream', async () =>
   assert.match(response.body, /"sequence":9/)
 })
 
+test('batches only complete events from the same executor read when requested', async () => {
+  const response = responseFixture()
+  const events = [executorEvent(8), executorEvent(9), executorEvent(10, 'response.completed')]
+  const [first, second, last] = events.map(event => JSON.stringify(event))
+  const chunks = [
+    Buffer.from(first + '\n' + second + '\n' + last.slice(0, 5)),
+    Buffer.from(last.slice(5) + '\n'),
+  ]
+
+  await handleExecutorEvents(executorEventRequest('?after=7&batch=1'), response, options =>
+    eventStreamFixture(options, { chunks })
+  )
+
+  const messages = response.body
+    .split('\n\n')
+    .filter(frame => frame.startsWith('data: '))
+    .map(frame => JSON.parse(frame.slice('data: '.length)))
+  assert.deepEqual(messages, [events.slice(0, 2), events[2]])
+})
+
 test('starts a fresh browser event stream without replaying executor backlog', async () => {
   const request = executorEventRequest('?after=0&replay=0')
   const response = responseFixture()
@@ -650,7 +670,7 @@ test('closes SSE when the executor event stream closes', async () => {
 
 function eventStreamFixture(options, config = {}) {
   const source = Readable.from(
-    (config.events ?? []).map(event => Buffer.from(`${JSON.stringify(event)}\n`))
+    config.chunks ?? (config.events ?? []).map(event => Buffer.from(`${JSON.stringify(event)}\n`))
   )
   return {
     async start() {

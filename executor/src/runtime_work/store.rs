@@ -870,6 +870,7 @@ impl PersistedRuntimeTask {
             recency_at,
             completed_at: None,
             runtime_handle: persisted_runtime_handle(&self.runtime_handle, &self.runtime),
+            task_list_connection_events: Default::default(),
             execution_state: None,
             gateway_binding: self.gateway_binding,
             execution_backend: self.execution_backend,
@@ -1452,6 +1453,14 @@ impl RuntimeWorkStore {
         &self,
         matches_task: impl Fn(&RuntimeTaskLink) -> bool,
     ) -> io::Result<Vec<RuntimeTaskLink>> {
+        self.list_public_catalog_task_values(matches_task, RuntimeTaskLink::list_summary)
+    }
+
+    pub(super) fn list_public_catalog_task_values(
+        &self,
+        matches_task: impl Fn(&RuntimeTaskLink) -> bool,
+        project: fn(&RuntimeTaskLink) -> RuntimeTaskLink,
+    ) -> io::Result<Vec<RuntimeTaskLink>> {
         let now_ms = current_time_ms();
         self.with_catalog_index(|index| {
             let mut tasks = index
@@ -1468,10 +1477,7 @@ impl RuntimeWorkStore {
                 })
                 .collect::<Vec<_>>();
             tasks.sort_by_key(|task| Reverse(task.updated_at));
-            tasks
-                .into_iter()
-                .map(RuntimeTaskLink::list_summary)
-                .collect()
+            tasks.into_iter().map(project).collect()
         })
     }
 
@@ -1710,6 +1716,7 @@ impl RuntimeWorkStore {
     pub(super) fn loaded_public_catalog_thread(
         &self,
         thread_id: &str,
+        project: fn(&RuntimeTaskLink) -> RuntimeTaskLink,
     ) -> Option<Option<RuntimeTaskLink>> {
         let index = self.index.lock().ok()?;
         if index.closed_catalog_threads.contains_key(thread_id)
@@ -1721,7 +1728,7 @@ impl RuntimeWorkStore {
         if task.is_some_and(|task| !index.public_catalog_identity(&task.local_task_id)) {
             return None;
         }
-        Some(task.map(RuntimeTaskLink::list_summary))
+        Some(task.map(project))
     }
 
     pub fn find_summary_by_thread_id(&self, thread_id: &str) -> Option<RuntimeTaskLink> {

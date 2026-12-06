@@ -175,7 +175,7 @@ mod tests {
             store.upsert_task(first.clone());
             assert_eq!(
                 store
-                    .loaded_public_catalog_thread("first")
+                    .loaded_public_catalog_thread("first", RuntimeTaskLink::list_summary)
                     .unwrap()
                     .unwrap()
                     .local_task_id,
@@ -186,7 +186,9 @@ mod tests {
                     assert!(bind_thread(task, "second", 200));
                 })
                 .unwrap();
-            assert!(store.loaded_public_catalog_thread("first").is_none());
+            assert!(store
+                .loaded_public_catalog_thread("first", RuntimeTaskLink::list_summary)
+                .is_none());
             let mut duplicate = conversation();
             duplicate.local_task_id = "other-catalog-owner".into();
             assert!(bind_thread(&mut duplicate, "third", 300));
@@ -194,16 +196,20 @@ mod tests {
             drop(store);
 
             let reopened = open();
-            assert!(reopened.loaded_public_catalog_thread("first").is_none());
             assert!(reopened
-                .loaded_public_catalog_thread("third")
+                .loaded_public_catalog_thread("first", RuntimeTaskLink::list_summary)
+                .is_none());
+            assert!(reopened
+                .loaded_public_catalog_thread("third", RuntimeTaskLink::list_summary)
                 .unwrap()
                 .is_some());
             reopened.delete_task(&first.local_task_id).unwrap();
-            assert!(reopened.loaded_public_catalog_thread("first").is_none());
+            assert!(reopened
+                .loaded_public_catalog_thread("first", RuntimeTaskLink::list_summary)
+                .is_none());
             reopened.delete_task(&duplicate.local_task_id).unwrap();
             assert!(reopened
-                .loaded_public_catalog_thread("first")
+                .loaded_public_catalog_thread("first", RuntimeTaskLink::list_summary)
                 .unwrap()
                 .is_none());
         }

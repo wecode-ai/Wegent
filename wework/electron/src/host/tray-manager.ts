@@ -248,6 +248,16 @@ export class ElectronTrayManager<
   }
 
   setNativeStatus(status: TrayNativeStatus): void {
+    const previous = this.nativeStatus
+    if (
+      previous &&
+      previous.usageTitle === status.usageTitle &&
+      previous.usageTooltip === status.usageTooltip &&
+      previous.runningCount === status.runningCount &&
+      previous.showRunningStatus === status.showRunningStatus
+    ) {
+      return
+    }
     this.nativeStatus = status
     if (this.tray) {
       this.applyAppearance(this.tray)

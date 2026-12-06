@@ -9,7 +9,10 @@ import type {
   UserPreferences,
 } from '@/types/api'
 import type { RuntimeProjectSyncTarget } from '@/lib/runtime-project-identity'
-import { syncRuntimeConversationDeviceAliases } from './runtimeConversationCache'
+import {
+  runtimeConversationKey,
+  syncRuntimeConversationDeviceAliases,
+} from './runtimeConversationCache'
 import { isNewerRuntimeTaskSnapshotRevision } from './runtimeTaskLifecycle/projection'
 import {
   createRuntimeTaskLifecycleOwnershipView,
@@ -59,6 +62,28 @@ export function createWorkbenchSessionState(
     contextUsageByRuntimeTask: {} as Record<string, RuntimeContextUsage>,
     projectExecutionMode: 'current_workspace' as ProjectExecutionMode,
     projectWorktreeBranch: null as string | null,
+  }
+  let renderSnapshot = {
+    state: snapshot.state,
+    currentContextUsage: undefined as RuntimeContextUsage | undefined,
+    projectExecutionMode: snapshot.projectExecutionMode,
+    projectWorktreeBranch: snapshot.projectWorktreeBranch,
+  }
+  const getRenderSnapshot = () => {
+    const { state, contextUsageByRuntimeTask, projectExecutionMode, projectWorktreeBranch } =
+      snapshot
+    const currentContextUsage = state.currentRuntimeTask
+      ? contextUsageByRuntimeTask[runtimeConversationKey(state.currentRuntimeTask)]
+      : undefined
+    if (
+      state !== renderSnapshot.state ||
+      currentContextUsage !== renderSnapshot.currentContextUsage ||
+      projectExecutionMode !== renderSnapshot.projectExecutionMode ||
+      projectWorktreeBranch !== renderSnapshot.projectWorktreeBranch
+    ) {
+      renderSnapshot = { state, currentContextUsage, projectExecutionMode, projectWorktreeBranch }
+    }
+    return renderSnapshot
   }
   const listeners = new Set<() => void>()
   const lifecycleStore = createRuntimeTaskLifecycleOwnershipView(
@@ -228,6 +253,7 @@ export function createWorkbenchSessionState(
     lifecycleStore,
     resources,
     getSnapshot: () => snapshot,
+    getRenderSnapshot,
     getCurrentRuntimeTask: () => snapshot.state.currentRuntimeTask,
     applyRuntimeTaskSnapshot,
     dispatch,

@@ -50,6 +50,7 @@ import {
   measureLargeTaskLists,
   pluginHistoryTaskCount,
   pluginSyncExecutorCpuBudgetMs,
+  taskListExecutorCpuBudgetMs,
 } from './profile-renderer-executor-load.mjs'
 
 const prompt = 'WEWORK_CPU_BENCHMARK_SINGLE_TASK'
@@ -85,10 +86,12 @@ const limits = {
   idleCpuPercent: 3,
   singleTaskCpuPercent: 15,
   tenTaskCpuPercent: 20,
-  executorIdleCpuPercent: 3,
-  executorSingleTaskCpuPercent: 10,
-  executorTenTaskCpuPercent: 20,
-  boundRefreshSqliteVmSteps: 1024,
+  executorIdleCpuPercent: 1.5,
+  executorSingleTaskCpuPercent: 5,
+  executorTenTaskCpuPercent: 10,
+  boundRefreshTaskStoreSqliteStatements: 6,
+  // The original refresh executes 52,844 VM steps on the 480-Issue board fixture.
+  boundRefreshTaskStoreSqliteVmSteps: 10_568,
   maxTurnUpdateLongTaskMs: 100,
   peakObservedJsHeapBytes: 200_000_000,
 }
@@ -250,6 +253,41 @@ async function waitForBundledStartup(control, readCatalogActivity) {
   return { ...result, startedAtUnixMs, settledAtUnixMs: Date.now() }
 }
 
+export function readTurnDeliveryTimings(log, updates) {
+  const sequences = new Set(updates.map(update => update.sequence).filter(Number.isSafeInteger))
+  const prefix = '[Wework] Runtime task create diagnostic '
+  const timings = []
+  for (const line of log.split('\n')) {
+    const index = line.indexOf(prefix)
+    if (index < 0 || !line.includes('"stage":"executor-turn-delivery-timing"')) continue
+    try {
+      const entry = JSON.parse(line.slice(index + prefix.length))
+      if (entry.stage !== 'executor-turn-delivery-timing' || !sequences.has(entry.sequence))
+        continue
+      const { sequence, delivered, startedAt, endedAt, sliceStartedAt, sliceEndedAt, microtaskAt } =
+        entry
+      if (
+        ![delivered, startedAt, endedAt, sliceStartedAt, sliceEndedAt, microtaskAt].every(
+          Number.isFinite
+        )
+      )
+        continue
+      timings.push({
+        sequence,
+        delivered,
+        startedAt,
+        endedAt,
+        sliceStartedAt,
+        sliceEndedAt,
+        microtaskAt,
+      })
+    } catch {
+      // Ignore incomplete lines while Electron is still writing the log.
+    }
+  }
+  return timings
+}
+
 export function installTurnUpdateProbe() {
   const listeners = (window.__WEWORK_E2E_RUNTIME_EVENT_LISTENERS__ ??= new Set())
   const updates = []
@@ -264,13 +302,14 @@ export function installTurnUpdateProbe() {
   frameObserver?.observe({ type: 'long-animation-frame' })
   const settled = new Set()
   let onSettled
-  const listener = ({ event, payload }) => {
+  const listener = ({ event, payload, sequence }) => {
     const status = payload.data?.status
     if (event !== 'runtime.turn.updated' || !payload.data?.task) return
     if (status !== 'started' && status !== 'settled') return
     const turnId = payload.data.turnId
     const update = {
       taskId: payload.taskId,
+      sequence,
       turnId: typeof turnId === 'string' ? turnId : null,
       status,
       observedAt: performance.now(),
@@ -316,7 +355,7 @@ export function installTurnUpdateProbe() {
       let index = 0
       return updates
         .filter(update => update.taskId === taskId)
-        .map(({ turnId, status, observedAt, afterDeliveryAt }) => {
+        .map(({ turnId, sequence, status, observedAt, afterDeliveryAt }) => {
           while (
             longTasks[index] &&
             longTasks[index].startTime + longTasks[index].duration <= observedAt
@@ -330,6 +369,7 @@ export function installTurnUpdateProbe() {
           )
           return {
             turnId,
+            ...(Number.isSafeInteger(sequence) && { sequence }),
             status,
             observedAt,
             afterDeliveryAt,
@@ -462,7 +502,8 @@ async function measureConcurrentTasks({
   capturePendingExecutor,
 }) {
   const origin = await control.command('getLocationOrigin', 'body')
-  const rpc = (method, params) => requestExecutor(control, method, params, uiTimeoutMs, { origin })
+  const rpc = (method, params, requestId) =>
+    requestExecutor(control, method, params, uiTimeoutMs, { origin, requestId })
   const catalog = await rpc('runtime.runner.catalog', {})
   const model = catalog.models.find(entry => entry.runtime === 'codex' && entry.is_default)
   assert.ok(model, 'The concurrent profile requires the isolated Codex model')
@@ -605,7 +646,7 @@ async function measureConcurrentTasks({
       pendingSamples.push(await sampleCpu())
       continue
     }
-    refreshes.push(await measureBoundRefresh(rpc, projectId, taskIds, boundIssues, executorLog))
+    refreshes.push(await measureBoundRefresh(rpc, projectId, boundIssues, executorLog))
     const index = pendingGoalUpdatePieces.indexOf(piece)
     const taskId = taskIds[index + 1]
     const goal = await rpc('runtime.tasks.goal.set', {
@@ -934,10 +975,26 @@ export function createDesktopScenario({
           assert.ok(executorPid, 'The isolated executor did not report its PID')
           const load = { control, resultDir, executorPid, timeoutMs: uiTimeoutMs }
           const pluginSync = await measureDeferredPluginSync(load)
-          await measureLargeTaskLists(load)
+          const taskList = await measureLargeTaskLists(load)
+          assert.equal(
+            pluginSync.taskStoreSqliteStatements.total,
+            0,
+            'Deferred plugin sync must not execute statements on the local Issue store'
+          )
+          assert.equal(
+            taskList.taskStoreSqliteStatements.total,
+            0,
+            'The ordinary task inventory must not execute statements on the local Issue store'
+          )
+          assert.equal(pluginSync.taskStoreSqliteStatements.vmSteps, 0)
+          assert.equal(taskList.taskStoreSqliteStatements.vmSteps, 0)
           assert.ok(
             pluginSync.cpuMs < pluginSyncExecutorCpuBudgetMs,
             `Executor deferred plugin sync exceeded CPU budget: ${pluginSync.cpuMs} ms (limit ${pluginSyncExecutorCpuBudgetMs} ms)`
+          )
+          assert.ok(
+            taskList.cpuMs < taskListExecutorCpuBudgetMs,
+            `Executor large task lists exceeded CPU budget: ${taskList.cpuMs} ms (limit ${taskListExecutorCpuBudgetMs} ms)`
           )
         } finally {
           releaseWarmup.resolve()
@@ -1320,8 +1377,11 @@ export function createDesktopScenario({
           idleCpuPercent: cpuPercent(idleStart, idleEnd),
           singleTaskCpuPercent: cpuPercent(start, end),
           tenTaskCpuPercent: Math.max(...Object.values(concurrentCpuPercent)),
-          boundRefreshSqliteVmSteps: Math.max(
-            ...boundRefresh.refreshes.map(refresh => refresh.maxSqliteVmSteps)
+          boundRefreshTaskStoreSqliteStatements: Math.max(
+            ...boundRefresh.refreshes.map(refresh => refresh.taskStoreSqliteStatements)
+          ),
+          boundRefreshTaskStoreSqliteVmSteps: Math.max(
+            ...boundRefresh.refreshes.map(refresh => refresh.taskStoreSqliteVmSteps)
           ),
           executorIdleCpuPercent: cpuPercent(idleStart, idleEnd, 'executorSeconds'),
           executorSingleTaskCpuPercent: cpuPercent(start, end, 'executorSeconds'),
@@ -1337,7 +1397,12 @@ export function createDesktopScenario({
           foregroundWindow.after,
         ].every(state => state.activity === 'foreground')
         const exceededLimits = Object.entries(limits)
-          .filter(([metric, limit]) => !(measurements[metric] < limit))
+          .filter(([metric, limit]) =>
+            metric === 'boundRefreshTaskStoreSqliteStatements' ||
+            metric === 'boundRefreshTaskStoreSqliteVmSteps'
+              ? !(measurements[metric] <= limit)
+              : !(measurements[metric] < limit)
+          )
           .map(([metric, limit]) => ({ metric, measured: measurements[metric], limit }))
         const report = {
           measurements,
@@ -1374,6 +1439,13 @@ export function createDesktopScenario({
           capture,
           limits,
           withinLimits: capture ? null : validPresentation && exceededLimits.length === 0,
+        }
+        if (measurements.maxTurnUpdateLongTaskMs >= limits.maxTurnUpdateLongTaskMs) {
+          const runtimeLog = await readFile(
+            join(resultDir, 'electron-user-data', 'logs', 'runtime-launch.log'),
+            'utf8'
+          ).catch(() => '')
+          report.turnDeliveryTimings = readTurnDeliveryTimings(runtimeLog, turnUpdates)
         }
         await writeDiagnosticFile(join(resultDir, 'renderer-threshold-measurements.json'), report)
         console.log('[renderer-profile]', JSON.stringify(measurements))
@@ -1472,6 +1544,7 @@ async function main() {
       WEWORK_RENDERER_PROFILE_CAPTURE: String(args.includes('--capture')),
       WEWORK_RENDERER_PROFILE_THREAD_TIMING: String(args.includes('--thread-timing')),
       WEWORK_PROFILE_BOUND_TASK_REFRESH: '1',
+      WEWORK_PROFILE_TASK_STORE_SQLITE: '1',
       WEWORK_RENDERER_PROFILE_CHECK: String(args.includes('--check')),
       WEWORK_EXECUTOR_PROFILE_ONLY: String(args.includes('--executor-only')),
       WEWORK_RENDERER_PROFILE_HISTORY: String(args.includes('--history')),

@@ -261,7 +261,10 @@ impl RuntimeWorkRpcHandler {
     ) -> Result<(), AppIpcError> {
         let gate = self.task_send_gate("assignment-receipt-sync");
         let _guard = gate.lock().await;
-        let store = LocalTaskStore::open(self.task_store_path.as_ref()).map_err(settings_error)?;
+        let store = self
+            .issue_store_pool
+            .open(&self.task_store_path)
+            .map_err(settings_error)?;
         // Authorization can recover; retain failures for 30 days instead of guessing from 403/404.
         let cutoff = (now - chrono::Duration::days(30)).to_rfc3339();
         store

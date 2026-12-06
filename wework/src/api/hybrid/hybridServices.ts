@@ -2309,14 +2309,22 @@ function filterRuntimeChatStreamHandlers(
         }
       : undefined
 
+  const onBlockUpdated = handlers.onBlockUpdated
   return {
+    acceptsToolSnapshotUpdates: handlers.acceptsToolSnapshotUpdates,
     onChatStart: route(handlers.onChatStart),
     onChatChunk: route(handlers.onChatChunk),
     onChatDone: route(handlers.onChatDone),
     onChatError: route(handlers.onChatError),
     onChatRecovered: route(handlers.onChatRecovered),
     onBlockCreated: route(handlers.onBlockCreated),
-    onBlockUpdated: route(handlers.onBlockUpdated),
+    onBlockUpdated: onBlockUpdated
+      ? (payload, snapshot) => {
+          if (!acceptsDevice(payload.deviceId)) return
+          if (snapshot) onBlockUpdated(payload, snapshot)
+          else onBlockUpdated(payload)
+        }
+      : undefined,
     onSubagentActivity: route(handlers.onSubagentActivity),
     onRuntimeTaskTitleUpdated: route(handlers.onRuntimeTaskTitleUpdated),
     // The local executor can create work on a remote device through MCP.

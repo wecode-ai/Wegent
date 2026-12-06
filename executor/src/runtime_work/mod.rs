@@ -40,6 +40,7 @@ mod reader;
 mod remote_projects;
 pub(crate) mod remote_task_access;
 mod response;
+pub(crate) use response::CONNECTION_EVENT_SUBSCRIPTIONS;
 mod restored_workspaces;
 mod runtime_handle_messages;
 mod stand_in_result;

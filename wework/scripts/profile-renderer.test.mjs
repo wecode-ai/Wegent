@@ -1,7 +1,11 @@
 // @vitest-environment node
 import { runInNewContext } from 'node:vm'
 import { expect, test } from 'vitest'
-import { formatRendererThreadTiming, installTurnUpdateProbe } from './profile-renderer.mjs'
+import {
+  formatRendererThreadTiming,
+  installTurnUpdateProbe,
+  readTurnDeliveryTimings,
+} from './profile-renderer.mjs'
 import { concurrentPercent, parseCpuCounters, peakTenSecondCpu } from './profile-renderer-cpu.mjs'
 import { readRendererCatalogActivity } from './renderer-profile-diagnostics.mjs'
 
@@ -262,6 +266,7 @@ test('attributes a main-thread long task to the matching native turn update', as
     for (const listener of listeners) {
       listener({
         event: 'runtime.turn.updated',
+        sequence: at,
         payload: { taskId, data: { turnId, status, task: {} } },
       })
     }
@@ -282,13 +287,42 @@ test('attributes a main-thread long task to the matching native turn update', as
   expect(probe.stop('measured')).toEqual([
     {
       turnId: 'turn-1',
+      sequence: 25,
       status: 'started',
       observedAt: 25,
       longTaskMs: 180,
       longTaskStartMs: 20,
       afterDeliveryAt: 55,
     },
-    { turnId: 'turn-1', status: 'settled', observedAt: 500, afterDeliveryAt: 503, longTaskMs: 0 },
+    {
+      turnId: 'turn-1',
+      sequence: 500,
+      status: 'settled',
+      observedAt: 500,
+      afterDeliveryAt: 503,
+      longTaskMs: 0,
+    },
   ])
   expect(listeners.size).toBe(0)
+})
+
+test('keeps delivery timing for measured event sequences and excludes unrelated log data', () => {
+  const timing = {
+    sequence: 23,
+    delivered: 2,
+    startedAt: 3,
+    endedAt: 4,
+    sliceStartedAt: 2,
+    sliceEndedAt: 5,
+    microtaskAt: 6,
+  }
+  const line = entry => '[Wework] Runtime task create diagnostic ' + JSON.stringify(entry)
+  const log = [
+    line({ ...timing, sequence: 18, stage: 'executor-turn-delivery-timing' }),
+    line({ ...timing, stage: 'executor-turn-delivery-timing', extra: 'unrelated' }),
+    line({ ...timing, stage: 'another-stage' }),
+    line({ ...timing, stage: 'executor-turn-delivery-timing', microtaskAt: 'unrelated' }),
+    '[Wework] Runtime task create diagnostic {"stage":"executor-turn-delivery-timing"',
+  ].join('\n')
+  expect(readTurnDeliveryTimings(log, [{ sequence: 23 }])).toEqual([timing])
 })

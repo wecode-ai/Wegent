@@ -540,8 +540,10 @@ export async function handleExecutorEvents(
   options = {}
 ) {
   if (req.method !== 'GET') return methodNotAllowed(res, 'GET')
-  const after = eventCursor(req)
-  const replayExisting = shouldReplayExistingEvents(req)
+  const query = new URL(req.url ?? '/', 'http://localhost').searchParams
+  const after = eventCursor(req, query)
+  const replayExisting = query.get('replay') !== '0'
+  const batchEvents = query.get('batch') === '1'
   const requestId = requestIdFromRequest(req) ?? randomUUID()
   const startedAt = Date.now()
   let active = true
@@ -580,7 +582,7 @@ export async function handleExecutorEvents(
     res.flushHeaders?.()
     await pipeline(
       source,
-      new NdjsonSseTransform(),
+      new NdjsonSseTransform(batchEvents),
       new SseResponseSink(res, options.slowConsumerTimeoutMs ?? SLOW_CONSUMER_TIMEOUT_MS)
     )
   } catch (error) {
@@ -614,55 +616,87 @@ export async function handleExecutorEvents(
   }
 }
 
-function eventCursor(req) {
+function eventCursor(req, query) {
   const header = singleHeader(req.headers['last-event-id'])
-  const query = new URL(req.url ?? '/', 'http://localhost').searchParams.get('after')
-  const value = query ?? header ?? '0'
+  const value = query.get('after') ?? header ?? '0'
   const parsed = Number(value)
   return Number.isSafeInteger(parsed) && parsed >= 0 ? parsed : 0
 }
 
-function shouldReplayExistingEvents(req) {
-  return new URL(req.url ?? '/', 'http://localhost').searchParams.get('replay') !== '0'
-}
+const SSE_DATA = Buffer.from('data: ')
+const SSE_ARRAY_START = Buffer.from('data: [')
+const SSE_COMMA = Buffer.from(',')
+const SSE_END = Buffer.from('\n\n')
+const SSE_ARRAY_END = Buffer.from(']\n\n')
+const MAX_EVENT_BATCH_BYTES = 64 * 1024
+const MAX_EVENT_BATCH_COUNT = 64
 
 class NdjsonSseTransform extends Transform {
-  constructor() {
+  constructor(batchEvents) {
     super()
+    this.batchEvents = batchEvents
     this.buffer = Buffer.alloc(0)
     this.push(Buffer.from(': connected\n\n'))
   }
 
+  pushFrame(line) {
+    this.push(Buffer.concat([SSE_DATA, line, SSE_END]))
+  }
+
   _transform(chunk, _encoding, callback) {
     this.buffer = this.buffer.length === 0 ? chunk : Buffer.concat([this.buffer, chunk])
-    if (this.buffer.byteLength > MAX_EVENT_FRAME_BYTES && this.buffer.indexOf(0x0a) < 0) {
-      callback(new Error('Executor event frame exceeds size limit'))
-      return
+    let batch = []
+    let batchBytes = 0
+    const flushBatch = () => {
+      if (batch.length === 1) this.pushFrame(batch[0])
+      else if (batch.length > 1) {
+        const parts = [SSE_ARRAY_START, batch[0]]
+        for (let index = 1; index < batch.length; index++) {
+          parts.push(SSE_COMMA, batch[index])
+        }
+        parts.push(SSE_ARRAY_END)
+        this.push(Buffer.concat(parts))
+      }
+      batch = []
+      batchBytes = 0
     }
+
     let newline = this.buffer.indexOf(0x0a)
     while (newline >= 0) {
       const line = this.buffer.subarray(0, newline)
       this.buffer = this.buffer.subarray(newline + 1)
+      if (line.length > MAX_EVENT_FRAME_BYTES) {
+        flushBatch()
+        callback(new Error('Executor event frame exceeds size limit'))
+        return
+      }
       if (line.length > 0) {
-        if (line.byteLength > MAX_EVENT_FRAME_BYTES) {
-          callback(new Error('Executor event frame exceeds size limit'))
-          return
+        if (
+          batch.length >= MAX_EVENT_BATCH_COUNT ||
+          batchBytes + line.length > MAX_EVENT_BATCH_BYTES
+        ) {
+          flushBatch()
         }
-        this.push(Buffer.concat([Buffer.from('data: '), line, Buffer.from('\n\n')]))
+        if (this.batchEvents && line.length <= MAX_EVENT_BATCH_BYTES) {
+          batch.push(line)
+          batchBytes += line.length
+        } else {
+          this.pushFrame(line)
+        }
       }
       newline = this.buffer.indexOf(0x0a)
+    }
+    // Batch only frames already received together. Never wait for another read.
+    flushBatch()
+    if (this.buffer.length > MAX_EVENT_FRAME_BYTES) {
+      callback(new Error('Executor event frame exceeds size limit'))
+      return
     }
     callback()
   }
 
   _flush(callback) {
-    if (this.buffer.length > 0) {
-      if (this.buffer.byteLength > MAX_EVENT_FRAME_BYTES) {
-        callback(new Error('Executor event frame exceeds size limit'))
-        return
-      }
-      this.push(Buffer.concat([Buffer.from('data: '), this.buffer, Buffer.from('\n\n')]))
-    }
+    if (this.buffer.length > 0) this.pushFrame(this.buffer)
     callback()
   }
 }

@@ -298,6 +298,16 @@ impl LocalTaskStore {
         let mut connection = self.connection()?;
         let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let timestamp = now();
+        if observations.len() > 1
+            && Self::advance_unchanged_bound_task_observations(
+                &transaction,
+                device_id,
+                observations,
+            )?
+        {
+            transaction.commit()?;
+            return Ok(0);
+        }
         let mut changed = 0;
         for &(task_id, status, observed_at) in observations {
             changed += Self::project_bound_task_status_in(
@@ -346,6 +356,149 @@ impl LocalTaskStore {
         Ok(changed)
     }
 
+    /// List refreshes frequently only advance the durable observation watermark.
+    /// If an Issue can transition, keep applying observations in order so a
+    /// transition and its automations can affect subsequent observations.
+    fn advance_unchanged_bound_task_observations(
+        transaction: &Connection,
+        device_id: &str,
+        observations: &[(&str, &str, i64)],
+    ) -> Result<bool, TaskRuntimeError> {
+        use rusqlite::StatementStatus::{Run, VmStep};
+
+        let profile = std::env::var_os("WEWORK_PROFILE_BOUND_TASK_REFRESH").is_some();
+        let mut seen = HashSet::new();
+        let mut batch = Vec::with_capacity(observations.len());
+        for &(task_id, status, observed_at) in observations {
+            if observed_at <= 0 || !seen.insert(task_id) {
+                return Ok(false);
+            }
+            let Some(target) = runtime_observation_target(status) else {
+                return Ok(false);
+            };
+            batch.push((task_id, observed_at, target));
+        }
+        // Keep bound parameters below the bundled SQLite limit even for large inventories.
+        const BATCH_SIZE: usize = 1_000;
+        let mut updates = Vec::new();
+        let mut running_tasks = HashSet::new();
+        let mut statements = 0;
+        let mut vm_steps = 0;
+        for observations in batch.chunks(BATCH_SIZE) {
+            let values = std::iter::repeat_n("(?, ?, ?)", observations.len())
+                .collect::<Vec<_>>()
+                .join(",");
+            let mut lookup = transaction.prepare_cached(&format!(
+                "WITH observations(task_id, observed_at, target) AS (VALUES {values})
+                 SELECT binding.id, observation.observed_at, observation.target,
+                        task.status, observation.task_id
+                 FROM observations observation
+                 CROSS JOIN loop_items binding INDEXED BY ix_loop_items_bound_runtime_task
+                   ON binding.task_id = observation.task_id
+                   AND binding.resource_type = 'execution' AND binding.device_id = ?
+                   AND binding.unlinked_at IS NULL AND binding.loop_item_id IS NOT NULL
+                 LEFT JOIN binding_runtime_observations seen ON seen.binding_id=binding.id
+                 LEFT JOIN loop_items task ON task.id=binding.loop_item_id AND task.resource_type='task'
+                 WHERE json_extract(binding.metadata, '$.workflow_node_id') IS NULL
+                   AND (json_type(binding.metadata, '$.execution_id') IS NULL OR NOT EXISTS (
+                       SELECT 1 FROM loop_item_executions dispatch_execution
+                       WHERE dispatch_execution.id = CAST(
+                           json_extract(binding.metadata, '$.execution_id') AS INTEGER
+                       )
+                   ))
+                   AND MAX(COALESCE(seen.observed_at_ms, 0), CAST(COALESCE(
+                       json_extract(binding.metadata, '$.runtime_status_observed_at_ms'), 0
+                   ) AS INTEGER)) < observation.observed_at",
+            ))?;
+            if profile {
+                lookup.reset_status(Run);
+                lookup.reset_status(VmStep);
+            }
+            let params = observations
+                .iter()
+                .flat_map(|(id, at, target)| [id as &dyn rusqlite::ToSql, at, target])
+                .chain(std::iter::once(&device_id as &dyn rusqlite::ToSql));
+            let mut rows = lookup.query(params_from_iter(params))?;
+            let mut can_transition = false;
+            while let Some(row) = rows.next()? {
+                let target = row.get::<_, String>(2)?;
+                let current = row.get::<_, Option<String>>(3)?;
+                if current.as_deref().is_some_and(|current| {
+                    current != target
+                        && (target != "in_review" || !matches!(current, "completed" | "in_review"))
+                }) {
+                    can_transition = true;
+                    break;
+                }
+                updates.push((row.get::<_, String>(0)?, row.get::<_, i64>(1)?));
+                if profile && target == "in_progress" {
+                    running_tasks.insert(row.get::<_, String>(4)?);
+                }
+            }
+            drop(rows);
+            if profile {
+                statements += lookup.reset_status(Run);
+                vm_steps += lookup.reset_status(VmStep);
+            }
+            if can_transition {
+                if profile {
+                    crate::logging::log_executor_event(
+                        "bound task status observation probe",
+                        &[
+                            (
+                                "request_id",
+                                super::sqlite_request_profile::sqlite_profile_request_id(),
+                            ),
+                            ("sqlite_statements", statements.to_string()),
+                            ("sqlite_vm_steps", vm_steps.to_string()),
+                        ],
+                    );
+                }
+                return Ok(false);
+            }
+        }
+        for observations in updates.chunks(BATCH_SIZE) {
+            let values = std::iter::repeat_n("(?, ?)", observations.len())
+                .collect::<Vec<_>>()
+                .join(",");
+            let mut update = transaction.prepare_cached(&format!(
+                "INSERT INTO binding_runtime_observations(binding_id, observed_at_ms)
+                 VALUES {values}
+                 ON CONFLICT(binding_id) DO UPDATE SET observed_at_ms=excluded.observed_at_ms",
+            ))?;
+            if profile {
+                update.reset_status(Run);
+                update.reset_status(VmStep);
+            }
+            let params = observations
+                .iter()
+                .flat_map(|(id, at)| [id as &dyn rusqlite::ToSql, at]);
+            update.execute(params_from_iter(params))?;
+            if profile {
+                statements += update.reset_status(Run);
+                vm_steps += update.reset_status(VmStep);
+            }
+        }
+        if profile && !updates.is_empty() {
+            crate::logging::log_executor_event(
+                "bound task status observation batch",
+                &[
+                    (
+                        "request_id",
+                        super::sqlite_request_profile::sqlite_profile_request_id(),
+                    ),
+                    ("sqlite_statements", statements.to_string()),
+                    ("sqlite_vm_steps", vm_steps.to_string()),
+                    (
+                        "running_task_ids",
+                        running_tasks.into_iter().collect::<Vec<_>>().join(","),
+                    ),
+                ],
+            );
+        }
+        Ok(true)
+    }
+
     fn project_bound_task_status_in(
         transaction: &Connection,
         device_id: &str,
@@ -359,55 +512,44 @@ impl LocalTaskStore {
                 "runtime task status observation requires a positive timestamp".to_owned(),
             ));
         }
-        let next_status = match execution_status {
-            "queued" | "pending" => "pending",
-            "running" => "in_progress",
-            "done" | "completed" | "succeeded" | "failed" | "cancelled" | "canceled"
-            | "interrupted" | "error" => "in_review",
-            "archived" => "completed",
-            _ => {
-                return Err(TaskRuntimeError::Invalid(format!(
-                    "unsupported runtime task status '{execution_status}'"
-                )));
-            }
-        };
+        let next_status = runtime_observation_target(execution_status).ok_or_else(|| {
+            TaskRuntimeError::Invalid(format!(
+                "unsupported runtime task status '{execution_status}'"
+            ))
+        })?;
         let preserve_reviewed = next_status == "in_review";
         let candidate_tasks = {
             let mut statement = transaction.prepare_cached(
-                "UPDATE loop_items
-                 SET metadata = json_set(
-                         COALESCE(metadata, '{}'),
-                         '$.runtime_status_observed_at_ms',
-                         ?1
-                     ),
-                     version = version + 1,
-                     updated_at = ?2
-                 WHERE resource_type = 'execution'
-                   AND device_id = ?3 AND task_id = ?4
-                   AND unlinked_at IS NULL AND loop_item_id IS NOT NULL
-                   AND json_extract(metadata, '$.workflow_node_id') IS NULL
+                "INSERT INTO binding_runtime_observations(binding_id, observed_at_ms)
+                 SELECT binding.id, ?1 FROM loop_items binding
+                 LEFT JOIN binding_runtime_observations seen ON seen.binding_id=binding.id
+                 WHERE binding.resource_type = 'execution'
+                   AND binding.device_id = ?2 AND binding.task_id = ?3
+                   AND binding.unlinked_at IS NULL AND binding.loop_item_id IS NOT NULL
+                   AND json_extract(binding.metadata, '$.workflow_node_id') IS NULL
                    AND NOT EXISTS (
                        SELECT 1
                        FROM loop_item_executions dispatch_execution
                        WHERE dispatch_execution.id = CAST(
-                           json_extract(loop_items.metadata, '$.execution_id') AS INTEGER
+                           json_extract(binding.metadata, '$.execution_id') AS INTEGER
                        )
                    )
-                   AND CAST(COALESCE(
-                       json_extract(metadata, '$.runtime_status_observed_at_ms'),
+                   AND MAX(COALESCE(seen.observed_at_ms, 0), CAST(COALESCE(
+                       json_extract(binding.metadata, '$.runtime_status_observed_at_ms'),
                        0
-                   ) AS INTEGER) < ?1
+                   ) AS INTEGER)) < ?1
+                 ON CONFLICT(binding_id) DO UPDATE SET observed_at_ms=excluded.observed_at_ms
                  RETURNING (
-                     SELECT task.id FROM loop_items task
-                     WHERE task.id = loop_items.loop_item_id AND task.resource_type = 'task'
-                       AND task.status != ?5
-                       AND (NOT ?6 OR task.status NOT IN ('completed', 'in_review'))
+                     SELECT task.id FROM loop_items binding
+                     JOIN loop_items task ON task.id=binding.loop_item_id AND task.resource_type='task'
+                     WHERE binding.id=binding_runtime_observations.binding_id
+                       AND task.status != ?4
+                       AND (NOT ?5 OR task.status NOT IN ('completed', 'in_review'))
                  )",
             )?;
             let rows = statement.query_map(
                 params![
                     observed_at_ms,
-                    timestamp,
                     device_id,
                     task_id,
                     next_status,
@@ -422,6 +564,10 @@ impl LocalTaskStore {
                 crate::logging::log_executor_event(
                     "bound task status lookup",
                     &[
+                        (
+                            "request_id",
+                            super::sqlite_request_profile::sqlite_profile_request_id(),
+                        ),
                         ("task_id", task_id.to_owned()),
                         ("execution_status", execution_status.to_owned()),
                         (
@@ -437,24 +583,39 @@ impl LocalTaskStore {
         };
         let mut changed_tasks = Vec::new();
         for item_id in candidate_tasks {
-            let task = get_item_from(transaction, &item_id, "task")?
+            let (previous_status, project_id, project_metadata) = transaction
+                .prepare_cached(
+                    "SELECT task.status, project.id, project.metadata
+                     FROM loop_items task
+                     LEFT JOIN loop_items project ON project.id = task.cloud_project_id
+                       AND project.resource_type = 'project' AND project.deleted_at IS NULL
+                     WHERE task.id = ?1 AND task.resource_type = 'task'
+                       AND task.deleted_at IS NULL",
+                )?
+                .query_row([&item_id], |row| {
+                    Ok((
+                        row.get::<_, Option<String>>(0)?,
+                        row.get::<_, Option<String>>(1)?,
+                        row.get::<_, Option<String>>(2)?,
+                    ))
+                })
+                .optional()?
                 .ok_or(TaskRuntimeError::TaskNotFound)?;
-            let project = get_item_from(
-                transaction,
-                task.cloud_project_id
-                    .as_deref()
-                    .ok_or(TaskRuntimeError::ProjectNotFound)?,
-                "project",
-            )?
-            .ok_or(TaskRuntimeError::ProjectNotFound)?;
-            let status = task.status.as_deref().map(|current| {
-                project_status::runtime_transition_status(&project.metadata, current, next_status)
+            if project_id.is_none() {
+                return Err(TaskRuntimeError::ProjectNotFound);
+            }
+            let project_metadata = project_metadata
+                .and_then(|value| serde_json::from_str::<Value>(&value).ok())
+                .unwrap_or_else(|| json!({}));
+            let status = previous_status.as_deref().map(|current| {
+                project_status::runtime_transition_status(&project_metadata, current, next_status)
             });
-            if status == task.status.as_deref() {
+            if status == previous_status.as_deref() {
                 continue;
             }
-            transaction.execute(
-                "UPDATE loop_items
+            transaction
+                .prepare_cached(
+                    "UPDATE loop_items
                  SET status = ?1,
                      completed_at = CASE WHEN ?1 = 'completed' THEN ?2 ELSE NULL END,
                      metadata = CASE
@@ -464,15 +625,15 @@ impl LocalTaskStore {
                      END,
                      sort_order = 0, version = version + 1, updated_at = ?2
                  WHERE id = ?3",
-                params![
+                )?
+                .execute(params![
                     status,
                     timestamp,
                     item_id,
                     preserve_reviewed,
                     DEFAULT_WORK_ITEM_PROJECT_ID
-                ],
-            )?;
-            changed_tasks.push((item_id, task.status));
+                ])?;
+            changed_tasks.push((item_id, previous_status));
         }
         for (item_id, previous) in &changed_tasks {
             local_automation::on_status_changed(transaction, item_id, previous.as_deref(), None)?;
@@ -600,5 +761,16 @@ impl LocalTaskStore {
             )
             .optional()?
             .ok_or(TaskRuntimeError::TaskNotFound)
+    }
+}
+
+fn runtime_observation_target(status: &str) -> Option<&'static str> {
+    match status {
+        "queued" | "pending" => Some("pending"),
+        "running" => Some("in_progress"),
+        "done" | "completed" | "succeeded" | "failed" | "cancelled" | "canceled"
+        | "interrupted" | "error" => Some("in_review"),
+        "archived" => Some("completed"),
+        _ => None,
     }
 }

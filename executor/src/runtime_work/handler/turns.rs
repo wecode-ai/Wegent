@@ -1417,7 +1417,9 @@ impl RuntimeWorkRpcHandler {
             .insert(
                 turn.local_task_id.clone(),
                 PreparingTurn {
-                    quota_recheck_key: quota_recovery::recheck_key(turn),
+                    quota_recheck: quota_recovery::recheck_key(turn)
+                        .map(quota_recovery::QuotaRecheckCancellation::new)
+                        .map(Arc::new),
                     owner_request: turn
                         .request
                         .extra
