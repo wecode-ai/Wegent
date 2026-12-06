@@ -578,7 +578,7 @@ export function createStandInAssignmentFirstReview(workspacePath) {
       }
     },
     async verify(
-      { rpc, deviceId, workspace, label, peer },
+      { rpc, readMissingTaskCode, deviceId, workspace, label, peer },
       { control, request, params, marker, uiTimeoutMs, modelResponseTimeoutMs, until }
     ) {
       const userId = params.userId
@@ -843,9 +843,11 @@ export function createStandInAssignmentFirstReview(workspacePath) {
           createHash('sha256')
             .update(JSON.stringify([userId, child.taskId, active.createCall]))
             .digest('hex')
-        for (const ownerRpc of [rpc, peer.rpc]) {
-          const absent = await ownerRpc('runtime.tasks.get', { taskId: uncreatedTaskId })
-          assert.equal(absent.code, 'task_not_found')
+        for (const owner of [{ rpc, readMissingTaskCode }, peer]) {
+          const code = owner.readMissingTaskCode
+            ? await owner.readMissingTaskCode(uncreatedTaskId)
+            : (await owner.rpc('runtime.tasks.get', { taskId: uncreatedTaskId })).code
+          assert.equal(code, 'task_not_found')
         }
         const traceRef = createHash('sha256')
           .update([params.projectId, issue.id, binding.device_id, binding.task_id].join('\0'))

@@ -212,7 +212,13 @@ export function createCloudConfigModelService({ readUsage } = {}) {
         return true
       }
       const serialized = JSON.stringify(body)
-      const plan = [...plans.values()].reverse().find(value => serialized.includes(value.marker))
+      const plan = [...plans.values()]
+        .reverse()
+        .find(
+          value =>
+            (value.promptCacheKey === undefined || value.promptCacheKey === body.prompt_cache_key) &&
+            serialized.includes(value.marker)
+        )
       assert.ok(plan, 'A foreground model request did not belong to the recovery fixture')
       const round = plan.respond ? { events: plan.respond(body) } : plan.rounds[plan.count]
       plan.count += 1

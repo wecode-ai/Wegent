@@ -77,6 +77,11 @@ export async function queueCloudQuotaGoals({
     assert.equal(goal.objective, marker)
     assert.ok(['blocked', 'usageLimited'].includes(goal.status))
     assert.equal(plan.count, 1)
+    // Other tasks can read this Goal's prompt through tools. Only the original
+    // Codex conversation can consume the remaining rounds of its model plan.
+    const promptCacheKey = plan.calls[0].body.prompt_cache_key
+    assert.ok(typeof promptCacheKey === 'string' && promptCacheKey.length)
+    plan.promptCacheKey = promptCacheKey
     goals.push({ action, address, goal, initial, marker, plan })
     if (action !== 'continue') {
       const updated = await request(

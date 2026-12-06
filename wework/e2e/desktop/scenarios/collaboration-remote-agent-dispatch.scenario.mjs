@@ -1280,11 +1280,22 @@ export function createDesktopScenario({
         await prepareAssistant(rpc)
         const firstReview = await withCloudRuntimeRequest(
           { backendUrl, authToken },
-          async request => {
+          async (request, requestAck) => {
             const peerRpc = (method, params) => request(method, params, CLOUD_DEVICE_ID)
             await prepareAssistant(peerRpc)
             return assignmentReview.verify(
-              { ...local, peer: { rpc: peerRpc, deviceId: CLOUD_DEVICE_ID } },
+              {
+                ...local,
+                peer: {
+                  rpc: peerRpc,
+                  deviceId: CLOUD_DEVICE_ID,
+                  async readMissingTaskCode(taskId) {
+                    const ack = await requestAck('runtime.tasks.get', { taskId }, CLOUD_DEVICE_ID)
+                    assert.equal(ack.ok, false, 'The owning cloud executor must reject a missing task')
+                    return ack.error?.code
+                  },
+                },
+              },
               context
             )
           }
