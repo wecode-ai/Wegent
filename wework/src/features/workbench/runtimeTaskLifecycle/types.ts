@@ -26,6 +26,7 @@ export interface RuntimeTaskLifecycleState {
   executionPhase: RuntimeTaskExecutionPhase
   turnPhase: RuntimeTaskTurnPhase
   turnOutcome: RuntimeTaskTurnOutcome
+  sendCancelled: boolean
   activeTurnId: string | null
   latestTurnId: string | null
   goalStatus: RuntimeGoalStatus | null
@@ -67,6 +68,7 @@ export interface RuntimeTaskLifecycleSnapshot {
     latestId: string | null
     outcome: RuntimeTaskTurnOutcome
   }
+  sendCancelled?: boolean
   goalStatus: RuntimeGoalStatus | null
   interactionStatus: RuntimeTaskInteractionStatus | null
   continuable: boolean

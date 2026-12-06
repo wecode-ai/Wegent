@@ -76,7 +76,10 @@ export function deriveRuntimePaneStatus({
   const taskStatus = lifecycle?.task?.status?.trim().toLowerCase() || null
   // A pre-dispatch cancellation has no native task status for the attempted turn.
   const cancelledIdleAdmission =
-    !running && !isBusy && lifecycle?.turn.outcome === 'cancelled' && taskStatus !== 'archived'
+    !running &&
+    !isBusy &&
+    (lifecycle?.sendCancelled || lifecycle?.turn.outcome === 'cancelled') &&
+    taskStatus !== 'archived'
 
   return {
     sendPhase,

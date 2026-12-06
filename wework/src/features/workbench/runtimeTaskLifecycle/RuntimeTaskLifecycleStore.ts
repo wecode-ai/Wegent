@@ -529,14 +529,22 @@ export class RuntimeTaskLifecycleStore {
         })
       }
     }
-    if (this.getTask(address)?.task?.executionState) return
+    const before = this.getTask(address)
+    if (before?.task?.executionState) return
+    // Only the latest canonical turn can identify the current execution.
+    const latestTurn = transcript.turns.at(-1)
+    const streamingTurn =
+      latestTurn?.status === 'pending' || latestTurn?.status === 'streaming'
+        ? latestTurn
+        : undefined
+    if (before?.sendCancelled && (transcript.running === true || streamingTurn)) return
     logRuntimeTaskCreateStage('lifecycle-transcript-received', {
       taskId: address.taskId,
       deviceId: address.deviceId,
       running: transcript.running ?? null,
       preserveActiveTurn: options.preserveActiveTurn === true,
     })
-    const recoveredTurn = this.getTask(address)?.turn
+    const recoveredTurn = before?.turn
     const completedRecoveredTurn =
       transcript.running === false && recoveredTurn?.phase === 'streaming'
         ? transcript.turns.find(
@@ -551,18 +559,14 @@ export class RuntimeTaskLifecycleStore {
     const terminalTurn = transcript.turns.findLast(turn => isTerminalTurnStatus(turn.status))
     const ignoreStaleIdleTranscript =
       transcript.running === false &&
-      ((options.preserveActiveTurn === true &&
-        (this.getTask(address)?.derived.isRunning ?? false)) ||
+      ((currentTurn?.phase === 'submitting' && currentTurn.id === null) ||
+        (currentTurn?.phase === 'awaiting' && currentTurn.id === null && !terminalTurn?.id) ||
+        (options.preserveActiveTurn === true &&
+          (this.getTask(address)?.derived.isRunning ?? false)) ||
         Boolean(
           currentTurn?.active && terminalTurn?.id && this.isPriorTurn(address, terminalTurn.id)
         ))
     if (!ignoreStaleIdleTranscript) this.syncRuntimeTranscriptSnapshot(address, transcript)
-    // Only the latest canonical turn can identify the current execution.
-    const latestTurn = transcript.turns.at(-1)
-    const streamingTurn =
-      latestTurn?.status === 'pending' || latestTurn?.status === 'streaming'
-        ? latestTurn
-        : undefined
     const hasStreamingTurn = Boolean(streamingTurn)
     const current = this.getTask(address)
     const ignoreStaleRunningTranscript = shouldIgnoreStaleRunningTranscript(current)
@@ -1190,6 +1194,7 @@ export function runtimeTaskLifecycleTransitionChanged(
     expected.turn.id !== current.turn.id ||
     expected.turn.latestId !== current.turn.latestId ||
     expected.turn.outcome !== current.turn.outcome ||
+    expected.sendCancelled !== current.sendCancelled ||
     expected.goalStatus !== current.goalStatus ||
     expected.continuable !== current.continuable
   )
@@ -1200,6 +1205,7 @@ function shouldIgnoreStaleRunningTranscript(current: RuntimeTaskLifecycleSnapsho
     current &&
     !current.derived.isRunning &&
     (current.task?.goalExecutionStatus === 'needsAttention' ||
+      current.sendCancelled ||
       current.turn.outcome !== null ||
       (current.goalStatus !== 'active' &&
         current.task !== null &&

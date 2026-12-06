@@ -404,13 +404,19 @@ class RuntimeConversationQueueController {
         previous &&
         previous.id === lifecycle.turn.id &&
         previous.phase === lifecycle.turn.phase &&
-        previous.outcome === lifecycle.turn.outcome
+        previous.outcome === lifecycle.turn.outcome &&
+        pending.previousLifecycle?.sendCancelled === lifecycle.sendCancelled
       ) {
         return
       }
       pending.observedManualTurn = true
     }
-    if (lifecycle.turn.phase === 'streaming' || lifecycle.turn.outcome === null) return
+    if (
+      lifecycle.turn.phase === 'streaming' ||
+      (lifecycle.turn.outcome === null && !lifecycle.sendCancelled)
+    ) {
+      return
+    }
     pending.operation.dispose()
     this.pendingResume = null
     cacheRuntimeConversationQueuePaused(this.address, false)
