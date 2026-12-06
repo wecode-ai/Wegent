@@ -44,6 +44,7 @@ import { runtimeProjectWorkKey } from '@/lib/runtime-project'
 import { TaskIssueShare, type TaskIssueShareHandle } from '@/features/todo/TaskIssueShare'
 import { WorkbenchHarnessModelSelector } from './WorkbenchHarnessModelSelector'
 import { WorkbenchHarnessSelector } from './WorkbenchHarnessSelector'
+import { useWorkbenchParallelModels } from './useWorkbenchParallelModels'
 import { requestOpenCloudDeviceSettings } from './workbenchShellEvents'
 import { WorktreeCreationStatus } from './WorktreeCreationStatus'
 import type { PaneTranscript } from './workbenchPaneConversationPresentation'
@@ -155,6 +156,7 @@ export function DesktopWorkbenchConversationView({
     activeNewChatRuntime,
     activeHarnessDisplayError,
     submitWorkbenchInput,
+    canLaunchParallelTasks,
     workbenchTitle,
     pendingRequestUserInput,
     paneQueuedMessages,
@@ -247,6 +249,23 @@ export function DesktopWorkbenchConversationView({
   const hasTask = currentRuntimeTask !== null
   const transcriptLoading = paneSession.transcriptLoading
   const selectionSharingMounted = hasTask && paneVisible && workbenchVisible
+  const parallelComposer = useWorkbenchParallelModels({
+    enabled:
+      canLaunchParallelTasks &&
+      !hasTask &&
+      !paneSession.goalDraftActive &&
+      activeNewChatRuntime === 'codex',
+    projectChat: paneModelChat,
+    submit: submitWorkbenchInput,
+    setError: paneSession.setError,
+  })
+  const newTaskChat = useMemo(
+    () =>
+      parallelComposer.selection
+        ? { ...projectChatWithModelSelectorSignal, parallelSelection: parallelComposer.selection }
+        : projectChatWithModelSelectorSignal,
+    [parallelComposer.selection, projectChatWithModelSelectorSignal]
+  )
   const composerContextHeader = useMemo(
     () =>
       (projectSpaceContext || hasTask) && (
@@ -651,6 +670,7 @@ export function DesktopWorkbenchConversationView({
                                     }
                                     onSelectCloudProject={handleSelectCloudProject}
                                     contextHeader={composerContextHeader}
+                                    allowContextHeaderCollapse
                                     isStreaming={paneIsBusy}
                                     onPause={pauseCurrentResponse}
                                     onCompactContext={
@@ -880,7 +900,7 @@ export function DesktopWorkbenchConversationView({
                         paneSession.onDraftEdit()
                         setCentralHarnessError(null)
                       }}
-                      onSubmit={submitWorkbenchInput}
+                      onSubmit={parallelComposer.submit}
                       messageSequenceTarget={messageSequenceTarget}
                       disabled={
                         centralHarnessStarting ||
@@ -914,7 +934,7 @@ export function DesktopWorkbenchConversationView({
                           : t('workbench.input_placeholder', '随心输入')
                       }
                       variant="desktop"
-                      projectChat={projectChatWithModelSelectorSignal}
+                      projectChat={newTaskChat}
                       projectWork={emptyProjectWork}
                       projectWorkBarMiddleContext={projectSpaceContext}
                       projectWorkBarTrailingContext={
