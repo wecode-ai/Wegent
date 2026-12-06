@@ -4,9 +4,9 @@ use chrono::{TimeZone, Utc};
 use tempfile::tempdir;
 
 use super::{
-    initial_next_run, migrate_automation_state, read_state, Automation, AutomationRun,
-    AutomationRunStatus, AutomationSchedule, AutomationState, AutomationStore, ConversationMode,
-    IntervalUnit, NotificationPolicy, MAX_RUNS_PER_AUTOMATION,
+    initial_next_run, memory_review, migrate_automation_state, read_state, Automation,
+    AutomationRun, AutomationRunStatus, AutomationSchedule, AutomationState, AutomationStore,
+    ConversationMode, IntervalUnit, NotificationPolicy, MAX_RUNS_PER_AUTOMATION,
 };
 use serde_json::json;
 
@@ -203,6 +203,111 @@ fn recurring_calendar_intake_keeps_new_occurrences_while_earlier_events_are_pend
     assert_eq!(second.status, AutomationRunStatus::Pending);
     assert_ne!(first.id, second.id);
     assert_eq!(store.list_runs(Some("calendar")).len(), 2);
+}
+
+#[test]
+fn memory_evaluation_survives_settlement_restart_and_run_pruning() {
+    let root = tempdir().unwrap();
+    let path = root.path().join("automations.json");
+    let store = AutomationStore::new(path.clone());
+    let review = store.create(memory_review(7, "mac").unwrap()).unwrap();
+    let (_, run) = store.start_manual_run(&review.id).unwrap();
+    let task = run.coordination.as_ref().unwrap().task_id.clone();
+    let temporary = path.with_extension("json.tmp");
+    fs::create_dir(&temporary).unwrap();
+    assert!(store
+        .settle_coordinated_run_with_evaluation(
+            &run.id,
+            AutomationRunStatus::Succeeded,
+            Some(task.clone()),
+            None,
+            true,
+        )
+        .is_err());
+    assert_eq!(
+        store.get_run(&run.id).unwrap().status,
+        AutomationRunStatus::Pending
+    );
+    assert!(store.pending_memory_evaluation_users().unwrap().is_empty());
+    fs::remove_dir(&temporary).unwrap();
+    store
+        .settle_coordinated_run_with_evaluation(
+            &run.id,
+            AutomationRunStatus::NeedsAttention,
+            Some(task.clone()),
+            Some("A connection history was incomplete".into()),
+            true,
+        )
+        .unwrap();
+    drop(store);
+
+    let reopened = AutomationStore::new(path.clone());
+    assert_eq!(reopened.pending_memory_evaluation_users().unwrap(), [7]);
+    assert!(reopened
+        .pending_memory_evaluation_ids(8)
+        .unwrap()
+        .is_empty());
+    assert!(reopened
+        .pending_memory_evaluation(8, &run.id)
+        .unwrap()
+        .is_none());
+    assert_eq!(
+        reopened.pending_memory_evaluation_ids(7).unwrap(),
+        [run.id.clone()]
+    );
+    let pending = reopened
+        .pending_memory_evaluation(7, &run.id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(pending.status, AutomationRunStatus::NeedsAttention);
+    assert_eq!(pending.task_id, Some(task));
+    assert_eq!(
+        pending.error.as_deref(),
+        Some("A connection history was incomplete")
+    );
+
+    for _ in 0..=MAX_RUNS_PER_AUTOMATION {
+        let (_, later) = reopened.start_manual_run(&review.id).unwrap();
+        reopened
+            .settle_coordinated_run(&later.id, AutomationRunStatus::Succeeded, None, None)
+            .unwrap();
+    }
+    assert!(reopened
+        .pending_memory_evaluation(7, &run.id)
+        .unwrap()
+        .is_some());
+    fs::create_dir(&temporary).unwrap();
+    assert!(reopened.finish_memory_evaluation(7, &run.id).is_err());
+    assert!(reopened
+        .pending_memory_evaluation(7, &run.id)
+        .unwrap()
+        .is_some());
+    fs::remove_dir(&temporary).unwrap();
+    reopened.finish_memory_evaluation(7, &run.id).unwrap();
+    reopened
+        .settle_coordinated_run_with_evaluation(
+            &run.id,
+            AutomationRunStatus::Succeeded,
+            None,
+            None,
+            true,
+        )
+        .unwrap();
+    drop(reopened);
+
+    let reopened = AutomationStore::new(path);
+    assert!(reopened
+        .pending_memory_evaluation_ids(7)
+        .unwrap()
+        .is_empty());
+    assert!(reopened
+        .pending_memory_evaluation(7, &run.id)
+        .unwrap()
+        .is_none());
+    assert_eq!(
+        reopened.get_run(&run.id).unwrap().status,
+        AutomationRunStatus::NeedsAttention
+    );
 }
 
 #[test]

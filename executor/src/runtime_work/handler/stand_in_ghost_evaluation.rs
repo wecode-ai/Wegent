@@ -170,7 +170,7 @@ enum ComparisonOutcome {
 impl Evaluation<'_> {
     fn current(&self) -> Result<(), AppIpcError> {
         if let Some(run) = self.scheduled_run {
-            self.handler.current_arrangement(run)?;
+            self.handler.arrangement_definition(run)?;
         }
         self.handler.verify_local_stand_in_owner(self.user)?;
         if !self.handler.stand_in_device_runs_here(self.device)
@@ -624,25 +624,62 @@ impl RuntimeWorkRpcHandler {
         Ok(json!({"status":"started"}))
     }
 
-    pub(super) fn start_stand_in_ghost_evaluation(&self, run: &AutomationRun) {
+    pub(super) fn resume_pending_stand_in_evaluations(&self, user: i64) -> Result<(), String> {
+        for run_id in self.automation_store.pending_memory_evaluation_ids(user)? {
+            self.start_stand_in_ghost_evaluation(user, &run_id);
+        }
+        Ok(())
+    }
+
+    pub(super) fn start_stand_in_ghost_evaluation(&self, user: i64, run_id: &str) {
         let Ok(runtime) = tokio::runtime::Handle::try_current() else {
-            log_executor_event("stand-in Ghost evaluation has no running executor", &[]);
+            return;
+        };
+        let gate = self.task_send_gate_for_canonical_id(&format!("ghost-evaluation:{run_id}"));
+        let Ok(guard) = gate.try_lock_owned() else {
             return;
         };
         let handler = self.clone();
-        let run = run.clone();
+        let run_id = run_id.to_owned();
         runtime.spawn(async move {
+            let _guard = guard;
+            let run = match handler
+                .automation_store
+                .pending_memory_evaluation(user, &run_id)
+            {
+                Ok(Some(run)) => run,
+                Ok(None) => return,
+                Err(error) => {
+                    log_executor_event("stand-in evaluation recovery failed", &[("error", error)]);
+                    return;
+                }
+            };
             if let Err(error) = handler.train_stand_in_ghosts(run).await {
                 log_executor_event(
                     "stand-in Ghost training unavailable",
-                    &[("code", error.code)],
+                    &[("code", error.code.clone())],
+                );
+                if error.code != "arrangement_changed" {
+                    // Keep the persisted work for the next owner-authorized pass.
+                    // The run gate prevents duplicate requests during the backoff.
+                    tokio::time::sleep(Duration::from_secs(300)).await;
+                    return;
+                }
+            }
+            if let Err(error) = handler
+                .automation_store
+                .finish_memory_evaluation(user, &run_id)
+            {
+                log_executor_event(
+                    "stand-in evaluation acknowledgement failed",
+                    &[("error", error)],
                 );
             }
         });
     }
 
     async fn train_stand_in_ghosts(&self, run: AutomationRun) -> Result<(), AppIpcError> {
-        let arrangement = self.current_arrangement(&run)?;
+        let arrangement = self.arrangement_definition(&run)?;
         if arrangement.task_request["standInCalendar"]["template"] != MEMORY_REVIEW_TEMPLATE {
             return Ok(());
         }
@@ -653,6 +690,8 @@ impl RuntimeWorkRpcHandler {
         self.verify_local_stand_in_owner(user)?;
         let gate = self.task_send_gate(&format!("ghost-training:{user}"));
         let _guard = gate.lock().await;
+        self.arrangement_definition(&run)?;
+        self.verify_local_stand_in_owner(user)?;
         let store = LocalTaskStore::open(self.task_store_path.as_ref()).map_err(settings_error)?;
         let settings = store
             .configured_personal_stand_in(user, &self.device_id)
@@ -664,14 +703,16 @@ impl RuntimeWorkRpcHandler {
             .into_iter()
             .filter(|role| learns(role) && self.stand_in_role_runs_here(role))
             .collect();
+        let mut failure = None;
         // Assess every active role even when there are too few cases to start model evaluation.
         for role in &roles {
             if let Some(id) = role["id"].as_str() {
-                if let Err(error) = self.role_rework_report(user, id, Some(&run.id)).await {
+                if let Err(error) = self.role_rework_report(user, id, Some(&run)).await {
                     log_executor_event(
                         "stand-in rework verification deferred",
-                        &[("code", error.code)],
+                        &[("code", error.code.clone())],
                     );
+                    failure.get_or_insert(error);
                 }
             }
         }
@@ -682,11 +723,12 @@ impl RuntimeWorkRpcHandler {
             {
                 log_executor_event(
                     "stand-in Ghost evaluation deferred",
-                    &[("code", error.code)],
+                    &[("code", error.code.clone())],
                 );
+                failure.get_or_insert(error);
             }
         }
-        Ok(())
+        failure.map_or(Ok(()), Err)
     }
 
     async fn train_stand_in_role(

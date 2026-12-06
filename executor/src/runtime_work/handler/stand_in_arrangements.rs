@@ -33,7 +33,14 @@ impl RuntimeWorkRpcHandler {
         &self,
         store: &LocalTaskStore,
     ) -> Result<Vec<Value>, AppIpcError> {
-        let mut users = HashSet::new();
+        // Recover work already pending when discovery began. Settlement during
+        // this pass already starts its own worker.
+        let mut users: HashSet<_> = self
+            .automation_store
+            .pending_memory_evaluation_users()
+            .map_err(arrangement_error)?
+            .into_iter()
+            .collect();
         for run in &self.automation_store.list_matching_runs(active) {
             if let Some(automation) = self.automation_store.get(&run.automation_id) {
                 if memory_review(&automation)
@@ -120,6 +127,8 @@ impl RuntimeWorkRpcHandler {
         if payload["revision"] != revision {
             return Err(arrangement_error("Arrangement settings changed"));
         }
+        self.resume_pending_stand_in_evaluations(user)
+            .map_err(arrangement_error)?;
         self.execute_arrangement_actions(store, user, settings)
             .await?;
         let mut facts = Vec::new();
@@ -204,14 +213,7 @@ impl RuntimeWorkRpcHandler {
         &self,
         run: &AutomationRun,
     ) -> Result<Automation, AppIpcError> {
-        let binding = run
-            .coordination
-            .as_ref()
-            .ok_or_else(|| arrangement_error("Missing durable arrangement identity"))?;
-        let automation = self
-            .automation_store
-            .get(&run.automation_id)
-            .ok_or_else(|| arrangement_error("The arrangement was cancelled"))?;
+        let automation = self.arrangement_definition(run)?;
         if !self
             .automation_store
             .allow_dispatch(&automation, run, chrono::Utc::now())
@@ -221,6 +223,21 @@ impl RuntimeWorkRpcHandler {
                 "Scheduled execution skipped on a China non-workday",
             ));
         }
+        Ok(automation)
+    }
+
+    pub(super) fn arrangement_definition(
+        &self,
+        run: &AutomationRun,
+    ) -> Result<Automation, AppIpcError> {
+        let binding = run
+            .coordination
+            .as_ref()
+            .ok_or_else(|| arrangement_error("Missing durable arrangement identity"))?;
+        let automation = self
+            .automation_store
+            .get(&run.automation_id)
+            .ok_or_else(|| arrangement_error("The arrangement was cancelled"))?;
         if automation.version != binding.automation_version
             || automation.task_request["standInOwner"]["userId"] != binding.user_id
             || automation.task_request["standInOwner"]["roleId"] != binding.role_id
@@ -245,17 +262,35 @@ impl RuntimeWorkRpcHandler {
         task: Option<String>,
         error: Option<String>,
     ) -> Result<(), AppIpcError> {
-        self.automation_store
-            .settle_coordinated_run(&run.id, status, task, error)
-            .map_err(arrangement_error)?;
-        self.emit_automation_runs_changed(&run.automation_id, &run.id);
-        if status == AutomationRunStatus::Succeeded
+        self.record_arrangement_status(run, status, task, error, false)
+    }
+
+    fn record_arrangement_status(
+        &self,
+        run: &AutomationRun,
+        status: AutomationRunStatus,
+        task: Option<String>,
+        error: Option<String>,
+        settled_command: bool,
+    ) -> Result<(), AppIpcError> {
+        let enqueue_evaluation = (status == AutomationRunStatus::Succeeded
+            || (status == AutomationRunStatus::NeedsAttention && settled_command))
             && self
                 .automation_store
                 .get(&run.automation_id)
-                .is_some_and(|entry| memory_review(&entry))
-        {
-            self.start_stand_in_ghost_evaluation(run);
+                .is_some_and(|entry| memory_review(&entry));
+        self.automation_store
+            .settle_coordinated_run_with_evaluation(
+                &run.id,
+                status,
+                task,
+                error,
+                enqueue_evaluation,
+            )
+            .map_err(arrangement_error)?;
+        self.emit_automation_runs_changed(&run.automation_id, &run.id);
+        if let Some(binding) = run.coordination.as_ref().filter(|_| enqueue_evaluation) {
+            self.start_stand_in_ghost_evaluation(binding.user_id, &run.id);
         }
         Ok(())
     }
@@ -296,10 +331,13 @@ impl RuntimeWorkRpcHandler {
             ),
         };
         if run.status != status {
-            self.settle_arrangement(run, status, Some(binding.task_id.clone()), error)?;
-            if receipt["state"] == "settled" && status == AutomationRunStatus::NeedsAttention {
-                self.start_stand_in_ghost_evaluation(run);
-            }
+            self.record_arrangement_status(
+                run,
+                status,
+                Some(binding.task_id.clone()),
+                error,
+                receipt["state"] == "settled",
+            )?;
         }
         Ok(true)
     }

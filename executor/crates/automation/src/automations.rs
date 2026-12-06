@@ -3,7 +3,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use std::{
-    collections::{BTreeMap, HashMap, HashSet},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     fs,
     path::PathBuf,
     str::FromStr,
@@ -50,6 +50,8 @@ struct AutomationState {
     interrupted_run_ids: HashSet<String>,
     stand_in_onboarding: HashMap<i64, Value>,
     stand_in_memory_initialized: std::collections::HashSet<i64>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pending_memory_evaluations: BTreeMap<i64, BTreeSet<String>>,
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -690,17 +692,33 @@ impl AutomationStore {
         task_id: Option<String>,
         error: Option<String>,
     ) -> Result<(), String> {
-        self.update_run(run_id, |run| {
-            if matches!(
+        self.settle_coordinated_run_with_evaluation(run_id, status, task_id, error, false)
+    }
+
+    pub fn settle_coordinated_run_with_evaluation(
+        &self,
+        run_id: &str,
+        status: AutomationRunStatus,
+        task_id: Option<String>,
+        error: Option<String>,
+        enqueue_evaluation: bool,
+    ) -> Result<(), String> {
+        self.update_run_and_evaluation(run_id, |run| {
+            if !matches!(
                 run.status,
                 AutomationRunStatus::Pending | AutomationRunStatus::Running
             ) {
-                run.status = status;
-                if task_id.is_some() {
-                    run.task_id = task_id;
-                }
-                run.error = error;
+                return None;
             }
+            run.status = status;
+            if task_id.is_some() {
+                run.task_id = task_id;
+            }
+            run.error = error;
+            run.coordination
+                .as_ref()
+                .filter(|_| enqueue_evaluation)
+                .map(|binding| binding.user_id)
         })
     }
 
@@ -708,6 +726,17 @@ impl AutomationStore {
         &self,
         run_id: &str,
         updater: impl FnOnce(&mut AutomationRun),
+    ) -> Result<(), String> {
+        self.update_run_and_evaluation(run_id, |run| {
+            updater(run);
+            None
+        })
+    }
+
+    fn update_run_and_evaluation(
+        &self,
+        run_id: &str,
+        updater: impl FnOnce(&mut AutomationRun) -> Option<i64>,
     ) -> Result<(), String> {
         let mut state = self.lock_state()?;
         let position = state
@@ -721,9 +750,24 @@ impl AutomationStore {
             .map(|stored| &mut stored.run)
             .filter(|run| run.id == run_id)
             .ok_or_else(|| "automation run not found".to_owned())?;
-        updater(run);
+        let previous = run.clone();
+        let owner = updater(run);
         run.updated_at = Utc::now();
-        self.write_state(&state)
+        let added = owner.filter(|owner| {
+            state
+                .pending_memory_evaluations
+                .entry(*owner)
+                .or_default()
+                .insert(run_id.to_owned())
+        });
+        if let Err(error) = self.write_state(&state) {
+            state.runs[position].run = previous;
+            if let Some(owner) = added {
+                state.remove_pending_memory_evaluation(owner, run_id);
+            }
+            return Err(error);
+        }
+        Ok(())
     }
 
     fn lock_state(&self) -> Result<std::sync::MutexGuard<'_, AutomationState>, String> {
@@ -967,10 +1011,16 @@ fn prune_runs(state: &mut AutomationState) {
     let mut position = 0;
     state.runs.retain_mut(|stored| {
         let run = &stored.run;
-        let keep = if matches!(
-            run.status,
-            AutomationRunStatus::Pending | AutomationRunStatus::Running
-        ) {
+        let evaluation_pending = run
+            .coordination
+            .as_ref()
+            .and_then(|binding| state.pending_memory_evaluations.get(&binding.user_id))
+            .is_some_and(|ids| ids.contains(&run.id));
+        let keep = if evaluation_pending
+            || matches!(
+                run.status,
+                AutomationRunStatus::Pending | AutomationRunStatus::Running
+            ) {
             true
         } else {
             let count = counts.entry(run.automation_id.clone()).or_default();

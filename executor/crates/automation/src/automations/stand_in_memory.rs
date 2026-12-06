@@ -39,7 +39,86 @@ pub fn memory_review(user: i64, device: &str) -> Result<Automation, String> {
     Ok(review)
 }
 
+impl AutomationState {
+    pub(super) fn remove_pending_memory_evaluation(
+        &mut self,
+        user: i64,
+        run_id: &str,
+    ) -> Option<String> {
+        let pending = self.pending_memory_evaluations.get_mut(&user)?;
+        let id = pending.take(run_id)?;
+        if pending.is_empty() {
+            self.pending_memory_evaluations.remove(&user);
+        }
+        Some(id)
+    }
+}
+
 impl AutomationStore {
+    pub fn pending_memory_evaluation_users(&self) -> Result<Vec<i64>, String> {
+        Ok(self
+            .lock_state()?
+            .pending_memory_evaluations
+            .keys()
+            .copied()
+            .collect())
+    }
+
+    pub fn pending_memory_evaluation_ids(&self, user: i64) -> Result<Vec<String>, String> {
+        Ok(self
+            .lock_state()?
+            .pending_memory_evaluations
+            .get(&user)
+            .into_iter()
+            .flatten()
+            .cloned()
+            .collect())
+    }
+
+    pub fn pending_memory_evaluation(
+        &self,
+        user: i64,
+        run_id: &str,
+    ) -> Result<Option<AutomationRun>, String> {
+        let state = self.lock_state()?;
+        if !state
+            .pending_memory_evaluations
+            .get(&user)
+            .is_some_and(|ids| ids.contains(run_id))
+        {
+            return Ok(None);
+        }
+        Ok(state
+            .run_positions
+            .get(run_id)
+            .and_then(|position| state.runs.get(*position))
+            .map(|stored| &stored.run)
+            .filter(|run| {
+                run.id == run_id
+                    && run
+                        .coordination
+                        .as_ref()
+                        .is_some_and(|binding| binding.user_id == user)
+            })
+            .cloned())
+    }
+
+    pub fn finish_memory_evaluation(&self, user: i64, run_id: &str) -> Result<(), String> {
+        let mut state = self.lock_state()?;
+        let Some(id) = state.remove_pending_memory_evaluation(user, run_id) else {
+            return Ok(());
+        };
+        if let Err(error) = self.write_state(&state) {
+            state
+                .pending_memory_evaluations
+                .entry(user)
+                .or_default()
+                .insert(id);
+            return Err(error);
+        }
+        Ok(())
+    }
+
     /// Provision once; a user pause, edit or deletion is never silently undone.
     pub fn ensure_stand_in_memory_review(&self, user: i64, device: &str) -> Result<bool, String> {
         let mut review = memory_review(user, device)?;

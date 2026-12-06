@@ -959,9 +959,47 @@ async fn review_actual_replies(provider_id: &'static str, kind: &'static str, de
         )
         .await
         .unwrap();
-    handler
-        .settle_arrangement(&run, AutomationRunStatus::Succeeded, None, None)
-        .unwrap();
+    if declared {
+        // Persist settlement without a Tokio runtime, as if the Executor stopped
+        // immediately after writing the review result.
+        std::thread::scope(|scope| {
+            scope
+                .spawn(|| {
+                    handler.settle_arrangement(&run, AutomationRunStatus::Succeeded, None, None)
+                })
+                .join()
+                .unwrap()
+                .unwrap();
+        });
+        assert_eq!(
+            handler
+                .automation_store
+                .pending_memory_evaluation_ids(7)
+                .unwrap(),
+            [run.id.clone()]
+        );
+        assert!(report().await.unwrap()["lastBackgroundVerifiedAt"].is_null());
+        let contexts = handler.arrangement_contexts(&store).unwrap();
+        let revision = contexts
+            .iter()
+            .find(|context| context["id"] == "arrangements:7")
+            .expect("pending evaluation must reappear for its owner")["revision"]
+            .clone();
+        for _ in 0..2 {
+            let snapshot = handler
+                .coordination_rpc(
+                    "runtime.coordination.snapshot",
+                    json!({"contextId":"arrangements:7", "revision":revision}),
+                )
+                .await
+                .unwrap();
+            assert_eq!(snapshot["skip"], true);
+        }
+    } else {
+        handler
+            .settle_arrangement(&run, AutomationRunStatus::Succeeded, None, None)
+            .unwrap();
+    }
     let verified = tokio::time::timeout(std::time::Duration::from_secs(4), async {
         loop {
             let result = report().await.unwrap();
