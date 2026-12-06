@@ -377,6 +377,22 @@ export function createDesktopScenario({
       return true
     },
     async verify(control) {
+      async function openCloudProject() {
+        await control.command(
+          'clickWhenEnabled',
+          '[data-testid="workspace-tab-select-fixed-board"]',
+          { timeoutMs: uiTimeoutMs }
+        )
+        await selectCollaborationDomain(control, CONTENT, 'cloud')
+        const projectSelector = `${CONTENT} [data-testid="collaboration-workspace-project-${project.id}"]`
+        await revealCollaborationSidebarElement(control, projectSelector, uiTimeoutMs)
+        await control.command('click', projectSelector)
+        await control.command('waitFor', `${projectSelector}[aria-current="page"]`, {
+          visible: true,
+          timeoutMs: uiTimeoutMs,
+        })
+      }
+
       const { io } = createRequire(
         new URL('../../../../packages/chat-core/package.json', import.meta.url)
       )(process.env.WEWORK_E2E_SOCKET_IO_CLIENT || 'socket.io-client')
@@ -419,16 +435,7 @@ export function createDesktopScenario({
           uiTimeoutMs
         )
         await ensureExperimentalFeaturesEnabled(control)
-        await control.command('click', '[data-testid="workspace-tab-select-fixed-board"]')
-        await selectCollaborationDomain(control, CONTENT, 'cloud')
-        await revealCollaborationSidebarElement(
-          control,
-          `${CONTENT} [data-testid="collaboration-workspace-project-${project.id}"]`
-        )
-        await control.command(
-          'click',
-          `${CONTENT} [data-testid="collaboration-workspace-project-${project.id}"]`
-        )
+        await openCloudProject()
         await configureFirstProjectExecutionEnvironment(
           control,
           CONTENT,
@@ -1037,10 +1044,7 @@ export function createDesktopScenario({
             settings: { ...current, enabled: assignmentSettings.enabled },
           })
         }
-        await control.command(
-          'clickWhenEnabled',
-          '[data-testid="workspace-tab-select-fixed-board"]'
-        )
+        await openCloudProject()
         const cloudIssue = await request(`/v1/loop-items/${cloud.issueId}`)
         const detailTitle = `${CONTENT} [data-testid="cloud-todo-detail-title"]`
         await selectCollaborationProjectView(control, CONTENT, 'board')
