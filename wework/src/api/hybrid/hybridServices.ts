@@ -726,8 +726,9 @@ export function createHybridWorkbenchServices(
     cloudRuntimeApis.set(logicalDeviceId, { isAppDevice, api })
     return api
   }
-  const runtimeApi = (deviceId?: string | null) =>
-    isLocalDeviceId(deviceId) ? localServices.runtimeWorkApi! : cloudRuntimeApi(deviceId)
+  const runtimeApi = (deviceId?: string | null, getCloudRuntimeApi = cloudRuntimeApi) =>
+    isLocalDeviceId(deviceId) ? localServices.runtimeWorkApi! : getCloudRuntimeApi(deviceId)
+  const cloudRuntimeHttpApi = () => cloudServices.runtimeWorkApi!
   const automationApiForDevice = (deviceId?: string | null) => {
     const logicalDeviceId = deviceId?.trim()
     if (!logicalDeviceId || isLocalDeviceId(logicalDeviceId)) {
@@ -755,7 +756,10 @@ export function createHybridWorkbenchServices(
   }
   const deviceApi = (deviceId?: string | null) =>
     isLocalDeviceId(deviceId) ? localServices.deviceApi : cloudServices.deviceApi
-  const routeByAddress = (address: RuntimeTaskAddress) => runtimeApi(address.deviceId)
+  const routeByAddress = (
+    address: RuntimeTaskAddress,
+    getCloudRuntimeApi?: typeof cloudRuntimeApi
+  ) => runtimeApi(address.deviceId, getCloudRuntimeApi)
   const runtimeApiForMessage = (data: RuntimeSendRequest) => {
     const { address, origin } = data
     const savedOrigin = address.runtimeHandle?.origin as { projectStore?: string } | undefined
@@ -1331,9 +1335,8 @@ export function createHybridWorkbenchServices(
       return routeByAddress(data.address).guideRuntimeTask(data)
     },
     controlRuntimeMessageSequence(data) {
-      const api = isLocalDeviceId(data.address.deviceId)
-        ? localServices.runtimeWorkApi
-        : cloudServices.runtimeWorkApi
+      // The Backend RPC also updates the device workspace mapping.
+      const api = routeByAddress(data.address, cloudRuntimeHttpApi)
       if (!api?.controlRuntimeMessageSequence) {
         throw new Error('The executor does not support sequential sending')
       }
