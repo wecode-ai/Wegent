@@ -53,12 +53,16 @@ import { PluginTrialSelectionContext } from '@wegent/collaboration/composer/Plug
 import { PluginTrialTemplateStrip } from '@wegent/collaboration/composer/PluginTrialTemplateStrip'
 import { DialogSurface } from '@wegent/collaboration/controls/DialogSurface'
 import type { ProjectWorkBarProps } from '@wegent/collaboration/controls/ProjectWorkBar'
-import type { ModelSelectorCloseReason } from '@wegent/collaboration/controls/model-selector-types'
+import type {
+  ModelSelectorCloseReason,
+  ParallelModelSelection,
+} from '@wegent/collaboration/controls/model-selector-types'
 import {
   forwardRef,
   useCallback,
   useContext,
   useImperativeHandle,
+  useMemo,
   useRef,
   useState,
   type ReactNode,
@@ -115,6 +119,7 @@ export interface ProjectChatControls {
   errors: Map<string, string>
   contextUsage?: RuntimeContextUsage
   isOptionsLocked: boolean
+  parallelSelection?: ParallelModelSelection
   modelSelectorOpenSignal?: number
   onModelSelectorOpenChange?: (open: boolean, closeReason?: ModelSelectorCloseReason) => void
   setSelectedModel: (model: UnifiedModel | null) => void
@@ -254,6 +259,7 @@ export interface ChatInputProps {
   onPause?: () => void
   showWorkspaceMenu?: boolean
   contextHeader?: ReactNode
+  allowContextHeaderCollapse?: boolean
   inputLeadingContext?: ReactNode
   onDismissInputLeadingContext?: () => void
   toolbarLeadingContext?: ReactNode
@@ -399,6 +405,7 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
     onPause,
     showWorkspaceMenu,
     contextHeader,
+    allowContextHeaderCollapse,
     inputLeadingContext,
     onDismissInputLeadingContext,
     toolbarLeadingContext,
@@ -474,6 +481,10 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
   }
 
   const displayedGoal = visibleRuntimeGoal(goal)
+  const hasEventSubscriptions = useMemo(
+    () => connectionEventSubscriptions(eventSubscriptions).length > 0,
+    [eventSubscriptions]
+  )
   const inputPlaceholder = goalDraftActive
     ? t('workbench.goal_input_placeholder', 'WeWork 应该往哪个方向努力?')
     : (placeholder ?? t('workbench.input_placeholder', '随心输入'))
@@ -803,6 +814,8 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
   ) : null
 
   if (variant === 'desktop') {
+    const conversationToolSelector = renderConversationToolSelector?.(requestModelSelection)
+    const hasExecutionContext = hasEventSubscriptions || Boolean(displayedGoal && !goalDraftActive)
     return (
       <PluginTrialSelectionContext.Provider value={controls.showTrialGuide}>
         <div className="w-full min-w-0">
@@ -844,6 +857,7 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
             activeModel={controls.activeModel}
             selectedModelOptions={controls.selectedModelOptions}
             permissionControls={controls.permissionControls}
+            parallelSelection={controls.parallelSelection}
             modelSelectorOpenSignal={controls.modelSelectorOpenSignal}
             onModelSelectorOpenChange={controls.onModelSelectorOpenChange}
             isModelSelectionReady={controls.isModelSelectionReady ?? true}
@@ -910,11 +924,9 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
             showWorkspaceMenu={showWorkspaceMenu}
             collapseWhenIdle={collapseWhenIdle}
             alwaysShowComposerToolbar={alwaysShowComposerToolbar || isMobile}
+            allowContextHeaderCollapse={allowContextHeaderCollapse && !hasExecutionContext}
             contextHeader={
-              (contextHeader ||
-                onCancelEventSubscription ||
-                connectionEventSubscriptions(eventSubscriptions).length > 0 ||
-                (displayedGoal && !goalDraftActive)) && (
+              (contextHeader || onCancelEventSubscription || hasExecutionContext) && (
                 <div
                   data-testid="composer-context-rail"
                   className={[
@@ -959,12 +971,16 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
             }
             onDismissInputLeadingContext={onDismissInputLeadingContext}
             toolbarLeadingContext={
-              <>
-                {renderConversationToolSelector?.(requestModelSelection)}
-                {toolbarLeadingContext}
-                {messageSequence?.action}
-              </>
+              conversationToolSelector ? (
+                <>
+                  {conversationToolSelector}
+                  {toolbarLeadingContext}
+                </>
+              ) : (
+                toolbarLeadingContext
+              )
             }
+            messageSequenceAction={messageSequence?.action}
           />
           {queueResumeDialog}
           {modelSwitchWarningDialog}

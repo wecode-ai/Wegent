@@ -1966,6 +1966,8 @@ async def test_list_archived_conversations_dispatches_to_online_device(
                     "taskId": "codex-1",
                     "threadId": "thread-1",
                     "title": "Archived thread",
+                    "modelName": "gpt-6.1-sol",
+                    "modelProvider": "custom-provider",
                     "workspacePath": "/repo/Wegent",
                     "runtime": "codex",
                     "runtimeHandle": {
@@ -1991,6 +1993,9 @@ async def test_list_archived_conversations_dispatches_to_online_device(
     assert response.items[0].id == "device-1:codex-1"
     assert response.items[0].task_id == "codex-1"
     assert response.items[0].thread_id == "thread-1"
+    archived_item = response.model_dump(by_alias=True)["items"][0]
+    assert archived_item["modelName"] == "gpt-6.1-sol"
+    assert archived_item["modelProvider"] == "custom-provider"
     assert response.items[0].project_id == project.id
     assert response.items[0].project_name == project.name
     assert response.items[0].source == "local"

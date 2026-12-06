@@ -268,7 +268,13 @@ export function installTurnUpdateProbe() {
     const status = payload.data?.status
     if (event !== 'runtime.turn.updated' || !payload.data?.task) return
     if (status !== 'started' && status !== 'settled') return
-    const update = { taskId: payload.taskId, status, observedAt: performance.now() }
+    const turnId = payload.data.turnId
+    const update = {
+      taskId: payload.taskId,
+      turnId: typeof turnId === 'string' ? turnId : null,
+      status,
+      observedAt: performance.now(),
+    }
     updates.push(update)
     // The observer runs before the application handlers. Record the first
     // microtask checkpoint after this event, within the same browser task.
@@ -310,7 +316,7 @@ export function installTurnUpdateProbe() {
       let index = 0
       return updates
         .filter(update => update.taskId === taskId)
-        .map(({ status, observedAt, afterDeliveryAt }) => {
+        .map(({ turnId, status, observedAt, afterDeliveryAt }) => {
           while (
             longTasks[index] &&
             longTasks[index].startTime + longTasks[index].duration <= observedAt
@@ -323,13 +329,12 @@ export function installTurnUpdateProbe() {
             entry => entry.startTime <= observedAt && observedAt < entry.startTime + entry.duration
           )
           return {
+            turnId,
             status,
             observedAt,
+            afterDeliveryAt,
             longTaskMs: longTask?.duration ?? 0,
-            ...(longTask && {
-              longTaskStartMs: longTask.startTime,
-              afterDeliveryAt,
-            }),
+            ...(longTask && { longTaskStartMs: longTask.startTime }),
             ...(frame && {
               frame: {
                 startMs: frame.startTime,

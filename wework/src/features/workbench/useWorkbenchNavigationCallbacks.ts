@@ -1,3 +1,4 @@
+import { workbenchCloudProjectPendingBindings } from '@/components/layout/workbenchCloudProjectPendingBindings'
 import { getWorkbenchPaneKey } from '@/components/layout/workbenchPaneIdentity'
 import { isPopoutWindowRuntime } from '@/appWindowIdentity'
 import type { ExecutorClient } from '@/api/executorAccess'
@@ -41,6 +42,7 @@ import type { ActionDispatch, RefObject } from 'react'
 import { useCallback } from 'react'
 import { RuntimeTaskLifecycleStore } from './runtimeTaskLifecycle'
 import type { WorkbenchAction } from './workbenchReducer'
+import type { WorkbenchServices } from './workbenchServices'
 import {
   findProjectDeviceWorkspace,
   findSelectableProject,
@@ -55,17 +57,25 @@ import {
 export function useMarkRuntimeTasksArchived({
   sharedLifecycleStore,
   markRuntimeTasksArchivedInView,
+  userId,
+  services,
 }: {
   sharedLifecycleStore: RuntimeTaskLifecycleStore
+  userId: number
+  services: WorkbenchServices
   markRuntimeTasksArchivedInView: (addresses: RuntimeTaskAddress[]) => void
 }) {
   return useCallback(
     (addresses: RuntimeTaskAddress[]) => {
       // Successful explicit archival is authoritative even when another pane owns snapshot writes.
-      addresses.forEach(address => sharedLifecycleStore.remove(address))
+      const pendingBindings = workbenchCloudProjectPendingBindings(userId, services)
+      addresses.forEach(address => {
+        sharedLifecycleStore.remove(address)
+        pendingBindings.discardDeferredAutoJoin(address)
+      })
       markRuntimeTasksArchivedInView(addresses)
     },
-    [markRuntimeTasksArchivedInView, sharedLifecycleStore]
+    [markRuntimeTasksArchivedInView, services, sharedLifecycleStore, userId]
   )
 }
 

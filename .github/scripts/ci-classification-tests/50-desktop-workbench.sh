@@ -34,7 +34,7 @@ wework_desktop_other_e2e_matrix={"include":[]}' \
 assert_desktop_case "conversation view changes cover streaming panel resizing" \
   'wework_desktop_e2e=true
 wework_desktop_core_e2e=true
-wework_desktop_core_e2e_matrix={"include":[{"id":"core-1","name":"Core / shard 1","segments":"streaming-conversation-switching"},{"id":"core-6","name":"Core / shard 6","segments":"model-sse-parsing"},{"id":"core-8","name":"Core / shard 8","segments":"task-share-as-issue"}]}
+wework_desktop_core_e2e_matrix={"include":[{"id":"core-1","name":"Core / shard 1","segments":"streaming-conversation-switching"},{"id":"core-4","name":"Core / shard 4","segments":"parallel-model-tasks"},{"id":"core-6","name":"Core / shard 6","segments":"model-sse-parsing"},{"id":"core-8","name":"Core / shard 8","segments":"task-share-as-issue"}]}
 wework_desktop_other_e2e=false
 wework_desktop_other_e2e_matrix={"include":[]}' \
   "wework/src/components/layout/DesktopWorkbenchConversationView.tsx"
@@ -74,7 +74,7 @@ wework_desktop_other_e2e_matrix={"include":[]}' \
 assert_desktop_case "main workbench changes select fixed environment panel coverage" \
   'wework_desktop_e2e=true
 wework_desktop_core_e2e=true
-wework_desktop_core_e2e_matrix={"include":[{"id":"core-1","name":"Core / shard 1","segments":"core-task-flow,temporary-chat"},{"id":"core-2","name":"Core / shard 2","segments":"window-lifecycle"},{"id":"core-3","name":"Core / shard 3","segments":"dots-closed-loops"},{"id":"core-5","name":"Core / shard 5","segments":"local-harness"},{"id":"core-6","name":"Core / shard 6","segments":"task-board-association"}]}
+wework_desktop_core_e2e_matrix={"include":[{"id":"core-1","name":"Core / shard 1","segments":"core-task-flow,temporary-chat"},{"id":"core-2","name":"Core / shard 2","segments":"window-lifecycle"},{"id":"core-3","name":"Core / shard 3","segments":"dots-closed-loops"},{"id":"core-4","name":"Core / shard 4","segments":"parallel-model-tasks"},{"id":"core-5","name":"Core / shard 5","segments":"local-harness"},{"id":"core-6","name":"Core / shard 6","segments":"task-board-association"}]}
 wework_desktop_other_e2e=false
 wework_desktop_other_e2e_matrix={"include":[]}' \
   "wework/src/components/layout/DesktopWorkbenchMain.tsx"
@@ -348,7 +348,7 @@ wework_desktop_other_e2e_matrix={"include":[]}' \
 assert_desktop_case "Claude runtime messaging selects task and Claude coverage" \
   'wework_desktop_e2e=true
 wework_desktop_core_e2e=true
-wework_desktop_core_e2e_matrix={"include":[{"id":"core-1","name":"Core / shard 1","segments":"core-task-flow"},{"id":"core-5","name":"Core / shard 5","segments":"claude-runtime"},{"id":"core-6","name":"Core / shard 6","segments":"project-ai-settings"},{"id":"core-10","name":"Core / shard 10","segments":"runtime-input-answer-persistence"}]}
+wework_desktop_core_e2e_matrix={"include":[{"id":"core-1","name":"Core / shard 1","segments":"core-task-flow"},{"id":"core-4","name":"Core / shard 4","segments":"parallel-model-tasks"},{"id":"core-5","name":"Core / shard 5","segments":"claude-runtime"},{"id":"core-6","name":"Core / shard 6","segments":"project-ai-settings"},{"id":"core-10","name":"Core / shard 10","segments":"runtime-input-answer-persistence"}]}
 wework_desktop_cloud_e2e=true
 wework_desktop_cloud_e2e_matrix={"include":[{"id":"cloud-2","name":"Cloud / shard 2","segments":"cloud-worktree-create,cloud-worktree-tools"},{"id":"cloud-5","name":"Cloud / shard 5","segments":"cloud-worktree-archive-restore,cloud-worktree-capability,cloud-worktree-queued-cancel"}]}
 wework_desktop_other_e2e=false

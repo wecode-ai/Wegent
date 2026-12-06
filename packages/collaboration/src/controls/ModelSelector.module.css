@@ -29,7 +29,8 @@
   transition: height 320ms cubic-bezier(0.19, 1, 0.22, 1);
 }
 
-.viewContainer[data-model-picker-switchable='true'][data-model-picker-view='advanced'] {
+.viewContainer[data-model-picker-switchable='true'][data-model-picker-view='advanced'],
+.viewContainer[data-model-picker-switchable='true'][data-model-picker-view='parallel'] {
   height: auto;
 }
 

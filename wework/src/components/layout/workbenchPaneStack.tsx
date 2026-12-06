@@ -5,7 +5,11 @@ import { WorkbenchSplitActionsPortal } from '@/components/topnav/TitlebarActions
 import { TitlebarTooltip } from '@/components/topnav/TitlebarTooltip'
 import { useRuntimeTaskLifecycle } from '@/features/workbench/runtimeTaskLifecycle'
 import { truncateRuntimeTaskTitle } from '@/features/workbench/workbenchRuntimeHelpers'
-import { findRuntimeTask } from '@wegent/chat-core/runtime-task-lookup'
+import { getRuntimeTaskChatScopeKey } from '@/features/workbench/workbenchProviderHelpers'
+import {
+  WORKBENCH_COMPOSER_FOCUS_EVENT,
+  type WorkbenchComposerFocusDetail,
+} from '@/lib/workbenchComposerFocus'
 import { useTranslation } from '@/hooks/useTranslation'
 import { cn } from '@/lib/utils'
 import type { DeviceInfo, RuntimeWorkListResponse } from '@/types/api'
@@ -34,6 +38,7 @@ import {
 } from './workbenchPaneDrag'
 import {
   getWorkbenchPaneKey,
+  indexRuntimeWorkbenchPanes,
   workbenchPanesShareTask,
   type WorkbenchPaneIdentity,
 } from './workbenchPaneIdentity'
@@ -53,6 +58,9 @@ import {
   type WorkbenchSplitDirection,
   type WorkbenchSplitNode,
 } from './workbenchSplitLayout'
+
+const PANE_HEADER_BUTTON_CLASS =
+  'inline-flex size-7 shrink-0 items-center justify-center rounded-md text-text-secondary hover:bg-muted hover:text-text-primary'
 
 const MIN_PANE_WIDTH = 320
 const MIN_PANE_HEIGHT = 240
@@ -217,6 +225,7 @@ export function SplitWorkbenchPaneStack({
     focusedViewPaneId === null ? null : findWorkbenchPane(layout.root, focusedViewPaneId)
   const effectiveFocusedViewPaneId = focusedViewPane?.id ?? null
   const visibleRoot = focusedViewPane ?? layout.root
+  const layoutMinimum = visibleRoot.type === 'split' ? getLayoutMinimum(visibleRoot) : null
   const presentations = collectPanePresentations(
     layout,
     workbenchVisible,
@@ -238,6 +247,20 @@ export function SplitWorkbenchPaneStack({
       hosts: new Map([...paneResources.hosts].filter(([key]) => retainedKeys.has(key))),
     })
   }
+
+  useDOMEvent<CustomEvent<WorkbenchComposerFocusDetail>>(
+    'window',
+    WORKBENCH_COMPOSER_FOCUS_EVENT,
+    event => {
+      const address = activePane.currentRuntimeTask
+      if (!address || event.detail?.scopeKey !== getRuntimeTaskChatScopeKey(address)) return
+      paneResources.hosts
+        .get(activeKey)
+        ?.closest<HTMLElement>('section[data-focused="true"]')
+        ?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' })
+    },
+    { enabled: workbenchVisible && splitMode }
+  )
 
   useWindowEvent(
     'keydown',
@@ -353,31 +376,40 @@ export function SplitWorkbenchPaneStack({
         </WorkbenchSplitActionsPortal>
       ) : null}
       <div
-        className="relative flex min-h-0 min-w-0 flex-1 overflow-hidden"
+        className="relative min-h-0 min-w-0 flex-1 overflow-auto"
         data-testid="workbench-split-layout"
         data-focused-pane={effectiveFocusedViewPaneId ?? undefined}
       >
-        <WorkbenchLayoutRenderer
-          node={visibleRoot}
-          canonicalLayout={layout}
-          showWorkbenchBackground={showWorkbenchBackground}
-          totalPanes={panes.length}
-          activeTestId={activeTestId}
-          dragged={draggedPaneKey !== null}
-          dropTarget={dropTarget}
-          resolvePane={resolveCachedPane}
-          runtimeWork={runtimeWork}
-          getPaneHost={getPaneHost}
-          labels={labels}
-          focusedViewPaneId={effectiveFocusedViewPaneId}
-          onFocus={focusPane}
-          onClose={closePane}
-          onSplit={splitPane}
-          onToggleFocusedView={paneId =>
-            setFocusedViewPaneId(current => (current === paneId ? null : paneId))
+        <div
+          className="h-full w-full"
+          style={
+            layoutMinimum
+              ? { minWidth: layoutMinimum.width, minHeight: layoutMinimum.height }
+              : undefined
           }
-          onSizesChanged={onLayoutSizesChange}
-        />
+        >
+          <WorkbenchLayoutRenderer
+            node={visibleRoot}
+            canonicalLayout={layout}
+            showWorkbenchBackground={showWorkbenchBackground}
+            totalPanes={panes.length}
+            activeTestId={activeTestId}
+            dragged={draggedPaneKey !== null}
+            dropTarget={dropTarget}
+            resolvePane={resolveCachedPane}
+            runtimeWork={runtimeWork}
+            getPaneHost={getPaneHost}
+            labels={labels}
+            focusedViewPaneId={effectiveFocusedViewPaneId}
+            onFocus={focusPane}
+            onClose={closePane}
+            onSplit={splitPane}
+            onToggleFocusedView={paneId =>
+              setFocusedViewPaneId(current => (current === paneId ? null : paneId))
+            }
+            onSizesChanged={onLayoutSizesChange}
+          />
+        </div>
       </div>
     </>
   )
@@ -413,6 +445,26 @@ function collectPanePresentations(
       headerActionsPortalId: null,
     })),
   ]
+}
+
+const layoutMinimums = new WeakMap<WorkbenchLayoutNode, { width: number; height: number }>()
+
+function getLayoutMinimum(node: WorkbenchLayoutNode): { width: number; height: number } {
+  if (node.type === 'pane') return { width: MIN_PANE_WIDTH, height: MIN_PANE_HEIGHT }
+  const cached = layoutMinimums.get(node)
+  if (cached) return cached
+  const sizes = node.children.map(getLayoutMinimum)
+  const horizontal = node.orientation === 'horizontal'
+  const minimum = {
+    width: horizontal
+      ? sizes.reduce((sum, size) => sum + size.width, sizes.length - 1)
+      : Math.max(...sizes.map(size => size.width)),
+    height: horizontal
+      ? Math.max(...sizes.map(size => size.height))
+      : sizes.reduce((sum, size) => sum + size.height, sizes.length - 1),
+  }
+  layoutMinimums.set(node, minimum)
+  return minimum
 }
 
 function WorkbenchLayoutRenderer({
@@ -546,7 +598,9 @@ function LayoutPanel({
         id={child.id}
         defaultSize={`${split.sizes[index] ?? 100 / split.children.length}%`}
         minSize={
-          split.orientation === 'horizontal' ? `${MIN_PANE_WIDTH}px` : `${MIN_PANE_HEIGHT}px`
+          split.orientation === 'horizontal'
+            ? `${getLayoutMinimum(child).width}px`
+            : `${getLayoutMinimum(child).height}px`
         }
         className="relative min-h-0 min-w-0 overflow-hidden"
       >
@@ -593,8 +647,16 @@ function WorkbenchPaneView({
 }) {
   const identity = pane.paneKey ? resolvePane(pane.paneKey) : null
   const host = pane.paneKey ? getPaneHost(pane.paneKey) : null
+  const revealFocusedPane = useCallback((element: HTMLElement | null) => {
+    if (!element) return
+    const frame = requestAnimationFrame(() =>
+      element.scrollIntoView?.({ block: 'nearest', inline: 'nearest' })
+    )
+    return () => cancelAnimationFrame(frame)
+  }, [])
   return (
     <section
+      ref={focused && totalPanes > 1 ? revealFocusedPane : undefined}
       data-testid={`workbench-pane-${pane.id}`}
       data-focused={focused ? 'true' : 'false'}
       className={cn(
@@ -630,14 +692,16 @@ function WorkbenchPaneView({
           />
           <TitlebarTooltip label={focusedView ? labels.restoreSplit : labels.focusTask} align="end">
             <ControlButton
-              variant="primary"
-              size="sm"
+              variant="unstyled"
               type="button"
               data-testid={`workbench-focus-pane-${pane.id}`}
               aria-label={focusedView ? labels.restoreSplit : labels.focusTask}
               aria-pressed={focusedView}
               onClick={() => onToggleFocusedView(pane.id)}
-              className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-text-secondary hover:bg-text-primary/[0.06] hover:text-text-primary focus-visible:outline-none keyboard:focus-visible:ring-2 keyboard:focus-visible:ring-primary/70"
+              className={cn(
+                PANE_HEADER_BUTTON_CLASS,
+                'aria-pressed:bg-muted aria-pressed:text-text-primary'
+              )}
             >
               {focusedView ? <Columns2 className="h-4 w-4" /> : <Focus className="h-4 w-4" />}
             </ControlButton>
@@ -651,13 +715,12 @@ function WorkbenchPaneView({
           />
           <TitlebarTooltip label={labels.closePane} align="end">
             <ControlButton
-              variant="primary"
-              size="sm"
+              variant="unstyled"
               type="button"
               data-testid={`workbench-close-pane-${pane.id}`}
               aria-label={labels.closePane}
               onClick={() => onClose(pane.id)}
-              className="mr-1 flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-text-secondary hover:bg-text-primary/[0.06] hover:text-text-primary focus-visible:outline-none keyboard:focus-visible:ring-2 keyboard:focus-visible:ring-primary/70"
+              className={cn(PANE_HEADER_BUTTON_CLASS, 'mr-1')}
             >
               <X className="h-4 w-4" />
             </ControlButton>
@@ -864,7 +927,8 @@ function WorkbenchPaneTitle({
 }) {
   const { t } = useTranslation('common')
   const address = identity?.currentRuntimeTask
-  const listedTask = findRuntimeTask(runtimeWork, address)
+  const listedTask =
+    address && indexRuntimeWorkbenchPanes(runtimeWork).get(getWorkbenchPaneKey(identity))?.task
   const lifecycle = useRuntimeTaskLifecycle(listedTask ? null : address)
   let title = emptyTitle
   if (address) {

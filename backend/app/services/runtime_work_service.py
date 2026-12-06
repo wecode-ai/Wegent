@@ -3580,11 +3580,15 @@ def _archived_conversation_item(
     )
     runtime = raw_item.get("runtime")
     runtime_handle = raw_item.get("runtimeHandle")
+    model_name = raw_item.get("modelName")
+    model_provider = raw_item.get("modelProvider")
     return ArchivedConversationItem(
         id=f"{device_id}:{local_task_id.strip()}",
         taskId=local_task_id.strip(),
         threadId=raw_item.get("threadId"),
         title=str(raw_item.get("title") or local_task_id).strip(),
+        modelName=model_name if isinstance(model_name, str) else None,
+        modelProvider=model_provider if isinstance(model_provider, str) else None,
         projectId=project.get("projectId"),
         projectKey=project_key,
         projectName=project_name,

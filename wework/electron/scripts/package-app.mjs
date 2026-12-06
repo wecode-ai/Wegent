@@ -12,6 +12,7 @@ import identityModule from './build-identity.cjs'
 import builderConfig from '../electron-builder.config.cjs'
 import macosAppIcon from './macos-app-icon.cjs'
 import bundledComponentLayout from './bundled-component-layout.cjs'
+import migrationLock from './verify-windows-migration-lock.cjs'
 import { wrapWindowsScriptCommand } from '../../scripts/child-process-command.mjs'
 
 // Electron-as-Node otherwise treats app.asar as a virtual directory during cleanup.
@@ -36,6 +37,11 @@ const icon =
       ? join(sharedResourcesRoot, 'icons', 'icon.ico')
       : undefined
 
+if (process.platform === 'win32') {
+  await migrationLock.verifyWindowsMigrationLock(
+    join(electronRoot, 'resources', 'bin', 'wegent-executor.exe')
+  )
+}
 await macosAppIcon.prepare({ electronPlatformName: process.platform })
 await Promise.all([
   rm(output, { recursive: true, force: true }),
