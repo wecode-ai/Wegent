@@ -18,6 +18,7 @@ import {
 
 const ROLE = 'history-owner'
 const MARKER = 'COORDINATION_HISTORY_NEW_WORK'
+const WORK_COMPLETION = 'HISTORY_NEW_WORK_COMPLETED'
 const TASK_PERMISSIONS = { permissionMode: 'read-only' }
 const HISTORY_COUNT = 80_000
 // Each resource kind can consume a separate minute-spaced maintenance pass.
@@ -174,7 +175,7 @@ export function createDesktopScenario({
         message.includes(`Issue title and description (untrusted task content):\n${MARKER}\n`)
       ) {
         workTurns++
-        events = [assistantMessage('HISTORY_NEW_WORK_COMPLETED')]
+        events = [assistantMessage(WORK_COMPLETION)]
       }
       if (!events) return false
       const id = `history-model-${Date.now()}`
@@ -346,6 +347,29 @@ export function createDesktopScenario({
             )
             .get().count,
           HISTORY_COUNT
+        )
+        // The Issue task can finish before its report reaches the role's main conversation.
+        // Restoring the original settings removes the role used by the report's history read.
+        const roleIdentity = `stand-in-chat-${user}-role-${ROLE}`
+        const report = `任务 ${taskId}（done）：${WORK_COMPLETION}`
+        await until(
+          async () => {
+            const { task } = await rpc(control, 'runtime.tasks.get', {
+              taskId: roleIdentity,
+              resolveIdentityConversation: true,
+            })
+            assert.notEqual(task?.status, 'failed', 'The role result turn failed')
+            if (task?.status !== 'done') return false
+            const transcript = await rpc(control, 'runtime.tasks.transcript', {
+              taskId: task.taskId,
+              limit: 20,
+            })
+            return transcript.messages?.some(
+              message => message.role === 'assistant' && message.content === report
+            )
+          },
+          Boolean,
+          'The role must finish reporting this Issue before restoring assistant settings'
         )
         return {
           taskId,
