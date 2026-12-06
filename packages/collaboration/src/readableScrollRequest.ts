@@ -1,13 +1,10 @@
 export interface ReadableScrollMemory {
   located: boolean
   cancelled: boolean
-  readingSize?: { width: number; height: number }
 }
 
 export interface ReadableScrollOptions {
   selector: string
-  matchAttribute?: string
-  matchValue?: string
   occlusionSelector?: string
   ready: boolean
 }
@@ -18,6 +15,13 @@ function scrollViewport(container: HTMLElement): HTMLElement | null {
     if (/^(auto|scroll)$/.test(style.overflowY || style.overflow)) return node
   }
   return null
+}
+
+export function scrollContentRoot(element: HTMLElement, viewport: HTMLElement): HTMLElement {
+  let content = element
+  while (content !== viewport && content.parentElement && content.parentElement !== viewport)
+    content = content.parentElement
+  return content
 }
 
 function readingBounds(viewport: HTMLElement | null, occlusionSelector?: string) {
@@ -48,7 +52,10 @@ function revealTarget(
       viewport.scrollTop += rect.top - top
     }
   }
-  const rect = target.getBoundingClientRect()
+  return isReadable(target.getBoundingClientRect(), bounds)
+}
+
+function isReadable(rect: DOMRect, bounds: ReturnType<typeof readingBounds>): boolean {
   return (
     rect.top >= bounds.top - 1 &&
     (rect.height <= bounds.height ? rect.bottom <= bounds.bottom + 1 : rect.top < bounds.bottom)
@@ -58,16 +65,15 @@ function revealTarget(
 /** Observe one native anchor until the reader cancels or the committed owner detaches. */
 export function observeReadableScrollRequest(
   container: HTMLElement,
-  { selector, matchAttribute, matchValue, occlusionSelector, ready }: ReadableScrollOptions,
+  { selector, occlusionSelector, ready }: ReadableScrollOptions,
   memory: ReadableScrollMemory,
   onLocated: () => void
 ): () => void {
   let disposed = false
   let frame = 0
+  let anchor: HTMLElement | null = null
   const viewport = scrollViewport(container)
   const eventTarget = viewport ?? window
-  const currentBounds = readingBounds(viewport, occlusionSelector)
-  let { width, height } = memory.located && memory.readingSize ? memory.readingSize : currentBounds
 
   const cleanup = () => {
     disposed = true
@@ -109,37 +115,28 @@ export function observeReadableScrollRequest(
   const locate = () => {
     frame = 0
     if (disposed || !ready) return
-    const target = Array.from(container.querySelectorAll<HTMLElement>(selector)).find(
-      node => !matchAttribute || node.getAttribute(matchAttribute) === matchValue
-    )
-    if (!target) return
+    if (!anchor || !container.contains(anchor)) {
+      if (anchor) resize.unobserve(anchor)
+      anchor = container.querySelector<HTMLElement>(selector)
+      if (anchor) resize.observe(anchor)
+    }
+    if (!anchor) return
     const bounds = readingBounds(viewport, occlusionSelector)
-    if (bounds.width <= 0 || bounds.height <= 0 || target.getBoundingClientRect().height <= 0)
-      return
-    resize.observe(target)
-    if (!revealTarget(target, viewport, bounds)) return
-    memory.readingSize = { width: bounds.width, height: bounds.height }
+    const rect = anchor.getBoundingClientRect()
+    if (bounds.width <= 0 || bounds.height <= 0 || rect.height <= 0) return
+    if (memory.located && isReadable(rect, bounds)) return
+    if (!revealTarget(anchor, viewport, bounds)) return
     if (!memory.located) onLocated()
     memory.located = true
     mutations.disconnect()
-    resize.disconnect()
-    if (viewport) resize.observe(viewport)
-    const occlusion = occlusionSelector
-      ? viewport?.querySelector<HTMLElement>(occlusionSelector)
-      : null
-    if (occlusion) resize.observe(occlusion)
   }
   const schedule = () => {
     if (!disposed && !frame) frame = window.requestAnimationFrame(locate)
   }
-  const resize = new ResizeObserver(() => {
-    const bounds = readingBounds(viewport, occlusionSelector)
-    if (!memory.located || bounds.width !== width || bounds.height !== height) schedule()
-    width = bounds.width
-    height = bounds.height
-  })
+  const resize = new ResizeObserver(schedule)
   const mutations = new MutationObserver(schedule)
-  if (!memory.located) resize.observe(container)
+  // Siblings above the activity list can move the message without resizing the list.
+  resize.observe(viewport ? scrollContentRoot(container, viewport) : container)
   if (viewport) resize.observe(viewport)
   const occlusion = occlusionSelector
     ? viewport?.querySelector<HTMLElement>(occlusionSelector)
@@ -152,7 +149,6 @@ export function observeReadableScrollRequest(
   eventTarget.addEventListener('keydown', cancelKey)
   window.addEventListener('resize', schedule)
   // Defer native positioning until parent scroll resets have completed.
-  if (!memory.located || width !== currentBounds.width || height !== currentBounds.height)
-    schedule()
+  schedule()
   return cleanup
 }

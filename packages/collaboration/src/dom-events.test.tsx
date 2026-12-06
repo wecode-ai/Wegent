@@ -15,6 +15,7 @@ import {
   type DomEventOptions,
 } from './dom-events'
 import { ProjectChatComposerSurface } from './composer/ProjectChatComposerSurface'
+import { observeReadableScrollRequest } from './readableScrollRequest'
 
 let container: HTMLDivElement
 let root: Root
@@ -576,5 +577,73 @@ test('deferred scroll requests cancel superseded and detached navigation frames'
     requestFrame.mockRestore()
     cancelFrame.mockRestore()
     HTMLElement.prototype.scrollIntoView = previous
+  }
+})
+
+test('keeps the notification anchor readable when content above it grows in a fixed viewport', () => {
+  const frames: FrameRequestCallback[] = []
+  const requestFrame = vi.spyOn(window, 'requestAnimationFrame').mockImplementation(callback => {
+    frames.push(callback)
+    return frames.length
+  })
+  let resizeContent: (element: Element) => void
+  vi.stubGlobal(
+    'ResizeObserver',
+    class {
+      private observed = new Set<Element>()
+      constructor(callback: ResizeObserverCallback) {
+        resizeContent = element => {
+          if (this.observed.has(element)) callback([], this)
+        }
+      }
+      observe(element: Element) {
+        this.observed.add(element)
+      }
+      unobserve(element: Element) {
+        this.observed.delete(element)
+      }
+      disconnect() {
+        this.observed.clear()
+      }
+    }
+  )
+  container.style.overflowY = 'auto'
+  container.innerHTML = '<div><aside></aside><div><article data-message></article></div></div>'
+  const content = container.firstElementChild as HTMLElement
+  const list = content.lastElementChild as HTMLElement
+  const target = list.firstElementChild as HTMLElement
+  vi.spyOn(container, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 200, 800, 620))
+  let anchorTop = 581
+  vi.spyOn(target, 'getBoundingClientRect').mockImplementation(
+    () => new DOMRect(0, anchorTop - container.scrollTop, 600, 134)
+  )
+  const located = vi.fn()
+  const stop = observeReadableScrollRequest(
+    list,
+    { selector: '[data-message]', ready: true },
+    { located: false, cancelled: false },
+    located
+  )
+  const flushFrame = () => frames.splice(0).forEach(callback => callback(0))
+  try {
+    flushFrame()
+    expect(located).toHaveBeenCalledTimes(1)
+
+    anchorTop += 192
+    resizeContent!(content)
+    flushFrame()
+    expect(target.getBoundingClientRect().bottom).toBeLessThanOrEqual(820)
+    expect(located).toHaveBeenCalledTimes(1)
+
+    container.dispatchEvent(new WheelEvent('wheel'))
+    const readerScrollTop = container.scrollTop
+    anchorTop += 192
+    resizeContent!(content)
+    flushFrame()
+    expect(container.scrollTop).toBe(readerScrollTop)
+  } finally {
+    stop()
+    vi.unstubAllGlobals()
+    requestFrame.mockRestore()
   }
 })
