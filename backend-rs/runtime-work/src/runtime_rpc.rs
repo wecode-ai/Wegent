@@ -50,10 +50,11 @@ const SOCKET_ACK_GRACE_SECONDS: i64 = 5;
 pub(crate) const REMOTE_CONTROL_DISABLED_MESSAGE: &str =
     "Remote control is disabled for this app device";
 /// `RUNTIME_MODEL_CONFIG_METHODS`.
-const RUNTIME_MODEL_CONFIG_METHODS: [&str; 8] = [
+const RUNTIME_MODEL_CONFIG_METHODS: [&str; 9] = [
     "runtime.text.generate",
     "runtime.tasks.create",
     "runtime.tasks.send",
+    "runtime.tasks.compact",
     "runtime.tasks.rollback",
     "runtime.tasks.interrupt_and_send",
     "runtime.tasks.supervisor.set",
@@ -979,15 +980,9 @@ async fn enforce_remote_runtime_proxy(
     user_id: i64,
     device_type: DeviceType,
     method: &str,
-    payload: Value,
+    mut payload: Value,
 ) -> Result<Value, ()> {
-    if !REMOTE_RUNTIME_DEVICE_TYPES.contains(&device_type)
-        || !RUNTIME_MODEL_CONFIG_METHODS.contains(&method)
-    {
-        return Ok(payload);
-    }
-    let mut next_payload = payload.clone();
-    if !next_payload_has_model_configs(&next_payload) {
+    if !needs_account_runtime_proxy(device_type, method, &payload) {
         return Ok(payload);
     }
     let proxy_url = app
@@ -995,14 +990,20 @@ async fn enforce_remote_runtime_proxy(
         .execution_proxy_url(app.mysql, i32::try_from(user_id).map_err(|_| ())?)
         .await
         .ok_or(())?;
-    apply_runtime_proxy(&mut next_payload, &proxy_url);
+    apply_runtime_proxy(&mut payload, &proxy_url);
     tracing::info!(
         user_id,
         method,
         configured = !proxy_url.is_empty(),
         "runtime RPC account proxy policy applied"
     );
-    Ok(next_payload)
+    Ok(payload)
+}
+
+fn needs_account_runtime_proxy(device_type: DeviceType, method: &str, payload: &Value) -> bool {
+    REMOTE_RUNTIME_DEVICE_TYPES.contains(&device_type)
+        && RUNTIME_MODEL_CONFIG_METHODS.contains(&method)
+        && next_payload_has_model_configs(payload)
 }
 
 /// `if not model_configs`: whether any model configuration is addressable.
