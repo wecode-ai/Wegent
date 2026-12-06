@@ -35,6 +35,7 @@ async function selectAcpAgentModel(control, providerId, model, timeoutMs) {
   await control.command('clickWhenEnabled', configuredDevice)
   await control.command('select', runtime, { value: 'acp', timeoutMs })
   await control.command('waitFor', runtime, { text: 'ACP', timeoutMs })
+  await control.command('scrollIntoView', modelSelector)
   await control.command('setExpanded', modelSelector, { value: 'true', timeoutMs, visible: true })
   await control.command('waitFor', modelOption, { timeoutMs })
   await control.command('scrollIntoView', modelOption)
