@@ -776,8 +776,8 @@ export function createDesktopScenario({
         })
         const local = await verifyStandInAssignmentDelivery(localExecutor, {
           ...context,
-          afterDelivery: address =>
-            issueCloudFollowup.verify(address, {
+          async afterDelivery(address) {
+            await issueCloudFollowup.verify(address, {
               userId: user.id,
               projectId: project.id,
               bindings,
@@ -788,7 +788,12 @@ export function createDesktopScenario({
               request,
               resultDir,
               until,
-            }),
+            })
+            await control.command(
+              'clickWhenEnabled',
+              '[data-testid="workspace-tab-select-fixed-board"]'
+            )
+          },
         })
         const cloud = await verifyStandInAssignmentDelivery(cloudExecutor, context)
         const cloudIssue = await request(`/v1/loop-items/${cloud.issueId}`)
