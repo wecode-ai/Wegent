@@ -286,7 +286,8 @@ export function createQueuedIssueDelegationRevocation() {
         )
         assert.equal(rejected.taskId, queued.taskId)
         assert.equal(rejected.threadId ?? null, null)
-        assert.equal(rejected.runtimeHandle.lastErrorCode, 'permission_denied')
+        const targetErrorCode = rejected.runtimeHandle.startupFailure?.code
+        assert.equal(targetErrorCode, 'permission_denied')
         assert.deepEqual(rejected.runtimeHandle.taskPermissions, permissions)
         assert.equal(afterReceipt.commandId, beforeReceipt.commandId)
         assert.equal(afterReceipt.commandFingerprint, beforeReceipt.commandFingerprint)
@@ -309,7 +310,7 @@ export function createQueuedIssueDelegationRevocation() {
           before: { execute: before.permissions.execute, branch, receipt: beforeReceipt },
           after: { execute: after.permissions.execute, branch: terminal, receipt: afterReceipt },
           targetThreadId: rejected.threadId ?? null,
-          targetErrorCode: rejected.runtimeHandle.lastErrorCode,
+          targetErrorCode,
           childModelRequests,
         }
       } finally {
