@@ -76,8 +76,10 @@ async function visible(control, selector) {
 }
 
 async function assertRemaining(control, runtime, taskId, original, ordinaryFirst, expectedStatus) {
-  await assertWaiting(control, runtime, taskId, true)
-  const mcp = await readMatchingElicitation(control, taskId, original, runtime.transcript)
+  const [, mcp] = await Promise.all([
+    assertWaiting(control, runtime, taskId, true),
+    readMatchingElicitation(control, taskId, original, runtime.transcript),
+  ])
   assert.equal(mcp.interactionStatus, ordinaryFirst ? 'pending' : expectedStatus)
   assert.equal(mcp.expiresAtUnixMs, original.expiresAtUnixMs)
   await visible(control, ordinaryFirst ? mcpOption : ordinaryOption)
@@ -180,8 +182,11 @@ async function verifyConcurrentCases(control, runtime) {
       await reloadMainWindow(control, 'Reload failed while both native questions were pending')
       await waitForRestoredTranscript(control, taskId, WORKBENCH_READY_TIMEOUT_MS)
       await visible(control, ordinaryFirst ? ordinaryOption : mcpOption)
-      await assertWaiting(control, runtime, taskId, true)
-      const transcript = await runtime.transcript(taskId)
+      // Inspect both restored states before answering without serializing their reads.
+      const [, transcript] = await Promise.all([
+        assertWaiting(control, runtime, taskId, true),
+        runtime.transcript(taskId),
+      ])
       const interactions = await readMcpInteractions(control, taskId, () => transcript)
       const original = interactions.find(
         payload => payload.interactionKind === 'mcp_form' && payload.interactionStatus === 'pending'
