@@ -222,12 +222,22 @@ export async function createCloudProjectFixture(
     visible: false,
     timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
   })
-  const projectRow = await waitForStableCloudProjectRow(
+  const { workbench } = await waitForWorkbenchDebugState(
     control,
-    previousProjectRows,
-    `The cloud checkpoint did not register a sidebar project for ${CLOUD_DEVICE_ID}:${workspacePath}`
+    ({ workbench }) => {
+      const project = workbench?.currentProject
+      return (
+        project?.id != null &&
+        !previousProjectRows.has(`project-row-${project.id}`) &&
+        project.config?.execution?.deviceId === CLOUD_DEVICE_ID &&
+        project.config?.workspace?.localPath?.replace(/\/+$/, '') ===
+          workspacePath.replace(/\/+$/, '')
+      )
+    },
+    `The cloud checkpoint did not register a project for ${CLOUD_DEVICE_ID}:${workspacePath}`,
+    WORKBENCH_READY_TIMEOUT_MS
   )
-  const projectUiId = projectRow.slice('project-row-'.length)
+  const projectUiId = String(workbench.currentProject.id)
   const projectRowSelector = `[data-testid="project-row-${projectUiId}"]`
   const projectTitle = await control.command(
     'waitFor',
