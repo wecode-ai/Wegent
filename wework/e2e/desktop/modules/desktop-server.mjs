@@ -719,6 +719,9 @@ class DesktopE2EServer {
     this.goalRestartResumeRelease = new Promise(resolvePromise => {
       this.releaseGoalRestartResume = resolvePromise
     })
+    this.cloudGoalRestartRelease = new Promise(resolvePromise => {
+      this.releaseCloudGoalRestart = resolvePromise
+    })
     this.goalRestartBlockerRelease = new Promise(resolvePromise => {
       this.releaseGoalRestartBlocker = resolvePromise
     })
@@ -1285,6 +1288,10 @@ class DesktopE2EServer {
 
   releaseGoalRestartResponse() {
     this.releaseGoalRestartResume()
+  }
+
+  releaseCloudGoalRestartResponse() {
+    this.releaseCloudGoalRestart()
   }
 
   releaseGoalRestartBlockerResponse() {
@@ -3512,7 +3519,7 @@ class DesktopE2EServer {
       if (this.cloudGoalRestartStage === 'continuation') {
         const updateGoal = selectTool(body, 'update_goal', { status: 'complete' })
         this.cloudGoalRestartStage = 'awaiting_update_output'
-        await this.goalRestartResumeRelease
+        await this.cloudGoalRestartRelease
         this.writeSse(response, [
           responseCreated(responseId),
           ...selectedToolCall('wework-e2e-cloud-goal-restart-complete', updateGoal),
