@@ -966,6 +966,9 @@ impl RuntimeWorkRpcHandler {
                     self.codex_app_server
                         .has_loaded_catalog_inputs_revision(revision)
                         .await
+                        // An override save may publish while the process state lock is pending.
+                        && crate::server::codex_model_catalog::catalog_inputs_revision(&models)
+                            .is_ok_and(|current| current == revision)
                 }
                 Err(error) => {
                     log_executor_event(

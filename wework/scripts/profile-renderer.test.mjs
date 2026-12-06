@@ -7,7 +7,10 @@ import {
   readTurnDeliveryTimings,
 } from './profile-renderer.mjs'
 import { concurrentPercent, parseCpuCounters, peakTenSecondCpu } from './profile-renderer-cpu.mjs'
-import { readRendererCatalogActivity } from './renderer-profile-diagnostics.mjs'
+import {
+  readRendererCatalogActivity,
+  resolveRendererLongFrames,
+} from './renderer-profile-diagnostics.mjs'
 
 test('exports only allowlisted renderer trace timing and preserves missing thread duration', () => {
   const primary = { pid: 10, tid: 2 }
@@ -325,4 +328,24 @@ test('keeps delivery timing for measured event sequences and excludes unrelated 
     '[Wework] Runtime task create diagnostic {"stage":"executor-turn-delivery-timing"',
   ].join('\n')
   expect(readTurnDeliveryTimings(log, [{ sequence: 23 }])).toEqual([timing])
+})
+
+test('includes long frames that overlap either end of the measured CPU window', async () => {
+  const log = [600, 900, 1900, 2100]
+    .map(
+      startedAtUnixMs =>
+        '[Wework] Runtime task create diagnostic ' +
+        JSON.stringify({
+          stage: 'browser-long-frame',
+          startedAtUnixMs,
+          duration: 300,
+          scripts: [],
+        })
+    )
+    .join('\n')
+  const frames = await resolveRendererLongFrames(log, 'http://127.0.0.1', [
+    { atUnixMs: 1000 },
+    { atUnixMs: 2000 },
+  ])
+  expect(frames.map(frame => frame.startedAtUnixMs)).toEqual([900, 1900])
 })
