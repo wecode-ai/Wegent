@@ -45,7 +45,7 @@ export function RuntimeTaskExecutionOverlay({
     currentRuntimeTask: address,
     debugSnapshotEnabled: false,
   })
-  const { status: executionStatus } = useActivityExecutionDisplayStatus(
+  const executionStatus = useActivityExecutionDisplayStatus(
     activityMessage,
     executionTurnId,
     singleExecution &&

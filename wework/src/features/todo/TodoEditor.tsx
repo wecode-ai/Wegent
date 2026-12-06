@@ -173,6 +173,20 @@ export function TodoEditor(props: TodoEditorProps) {
   const { t, i18n } = useTranslation('common')
   const [taskLinkRevision, setTaskLinkRevision] = useState(0)
   const taskOwnerUserId = props.project?.project_store === 'local' ? 0 : props.currentUserId
+  const { initialTaskBindings } = props
+  const visibleTaskBindings = useMemo(
+    () =>
+      initialTaskBindings?.filter(
+        task =>
+          taskOwnerUserId !== undefined && String(task.task_user_id) === String(taskOwnerUserId)
+      ) as SharedIssueDetailTaskBinding[] | undefined,
+    [initialTaskBindings, taskOwnerUserId]
+  )
+  const onUpdated = props.mode === 'edit' ? props.onUpdated : undefined
+  const onIssueUpdated = useCallback(
+    (item: SharedEditorIssue) => onUpdated?.(item as CloudLoopItem),
+    [onUpdated]
+  )
   const collaboratorEditingSupported = props.project?.project_store !== 'local'
   const showPersonalTaskAction = canCreatePersonalTask(props)
   const [preview, setPreview] = useState<{ files: PreviewFile[]; index: number } | null>(null)
@@ -328,7 +342,7 @@ export function TodoEditor(props: TodoEditorProps) {
           task={context.item as CloudLoopItem}
           currentUserId={props.currentUserId}
           onTaskRead={props.mode === 'edit' ? props.onRead : undefined}
-          onTaskUpdated={item => context.onItemChange(item as SharedEditorIssue)}
+          onTaskUpdated={context.onItemChange}
           projectChatAgentApi={props.projectChatAgentApi}
           localProjects={props.localProjects}
           selfManagedExecution={props.selfManagedExecution}
@@ -436,9 +450,7 @@ export function TodoEditor(props: TodoEditorProps) {
     showCurrentTaskOnly: props.showCurrentTaskOnly,
     defaultAssistant: props.defaultAssistant,
     taskRefreshKey: `${props.taskRefreshKey ?? ''}:${taskLinkRevision}`,
-    initialTaskBindings: props.initialTaskBindings?.filter(
-      task => taskOwnerUserId !== undefined && String(task.task_user_id) === String(taskOwnerUserId)
-    ) as SharedIssueDetailTaskBinding[] | undefined,
+    initialTaskBindings: visibleTaskBindings,
     taskExecutionStates: props.taskExecutionStates,
     deviceNamesById: props.deviceNamesById,
     headerActions: (
@@ -510,7 +522,7 @@ export function TodoEditor(props: TodoEditorProps) {
             props.project?.project_store,
         })}
         project={props.project as SharedEditorProject | undefined}
-        onUpdated={item => props.onUpdated(item as CloudLoopItem)}
+        onUpdated={onIssueUpdated}
         onDelete={props.onDelete}
         deleteLabel={props.deleteLabel}
         onAddChild={props.onAddChild}

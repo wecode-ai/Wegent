@@ -41,9 +41,7 @@ export interface RuntimePaneTranscript {
   afterCursor?: string | null;
 }
 
-export function projectRuntimePaneTranscript(
-  transcript: RuntimeTranscriptResponse,
-): RuntimePaneTranscript {
+function prepareRuntimePaneTranscript(transcript: RuntimeTranscriptResponse) {
   const projectedMessages = runtimeMessagesToWorkbenchMessages(
     transcript.messages ?? [],
   );
@@ -79,6 +77,20 @@ export function projectRuntimePaneTranscript(
   ) {
     turns = seedRuntimeConversationTurns(messages, []);
   }
+  return { messages, turns };
+}
+
+/** Read canonical transcript turns without constructing assistant display messages. */
+export function projectRuntimeTranscriptTurns(
+  transcript: RuntimeTranscriptResponse,
+): RuntimeConversationTurn[] {
+  return prepareRuntimePaneTranscript(transcript).turns;
+}
+
+export function projectRuntimePaneTranscript(
+  transcript: RuntimeTranscriptResponse,
+): RuntimePaneTranscript {
+  const { messages, turns } = prepareRuntimePaneTranscript(transcript);
   return {
     ...(transcript.acceptedClientUserMessageIds !== undefined
       ? {

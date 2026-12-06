@@ -113,10 +113,15 @@ export function usePersistentProcessingSelection(
 export function useAnyPersistentProcessingExpansion(
   keys: readonly string[],
 ): boolean {
-  const subscribe = useCallback((listener: () => void) => {
-    expansionStateListeners.add(listener);
-    return () => expansionStateListeners.delete(listener);
-  }, []);
+  const observesExpansion = keys.length > 0;
+  const subscribe = useCallback(
+    (listener: () => void) => {
+      if (!observesExpansion) return () => {};
+      expansionStateListeners.add(listener);
+      return () => expansionStateListeners.delete(listener);
+    },
+    [observesExpansion],
+  );
   const getSnapshot = useMemo(
     () => groupSnapshot(keys, hasStoredExpansionState, false),
     [keys],

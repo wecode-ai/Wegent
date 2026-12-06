@@ -80,6 +80,27 @@ describe('createRuntimeConversationStreamHandlers', () => {
 
     expect(onAssistantFirstToken).toHaveBeenCalledTimes(1)
   })
+
+  test('does not reuse the latest handler after a full cache evicts it', () => {
+    const onAssistantStart = vi.fn()
+    const handlers = createRuntimeConversationStreamHandlers({
+      onMessageAction: vi.fn(),
+      onAssistantStart,
+    })
+
+    const turn = { deviceId: 'device-1', taskId: 'task-0', subtaskId: 'turn-1' }
+    for (let index = 1; index <= MAX_RUNTIME_TASK_STREAM_HANDLERS; index += 1) {
+      handlers.onChatStart?.({ ...turn, taskId: `task-${index}` })
+    }
+    handlers.onChatStart?.(turn)
+    handlers.onChatDone?.({ ...turn, result: {} })
+    handlers.onChatStart?.(turn)
+
+    expect(onAssistantStart.mock.calls.slice(-2)).toEqual([
+      [{ deviceId: 'device-1', taskId: 'task-0' }, 'turn-1'],
+      [{ deviceId: 'device-1', taskId: 'task-0' }, 'turn-1'],
+    ])
+  })
 })
 
 describe('createRuntimeTaskStreamHandlers lifecycle retention', () => {

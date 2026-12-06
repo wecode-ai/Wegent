@@ -789,15 +789,18 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
       }
     />
   )
-  const quotaWaitStatus = (
-    <QuotaWaitStatus
-      onCancel={onPause}
-      wait={
-        findRuntimeTask(projectWork?.runtimeWork, projectWork?.currentRuntimeTask)?.runtimeHandle
-          ?.quotaWait
-      }
-    />
+  const runtimeWork = projectWork?.runtimeWork
+  const quotaTaskDeviceId = projectWork?.currentRuntimeTask?.deviceId
+  const quotaTaskId = projectWork?.currentRuntimeTask?.taskId
+  const quotaWait = useMemo(
+    () =>
+      quotaTaskDeviceId && quotaTaskId
+        ? findRuntimeTask(runtimeWork, { deviceId: quotaTaskDeviceId, taskId: quotaTaskId })
+            ?.runtimeHandle?.quotaWait
+        : undefined,
+    [runtimeWork, quotaTaskDeviceId, quotaTaskId]
   )
+  const quotaWaitStatus = <QuotaWaitStatus onCancel={onPause} wait={quotaWait} />
   const queue = {
     queuedMessages,
     guidanceMessages,

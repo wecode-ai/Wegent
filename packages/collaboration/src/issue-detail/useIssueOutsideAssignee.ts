@@ -5,6 +5,8 @@ import type { CollaborationMember } from '../types'
 import type { IssueAssigneeTarget } from './index'
 
 type Person = { id: number; user_name: string }
+const EMPTY_PEOPLE: Person[] = []
+
 function createConfirmation() {
   let snapshot: Person | null = null
   let respond: ((approved: boolean) => void) | undefined
@@ -51,7 +53,9 @@ export function useIssueOutsideAssignee(
       ? undefined
       : props.port.members.searchUsers
   const [assigneeQuery, setAssigneeQuery] = useState('')
-  const assigneeSearch = useIssuePeopleSearch(assigneeQuery, searchIssueUsers)
+  const search = useIssuePeopleSearch(assigneeQuery, searchIssueUsers)
+  const searchUsers = search.users.length ? search.users : EMPTY_PEOPLE
+  const assigneeSearch = { ...search, users: searchUsers }
   const [selectedOutsideUsers, setSelectedOutsideUsers] = useState<Person[]>([])
   const confirmation = useMemo(createConfirmation, [])
   const outsideAssignee = useSyncExternalStore(
@@ -59,22 +63,20 @@ export function useIssueOutsideAssignee(
     confirmation.getSnapshot,
     confirmation.getSnapshot
   )
-  const outsidePeople = [
-    ...new Map(
-      [
-        ...selectedOutsideUsers,
-        ...assigneeSearch.users,
-        ...(item?.assignee_user_id != null
-          ? [
-              {
-                id: item.assignee_user_id,
-                user_name: item.assignee_name || String(item.assignee_user_id),
-              },
-            ]
-          : []),
-      ].map(user => [user.id, user])
-    ).values(),
-  ]
+  const assigneeUserId = item?.assignee_user_id
+  const assigneeName = item?.assignee_name
+  const outsidePeople = useMemo(() => {
+    const people = new Map<number, Person>()
+    for (const user of selectedOutsideUsers) people.set(user.id, user)
+    for (const user of searchUsers) people.set(user.id, user)
+    if (assigneeUserId != null) {
+      people.set(assigneeUserId, {
+        id: assigneeUserId,
+        user_name: assigneeName || String(assigneeUserId),
+      })
+    }
+    return [...people.values()]
+  }, [assigneeName, assigneeUserId, searchUsers, selectedOutsideUsers])
   const outsideTargetUser = (target: IssueAssigneeTarget) => {
     if (!target.startsWith('user:')) return undefined
     const id = Number(target.slice(5))

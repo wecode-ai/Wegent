@@ -76,7 +76,7 @@ Concurrent task reads in the hybrid workbench share an in-flight local device di
 
 ### macOS Renderer and Executor CPU Gates
 
-`node wework/scripts/profile-renderer.mjs --check` measures process CPU while idle, during one task, and during ten concurrent tasks. The Renderer limits are 3%, 15%, and 20%. The Executor limits for the same phases are 1.5%, 5%, and 10%.
+`node wework/scripts/profile-renderer.mjs --check` measures process CPU while idle, during one task, and during ten concurrent tasks. The Renderer limits are 1.5%, 7.5%, and 10%. The Executor limits for the same phases are 1.5%, 5%, and 10%.
 
 Bound Issue refresh permits at most two SQLite statements for status projection. The gate measures the whole refresh by RPC request ID across store readiness, status projection, and board listing. The local baseline used 2,633 Issues, with 480 on the measured board. A refresh reconciled 10 running tasks and two completed tasks and executed 30 statements and 52,844 SQLite virtual machine instructions. The desktop gate explicitly binds the 10 concurrent tasks to the measured board. The warmup and single-task runs finish earlier and are automatically bound to the default work-item board by the Executor, so reconciliation also considers them. The limits are six statements and 10,568 instructions. SQLite reports executed instructions through its statement status counter. The measurements exclude transaction control and the Codex subprocess’s database.
 

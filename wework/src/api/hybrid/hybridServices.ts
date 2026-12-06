@@ -31,7 +31,10 @@ import {
 import { mergeRuntimeWorkLists as mergeRuntimeWorkPair } from '@/features/workbench/runtimeWorkMerge'
 import { createBackendWorkbenchServices } from '@/api/backend/backendServices'
 import { runtimeExecutionSnapshot } from '@wegent/chat-core/runtime-execution-snapshot'
-import { logRuntimeExecutionProjection } from './runtimeExecutionProjectionDiagnostics'
+import {
+  logRuntimeExecutionProjection,
+  runtimeExecutionProjectionDiagnosticsEnabled,
+} from './runtimeExecutionProjectionDiagnostics'
 import { ApiError, createHttpClient } from '@/api/http'
 import { createPluginApi } from '@/api/plugins'
 import {
@@ -1233,19 +1236,22 @@ export function createHybridWorkbenchServices(
         const response = await (options
           ? api.getRuntimeTranscript(data, options)
           : api.getRuntimeTranscript(data))
-        const snapshot = runtimeExecutionSnapshot(data, response)
-        logRuntimeExecutionProjection('read', data, response, snapshot)
-        if (
-          snapshot &&
+        const client = cloudServices.projectChatClient
+        const reconcile =
           response.origin?.projectStore !== 'local' &&
           (data.runtimeHandle?.origin as { projectStore?: string } | undefined)?.projectStore !==
-            'local' &&
-          cloudServices.projectChatClient?.reconcileExecutionSnapshot
-        ) {
+            'local'
+            ? client?.reconcileExecutionSnapshot
+            : undefined
+        if (!reconcile && !runtimeExecutionProjectionDiagnosticsEnabled()) return response
+
+        const snapshot = runtimeExecutionSnapshot(data, response)
+        logRuntimeExecutionProjection('read', data, response, snapshot)
+        if (snapshot && reconcile) {
           // Cloud write-back must not prevent an offline local history read.
           // A failed report is retried on the next read, never cached as saved.
-          void cloudServices.projectChatClient
-            .reconcileExecutionSnapshot(snapshot)
+          void reconcile
+            .call(client, snapshot)
             .then(messages => {
               logRuntimeExecutionProjection('acknowledged', data, response, snapshot, messages)
             })

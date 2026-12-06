@@ -10,7 +10,7 @@ import { IssuePropertiesPopover } from './IssuePropertiesPopover'
 import { IssueSaveButton } from './IssueSaveButton'
 import { cn } from './issueEditorSupport'
 import type { IssueDetailModel } from './useSharedIssueDetailModel'
-import { createIssueDetailProperties } from './issueDetailProperties'
+import { useIssueDetailProperties } from './issueDetailProperties'
 import { IssueDetailExecutionRail } from './IssueDetailExecutionRail'
 import { IssueDetailDocumentView } from './IssueDetailDocumentView'
 
@@ -64,9 +64,9 @@ function IssueCopyIdButton({ id, t }: { id: string; t: IssueDetailModel['t'] }) 
   )
 }
 
-export type IssueDetailViewModel = IssueDetailModel & ReturnType<typeof createIssueDetailProperties>
+export type IssueDetailViewModel = IssueDetailModel & ReturnType<typeof useIssueDetailProperties>
 export function IssueDetailMainView({ model }: { model: IssueDetailModel }) {
-  const viewModel = { ...model, ...createIssueDetailProperties(model) }
+  const viewModel = { ...model, ...useIssueDetailProperties(model) }
   const {
     props,
     onClose,

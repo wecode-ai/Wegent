@@ -133,12 +133,12 @@ async function openProjectComposer(context) {
 
 async function selectExecutionMode(control, mode, ref = null) {
   await control.command('click', '[data-testid="execution-mode-button"]')
-  await control.command(
-    'click',
+  const option =
     mode === 'git_worktree'
       ? '[data-testid="execution-mode-git-worktree-button"]'
       : '[data-testid="execution-mode-current-workspace-button"]'
-  )
+  await control.command('waitFor', option, { enabled: true, timeoutMs: DEFAULT_STEP_TIMEOUT_MS })
+  await control.command('click', option)
   await control.command('waitFor', '[data-testid="execution-mode-button"]', {
     timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
   })

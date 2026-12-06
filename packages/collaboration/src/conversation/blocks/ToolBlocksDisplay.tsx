@@ -1,4 +1,4 @@
-import { Fragment, memo, useMemo, useState } from 'react'
+import { Fragment, memo, useCallback, useMemo, useState } from 'react'
 import { useConversationTranslation } from '../ConversationTranslation'
 import { useToolInteractionServices } from '../ToolInteractionServices'
 import {
@@ -315,7 +315,7 @@ export const ToolBlocksDisplay = memo(function ToolBlocksDisplay({
     ]
   )
   const summaryExpanded = expanded || previewRows.length > 0
-  const toggleSummary = () => {
+  const toggleSummary = useCallback(() => {
     if (hasLivePreview) {
       if (!livePreviewCollapsed) {
         setHasLocallyExpandedPreviewDetail(false)
@@ -331,7 +331,11 @@ export const ToolBlocksDisplay = memo(function ToolBlocksDisplay({
       return
     }
     setUserExpanded(true)
-  }
+  }, [hasLivePreview, livePreviewCollapsed, previewDetailStateKeys, setUserExpanded, summaryExpanded])
+  const summaryTiming = useMemo(
+    () => (hasToolActivity ? undefined : { blocks, startedAt: turnStartedAt, isRunning }),
+    [blocks, hasToolActivity, isRunning, turnStartedAt]
+  )
   const summaryTitle = retryBlock?.type === 'tool' ? runtimeRetryStatus(retryBlock, t) : toolTitle
   const processingContent = useMemo(
     () =>
@@ -410,12 +414,18 @@ export const ToolBlocksDisplay = memo(function ToolBlocksDisplay({
 
   if (blocks.length === 0 && !isStreaming) return null
 
+  const showPreviewThinking =
+    isStreaming &&
+    !retryWaiting &&
+    hasToolActivity &&
+    !hasRunningToolActivity &&
+    (processingPhase === 'live' || showInterToolThinking)
   const processingBody = (
     <>
       {showSummary ? (
         <ProcessingSummaryHeader
           canToggle={canToggleSummary}
-          timing={hasToolActivity ? undefined : { blocks, startedAt: turnStartedAt, isRunning }}
+          timing={summaryTiming}
           expanded={summaryExpanded}
           isRunning={isRunning && !hasClosedToolSegment && !retryWaiting}
           rows={rows}
@@ -432,14 +442,8 @@ export const ToolBlocksDisplay = memo(function ToolBlocksDisplay({
       {previewRows.length > 0 ? (
         <LiveProcessingPreview
           rows={previewRows}
-          showThinking={
-            isStreaming &&
-            !retryWaiting &&
-            hasToolActivity &&
-            !hasRunningToolActivity &&
-            (processingPhase === 'live' || showInterToolThinking)
-          }
-          thinkingContent={thinkingContent}
+          showThinking={showPreviewThinking}
+          thinkingContent={showPreviewThinking ? thinkingContent : undefined}
           onOpenWorkspaceFile={onOpenWorkspaceFile}
           fileEditDurations={fileEditDurations}
           detailStateScopeKey={effectiveDetailStateScopeKey}

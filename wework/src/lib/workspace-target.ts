@@ -46,9 +46,10 @@ interface ResolveProjectRuntimeWorkspaceTargetsOptions {
 export interface RuntimeWorkspaceContext {
   project: ProjectWithTasks | null
   workspaceTarget: WorkspaceTarget | null
+  source: RuntimeTaskSource | null
 }
 
-export interface RuntimeTaskSource {
+interface RuntimeTaskSource {
   workspace: RuntimeDeviceWorkspace
   task: RuntimeTaskSummary
 }
@@ -232,42 +233,6 @@ function workspaceTargetFromRuntimeTask(
   }
 }
 
-function runtimeTaskMatches(
-  address: RuntimeTaskAddress,
-  workspace: RuntimeDeviceWorkspace,
-  task: RuntimeTaskSummary
-) {
-  if (workspace.deviceId !== address.deviceId || task.taskId !== address.taskId) {
-    return false
-  }
-
-  const addressPath = address.workspacePath?.trim()
-  if (!addressPath) return true
-
-  const taskPath = task.workspacePath || workspace.workspacePath
-  return addressPath === taskPath || addressPath === workspace.workspacePath
-}
-
-export function resolveRuntimeTaskSource({
-  currentRuntimeTask,
-  runtimeWork,
-}: Pick<
-  ResolveRuntimeWorkspaceContextOptions,
-  'currentRuntimeTask' | 'runtimeWork'
->): RuntimeTaskSource | null {
-  if (!currentRuntimeTask) return null
-  for (const workspace of [
-    ...(runtimeWork?.projects.flatMap(project => project.deviceWorkspaces) ?? []),
-    ...(runtimeWork?.chats ?? []),
-  ]) {
-    const task = workspace.tasks.find(item =>
-      runtimeTaskMatches(currentRuntimeTask, workspace, item)
-    )
-    if (task) return { workspace, task }
-  }
-  return null
-}
-
 export function resolveRuntimeWorkspaceContext({
   currentRuntimeTask,
   projects,
@@ -275,16 +240,29 @@ export function resolveRuntimeWorkspaceContext({
 }: ResolveRuntimeWorkspaceContextOptions): RuntimeWorkspaceContext | null {
   if (!currentRuntimeTask) return null
 
+  const { deviceId, taskId } = currentRuntimeTask
+  const workspacePath = currentRuntimeTask.workspacePath?.trim()
+  const findTask = (workspace: RuntimeDeviceWorkspace) => {
+    if (workspace.deviceId !== deviceId) return undefined
+    return workspace.tasks.find(
+      task =>
+        task.taskId === taskId &&
+        (!workspacePath ||
+          workspacePath === workspace.workspacePath ||
+          workspacePath === task.workspacePath)
+    )
+  }
+
   for (const projectWork of runtimeWork?.projects ?? []) {
     for (const workspace of projectWork.deviceWorkspaces) {
-      const task = workspace.tasks.find(item =>
-        runtimeTaskMatches(currentRuntimeTask, workspace, item)
-      )
+      const task = findTask(workspace)
       if (!task) continue
 
+      const projectId = runtimeProjectUiId(projectWork.project)
       return {
+        source: { workspace, task },
         project:
-          projects.find(project => project.id === runtimeProjectUiId(projectWork.project)) ??
+          projects.find(project => project.id === projectId) ??
           runtimeProjectToProject(projectWork),
         workspaceTarget: workspaceTargetFromRuntimeTask(workspace, task),
       }
@@ -292,18 +270,16 @@ export function resolveRuntimeWorkspaceContext({
   }
 
   for (const workspace of runtimeWork?.chats ?? []) {
-    const task = workspace.tasks.find(item =>
-      runtimeTaskMatches(currentRuntimeTask, workspace, item)
-    )
+    const task = findTask(workspace)
     if (!task) continue
 
     return {
+      source: { workspace, task },
       project: null,
       workspaceTarget: workspaceTargetFromRuntimeTask(workspace, task),
     }
   }
 
-  const workspacePath = currentRuntimeTask.workspacePath?.trim()
   if (!workspacePath) return null
   if (
     (currentRuntimeTask.workspaceKind === 'worktree' || currentRuntimeTask.worktreeId) &&
@@ -313,9 +289,10 @@ export function resolveRuntimeWorkspaceContext({
   }
 
   return {
+    source: null,
     project: null,
     workspaceTarget: {
-      deviceId: currentRuntimeTask.deviceId,
+      deviceId,
       path: workspacePath,
       source: 'runtime',
       taskId: currentRuntimeTask.taskId,

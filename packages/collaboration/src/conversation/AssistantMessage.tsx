@@ -61,6 +61,8 @@ export type RenderMessageVisualization = (
   fileChanges: TurnFileChangesSummary | undefined
 ) => ReactNode
 
+const EMPTY_EXPANDED_TOOL_DETAIL_KEYS: readonly string[] = []
+
 interface AssistantMessageProps {
   imageServices: AttachmentImageServices<Attachment>
   showProcessingStatus?: boolean
@@ -152,37 +154,57 @@ function projectProcessingSegments(
   })
 }
 
+function createAssistantProjectionReader() {
+  let previous:
+    | {
+        message: WorkbenchMessage
+        result: ReturnType<typeof getAssistantRenderProjection>
+        processingSegments: ReturnType<typeof projectProcessingSegments>
+      }
+    | undefined
+
+  return (message: WorkbenchMessage) => {
+    // Reasoning is rendered separately. Memoize only the tool and prose projection.
+    if (
+      previous &&
+      (previous.message === message ||
+        hasSameAssistantRenderInputs(previous.message, message))
+    ) {
+      return previous
+    }
+    const result = getAssistantRenderProjection(
+      message,
+      false,
+      previous?.result,
+    )
+    const processingSegments = result.interleaved
+      ? []
+      : previous &&
+          !previous.result.interleaved &&
+          result.blocks === previous.result.blocks
+        ? previous.processingSegments
+        : projectProcessingSegments(
+            result.blocks,
+            previous?.processingSegments,
+          )
+    const segments =
+      result.interleaved && previous
+        ? retainProcessingSegments(result.segments, previous.result.segments)
+        : result.segments
+    // The cache only reuses equivalent projections and segment references.
+    previous = {
+      message,
+      processingSegments,
+      result: segments === result.segments ? result : { ...result, segments },
+    }
+    return previous
+  }
+}
+
 export function AssistantMessage(props: AssistantMessageProps) {
   const { message } = props
-  const [projected, setProjected] = useState(() => {
-    const result = getAssistantRenderProjection(message)
-    return {
-      message,
-      result,
-      processingSegments: result.interleaved ? [] : projectProcessingSegments(result.blocks),
-    }
-  })
-  // Reasoning is rendered separately. Keep the tool and prose projections
-  // stable when the only thing that changed was the current reasoning text.
-  if (projected.message !== message && !hasSameAssistantRenderInputs(projected.message, message)) {
-    const result = getAssistantRenderProjection(message, false, projected.result)
-    setProjected({
-      message,
-      processingSegments: result.interleaved
-        ? []
-        : !projected.result.interleaved && result.blocks === projected.result.blocks
-          ? projected.processingSegments
-          : projectProcessingSegments(result.blocks, projected.processingSegments),
-      result: result.interleaved
-        ? {
-            ...result,
-            segments: retainProcessingSegments(result.segments, projected.result.segments),
-          }
-        : result,
-    })
-    // React retries this render before committing the updated projection.
-    return null
-  }
+  const readProjection = useMemo(createAssistantProjectionReader, [])
+  const projected = readProjection(message)
   const thinkingContent =
     !props.isHistoricalTurn && !isCancelledAssistantMessage(message)
       ? getRuntimeMessageActiveThinking(message)
@@ -262,7 +284,7 @@ function AssistantMessageContent({
     hasBlocks || message.blocks?.some(block => block.type === 'thinking')
   const hasVisibleContent = Boolean(visibleContent.trim())
   const isStreaming = !isHistoricalTurn && !isCancelled && message.status === 'streaming'
-  const hasRunningBlocks = hasRunningProcessingBlocks(displayBlocks)
+  const hasRunningBlocks = useMemo(() => hasRunningProcessingBlocks(displayBlocks), [displayBlocks])
   const isAssistantSettled =
     isHistoricalTurn || isCancelled || message.status === 'done' || message.status === 'failed'
   const isAssistantRunning = !isAssistantSettled && (isStreaming || hasRunningBlocks)
@@ -279,8 +301,9 @@ function AssistantMessageContent({
   )
   const isProcessingOnlyBeforeGuidance =
     Boolean(message.runtimeGuidanceSplitBefore) && !hasVisibleContent
-  const hasPlanResponse = displayBlocks.some(
-    block => block.type === 'plan' && Boolean(block.content.trim())
+  const hasPlanResponse = useMemo(
+    () => displayBlocks.some(block => block.type === 'plan' && Boolean(block.content.trim())),
+    [displayBlocks]
   )
   const orderedProcessingSegments = useMemo(
     () =>
@@ -291,11 +314,6 @@ function AssistantMessageContent({
         : [],
     [hasProcessingAfterContent, orderedRuntimeSegments]
   )
-  const expandedToolDetailStateKeys = useMemo(
-    () => displayBlocks.map(block => getProcessingDetailStateKey(processingItemScopeKey, block.id)),
-    [displayBlocks, processingItemScopeKey]
-  )
-  const hasExpandedToolDetail = useAnyPersistentProcessingExpansion(expandedToolDetailStateKeys)
   const usesFinalProcessingShell =
     showProcessingStatus &&
     hasBlocks &&
@@ -309,6 +327,14 @@ function AssistantMessageContent({
       (hasVisibleContent &&
         !message.runtimeGuidanceSplitBefore &&
         !message.runtimeGuidanceContinuation))
+  const expandedToolDetailStateKeys = useMemo(
+    () =>
+      usesFinalProcessingShell
+        ? displayBlocks.map(block => getProcessingDetailStateKey(processingItemScopeKey, block.id))
+        : EMPTY_EXPANDED_TOOL_DETAIL_KEYS,
+    [displayBlocks, processingItemScopeKey, usesFinalProcessingShell]
+  )
+  const hasExpandedToolDetail = useAnyPersistentProcessingExpansion(expandedToolDetailStateKeys)
   const isFinalProcessingExpanded =
     forceExpanded || finalProcessingExpanded || hasExpandedToolDetail
   const toggleFinalProcessing = () => {

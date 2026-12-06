@@ -17,7 +17,7 @@ type DeliveryApi = ReturnType<typeof createDeliveryApi> | undefined
 type AgentApi = ReturnType<typeof createProjectChatAgentApi> | undefined
 export interface TaskActivityInput {
   lifecycleTrace?: { issueTimeline: boolean; linear: boolean }
-  task: CloudLoopItem
+  task: Pick<CloudLoopItem, 'status' | 'version'>
   bindings: LoopItemTaskBinding[]
   notification: ReturnType<typeof useNotificationEntity>
   devices: Parameters<typeof notificationCommentFocus>[3]
@@ -146,16 +146,17 @@ export function createTaskActivityState(
       }
     }
     if (!current.onRefreshExecutionArtifacts) return
-    const missing = snapshot.messages
-      .flatMap(message =>
-        message.sender.type === 'agent' && message.runtimeAddress ? [message.runtimeAddress] : []
+    const missing = snapshot.messages.find(message => {
+      const address = message.runtimeAddress
+      return (
+        message.sender.type === 'agent' &&
+        address &&
+        !requestedBindings.has(`${address.deviceId}:${address.taskId}`) &&
+        !current.bindings.some(
+          binding => binding.device_id === address.deviceId && binding.task_id === address.taskId
+        )
       )
-      .find(
-        address =>
-          !current.bindings.some(
-            binding => binding.device_id === address.deviceId && binding.task_id === address.taskId
-          ) && !requestedBindings.has(`${address.deviceId}:${address.taskId}`)
-      )
+    })?.runtimeAddress
     if (!missing) return
     const key = `${missing.deviceId}:${missing.taskId}`
     requestedBindings.add(key)
@@ -320,18 +321,32 @@ export function createTaskActivityState(
       }
     },
     subscribe(listener: () => void, next: TaskActivityInput) {
+      const previous = started ? input : undefined
       observers.set(listener, next)
       input = next
-      lifecycleTrace.update({
-        taskId: issueId,
-        projectId,
-        ...next.lifecycleTrace,
-        clientReady: Boolean(client),
-        executionSupport: Boolean(client?.executeTaskComment),
-      })
+      if (
+        !previous ||
+        previous.lifecycleTrace?.issueTimeline !== next.lifecycleTrace?.issueTimeline ||
+        previous.lifecycleTrace?.linear !== next.lifecycleTrace?.linear
+      ) {
+        lifecycleTrace.update({
+          taskId: issueId,
+          projectId,
+          ...next.lifecycleTrace,
+          clientReady: Boolean(client),
+          executionSupport: Boolean(client?.executeTaskComment),
+        })
+      }
       start()
       subscribeFeed()
-      locateNotification()
+      if (
+        !previous ||
+        previous.notification !== next.notification ||
+        previous.devices !== next.devices ||
+        previous.store !== next.store
+      ) {
+        locateNotification()
+      }
       refreshExecutionFacts()
       return () => {
         observers.delete(listener)
