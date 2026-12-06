@@ -212,6 +212,7 @@ export function createDesktopScenario({
 
   return {
     requiresCloudEnvironment: true,
+    backendEnv: { WEGENT_E2E_TRACE_ASSIGNMENT_HISTORY: '1' },
     reviewApproval: body => assignmentFirstReview.reviewApproval(body),
     async prepareCloud(cloud) {
       cloudEnvironment = cloud
