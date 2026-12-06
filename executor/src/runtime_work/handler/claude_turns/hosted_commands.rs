@@ -389,10 +389,15 @@ mod tests {
 
     #[test]
     fn hosted_command_runs_exact_approval_once_and_rechecks_before_spawn() {
-        crate::test_env::run_with_executor_home(assert_hosted_command_approval());
+        crate::test_env::run_with_executor_home(assert_hosted_command_approval(false));
     }
 
-    async fn assert_hosted_command_approval() {
+    #[test]
+    fn hosted_command_rechecks_schedule_edited_after_approval() {
+        crate::test_env::run_with_executor_home(assert_hosted_command_approval(true));
+    }
+
+    async fn assert_hosted_command_approval(scheduled: bool) {
         use crate::protocol::StandInTaskPermissions;
         use crate::runtime_work::stand_in_task_permissions::save_task_permissions;
 
@@ -401,13 +406,45 @@ mod tests {
         let mut handler = RuntimeWorkRpcHandler::with_event_sender("device", "unused", events);
         handler.store = RuntimeWorkStore::new(root.path().join("tasks.json"));
         handler.task_store_path = Arc::new(root.path().join("stand-in.sqlite"));
+        let mut task_id = "task".to_owned();
+        let mut schedule = None;
+        let mut arrangement = None;
+        if scheduled {
+            use crate::runtime_work::automations::{Automation, AutomationStore};
+            handler.automation_store = AutomationStore::new(root.path().join("automations.json"));
+            let store = LocalTaskStore::open(handler.task_store_path.as_ref()).unwrap();
+            let mut settings = store.personal_stand_in(7, "device").unwrap();
+            settings["primary"] = json!({"enabled":true,"prompt":"","preferences":"",
+                "calendar":{"policy":{"automatic":true,"askBeforeAct":true}}});
+            let settings = store.save_personal_stand_in(7, "device", settings).unwrap();
+            let entry: Automation = serde_json::from_value(json!({
+                "id":"schedule","version":0,"name":"Review","prompt":"Review",
+                "schedule":{"type":"cron","expression":"0 9 * * *"},
+                "taskPayload":{"runtime":"claude_code"},
+                "taskRequest":{"deviceId":"device","standInOwner":{"userId":7,"roleId":"@primary"}}
+            }))
+            .unwrap();
+            handler.automation_store.create(entry).unwrap();
+            let (entry, run) = handler
+                .automation_store
+                .start_manual_run("schedule")
+                .unwrap();
+            task_id = run.coordination.as_ref().unwrap().task_id.clone();
+            schedule = Some((
+                json!({"id":entry.id,"version":entry.version,"runId":run.id,
+                "userId":7,"roleId":"@primary","settingsVersion":settings["version"],
+                "manual":true,"continuation":false,"askBeforeAct":true}),
+                format!("arrangement-run:{}", run.id),
+            ));
+            arrangement = Some(entry);
+        }
         let mut link = RuntimeTaskLink::new_pending_with_runtime(
-            "task".into(),
+            task_id.clone(),
             root.path().display().to_string(),
             "Delegation".into(),
             "claude_code",
         );
-        let origin = json!({
+        let mut origin = json!({
             "type":"stand_in_task","initiatedBy":"stand_in","deviceId":"device",
             "userId":7,"sourceTaskId":"parent",
         });
@@ -417,27 +454,49 @@ mod tests {
                 "user_id":7,"standInDelegation":{"userId":7,"sourceTaskId":"parent"}
             }
         });
-        let permissions = StandInTaskPermissions::default();
+        let mut permissions = StandInTaskPermissions::default();
+        let mut extra = serde_json::Map::new();
+        if let Some((schedule, command_id)) = schedule {
+            origin = json!({"type":"stand_in_schedule","initiatedBy":"stand_in",
+                "deviceId":"device","userId":7,"standInId":"@primary",
+                "automationId":"schedule","askBeforeAct":true});
+            link.runtime_handle = json!({"origin":origin,
+                "executionRequest":{"user_id":7,"standInSchedule":schedule}});
+            extra.insert("standInSchedule".into(), schedule);
+            extra.insert("runtime_command_id".into(), json!(command_id));
+            extra.insert("user_id".into(), json!(7));
+            permissions.command_approval = Some(crate::protocol::StandInCommandApproval::Manual);
+        }
+        extra.insert("origin".into(), origin);
         let revision = uuid::Uuid::new_v4();
         save_task_permissions(&mut link, permissions, revision);
         handler.store.upsert_task(link);
         let (cancel, _cancelled) = oneshot::channel();
         let (_stopped, stop) = oneshot::channel();
-        let generation = handler.start_local_task_execution("task".into(), cancel, stop);
+        let generation = handler.start_local_task_execution(task_id.clone(), cancel, stop);
         let mut sink = ShellRuntimeEventSink::new(
             handler.clone(),
             "claude_code",
-            "task".into(),
+            task_id.clone(),
             generation,
             ExecutionRequest {
                 subtask_id: "turn".into(),
                 stand_in_task_permissions: Some(permissions),
-                extra: serde_json::Map::from_iter([("origin".into(), origin)]),
+                extra,
                 ..Default::default()
             },
         );
         sink.requires_task_link = true;
         sink.permission_revision = Some(revision);
+        if scheduled {
+            let mut stripped = sink.request.clone();
+            stripped.extra.remove("standInSchedule");
+            stripped.extra.remove("origin");
+            assert_eq!(
+                handler.validate_protected_schedule_authority(&stripped, &task_id),
+                Err("Protected execution requires its saved arrangement".into())
+            );
+        }
 
         let args = ["-c", "printf x >> marker; printf confirmed"];
         let program = Path::new("/bin/sh");
@@ -522,22 +581,31 @@ mod tests {
             if answer == "Decline" {
                 assert!(!marker.exists());
             }
-            let gate = handler.task_send_gate("task");
+            let gate = if scheduled {
+                handler.task_send_gate("automation-operation:schedule")
+            } else {
+                handler.task_send_gate(&task_id)
+            };
             let guard = if revise {
                 Some(gate.lock().await)
             } else {
                 None
             };
-            let response = handler.respond_to_shell_approval("task", &json!({
+            let response = handler.respond_to_shell_approval(&task_id, &json!({
                 "requestId":approval["requestId"],"interactionScope":approval["interactionScope"],
                 "answers":{"__mcp_approval":{"answers":[answer]}}
             }), true, None).unwrap();
             assert_eq!(response["accepted"], true);
 
             if revise {
-                handler.store.update_task("task", |link| {
-                    save_task_permissions(link, permissions, uuid::Uuid::new_v4());
-                });
+                if let Some(mut entry) = arrangement.clone() {
+                    entry.prompt = "Changed during approval".into();
+                    handler.automation_store.update(entry).unwrap();
+                } else {
+                    handler.store.update_task(&task_id, |link| {
+                        save_task_permissions(link, permissions, uuid::Uuid::new_v4());
+                    });
+                }
             }
             drop(guard);
             let result = tokio::time::timeout(Duration::from_secs(3), &mut run)
@@ -547,7 +615,11 @@ mod tests {
                 assert!(result.unwrap_err().contains("not approved"));
                 assert!(!marker.exists());
             } else if revise {
-                assert!(result.unwrap_err().contains("authorization changed"));
+                assert!(result.unwrap_err().contains(if scheduled {
+                    "arrangement changed"
+                } else {
+                    "authorization changed"
+                }));
             } else {
                 let value = result.unwrap();
                 assert_eq!(value["stdout"], "confirmed");
@@ -564,7 +636,11 @@ mod tests {
         assert!(run_command(completed)
             .await
             .unwrap_err()
-            .contains("authorization changed"));
+            .contains(if scheduled {
+                "arrangement changed"
+            } else {
+                "authorization changed"
+            }));
         drop(registration);
         assert_eq!(
             run_command(uuid::Uuid::new_v4()).await.unwrap_err(),

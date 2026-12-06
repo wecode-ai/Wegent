@@ -47,6 +47,34 @@ pub(super) fn task_permission_state(
     let Some((origin, execution)) = origin.zip(execution) else {
         return (None, policy_required);
     };
+    if origin["type"] == "stand_in_schedule" && saved.is_some() {
+        use crate::protocol::{StandInCommandApproval, StandInPermissionMode};
+
+        let schedule = &execution["standInSchedule"];
+        let permissions = saved
+            .and_then(|value| StandInTaskPermissions::deserialize(value).ok())
+            .filter(|permissions| {
+                !link.ephemeral
+                    && link.parent.is_none()
+                    && origin["initiatedBy"] == "stand_in"
+                    && origin["askBeforeAct"] == true
+                    && origin["deviceId"].is_string()
+                    && origin["userId"].is_i64()
+                    && origin["userId"] == execution["user_id"]
+                    && origin["userId"] == schedule["userId"]
+                    && origin["standInId"].is_string()
+                    && origin["standInId"] == schedule["roleId"]
+                    && origin["automationId"].is_string()
+                    && origin["automationId"] == schedule["id"]
+                    && schedule["runId"].is_string()
+                    && schedule["askBeforeAct"] == true
+                    && schedule["continuation"] == false
+                    && task_permission_revision(link).is_some_and(|revision| !revision.is_nil())
+                    && permissions.permission_mode == StandInPermissionMode::ReadOnly
+                    && permissions.command_approval == Some(StandInCommandApproval::Manual)
+            });
+        return (permissions, true);
+    }
     if super::conversation_sessions::is_stand_in_issue_origin(origin) {
         let permissions = saved.and_then(|value| StandInTaskPermissions::deserialize(value).ok());
         return (permissions, policy_required);

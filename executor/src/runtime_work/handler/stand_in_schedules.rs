@@ -264,7 +264,15 @@ impl RuntimeWorkRpcHandler {
     ) -> Result<(), String> {
         let origin = request.extra.get("origin").unwrap_or(&Value::Null);
         let Some(schedule) = request.extra.get("standInSchedule") else {
-            return if origin["type"] == "stand_in_schedule" {
+            let saved_arrangement = self.store.read_loaded_task(task_id, |link| {
+                super::super::util::runtime_origin(&link.runtime_handle)
+                    .is_some_and(|origin| origin["type"] == "stand_in_schedule")
+                    || link
+                        .runtime_handle
+                        .pointer("/executionRequest/standInSchedule")
+                        .is_some()
+            });
+            return if origin["type"] == "stand_in_schedule" || saved_arrangement == Some(true) {
                 Err("Protected execution requires its saved arrangement".into())
             } else {
                 Ok(())
