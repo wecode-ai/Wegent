@@ -1,3 +1,4 @@
+import { formatOperationError } from '@/lib/operation-error'
 import { WorkItemContextPanel } from '@/features/todo/WorkItemContextPanel'
 import { useWorkbench } from '@/features/workbench/useWorkbench'
 import { useTranslation } from '@/hooks/useTranslation'
@@ -78,11 +79,7 @@ export function NotificationIssueEntity({
   const result = snapshot.data
   const error =
     snapshot.status === 'error'
-      ? snapshot.error instanceof UnavailableNotificationEntity
-        ? t('interactions.entity_unavailable')
-        : snapshot.error instanceof Error
-          ? snapshot.error.message || t('interactions.entity_unavailable')
-          : String(snapshot.error)
+      ? formatOperationError(snapshot.error, t('interactions.entity_unavailable'))
       : null
   if (!api || snapshot.status === 'error')
     return (

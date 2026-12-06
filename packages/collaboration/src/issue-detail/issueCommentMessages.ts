@@ -33,6 +33,8 @@ export const issueCommentMessages: Record<CollaborationLocale, Readonly<Record<s
     'todo.assignment_shortcuts': '快捷操作',
     'todo.assignment_recent_transfers': '最近转派',
     'todo.redeliver_assignee_changed': '负责人已变化，请重新选择。',
+    'todo.redeliver_failed': '重新投递未完成，请核对投递记录后再试。',
+    'todo.reassign_failed': '重新分配未完成，请刷新事项并核对负责人后再试。',
     'todo.redeliver_unconfirmed': '未能确认重新投递，请升级服务后核实投递记录。',
     'todo.assignment_reselect': '事项已更新，请重新选择负责人。',
     'todo.assignment_reselect_short': '重新选择负责人',
@@ -72,6 +74,8 @@ export const issueCommentMessages: Record<CollaborationLocale, Readonly<Record<s
     'todo.assignment_shortcuts': 'Quick actions',
     'todo.assignment_recent_transfers': 'Recent transfers',
     'todo.redeliver_assignee_changed': 'The assignee has changed. Select an action again.',
+    'todo.redeliver_failed': 'Redelivery could not be completed. Check the delivery history before trying again.',
+    'todo.reassign_failed': 'Reassignment could not be completed. Refresh the issue and check the assignee before trying again.',
     'todo.redeliver_unconfirmed':
       'Redelivery could not be confirmed. Upgrade the service and check the delivery history.',
     'todo.assignment_reselect': 'The Issue has changed. Select an assignee again.',

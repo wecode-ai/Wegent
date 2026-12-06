@@ -8,6 +8,7 @@ import { CollapsiblePanel, CollapsibleRoot, CollapsibleTrigger } from '../contro
 import { persistIssueDetailFields } from './persistIssueDetailFields'
 import { runnerEnvironmentError } from '../execution-environment/runnerEnvironmentError'
 import { IssueHierarchySummary } from './IssueHierarchySummary'
+import { IssueAssigneeSaveError } from './useIssueAssigneeController'
 import {
   Bot,
   ChevronDown,
@@ -700,7 +701,7 @@ export function IssueDetailDocumentView({ model }: { model: IssueDetailViewModel
           >
             {saveError ??
               runnerEnvironmentError(fieldSaves.error, t) ??
-              (fieldSaves.error instanceof Error
+              (fieldSaves.error instanceof IssueAssigneeSaveError
                 ? fieldSaves.error.message
                 : t('todo.save_issue_failed', '保存任务失败'))}
             {fieldSaves.canRetry ? (

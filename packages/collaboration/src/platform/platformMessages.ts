@@ -63,6 +63,7 @@ export const platformMessages = {
     loginForCloudHint: "登录 Wegent 账户后，可创建个人或团队资源。",
     resourceSaved: "资源已保存",
     bindingsSaved: "分组引用已更新",
+    bindingsSaveFailed: "未能保存分组引用，请检查访问权限和当前设置后再试。",
     cloudResources: "共享资源",
     cloudResourcesHint: "可跨设备和分组复用。",
     resourceSettings: "设置",
@@ -211,6 +212,7 @@ export const platformMessages = {
     ownerHint: "决定分组内新建智能体和其他资源的默认归属。",
     workspaceSettingsHint: "管理分组基本信息、成员和协作资源。",
     loadFailed: "加载协作分组失败",
+    teamParticipantsLoadFailed: "未能加载分组成员和智能体，请检查连接后重新打开设置。",
     navigationLoadFailed: "部分分组或项目加载失败，列表可能不完整。",
     retryNavigation: "重试",
     searchSpaces: "搜索分组",
@@ -305,6 +307,7 @@ export const platformMessages = {
       "Sign in to Wegent to create personal or team resources.",
     resourceSaved: "Resource saved",
     bindingsSaved: "Group references updated",
+    bindingsSaveFailed: "Group references could not be saved. Check your access and the current settings before retrying.",
     cloudResources: "Shared resources",
     cloudResourcesHint: "Reusable across devices and groups.",
     resourceSettings: "Settings",
@@ -476,6 +479,7 @@ export const platformMessages = {
     workspaceSettingsHint:
       "Manage the group profile, members, and collaboration resources.",
     loadFailed: "Failed to load collaboration groups",
+    teamParticipantsLoadFailed: "Members and agents could not be loaded. Check your connection and reopen team settings.",
     navigationLoadFailed:
       "Some groups or projects could not load. The list may be incomplete.",
     retryNavigation: "Retry",

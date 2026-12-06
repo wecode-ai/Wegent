@@ -1,0 +1,48 @@
+import i18n from '@/i18n'
+import { getErrorMessage } from './error-message'
+
+const reasonByCode = new Map([
+  ['authentication_required', 'sign_in'],
+  ['connector_auth_required', 'authorize'],
+  ['permission_denied', 'permission'],
+  ['device_offline', 'device'],
+  ['executor-offline', 'device'],
+  ['executor-not-found', 'device_missing'],
+  ['ambiguous-executor-identity', 'device_missing'],
+  ['device_disconnected', 'device'],
+  ['executor_disconnected', 'device'],
+  ['protocol_mismatch', 'update'],
+  ['runtime_rpc_timeout', 'timeout'],
+  ['RUNNER_MODEL_UNAVAILABLE', 'model'],
+  ['ENOSPC', 'disk_space'],
+  ['EROFS', 'file_permission'],
+  ['EACCES', 'file_permission'],
+  ['EPERM', 'file_permission'],
+  ['ETIMEDOUT', 'timeout'],
+])
+
+const reasonByStatus = new Map([
+  [401, 'sign_in'],
+  [403, 'permission'],
+  [408, 'timeout'],
+  [429, 'rate_limit'],
+  [502, 'service'],
+  [503, 'service'],
+  [504, 'timeout'],
+])
+
+/** Translate transport failures at the presentation boundary. The caller supplies
+ * the localized recovery message for its operation when the cause is unknown. */
+export function formatOperationError(error: unknown, fallback: string): string {
+  const { code, errorCode, status } = (error && typeof error === 'object' ? error : {}) as {
+    code?: unknown
+    errorCode?: unknown
+    status?: unknown
+  }
+  const reason =
+    (typeof errorCode === 'string' ? reasonByCode.get(errorCode) : undefined) ??
+    (typeof code === 'string' ? reasonByCode.get(code) : undefined) ??
+    (typeof status === 'number' ? reasonByStatus.get(status) : undefined) ??
+    reasonByCode.get(getErrorMessage(error, '').slice(0, 64).split(':', 1)[0])
+  return reason ? i18n.t(`common:operation_errors.${reason}`) : fallback
+}

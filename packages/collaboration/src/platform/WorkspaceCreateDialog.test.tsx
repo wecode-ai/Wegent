@@ -165,19 +165,16 @@ describe('WorkspaceCreateDialog', () => {
     await render(vi.fn().mockRejectedValue(new Error('Invalid workspace')))
     await change('collaboration-workspace-name-input', 'New space')
     await click('collaboration-workspace-create-confirm')
-    expect(container.querySelector('[role="alert"]')?.textContent).toBe('Invalid workspace')
+    expect(container.querySelector('[role="alert"]')?.textContent).toBe(messages.createWorkspaceFailed)
 
     await change(field, value)
 
     expect(container.querySelector('[role="alert"]')).toBeNull()
   })
 
-  it.each([
-    [new Error('Workspace could not be created'), 'Workspace could not be created'],
-    [null, messages.createWorkspaceFailed],
-  ])(
+  it.each([new Error('Workspace could not be created'), null])(
     'retains input after failure and allows a successful retry (%s)',
-    async (failure, expectedError) => {
+    async failure => {
       const pending = deferred()
       const onCreate = vi.fn().mockRejectedValueOnce(failure).mockReturnValueOnce(pending.promise)
       await render(onCreate)
@@ -185,7 +182,7 @@ describe('WorkspaceCreateDialog', () => {
       await change('collaboration-workspace-owner-select', 'engineering')
       await click('collaboration-workspace-create-confirm')
 
-      expect(container.querySelector('[role="alert"]')?.textContent).toBe(expectedError)
+      expect(container.querySelector('[role="alert"]')?.textContent).toBe(messages.createWorkspaceFailed)
       expect(byTestId<HTMLInputElement>('collaboration-workspace-name-input').value).toBe(
         'Retry space'
       )

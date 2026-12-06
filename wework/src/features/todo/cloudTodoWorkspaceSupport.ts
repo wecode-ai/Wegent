@@ -97,22 +97,6 @@ export function selectedTaskBindingAddress(
     deviceId: resolveWorkbenchDeviceId(devices, binding.device_id) ?? binding.device_id,
   })
 }
-export function cloudProjectRequestError(cause: unknown): string {
-  if (!(cause instanceof ApiError)) {
-    return cause instanceof Error ? cause.message : '创建项目空间失败'
-  }
-  if (cause.status === 422) {
-    const payload = cause.detail as { errors?: Array<{ loc?: string[]; msg?: string }> } | undefined
-    const fieldError = payload?.errors?.[0]
-    return fieldError?.msg
-      ? `${fieldError.loc?.at(-1) ?? '参数'}：${fieldError.msg}`
-      : '项目标识只能包含 2–16 位字母和数字'
-  }
-  if (cause.status === 404) {
-    return '项目空间接口返回 404，请重启当前分支的 Backend 后重试'
-  }
-  return cause.message || `创建项目空间失败（HTTP ${cause.status}）`
-}
 export function automationSelectionCandidates(
   cause: unknown
 ): AutomationSelectionCandidate[] | null {

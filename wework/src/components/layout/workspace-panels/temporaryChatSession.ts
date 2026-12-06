@@ -1,3 +1,5 @@
+import i18n from '@/i18n'
+import { formatOperationError } from '@/lib/operation-error'
 import type { SetStateAction } from 'react'
 import type { RuntimeTaskAddress } from '@/types/api'
 import type {
@@ -257,7 +259,10 @@ export function createTemporaryChatSession() {
       syncCache()
     } catch (error) {
       if (currentScope(requested) && historyGeneration === version)
-        set('historyError', error instanceof Error ? error.message : String(error))
+        set(
+          'historyError',
+          formatOperationError(error, i18n.t('workbench.runtime_task_load_failed'))
+        )
     } finally {
       if (currentScope(requested) && historyGeneration === version) set('historyLoading', false)
     }
@@ -281,7 +286,10 @@ export function createTemporaryChatSession() {
       set('historyError', null)
     } catch (error) {
       if (currentScope(requested) && historyGeneration === version)
-        set('historyError', error instanceof Error ? error.message : String(error))
+        set(
+          'historyError',
+          formatOperationError(error, i18n.t('workbench.runtime_task_load_failed'))
+        )
     } finally {
       if (currentScope(requested) && historyGeneration === version) {
         loadingMore = false

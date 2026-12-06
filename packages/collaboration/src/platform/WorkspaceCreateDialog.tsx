@@ -56,10 +56,8 @@ export function WorkspaceCreateDialog({
         description: description.trim() || undefined,
         namespace,
       })
-    } catch (error) {
-      setError(
-        error instanceof Error && error.message ? error.message : messages.createWorkspaceFailed
-      )
+    } catch {
+      setError(messages.createWorkspaceFailed)
     } finally {
       submittingRef.current = false
       setSaving(false)

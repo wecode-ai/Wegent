@@ -1,3 +1,4 @@
+import { formatOperationError } from '@/lib/operation-error'
 import { useLayoutEffect, useRef, useState } from 'react'
 import type { IssueReferenceResult, IssueReferenceLookup } from './resolveIssueReference'
 import type { CloudLoopItem, CloudProjectMember } from '@/api/deliveries'
@@ -92,7 +93,7 @@ export function GlobalTodoSearch({
         query,
         scope: lookupScope,
         busy: false,
-        error: error instanceof Error ? error.message : String(error),
+        error: formatOperationError(error, t('workbench.global_search_lookup_failed')),
       })
     }
   }

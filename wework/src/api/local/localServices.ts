@@ -1059,7 +1059,12 @@ export async function resolveAssignmentCloudModel(
   if (!reference) return null
   const resolved = resolve ? await resolve(reference.name, reference.type).catch(() => null) : null
   if (!resolved || !matchesCloudReference(resolved, reference)) {
-    throw new Error('RUNNER_MODEL_UNAVAILABLE: the saved cloud model could not be resolved')
+    throw Object.assign(
+      new Error('RUNNER_MODEL_UNAVAILABLE: the saved cloud model could not be resolved'),
+      {
+        code: 'RUNNER_MODEL_UNAVAILABLE',
+      }
+    )
   }
   return resolved
 }

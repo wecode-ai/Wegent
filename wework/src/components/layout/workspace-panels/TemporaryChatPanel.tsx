@@ -91,7 +91,7 @@ import { createRuntimeContextUsageStore } from '@wegent/chat-core/runtime-contex
 
 import { queueWorkbenchWorkspaceLaunch } from '@/features/workbench/workspaceLaunchRequest'
 import type { WorkspaceFileOpenOptions } from '@/types/workspace-files'
-import { getErrorMessage } from '@/lib/error-message'
+import { formatOperationError } from '@/lib/operation-error'
 
 import { focusComposerAtEnd } from '@/lib/workbenchComposerFocus'
 
@@ -791,7 +791,7 @@ export function TemporaryChatPanel({
       })
       await onOpenRuntimeTask(target)
     } catch (cause) {
-      setError(getErrorMessage(cause, t('workbench.runtime_task_load_failed')))
+      setError(formatOperationError(cause, t('workbench.runtime_task_load_failed')))
     }
   }
 
@@ -890,7 +890,7 @@ export function TemporaryChatPanel({
         }
       )
     } catch (cause) {
-      submissionError = getErrorMessage(cause, fallback)
+      submissionError = formatOperationError(cause, fallback)
     } finally {
       setInputSubmissions(current => {
         const next = { ...current }
@@ -914,7 +914,7 @@ export function TemporaryChatPanel({
     try {
       cancelled = await cancelRuntimePaneTask(address)
     } catch (cause) {
-      cancelError = getErrorMessage(cause, t('interactions.failed'))
+      cancelError = formatOperationError(cause, t('interactions.failed'))
     }
     if (!cancelled && key) {
       setHiddenRequestUserInputIds(current => {

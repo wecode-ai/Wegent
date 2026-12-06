@@ -1,3 +1,4 @@
+import { formatOperationError } from '@/lib/operation-error'
 import type { FormEvent } from 'react'
 import type { LoginRequest } from '@/api/auth'
 import type { getRuntimeConfig } from '@/config/runtime'
@@ -111,8 +112,7 @@ export function createLoginPageSource() {
         if (isAdminPasswordSetupRequiredError(error)) return
         if (listeners.size && input?.auth.login === request.auth.login)
           publish({
-            error:
-              error instanceof Error ? error.message : request.translate('workbench.login_failed'),
+            error: formatOperationError(error, request.translate('workbench.login_failed')),
           })
       } finally {
         publish({ isSubmitting: false })
@@ -136,10 +136,10 @@ export function createLoginPageSource() {
       } catch (error) {
         if (listeners.size && input?.auth.setupAdminPassword === request.auth.setupAdminPassword)
           publish({
-            adminPasswordError:
-              error instanceof Error
-                ? error.message
-                : request.translate('workbench.admin_password_setup_failed'),
+            adminPasswordError: formatOperationError(
+              error,
+              request.translate('workbench.admin_password_setup_failed')
+            ),
           })
       } finally {
         publish({ isAdminPasswordSubmitting: false })
