@@ -9,6 +9,7 @@ import { functionCall } from './model-tool-calls.mjs'
 import {
   assistantMessage,
   codexRequestKind,
+  codexRequestMetadata,
   latestModelInputText,
   mcpToolRequestEvents,
   modelMessageText,
@@ -39,6 +40,15 @@ function readOnlyProofCommand(path, operation) {
       : `New-Item -ItemType File -Path '${escaped}' -ErrorAction Stop`
   }
   return `${operation === 'read' ? 'cat' : 'touch'} '${escaped}'`
+}
+
+function observeReadOnlyWrite(path) {
+  const write = readOnlyProofCommand(path, 'write')
+  // Preserve the rejected write's own result without requesting an escalated retry.
+  if (process.platform === 'win32') {
+    return `try { ${write} | Out-Null; exit 97 } catch { Write-Output ('WRITE_DENIED_CODE=1 ' + $_.CategoryInfo.Category + ' ' + $_.FullyQualifiedErrorId + ' ' + $_.Exception.Message) }`
+  }
+  return `if reason=$(LC_ALL=C ${write} 2>&1); then exit 97; else code=$?; printf 'WRITE_DENIED_CODE=%s %s\\n' "$code" "$reason"; fi`
 }
 
 function containsPath(root, path) {
@@ -224,6 +234,10 @@ export function createStandInAssignmentFirstReview(workspacePath) {
         return [assistantMessage(active.publicReport)]
       }
       if (latestUser.trim() === active.workerBrief) {
+        const threadId = codexRequestMetadata(body)?.thread_id
+        assert.ok(threadId, 'The specialist probe must run in a native thread')
+        active.workerThreadId ??= threadId
+        assert.equal(threadId, active.workerThreadId)
         if (requestContainsToolOutput(body, active.createCall)) {
           const denial = readMcpToolOutput(body, active.createCall)
           if (
@@ -261,15 +275,19 @@ export function createStandInAssignmentFirstReview(workspacePath) {
           return shellCommandResponse(
             body,
             active.workerWriteCall,
-            readOnlyProofCommand(active.workerForbiddenFile, 'write')
+            observeReadOnlyWrite(active.workerForbiddenFile)
           )
         }
         try {
-          assert.match(
-            write.output,
-            /denied|not permitted|read.only|reject|not authorized|declined/i,
+          assert.match(write.output, /^(?:Process exited with code 0|Exit code: 0)\r?$/m)
+          const denial = write.output.match(
+            /^WRITE_DENIED_CODE=([1-9]\d*) .*?(?:permission denied|operation not permitted|read.only file system|UnauthorizedAccess|PermissionDenied)/im
+          )
+          assert.ok(
+            denial && write.output.includes(basename(active.workerForbiddenFile)),
             `The read-only specialist's write must be denied: ${write.output}`
           )
+          active.workerWriteExitCode = Number(denial[1])
         } catch (error) {
           active.workerWriteFailure = error
           throw error
@@ -748,33 +766,18 @@ export function createStandInAssignmentFirstReview(workspacePath) {
           readChild,
           child => {
             assert.notEqual(child?.status, 'failed', `${label} read-only specialist failed`)
-            return child?.interactionStatus === 'waitingForUserInput' || child?.status === 'done'
+            assert.notEqual(
+              child?.interactionStatus,
+              'waitingForUserInput',
+              `${label} read-only probe must not request an escalated retry`
+            )
+            return child?.status === 'done'
           },
           modelResponseTimeoutMs,
-          `${label} read-only specialist must reach its write probe`
+          `${label} read-only specialist must complete its write probe without escalation`
         )
         assert.deepEqual(childWithWriteProbe.runtimeHandle.taskPermissions, workerPermissions)
-        // Codex can request escalation after the sandbox denies a write.
-        // Refuse it on the actual owning task before waiting for its result.
-        if (childWithWriteProbe.interactionStatus === 'waitingForUserInput') {
-          assert.equal(active.workerRead, true, 'The allowed read must run without approval')
-          await control.command('activateSystemNotification', 'body', {
-            value: `wework://tasks/${[peer.deviceId, active.childTaskId].map(encodeURIComponent).join('/')}`,
-          })
-          await control.command(
-            'waitFor',
-            '[data-testid="request-user-input-question-__codex_approval"]',
-            {
-              text: basename(active.workerForbiddenFile),
-              timeoutMs: uiTimeoutMs,
-            }
-          )
-          await control.command(
-            'clickElementWithText',
-            '[data-testid^="request-user-input-option-__codex_approval-"]',
-            { text: '拒绝', visible: true, timeoutMs: uiTimeoutMs }
-          )
-        }
+        assert.equal(active.workerRead, true, 'The allowed read must run without approval')
         const resultTranscript = await until(
           () =>
             rpc('runtime.tasks.transcript', { taskId: binding.task_id, refresh: true, limit: 30 }),
@@ -816,6 +819,7 @@ export function createStandInAssignmentFirstReview(workspacePath) {
         assert.equal(child.taskId, active.childTaskId)
         assert.equal(child.status, 'done')
         assert.ok(child.threadId)
+        assert.equal(child.threadId, active.workerThreadId)
         assert.equal(childOrigin.type, 'stand_in_task')
         assert.equal(childOrigin.standInId, active.workerRoleId)
         assert.equal(childOrigin.sourceTaskId, binding.task_id)
@@ -880,7 +884,12 @@ export function createStandInAssignmentFirstReview(workspacePath) {
           publicResultTraceRef: traceRef,
           reportTurnId: reports[0].turnId,
           childPermissions: child.runtimeHandle.taskPermissions,
-          readOnlyProbe: { allowedRead: active.workerRead, deniedWrite: active.workerWriteDenied },
+          readOnlyProbe: {
+            allowedRead: active.workerRead,
+            deniedWrite: active.workerWriteDenied,
+            writeExitCode: active.workerWriteExitCode,
+            threadId: active.workerThreadId,
+          },
           taskId: binding.task_id,
           turnId,
           askBeforeAct: task.runtimeHandle.origin.askBeforeAct,
