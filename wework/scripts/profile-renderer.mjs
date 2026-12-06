@@ -40,6 +40,7 @@ import {
   readRendererCatalogActivity,
   readRendererCpuDiagnostics,
   resolveRendererLongFrames,
+  resolveRendererSingleTaskHotspots,
   sanitizeRendererCpuProfile,
 } from './renderer-profile-diagnostics.mjs'
 
@@ -1071,10 +1072,17 @@ export function createDesktopScenario({
           target,
           reportPath,
           threadTiming
-            ? (trace, profile) => ({
-                ...formatRendererThreadTiming(trace, pids, profile, rendererOrigin),
-                concurrentCpuSamples: concurrentCpuEvidence,
-              })
+            ? async (trace, profile) => {
+                const timing = formatRendererThreadTiming(trace, pids, profile, rendererOrigin)
+                return {
+                  ...timing,
+                  concurrentCpuSamples: concurrentCpuEvidence,
+                  singleTaskHotspots: await resolveRendererSingleTaskHotspots(
+                    timing,
+                    rendererOrigin
+                  ).catch(() => []),
+                }
+              }
             : undefined
         )
       const sampleProcesses = async phase => {
@@ -1466,7 +1474,9 @@ export function createDesktopScenario({
           ).catch(() => '')
           report.turnDeliveryTimings = readTurnDeliveryTimings(runtimeLog, turnUpdates)
         }
-        if (enforceBudgets && exceededLimits.some(({ metric }) => metric === 'tenTaskCpuPercent')) {
+        const singleCpuExceeded = measurements.singleTaskCpuPercent >= limits.singleTaskCpuPercent
+        const concurrentCpuExceeded = measurements.tenTaskCpuPercent >= limits.tenTaskCpuPercent
+        if (enforceBudgets && (singleCpuExceeded || concurrentCpuExceeded)) {
           const windows = Object.fromEntries(
             Object.entries(concurrentCpuSamples)
               .map(([phase, samples]) => [phase, peakTenSecondCpuWindow(samples)])
@@ -1476,6 +1486,12 @@ export function createDesktopScenario({
             join(resultDir, 'electron-user-data', 'logs', 'runtime-launch.log'),
             'utf8'
           ).catch(() => '')
+          if (singleCpuExceeded) {
+            report.singleTaskLongFrames = await resolveRendererLongFrames(log, rendererOrigin, [
+              start,
+              end,
+            ]).catch(() => [])
+          }
           report.concurrentLongFrames = Object.fromEntries(
             await Promise.all(
               Object.entries(windows).map(async ([phase, { start, end }]) => [

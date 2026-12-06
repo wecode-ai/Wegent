@@ -96,25 +96,8 @@ export async function resolveRendererLongFrames(log, origin, samples) {
       // A truncated log line must not discard the other samples.
     }
   }
-  const assets = new Map()
+  const asset = rendererAssets(origin)
   const longest = frames.sort((a, b) => b.duration - a.duration).slice(0, 8)
-  async function asset(source) {
-    if (!/^[\w.-]+\.js$/.test(source)) return null
-    const read = async suffix => {
-      const url = new URL('/wework/app/assets/' + source + suffix, origin)
-      const result = await fetch(url, { redirect: 'error', signal: AbortSignal.timeout(2000) })
-      if (!result.ok) throw new Error('Renderer asset unavailable')
-      return result.text()
-    }
-    if (!assets.has(source))
-      assets.set(
-        source,
-        Promise.all([read(''), read('.map')])
-          .then(([bundle, map]) => ({ bundle, map: new SourceMap(JSON.parse(map)) }))
-          .catch(() => null)
-      )
-    return assets.get(source)
-  }
   return Promise.all(
     longest.map(async frame => ({
       ...frame,
@@ -134,5 +117,74 @@ export async function resolveRendererLongFrames(log, origin, samples) {
         })
       ),
     }))
+  )
+}
+
+function rendererAssets(origin, includeBundle = true) {
+  const assets = new Map()
+  return async source => {
+    if (!/^[\w.-]+\.js$/.test(source)) return null
+    const read = async suffix => {
+      const url = new URL('/wework/app/assets/' + source + suffix, origin)
+      const result = await fetch(url, { redirect: 'error', signal: AbortSignal.timeout(2000) })
+      if (!result.ok) throw new Error('Renderer asset unavailable')
+      return result.text()
+    }
+    if (!assets.has(source))
+      assets.set(
+        source,
+        Promise.all([includeBundle ? read('') : null, read('.map')])
+          .then(([bundle, map]) => ({ bundle, map: new SourceMap(JSON.parse(map)) }))
+          .catch(() => null)
+      )
+    return assets.get(source)
+  }
+}
+
+export async function resolveRendererSingleTaskHotspots(report, origin) {
+  const { singleTaskWindowUs: window, traceEvents } = report
+  const rendererThreads = new Set(
+    traceEvents
+      .filter(event => event.name === 'thread_name' && event.args.name === 'CrRendererMain')
+      .map(event => event.tid)
+  )
+  const locations = new Map()
+  for (const event of traceEvents) {
+    if (
+      event.name !== 'FunctionCall' ||
+      !event.bundle ||
+      !event.tdur ||
+      !rendererThreads.has(event.tid) ||
+      event.ts < window.start ||
+      event.ts + event.dur > window.end
+    )
+      continue
+    const key = JSON.stringify([event.bundle, event.line, event.column])
+    const location = locations.get(key) ?? {
+      bundle: event.bundle,
+      line: event.line,
+      column: event.column,
+      cpuUs: 0,
+      calls: 0,
+    }
+    location.cpuUs += event.tdur
+    location.calls++
+    locations.set(key, location)
+  }
+  const asset = rendererAssets(origin, false)
+  return Promise.all(
+    [...locations.values()]
+      .sort((a, b) => b.cpuUs - a.cpuUs)
+      .slice(0, 8)
+      .map(async location => {
+        const files = await asset(location.bundle)
+        const entry = files?.map.findEntry(location.line - 1, location.column - 1)
+        return {
+          ...location,
+          originalSource: entry?.originalSource,
+          originalLine: entry?.originalLine,
+          originalColumn: entry?.originalColumn,
+        }
+      })
   )
 }
