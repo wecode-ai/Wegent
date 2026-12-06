@@ -502,7 +502,7 @@ Rust Socket.IO 的 Issue 评论在同一事务内写入评论、通知和助理�
 
 - 提及通知遵守 CP03、CP05、CP08、CP13 和 CP14：接收人必须是当前有效项目成员，Issue 评论和回复预览还要求接收人可读取该 Issue；任一接收人校验失败时，消息与通知一起回滚。GitHub/GitLab Issue 始终使用 provider 的读取权限，包括不存在本地记录或只有本地索引的情况。`test_project_chat_mentions.py` 覆盖权限矩阵；`frontend/e2e/tests/collaboration/project-mentions.spec.ts` 通过真实 WebSocket、持久化历史和接收人收件箱验证两种评论入口，并覆盖浏览器选择继承成员后发送及刷新。`external-issue-mentions.spec.ts` 覆盖 GitHub/GitLab、有无本地索引的发送者与接收人权限、跨项目拒绝、自提及及通知去重。这些外部 Issue 场景仅在第三方 HTTP 边界使用 mock；Wegent API、WebSocket、成员关系、权限、数据库与收件箱使用真实服务，不代表已完成真实 GitHub/GitLab 联调。两份 E2E 均由 `e2e-tests.yml` 的 Chromium 分片调用；外部场景通过显式配置的 `DATABASE_URL` 安排并检查真实索引记录，无需第三方凭据。
 
-- Rust 已接管的项目列表、详情和项目执行设备查询遵循同一 CP 契约。`test_rust_collaboration_permissions_mysql.py` 在真实 MySQL 上执行 Rust 使用的 SQL，核对角色覆盖、恢复继承、空间管理权、受限继承、项目访客、公开只读及撤权；Rust 单元测试保护来源字段与设备授权交集。Python 服务测试保留相同业务断言，迁移接口的 HTTP 断言沿现有桌面 CI 场景运行。
+- Rust 已接管的项目列表、详情和项目执行设备查询遵循同一 CP 契约。读取指定项目时，父空间与项目直接授权的聚合只处理请求中的项目 ID，仍在同一条 SQL 内要求有效的唯一父空间，并按原有优先级解析授权。`test_rust_collaboration_permissions_mysql.py` 在真实 MySQL 上执行 Rust 使用的 SQL，核对角色覆盖、恢复继承、空间管理权、受限继承、项目访客、公开只读及撤权；Rust 单元测试保护来源字段与设备授权交集。Python 服务测试保留相同业务断言，迁移接口的 HTTP 断言沿现有桌面 CI 场景运行。
 
 - API 角色矩阵与资源契约：`test_collaboration_permission_contract.py`、`test_collaboration_permission_resources.py`、`test_workspace_shared_agents.py`。
 - 领取、指派、评论与队列：`test_loop_item_executions.py`、`test_runner_routing.py`、`test_loop_item_assignment.py`、`test_project_comment_execution.py`。

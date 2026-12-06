@@ -22,17 +22,25 @@ pub struct CollaborativeProject {
 }
 
 pub fn access_sql(user_id: i32, project_id: Option<i64>, workspace_id: Option<i64>) -> String {
+    let project_filter = project_id
+        .map(|id| format!(" AND loop_items.id = '{id}'"))
+        .unwrap_or_default();
+    let parent_filter = project_id
+        .map(|id| format!(" AND resource_id = {id}"))
+        .unwrap_or_default();
+    // Global direct-grant reads start from the caller's grants. Point requests can
+    // use either index because both the caller and project are known.
+    let direct_index = if project_id.is_none() {
+        " FORCE INDEX (idx_resource_members_entity_lookup)"
+    } else {
+        ""
+    };
     let sql = include_str!("collaboration_access.sql")
-        .replace("{parent_filter}", "")
-        .replace("{candidate_filter}", "")
+        .replace("{direct_index}", direct_index)
+        .replace("{parent_filter}", &parent_filter)
+        .replace("{candidate_filter}", &project_filter)
         .replace("{columns}", LOOP_ITEMS_COLUMNS)
         .replace("{user_id}", &user_id.to_string())
-        .replace(
-            "{project_filter}",
-            &project_id
-                .map(|id| format!("AND loop_items.id = '{id}'"))
-                .unwrap_or_default(),
-        )
         .replace(
             "{workspace_filter}",
             &workspace_id
@@ -58,12 +66,12 @@ pub fn access_sql_for_project_ids(user_id: i32, project_ids: &[i64]) -> String {
     include_str!("collaboration_access.sql")
         .replace("{columns}", LOOP_ITEMS_COLUMNS)
         .replace("{user_id}", &user_id.to_string())
+        .replace("{direct_index}", "")
         .replace("{parent_filter}", &format!(" AND resource_id IN ({ids})"))
         .replace(
             "{candidate_filter}",
             &format!(" AND loop_items.id IN ({quoted})"),
         )
-        .replace("{project_filter}", "")
         .replace("{workspace_filter}", "")
 }
 
@@ -190,6 +198,7 @@ mod tests {
                 assert!(sql.contains(column), "missing access projection: {column}");
             }
             assert!(sql.contains("caller.id = 52 AND caller.is_active = true"));
+            assert_eq!(sql.contains("AND resource_id = 1001"), project_id.is_some());
             assert_eq!(
                 sql.contains("AND loop_items.id = '1001'"),
                 project_id.is_some()

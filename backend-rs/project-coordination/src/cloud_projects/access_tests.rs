@@ -111,9 +111,9 @@ fn projection_matches_the_source_loop_items_column_list() {
 fn list_and_point_filters_keep_their_recorded_contracts() {
     let list = list_sql(None);
     let point = point_sql();
-    // The list read keeps the unified catalog CTE; the point read keeps the
-    // unified permission union with the project id pushed into each branch.
-    assert!(list.contains("WITH parents AS ("));
+    // Keep the unique-parent check in the derived relationship query.
+    assert!(list.contains("HAVING COUNT(DISTINCT entity_id) = 1"));
+    assert!(!list.contains("WITH parents AS ("));
     assert!(list.contains("ORDER BY loop_items.updated_at DESC, loop_items.id"));
     assert!(list_sql(Some(1200)).contains("AND access.workspace_id = 1200"));
     assert!(point.contains("AND resource_members.resource_id = 8308220868516891581"));

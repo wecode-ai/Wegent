@@ -82,9 +82,9 @@ def test_cp02_cp03_cp04_cp05_cp06_cp07_cp13_cp18_cp19_rust_catalog_mysql_policy(
                 query = SQL.format(
                     columns="loop_items.id AS project_id",
                     user_id=int(user_id),
+                    direct_index=" FORCE INDEX (idx_resource_members_entity_lookup)",
                     parent_filter="",
                     candidate_filter="",
-                    project_filter="",
                     workspace_filter="",
                 )
                 result = db.execute(sa.text(query))
@@ -110,9 +110,9 @@ def test_cp02_cp03_cp04_cp05_cp06_cp07_cp13_cp18_cp19_rust_catalog_mysql_policy(
                     point_query = SQL.format(
                         columns="loop_items.id AS project_id",
                         user_id=int(user_id),
-                        parent_filter="",
-                        candidate_filter="",
-                        project_filter=f"AND loop_items.id = '{project_id}'",
+                        direct_index="",
+                        parent_filter=f" AND resource_id = {int(project_id)}",
+                        candidate_filter=f" AND loop_items.id = '{project_id}'",
                         workspace_filter="",
                     )
                     point_rows = db.execute(sa.text(point_query)).all()
@@ -127,9 +127,9 @@ def test_cp02_cp03_cp04_cp05_cp06_cp07_cp13_cp18_cp19_rust_catalog_mysql_policy(
                     bounded_query = SQL.format(
                         columns="loop_items.id AS project_id",
                         user_id=int(user_id),
+                        direct_index="",
                         parent_filter=f" AND resource_id IN ({int(project_id)})",
                         candidate_filter=f" AND loop_items.id IN ('{project_id}')",
-                        project_filter="",
                         workspace_filter="",
                     )
                     bounded_rows = db.execute(sa.text(bounded_query)).all()
