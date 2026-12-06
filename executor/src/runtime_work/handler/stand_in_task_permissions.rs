@@ -489,7 +489,7 @@ impl RuntimeWorkRpcHandler {
         let resource_event_turn = turn.request.extra.contains_key("resource_event_keys");
         let use_saved_stand_in_permissions =
             permission_source != StandInPermissionSource::SourcePolicy && !resource_event_turn;
-        let (saved_permissions, private_chat, private_conversation) = {
+        let (saved_permissions, issue_command_approval, private_chat, private_conversation) = {
             let (saved, private, issue, issue_origin, private_conversation, role_account_changed) =
                 self.store
                     .read_task_with_conversation_bindings(
@@ -591,26 +591,41 @@ impl RuntimeWorkRpcHandler {
                     }
                 }
             }
-            let permissions = if issue {
+            let (permissions, issue_command_approval) = if issue {
                 match issue_origin.filter(|(_, _, bound)| *bound).and_then(
                     |(origin, identity, _)| {
                         self.resolve_bound_issue_permissions(&origin, &identity, saved, issue_grant)
                     },
                 ) {
-                    Some(resolved) => resolved.grant,
-                    None => saved.filter(|permissions| {
-                        matches!(
-                            permissions.permission_mode,
-                            StandInPermissionMode::ReadOnly | StandInPermissionMode::WorkspaceWrite
-                        )
-                    }),
+                    Some(resolved) => (resolved.grant, None),
+                    None => match saved {
+                        Some(permissions)
+                            if permissions.permission_mode == StandInPermissionMode::FullAccess =>
+                        {
+                            (None, permissions.command_approval)
+                        }
+                        _ => (saved, None),
+                    },
                 }
             } else {
-                saved
+                (saved, None)
             };
-            (permissions, private, private_conversation)
+            (
+                permissions,
+                issue_command_approval,
+                private,
+                private_conversation,
+            )
         };
         turn.request.stand_in_task_permissions = saved_permissions;
+        if turn
+            .request
+            .extra
+            .get("origin")
+            .is_some_and(|origin| origin["type"] == "issue_dispatch")
+        {
+            turn.request.stand_in_command_approval = issue_command_approval;
+        }
         turn.request.owner_stand_in_chat = private_chat
             && is_codex_runtime(&turn.runtime)
             && !super::automatic_turns::is_automatic_input(&turn.request)
@@ -2040,6 +2055,47 @@ mod tests {
                 .code,
             "permission_denied"
         );
+    }
+
+    #[test]
+    fn unbound_issue_keeps_saved_manual_review_without_full_access() {
+        use crate::protocol::StandInCommandApproval;
+
+        let root = tempfile::tempdir().unwrap();
+        let mut handler = RuntimeWorkRpcHandler::new("mac", "unused");
+        handler.store = RuntimeWorkStore::new(root.path().join("runtime.json"));
+        let origin = json!({
+            "type":"issue_dispatch","initiatedBy":"stand_in","publicConversation":true,
+            "deviceId":"mac","userId":0,"standInId":"review","projectStore":"local",
+            "cloudProjectId":"p","loopItemId":"issue"
+        });
+        let mut task = RuntimeTaskLink::new_pending("unbound".into(), "".into(), "Issue".into());
+        task.runtime_handle = json!({
+            "origin":origin,
+            "executionRequest":{"user_id":0},
+            "taskPermissions":{"permissionMode":"full-access","commandApproval":"manual"}
+        });
+        handler.store.upsert_task(task.clone());
+        let mut request = ExecutionRequest::default();
+        request.extra.insert("origin".into(), origin);
+        let mut turn = SpawnTurnRequest::new("unbound".into(), "codex".into(), request);
+
+        handler
+            .apply_stand_in_turn_permissions(&mut turn, None)
+            .unwrap();
+        assert_eq!(turn.request.stand_in_task_permissions, None);
+        assert_eq!(
+            turn.request.stand_in_command_approval,
+            Some(StandInCommandApproval::Manual)
+        );
+
+        task.runtime_handle[TASK_PERMISSIONS] = json!({"permissionMode":"full-access"});
+        handler.store.upsert_task(task);
+        handler
+            .apply_stand_in_turn_permissions(&mut turn, None)
+            .unwrap();
+        assert_eq!(turn.request.stand_in_task_permissions, None);
+        assert_eq!(turn.request.stand_in_command_approval, None);
     }
 
     #[tokio::test]

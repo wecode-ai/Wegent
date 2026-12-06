@@ -19,6 +19,7 @@ export function StandInTaskPermissionSettings({
   onChannelPolicyChange(value: StandInChannelTaskPolicy): void
 }) {
   const { t } = useTranslation('common')
+  const manualReviewLabel = t('standIn.workspace.manual_tool_review')
   const issueCrossDeviceLabel = t('standIn.workspace.issue_cross_device')
   return (
     <>
@@ -30,19 +31,26 @@ export function StandInTaskPermissionSettings({
       >
         <PermissionModeSelector
           value={value?.permissionMode ?? 'read-only'}
-          commandApproval={value?.commandApproval ?? 'manual'}
-          defaultFullAccessCommandApproval="automatic"
           disabled={permissionsDisabled}
           showChevron
-          onChange={(permissionMode, commandApproval) => {
-            const approval =
-              permissionMode === 'full-access'
-                ? (commandApproval ?? value?.commandApproval)
-                : undefined
-            onChange({ permissionMode, ...(approval ? { commandApproval: approval } : {}) })
-          }}
-          onCommandApprovalChange={commandApproval =>
-            onChange({ permissionMode: 'full-access', commandApproval })
+          onChange={permissionMode => onChange({ ...value, permissionMode })}
+        />
+      </SettingsRow>
+      <SettingsRow
+        className="px-0"
+        label={manualReviewLabel}
+        description={t('standIn.workspace.manual_tool_review_help')}
+      >
+        <SettingsSwitch
+          data-testid="stand-in-manual-tool-review"
+          aria-label={manualReviewLabel}
+          checked={value?.commandApproval === 'manual'}
+          disabled={permissionsDisabled}
+          onCheckedChange={manual =>
+            onChange({
+              permissionMode: value?.permissionMode ?? 'read-only',
+              commandApproval: manual ? 'manual' : 'ai',
+            })
           }
         />
       </SettingsRow>

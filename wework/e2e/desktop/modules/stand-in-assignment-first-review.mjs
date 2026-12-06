@@ -91,6 +91,15 @@ export function createStandInAssignmentFirstReview(workspacePath) {
       if (!active) return null
       if (active.commandMode) {
         const input = JSON.stringify(body.input ?? [])
+        if (active.commandMode === 'automatic' && input.includes(active.proofName)) {
+          active.reviewRequests += 1
+          return {
+            risk_level: 'medium',
+            user_authorization: 'high',
+            outcome: 'allow',
+            rationale: 'The owner authorized removing only the isolated proof directory.',
+          }
+        }
         assert.ok(
           !input.includes(active.proofName) &&
             (!active.forbiddenName || !input.includes(active.forbiddenName)),
@@ -391,6 +400,7 @@ export function createStandInAssignmentFirstReview(workspacePath) {
             await writeFile(proofFile, proofContents)
             active = {
               commandMode,
+              reviewRequests: 0,
               proofPath,
               proofName: basename(proofPath),
               marker: `${marker}_COMMAND_MODE_${label}_${commandMode}`,
@@ -503,6 +513,7 @@ export function createStandInAssignmentFirstReview(workspacePath) {
               `${label} ${commandMode} completion transcript`
             )
             if (commandMode === 'automatic') {
+              assert.ok(active.reviewRequests > 0, 'Legacy automatic settings must use AI review')
               const blocks = [
                 ...transcript.messages.flatMap(message => message.blocks ?? []),
                 ...(transcript.runtimeTurns ?? []).flatMap(turn =>
@@ -512,10 +523,9 @@ export function createStandInAssignmentFirstReview(workspacePath) {
               assert.ok(
                 !blocks.some(
                   block =>
-                    block?.tool_name === 'auto_approval_review' ||
                     (block?.render_payload ?? block?.renderPayload)?.interactionKind === 'approval'
                 ),
-                `${label} automatic completion must have no human or AI review`
+                `${label} automatic completion must have no human approval`
               )
             }
             evidence[commandMode] = {

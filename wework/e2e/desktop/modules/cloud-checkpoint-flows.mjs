@@ -4,7 +4,10 @@ import { waitForRestoredTranscript } from './transcript-restoration.mjs'
 import { resumeBrowserTaskHistory } from '../scenarios/browser-history-resume-regression.mjs'
 import { waitForCompletedOwnerTaskThread } from './runtime-task-evidence.mjs'
 import { createDesktopScenario as createGoalStateSync } from '../scenarios/goal-state-sync.scenario.mjs'
-import { createGuidanceStory } from '../scenarios/native-guidance.scenario.mjs'
+import {
+  assertLateGuidanceReceipt,
+  createGuidanceStory,
+} from '../scenarios/native-guidance.scenario.mjs'
 import { createDesktopScenario as createArchivedForkCleanup } from '../scenarios/archived-fork-cleanup.scenario.mjs'
 import { createDesktopScenario as createArchivedWorktreeCleanup } from '../scenarios/archived-worktree-cleanup.scenario.mjs'
 import { createGoalResumeRouteStory } from '../scenarios/goal-resume-route.scenario.mjs'
@@ -167,6 +170,7 @@ async function verifyCloudLateGuidance(cloudEnvironment, address) {
     )
     assert.equal(ack.ok, false)
     assert.equal(ack.error?.code, 'no_active_turn')
+    assertLateGuidanceReceipt(ack.error?.details?.guidanceReceipt, address.taskId)
   })
 }
 
@@ -1272,6 +1276,7 @@ async function verifyCloudCheckpoint({
       )
       setPhase('cloud-native-continuation-guidance')
       const guidance = createGuidanceStory({
+        resultDir,
         uiTimeoutMs: DEFAULT_STEP_TIMEOUT_MS,
         cloud: {
           codexHome: cloudEnvironment.remoteCodexHome,

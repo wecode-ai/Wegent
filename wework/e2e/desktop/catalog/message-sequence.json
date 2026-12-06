@@ -35,6 +35,7 @@
     "executor/src/runtime_work/handler/message_sequence_store.rs",
     "wework/src/components/chat/composer/ComposerMessageSequenceEditor.tsx",
     "wework/src/components/chat/composer/useComposerMessageSequence.tsx",
-    "wework/src/api/runtimeMessageSequence.ts"
+    "wework/src/api/runtimeMessageSequence.ts",
+    "wework/src/api/hybrid/hybridServices.ts"
   ]
 }

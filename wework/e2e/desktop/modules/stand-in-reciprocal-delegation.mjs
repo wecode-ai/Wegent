@@ -33,7 +33,7 @@ const steps = [
     result: '桌面复核通过 R-713。',
     permission: { permissionMode: 'workspace-write' },
     profile: ':workspace',
-    reviewer: 'user',
+    reviewer: 'auto_review',
     inside: 'allowed',
     outside: 'denied',
   },
@@ -44,7 +44,7 @@ const steps = [
     result: '桌面只读检查通过 R-713。',
     permission: { permissionMode: 'read-only' },
     profile: 'wework-source-read',
-    reviewer: 'user',
+    reviewer: 'auto_review',
     inside: 'denied',
     outside: 'denied',
   },
@@ -557,7 +557,7 @@ export function createReciprocalDelegation(workerResult, parentResult, root = nu
       assert.equal(worker.taskPermissions.permissionMode, 'full-access')
       if (root) assert.deepEqual(worker.taskPermissions, workerGrant)
       const workerReviewer =
-        worker.taskPermissions.commandApproval === 'ai' ? 'auto_review' : 'user'
+        worker.taskPermissions.commandApproval === 'manual' ? 'user' : 'auto_review'
       const logs = { local: localLogPath, cloud: remoteLogPath }
       await assertAppliedSandbox(
         logs[workerDevice.name],
