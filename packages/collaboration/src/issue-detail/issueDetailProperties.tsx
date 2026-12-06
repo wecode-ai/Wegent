@@ -1,3 +1,4 @@
+import { useMemo } from 'react'
 import { Checkbox } from '../controls/Checkbox'
 import { Button as ControlButton } from '../markdown/Button'
 import { SearchableSelect } from '../controls/SearchableSelect'
@@ -46,7 +47,7 @@ import {
   type IssueAssignmentShortcut,
 } from './issueAssignmentShortcuts'
 
-export function createIssueDetailProperties(model: IssueDetailModel) {
+export function useIssueDetailProperties(model: IssueDetailModel) {
   const {
     props,
     project,
@@ -145,87 +146,143 @@ export function createIssueDetailProperties(model: IssueDetailModel) {
   // activity rail on the right. Edit mode with a project always gets this
   // layout so the task detail shape matches the design even before chat
   // connectivity is available.
-  const assigneeOptions: SearchableSelectOption<IssueAssigneeTarget>[] = [
-    {
-      value: '',
-      label: t('todo.unassigned', '未指派'),
-    },
-    ...(!project
-      ? (item?.resource_participants ?? []).map(resource => ({
-          value: `${resource.kind}:${resource.id}` as IssueAssigneeTarget,
-          label: resource.name,
-          group: t(resource.kind === 'group' ? 'issue_creation.group' : 'todo.agents'),
-        }))
-      : []),
-    ...projectGroups.map(group => ({
-      value: `group:${group.id}` as IssueAssigneeTarget,
-      label: group.name,
-      group: t('issue_creation.group', '协作小组'),
-    })),
-    ...(item?.assignee_group_id &&
-    !projectGroups.some(group => group.id === item.assignee_group_id) &&
-    (project ||
-      !item.resource_participants?.some(
-        resource => resource.kind === 'group' && String(resource.id) === item.assignee_group_id
-      ))
-      ? [
-          {
-            value: `group:${item.assignee_group_id}` as IssueAssigneeTarget,
-            label: item.assignee_group_name || item.assignee_group_id,
-            group: t('issue_creation.group', '协作小组'),
-          },
-        ]
-      : []),
-    ...projectMembers
-      .filter(
-        member =>
-          member.can_be_assignee !== false ||
-          ((project?.task_provider ?? 'local') === 'local' && member.role === 'Viewer')
-      )
-      .map(member => ({
-        value: `user:${member.user_id}` as IssueAssigneeTarget,
-        label: member.user_name,
-        group: t('todo.members', '成员'),
+  const hasProject = Boolean(project)
+  const usesLocalProvider = (project?.task_provider ?? 'local') === 'local'
+  const resourceParticipants = item?.resource_participants
+  const assigneeGroupId = item?.assignee_group_id
+  const assigneeGroupName = item?.assignee_group_name
+  const searchUsers = assigneeSearch.users
+  const projectMemberIds = useMemo(
+    () => new Set(projectMembers.map(member => member.user_id)),
+    [projectMembers]
+  )
+  const assigneeOptions = useMemo<SearchableSelectOption<IssueAssigneeTarget>[]>(() => {
+    const searchUserIds = new Set(searchUsers.map(user => user.id))
+    const agentTeamIds = new Set(projectAgents.map(agent => agent.teamId))
+    return [
+      {
+        value: '',
+        label: t('todo.unassigned', '未指派'),
+      },
+      ...(!hasProject
+        ? (resourceParticipants ?? []).map(resource => ({
+            value: `${resource.kind}:${resource.id}` as IssueAssigneeTarget,
+            label: resource.name,
+            group: t(resource.kind === 'group' ? 'issue_creation.group' : 'todo.agents'),
+          }))
+        : []),
+      ...projectGroups.map(group => ({
+        value: `group:${group.id}` as IssueAssigneeTarget,
+        label: group.name,
+        group: t('issue_creation.group', '协作小组'),
       })),
-    ...outsidePeople
-      .filter(user => !projectMembers.some(member => member.user_id === user.id))
-      .map(user => ({
-        value: `user:${user.id}` as IssueAssigneeTarget,
-        label: user.user_name,
-        group: t('todo.members', '成员'),
-        description: outsideLabel,
-        searchText: assigneeSearch.users.some(result => result.id === user.id)
-          ? assigneeQuery
-          : undefined,
-      })),
-    ...projectAgents.map(agent => ({
-      value: `agent:${agent.id}` as IssueAssigneeTarget,
-      label: agent.name,
-      group: t('todo.agents', '机器人'),
-    })),
-    ...workspaceAgents.map(agent => ({
-      value: `resource:${agent.id}` as IssueAssigneeTarget,
-      label: agent.name,
-      group: t('todo.workspace_agents', '分组智能体'),
-    })),
-    ...wegentTeams
-      .filter(team => projectAgents.some(agent => agent.teamId === team.id))
-      .map(team => ({
-        value: `team:${team.id}` as IssueAssigneeTarget,
-        label: team.displayName || team.name,
-        group: t('todo.agent_teams', 'Wegent 智能体'),
-      })),
-  ]
-  const shortcuts =
-    item && canAssign && !assigneeChanged && !assignmentPending
-      ? issueAssignmentShortcuts(
-          item,
-          assigneeOptions,
-          assigneeName,
-          Boolean(project && (project.task_provider ?? 'local') === 'local'),
-          t
+      ...(assigneeGroupId &&
+      !projectGroups.some(group => group.id === assigneeGroupId) &&
+      (hasProject ||
+        !resourceParticipants?.some(
+          resource => resource.kind === 'group' && String(resource.id) === assigneeGroupId
+        ))
+        ? [
+            {
+              value: `group:${assigneeGroupId}` as IssueAssigneeTarget,
+              label: assigneeGroupName || assigneeGroupId,
+              group: t('issue_creation.group', '协作小组'),
+            },
+          ]
+        : []),
+      ...projectMembers
+        .filter(
+          member =>
+            member.can_be_assignee !== false || (usesLocalProvider && member.role === 'Viewer')
         )
-      : []
+        .map(member => ({
+          value: `user:${member.user_id}` as IssueAssigneeTarget,
+          label: member.user_name,
+          group: t('todo.members', '成员'),
+        })),
+      ...outsidePeople
+        .filter(user => !projectMemberIds.has(user.id))
+        .map(user => ({
+          value: `user:${user.id}` as IssueAssigneeTarget,
+          label: user.user_name,
+          group: t('todo.members', '成员'),
+          description: outsideLabel,
+          searchText: searchUserIds.has(user.id) ? assigneeQuery : undefined,
+        })),
+      ...projectAgents.map(agent => ({
+        value: `agent:${agent.id}` as IssueAssigneeTarget,
+        label: agent.name,
+        group: t('todo.agents', '机器人'),
+      })),
+      ...workspaceAgents.map(agent => ({
+        value: `resource:${agent.id}` as IssueAssigneeTarget,
+        label: agent.name,
+        group: t('todo.workspace_agents', '分组智能体'),
+      })),
+      ...wegentTeams
+        .filter(team => agentTeamIds.has(team.id))
+        .map(team => ({
+          value: `team:${team.id}` as IssueAssigneeTarget,
+          label: team.displayName || team.name,
+          group: t('todo.agent_teams', 'Wegent 智能体'),
+        })),
+    ]
+  }, [
+    assigneeGroupId,
+    assigneeGroupName,
+    assigneeQuery,
+    hasProject,
+    outsideLabel,
+    outsidePeople,
+    projectAgents,
+    projectGroups,
+    projectMemberIds,
+    projectMembers,
+    resourceParticipants,
+    searchUsers,
+    t,
+    usesLocalProvider,
+    wegentTeams,
+    workspaceAgents,
+  ])
+  const shortcuts = useMemo(
+    () =>
+      item && canAssign && !assigneeChanged && !assignmentPending
+        ? issueAssignmentShortcuts(
+            item,
+            assigneeOptions,
+            assigneeName,
+            hasProject && usesLocalProvider,
+            t
+          )
+        : [],
+    [
+      assigneeChanged,
+      assigneeName,
+      assigneeOptions,
+      assignmentPending,
+      canAssign,
+      hasProject,
+      item,
+      t,
+      usesLocalProvider,
+    ]
+  )
+  const groupedAssigneeOptions = useMemo(
+    () => issueAssignmentOptions(shortcuts, assigneeOptions, 'cloud-todo-detail-assignee', t),
+    [assigneeOptions, shortcuts, t]
+  )
+  const commentAssigneeOptions = useMemo(
+    () =>
+      assigneeOptions
+        .filter(option => option.value !== '')
+        .map(option => ({
+          ...option,
+          // Preserve the comment selector's existing human target IDs.
+          value: commentAssigneeValue(option.value),
+        })),
+    [assigneeOptions]
+  )
   const changeAssignee = (target: IssueAssigneeTarget) => {
     if (!outsideTargetUser(target)) {
       changeProperty('assigneeTarget', target)
@@ -298,13 +355,7 @@ export function createIssueDetailProperties(model: IssueDetailModel) {
                         },
                       }
                     : {}),
-                  options: assigneeOptions
-                    .filter(option => option.value !== '')
-                    .map(option => ({
-                      ...option,
-                      // Preserve the comment selector's existing human target IDs.
-                      value: commentAssigneeValue(option.value),
-                    })),
+                  options: commentAssigneeOptions,
                   shortcuts,
                   assignmentBusy,
                   assignmentSuccessRevision,
@@ -483,12 +534,7 @@ export function createIssueDetailProperties(model: IssueDetailModel) {
               </label>
             ) : undefined
           }
-          options={issueAssignmentOptions(
-            shortcuts,
-            assigneeOptions,
-            'cloud-todo-detail-assignee',
-            t
-          )}
+          options={groupedAssigneeOptions}
         />
       </>
     )
@@ -698,7 +744,7 @@ export function createIssueDetailProperties(model: IssueDetailModel) {
   )
   const collaboratorPickerProps = {
     members: availableCollaborators,
-    projectMemberIds: new Set(projectMembers.map(member => member.user_id)),
+    projectMemberIds,
     excludedUserIds: new Set([
       ...collaborators.map(member => member.user_id),
       ...(item && !item.cloud_project_id ? [item.created_by_user_id] : []),
