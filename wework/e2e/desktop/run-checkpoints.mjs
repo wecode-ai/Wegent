@@ -2,7 +2,7 @@ import { spawn } from 'node:child_process'
 import { access, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { homedir, tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 
 import {
   CHECKPOINT_RESOURCES,
@@ -114,7 +114,16 @@ function signalCheckpointProcess(child, signal) {
 }
 
 /** Run one checkpoint with an isolated display and retain fully drained failure evidence. */
-function runTaskFlow(args, env, label) {
+export function runTaskFlow(
+  args,
+  env,
+  label,
+  {
+    commandArgs = null,
+    stopGroup = stopProcessGroup,
+    watchdogBudgets = checkpointWatchdogBudgets,
+  } = {}
+) {
   return new Promise((resolvePromise, reject) => {
     const startedAt = Date.now()
     let lastOutputAt = startedAt
@@ -124,39 +133,90 @@ function runTaskFlow(args, env, label) {
     let stdoutProgressTail = ''
     let stderrProgressTail = ''
     const isolateDisplay = process.platform === 'linux' && env.WEWORK_E2E_ISOLATED_XVFB === 'true'
-    const command = isolateDisplay ? 'sh' : process.execPath
-    const commandArgs = isolateDisplay
-      ? [
-          isolatedXvfbPath,
-          'dbus-run-session',
-          '--',
-          'sh',
-          keyringPath,
-          'sh',
-          openboxPath,
-          process.execPath,
-          taskFlowPath,
-          ...args,
-        ]
-      : [taskFlowPath, ...args]
-    const child = spawn(command, commandArgs, {
-      env: isolateDisplay
-        ? { ...env, WEWORK_E2E_XVFB_SERVER_NUM: String(allocateXvfbDisplay()) }
-        : env,
+    const childCommand = isolateDisplay ? 'sh' : process.execPath
+    const childCommandArgs = commandArgs ?? [
+      ...(isolateDisplay
+        ? [
+            isolatedXvfbPath,
+            'dbus-run-session',
+            '--',
+            'sh',
+            keyringPath,
+            'sh',
+            openboxPath,
+            process.execPath,
+          ]
+        : []),
+      taskFlowPath,
+      ...args,
+    ]
+    const childEnvironment = isolateDisplay
+      ? { ...env, WEWORK_E2E_XVFB_SERVER_NUM: String(allocateXvfbDisplay()) }
+      : env
+    const child = spawn(childCommand, childCommandArgs, {
+      env: childEnvironment,
       stdio: ['ignore', 'pipe', 'pipe'],
       detached: process.platform !== 'win32',
     })
 
+    let watchdogReason = null
+    let cleanupPromise = null
+    const startCleanup = () => {
+      cleanupPromise ??= stopGroup(child).catch(error => error)
+      return cleanupPromise
+    }
+    let finished = false
+    const finish = async ({ code = 1, signal = null } = {}) => {
+      if (finished) return
+      finished = true
+      clearInterval(heartbeat)
+      process.off('SIGINT', interrupt)
+      process.off('SIGTERM', interrupt)
+      watchdog.stop()
+      const cleanup = await startCleanup()
+      let cleanupError = null
+      if (cleanup instanceof Error) {
+        cleanupError = cleanup
+        console.error(
+          `[desktop-e2e] ${label} process group cleanup failed: ${cleanup.stack ?? cleanup}`
+        )
+      }
+      let result = {
+        code,
+        durationMs: Date.now() - startedAt,
+        resultDir,
+        signal,
+        stderrTail,
+        ...(watchdogReason
+          ? { watchdogError: `checkpoint watchdog expired: ${JSON.stringify(watchdogReason)}` }
+          : {}),
+      }
+      if (watchdogReason || cleanupError) {
+        result = {
+          ...result,
+          code: 1,
+          ...(cleanupError
+            ? { cleanupError: `process group cleanup failed: ${cleanupError.message}` }
+            : {}),
+        }
+      }
+      try {
+        resolvePromise(await rejectRecordedCheckpointFailure(result))
+      } catch (error) {
+        reject(error)
+      }
+    }
     const watchdog = createCheckpointWatchdog({
       label,
       startedAt,
-      totalTimeoutMs: checkpointWatchdogBudgets.totalTimeoutMs,
-      outputSilenceTimeoutMs: checkpointWatchdogBudgets.outputSilenceTimeoutMs,
+      totalTimeoutMs: watchdogBudgets.totalTimeoutMs,
+      outputSilenceTimeoutMs: watchdogBudgets.outputSilenceTimeoutMs,
       onExpired: reason => {
+        watchdogReason = reason
         console.error(
           `[desktop-e2e] ${label} watchdog expired: ${JSON.stringify(reason)}; terminating its process group`
         )
-        signalCheckpointProcess(child, 'SIGTERM')
+        startCleanup().then(() => finish())
       },
     })
     const forward = (chunk, destination, streamName) => {
@@ -209,25 +269,7 @@ function runTaskFlow(args, env, label) {
     })
     // Drain startup stderr before capturing failure details; exit can precede it.
     child.once('close', (code, signal) => {
-      clearInterval(heartbeat)
-      process.off('SIGINT', interrupt)
-      process.off('SIGTERM', interrupt)
-      watchdog.stop()
-      stopProcessGroup(child)
-        .catch(error => {
-          console.error(
-            `[desktop-e2e] ${label} process group cleanup failed: ${error.stack ?? error}`
-          )
-        })
-        .finally(() => {
-          rejectRecordedCheckpointFailure({
-            code: code ?? 1,
-            durationMs: Date.now() - startedAt,
-            resultDir,
-            signal,
-            stderrTail,
-          }).then(resolvePromise, reject)
-        })
+      finish({ code: code ?? 1, signal })
     })
   })
 }
@@ -582,15 +624,19 @@ async function runAllCheckpoints() {
   await runCheckpoints(DEFAULT_DESKTOP_CHECKPOINTS)
 }
 
-requirePrebuiltUpgradePair(
-  requestedParallelCheckpoints(requestedArgs) ?? requestedCheckpointRange(requestedArgs) ?? [],
-  process.env
-)
-const previousResults = await compactInactiveDesktopE2EResults(
-  resolveDesktopE2EResultRoot(weworkDir)
-)
-if (previousResults.compacted > 0) {
-  console.log(`[desktop-e2e] compacted ${previousResults.compacted} previous result directories`)
+const isMainModule =
+  process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href
+if (isMainModule) {
+  requirePrebuiltUpgradePair(
+    requestedParallelCheckpoints(requestedArgs) ?? requestedCheckpointRange(requestedArgs) ?? [],
+    process.env
+  )
+  const previousResults = await compactInactiveDesktopE2EResults(
+    resolveDesktopE2EResultRoot(weworkDir)
+  )
+  if (previousResults.compacted > 0) {
+    console.log(`[desktop-e2e] compacted ${previousResults.compacted} previous result directories`)
+  }
 }
 
 function collectModelReportRows(report) {
@@ -609,7 +655,7 @@ function cacheHitPercent(inputTokens, cachedInputTokens) {
   return inputTokens > 0 ? Number(((100 * cachedInputTokens) / inputTokens).toFixed(2)) : null
 }
 
-if (realModels.length) {
+if (isMainModule && realModels.length) {
   const resultRoot = await mkdtemp(join(tmpdir(), 'wework-model-compatibility-'))
   const report = new Map()
   const checkReport = []
@@ -704,8 +750,8 @@ if (realModels.length) {
     if ([...report.values()].some(entry => entry.status !== 'passed')) process.exitCode = 1
     await rm(resultRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
   }
-} else if (requestedArgs.length > 0) {
+} else if (isMainModule && requestedArgs.length > 0) {
   await runRequestedArgs()
-} else {
+} else if (isMainModule) {
   await runAllCheckpoints()
 }
