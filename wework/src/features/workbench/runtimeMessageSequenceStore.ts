@@ -6,7 +6,6 @@ import type {
 } from '@/api/runtimeMessageSequence'
 import type { RuntimeTaskAddress } from '@/types/api'
 import { notifyRuntimeConversation, runtimeConversationKey } from './runtimeConversationCacheStore'
-import { useStableEvent } from './useStableEvent'
 
 type Control = (input: RuntimeMessageSequenceRequest) => Promise<RuntimeMessageSequenceResult>
 type Load = () => Promise<RuntimeMessageSequenceResult | undefined>
@@ -18,8 +17,26 @@ export function hasPendingRuntimeMessageSequence(address: RuntimeTaskAddress): b
   return Boolean(sequences.get(runtimeConversationKey(address))?.stepIds.size)
 }
 
-export function hasStoredRuntimeSequenceMessage(address: RuntimeTaskAddress, id: string): boolean {
-  return sequences.get(runtimeConversationKey(address))?.stepIds.has(id) ?? false
+export function hasObservedRuntimeSequenceTransfer(
+  address: RuntimeTaskAddress,
+  id: string,
+  revision?: number
+): boolean {
+  const sequence = sequences.get(runtimeConversationKey(address))
+  if (!sequence?.snapshot) return false
+  return revision === undefined ? sequence.stepIds.has(id) : sequence.snapshot.revision >= revision
+}
+
+export function retainRuntimeMessageSequence(address: RuntimeTaskAddress) {
+  return sequences.get(runtimeConversationKey(address))?.retain()
+}
+
+export function confirmRuntimeSequenceTransfer(address: RuntimeTaskAddress, revision?: number) {
+  sequences.get(runtimeConversationKey(address))?.confirmTransfer(revision)
+}
+
+export function refreshPendingRuntimeSequenceTransfers(address: RuntimeTaskAddress) {
+  sequences.get(runtimeConversationKey(address))?.refreshTransfers()
 }
 
 export function notifyRuntimeMessageSequenceChanged({
@@ -44,19 +61,32 @@ function createSequence(scope: string) {
   let dirty = false
   let deliveredAttempt: string | undefined
   const listeners = new Map<Listener, Load>()
+  let retained = 0
+  let pendingTransferRevision = 0
+  let transferArrivedDuringRefresh = false
+  let lastLoad: Load | undefined
+
+  function active() {
+    return listeners.size > 0 || retained > 0
+  }
+
+  function disposeIfUnused() {
+    if (!active()) sequences.delete(scope)
+  }
 
   function publish(next: RuntimeMessageSequenceSnapshot) {
     const previous = snapshot
     snapshot = next
+    if (next.revision >= pendingTransferRevision) pendingTransferRevision = 0
     if (previous?.revision !== next.revision) {
       stepIds = new Set(next.steps.map(step => step.id))
-      if (stepIds.size || previous?.steps.length) notifyRuntimeConversation(scope)
+      if (stepIds.size || previous?.steps.length || retained) notifyRuntimeConversation(scope)
     }
     listeners.forEach((_load, listener) => listener())
   }
 
   function refresh() {
-    const load = listeners.values().next().value
+    const load = listeners.values().next().value ?? (retained ? lastLoad : undefined)
     if (!load) return
     if (refreshing) {
       dirty = true
@@ -66,7 +96,7 @@ function createSequence(scope: string) {
     void load()
       .then(next => {
         if (
-          !listeners.size ||
+          !active() ||
           !next ||
           !('steps' in next) ||
           (snapshot && snapshot.revision > next.revision)
@@ -86,7 +116,9 @@ function createSequence(scope: string) {
       })
       .finally(() => {
         refreshing = false
-        if (!dirty) return
+        const retryTransfer = transferArrivedDuringRefresh && pendingTransferRevision > 0
+        transferArrivedDuringRefresh = false
+        if (!dirty && !retryTransfer) return
         dirty = false
         refresh()
       })
@@ -101,17 +133,35 @@ function createSequence(scope: string) {
     },
     markDelivered(attempt: string) {
       deliveredAttempt = attempt
-      if (snapshot?.headAttempt === attempt && !snapshot.headDelivered) {
+      if (snapshot?.headAttempt !== attempt) {
+        refresh()
+      } else if (!snapshot.headDelivered) {
         publish({ ...snapshot, headDelivered: true })
       }
     },
+    retain() {
+      retained += 1
+      return () => {
+        retained -= 1
+        disposeIfUnused()
+      }
+    },
+    confirmTransfer(revision?: number) {
+      pendingTransferRevision = Math.max(pendingTransferRevision, revision ?? 0)
+      if (refreshing) transferArrivedDuringRefresh = true
+      else refresh()
+    },
+    refreshTransfers() {
+      if (pendingTransferRevision > 0) refresh()
+    },
     refresh,
     subscribe(listener: Listener, load: Load) {
+      lastLoad = load
       listeners.set(listener, load)
       if (listeners.size === 1) refresh()
       return () => {
         listeners.delete(listener)
-        if (!listeners.size) sequences.delete(scope)
+        disposeIfUnused()
       }
     },
   }
@@ -122,8 +172,12 @@ export function useRuntimeMessageSequence(
   address?: RuntimeTaskAddress | null
 ) {
   const scope = address && control ? runtimeConversationKey(address) : null
-  const load = useStableEvent(async () =>
-    address ? control?.({ action: 'get', address }) : undefined
+  const deviceId = address?.deviceId
+  const taskId = address?.taskId
+  const load = useCallback(
+    async () =>
+      deviceId && taskId ? control?.({ action: 'get', address: { deviceId, taskId } }) : undefined,
+    [control, deviceId, taskId]
   )
   const subscribe = useCallback(
     (listener: Listener) => {

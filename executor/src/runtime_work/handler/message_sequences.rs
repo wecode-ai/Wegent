@@ -439,23 +439,24 @@ impl RuntimeWorkRpcHandler {
         .await
         .map_err(queue_error)?
         .map_err(queue_error)?;
-        match result {
+        let revision = match result {
             storage::AppendResult::NoPending => return Ok(None),
-            storage::AppendResult::Stored { .. } => {
+            storage::AppendResult::Stored { revision } => {
                 self.register_message_sequence(&task, true, true);
                 self.publish_message_sequence_change(&task);
                 self.wake_message_sequence(&task);
+                revision
             }
-            storage::AppendResult::Duplicate { .. } => {}
+            storage::AppendResult::Duplicate { revision } => revision,
             _ => {
                 return Err(AppIpcError::new(
                     "message_sequence_conflict",
                     "The follow-up could not be added to this session's queue",
                 ))
             }
-        }
+        };
         Ok(Some(
-            json!({"accepted":true,"taskId":task,"status":"queued","sequenceQueued":true}),
+            json!({"accepted":true,"taskId":task,"status":"queued","sequenceQueued":true,"sequenceRevision":revision}),
         ))
     }
 

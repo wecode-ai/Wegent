@@ -449,6 +449,9 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
     error?: string
   } | null>(null)
   const activeQueuedEdit = queuedEdit?.scope === messageSequenceTarget?.scope ? queuedEdit : null
+  const changeComposerValue = activeQueuedEdit
+    ? (value: string) => setQueuedEdit(edit => (edit && !edit.saving ? { ...edit, value } : edit))
+    : onChange
   const [pendingModelSelection, setPendingModelSelection] = useState<PendingModelSelection | null>(
     null
   )
@@ -473,9 +476,10 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
   // Apply through the live composer handle so BufferedChatInput's debounced parent
   // onChange path cannot leave ProseMirror on the pre-apply draft for ~300ms.
   const applyRefinedPrompt = (prompt: string) => {
+    if (activeQueuedEdit?.saving) return
     const next = buildRefinedPluginPrompt(composerRef.current?.getValue() ?? value, prompt)
     composerRef.current?.setValue(next)
-    onChange(next)
+    changeComposerValue(next)
   }
 
   const handleEditQueuedMessage = (id: string) => {
@@ -586,11 +590,12 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
       ? currentRuntimeProject?.aiSettings?.quickPhrases
       : undefined)
   const applyTrialTemplate = (template: PluginPathComponent) => {
+    if (activeQueuedEdit?.saving) return
     const editor = composerRef.current
     if (!editor) return
     const next = buildTrialTemplatePrompt(editor.getValue(), template, controls.trialPluginName)
     editor.setValue(next)
-    onChange(next)
+    changeComposerValue(next)
     editor.focus()
   }
   const mentionWork = conversationMentionSource
@@ -724,14 +729,12 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
   const composerProps = {
     presentation,
     value: activeQueuedEdit?.value ?? value,
-    onChange: activeQueuedEdit
-      ? (value: string) => setQueuedEdit(edit => (edit && !edit.saving ? { ...edit, value } : edit))
-      : onChange,
+    onChange: changeComposerValue,
     onBlur: activeQueuedEdit ? undefined : onBlur,
     onCompositionStart: activeQueuedEdit ? undefined : onCompositionStart,
     onCompositionEnd: activeQueuedEdit ? undefined : onCompositionEnd,
     onSubmit: handleSubmit,
-    disabled,
+    disabled: disabled || Boolean(activeQueuedEdit?.saving),
     submitDisabled: activeQueuedEdit
       ? Boolean(activeQueuedEdit.saving || !activeQueuedEdit.value.trim())
       : messageSequence?.draftOpen || (submitDisabled && !messageSequence?.pending),
