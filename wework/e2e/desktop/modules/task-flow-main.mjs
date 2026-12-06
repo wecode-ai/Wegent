@@ -1390,6 +1390,7 @@ async function main() {
         modelCatalogOverrides: desktopScenario?.cloudModelCatalogOverrides ?? [],
         remoteExecutorType: desktopScenario?.remoteExecutorType,
         scenarioConfigToml: [
+          desktopScenario?.cloudCodexConfigToml ?? '',
           permissionModes
             ? mcpElicitationConfigToml(join(resultDir, 'mcp-elicitation-result.jsonl'))
             : '',
