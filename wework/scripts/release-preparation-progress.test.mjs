@@ -1,6 +1,9 @@
 // @vitest-environment node
 
 import assert from 'node:assert/strict'
+import { rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { test } from 'vitest'
 import {
   releasePreparationProgress,
@@ -147,6 +150,23 @@ test.each(['journal', 'stdout'])(
     assert.equal(stopped, false)
   }
 )
+
+test('reports each preparation phase transition once', async () => {
+  const phase = event('profile-copy')
+  const phases = []
+  const phaseLogFile = join(tmpdir(), `release-progress-${process.pid}.log`)
+  await writeFile(phaseLogFile, `${phase}\n`)
+  const result = await prepareReleaseProcess(process.execPath, ['-e', 'process.exit(0)'], {
+    progress: { logPath: phaseLogFile },
+    releaseId: 'source-preparation',
+    version: 'source',
+    stop: async () => assert.fail('A successful preparation must not be stopped'),
+    onProgress: ({ phase }) => phases.push(phase),
+  })
+  assert.deepEqual(phases, ['profile-copy'])
+  await rm(phaseLogFile)
+  assert.equal(result.stdout, '')
+})
 
 test('keeps the last phase bounded until the process actually exits', async () => {
   let reject
