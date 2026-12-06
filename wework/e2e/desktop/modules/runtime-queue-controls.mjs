@@ -132,6 +132,15 @@ export async function verifyCapacityBlockedQueueActions({
   }
   await enqueue(cancelPrompt)
   await beforeCancel?.()
+  const queuedFollowUpMessages = await control.command(
+    'getText',
+    `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="message-user"]`
+  )
+  assert.equal(
+    queuedFollowUpMessages.includes(cancelPrompt),
+    false,
+    'The queued follow-up was rendered as an already-sent conversation message'
+  )
   await control.command(queueAction, '[data-testid^="queue-cancel-button-"]')
   await verifyCancelled(queue)
   await enqueue(forcePrompt)

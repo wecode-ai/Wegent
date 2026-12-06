@@ -461,15 +461,6 @@ export function createDesktopScenario({
         async beforeCancel() {
           await prepareScreenshot(control)
           await captureScreenshot(control, 'runtime-queue-follow-up-01-queued.png', 'body')
-          const queuedFollowUpMessages = await control.command(
-            'getText',
-            `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="message-user"]`
-          )
-          assert.equal(
-            queuedFollowUpMessages.includes(PROMPTS.followUpCancel),
-            false,
-            'The queued follow-up was rendered as an already-sent conversation message'
-          )
         },
         async verifyCancelled() {
           await waitForSnapshot(
