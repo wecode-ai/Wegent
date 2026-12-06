@@ -77,10 +77,17 @@ export class ProcessExplorerService implements ProcessExplorerClient {
     const complete = options.waitForSystemProcesses !== false
     const fresh = options.fresh === true
     if (fresh) {
+      // The process table supplies ancestry. Read it after sampling Electron so
+      // a newly launched helper cannot enter from a newer metrics sample alone.
+      const metrics = this.options.metrics()
       const system = complete
         ? await this.readFreshSystemTable(this.options.systemTable ?? null)
         : null
-      return this.collectNow(this.currentTime(), system, true)
+      return this.collectNow(
+        this.currentTime(),
+        system,
+        this.reconcileFreshMetrics(metrics, system)
+      )
     }
     if (
       this.cached &&
@@ -92,6 +99,27 @@ export class ProcessExplorerService implements ProcessExplorerClient {
     const refresh = this.refreshSystemTable(this.options.systemTable ?? null)
     if (complete) await refresh
     return this.collect(this.currentTime(), this.systemTableResult)
+  }
+
+  private reconcileFreshMetrics(
+    metrics: readonly ElectronProcessMetric[],
+    system: SystemProcessTableResult | null
+  ): readonly ElectronProcessMetric[] {
+    if (!system || system.degraded.length > 0) return metrics
+    const systemPids = new Set(system.processes.map(row => row.pid))
+    const hasAncestrySample = (metric: ElectronProcessMetric) =>
+      metric.pid === this.options.applicationPid || systemPids.has(metric.pid)
+    if (metrics.every(hasAncestrySample)) return metrics
+
+    // A helper may have exited during enumeration. Keep any still reported
+    // identity so callers can reject incomplete ancestry instead of assuming it.
+    const liveCreationTimes = new Map(
+      this.options.metrics().map(metric => [metric.pid, metric.creationTime])
+    )
+    return metrics.filter(
+      metric =>
+        hasAncestrySample(metric) || liveCreationTimes.get(metric.pid) === metric.creationTime
+    )
   }
 
   private async collect(
@@ -112,7 +140,7 @@ export class ProcessExplorerService implements ProcessExplorerClient {
   private async collectNow(
     now: number,
     system: SystemProcessTableResult | null,
-    fresh = false
+    freshMetrics?: readonly ElectronProcessMetric[]
   ): Promise<ProcessSnapshot> {
     // Captured before the first await: a slower collection that resumes after a
     // newer one must not write exit state from its older table.
@@ -121,8 +149,8 @@ export class ProcessExplorerService implements ProcessExplorerClient {
     const systemTable = this.options.systemTable ?? null
     const minimumInterval = this.options.minimumSampleIntervalMs ?? 1000
     let metrics: readonly ElectronProcessMetric[]
-    if (fresh) {
-      metrics = this.options.metrics()
+    if (freshMetrics) {
+      metrics = freshMetrics
     } else {
       if (!this.cachedMetrics || now - this.lastMetricsAt >= minimumInterval) {
         this.cachedMetrics = this.options.metrics()
@@ -178,7 +206,7 @@ export class ProcessExplorerService implements ProcessExplorerClient {
     }
     snapshot.collectingSystemProcesses = Boolean(systemTable && !system)
     // A slower preview must not replace a completed table's cached snapshot.
-    if (!fresh && system === this.systemTableResult) {
+    if (!freshMetrics && system === this.systemTableResult) {
       this.cached = snapshot
       this.lastCollectedAt = now
     }

@@ -1787,7 +1787,11 @@ async function main() {
       )
       const readyCountBeforeRestart = control.readyCount
       const forceSnapshot = options?.forceStop
-        ? JSON.parse(await control.command('getOwnedProcessSnapshot', 'body'))
+        ? JSON.parse(
+            await control.command('getOwnedProcessSnapshot', 'body', {
+              value: JSON.stringify({ fresh: true }),
+            })
+          )
         : null
       if (forceSnapshot) {
         await writeFile(
