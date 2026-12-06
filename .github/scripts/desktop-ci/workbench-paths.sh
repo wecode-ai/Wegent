@@ -144,6 +144,7 @@ classify_workbench_path() {
       return
       ;;
     wework/e2e/desktop/modules/real-object-storage.mjs)
+      select_target "core:transcript-sync"
       select_target "core:collaboration-issue-mcp-comments"
       select_target "cloud:plugin-write-coordination"
       select_target "cloud:plugin-runtime-route-refresh"

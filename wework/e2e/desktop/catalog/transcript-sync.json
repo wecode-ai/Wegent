@@ -1,5 +1,20 @@
 {
-  "resourceBudget": "local",
+  "resourceBudget": {
+    "mode": "observe",
+    "mysqlStatements": {
+      "expected": 1800,
+      "max": 2700
+    },
+    "mysqlRowsExamined": {
+      "expected": 600,
+      "max": 900
+    },
+    "redisCommands": {
+      "expected": 18000,
+      "max": 27000
+    },
+    "reason": "Estimated for two isolated desktop profiles with real Backend and object storage, including the shared background load. Calibrate with the first CI measurement."
+  },
   "order": 152000,
   "scenario": "./scenarios/transcript-sync.scenario.mjs",
   "scenarioOnly": true,
