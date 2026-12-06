@@ -375,6 +375,7 @@ class RealCloudEnvironment {
     backendEnv = {},
     claudeBinary,
     codexBinary,
+    executorTraceEnvironment = {},
     initialExecutorLatestVersion,
     managedCloudIdentity = false,
     modelServerUrl,
@@ -386,6 +387,7 @@ class RealCloudEnvironment {
     this.scenarioBackendEnv = backendEnv
     this.claudeBinary = claudeBinary
     this.codexBinary = codexBinary
+    this.executorTraceEnvironment = executorTraceEnvironment
     this.initialExecutorLatestVersion = initialExecutorLatestVersion
     this.managedCloudIdentity = managedCloudIdentity
     this.cloudLifecycle = SELECTED_DESKTOP_SEGMENT === 'cloud-device-lifecycle'
@@ -951,6 +953,7 @@ class RealCloudEnvironment {
   }) {
     const environment = {
       ...process.env,
+      ...this.executorTraceEnvironment,
       ...(this.claudeBinary ? { CLAUDE_BINARY_PATH: this.claudeBinary } : {}),
       CODEX_BIN: this.codexBinary,
       CODEX_HOME: codexHome,

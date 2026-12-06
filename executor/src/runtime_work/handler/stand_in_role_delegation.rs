@@ -787,9 +787,10 @@ impl RuntimeWorkRpcHandler {
         }
         if let Some(task_id) = args.get("taskId") {
             intent["taskId"] = task_id.clone();
-            return self
-                .continue_role_task(&store, &actor, &mut role, intent, caller_command, None)
-                .await;
+            return super::dispatch::boxed_rpc(|| {
+                self.continue_role_task(&store, &actor, &mut role, intent, caller_command, None)
+            })
+            .await;
         }
         let id = role_task_id(root, &identity.task_id, request);
         let target = role["executionDeviceId"].as_str().ok_or_else(denied)?;
@@ -867,8 +868,8 @@ impl RuntimeWorkRpcHandler {
             evidence: &Value::Null,
         }
         .prepare(intent, &mut role);
-        let result = prepared
-            .start(
+        let result = super::dispatch::boxed_rpc(|| {
+            prepared.start(
                 self,
                 &id,
                 &role,
@@ -882,7 +883,8 @@ impl RuntimeWorkRpcHandler {
                     guard: &mut guard,
                 },
             )
-            .await;
+        })
+        .await;
         let outcome = match &result {
             Ok(result) if result["accepted"] == true => Ok(()),
             Ok(result) => Err(result["code"].as_str().unwrap_or("dispatch_rejected")),

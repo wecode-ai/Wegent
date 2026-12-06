@@ -405,8 +405,26 @@ mod tests {
         handler: &RuntimeWorkRpcHandler,
         parent: &StandInMcpIdentity,
         source: &Value,
+        execution_device: Option<&str>,
     ) -> StandInMcpIdentity {
-        let result=handler.stand_in_task_operation_from_command(parent.clone(),"create_task",json!({"requestId":"read-selected","title":"Read selected evidence","message":"Read only selected evidence","readSources":[source_ref(source).unwrap()]}), Some("owner-read-request")).await.unwrap();
+        let mut args = json!({
+            "requestId":"read-selected",
+            "title":"Read selected evidence",
+            "message":"Read only selected evidence",
+            "readSources":[source_ref(source).unwrap()],
+        });
+        if let Some(device) = execution_device {
+            args["execution"] = json!({"deviceId":device});
+        }
+        let result = handler
+            .stand_in_task_operation_from_command(
+                parent.clone(),
+                "create_task",
+                args,
+                Some("owner-read-request"),
+            )
+            .await
+            .unwrap();
         let id = result["taskId"].as_str().unwrap();
         assert_eq!(result["accepted"], true);
         let request: ExecutionRequest = serde_json::from_value(
@@ -468,7 +486,7 @@ mod tests {
             .build()
             .unwrap()
             .block_on(async {
-                let child = create(&handler, &parent, &source).await;
+                let child = create(&handler, &parent, &source, Some(&handler.device_id)).await;
                 complete_first_attempt(&handler, &child).await;
                 handler
                     .store
@@ -591,7 +609,7 @@ mod tests {
             .capture_delegated_read_sources(&parent, &json!({}))
             .unwrap()
             .is_empty());
-        let child = create(&handler, &parent, &source).await;
+        let child = create(&handler, &parent, &source, None).await;
         let refs = handler
             .stand_in_task_operation(child.clone(), "delegated_read_sources", json!({}))
             .await
@@ -645,12 +663,18 @@ mod tests {
                 .await.unwrap_err().code,
             "delegated_read_scope_immutable"
         );
-        // The fixture never runs Codex. Settle attempt zero and acknowledge
-        // its result before asking the real scheduler to admit the followup.
+        // The fixture never runs Codex. Settle the first turn before asking the
+        // real scheduler to admit the followup.
         complete_first_attempt(&handler, &child).await;
+        let followup = json!({"taskId":child.task_id,"requestId":"same-scope","message":"Continue the same scope"});
+        assert_eq!(
+            handler.stand_in_task_operation(parent.clone(), "continue_task", followup.clone())
+                .await.unwrap_err().code,
+            "permission_denied"
+        );
         let continued = handler.stand_in_task_operation_from_command(
             parent, "continue_task",
-            json!({"taskId":child.task_id,"requestId":"same-scope","message":"Continue the same scope"}),
+            followup,
             caller,
         ).await.unwrap();
         assert_eq!(continued["accepted"], true);
@@ -691,7 +715,7 @@ mod tests {
             .build()
             .unwrap()
             .block_on(async {
-                let child = create(&handler, &parent, &source).await;
+                let child = create(&handler, &parent, &source, None).await;
                 let original = handler.local_task_link(&child.task_id).unwrap();
                 for (field, value) in [
                     ("userId", json!(8)),

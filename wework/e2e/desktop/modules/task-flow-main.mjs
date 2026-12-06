@@ -1347,6 +1347,15 @@ async function main() {
     const codexVersion = commandOutput(codexBinary, ['--version'])
     assert.ok(codexVersion.length > 0, 'Real Codex did not return a version')
     console.log(`Using real Codex: ${codexVersion}`)
+    const executorTraceEnvironment =
+      process.platform === 'linux' &&
+      ['collaboration-remote-agent-dispatch', 'stand-in-cloud'].includes(SELECTED_DESKTOP_SEGMENT)
+        ? {
+            WEWORK_PROCESS_TRACE: '1',
+            // Enable only the process events carrying the actual sandbox type.
+            RUST_LOG: `${process.env.RUST_LOG || 'error'},codex_otel.log_only[{sandbox.type}]=info`,
+          }
+        : {}
     let executorBinary
     const scenarioRequiresCloudEnvironment = desktopScenario?.requiresCloudEnvironment === true
     const assistantCheckpoint =
@@ -1366,6 +1375,7 @@ async function main() {
         backendEnv: desktopScenario?.backendEnv,
         claudeBinary: desktopScenario?.claudeBinary,
         codexBinary,
+        executorTraceEnvironment,
         initialExecutorLatestVersion:
           SELECTED_DESKTOP_SEGMENT === 'cloud-device-lifecycle'
             ? CLOUD_DEVICE_LIFECYCLE_LATEST_VERSION
@@ -1521,6 +1531,7 @@ async function main() {
     }
     const appEnvironment = {
       ...process.env,
+      ...executorTraceEnvironment,
       WEWORK_E2E_REAL_MODEL_PROFILE: realModel
         ? process.env.WEWORK_E2E_REAL_MODEL_PROFILE
         : undefined,

@@ -374,6 +374,14 @@ impl RuntimeWorkRpcHandler {
         }
         self.validate_primary_task_followup(identity.user, &link)
             .await?;
+        let saved_delegation = &link.runtime_handle["executionRequest"]["standInDelegation"];
+        if saved_delegation["readSources"]
+            .as_array()
+            .is_some_and(|sources| !sources.is_empty())
+            && !self.role_owner_request_is_current(&actor, caller_command)
+        {
+            return Err(super::stand_in_role_delegation::denied());
+        }
         self.validate_continued_read_sources(&identity, &link, &args)?;
         let message = required(&args, "message")?;
         let client = format!(
@@ -387,12 +395,15 @@ impl RuntimeWorkRpcHandler {
         {
             return Ok(json!({"success":true,"taskId":id,"alreadyAccepted":true}));
         }
-        let saved_delegation = &link.runtime_handle["executionRequest"]["standInDelegation"];
         let delegation = if saved_delegation["sourceMessageId"].is_string() {
             self.source_task_parent(&link)?;
             saved_delegation.clone()
         } else {
-            json!({"sourceTaskId":identity.task_id,"userId":identity.user})
+            let mut delegation = json!({"sourceTaskId":identity.task_id,"userId":identity.user});
+            if let Some(sources) = saved_delegation.get("readSources") {
+                delegation["readSources"] = sources.clone();
+            }
+            delegation
         };
         let request = resume_saved_stand_in_request(&link, &json!(message), delegation)?;
         use sha2::{Digest, Sha256};
