@@ -151,7 +151,7 @@ describe('messagePresentation', () => {
     expect(shouldCollapseCompletedProcessing(active, '还有工具执行中。', rows, 'completed')).toBe(
       false
     )
-    expect(processingDurationLabel(blocks, 1_000, 12_000)).toBe('已处理 11 秒')
+    expect(processingDurationLabel(blocks, 1_000, 12_000)).toBe('用时 11秒')
   })
 
   it('matches Wework processing segments and aggregate tool stats', () => {

@@ -12,7 +12,9 @@ vi.mock('@expo/vector-icons/Ionicons', () => ({ default: 'Icon' }))
 vi.mock('react-native', () => ({
   ActivityIndicator: 'ActivityIndicator',
   Image: 'Image',
+  Platform: { OS: 'ios' },
   Pressable: 'Pressable',
+  ScrollView: 'ScrollView',
   View: 'View',
   StyleSheet: { create: (styles: unknown) => styles },
 }))
@@ -75,7 +77,12 @@ describe('ProcessingTimeline file preview entry points', () => {
         target: available ? { deviceId: 'device', path: '/work' } : null,
         openWorkspaceFile,
       })
-      await act(() => button('processing-segment-toggle').props.onPress())
+      const group = renderer.root.findAll(
+        node =>
+          node.type === ('Pressable' as never) &&
+          node.props.testID?.startsWith('tool-group-toggle-')
+      )[0]!
+      await act(() => group.props.onPress())
       const path = button('tool-file-preview-read-src/main.ts')
       expect(path.props.disabled).toBe(!available)
       if (available) await act(() => path.props.onPress())
@@ -128,7 +135,6 @@ describe('ProcessingTimeline file preview entry points', () => {
         ],
         { target: { deviceId: 'device', path: '/work' }, openChanges, openWorkspaceFile }
       )
-      await act(() => button('processing-segment-toggle').props.onPress())
       await act(() => button('file-changes-activity-toggle-changes').props.onPress())
       await act(() => button('process-file-preview-changes-a.ts').props.onPress())
       if (sourceAvailable) {
@@ -278,6 +284,30 @@ describe('ProcessingTimeline streaming ownership', () => {
     expect(nodes('processing-timeline-message')).toHaveLength(1)
   })
 
+  it('renders the PC transcript order including tools between two prose items', async () => {
+    const command = tool('command', 'done')
+    await update({
+      ...message([command], '检查进度。\n\n完成。'),
+      status: 'completed',
+      durationMs: 450_000,
+      runtimeDisplayItems: [
+        { id: 'progress', type: 'assistant_text', content: '检查进度。' },
+        { id: 'command', type: 'block' },
+        { id: 'reply', type: 'assistant_text', content: '完成。' },
+      ],
+    })
+    const rendered = renderer!.root.findAll(
+      node => node.type === ('Markdown' as never) || node.props.testID === 'processing-tool-segment'
+    )
+    expect(rendered.map(node => node.props.testID ?? node.props.children)).toEqual([
+      '检查进度。',
+      'processing-tool-segment',
+      '完成。',
+    ])
+    expect(nodes('completed-processing-message')).toHaveLength(0)
+    expect(renderer!.root.findAllByType('ActivityIndicator' as never)).toHaveLength(0)
+  })
+
   it('keeps the active preview mounted between consecutive tool calls', async () => {
     await update(message([tool('first', 'streaming')]))
     const segment = nodes('processing-tool-segment')[0]
@@ -298,11 +328,12 @@ describe('ProcessingTimeline streaming ownership', () => {
 
   it('preserves explicit expansion through added tools and the completed turn summary', async () => {
     const first = tool('first', 'done')
-    await update(message([first]))
+    await update(message([first], '检查完成。'))
     await act(() => nodes('processing-segment-toggle')[0]!.props.onPress())
     const details = nodes('processing-segment-details')[0]
+    expect(details).toBeDefined()
 
-    await update(message([first, tool('second', 'done')]))
+    await update(message([first, tool('second', 'done')], '检查完成。'))
     expect(nodes('processing-segment-details')[0] === details).toBe(true)
 
     await update({ ...message([first, tool('second', 'done')], '完成。'), status: 'completed' })
@@ -327,14 +358,38 @@ describe('ProcessingTimeline streaming ownership', () => {
           node.props.testID?.startsWith('tool-group-toggle-')
       )[0]!
     const toggle = groupToggle()
-    await act(() => toggle.props.onPress())
     const groupDetails = () =>
       renderer!.root.findAll(node => node.props.testID?.startsWith('tool-group-details-'))
+    expect(groupDetails()).toHaveLength(0)
+    await act(() => toggle.props.onPress())
+    expect(groupDetails()).toHaveLength(1)
+    await act(() => toggle.props.onPress())
     expect(groupDetails()).toHaveLength(0)
 
     await update(message([first, tool('second', 'done')]))
     expect(groupToggle() === toggle).toBe(true)
     expect(groupDetails()).toHaveLength(0)
+  })
+
+  it('keeps consecutive tool calls in one bounded scroll region through live and finished states', async () => {
+    const calls = Array.from({ length: 14 }, (_, index) => tool(`tool-${index}`, 'done'))
+    await update(message(calls))
+    const summary = nodes('processing-segment-toggle')[0]!
+    const viewport = nodes('processing-segment-scroll')[0]!
+    expect(summary.props.accessibilityState.expanded).toBe(true)
+    expect(viewport.props.style.maxHeight).toBe(112)
+    expect(viewport.props.nestedScrollEnabled).toBe(true)
+
+    await act(() => summary.props.onPress())
+    expect(nodes('processing-segment-scroll')).toHaveLength(0)
+    await update(message([...calls, tool('running', 'streaming')]))
+    expect(summary.props.accessibilityState).toEqual({ expanded: true, disabled: true })
+    expect(nodes('processing-segment-scroll')).toHaveLength(1)
+
+    await update(message([...calls, tool('running', 'done')], '检查完成。'))
+    expect(summary.props.accessibilityState).toEqual({ expanded: false, disabled: false })
+    await act(() => summary.props.onPress())
+    expect(nodes('processing-segment-scroll')).toHaveLength(1)
   })
 
   it('defers completion collapse while browsing and applies it on returning to the end', async () => {
@@ -386,7 +441,7 @@ describe('ProcessingTimeline streaming ownership', () => {
     await update(message(blocks, 'Tail'))
     markdownRenders.mockClear()
     await update(message(blocks, 'Tail with additional text'))
-    expect(markdownRenders).not.toHaveBeenCalled()
+    expect(markdownRenders.mock.calls).toEqual([['Tail with additional text']])
     const changed = [{ ...blocks[0]!, content: 'Corrected introduction' }, blocks[1]!]
     await update(message(changed, 'Tail with additional text'))
     expect(markdownRenders).toHaveBeenCalledWith('Corrected introduction')

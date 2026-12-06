@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 
 import { appendDelta, chatReducer, type RuntimeStreamEvent } from './chatReducer'
+import { projectAssistantTimeline, processingDurationLabel } from './messagePresentation'
 import { projectMobileRuntimeTranscript } from './runtimeTranscript'
 import { hydrateRuntimeTranscript } from './runtimeTranscriptHydration'
 import type { Attachment } from '@/types/runtime'
@@ -200,7 +201,7 @@ describe('chatReducer', () => {
         id: previous[0].id,
         subtaskId: 'turn-1',
         content: 'Hello',
-        textItems: [{ id: 'reply', content: 'Hello' }],
+        runtimeDisplayItems: [{ id: 'reply', content: 'Hello' }],
         status: 'streaming',
       },
     ])
@@ -390,7 +391,10 @@ describe('chatReducer', () => {
     })
     expect(output[0]).toMatchObject({
       content: '# 标题\n\n- 条目',
-      textItems: [{ id: 'item-1', content: '# 标题\n\n- 条目' }],
+      runtimeDisplayItems: [
+        { id: 'thinking-turn-1-1', type: 'block' },
+        { id: 'item-1', type: 'assistant_text', content: '# 标题\n\n- 条目' },
+      ],
       streamingThinkingContent: undefined,
       status: 'streaming',
     })
@@ -416,11 +420,11 @@ describe('chatReducer', () => {
 
     expect(done[0]).toMatchObject({
       content: '完整内容',
-      textItems: [{ id: 'item-1', content: '完整内容' }],
+      runtimeDisplayItems: [{ id: 'item-1', content: '完整内容' }],
     })
   })
 
-  it('moves text before a tool block and updates the tool lifecycle', () => {
+  it('keeps text before a later tool block and updates the tool lifecycle', () => {
     const text = stream([], {
       name: 'response.output_text.delta',
       payload: {
@@ -446,12 +450,14 @@ describe('chatReducer', () => {
       },
     })
 
-    expect(tool[0]?.content).toBe('')
+    expect(tool[0]?.runtimeDisplayItems).toEqual([
+      { id: 'item-1', type: 'assistant_text', content: '先解释' },
+      { id: 'call-1', type: 'block' },
+    ])
     expect(tool[0]?.blocks).toMatchObject([
-      { type: 'text', content: '先解释', status: 'done' },
       { id: 'call-1', type: 'tool', toolName: 'bash', status: 'pending' },
     ])
-    expect(completed[0]?.blocks?.[1]).toMatchObject({ status: 'done', toolOutput: 'ok' })
+    expect(completed[0]?.blocks?.[0]).toMatchObject({ status: 'done', toolOutput: 'ok' })
   })
 
   it('reconciles streamed commentary and its completed block before the next tool (phone trace)', () => {
@@ -476,7 +482,7 @@ describe('chatReducer', () => {
       },
     })
     expect(state[0].content).toBe('')
-    expect(state[0].textItems).toBeUndefined()
+    expect(state[0].runtimeDisplayItems).toEqual([{ id: 'message', type: 'block' }])
     state = stream(state, {
       name: 'response.block.created',
       payload: {
@@ -516,20 +522,26 @@ describe('chatReducer', () => {
         data: { item_id: 'first', delta: '🙂', offset: 103, block_offset: 2 },
       },
     })
-    expect(state[0].blocks?.[0]).toMatchObject({ content: '重复🙂' })
+    expect(state[0].content).toBe('重复🙂')
     state = stream(state, {
       name: 'response.output_text.done',
       payload: { subtaskId: 'turn', data: { item_id: 'first', text: '修正🙂' } },
     })
-    expect(state[0].content).toBe('')
-    expect(state[0].blocks?.map(block => block.id)).toEqual(['first', 'tool'])
-    expect(state[0].blocks?.[0]).toMatchObject({ content: '修正🙂' })
+    expect(state[0].content).toBe('修正🙂')
+    expect(state[0].runtimeDisplayItems).toEqual([
+      { id: 'first', type: 'assistant_text', content: '修正🙂' },
+      { id: 'tool', type: 'block' },
+    ])
     state = stream(state, {
       name: 'response.output_text.delta',
       payload: { subtaskId: 'turn', data: { item_id: 'second', delta: '修正🙂', block_offset: 0 } },
     })
-    expect(state[0].content).toBe('修正🙂')
-    expect(state[0].textItems).toMatchObject([{ id: 'second', content: '修正🙂' }])
+    expect(state[0].content).toBe('修正🙂\n\n修正🙂')
+    expect(state[0].runtimeDisplayItems?.at(-1)).toEqual({
+      id: 'second',
+      type: 'assistant_text',
+      content: '修正🙂',
+    })
   })
 
   it('keeps different items with identical text and accepts rewritten snapshots under the original ID', () => {
@@ -553,10 +565,11 @@ describe('chatReducer', () => {
         },
       },
     })
-    expect(state[0].content).toBe('')
-    expect(state[0].blocks).toMatchObject([
-      { id: 'first', content: '修订后的第一段' },
-      { id: 'second', content: '相同内容' },
+    expect(state[0].content).toBe('相同内容')
+    expect(state[0].blocks).toMatchObject([{ id: 'first', content: '修订后的第一段' }])
+    expect(state[0].runtimeDisplayItems).toEqual([
+      { id: 'first', type: 'block' },
+      { id: 'second', type: 'assistant_text', content: '相同内容' },
     ])
     state = stream(state, {
       name: 'response.block.created',
@@ -572,11 +585,9 @@ describe('chatReducer', () => {
         },
       },
     })
-    expect(state[0].blocks?.map(block => block.id)).toEqual(['first', 'second'])
-    expect(state[0].blocks?.map(block => ('content' in block ? block.content : ''))).toEqual([
-      '相同内容',
-      '相同内容',
-    ])
+    expect(state[0].blocks).toMatchObject([{ id: 'first', content: '相同内容' }])
+    expect(state[0].content).toBe('相同内容')
+    expect(state[0].runtimeDisplayItems?.map(item => item.id)).toEqual(['first', 'second'])
   })
 
   it('applies response block creation and incremental updates', () => {
@@ -669,6 +680,228 @@ describe('chatReducer', () => {
         files: [{ path: 'src/App.tsx', changeType: 'modified' }],
       },
     })
+  })
+
+  it('keeps Codex history order and settled tools when a command snapshot is replayed', () => {
+    const command = {
+      id: 'command',
+      type: 'tool' as const,
+      tool_name: 'bash',
+      status: 'done' as const,
+      timestamp: 400,
+      renderPayload: { kind: 'command_execution', status: 'completed', exitCode: 0 },
+    }
+    const fileChanges = {
+      version: 1 as const,
+      status: 'active' as const,
+      artifact_id: 'edit-artifact',
+      device_id: 'storage',
+      workspace_path: '/work',
+      file_count: 1,
+      additions: 3,
+      deletions: 1,
+      files: [
+        {
+          path: 'stand_in_lifecycle.rs',
+          change_type: 'modified' as const,
+          additions: 3,
+          deletions: 1,
+          binary: false,
+        },
+      ],
+    }
+    const transcript = projectMobileRuntimeTranscript({
+      taskId: 'task',
+      workspacePath: '/work',
+      runtime: 'codex',
+      messages: [
+        {
+          id: 'summary',
+          subtaskId: 'turn',
+          role: 'assistant',
+          content: '完成。',
+          status: 'done',
+          blocks: [{ ...command, status: 'pending' }],
+        },
+      ],
+      turns: [
+        {
+          id: 'turn',
+          status: 'completed',
+          durationMs: 450_000,
+          fileChanges: fileChanges,
+          items: [
+            { id: 'progress', type: 'assistant_text', content: '正在核对结果。' },
+            { id: command.id, type: 'block', block: command },
+            {
+              id: 'edit',
+              type: 'block',
+              block: {
+                id: 'edit',
+                type: 'file_changes',
+                status: 'done',
+                timestamp: 100,
+                file_changes: fileChanges,
+              },
+            },
+            { id: 'reply', type: 'assistant_text', content: '完成。' },
+          ],
+        },
+      ],
+    })
+    const hydrated = hydrateRuntimeTranscript([], transcript, [], false)
+    const replayed = stream(hydrated.messages, {
+      name: 'response.block.updated',
+      payload: {
+        subtaskId: 'turn',
+        data: {
+          block_id: 'command',
+          block: { ...command, status: 'streaming' },
+          updates: { status: 'streaming' },
+        },
+      },
+    })
+    expect(replayed).toHaveLength(1)
+    const [message] = replayed
+    expect(message.status).toBe('completed')
+    expect(projectAssistantTimeline(message).segments).toMatchObject([
+      { kind: 'content', content: '正在核对结果。' },
+      {
+        kind: 'processing',
+        blocks: [
+          { id: 'command', status: 'done' },
+          { id: 'edit', fileChanges: { fileCount: 1, additions: 3, deletions: 1 } },
+        ],
+      },
+      { kind: 'content', content: '完成。' },
+    ])
+    expect(message.fileChanges).toMatchObject({ fileCount: 1, additions: 3, deletions: 1 })
+    expect(
+      processingDurationLabel(
+        message.blocks,
+        message.createdAt,
+        message.completedAt,
+        message.durationMs
+      )
+    ).toBe('用时 7分钟 30秒')
+  })
+
+  it('completes a streamed reply without an item ID in its original position', () => {
+    const send = (
+      state: ReturnType<typeof chatReducer>,
+      name: string,
+      data: Record<string, unknown>
+    ) => stream(state, { name, payload: { subtaskId: 'turn', data } })
+    const introduction = send([], 'response.output_text.delta', {
+      itemId: 'intro',
+      delta: 'Checking.',
+    })
+    const command = send(introduction, 'response.block.created', {
+      block: { id: 'command', type: 'tool', tool_name: 'bash', status: 'done' },
+    })
+    const partial = send(command, 'response.output_text.delta', {
+      itemId: 'reply',
+      delta: 'Hel',
+    })
+
+    const [message] = send(partial, 'response.completed', { itemId: null, value: 'Hello' })
+
+    expect(message).toMatchObject({ status: 'completed', content: 'Checking.\n\nHello' })
+    expect(projectAssistantTimeline(message).segments).toMatchObject([
+      { kind: 'content', content: 'Checking.' },
+      { kind: 'processing', blocks: [{ id: 'command', status: 'done' }] },
+      { kind: 'content', content: 'Hello' },
+    ])
+  })
+
+  it('renders an independent final reply after a streamed introduction and tool', () => {
+    const send = (
+      state: ReturnType<typeof chatReducer>,
+      name: string,
+      data: Record<string, unknown>
+    ) => stream(state, { name, payload: { subtaskId: 'turn', data } })
+    const introduction = send([], 'response.output_text.delta', {
+      itemId: 'intro',
+      delta: 'Checking.',
+    })
+    const command = send(introduction, 'response.block.created', {
+      block: { id: 'command', type: 'tool', tool_name: 'bash', status: 'done' },
+    })
+    const completion = { itemId: null, value: 'Final answer.' }
+    const completed = send(command, 'response.completed', completion)
+    const [message] = send(completed, 'response.completed', completion)
+
+    expect(message).toMatchObject({ status: 'completed', content: 'Checking.\n\nFinal answer.' })
+    expect(projectAssistantTimeline(message).segments).toMatchObject([
+      { kind: 'content', content: 'Checking.' },
+      { kind: 'processing', blocks: [{ id: 'command', status: 'done' }] },
+      { kind: 'content', content: 'Final answer.' },
+    ])
+  })
+
+  it('keeps a running process truthful after turn completion and handles its late exit', () => {
+    const command = {
+      id: 'command',
+      type: 'tool',
+      tool_name: 'bash',
+      status: 'streaming',
+      renderPayload: { kind: 'command_execution', status: 'inProgress' },
+    }
+    const running = stream([], {
+      name: 'response.block.created',
+      payload: { subtaskId: 'turn', data: { block: command } },
+    })
+    const reply = stream(running, {
+      name: 'response.completed',
+      payload: { subtaskId: 'turn', data: { value: '完成。' } },
+    })
+    expect(reply[0]).toMatchObject({
+      status: 'completed',
+      content: '完成。',
+      blocks: [{ status: 'streaming' }],
+    })
+    const exitEvent: RuntimeStreamEvent = {
+      name: 'response.block.updated',
+      payload: {
+        subtaskId: 'turn',
+        data: {
+          block_id: 'command',
+          block: {
+            ...command,
+            status: 'done',
+            renderPayload: { kind: 'command_execution', status: 'completed' },
+          },
+          updates: { status: 'done' },
+        },
+      },
+    }
+    const exited = hydrateRuntimeTranscript(
+      reply,
+      {
+        taskId: 'task',
+        workspacePath: '/work',
+        runtime: 'codex',
+        running: false,
+        messages: [
+          {
+            ...reply[0],
+            blocks: [command],
+            runtimeItems: reply[0].runtimeDisplayItems,
+          },
+        ],
+      },
+      [{ type: 'stream', event: exitEvent }],
+      true
+    ).messages
+    expect(exited[0]).toMatchObject({
+      status: 'completed',
+      content: '完成。',
+      blocks: [{ status: 'done' }],
+    })
+    expect(projectAssistantTimeline(exited[0]).segments).toMatchObject([
+      { kind: 'processing', blocks: [{ id: 'command', status: 'done' }] },
+      { kind: 'content', content: '完成。' },
+    ])
   })
 
   it('surfaces terminal stream failures only when Wework subtask identity exists', () => {

@@ -43,6 +43,7 @@ vi.mock('react-native', () => ({
       Array.isArray(style) ? Object.assign({}, ...style.flat(Infinity).filter(Boolean)) : style,
   },
   View: 'View',
+  ScrollView: 'ScrollView',
   Pressable: 'Pressable',
 }))
 vi.mock('@legendapp/list/keyboard', () => ({
@@ -71,12 +72,16 @@ vi.mock('react-native-paper', () => ({
 }))
 vi.mock('./AssistantMarkdown', () => ({ AssistantMarkdown: 'AssistantMarkdown' }))
 vi.mock('./MessageContextMenu', () => ({ MessageContextMenu: 'MessageContextMenu' }))
-vi.mock('./ProcessingTimeline', () => ({
-  ProcessingTimeline: (props: { message: ChatMessage }) => {
-    boundary.timeline(props)
-    return null
-  },
-}))
+vi.mock('./RequestUserInputCard', () => ({ RequestUserInputCard: 'RequestUserInputCard' }))
+vi.mock('./ProcessingTimeline', async importOriginal => {
+  const actual = await importOriginal<typeof import('./ProcessingTimeline')>()
+  return {
+    ProcessingTimeline: (props: ComponentProps<typeof actual.ProcessingTimeline>) => {
+      boundary.timeline(props)
+      return <actual.ProcessingTimeline {...props} />
+    },
+  }
+})
 
 type RenderOptions = Partial<Omit<ComponentProps<typeof MessageList>, 'messages'>>
 
@@ -118,7 +123,7 @@ describe('conversation waiting, streaming and native list integration (PC contra
         listRef={listRef}
         keyboardOffset={8}
         contentInsetEndAdjustment={contentInsetEndAdjustment}
-        hasMoreBefore={false}
+        beforeCursor={null}
         messages={messages}
         loading={false}
         historyLoaded
@@ -160,6 +165,8 @@ describe('conversation waiting, streaming and native list integration (PC contra
       Platform.OS = platform
       await render([user, { ...assistant, content: 'Reply' }])
       expect(list().keyboardDismissMode).toBe(platform === 'ios' ? 'interactive' : 'on-drag')
+      expect(list().applyWorkaroundForContentInsetHitTestBug).toBe(platform === 'ios')
+      expect(list().alwaysBounceVertical).toBe(true)
       expect(list().keyboardShouldPersistTaps).toBe('handled')
       await act(() => button('message-user').props.onPress())
       await act(() => button('message-assistant').props.onPress())
@@ -321,9 +328,9 @@ describe('conversation waiting, streaming and native list integration (PC contra
   )
 
   it('does not take over scrolling when older user messages are prepended', async () => {
-    await render([assistant], { hasMoreBefore: true })
+    await render([assistant], { beforeCursor: 'older' })
     const older = { ...user, id: 'older-user', createdAt: 0 }
-    await render([older, assistant], { hasMoreBefore: true })
+    await render([older, assistant], { beforeCursor: 'older' })
     await render([{ ...older, id: 'oldest-user', createdAt: -1 }, older, assistant])
 
     expect(boundary.scrollMessageToEnd).not.toHaveBeenCalled()
@@ -574,12 +581,17 @@ describe('conversation waiting, streaming and native list integration (PC contra
     expect(Keyboard.dismiss).toHaveBeenCalledOnce()
   })
 
-  it('does not load history from initial layout before a real user scroll', async () => {
+  it('waits for a user scroll when the latest page already fills the screen', async () => {
     const onLoadMoreBefore = vi.fn(async () => {})
     listRef.current = {
-      getState: () => ({ isAtStart: true, listen: () => () => {} }),
+      getState: () => ({
+        isAtStart: true,
+        contentLength: 700,
+        scrollLength: 600,
+        listen: () => () => {},
+      }),
     } as unknown as LegendListRef
-    await render([user, assistant], { hasMoreBefore: true, onLoadMoreBefore })
+    await render([user, assistant], { beforeCursor: 'older', onLoadMoreBefore })
     await act(() => list().onStartReached())
     expect(onLoadMoreBefore).not.toHaveBeenCalled()
 
@@ -588,11 +600,39 @@ describe('conversation waiting, streaming and native list integration (PC contra
 
     await render([user, assistant], {
       dataKey: 'device:other-task:1',
-      hasMoreBefore: true,
+      beforeCursor: 'older',
       onLoadMoreBefore,
     })
     await act(() => list().onStartReached())
     expect(onLoadMoreBefore).toHaveBeenCalledOnce()
+  })
+
+  it('fills a short latest page once per cursor, including pages without visible messages', async () => {
+    const onLoadMoreBefore = vi.fn(async () => {})
+    const layout = {
+      dataKey: 'device:task:1',
+      contentLength: 180,
+      scrollLength: 0,
+      listen: () => () => {},
+    }
+    listRef.current = { getState: () => layout } as unknown as LegendListRef
+    const tail = [{ ...assistant, content: 'Short reply' }]
+    await render(tail, { beforeCursor: 'older-1', onLoadMoreBefore })
+    expect(onLoadMoreBefore).not.toHaveBeenCalled()
+
+    layout.scrollLength = 600
+    await act(() => list().onReady())
+    expect(onLoadMoreBefore).toHaveBeenCalledOnce()
+    await act(() => list().onContentSizeChange(320, 180))
+    expect(onLoadMoreBefore).toHaveBeenCalledOnce()
+
+    await render(tail, { beforeCursor: 'older-2', onLoadMoreBefore })
+    expect(onLoadMoreBefore).toHaveBeenCalledTimes(2)
+
+    layout.contentLength = 620
+    await render([user, ...tail], { beforeCursor: 'older-3', onLoadMoreBefore })
+    expect(onLoadMoreBefore).toHaveBeenCalledTimes(2)
+    expect(boundary.scrollMessageToEnd).not.toHaveBeenCalled()
   })
 
   it('waits until the user reaches the start before loading previous pages', async () => {
@@ -600,7 +640,7 @@ describe('conversation waiting, streaming and native list integration (PC contra
     listRef.current = {
       getState: () => ({ isAtStart: false, listen: () => () => {} }),
     } as unknown as LegendListRef
-    await render([user, assistant], { hasMoreBefore: true, onLoadMoreBefore })
+    await render([user, assistant], { beforeCursor: 'older', onLoadMoreBefore })
     await act(() => list().onUserScroll())
     expect(onLoadMoreBefore).not.toHaveBeenCalled()
 
@@ -622,7 +662,7 @@ describe('conversation waiting, streaming and native list integration (PC contra
       .mockImplementationOnce(() => oldRequest)
       .mockImplementationOnce(() => newRequest)
       .mockResolvedValue(undefined)
-    const options = { hasMoreBefore: true, onLoadMoreBefore }
+    const options = { beforeCursor: 'older', onLoadMoreBefore }
     await render([user, assistant], options)
     await act(() => list().onUserScroll())
     let oldLoad!: Promise<void>
@@ -658,13 +698,13 @@ describe('conversation waiting, streaming and native list integration (PC contra
 
   it('loads previous pages only while more history is available and no load is active', async () => {
     const onLoadMoreBefore = vi.fn(async () => {})
-    await render([user, assistant], { hasMoreBefore: true, onLoadMoreBefore })
+    await render([user, assistant], { beforeCursor: 'older', onLoadMoreBefore })
     await act(() => list().onUserScroll())
     await act(() => list().onStartReached())
     expect(onLoadMoreBefore).toHaveBeenCalledOnce()
 
     await render([user, assistant], {
-      hasMoreBefore: true,
+      beforeCursor: 'older',
       loadingMoreBefore: true,
       onLoadMoreBefore,
     })
@@ -672,7 +712,7 @@ describe('conversation waiting, streaming and native list integration (PC contra
     expect(onLoadMoreBefore).toHaveBeenCalledOnce()
     expect(renderer!.root.findAllByProps({ testID: 'older-messages-loader' })).toHaveLength(1)
 
-    await render([user, assistant], { hasMoreBefore: false, onLoadMoreBefore })
+    await render([user, assistant], { beforeCursor: null, onLoadMoreBefore })
     await act(() => list().onStartReached())
     expect(onLoadMoreBefore).toHaveBeenCalledOnce()
     expect(boundary.scrollMessageToEnd).not.toHaveBeenCalled()

@@ -1,5 +1,6 @@
 import type { ConversationMenuActions } from './ConversationMenu'
 import { ConversationListRow } from './ConversationListRow'
+import { ConversationDeviceStrip } from './ConversationDeviceStrip'
 import { ProjectMenu, type ProjectMenuActions } from './ProjectMenu'
 import type { RuntimeFailureAction } from '@/hooks/useRuntimeFailures'
 import Ionicons from '@expo/vector-icons/Ionicons'
@@ -371,61 +372,6 @@ export function ConversationListScreen(props: ConversationListScreenProps) {
     Keyboard.dismiss()
   }
 
-  const deviceStrip = (
-    <FlatList
-      contentContainerStyle={styles.deviceStrip}
-      data={displayedDevices}
-      horizontal
-      keyboardShouldPersistTaps="handled"
-      keyExtractor={device => device.device_id}
-      ListHeaderComponent={
-        <Pressable
-          accessibilityLabel="显示所有设备任务"
-          accessibilityRole="button"
-          accessibilityState={{ selected: props.allDevicesSelected }}
-          onPress={props.onSelectAllDevices}
-          style={[styles.allDevicePill, props.allDevicesSelected && styles.selectedDevicePill]}
-          testID="device-option-all"
-        >
-          <Text style={[styles.deviceText, props.allDevicesSelected && styles.deviceTextSelected]}>
-            全部
-          </Text>
-        </Pressable>
-      }
-      renderItem={({ item: device }) => {
-        const selected = device.device_id === selectedDeviceId
-        const online = device.status !== 'offline'
-        return (
-          <Pressable
-            accessibilityLabel={device.name}
-            accessibilityRole="button"
-            accessibilityState={{ selected, disabled: !online }}
-            disabled={!online}
-            onPress={() => props.onSelectDevice(device.device_id)}
-            style={[styles.devicePill, selected && styles.selectedDevicePill]}
-            testID={`device-option-${device.device_id}`}
-          >
-            <View style={[styles.statusDot, online ? styles.onlineDot : styles.offlineDot]} />
-            <Ionicons
-              color={selected ? theme.colors.onBackground : theme.colors.onSurfaceVariant}
-              name="laptop-outline"
-              size={19}
-            />
-            <Text
-              numberOfLines={1}
-              style={[styles.deviceText, selected && styles.deviceTextSelected]}
-            >
-              {device.name}
-            </Text>
-          </Pressable>
-        )
-      }}
-      showsHorizontalScrollIndicator={false}
-      style={styles.deviceScroller}
-      testID="device-carousel"
-    />
-  )
-
   return (
     <KeyboardAvoidingView
       automaticOffset
@@ -604,7 +550,18 @@ export function ConversationListScreen(props: ConversationListScreenProps) {
               : undefined
           }
           data={props.loading ? [] : drawerItems}
-          ListHeaderComponent={props.showDeviceFilters === false ? null : deviceStrip}
+          ListHeaderComponent={
+            props.showDeviceFilters === false ? null : (
+              <ConversationDeviceStrip
+                active={focused}
+                allDevicesSelected={props.allDevicesSelected}
+                devices={displayedDevices}
+                onSelectAllDevices={props.onSelectAllDevices}
+                onSelectDevice={props.onSelectDevice}
+                selectedDeviceId={selectedDeviceId}
+              />
+            )
+          }
           ListEmptyComponent={props.loading ? <ActivityIndicator style={styles.loader} /> : null}
           keyExtractor={item => item.key}
           keyboardDismissMode={Platform.OS === 'ios' ? 'interactive' : 'on-drag'}
@@ -841,36 +798,6 @@ function createStyles(colors: MD3Theme['colors']) {
     actionsBackdrop: { position: 'absolute', inset: 0 },
     actionsPositioner: { position: 'absolute', alignSelf: 'center', width: 240 },
     actionsGlass: { padding: 8, borderRadius: 28, overflow: 'hidden' },
-    deviceScroller: { flexGrow: 0, height: 60 },
-    deviceStrip: {
-      paddingHorizontal: 16,
-      paddingTop: 10,
-      paddingBottom: 6,
-      gap: 8,
-      alignItems: 'center',
-    },
-    allDevicePill: {
-      minHeight: 44,
-      paddingHorizontal: 16,
-      borderRadius: 24,
-      alignItems: 'center',
-      justifyContent: 'center',
-    },
-    devicePill: {
-      maxWidth: 280,
-      minHeight: 44,
-      paddingHorizontal: 14,
-      borderRadius: 24,
-      flexDirection: 'row',
-      alignItems: 'center',
-      gap: 6,
-    },
-    selectedDevicePill: { backgroundColor: colors.surfaceVariant },
-    statusDot: { width: 6, height: 6, borderRadius: 3 },
-    onlineDot: { backgroundColor: '#20be8b' },
-    offlineDot: { backgroundColor: '#ff535f' },
-    deviceText: { flexShrink: 1, color: colors.onSurfaceVariant, fontSize: 17 },
-    deviceTextSelected: { color: colors.onBackground, fontWeight: '500' },
     loader: { flex: 1 },
     list: { paddingTop: 4, paddingBottom: 104, flexGrow: 1 },
     sectionHeader: {

@@ -1,6 +1,14 @@
 import Ionicons from '@expo/vector-icons/Ionicons'
-import { memo, useMemo, useState } from 'react'
-import { ActivityIndicator, Image, Pressable, StyleSheet, View } from 'react-native'
+import { memo, useMemo, useRef, useState, type ComponentProps } from 'react'
+import {
+  ActivityIndicator,
+  Image,
+  Platform,
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  View,
+} from 'react-native'
 import { Text, useTheme } from 'react-native-paper'
 
 import {
@@ -10,6 +18,7 @@ import {
   processingActivityStats,
   processingDurationLabel,
   processingSegmentTitle,
+  projectAssistantTimeline,
   shouldCollapseCompletedProcessing,
   type GeneratedImageArtifact,
   type MessageDisplayRow,
@@ -35,72 +44,117 @@ interface UserInputPresentation extends RequestUserInputHandlers {
 
 export function ProcessingTimeline({
   message,
+  onOutputCopied,
   ...userInput
-}: { message: ChatMessage } & UserInputPresentation) {
-  // Only an exact duplicate of the visible reply changes processing rows.
-  // Other reply deltas must not rebuild already completed tool/file groups.
-  const reply = message.content.trim()
-  const duplicateReply = message.blocks?.find(
-    block => block.type === 'text' && block.content.trim() === reply
-  )
-  const excludedReply = duplicateReply && 'content' in duplicateReply ? duplicateReply.content : ''
-  const segments = useMemo(
-    () => buildMessageDisplaySegments(message.blocks, excludedReply),
-    [message.blocks, excludedReply]
-  )
-  const rows = useMemo(() => segments.flatMap(segment => segment.rows), [segments])
+}: {
+  message: ChatMessage
+  onOutputCopied?: ComponentProps<typeof AssistantMarkdown>['onOutputCopied']
+} & UserInputPresentation) {
+  const cancelled = message.runtimeStatus === 'cancelled'
+  const { interleaved, segments } = useMemo(() => projectAssistantTimeline(message), [message])
   const images = useMemo(() => generatedImagesFromBlocks(message.blocks), [message.blocks])
+  const processing = useMemo(
+    () =>
+      segments.map(segment =>
+        segment.kind === 'processing' ? buildMessageDisplaySegments(segment.blocks, '') : []
+      ),
+    [segments]
+  )
+  const rows = useMemo(
+    () => processing.flatMap(segments => segments.flatMap(segment => segment.rows)),
+    [processing]
+  )
   const [expanded, setExpanded] = useState(false)
   const collapsed = useAutomaticCollapse(
-    !rows.some(isRequestUserInputRow) &&
+    !interleaved &&
+      !cancelled &&
+      !message.runtimeGuidanceSplitBefore &&
+      !message.runtimeGuidanceContinuation &&
+      !rows.some(isRequestUserInputRow) &&
       shouldCollapseCompletedProcessing(message.blocks, message.content, rows, message.status)
   )
-  if (!rows.length && !images.length) return null
   const hidden = collapsed && !expanded
-  const timeline = !rows.length ? null : (
-    <View
-      style={collapsed ? styles.completedTimeline : styles.timeline}
-      testID={`${collapsed ? 'completed-processing' : 'processing-timeline'}-${message.id}`}
-    >
-      {collapsed ? (
-        <Pressable
-          accessibilityRole="button"
-          accessibilityState={{ expanded }}
-          onPress={() => setExpanded(current => !current)}
-          style={styles.completedHeader}
-          testID={`completed-processing-toggle-${message.id}`}
-        >
-          <Text style={styles.completedLabel} variant="bodyMedium">
-            {processingDurationLabel(message.blocks, message.createdAt, message.completedAt)}
-          </Text>
-          <Ionicons name={expanded ? 'chevron-down' : 'chevron-forward'} size={16} />
-        </Pressable>
-      ) : null}
-      <View
-        accessibilityElementsHidden={hidden}
-        importantForAccessibility={hidden ? 'no-hide-descendants' : 'auto'}
-        style={[styles.segments, collapsed && styles.completedContent, hidden && styles.hidden]}
-        testID={collapsed ? `completed-processing-content-${message.id}` : undefined}
-      >
-        {segments.map((segment, index) => (
-          <ProcessingSegment
-            key={segment.id}
-            segment={segment}
-            live={
-              message.status === 'streaming' &&
-              !message.content.trim() &&
-              index === segments.length - 1
-            }
-            {...userInput}
-          />
-        ))}
-      </View>
-    </View>
-  )
+  const streaming = !cancelled && message.status === 'streaming'
+  const duration =
+    !streaming && rows.length > 0
+      ? processingDurationLabel(
+          message.blocks,
+          message.createdAt,
+          message.completedAt,
+          message.durationMs ?? (message.runtimeStatus ? 0 : undefined)
+        )
+      : null
 
   return (
     <>
-      {timeline}
+      {cancelled && message.stoppedNotice !== false ? (
+        <Text style={styles.completedLabel} variant="bodyMedium" testID="assistant-stopped-notice">
+          已停止
+        </Text>
+      ) : null}
+      {!cancelled && !collapsed && duration ? (
+        <Text style={styles.completedLabel} variant="bodyMedium">
+          {duration}
+        </Text>
+      ) : null}
+      {segments.map((segment, index) => {
+        if (segment.kind === 'content') {
+          return (
+            <AssistantMarkdown
+              key={segment.id}
+              streaming={streaming}
+              onOutputCopied={onOutputCopied}
+            >
+              {segment.content}
+            </AssistantMarkdown>
+          )
+        }
+        const groups = processing[index]
+        if (!groups.length) return null
+        return (
+          <View
+            key={segment.id}
+            style={collapsed ? styles.completedTimeline : styles.timeline}
+            testID={`${collapsed ? 'completed-processing' : 'processing-timeline'}-${message.id}`}
+          >
+            {collapsed ? (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityState={{ expanded }}
+                onPress={() => setExpanded(current => !current)}
+                style={styles.completedHeader}
+                testID={`completed-processing-toggle-${message.id}`}
+              >
+                <Text style={styles.completedLabel} variant="bodyMedium">
+                  {duration}
+                </Text>
+                <Ionicons name={expanded ? 'chevron-down' : 'chevron-forward'} size={16} />
+              </Pressable>
+            ) : null}
+            <View
+              accessibilityElementsHidden={hidden}
+              importantForAccessibility={hidden ? 'no-hide-descendants' : 'auto'}
+              style={[
+                styles.segments,
+                collapsed && styles.completedContent,
+                hidden && styles.hidden,
+              ]}
+              testID={collapsed ? `completed-processing-content-${message.id}` : undefined}
+            >
+              {groups.map((group, groupIndex) => (
+                <ProcessingSegment
+                  key={group.id}
+                  segment={group}
+                  live={
+                    streaming && index === segments.length - 1 && groupIndex === groups.length - 1
+                  }
+                  {...userInput}
+                />
+              ))}
+            </View>
+          </View>
+        )
+      })}
       {images.length ? <GeneratedImageGallery images={images} /> : null}
     </>
   )
@@ -188,25 +242,26 @@ function sameDisplayRow(previous: MessageDisplayRow, next: MessageDisplayRow): b
 function ToolProcessingSegment({ rows, live }: { rows: MessageDisplayRow[]; live: boolean }) {
   const theme = useTheme()
   const [expanded, setExpanded] = useState(false)
+  const [previewCollapsed, setPreviewCollapsed] = useState(false)
+  const scroll = useRef<ScrollView>(null)
+  const following = useRef(true)
   const stats = processingActivityStats(rows)
   const running = rows.some(isProcessingRowRunning)
-  const hidePreview = useAutomaticCollapse(!running && !live)
-  const contentExpanded = expanded
+  const preview = !useAutomaticCollapse(!running && !live)
+  const contentExpanded = running || expanded || (preview && !previewCollapsed)
   const color = theme.colors.onSurfaceVariant
-  const details = (
-    <View style={styles.segmentDetails} testID="processing-segment-details">
-      {rows.map(row => (
-        <ProcessingRow initialGroupExpanded key={row.id} row={row} />
-      ))}
-    </View>
-  )
 
   return (
     <View style={styles.toolSegment} testID="processing-tool-segment">
       <Pressable
         accessibilityRole={running ? undefined : 'button'}
+        accessibilityState={{ expanded: contentExpanded, disabled: running }}
         disabled={running}
-        onPress={() => setExpanded(current => !current)}
+        onPress={() => {
+          setPreviewCollapsed(preview && contentExpanded)
+          setExpanded(!preview && !contentExpanded)
+          if (!contentExpanded) following.current = true
+        }}
         style={styles.segmentHeader}
         testID="processing-segment-toggle"
       >
@@ -221,8 +276,36 @@ function ToolProcessingSegment({ rows, live }: { rows: MessageDisplayRow[]; live
         <ProcessingStats color={color} stats={stats} />
         {running ? <ActivityIndicator size={14} /> : null}
       </Pressable>
-      {contentExpanded || !hidePreview ? (
-        <View style={!contentExpanded && styles.livePreview}>{details}</View>
+      {contentExpanded ? (
+        <View style={styles.toolPreview}>
+          <ScrollView
+            ref={scroll}
+            keyboardDismissMode={Platform.OS === 'ios' ? 'interactive' : 'on-drag'}
+            keyboardShouldPersistTaps="handled"
+            nestedScrollEnabled
+            onContentSizeChange={() => {
+              if ((live || running) && following.current)
+                scroll.current?.scrollToEnd({ animated: false })
+            }}
+            onScroll={({ nativeEvent }) => {
+              const { contentOffset, contentSize, layoutMeasurement } = nativeEvent
+              following.current =
+                contentSize.height - layoutMeasurement.height - contentOffset.y < 8
+            }}
+            onScrollBeginDrag={() => {
+              following.current = false
+            }}
+            scrollEventThrottle={16}
+            style={styles.toolViewport}
+            testID="processing-segment-scroll"
+          >
+            <View style={styles.segmentDetails} testID="processing-segment-details">
+              {rows.map(row => (
+                <ProcessingRow key={row.id} row={row} />
+              ))}
+            </View>
+          </ScrollView>
+        </View>
       ) : null}
     </View>
   )
@@ -324,15 +407,9 @@ function GeneratedImageGallery({ images }: { images: GeneratedImageArtifact[] })
   )
 }
 
-function ProcessingRow({
-  initialGroupExpanded = false,
-  row,
-}: {
-  initialGroupExpanded?: boolean
-  row: MessageDisplayRow
-}) {
+function ProcessingRow({ row }: { row: MessageDisplayRow }) {
   if (row.type === 'tool-group') {
-    return <ToolActivityGroup initialExpanded={initialGroupExpanded} row={row} />
+    return <ToolActivityGroup row={row} />
   }
   if (row.type === 'file-changes') return <FileChangesActivityGroup block={row.block} />
   if (row.type === 'tool') return <ToolActivity block={row.block} kind={row.kind} />
@@ -349,20 +426,15 @@ function ProcessingRow({
   )
 }
 
-function ToolActivityGroup({
-  initialExpanded,
-  row,
-}: {
-  initialExpanded: boolean
-  row: Extract<MessageDisplayRow, { type: 'tool-group' }>
-}) {
+function ToolActivityGroup({ row }: { row: Extract<MessageDisplayRow, { type: 'tool-group' }> }) {
   const theme = useTheme()
-  const [expanded, setExpanded] = useState(initialExpanded)
+  const [expanded, setExpanded] = useState(false)
   const color = row.failed ? theme.colors.error : theme.colors.onSurfaceVariant
   return (
     <View style={styles.activityGroup}>
       <Pressable
         accessibilityRole="button"
+        accessibilityState={{ expanded }}
         onPress={() => setExpanded(current => !current)}
         style={styles.activityRow}
         testID={`tool-group-toggle-${row.id}`}
@@ -655,7 +727,8 @@ const styles = StyleSheet.create({
   },
   segmentTitle: { flexShrink: 1 },
   segmentDetails: { gap: 8, paddingTop: 3 },
-  livePreview: {
+  toolViewport: { maxHeight: 112 },
+  toolPreview: {
     marginLeft: 7,
     paddingLeft: 12,
     borderLeftWidth: StyleSheet.hairlineWidth,

@@ -81,7 +81,7 @@ interface ConversationScreenProps {
   currentTitle: string
   devices: DeviceInfo[]
   entryRevision: number
-  hasMoreMessagesBefore: boolean
+  beforeCursor: string | null
   historyLoaded: boolean
   isNew: boolean
   loading: boolean
@@ -357,7 +357,7 @@ export function ConversationScreen(props: ConversationScreenProps) {
           contentInsetEndAdjustment={contentInsetEndAdjustment}
           keyboardOffset={insets.bottom}
           listRef={listRef}
-          hasMoreBefore={props.hasMoreMessagesBefore}
+          beforeCursor={props.beforeCursor}
           loading={props.loading}
           historyLoaded={props.historyLoaded}
           loadingMoreBefore={props.loadingMoreMessagesBefore}

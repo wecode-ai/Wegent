@@ -9,11 +9,14 @@ declare global {
   }
 }
 
-const sources = import.meta.glob(['./ConversationListScreen.tsx', '../../App.tsx'], {
-  eager: true,
-  import: 'default',
-  query: '?raw',
-}) as Record<string, string>
+const sources = import.meta.glob(
+  ['./ConversationListScreen.tsx', './ConversationDeviceStrip.tsx', '../../App.tsx'],
+  {
+    eager: true,
+    import: 'default',
+    query: '?raw',
+  }
+) as Record<string, string>
 
 describe('conversation refresh contract', () => {
   it('pulls only through the current runtime refresh without replacing cached rows', () => {
@@ -30,10 +33,12 @@ describe('conversation refresh contract', () => {
 
   it('separates the all-device task scope from offline-device visibility', () => {
     const screen = sources['./ConversationListScreen.tsx']
+    const strip = sources['./ConversationDeviceStrip.tsx']
     const app = sources['../../App.tsx']
 
-    expect(screen).toContain('accessibilityLabel="显示所有设备任务"')
-    expect(screen).toContain('onPress={props.onSelectAllDevices}')
+    expect(strip).toContain('accessibilityLabel="显示所有设备任务"')
+    expect(strip).toContain('onPress={onSelectAllDevices}')
+    expect(screen).toContain('onSelectAllDevices={props.onSelectAllDevices}')
     expect(screen).toContain('testID="drawer-toggle-offline-devices"')
     expect(screen).toContain("label={showAllDevices ? '仅显示在线设备' : '显示全部设备'}")
     expect(app).toContain('onSelectAllDevices={runtime.selectAllDevices}')

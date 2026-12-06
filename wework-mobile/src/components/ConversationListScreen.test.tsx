@@ -17,7 +17,7 @@ vi.mock('./SwipeArchiveRow', () => ({
 }))
 vi.mock('./ProjectMenu', () => ({ ProjectMenu: 'ProjectMenu' }))
 import React from 'react'
-import { FlatList, Keyboard, StyleSheet, View } from 'react-native'
+import { FlatList, Keyboard, ScrollView, StyleSheet, View } from 'react-native'
 import { act, create, type ReactTestRenderer } from 'react-test-renderer'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
@@ -32,6 +32,7 @@ const environment = vi.hoisted(() => ({
   backHandlers: new Set<() => boolean>(),
   keyboardVisible: false,
   safeAreaBottom: 34,
+  scrollDeviceStrip: vi.fn(),
 }))
 
 vi.mock('@expo/vector-icons/Ionicons', () => ({ default: 'Icon' }))
@@ -67,6 +68,15 @@ vi.mock('react-native', () => ({
   TextInput: 'TextInput',
   Pressable: 'Pressable',
   RefreshControl: 'RefreshControl',
+  ScrollView: ({
+    ref,
+    ...props
+  }: {
+    ref?: React.Ref<{ scrollTo: typeof environment.scrollDeviceStrip }>
+  }) => {
+    React.useImperativeHandle(ref, () => ({ scrollTo: environment.scrollDeviceStrip }))
+    return React.createElement('View', props)
+  },
   FlatList: ({
     data,
     renderItem,
@@ -309,15 +319,45 @@ describe('new conversation controls', () => {
     const otherDevice = { ...computer, id: 12, device_id: 'app-record-12' }
     const { onSelectDevice, pressable } = await render([computer, otherDevice])
     await act(() => pressable('drawer-search-toggle').props.onPress())
-    const deviceStrip = renderer.root
-      .findAllByType(FlatList)
-      .find(node => node.props.testID === 'device-carousel')!
+    const deviceStrip = renderer.root.findByType(ScrollView)
     expect(deviceStrip.props.horizontal).toBe(true)
     expect(deviceStrip.props.keyboardShouldPersistTaps).toBe('handled')
     await act(() => pressable('device-option-app-record-12').props.onPress())
     expect(onSelectDevice).toHaveBeenCalledExactlyOnceWith('app-record-12')
     expect(Keyboard.dismiss).not.toHaveBeenCalled()
     expect(renderer.root.findByType('TextInput' as never).props.testID).toBe('conversation-search')
+  })
+
+  it('reveals the restored device and leaves deliberate horizontal browsing alone', async () => {
+    const localDevice = { ...computer, id: 12, device_id: 'app-record-12', name: 'local-device' }
+    const { pressable, rerender } = await render([computer, localDevice], [], [], {
+      selectedDeviceId: localDevice.device_id,
+    })
+    const strip = () => renderer.root.findByType(ScrollView)
+    const scroll = (x: number) => strip().props.onScroll({ nativeEvent: { contentOffset: { x } } })
+    const layout = (x: number, width: number) => ({ nativeEvent: { layout: { x, width } } })
+    await act(() => {
+      strip().props.onLayout(layout(0, 320))
+      pressable('device-option-all').props.onLayout(layout(16, 60))
+      pressable('device-option-app-record-11').props.onLayout(layout(84, 260))
+      pressable('device-option-app-record-12').props.onLayout(layout(352, 144))
+    })
+    expect(environment.scrollDeviceStrip).not.toHaveBeenCalled()
+    await act(() => strip().props.onContentSizeChange(520, 60))
+    expect(environment.scrollDeviceStrip).toHaveBeenCalledExactlyOnceWith({
+      x: 176,
+      animated: false,
+    })
+
+    await act(() => scroll(0))
+    expect(environment.scrollDeviceStrip).toHaveBeenCalledOnce()
+    await rerender({ active: false })
+    await rerender({ active: true })
+    expect(environment.scrollDeviceStrip).toHaveBeenLastCalledWith({ x: 176, animated: false })
+
+    await rerender({ allDevicesSelected: true })
+    expect(environment.scrollDeviceStrip).toHaveBeenLastCalledWith({ x: 16, animated: false })
+    expect(pressable('device-option-all').props.accessibilityState.selected).toBe(true)
   })
 
   it.each(['ios', 'android'])(
