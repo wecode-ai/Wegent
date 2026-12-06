@@ -1276,6 +1276,7 @@ async function verifyCloudCheckpoint({
       )
       setPhase('cloud-native-continuation-guidance')
       const guidance = createGuidanceStory({
+        resultDir,
         uiTimeoutMs: DEFAULT_STEP_TIMEOUT_MS,
         cloud: {
           codexHome: cloudEnvironment.remoteCodexHome,

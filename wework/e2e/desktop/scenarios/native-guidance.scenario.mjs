@@ -16,12 +16,16 @@ import {
   responseCreated,
 } from '../modules/response-protocol.mjs'
 import { fetchLocalRuntime } from '../modules/runtime-request.mjs'
+import { runtimeTransportGates } from '../modules/runtime-transport-gates.mjs'
 import { waitForWorkbenchDebugState } from '../modules/workspace-flows.mjs'
 import { waitForValue } from '../modules/workspace-agent-setup.mjs'
 
 const GOAL = 'WEWORK_NATIVE_GUIDANCE_GOAL'
 const GUIDANCE = 'WEWORK_NATIVE_CONTINUATION_GUIDANCE'
 const DONE = 'WEWORK_NATIVE_GUIDANCE_RECEIVED'
+const LATE_GUIDANCE = 'WEWORK_NATIVE_LATE_GUIDANCE'
+const LATE_REQUEST_GATE = 'native-guidance-after-turn'
+const LATE_RECEIPT_GATE = 'native-guidance-renderer-receipt'
 
 export function assertLateGuidanceReceipt(receipt, taskId) {
   assert.equal(receipt?.success, false, 'Late guidance must return a rejected business receipt')
@@ -93,6 +97,8 @@ export function createGuidanceStory(options, existing) {
       await existing?.verify(control)
       active = true
       let address
+      let lateGuidanceArmed = false
+      const gates = runtimeTransportGates(control)
       assert.equal(typeof codexHome, 'string', 'The native runtime Home was not prepared')
       const connectorSkill = join(codexHome, 'skills', 'wegent-connector-native-guidance')
       const localRpc = async (method, params) => {
@@ -183,6 +189,39 @@ export function createGuidanceStory(options, existing) {
           'Guidance was rejected during a native continuation'
         )
         assert.equal(guided.workbench.activeLifecycle.task.executionState.turnId, turnId)
+        const lateGuidanceWhere = [
+          { path: 'params.taskId', equals: address.taskId },
+          { path: 'params.message', equals: LATE_GUIDANCE },
+        ]
+        await gates.arm({
+          id: LATE_REQUEST_GATE,
+          kind: 'request',
+          name: 'runtime.tasks.guidance',
+          where: lateGuidanceWhere,
+        })
+        lateGuidanceArmed = true
+        await gates.arm({
+          id: LATE_RECEIPT_GATE,
+          kind: 'response',
+          name: 'runtime.tasks.guidance',
+          hold: false,
+          where: lateGuidanceWhere,
+        })
+        await control.command('fill', ACTIVE_COMPOSER_SELECTOR, { value: LATE_GUIDANCE })
+        await control.command('press', ACTIVE_COMPOSER_SELECTOR, { key: 'Enter' })
+        const queued = await waitForWorkbenchDebugState(
+          control,
+          snapshot => snapshot.pane?.queuedMessages.some(row => row.content === LATE_GUIDANCE),
+          'The desktop did not queue the late guidance'
+        )
+        const lateMessageId = queued.pane.queuedMessages.find(row => row.content === LATE_GUIDANCE).id
+        await control.command(
+          'clickWhenEnabled',
+          `[data-testid="queue-guidance-button-${lateMessageId}"]`
+        )
+        const lateRequest = await gates.wait(LATE_REQUEST_GATE)
+        assert.equal(lateRequest.deliveries, 0, 'Queued guidance reached the Executor too early')
+        assert.equal(lateRequest.value.params.clientGuidanceId, lateMessageId)
         const cleared = await rpc('runtime.tasks.goal.clear', { address })
         assert.equal(cleared.accepted, true, cleared.error)
         finish()
@@ -192,6 +231,28 @@ export function createGuidanceStory(options, existing) {
           snapshot => snapshot.pane?.status?.isBusy === false,
           'The guided native turn did not settle'
         )
+        await gates.release(LATE_REQUEST_GATE)
+        const { value } = await gates.wait(LATE_RECEIPT_GATE)
+        assertLateGuidanceReceipt(value.result, address.taskId)
+        await waitForWorkbenchDebugState(
+          control,
+          snapshot =>
+            snapshot.pane?.queuedMessages.some(
+              row => row.id === lateMessageId && row.status === 'failed'
+            ),
+          'The desktop queue did not consume the rejected guidance receipt'
+        )
+        const row = `[data-testid="conversation-queue-row-${lateMessageId}"]`
+        const queueText = await control.command('waitFor', row, { text: LATE_GUIDANCE })
+        assert.match(queueText, /The current reply ended|当前回复已结束/)
+        await control.command(
+          'clickWhenEnabled',
+          `[data-testid="queue-cancel-button-${lateMessageId}"]`
+        )
+        await writeFile(
+          join(options.resultDir, 'native-late-guidance-renderer-receipt.json'),
+          JSON.stringify({ receipt: value.result, queueText }, null, 2)
+        )
         if (options.cloud) await options.cloud.verifyLateGuidance(address)
         else {
           const rejected = await rpc('runtime.tasks.guidance', { address, message: 'too late' })
@@ -200,6 +261,7 @@ export function createGuidanceStory(options, existing) {
           assertLateGuidanceReceipt(rejected, address.taskId)
         }
       } finally {
+        if (lateGuidanceArmed) await gates.reset()
         await rm(connectorSkill, { recursive: true, force: true })
         if (address) await rpc('runtime.tasks.goal.clear', { address })
         releaseInitial()
