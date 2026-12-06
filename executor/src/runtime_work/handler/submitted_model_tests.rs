@@ -212,9 +212,9 @@ fn same_model_fork_can_fork_again_with_its_own_submitted_interface() {
     let original = bind(&handler);
     let mut request = original.clone();
     let mut child_config = None;
-    for (source, child, effort, speed) in [
-        ("remote-task", "child-task", "high", "priority"),
-        ("child-task", "grandchild-task", "low", "flex"),
+    for (source, child, effort, summary, speed) in [
+        ("remote-task", "child-task", "high", "detailed", "priority"),
+        ("child-task", "grandchild-task", "low", "concise", "flex"),
     ] {
         let source_command = request.extra[BINDING_KEY]["commandId"].clone();
         let source_binding = handler
@@ -223,7 +223,7 @@ fn same_model_fork_can_fork_again_with_its_own_submitted_interface() {
             .unwrap();
         super::super::creation::apply_creation_options(
             &mut request,
-            &json!({"modelOptions": {"reasoning": effort, "speed": speed}}),
+            &json!({"modelOptions": {"reasoning": effort, "summary": summary, "speed": speed}}),
         )
         .unwrap();
         let expected_config = request.model_config.clone();
@@ -253,6 +253,7 @@ fn same_model_fork_can_fork_again_with_its_own_submitted_interface() {
             .unwrap();
         assert_eq!(request.model_config, expected_config);
         assert_eq!(request.model_config["reasoning"]["effort"], effort);
+        assert_eq!(request.model_config["reasoning"]["summary"], summary);
         assert_eq!(request.model_config["service_tier"], speed);
         assert_eq!(request.model_config["api_key"], "task-secret");
         if source == "remote-task" {
@@ -264,6 +265,7 @@ fn same_model_fork_can_fork_again_with_its_own_submitted_interface() {
         .resolve_local_model_reference(&mut first_child, "child-task")
         .unwrap();
     assert_eq!(first_child.model_config["reasoning"]["effort"], "high");
+    assert_eq!(first_child.model_config["reasoning"]["summary"], "detailed");
     assert_eq!(first_child.model_config["service_tier"], "priority");
     let mut parent = original.clone();
     handler

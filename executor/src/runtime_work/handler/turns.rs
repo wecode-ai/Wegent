@@ -640,6 +640,9 @@ impl RuntimeWorkRpcHandler {
                 }
                 // Admission owns capacity before preparation or the native RPC starts.
                 crate::runtime_work::lifecycle::begin_native_request(link);
+                if let Some(payload) = turn.send_payload.as_ref() {
+                    set_runtime_handle_model_selection(&mut link.runtime_handle, payload);
+                }
                 store_runtime_execution_request(&mut link.runtime_handle, &turn.request);
             });
         }
@@ -4392,6 +4395,45 @@ impl RuntimeWorkRpcHandler {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn admitted_send_publishes_model_selection_with_its_execution_binding() {
+        let (handler, root) =
+            super::super::tests::isolated_runtime_work_handler("admitted-model-selection");
+        let task_id = "model-switch";
+        let mut link = RuntimeTaskLink::new_pending(
+            task_id.to_owned(),
+            "/workspace".to_owned(),
+            "Model switch".to_owned(),
+        );
+        link.thread_id = Some("existing-thread".to_owned());
+        link.runtime_handle["modelSelection"] = json!({"modelName": "original-model"});
+        handler.store.upsert_task(link);
+
+        let mut turn = scheduled_turn(task_id);
+        turn.request.model_config = json!({"model_id": "selected-model", "api_key": "test-secret"});
+        turn.request.extra.insert(
+            super::super::submitted_model::BINDING_KEY.into(),
+            json!({"taskId": task_id, "commandId": "new-binding"}),
+        );
+        let selection = json!({"modelName": "selected-model", "modelType": "runtime"});
+        turn.send_payload = Some(json!({"taskId": task_id, "modelSelection": selection}));
+        handler
+            .persist_turn_queue(VecDeque::new(), None, &[turn])
+            .await
+            .unwrap();
+
+        let handle = handler.local_task_link(task_id).unwrap().runtime_handle;
+        assert_eq!(handle["modelSelection"], selection);
+        let execution = &handle["executionRequest"];
+        assert_eq!(execution["model_config"]["model_id"], "selected-model");
+        assert_eq!(
+            execution[super::super::submitted_model::BINDING_KEY]["commandId"],
+            "new-binding"
+        );
+        assert!(!execution.to_string().contains("test-secret"));
+        fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn restored_issue_credentials_require_native_provenance_and_current_tokens() {

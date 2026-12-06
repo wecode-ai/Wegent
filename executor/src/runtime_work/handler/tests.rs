@@ -2105,18 +2105,30 @@ fn recording_a_new_provider_thread_clears_completed_transcript_cache() {
 #[test]
 fn remote_fork_switch_keeps_the_resolved_invocation_model_without_the_old_binding() {
     use super::submitted_model::BINDING_KEY;
-    use super::tasks::same_fork_model_identity;
+    use super::tasks::{same_fork_model_identity, validate_fork_submitted_model};
 
     let saved = json!({
         "modelName": "source-model",
         "modelType": "runtime",
-        "options": {"codexProviderId": "source-provider"},
+        "options": {"codex_provider_id": "source-provider"},
     });
     let mut selected = saved.clone();
     selected["options"] = json!({"runnerModelProvider": "source-provider", "reasoning": "high"});
     assert!(same_fork_model_identity(&saved, &selected));
+    let saved_config = json!({
+        "model_id": "upstream-source-model",
+        "wework_local_model_id": "source-model",
+        "model_provider": "source-provider",
+    });
+    assert!(validate_fork_submitted_model(&selected, &saved_config).is_ok());
     selected["options"]["runnerModelProvider"] = json!("target-provider");
     assert!(!same_fork_model_identity(&saved, &selected));
+    assert_eq!(
+        validate_fork_submitted_model(&selected, &saved_config)
+            .unwrap_err()
+            .code,
+        "RUNNER_MODEL_BINDING_INVALID"
+    );
 
     let handler = RuntimeWorkRpcHandler::new("device-1", "/bin/false");
     let mut invocation = ExecutionRequest {

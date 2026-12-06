@@ -9,10 +9,15 @@ use super::stand_in_task_permissions::{InitialStandInPermissions, StandInPermiss
 use super::stand_in_tasks::ScopedFollowupAdmission;
 use super::turns::{ControlAccountScope, StandInPermissionSource, TurnAdmission};
 use super::*;
+use crate::agents::CodexScopedInputAdmission;
 use crate::runtime_work::conversation_sessions::PENDING_ISSUE_START;
+use wegent_execution_contracts::ipc::SocketConnectionBinding;
 
 #[path = "startup_recovery.rs"]
 mod startup_recovery;
+
+const REMOTE_FORK_CONSENT_LOST: &str =
+    "Current remote task consent is required to fork this App task";
 
 pub(super) enum OwnerMessage {
     Direct,
@@ -356,14 +361,15 @@ impl RuntimeWorkRpcHandler {
 
     pub(super) async fn fork_task_at_turn(&self, payload: Value) -> Result<Value, AppIpcError> {
         let source = self.task_link_from_payload(&payload, false).await?;
-        self.fork_task_link_at_turn(source, payload, None).await
+        self.fork_task_link_at_turn(source, payload, None, None)
+            .await
     }
 
     pub(super) async fn fork_remote_personal_task_at_turn(
         &self,
         payload: Value,
         connection: &ConnectionConfig,
-        binding: &wegent_execution_contracts::ipc::SocketConnectionBinding,
+        binding: &SocketConnectionBinding,
     ) -> Result<Value, AppIpcError> {
         let denied = || {
             AppIpcError::new(
@@ -426,17 +432,27 @@ impl RuntimeWorkRpcHandler {
         if let Some(mut selection) =
             super::creation::normalized_selection(&json!({"modelSelection": selection}))?
         {
-            let requested_options =
+            let mut requested_options =
                 super::creation::normalized_model_options(&selection["options"]);
+            for (alias, canonical) in [
+                ("runner_model_provider", "runnerModelProvider"),
+                ("codex_provider_id", "codexProviderId"),
+            ] {
+                if let Some(value) = requested_options.remove(alias) {
+                    requested_options.entry(canonical).or_insert(value);
+                }
+            }
             let mut options = serde_json::Map::new();
+            let execution_option_keys = ["reasoning", "summary", "speed"];
             for key in [
                 "runnerModelProvider",
                 "codexProviderId",
                 "weworkCloudModelNamespace",
                 "weworkCloudModelResourceUserId",
-                "reasoning",
-                "speed",
-            ] {
+            ]
+            .into_iter()
+            .chain(execution_option_keys)
+            {
                 if let Some(value) = requested_options.get(key) {
                     options.insert(key.to_owned(), value.clone());
                 }
@@ -453,9 +469,11 @@ impl RuntimeWorkRpcHandler {
             let switches_identity = requested_selection.is_some()
                 && !saved_selection
                     .is_some_and(|saved| same_fork_model_identity(saved, &selection));
-            if switches_identity
-                || !self.resolve_submitted_interface(&mut request, &source.local_task_id)?
-            {
+            let reused_binding = !switches_identity
+                && self.resolve_submitted_interface(&mut request, &source.local_task_id)?;
+            if reused_binding {
+                validate_fork_submitted_model(&selection, &request.model_config)?;
+            } else {
                 let inherited = self
                     .runtime_model_config(&source.local_task_id)
                     .unwrap_or_else(|| request.model_config.clone());
@@ -471,7 +489,7 @@ impl RuntimeWorkRpcHandler {
                 )?;
             }
             let mut model_options = serde_json::Map::new();
-            for key in ["reasoning", "speed"] {
+            for key in execution_option_keys {
                 if let Some(value) = selection["options"].get(key) {
                     model_options.insert(key.to_owned(), value.clone());
                 }
@@ -488,10 +506,8 @@ impl RuntimeWorkRpcHandler {
         } else {
             self.resolve_local_model_reference(&mut request, &source.local_task_id)?;
         }
-        if !binding() {
-            return Err(denied());
-        }
-        self.fork_task_link_at_turn(source, intent, Some(request))
+        check_remote_fork_consent(Some(binding))?;
+        self.fork_task_link_at_turn(source, intent, Some(request), Some(binding))
             .await
     }
 
@@ -521,6 +537,7 @@ impl RuntimeWorkRpcHandler {
         source: RuntimeTaskLink,
         payload: Value,
         resolved_request: Option<ExecutionRequest>,
+        binding: Option<&SocketConnectionBinding>,
     ) -> Result<Value, AppIpcError> {
         let requested_turn_id = string_field(&payload, "lastTurnId")
             .or_else(|| string_field(&payload, "last_turn_id"))
@@ -587,13 +604,33 @@ impl RuntimeWorkRpcHandler {
         } else {
             None
         };
+        let admission = binding.map(|binding| {
+            let binding = std::sync::Arc::clone(binding);
+            CodexScopedInputAdmission {
+                prepare: std::sync::Arc::new(|| {}),
+                try_admit: Box::new(move || {
+                    binding()
+                        .then_some(true)
+                        .ok_or_else(|| REMOTE_FORK_CONSENT_LOST.to_owned())
+                }),
+            }
+        });
         self.ensure_notification_router().await;
         let response = match self
             .codex_app_server
-            .fork_thread_at(&source_thread_id, None, &last_turn_id, &request)
+            .fork_thread_at(
+                &source_thread_id,
+                None,
+                &last_turn_id,
+                &request,
+                admission.as_ref(),
+            )
             .await
         {
             Ok(response) => response,
+            Err(error) if error == REMOTE_FORK_CONSENT_LOST => {
+                return Err(AppIpcError::new("permission_denied", error));
+            }
             Err(error) => {
                 log_executor_event(
                     "runtime task fork failed",
@@ -630,6 +667,7 @@ impl RuntimeWorkRpcHandler {
             }),
         );
         self.upsert_local_task(link);
+        check_remote_fork_consent(binding)?;
         let (transcript, setup_error) =
             match self.transcript(json!({ "taskId": local_task_id })).await {
                 Ok(transcript) => (Some(transcript), None),
@@ -644,6 +682,7 @@ impl RuntimeWorkRpcHandler {
                     (None, Some(error.message))
                 }
             };
+        check_remote_fork_consent(binding)?;
         log_executor_event(
             "runtime task fork completed",
             &[
@@ -4161,6 +4200,35 @@ impl RuntimeWorkRpcHandler {
     }
 }
 
+fn check_remote_fork_consent(binding: Option<&SocketConnectionBinding>) -> Result<(), AppIpcError> {
+    if binding.is_some_and(|binding| !binding()) {
+        return Err(AppIpcError::new(
+            "permission_denied",
+            REMOTE_FORK_CONSENT_LOST,
+        ));
+    }
+    Ok(())
+}
+
+pub(super) fn validate_fork_submitted_model(
+    selection: &Value,
+    config: &Value,
+) -> Result<(), AppIpcError> {
+    let model_name = config
+        .get("wework_local_model_id")
+        .unwrap_or(&config["model_id"]);
+    let provider = model_selection_option_provider(&selection["options"]);
+    if model_name == &selection["modelName"]
+        && provider.is_none_or(|provider| config["model_provider"] == provider)
+    {
+        return Ok(());
+    }
+    Err(AppIpcError::new(
+        "RUNNER_MODEL_BINDING_INVALID",
+        "The saved submitted interface does not match the selected model",
+    ))
+}
+
 fn apply_runtime_profile_handle(runtime_handle: &mut Value, payload: &Value) {
     if let (Some(handle), Some(profile)) = (
         runtime_handle.as_object_mut(),
@@ -4240,12 +4308,6 @@ fn detach_collaboration_manager_from_backend_execution(
 }
 
 pub(super) fn same_fork_model_identity(saved: &Value, selected: &Value) -> bool {
-    fn provider(selection: &Value) -> Option<&str> {
-        selection
-            .pointer("/options/runnerModelProvider")
-            .or_else(|| selection.pointer("/options/codexProviderId"))
-            .and_then(Value::as_str)
-    }
     fn owner(selection: &Value) -> Option<u64> {
         let owner = &selection["options"]["weworkCloudModelResourceUserId"];
         owner.as_u64().or_else(|| owner.as_str()?.parse().ok())
@@ -4255,7 +4317,8 @@ pub(super) fn same_fork_model_identity(saved: &Value, selected: &Value) -> bool 
     saved["modelType"].as_str().unwrap_or("runtime") == kind
         && saved["modelName"] == selected["modelName"]
         && if kind == "runtime" {
-            provider(saved) == provider(selected)
+            model_selection_option_provider(&saved["options"])
+                == model_selection_option_provider(&selected["options"])
         } else {
             saved["options"]["weworkCloudModelNamespace"]
                 == selected["options"]["weworkCloudModelNamespace"]
@@ -4397,6 +4460,17 @@ struct ModelSelectionIdentity {
     provider: Option<String>,
 }
 
+fn model_selection_option_provider(options: &Value) -> Option<&str> {
+    [
+        "runnerModelProvider",
+        "runner_model_provider",
+        "codexProviderId",
+        "codex_provider_id",
+    ]
+    .into_iter()
+    .find_map(|key| options.get(key).and_then(Value::as_str))
+}
+
 fn model_selection_identity(selection: Option<&Value>) -> Option<ModelSelectionIdentity> {
     let selection = selection?.as_object()?;
     let model_name = selection
@@ -4418,15 +4492,9 @@ fn model_selection_identity(selection: Option<&Value>) -> Option<ModelSelectionI
         .get("provider")
         .and_then(Value::as_str)
         .or_else(|| {
-            let options = selection.get("options")?;
-            [
-                "runnerModelProvider",
-                "runner_model_provider",
-                "codexProviderId",
-                "codex_provider_id",
-            ]
-            .into_iter()
-            .find_map(|key| options.get(key).and_then(Value::as_str))
+            selection
+                .get("options")
+                .and_then(model_selection_option_provider)
         })
         .map(str::trim)
         .filter(|value| !value.is_empty())
