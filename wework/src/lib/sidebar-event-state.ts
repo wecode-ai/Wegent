@@ -4,6 +4,7 @@ import type { ConnectionEventSubscription } from './runtime-connection-events'
 export function sidebarEventState(item: ConnectionEventSubscription) {
   if (['error', 'needs_attention'].includes(item.status)) return 'execution_error'
   if (['pending', 'resuming_goal'].includes(item.status)) return 'received'
+  if (item.status === 'armed' && item.retry_pending) return 'waiting'
   if (connectionObservationHealth(item).error) return 'observation_error'
   return item.status === 'preparing' ? 'preparing' : 'waiting'
 }

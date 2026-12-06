@@ -12,6 +12,7 @@ test('Git marks temporary failures only during collection and retains platform d
       'git_cli_failed',
       'git_cli_timeout',
       'git_rate_limited',
+      'git_status_unavailable',
       'cloud_unavailable',
       'cloud_request_failed',
       'connector_auth_required',
@@ -34,6 +35,7 @@ test('Git marks temporary failures only during collection and retains platform d
             'git_cli_failed',
             'git_cli_timeout',
             'git_rate_limited',
+            'git_status_unavailable',
             'cloud_unavailable',
             'cloud_request_failed',
           ].includes(code)

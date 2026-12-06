@@ -305,7 +305,11 @@ fn transport_error(error: reqwest::Error) -> AppIpcError {
 
 pub(super) fn collection_runtime_retry_after_ms(code: &str) -> Option<u64> {
     // A runtime read timeout is not a provider rejection or an action outcome.
-    (code == "request_timeout").then_some(30_000)
+    matches!(
+        code,
+        "request_timeout" | "connection_timeout" | "connection_host_unavailable"
+    )
+    .then_some(30_000)
 }
 
 fn response_error(method: &str, error: &Value) -> AppIpcError {

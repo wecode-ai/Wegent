@@ -246,12 +246,15 @@ test('a collection timeout links the completed workflow read and stalled PR read
   t.after(() => runtime.dispose())
   const readingPr = Promise.withResolvers()
   const requests = []
+  let stallPr = true
   const github = bindGitProvider(
     source.providerId,
     f.provider,
     async (_method, params, options) => {
       requests.push(options.requestId)
       if (params.operation === 'change_request_status') {
+        if (!stallPr)
+          return { profile, data: { ...f.pr, url: 'https://github.com/foreign/repo/pull/4792' } }
         readingPr.resolve()
         return new Promise((_, reject) => {
           options.signal.addEventListener('abort', () => reject(options.signal.reason), {
@@ -269,22 +272,21 @@ test('a collection timeout links the completed workflow read and stalled PR read
     })
   )
   const observationId = 'a'.repeat(64)
-  const timedOut = assert.rejects(
-    runtime.collect(source.providerId, { observationId, source, checkpoint: {} }),
-    {
-      code: 'request_timeout',
-    }
-  )
+  const collection = runtime.collect(source.providerId, { observationId, source, checkpoint: {} })
   await readingPr.promise
   t.mock.timers.tick(15000)
-  await timedOut
+  const partial = await collection
+  assert.equal(partial.errorCode, 'request_timeout')
+  assert.equal(partial.retryAfterMs, 30_000)
+  assert.equal(partial.resourceStates[0].data.status, 'in_progress')
+  assert.equal(partial.nextCheckpoint.trackStep, 1)
+
   const stages = log.mock.calls
     .filter(call => call.arguments[0] === '[wework-connection-git] observation read')
     .map(call => JSON.parse(call.arguments[1]))
   assert.deepEqual(
     stages.map(stage => [stage.phase, stage.outcome]),
     [
-      ['repository', 'ok'],
       ['workflow_run', 'ok'],
       ['change_request_status', 'request_timeout'],
     ]
@@ -293,6 +295,31 @@ test('a collection timeout links the completed workflow read and stalled PR read
     stages.map(stage => stage.request_id),
     requests
   )
-  assert.equal(new Set(requests).size, 3)
+  assert.equal(new Set(requests).size, 2)
   assert.ok(stages.every(stage => stage.observation_id === observationId && stage.elapsed_ms >= 0))
+
+  // A persistently inaccessible PR must not keep the workflow from reaching a terminal state.
+  stallPr = false
+  f.run.status = 'completed'
+  f.run.conclusion = 'failure'
+  const resumed = await runtime.collect(source.providerId, {
+    observationId,
+    source,
+    checkpoint: partial.nextCheckpoint,
+    force: true,
+  })
+  assert.equal(resumed.errorCode, undefined)
+  assert.deepEqual(resumed.events, [])
+  assert.equal(resumed.resourceStates[0].relatedChangeRequestErrorCode, 'git_connection_invalid')
+  assert.equal(resumed.nextCheckpoint.trackStep, 0)
+  const completed = await runtime.collect(source.providerId, {
+    observationId,
+    source,
+    checkpoint: resumed.nextCheckpoint,
+    force: true,
+  })
+  assert.deepEqual(
+    completed.events.map(event => [event.external.eventType, event.external.payload.conclusion]),
+    [['tracked.workflow_run', 'failure']]
+  )
 })
