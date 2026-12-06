@@ -158,6 +158,7 @@ export function DesktopWorkbenchConversationView({
     currentRuntimeConversationSource,
     eventSubscriptionScope,
     connectionEventSubscriptions,
+    refreshCurrentEventSubscription,
     cancelCurrentEventSubscription,
     eventCancellationUnsupported,
     activeDeviceUnavailable,
@@ -612,6 +613,8 @@ export function DesktopWorkbenchConversationView({
                                     continuing={paneSession.goalContinuing}
                                     executionStatus={paneSession.goalExecutionStatus}
                                     eventSubscriptionScope={eventSubscriptionScope}
+                                    showLocalGitSettings={activeDevice?.device_type === 'local'}
+                                    onRefreshEventSubscription={refreshCurrentEventSubscription}
                                     onCancelEventSubscription={cancelCurrentEventSubscription}
                                     eventCancellationUnsupported={eventCancellationUnsupported}
                                     eventCancellationUnavailable={
@@ -734,6 +737,8 @@ export function DesktopWorkbenchConversationView({
                                     goalContinuing={paneSession.goalContinuing}
                                     goalExecutionStatus={paneSession.goalExecutionStatus}
                                     eventSubscriptionScope={eventSubscriptionScope}
+                                    showLocalGitSettings={activeDevice?.device_type === 'local'}
+                                    onRefreshEventSubscription={refreshCurrentEventSubscription}
                                     onCancelEventSubscription={cancelCurrentEventSubscription}
                                     eventCancellationUnsupported={eventCancellationUnsupported}
                                     eventCancellationUnavailable={
@@ -1055,6 +1060,8 @@ export function DesktopWorkbenchConversationView({
                       goalContinuing={paneSession.goalContinuing}
                       goalExecutionStatus={paneSession.goalExecutionStatus}
                       eventSubscriptionScope={eventSubscriptionScope}
+                      showLocalGitSettings={activeDevice?.device_type === 'local'}
+                      onRefreshEventSubscription={refreshCurrentEventSubscription}
                       onCancelEventSubscription={cancelCurrentEventSubscription}
                       eventCancellationUnsupported={eventCancellationUnsupported}
                       eventCancellationUnavailable={activeDeviceUnavailable || !deviceApi}

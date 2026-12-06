@@ -649,7 +649,7 @@ export function useWorkbenchRuntimeMessaging({
         }
         if (!isCurrent()) return false
         if (!response.accepted) {
-          throw new Error(response.error || '发送失败')
+          throw Object.assign(new Error(response.error || '发送失败'), { code: response.code })
         }
         if (response.sequenceQueued) {
           if (sendRequested) lifecycleStore.sendRejected(outboundRequest.address)

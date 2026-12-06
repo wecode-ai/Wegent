@@ -1,61 +1,55 @@
-import { useSyncExternalStore } from 'react'
-import type { HarnessAppLaunchPhase } from '@/api/local/harnessApps'
+import { useCallback, useSyncExternalStore } from 'react'
+import type { HarnessAppInstallation } from '@/api/local/harnessApps'
 
 export interface HarnessAppLaunchState {
-  installationId: string
-  title: string
   status: 'starting' | 'failed'
-  phase: HarnessAppLaunchPhase
   error: string | null
   retry: () => void
 }
 
-const states = new Map<string, HarnessAppLaunchState>()
-const listeners = new Set<() => void>()
-let revision = 0
-
-function emit(): void {
-  revision += 1
-  listeners.forEach(listener => listener())
+interface HarnessAppTabState {
+  launch: HarnessAppLaunchState | null
+  installation: HarnessAppInstallation | null
 }
 
-export function beginHarnessAppLaunch(
+const emptyTabState: HarnessAppTabState = { launch: null, installation: null }
+const states = new Map<string, HarnessAppTabState>()
+const listeners = new Map<string, Set<() => void>>()
+
+export function getHarnessAppTabState(installationId: string): HarnessAppTabState {
+  return states.get(installationId) ?? emptyTabState
+}
+
+export function updateHarnessAppTabState(
   installationId: string,
-  title: string,
-  retry: () => void,
-  phase: HarnessAppLaunchPhase = 'preparingRuntime'
+  patch: Partial<HarnessAppTabState>
 ): void {
-  states.set(installationId, {
-    installationId,
-    title,
-    status: 'starting',
-    phase,
-    error: null,
-    retry,
+  const current = getHarnessAppTabState(installationId)
+  const next = { ...current, ...patch }
+  if (next.launch === current.launch && next.installation === current.installation) return
+  if (next.launch || next.installation) states.set(installationId, next)
+  else states.delete(installationId)
+  listeners.get(installationId)?.forEach(listener => listener())
+}
+
+export function beginHarnessAppLaunch(installationId: string, retry: () => void): void {
+  updateHarnessAppTabState(installationId, {
+    launch: {
+      status: 'starting',
+      error: null,
+      retry,
+    },
   })
-  emit()
-}
-
-export function updateHarnessAppLaunchPhase(
-  installationId: string,
-  phase: HarnessAppLaunchPhase
-): void {
-  const current = states.get(installationId)
-  if (!current || current.status !== 'starting' || current.phase === phase) return
-  states.set(installationId, { ...current, phase })
-  emit()
 }
 
 export function failHarnessAppLaunch(installationId: string, error: string): void {
-  const current = states.get(installationId)
+  const current = getHarnessAppTabState(installationId).launch
   if (!current) return
-  states.set(installationId, { ...current, status: 'failed', error })
-  emit()
+  updateHarnessAppTabState(installationId, { launch: { ...current, status: 'failed', error } })
 }
 
-export function clearHarnessAppLaunch(installationId: string): void {
-  if (!states.delete(installationId)) return
-  emit()
+export function completeHarnessAppLaunch(installation: HarnessAppInstallation): void {
+  updateHarnessAppTabState(installation.id, { installation, launch: null })
 }
 
 export function harnessAppInstallationIdFromPath(path: string): string | null {
@@ -63,16 +57,21 @@ export function harnessAppInstallationIdFromPath(path: string): string | null {
   return match ? decodeURIComponent(match[1]) : null
 }
 
-export function useHarnessAppLaunchState(
-  installationId: string | null
-): HarnessAppLaunchState | null {
-  useSyncExternalStore(
-    listener => {
-      listeners.add(listener)
-      return () => listeners.delete(listener)
+export function useHarnessAppTabState(installationId: string | null): HarnessAppTabState {
+  const subscribe = useCallback(
+    (listener: () => void) => {
+      if (!installationId) return () => undefined
+      const subscribers = listeners.get(installationId) ?? new Set()
+      listeners.set(installationId, subscribers)
+      subscribers.add(listener)
+      return () => {
+        subscribers.delete(listener)
+        if (!subscribers.size) listeners.delete(installationId)
+      }
     },
-    () => revision,
-    () => revision
+    [installationId]
   )
-  return installationId ? (states.get(installationId) ?? null) : null
+  return useSyncExternalStore(subscribe, () =>
+    installationId ? getHarnessAppTabState(installationId) : emptyTabState
+  )
 }

@@ -1133,7 +1133,10 @@ describe.each([{ isSelectionReady: false }, { isConfiguredModelUnavailable: true
       'preserves native acceptance for an async reply while composer discovery is unavailable (accepted=%s)',
       async accepted => {
         const { address, store, send, messaging } = messagingFixture(modelState)
-        send.mockResolvedValue({ accepted })
+        send.mockResolvedValue({
+          accepted,
+          code: accepted ? undefined : 'missing_request_user_input',
+        })
         cacheAsyncQuestion(address)
         const onError = vi.fn()
         const destination = {
@@ -1156,7 +1159,7 @@ describe.each([{ isSelectionReady: false }, { isConfiguredModelUnavailable: true
             })
           )
           if (accepted) expect(onError).not.toHaveBeenCalled()
-          else expect(onError).toHaveBeenCalledWith(i18n.t('workbench.project_chat_send_failed'))
+          else expect(onError).toHaveBeenCalledWith(i18n.t('operation_errors.question_expired'))
         } finally {
           store.remove(address)
           clearRuntimeConversationCacheForTests()

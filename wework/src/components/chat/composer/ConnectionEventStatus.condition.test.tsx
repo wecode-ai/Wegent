@@ -3,7 +3,7 @@ import { expect, test, vi } from 'vitest'
 import { ConnectionEventStatus } from './ConnectionEventStatus'
 
 vi.mock('@/hooks/useTranslation', () => ({
-  useTranslation: () => ({ t: (_key: string, fallback: string) => fallback }),
+  useTranslation: () => ({ t: (key: string, fallback?: string) => fallback ?? key }),
 }))
 
 const subscription = {
@@ -41,4 +41,22 @@ test('reveals both terminal outcomes and the commit scope on demand', () => {
 
   fireEvent.click(toggle)
   expect(condition).not.toBeVisible()
+})
+
+test('only offers manual recovery when the runtime has no retry scheduled', async () => {
+  const onRefresh = vi.fn().mockRejectedValueOnce(new Error('Device request failed'))
+  const failed = { ...subscription, error_code: 'request_timeout' }
+  const { rerender } = render(
+    <ConnectionEventStatus
+      subscriptions={[{ ...failed, retry_pending: true }]}
+      onRefresh={onRefresh}
+    />
+  )
+  expect(screen.getByText('workbench.connection_event_sync_retrying')).toBeVisible()
+  expect(screen.queryByTestId('connection-event-refresh')).toBeNull()
+
+  rerender(<ConnectionEventStatus subscriptions={[failed]} onRefresh={onRefresh} />)
+  fireEvent.click(screen.getByTestId('connection-event-refresh'))
+  expect(onRefresh).toHaveBeenCalledWith(subscription.subscription_key)
+  expect(await screen.findByText('workbench.connection_event_refresh_failed')).toBeVisible()
 })

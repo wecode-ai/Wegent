@@ -24,8 +24,14 @@
     "guidance_unsupported": "This agent does not support guidance. Edit the message and queue it instead.",
     "guidance_turn_ended": "The current reply ended. Send your guidance as a new message.",
     "disconnected": "The connection was interrupted. Check your network or execution device and try again.",
+    "question_expired": "This question has expired and your reply was not sent. Ask the assistant to ask the question again.",
     "stop_reply": "The reply could not be stopped. Check whether it is still running before trying again.",
     "compact_context": "The conversation could not be compacted. Wait for the current reply to finish, then try again."
+  },
+  "app_iframe": {
+    "loading": "Loading {{name}}…",
+    "load_failed": "Failed to load {{name}}",
+    "retry": "Retry"
   },
   "homePage": {
     "workspaceComingSoon": "Multi-platform workspace — coming soon."
@@ -2818,12 +2824,7 @@
     "harness_apps_install_failed": "Failed to install the Smart app.",
     "harness_apps_start_failed": "Failed to start the Smart app.",
     "harness_apps_starting": "Starting Smart app…",
-    "harness_apps_preparing_runtime": "Preparing the runtime for {{name}}. It will be downloaded automatically on first launch…",
-    "harness_apps_loading_app": "Loading {{name}}…",
     "harness_apps_starting_app": "Starting {{name}}…",
-    "harness_apps_phase_runtime": "Prepare runtime",
-    "harness_apps_phase_loading": "Load app",
-    "harness_apps_phase_starting": "Start app",
     "harness_apps_retry": "Retry",
     "harness_apps_stop_failed": "Failed to stop the Smart app.",
     "harness_apps_delete_failed": "Failed to uninstall the Smart app.",
@@ -4702,7 +4703,12 @@
     "observation_refreshing": "Synchronizing status",
     "observation_observing": "Status is up to date",
     "observation_auth_required": "Connection needs authorization",
-    "observation_error": "Status synchronization failed; check the connection",
+    "observation_error": "Status synchronization failed",
+    "connection_event_related_pr_unavailable": "Watching workflow completion. Related PR status is unavailable.",
+    "connection_event_sync_retrying": "Reconnecting to resume event monitoring",
+    "connection_event_open_git_settings": "Open Git hosting settings",
+    "connection_event_refresh": "Retry sync",
+    "connection_event_refresh_failed": "Could not restart synchronization. Try again.",
     "task_count_load_failed_retry": "Task count failed. Retry",
     "connector_connections_title": "App connections",
     "connector_connections_empty": "No app connections",

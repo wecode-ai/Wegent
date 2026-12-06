@@ -485,7 +485,7 @@ function createPersistenceScenario({ resultDir, uiTimeoutMs, modelResponseTimeou
       await waitForWorkbenchDebugState(
         control,
         snapshot =>
-          /(not pending|response channel is closed)/.test(String(snapshot.workbench?.error ?? '')),
+          snapshot.workbench?.error === '问题已失效，回复未发送。请让助手重新提问后再回答。',
         'The executor rejection did not surface for the stale answer',
         taskTimeoutMs
       )
