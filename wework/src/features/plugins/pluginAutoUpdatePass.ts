@@ -1,5 +1,6 @@
 import { hasPendingPluginRecovery, PLUGIN_LOCAL_RECOVERY_REQUESTED } from './pluginLocalSync'
 import { createHttpClient } from '@/api/http'
+import { ExpiredPluginInventoryRequest } from '@/api/local/codexInstalledCatalog'
 import {
   clearLocalCodexPluginsReadStateCache,
   createLocalCodexPluginApi,
@@ -113,6 +114,7 @@ export function startPluginAutoUpdatePass({
     run: runUpdatePass,
     detached: localSyncAvailable,
     onError: error => {
+      if (error instanceof ExpiredPluginInventoryRequest) return
       console.warn('[Plugins] Automatic update check failed', error)
       track('operation_failed', { operation: 'plugin_auto_update' })
     },
