@@ -6,6 +6,45 @@ use crate::plugins_marketplace::{MarketplaceQuery, db::UserRepository, list_plug
 use serde_json::json;
 
 #[tokio::test]
+#[ignore = "requires disposable loopback MySQL and Redis; invoked by Rust CI"]
+async fn batched_lease_revisions_resolve_aliases_and_detect_missing_names() {
+    use super::write_coordination::PluginWriteLease;
+    use brz_redis::{RedisService, RedisServiceOptions};
+
+    let address = std::env::var("WEGENT_TEST_REDIS_ADDRESS").unwrap();
+    assert!(address.starts_with("127.0.0.1:"));
+    let redis = RedisService::noshard_with_options(
+        address.clone(),
+        [address],
+        RedisServiceOptions::default(),
+    )
+    .await
+    .unwrap();
+    with_database(move |mysql| async move {
+        seed(&mysql, 2).await;
+        for (name, expected) in [("PLUGIN-2", true), ("absent", false)] {
+            let lease = PluginWriteLease::acquire_names(
+                Some(&redis),
+                7,
+                vec!["plugin-1".to_owned(), name.to_owned()],
+            )
+            .await
+            .unwrap();
+            let revisions = mysql
+                .with_transaction(async |tx| lease.read_plugin_revisions(tx).await)
+                .await;
+            lease.release().await;
+            if expected {
+                assert_eq!(revisions.unwrap().len(), 2);
+            } else {
+                assert!(revisions.is_err());
+            }
+        }
+    })
+    .await;
+}
+
+#[tokio::test]
 #[ignore = "requires disposable loopback MySQL; invoked by Rust CI"]
 async fn leased_install_reads_exclude_other_rows_in_one_query() {
     use super::report::{DESIRED_INSTALLS_QUERY, load_installation_scope};

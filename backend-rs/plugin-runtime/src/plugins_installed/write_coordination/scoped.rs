@@ -2,18 +2,19 @@
 
 use super::*;
 use serde_json::Value;
-
-#[derive(FromMysqlRow)]
-struct Installation {
-    id: i64,
-    name: String,
-    json: Value,
-}
+use std::collections::HashMap;
 
 #[derive(FromMysqlRow)]
 struct InstallationIdentity {
     id: i64,
     name: String,
+}
+
+#[derive(FromMysqlRow)]
+struct LeasedInstallation {
+    id: Option<i64>,
+    name: Option<String>,
+    json: Option<Value>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -226,7 +227,7 @@ impl<'a, R: Redis> PluginWriteLease<'a, R> {
         tx: &mut T,
     ) -> MysqlResult<Vec<PluginRevision>> {
         let prefix = format!("wegent:plugin-write:{}:", self.user_id);
-        let mut revisions = Vec::new();
+        let mut names = Vec::new();
         for key in std::iter::once(&self.key).chain(self.additional.iter().map(|(key, _)| key)) {
             let name = key
                 .strip_prefix(&prefix)
@@ -234,20 +235,53 @@ impl<'a, R: Redis> PluginWriteLease<'a, R> {
             if matches!(name, "@account-policy" | "@sync-init" | "@empty") {
                 continue;
             }
-            let rows: Vec<Installation> = tx.fetch_all(
-                "SELECT id,name,json FROM kinds WHERE user_id=? AND kind='InstalledPlugin' AND namespace='default' AND name=?", (self.user_id, name),
-            ).await?;
-            if rows.is_empty() {
-                return Err(coordination_error("plugin_write_conflict"));
-            }
+            names.push(name);
+        }
+        let mut revisions = Vec::new();
+        let mut scope = self
+            .installations
+            .as_ref()
+            .map(|ids| ids.iter().map(|&id| (id, false)).collect::<HashMap<_, _>>());
+        // Keep each derived name list small enough for the MySQL 5.7 parser.
+        for names in names.chunks(256) {
+            let requested = (0..names.len())
+                .map(|position| format!("SELECT {position} AS position, ? AS name"))
+                .collect::<Vec<_>>()
+                .join(" UNION ALL ");
+            let args: Vec<String> = names
+                .iter()
+                .map(|name| (*name).to_owned())
+                .chain(std::iter::once(self.user_id.to_string()))
+                .collect();
+            // The left join retains missing names and compares names using MySQL
+            // collation, including aliases that differ only in case.
+            let rows: Vec<LeasedInstallation> = tx
+                .fetch_all(
+                    format!(
+                        "SELECT kinds.id,kinds.name,kinds.json FROM ({requested}) AS requested
+                  LEFT JOIN kinds ON kinds.name=requested.name AND kinds.user_id=?
+                    AND kinds.kind='InstalledPlugin' AND kinds.namespace='default'
+                  ORDER BY requested.position,kinds.id"
+                    ),
+                    args,
+                )
+                .await?;
             for row in rows {
-                if !self.owns_installation(row.id) {
-                    continue;
+                let (Some(id), Some(name), Some(json)) = (row.id, row.name, row.json) else {
+                    return Err(coordination_error("plugin_write_conflict"));
+                };
+                if let Some(scope) = &mut scope {
+                    let Some(seen) = scope.get_mut(&id) else {
+                        continue;
+                    };
+                    if std::mem::replace(seen, true) {
+                        return Err(coordination_error("plugin_write_conflict"));
+                    }
                 }
                 revisions.push(PluginRevision {
-                    id: row.id,
-                    name: row.name,
-                    revision: installation_write_revision(&row.json)?,
+                    id,
+                    name,
+                    revision: installation_write_revision(&json)?,
                 });
             }
         }
@@ -269,10 +303,10 @@ impl<'a, R: Redis> PluginWriteLease<'a, R> {
     ) -> MysqlResult<()> {
         self.verify_owned().await?;
         for expected in revisions {
-            let current: Installation = tx.fetch_optional(
-                "SELECT id,name,json FROM kinds WHERE id=? AND user_id=? AND kind='InstalledPlugin' AND namespace='default'", (expected.id, self.user_id),
+            let (current_name,): (String,) = tx.fetch_optional(
+                "SELECT name FROM kinds WHERE id=? AND user_id=? AND kind='InstalledPlugin' AND namespace='default'", (expected.id, self.user_id),
             ).await?.ok_or_else(|| coordination_error("plugin_write_conflict"))?;
-            self.commit_plugin_revision(tx, expected, &current.name)
+            self.commit_plugin_revision(tx, expected, &current_name)
                 .await?;
         }
         Ok(())
