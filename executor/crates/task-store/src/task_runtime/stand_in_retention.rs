@@ -104,13 +104,14 @@ impl LocalTaskStore {
                 if started.elapsed() >= budget || commits >= MAX_COMMITS {
                     break;
                 }
+                // Candidate discovery stays outside the write transaction. Take
+                // the writer without waiting, then recheck this bounded chunk
+                // before mutating it. A concurrent commit between planning and
+                // mutation would otherwise prevent WAL snapshot promotion.
                 let tx = rusqlite::Transaction::new_unchecked(
                     connection,
-                    TransactionBehavior::Deferred,
+                    TransactionBehavior::Immediate,
                 )?;
-                // Plan against one WAL read snapshot without holding the writer.
-                // A foreground commit invalidates snapshot promotion instead of
-                // allowing stale reference decisions to be applied.
                 let mut changes = Vec::new();
                 for (id, _) in chunk {
                     if let Some(change) = Self::plan_history_record(&tx, at, id)? {
