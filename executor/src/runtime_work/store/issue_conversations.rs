@@ -157,45 +157,9 @@ impl RuntimeWorkStore {
         if self.persistence_unavailable {
             return Err(io::Error::other("Runtime work persistence is unavailable"));
         }
-        if let Some(sqlite) = self.sqlite.as_ref() {
+        if self.sqlite.is_some() {
             let selected = select_tasks(&current);
-            let mut before = RuntimeWorkIndex::default();
-            before.apply_collection_metadata(collection_metadata(&current));
-            for id in selected {
-                if let Some(task) = current.tasks.get(&id) {
-                    before.tasks.insert(id, task.clone());
-                }
-            }
-            let mut next = before.clone();
-            if !change(&mut next)? {
-                return Ok(());
-            }
-            let mut state = sqlite
-                .lock()
-                .map_err(|_| io::Error::other("Runtime work SQLite lock is poisoned"))?;
-            let MigratedDatabase {
-                database,
-                generation,
-            } = &mut *state;
-            database.replace_collection(generation, &before, &next)?;
-            current.apply_collection_metadata(collection_metadata(&next));
-            for id in before
-                .tasks
-                .keys()
-                .filter(|id| !next.tasks.contains_key(*id))
-            {
-                current.remove_task(id);
-            }
-            for (id, task) in next.tasks {
-                if before
-                    .tasks
-                    .get(&id)
-                    .is_none_or(|previous| previous.snapshot_revision != task.snapshot_revision)
-                {
-                    current.replace_task(task);
-                }
-            }
-            return Ok(());
+            return self.change_sqlite_collection(&mut current, selected, change);
         }
         let mut next = current.clone();
         if !change(&mut next)? {
@@ -210,6 +174,56 @@ impl RuntimeWorkStore {
             .lock()
             .map_err(|_| io::Error::other("Runtime payload lock is poisoned"))? = Some(payload);
         self.update_index_signature();
+        Ok(())
+    }
+
+    // The caller holds the runtime write and index locks.
+    pub(super) fn change_sqlite_collection(
+        &self,
+        current: &mut RuntimeWorkIndex,
+        selected: Vec<String>,
+        change: impl FnOnce(&mut RuntimeWorkIndex) -> io::Result<bool>,
+    ) -> io::Result<()> {
+        let sqlite = self
+            .sqlite
+            .as_ref()
+            .ok_or_else(|| io::Error::other("Runtime work SQLite is unavailable"))?;
+        let mut before = RuntimeWorkIndex::default();
+        before.apply_collection_metadata(collection_metadata(current));
+        for id in selected {
+            if let Some(task) = current.tasks.get(&id) {
+                before.tasks.insert(id, task.clone());
+            }
+        }
+        let mut next = before.clone();
+        if !change(&mut next)? {
+            return Ok(());
+        }
+        let mut state = sqlite
+            .lock()
+            .map_err(|_| io::Error::other("Runtime work SQLite lock is poisoned"))?;
+        let MigratedDatabase {
+            database,
+            generation,
+        } = &mut *state;
+        database.replace_collection(generation, &before, &next)?;
+        current.apply_collection_metadata(collection_metadata(&next));
+        for id in before
+            .tasks
+            .keys()
+            .filter(|id| !next.tasks.contains_key(*id))
+        {
+            current.remove_task(id);
+        }
+        for (id, task) in next.tasks {
+            if before
+                .tasks
+                .get(&id)
+                .is_none_or(|previous| previous.snapshot_revision != task.snapshot_revision)
+            {
+                current.replace_task(task);
+            }
+        }
         Ok(())
     }
 }

@@ -1,8 +1,12 @@
 import assert from 'node:assert/strict'
 import { randomBytes } from 'node:crypto'
 import { constants } from 'node:fs'
-import { access, mkdir, symlink } from 'node:fs/promises'
+import { access, mkdir, readFile, symlink } from 'node:fs/promises'
 import { isAbsolute, join } from 'node:path'
+import {
+  submitAcpMessageSequence,
+  verifyAcpMessageSequence,
+} from '../modules/acp-message-sequence.mjs'
 import { verifyAcpCollaboration } from '../modules/local-issue-dispatch.mjs'
 import { requestExecutor } from '../modules/executor-rpc.mjs'
 import { ensureExperimentalFeaturesEnabled } from '../modules/preferences-automation-flows.mjs'
@@ -262,6 +266,70 @@ export function createDesktopScenario({
         'The original Antigravity task was not durably archived',
         uiTimeoutMs
       )
+
+      const firstReply = `ANTIGRAVITY_SEQUENCE_FIRST_${nonce}`
+      const secondReply = `ANTIGRAVITY_SEQUENCE_SECOND_${nonce}`
+      const sequenceLeaf = `antigravity-sequence-${nonce}.txt`
+      const sequenceArtifact = join(workspacePath, sequenceLeaf)
+      const first = `Use one terminal command: printf '%s' '${firstReply}' > '${sequenceLeaf}'. After it finishes, reply with this exact token: ${firstReply}`
+      const second = replyPrompt(secondReply)
+      await control.command('hover', project)
+      await control.command(
+        'clickWhenEnabled',
+        `${project} ${testId('project-new-conversation-button')}`
+      )
+      await control.command('clickWhenEnabled', tool)
+      await control.command(
+        'clickWhenEnabled',
+        testId(`workbench-conversation-tool-acp:${PROVIDER}`)
+      )
+      await control.command('waitFor', tool, { text: 'Antigravity' })
+      await selectModel(control, '', model)
+      await enableWorkspaceTools(control)
+      await submitAcpMessageSequence(control, first, second)
+      await control.command('waitFor', APPROVAL, {
+        text: sequenceLeaf,
+        timeoutMs: modelResponseTimeoutMs,
+      })
+      await assert.rejects(access(sequenceArtifact), { code: 'ENOENT' })
+      const { taskId: sequenceTaskId } =
+        currentRuntimeTaskFromDebugSnapshot(
+          JSON.parse(await control.command('getWorkbenchDebugSnapshot', 'body'))
+        ) ?? {}
+      assert.ok(sequenceTaskId)
+      assert.notEqual(sequenceTaskId, taskId)
+      const sequenceHandle = await until(
+        () => readHandle(sequenceTaskId),
+        row => Boolean(row?.executorSession?.sessionId),
+        'The Antigravity message group did not create a native session',
+        uiTimeoutMs
+      )
+      assert.equal(sequenceHandle.providerInstanceId, PROVIDER)
+      const allowOption = testId('request-user-input-option-__mcp_approval-0') + ':enabled'
+      const allow = `${testId('request-user-input-card')}:has(${APPROVAL}) ${allowOption}`
+      await control.command('waitFor', allow)
+      assert.match(await control.command('getText', allow), /Allow once|仅允许一次/i)
+      await control.command('clickWhenEnabled', allow)
+      await control.command('waitFor', ASSISTANT, {
+        text: secondReply,
+        timeoutMs: modelResponseTimeoutMs,
+      })
+      assert.equal(await readFile(sequenceArtifact, 'utf8'), firstReply)
+      await verifyAcpMessageSequence(
+        control,
+        executorHome,
+        sequenceTaskId,
+        [
+          [first, firstReply],
+          [second, secondReply],
+        ],
+        uiTimeoutMs
+      )
+      assert.equal(
+        readHandle(sequenceTaskId)?.executorSession?.sessionId,
+        sequenceHandle.executorSession.sessionId
+      )
+      await capture('antigravity-03-message-sequence.png')
 
       assert.ok(cloud, 'The Antigravity assistant requires the real Backend fixture')
       const { id: userId } = await fetchJson(cloud.backendUrl + '/api/users/me', {

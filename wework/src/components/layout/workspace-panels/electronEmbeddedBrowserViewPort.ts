@@ -19,6 +19,7 @@ import {
 
 interface ViewMetadata {
   active: boolean
+  contentHidden?: boolean
   interactionBlocked: boolean
   panelOpen?: boolean
   panelSlideOpen?: boolean
@@ -261,7 +262,8 @@ export function createElectronEmbeddedBrowserViewPort() {
           host,
           owner,
           metadata.active,
-          metadata.interactionBlocked || !nextPanelOpen
+          metadata.interactionBlocked || !nextPanelOpen,
+          metadata.contentHidden
         )
       }
       active = metadata.active

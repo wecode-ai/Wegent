@@ -48,6 +48,20 @@ impl StandInTaskPermissions {
     }
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct StandInChannelTaskPolicy {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub issue: Option<StandInChannelTaskRestriction>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct StandInChannelTaskRestriction {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cross_device: Option<bool>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AgentKind {
     ClaudeCode,

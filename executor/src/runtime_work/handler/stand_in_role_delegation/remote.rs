@@ -5,9 +5,34 @@ use super::super::stand_in_role_dependencies::{
     enabled_role_attempt_target, role_settings_changed,
 };
 use super::super::stand_in_role_results::matches_role_reply;
-use super::super::stand_in_task_permissions::InitialStandInPermissions;
+use super::super::stand_in_task_permissions::{
+    inherited_task_permission_inputs_match, InitialStandInPermissions,
+};
 use super::super::stand_in_tasks::required;
 use super::*;
+
+// Snapshot the admission fields so checking the command journal does not hold
+// the task index lock or project conversation history.
+fn role_attempt_admission_link(link: &RuntimeTaskLink) -> RuntimeTaskLink {
+    let request = &link.runtime_handle["executionRequest"];
+    RuntimeTaskLink {
+        local_task_id: link.local_task_id.clone(),
+        status: link.status.clone(),
+        ephemeral: link.ephemeral,
+        running: link.running,
+        thread_id: link.thread_id.clone(),
+        execution_state: link.execution_state.clone(),
+        runtime_handle: json!({
+            "origin":link.runtime_handle["origin"],
+            "executionRequest":{
+                "user_id":request["user_id"],
+                "runtime_command_id":request["runtime_command_id"],
+                "standInDelegation":{"attempt":request["standInDelegation"]["attempt"]}
+            }
+        }),
+        ..Default::default()
+    }
+}
 
 impl RuntimeWorkRpcHandler {
     pub(in crate::runtime_work::handler) async fn flush_remote_stand_in_role_requests(
@@ -197,11 +222,25 @@ impl RuntimeWorkRpcHandler {
         if target != self.device_id && self.cloud_device_id()?.as_str() != target {
             return Err(denied());
         }
+        let record_reply =
+            |store: &LocalTaskStore, accepted: &Value, status: &Value, replayed: bool| {
+                if accepted == true {
+                    store
+                        .record_stand_in_role_task_address(id, user, attempt, target)
+                        .map_err(settings_error)?;
+                }
+                let mut reply = json!({"accepted":accepted,"taskId":id,"deviceId":target,
+                    "status":status,"attempt":attempt});
+                if replayed {
+                    reply["alreadyExists"] = json!(true);
+                }
+                Ok(reply)
+            };
         let source_route = intent["sourceRoute"].as_str().ok_or_else(denied)?;
         let role_id = required(intent, "roleId")?;
-        let needs_new_grant = intent["followupRequestId"].is_null()
-            && intent["execution"].get("projectSpace").is_none()
-            && self.local_task_link(id).is_none();
+        let primary_task = role_id == "@primary";
+        let task_exists = self.store.read_task(id, |_| ()).is_some();
+        let needs_new_grant = intent["followupRequestId"].is_null() && !task_exists;
         let connection = if has_bound_role_grant(intent) {
             self.verify_role_grant_connection(&connection, user).await?
         } else {
@@ -210,7 +249,41 @@ impl RuntimeWorkRpcHandler {
             }
             connection
         };
-        let grant = if needs_new_grant {
+        let gate = self.task_send_gate(&format!("stand-in-processing:{user}"));
+        if intent.get(ISSUE_GRANT).is_some() && task_exists {
+            let _guard = gate.lock().await;
+            if self.backend_connection_snapshot()?.as_ref() != Some(&connection)
+                || intent["backendUrl"] != connection.backend_url
+            {
+                return Err(denied());
+            }
+            // Only acknowledge the exact already-committed attempt locally. If
+            // the relay lost its response, no new source grant or command is needed.
+            if let Some(link) = self
+                .store
+                .read_task(id, |link| {
+                    remote_role_intent_matches_link(link, intent)
+                        .then(|| role_attempt_admission_link(link))
+                })
+                .flatten()
+                .filter(|link| self.role_attempt_is_admitted(link, user, attempt))
+            {
+                let store =
+                    LocalTaskStore::open(self.task_store_path.as_ref()).map_err(settings_error)?;
+                if store
+                    .matching_verified_stand_in_role_request(id, user, intent)
+                    .map_err(settings_error)?
+                    .is_some_and(|row| {
+                        row["root"] == root
+                            && row["attempt"].as_u64().unwrap_or(0) == attempt
+                            && row["cancelGroup"] != true
+                    })
+                {
+                    return record_reply(&store, &json!(true), &json!(link.status), true);
+                }
+            }
+        }
+        let grant = if needs_new_grant && !primary_task {
             self.verified_account_role_permissions_on(&connection, role_id)
                 .await
         } else {
@@ -218,6 +291,9 @@ impl RuntimeWorkRpcHandler {
         };
         let relay = connect_role_relay(&connection).await?;
         let mut verification = json!({"userId":user,"taskId":id,"intent":intent,"attempt":attempt});
+        if needs_new_grant && primary_task {
+            verification["resolveTaskPermissions"] = json!(true);
+        }
         if intent["followupRequestId"].is_string() {
             verification["resumeExistingTask"] = json!(true);
         }
@@ -227,7 +303,6 @@ impl RuntimeWorkRpcHandler {
         if verified["verified"] != true {
             return Err(denied());
         }
-        let gate = self.task_send_gate(&format!("stand-in-processing:{user}"));
         let mut guard = Some(gate.lock().await);
         if self.backend_connection_snapshot()?.as_ref() != Some(&connection) {
             return Err(denied());
@@ -262,16 +337,10 @@ impl RuntimeWorkRpcHandler {
             }
             if self.role_attempt_is_admitted(link, user, attempt) {
                 reserve()?;
-                store
-                    .record_stand_in_role_task_address(id, user, attempt, target)
-                    .map_err(settings_error)?;
-                return Ok(
-                    json!({"accepted":true,"taskId":id,"deviceId":target,"status":link.status,"attempt":attempt,"alreadyExists":true}),
-                );
+                return record_reply(&store, &json!(true), &json!(link.status), true);
             }
         }
         self.validate_role_attempt_state(link.as_ref(), intent, user, attempt, retrying)?;
-        let primary_task = intent["roleId"] == "@primary";
         if primary_task && link.is_none() {
             store
                 .materialize_implicit_primary(user, &self.device_id)
@@ -300,7 +369,16 @@ impl RuntimeWorkRpcHandler {
                 id,
                 &role,
                 None,
-                if needs_new_grant && (primary_task || verified["roleGrantAuthorized"] == true) {
+                if needs_new_grant && primary_task {
+                    AssistantPermissionAuthority::Resolved(Some(
+                        InitialStandInPermissions::from_backend(
+                            serde_json::from_value(verified["taskPermissions"].clone())
+                                .map_err(|_| denied())?,
+                            user,
+                            &connection.backend_url,
+                        ),
+                    ))
+                } else if needs_new_grant && verified["roleGrantAuthorized"] == true {
                     AssistantPermissionAuthority::Resolved(Some(
                         InitialStandInPermissions::from_backend(
                             grant?.unwrap_or_default(),
@@ -320,14 +398,7 @@ impl RuntimeWorkRpcHandler {
                 },
             )
             .await?;
-        if result["accepted"] == true {
-            store
-                .record_stand_in_role_task_address(id, user, attempt, target)
-                .map_err(settings_error)?;
-        }
-        Ok(
-            json!({"accepted":result["accepted"],"taskId":id,"deviceId":target,"status":result["status"],"attempt":attempt}),
-        )
+        record_reply(&store, &result["accepted"], &result["status"], false)
     }
 
     pub(in crate::runtime_work::handler) async fn verify_remote_role_task(
@@ -415,106 +486,169 @@ impl RuntimeWorkRpcHandler {
             return Ok(json!({"verified":false}));
         }
         let issue_delegation = supports_issue_role_delegation(&actor.runtime_handle["origin"]);
+        let target = intent["targetDevice"].as_str();
+        let require_cross_device =
+            payload["requireIssueCrossDevice"]
+                .as_bool()
+                .unwrap_or_else(|| {
+                    target.is_some_and(|device| !self.stand_in_device_runs_here(device))
+                });
         if issue_delegation {
-            self.validate_issue_delegation_context(&store, &actor, &settings, user)
+            // Descendants verify the provenance of a historical route. For
+            // same-device work, that ancestor route is not a new dispatch.
+            let (_, allowed) = self
+                .validate_issue_task_source(
+                    &store,
+                    &actor,
+                    &settings,
+                    user,
+                    target.filter(|_| require_cross_device),
+                )
                 .await
                 .map_err(|error| log_denial("issue_context", error))?;
-            if self.backend_connection_snapshot()?.as_ref() != Some(&connection) {
-                return Err(denied());
+            if require_cross_device && !allowed {
+                return Ok(json!({"verified":false,"issueChannelCrossDeviceAllowed":false}));
             }
-            let current_settings = store
-                .read_personal_stand_in(user, &self.device_id)
-                .map_err(settings_error)?;
-            let current_actor = self.local_task_link(source).ok_or_else(denied)?;
-            if current_settings["version"] != settings["version"]
-                || current_actor.runtime_handle["origin"] != actor.runtime_handle["origin"]
-            {
-                return Err(role_settings_changed());
-            }
-            self.validate_issue_delegation_source(&current_actor, &current_settings, user)?;
         }
-        if intent["roleId"] == "@primary" {
-            let owner_authorized = if intent["followupRequestId"].is_string() {
-                self.primary_followup_is_authorized(source, &intent["followupOwnerRequest"])
-            } else {
-                self.has_current_stand_in_owner_request(&actor)
-                    && intent["ownerRequest"]
-                        == actor.runtime_handle["executionRequest"]
-                            [super::super::stand_in_proposal_continuations::OWNER]
-            };
-            if actor.runtime_handle["origin"]["type"] != "stand_in_identity"
-                || !matches!(
-                    actor.runtime_handle["origin"]["standInId"].as_str(),
-                    None | Some("@primary")
-                )
-                || super::super::stand_in_tasks::validate_task_execution_selection(intent).is_err()
+        let primary = intent["roleId"] == "@primary";
+        let origin = &actor.runtime_handle["origin"];
+        let resolve_permissions = primary
+            && !intent["followupRequestId"].is_string()
+            && payload["resolveTaskPermissions"] == true;
+        let routes: Vec<Value> = if primary {
+            if super::super::stand_in_tasks::validate_task_execution_selection(intent).is_err()
                 || intent["userId"] != user
-                || !owner_authorized
+                || !self.assistant_task_intent_is_authorized(&actor, intent)
                 || intent["execution"]["deviceId"] != intent["targetDevice"]
             {
                 return Ok(json!({"verified":false}));
             }
-            return Ok(
-                json!({"verified":true,"roleDirectory":[],"retrying":role_request_is_retry(&request)}),
+            Vec::new()
+        } else {
+            let directory = actor_role_directory(
+                &actor,
+                &settings,
+                &actor.runtime_handle["executionRequest"]["standInDelegation"]["roleDirectory"],
             );
-        }
-        let directory = actor_role_directory(
-            &actor,
-            &settings,
-            &actor.runtime_handle["executionRequest"]["standInDelegation"]["roleDirectory"],
-        );
-        if (issue_delegation
-            || intent["followupRequestId"].is_string()
-            || team_scope_id(&actor.runtime_handle["origin"]["conversationScope"]).is_some())
-            && !directory.iter().any(|role| {
-                role["id"] == intent["roleId"]
-                    && role["executionDeviceId"] == intent["targetDevice"]
-                    && role["enabled"] == true
-            })
-        {
-            return Ok(json!({"verified":false}));
-        }
-        let routes = directory
-            .into_iter()
-            .filter(|_| intent["roleDelegation"]["team"] != true)
-            .filter(|role| role["id"] != "@primary")
-            .map(|role| {
-                json!({
-                    "id":role["id"],"name":role["name"],"prompt":role["prompt"],
-                    "enabled":role["enabled"],"executionDeviceId":role["executionDeviceId"],
-                })
-            })
-            .collect::<Vec<_>>();
-        let evidence = &request["dependencyEvidence"];
-        let retrying = role_request_is_retry(&request);
-        let role_grant_authorized = self.role_grant_is_authorized(&actor, intent);
-        if bound_grant && !role_grant_authorized {
-            return Ok(json!({"verified":false}));
-        }
-        Box::pin(self.revalidate_issue_grant_within(&actor, intent, issue_budget)).await?;
-        if bound_grant || issue_delegation {
-            let current = store
-                .matching_stand_in_role_request(id, user, intent, Some(false))
-                .map_err(settings_error)?;
-            let source_is_current = self.local_task_link(source).is_some_and(|current| {
-                current.runtime_handle["origin"] == actor.runtime_handle["origin"]
-                    && !matches!(current.status.as_str(), "archived" | "cancelled")
-            });
-            if self.backend_connection_snapshot()?.as_ref() != Some(&connection)
-                || !source_is_current
-                || current.is_none_or(|current| {
-                    current["cancelGroup"] == true
-                        || current["attempt"].as_u64().unwrap_or(0) != attempt
-                        || current["dependencyEvidence"] != request["dependencyEvidence"]
+            if (issue_delegation
+                || intent["followupRequestId"].is_string()
+                || team_scope_id(&origin["conversationScope"]).is_some())
+                && !directory.iter().any(|role| {
+                    role["id"] == intent["roleId"]
+                        && role["executionDeviceId"] == intent["targetDevice"]
+                        && role["enabled"] == true
                 })
             {
                 return Ok(json!({"verified":false}));
             }
+            directory
+                .into_iter()
+                .filter(|_| intent["roleDelegation"]["team"] != true)
+                .filter(|role| role["id"] != "@primary")
+                .map(|role| {
+                    json!({"id":role["id"],"name":role["name"],"prompt":role["prompt"],
+                        "enabled":role["enabled"],"executionDeviceId":role["executionDeviceId"]})
+                })
+                .collect()
+        };
+        let role_grant_authorized = self.role_grant_is_authorized(&actor, intent);
+        if !primary && bound_grant && !role_grant_authorized {
+            return Ok(json!({"verified":false}));
         }
-        Ok(
-            json!({"verified":true,"roleDirectory":routes,"dependencyEvidence":evidence,"retrying":retrying,
-                "roleGrantAuthorized":role_grant_authorized}),
-        )
+        let mut result = json!({"verified":true,"roleDirectory":routes,"retrying":role_request_is_retry(&request),
+            "roleGrantAuthorized":role_grant_authorized});
+        if !primary {
+            result["dependencyEvidence"] = request["dependencyEvidence"].clone();
+        }
+        Box::pin(self.revalidate_issue_grant_within(
+            &actor,
+            intent,
+            issue_budget,
+            require_cross_device,
+        ))
+        .await?;
+        // Make the account grant the last external read before signing.
+        if resolve_permissions {
+            result["taskPermissions"] = json!(
+                self.inherited_task_permissions(&actor, Some(&connection))
+                    .await?
+                    .permissions
+            );
+        }
+        if primary || bound_grant || issue_delegation {
+            let source_matches = |current: &RuntimeTaskLink| {
+                current.runtime_handle["origin"] == *origin
+                    && !matches!(current.status.as_str(), "archived" | "cancelled")
+            };
+            let source_is_current = if primary {
+                let issue_identity = issue_delegation.then(|| {
+                    super::super::stand_in_task_permissions::issue_conversation_identity(origin)
+                });
+                let current = self
+                    .store
+                    .read_task_with_conversation_bindings(source, |link, bindings, _| {
+                        issue_identity
+                            .as_ref()
+                            .is_none_or(|identity| {
+                                bindings.get(identity) == Some(&link.local_task_id)
+                            })
+                            .then(|| link.list_summary())
+                    })
+                    .flatten();
+                if resolve_permissions
+                    && current.as_ref().is_some_and(|current| {
+                        !inherited_task_permission_inputs_match(&actor, current)
+                    })
+                {
+                    return Err(role_settings_changed());
+                }
+                current.is_some_and(|current| {
+                    source_matches(&current)
+                        && self.assistant_task_intent_is_authorized(&current, intent)
+                })
+            } else {
+                self.store
+                    .read_task(source, source_matches)
+                    .unwrap_or(false)
+            };
+            if self.backend_connection_snapshot()?.as_ref() != Some(&connection)
+                || !source_is_current
+                || !store
+                    .matching_stand_in_role_request(id, user, intent, Some(false))
+                    .map_err(settings_error)?
+                    .is_some_and(|current| {
+                        current["attempt"].as_u64().unwrap_or(0) == attempt
+                            && current["cancelGroup"] != true
+                            && (primary
+                                || current["dependencyEvidence"] == request["dependencyEvidence"])
+                    })
+            {
+                return Ok(json!({"verified":false}));
+            }
+        }
+        if issue_delegation {
+            self.recheck_remote_issue_policy(&store, &actor, &settings, user)?;
+        }
+        Ok(result)
+    }
+
+    fn recheck_remote_issue_policy(
+        &self,
+        store: &LocalTaskStore,
+        actor: &RuntimeTaskLink,
+        checked_settings: &Value,
+        user: i64,
+    ) -> Result<(), AppIpcError> {
+        self.validate_issue_delegation_source(actor, checked_settings, user)?;
+        // The final committed settings read is the policy admission point.
+        // No external call separates this check from the verification receipt.
+        let current_settings = store
+            .read_personal_stand_in(user, &self.device_id)
+            .map_err(settings_error)?;
+        if current_settings["version"] != checked_settings["version"] {
+            return Err(role_settings_changed());
+        }
+        Ok(())
     }
 }
 
@@ -540,6 +674,18 @@ mod primary_task_tests {
 
     #[tokio::test]
     async fn remote_primary_verifies_execution_selection_and_durable_owner_cancellation() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let backend_url = format!("http://{}", listener.local_addr().unwrap());
+        let account = axum::Router::new().route(
+            "/api/v1/personal-assistant",
+            axum::routing::get(|| async {
+                axum::Json(json!({
+                    "roleId":"@primary",
+                    "taskPermissions":{"permissionMode":"workspace-write"},
+                }))
+            }),
+        );
+        let server = tokio::spawn(async move { axum::serve(listener, account).await.unwrap() });
         let root = tempfile::tempdir().unwrap();
         let mut handler = {
             let _guard = crate::test_env::lock();
@@ -550,7 +696,7 @@ mod primary_task_tests {
             RuntimeWorkRpcHandler::new("source", "unused")
         };
         *handler.backend_connection.lock().unwrap() = Some(ConnectionConfig {
-            backend_url: "http://192.0.2.1".into(),
+            backend_url: backend_url.clone(),
             auth_token: "fixture".into(),
             authenticated_user_id: Some(7),
             ..Default::default()
@@ -584,7 +730,7 @@ mod primary_task_tests {
             [super::super::super::stand_in_proposal_continuations::OWNER];
         let intent = json!({
             "userId":7,"sourceTaskId":source_id,"sourceDevice":"source","sourceRoute":"source",
-            "targetDevice":"target","backendUrl":"http://192.0.2.1","roleId":"@primary",
+            "targetDevice":"target","backendUrl":backend_url,"roleId":"@primary",
             "requestId":"request","title":"Review","message":"Review the changes",
             "ownerRequest":owner,"roleDelegation":metadata,
             "execution":{"deviceId":"target","modelName":"chosen-model","projectKey":"chosen-project"}
@@ -599,11 +745,14 @@ mod primary_task_tests {
                 MAX_ROLE_TASKS,
             )
             .unwrap();
-        let request = json!({"userId":7,"taskId":id,"intent":intent});
+        let request = json!({"userId":7,"taskId":id,"intent":intent,"resolveTaskPermissions":true});
+        let verified = handler.verify_remote_role_task(&request).await.unwrap();
+        assert_eq!(verified["verified"], true);
         assert_eq!(
-            handler.verify_remote_role_task(&request).await.unwrap()["verified"],
-            true
+            verified["taskPermissions"],
+            json!({"permissionMode":"workspace-write"})
         );
+        server.abort();
         let mut forged = request.clone();
         forged["intent"]["execution"]["modelName"] = json!("other-model");
         assert_eq!(

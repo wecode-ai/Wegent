@@ -130,7 +130,9 @@ impl RuntimeWorkRpcHandler {
         tokio::task::spawn_blocking(move || {
             use super::acp_providers::model_index;
             if lookup["default"] == true {
-                return Ok(model_index::default_model()?.into_iter().collect());
+                return Ok(model_index::default_model(lookup["provider"].as_str())?
+                    .into_iter()
+                    .collect());
             }
             let name = lookup["name"]
                 .as_str()

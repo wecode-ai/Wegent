@@ -92,7 +92,7 @@ import { createRuntimeContextUsageStore } from '@wegent/chat-core/runtime-contex
 
 import { queueWorkbenchWorkspaceLaunch } from '@/features/workbench/workspaceLaunchRequest'
 import type { WorkspaceFileOpenOptions } from '@/types/workspace-files'
-import { getErrorMessage } from '@/lib/error-message'
+import { formatOperationError } from '@/lib/operation-error'
 
 import { focusComposerAtEnd } from '@/lib/workbenchComposerFocus'
 
@@ -510,7 +510,7 @@ export function TemporaryChatPanel({
     error,
     sending,
     historyLoading,
-    historyError,
+    historyError: historyFailure,
     historyBeforeCursor,
     historyLoadingMoreBefore,
     loadedTranscriptRanges,
@@ -518,6 +518,13 @@ export function TemporaryChatPanel({
     queuedMessages,
     hiddenRequestUserInputIds,
   } = useSyncExternalStore(observation.subscribe, observation.getSnapshot, observation.getSnapshot)
+  const historyError = useMemo(
+    () =>
+      historyFailure
+        ? formatOperationError(historyFailure.cause, t('workbench.runtime_task_load_failed'), t)
+        : null,
+    [historyFailure, t]
+  )
   const sessionCommands = observation.commands
   const {
     setInput,
@@ -824,7 +831,7 @@ export function TemporaryChatPanel({
       })
       await onOpenRuntimeTask(target)
     } catch (cause) {
-      setError(getErrorMessage(cause, t('workbench.runtime_task_load_failed')))
+      setError(formatOperationError(cause, t('workbench.runtime_task_load_failed'), t))
     }
   }
 
@@ -923,7 +930,7 @@ export function TemporaryChatPanel({
         }
       )
     } catch (cause) {
-      submissionError = getErrorMessage(cause, fallback)
+      submissionError = formatOperationError(cause, fallback, t)
     } finally {
       setInputSubmissions(current => {
         const next = { ...current }
@@ -947,7 +954,7 @@ export function TemporaryChatPanel({
     try {
       cancelled = await cancelRuntimePaneTask(address)
     } catch (cause) {
-      cancelError = getErrorMessage(cause, t('interactions.failed'))
+      cancelError = formatOperationError(cause, t('operation_errors.stop_reply'), t)
     }
     if (!cancelled && key) {
       setHiddenRequestUserInputIds(current => {

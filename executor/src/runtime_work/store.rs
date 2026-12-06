@@ -26,6 +26,8 @@ use super::util::normalize_workspace_path;
 
 mod indexed_tasks;
 use indexed_tasks::IndexedTasks;
+mod history_tasks;
+use history_tasks::HistoryTasks;
 mod background_commands;
 use background_commands::BackgroundCommands;
 
@@ -146,6 +148,8 @@ struct RuntimeWorkIndex {
     workspace_tasks: BTreeMap<String, BTreeSet<String>>,
     #[serde(skip)]
     workspace_blockers: BTreeMap<String, usize>,
+    #[serde(skip)]
+    history_tasks: HistoryTasks,
     workspace_last_unlinked: HashMap<String, i64>,
     #[serde(skip)]
     role_children: BTreeMap<RoleChildKey, BTreeSet<String>>,
@@ -331,7 +335,13 @@ impl RuntimeWorkIndex {
                 .and_then(|task| task.runtime_handle.get(SESSIONS_KEY)),
             task.runtime_handle.get(SESSIONS_KEY),
         );
+        let history_position = history_tasks::position(&task);
         let previous = self.tasks.insert(id.clone(), task);
+        self.history_tasks.update(
+            &id,
+            previous.as_ref().and_then(history_tasks::position),
+            history_position,
+        );
         self.update_stand_in_result(
             &id,
             previous.as_ref().and_then(pending_stand_in_result_at),
@@ -369,6 +379,8 @@ impl RuntimeWorkIndex {
 
     fn remove_task(&mut self, id: &str) -> Option<RuntimeTaskLink> {
         let task = self.tasks.remove(id)?;
+        self.history_tasks
+            .update(id, history_tasks::position(&task), None);
         self.background_commands.forget(id);
         self.set_native_catalog_private(id, None);
         if let Some(presentations) = self.legacy_presentation_ids.as_mut() {
@@ -473,6 +485,7 @@ impl RuntimeWorkIndex {
         self.workspace_blockers.clear();
         self.role_children.clear();
         self.assignment_tasks.clear();
+        self.history_tasks = HistoryTasks::default();
         self.pending_assignment_states.clear();
         self.native_tasks.clear();
         self.closed_catalog_threads.clear();
@@ -486,6 +499,8 @@ impl RuntimeWorkIndex {
             presentations.clear();
         }
         for (id, task) in self.tasks.iter_mut() {
+            self.history_tasks
+                .update(id, None, history_tasks::position(task));
             let (workspace, blocker) = task_workspace(task);
             self.background_commands.sync(task);
             if let Some(scope) = assignment_tasks::pending_scope(task) {
@@ -1440,6 +1455,42 @@ impl RuntimeWorkStore {
         })
     }
 
+    pub(super) fn history_task_batch(
+        &self,
+        user: i64,
+        cursor: &str,
+        limit: usize,
+    ) -> Vec<RuntimeTaskLink> {
+        self.refresh_index_from_disk_if_changed();
+        let Ok(index) = self.index.lock() else {
+            return Vec::new();
+        };
+        index
+            .history_tasks
+            .ids_after(user, cursor)
+            .take(limit)
+            .filter_map(|id| index.tasks.get(id).map(RuntimeTaskLink::list_summary))
+            .collect()
+    }
+
+    pub(super) fn history_search_batch(
+        &self,
+        user: i64,
+        after: Option<(i64, &str)>,
+        limit: usize,
+    ) -> Vec<RuntimeTaskLink> {
+        self.refresh_index_from_disk_if_changed();
+        let Ok(index) = self.index.lock() else {
+            return Vec::new();
+        };
+        index
+            .history_tasks
+            .recent_ids_after(user, after)
+            .take(limit)
+            .filter_map(|id| index.tasks.get(id).map(RuntimeTaskLink::list_summary))
+            .collect()
+    }
+
     pub(super) fn list_filtered_task_summaries(
         &self,
         include_archived: bool,
@@ -1872,19 +1923,73 @@ impl RuntimeWorkStore {
     }
 
     /// A delegated task cannot be acknowledged until its link is durable.
-    pub fn try_upsert_task(&self, mut link: RuntimeTaskLink) -> io::Result<RuntimeTaskLink> {
-        let key = link.local_task_id.clone();
-        self.change_index(
-            |_| vec![key],
-            |index| {
-                index.advance_task_revision(&mut link);
-                index.insert_task(link.clone());
-                Ok(true)
-            },
-        )?;
+    pub fn try_upsert_task(&self, link: RuntimeTaskLink) -> io::Result<RuntimeTaskLink> {
+        self.try_upsert_task_if_source_matches(link, None, None, |_| true)
+            .map(|link| link.expect("unconditional task upsert"))
+    }
+
+    pub(super) fn try_upsert_task_if_source_matches(
+        &self,
+        mut link: RuntimeTaskLink,
+        source: Option<&str>,
+        issue_identity: Option<&str>,
+        matches: impl FnOnce(Option<&RuntimeTaskLink>) -> bool,
+    ) -> io::Result<Option<RuntimeTaskLink>> {
+        let accepts_source = |index: &RuntimeWorkIndex| {
+            issue_identity.is_none_or(|identity| {
+                index.issue_conversations.get(identity).map(String::as_str) == source
+            }) && matches(source.and_then(|source| index.tasks.get(source)))
+        };
+        if self.sqlite.is_some() {
+            let poisoned = || io::Error::other("Runtime index lock is poisoned");
+            let _write_guard = self.write_lock.lock().map_err(|_| poisoned())?;
+            self.refresh_index_with_write_lock(true);
+            let mut index = self.index.lock().map_err(|_| poisoned())?;
+            if self.persistence_unavailable {
+                return Err(io::Error::other("Runtime work persistence is unavailable"));
+            }
+            if !accepts_source(&index) {
+                return Ok(None);
+            }
+            index.advance_task_revision(&mut link);
+            if link.status != "archived" && index.matches_deleted_role_attempt(&link) {
+                // Restoring this exact role attempt also clears its collection tombstone.
+                self.change_sqlite_collection(
+                    &mut index,
+                    vec![link.local_task_id.clone()],
+                    |next| {
+                        next.insert_task(link.clone());
+                        Ok(true)
+                    },
+                )?;
+            } else {
+                let previous = index.tasks.get(&link.local_task_id);
+                if previous.is_none_or(|task| task.snapshot_revision != link.snapshot_revision) {
+                    self.write_task_rows(previous, Some(&link))?;
+                    index.replace_task(link.clone());
+                }
+            }
+        } else {
+            let mut inserted = false;
+            self.change_index(
+                |_| Vec::new(),
+                |index| {
+                    if !accepts_source(index) {
+                        return Ok(false);
+                    }
+                    index.advance_task_revision(&mut link);
+                    index.insert_task(link.clone());
+                    inserted = true;
+                    Ok(true)
+                },
+            )?;
+            if !inserted {
+                return Ok(None);
+            }
+        }
         self.enqueue_stand_in(super::stand_in_telemetry::snapshot(&link));
         self.flush_stand_in();
-        Ok(link)
+        Ok(Some(link))
     }
 
     pub(super) fn commit_native_restore(
@@ -2876,6 +2981,7 @@ impl RuntimeWorkStore {
         }
         let previous = self.sqlite.is_some().then(|| task.clone());
         let previous_workspace = task_workspace(task);
+        let previous_history_position = history_tasks::position(task);
         let previous_role_child = RoleChildKey::from_task(task);
         let previous_assignment = AssignmentTaskKey::from_task(task);
         let previous_pending = assignment_tasks::pending_scope(task);
@@ -2919,6 +3025,7 @@ impl RuntimeWorkStore {
         self.enqueue_stand_in(observation);
         let updated = snapshot(task);
         let workspace = task_workspace(task);
+        let history_position = history_tasks::position(task);
         let role_child = RoleChildKey::from_task(task);
         let assignment = AssignmentTaskKey::from_task(task);
         let native_ids = native_task_ids(task);
@@ -2948,6 +3055,9 @@ impl RuntimeWorkStore {
         index.update_pending_assignment_state(local_task_id, previous_pending, pending_assignment);
         index.update_native_tasks(local_task_id, previous_native_ids, native_ids);
         index.update_workspace_task(local_task_id, Some(previous_workspace), workspace);
+        index
+            .history_tasks
+            .update(local_task_id, previous_history_position, history_position);
         index.update_role_child_task(local_task_id, previous_role_child, role_child);
         index.update_assignment_task(local_task_id, previous_assignment, assignment);
         let should_persist = persist && metadata_changed;

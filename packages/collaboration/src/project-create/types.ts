@@ -153,7 +153,7 @@ export interface ProjectCreateModalProps {
 export interface ProjectCreateHostAdapter {
   renderModal?(props: ProjectCreateModalProps): ReactNode;
   parseDingTalkAITableLink?(value: string): DingTalkAITableLink | null;
-  formatError?(cause: unknown): string;
+  formatError?(cause: unknown, fallback: string): string;
   track?(event: "created" | "failed"): void;
 }
 
@@ -287,6 +287,9 @@ export interface ProjectCreateLabels {
   githubRepositoryInvalid: string;
   gitlabRepositoryInvalid: string;
   createFailed: string;
+  preflightFailed: string;
+  generationFailed: string;
+  generationModelsFailed: string;
 }
 
 export interface ProjectCreateDialogProps {

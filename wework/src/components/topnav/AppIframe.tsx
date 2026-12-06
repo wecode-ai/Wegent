@@ -1,5 +1,6 @@
 import { ElectronEmbeddedBrowserView } from '@/components/layout/workspace-panels/ElectronEmbeddedBrowserView'
 import { readRightWorkspacePanelLayoutRect } from '@/components/layout/workspace-panels/rightWorkspacePanelGeometry'
+import { useTranslation } from '@/hooks/useTranslation'
 import { isDesktopRuntime, isElectronRuntime } from '@/lib/runtime-environment'
 import { useElementGeometry } from '@wegent/collaboration/dom-events'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
@@ -12,7 +13,6 @@ interface AppIframeProps {
   appKey: string
   edgeToEdge?: boolean
   embeddedBrowserLabel?: string
-  onReady?: () => void
   src: string
   title: string
   waitForContent?: boolean
@@ -31,17 +31,34 @@ function nativeLabel(appKey: string, workspaceTabId?: string) {
   return `app-${appKey}-${workspaceTabId ?? 'default'}`
 }
 
+function AppIframeLoading({ name }: { name: string }) {
+  const { t } = useTranslation('common')
+  const message = t('app_iframe.loading', { name })
+  return (
+    <div
+      role="status"
+      className="absolute inset-0 flex flex-col items-center justify-center gap-3 bg-background px-6 text-center"
+    >
+      <Loader2
+        aria-hidden="true"
+        className="h-6 w-6 animate-spin text-text-secondary motion-reduce:animate-none"
+      />
+      <span className="max-w-full break-words text-sm text-text-secondary">{message}</span>
+    </div>
+  )
+}
+
 export function AppIframe({
   active = true,
   appKey,
   edgeToEdge = false,
   embeddedBrowserLabel,
-  onReady,
   src,
   title,
   waitForContent = false,
   workspaceTabId,
 }: AppIframeProps) {
+  const { t } = useTranslation('common')
   const native = isDesktopRuntime()
   const electron = isElectronRuntime()
   const hostRef = useRef<HTMLDivElement>(null)
@@ -70,15 +87,13 @@ export function AppIframe({
         active,
         waitForContent,
         bounds,
-        onReady,
       }),
-    [source, src, active, waitForContent, bounds, onReady]
+    [source, src, active, waitForContent, bounds]
   )
   const snapshot = useSyncExternalStore(subscribe, source.getSnapshot)
   const bindFrame = useCallback(
-    (frame: HTMLIFrameElement | null) =>
-      source.bindFrame(frame, src, snapshot.retryVersion, onReady),
-    [source, src, snapshot.retryVersion, onReady]
+    (frame: HTMLIFrameElement | null) => source.bindFrame(frame, src, snapshot.retryVersion),
+    [source, src, snapshot.retryVersion]
   )
   const loading = snapshot.src !== src || snapshot.loading
   const error = snapshot.src === src && snapshot.error
@@ -99,20 +114,18 @@ export function AppIframe({
       {electron && (
         <ElectronEmbeddedBrowserView
           active={active}
+          contentHidden={waitForContent && (loading || error)}
           interactionBlocked={false}
           label={label}
           visualRect={null}
         />
       )}
-      {loading && !error && (
-        <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 bg-surface">
-          <Loader2 className="h-6 w-6 animate-spin text-primary" />
-          <span className="text-sm text-text-secondary">Loading {title}...</span>
-        </div>
-      )}
+      {loading && !error && <AppIframeLoading name={title} />}
       {error && (
         <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 bg-surface">
-          <span className="text-sm text-text-secondary">Failed to load {title}</span>
+          <span role="alert" className="text-sm text-text-secondary">
+            {t('app_iframe.load_failed', { name: title })}
+          </span>
           <ControlButton
             variant="unstyled"
             type="button"
@@ -120,7 +133,7 @@ export function AppIframe({
             className="text-sm text-primary hover:underline"
             data-testid={`app-webview-retry-${title.toLowerCase()}`}
           >
-            Retry
+            {t('app_iframe.retry')}
           </ControlButton>
         </div>
       )}

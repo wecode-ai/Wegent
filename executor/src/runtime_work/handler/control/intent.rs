@@ -186,19 +186,21 @@ impl RuntimeWorkRpcHandler {
         context: &ControlContext,
         device: &str,
         runtime: &str,
+        provider: Option<&str>,
     ) -> Result<Value, AppIpcError> {
         let model = if runtime == "acp" {
-            self.control_acp_model_lookup(context, device, json!({"default": true}))
+            let mut models = self
+                .control_acp_model_lookup(context, device, json!({"default":true,"provider":provider}))
                 .await?
-                .into_iter()
-                .next()
+                .into_iter();
+            models.next().filter(|_| models.next().is_none())
         } else {
             let catalog = if device == self.device_id {
                 json!({"models": self.built_in_runtime_models(runtime).await})
             } else {
                 self.control_device_models(context, device).await?
             };
-            default_runner_model(&catalog, runtime).cloned()
+            default_runner_model(&catalog, runtime, None).cloned()
         }
             .ok_or_else(|| {
                 AppIpcError::new(
@@ -325,15 +327,25 @@ impl RuntimeWorkRpcHandler {
         reader.close().await;
         let response = response?;
         if response["acpLookup"] == true {
-            return serde_json::from_value(response["models"].clone())
-                .map_err(|_| invalid_response("Invalid ACP model lookup response"));
+            let models: Vec<Value> = serde_json::from_value(response["models"].clone())
+                .map_err(|_| invalid_response("Invalid ACP model lookup response"))?;
+            return Ok(models
+                .into_iter()
+                .filter(|model| {
+                    lookup["provider"]
+                        .as_str()
+                        .is_none_or(|provider| model["provider"] == provider)
+                })
+                .collect());
         }
         // Older devices return a complete catalog for this method.
         if lookup["default"] == true {
-            return Ok(default_runner_model(&response, "acp")
-                .cloned()
-                .into_iter()
-                .collect());
+            return Ok(
+                default_runner_model(&response, "acp", lookup["provider"].as_str())
+                    .cloned()
+                    .into_iter()
+                    .collect(),
+            );
         }
         let query = lookup["name"].as_str().unwrap_or_default();
         let provider = lookup["provider"].as_str();
@@ -392,9 +404,16 @@ fn model_resolution(device: &str, name: &str, matched: Vec<Value>) -> Value {
     })
 }
 
-fn default_runner_model<'a>(catalog: &'a Value, runtime: &str) -> Option<&'a Value> {
+fn default_runner_model<'a>(
+    catalog: &'a Value,
+    runtime: &str,
+    provider: Option<&str>,
+) -> Option<&'a Value> {
     let models = catalog["models"].as_array()?;
-    let mut models = models.iter().filter(|model| model["runtime"] == runtime);
+    let mut models = models.iter().filter(|model| {
+        model["runtime"] == runtime
+            && provider.is_none_or(|provider| model["provider_instance_id"] == provider)
+    });
     let first = models.next()?;
     if runtime != "acp" {
         return Some(if first["is_default"] == true {
@@ -692,7 +711,11 @@ mod tests {
             {"runtime":"acp","provider":"left","provider_instance_id":"left","model_id":"shared","is_default":true},
             {"runtime":"acp","provider":"right","provider_instance_id":"right","model_id":"shared","is_default":true}
         ]});
-        assert!(default_runner_model(&catalog, "acp").is_none());
+        assert!(default_runner_model(&catalog, "acp", None).is_none());
+        assert_eq!(
+            default_runner_model(&catalog, "acp", Some("right")).unwrap()["provider"],
+            "right"
+        );
         let mut candidates = Vec::new();
         collect_runtime_candidates(&catalog, Some("acp"), &mut candidates);
         assert_eq!(

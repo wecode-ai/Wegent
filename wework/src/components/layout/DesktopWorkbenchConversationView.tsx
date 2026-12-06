@@ -26,7 +26,7 @@ import { PluginWorkspaceConversationResult } from '@/components/plugins/PluginWo
 import { TemporaryConnectionApprovals } from '@/components/plugins/TemporaryConnectionApprovals'
 import { updateAppPreferences } from '@/desktop/appPreferences'
 import { createConversationMentionReference } from '@/lib/conversation-mentions'
-import { getErrorMessage } from '@/lib/error-message'
+import { formatOperationError } from '@/lib/operation-error'
 import { localHarnessLabel } from '@/lib/local-harness'
 import { findWorkbenchDevice } from '@/lib/workbench-device'
 import { cn } from '@/lib/utils'
@@ -194,6 +194,7 @@ function DesktopWorkbenchConversationSurface({
     currentRuntimeConversationSource,
     eventSubscriptionScope,
     connectionEventSubscriptions,
+    refreshCurrentEventSubscription,
     cancelCurrentEventSubscription,
     eventCancellationUnsupported,
     activeDeviceUnavailable,
@@ -298,20 +299,25 @@ function DesktopWorkbenchConversationSurface({
     !currentRuntimeTask.projectSession &&
     !currentRuntimeTask.runtimeHandle?.origin &&
     !runtimeTaskSummary?.parent &&
-    (currentRuntimeUsesCodex || currentRuntimeTask.runtime === 'claude_code')
+    (currentRuntimeUsesCodex ||
+      currentRuntimeTask.runtime === 'claude_code' ||
+      currentRuntimeTask.runtime === 'acp')
       ? currentRuntimeTask
       : null
   const messageSequenceTarget = useDesktopPaneMessageSequence({
     scope: paneSession.scopeKey,
     draftOwner: paneSession.draftStore,
     task: sequenceTask,
+    normalOnly: (currentRuntimeTask?.runtime ?? activeNewChatRuntime) === 'acp',
     optimistic: runtimeTaskSummary?.optimistic === true,
     deviceId: activeDeviceId,
     devices,
     services,
     create:
       !currentRuntimeTask &&
-      (activeNewChatRuntime === 'codex' || activeNewChatRuntime === 'claude_code')
+      (activeNewChatRuntime === 'codex' ||
+        activeNewChatRuntime === 'claude_code' ||
+        activeNewChatRuntime === 'acp')
         ? async (batch, prepare, bind, modelSnapshot) => {
             const first = batch.steps[0]
             let address: RuntimeTaskAddress | undefined
@@ -667,6 +673,8 @@ function DesktopWorkbenchConversationSurface({
                                     continuing={paneSession.goalContinuing}
                                     executionStatus={paneSession.goalExecutionStatus}
                                     eventSubscriptionScope={eventSubscriptionScope}
+                                    showLocalGitSettings={activeDevice?.device_type === 'local'}
+                                    onRefreshEventSubscription={refreshCurrentEventSubscription}
                                     onCancelEventSubscription={cancelCurrentEventSubscription}
                                     eventCancellationUnsupported={eventCancellationUnsupported}
                                     eventCancellationUnavailable={
@@ -812,6 +820,8 @@ function DesktopWorkbenchConversationSurface({
                                     goalContinuing={paneSession.goalContinuing}
                                     goalExecutionStatus={paneSession.goalExecutionStatus}
                                     eventSubscriptionScope={eventSubscriptionScope}
+                                    showLocalGitSettings={activeDevice?.device_type === 'local'}
+                                    onRefreshEventSubscription={refreshCurrentEventSubscription}
                                     onCancelEventSubscription={cancelCurrentEventSubscription}
                                     eventCancellationUnsupported={eventCancellationUnsupported}
                                     eventCancellationUnavailable={
@@ -975,7 +985,7 @@ function DesktopWorkbenchConversationSurface({
                           )
                         } catch (error) {
                           paneSession.setError(
-                            getErrorMessage(error, t('workbench.task_fork_failed'))
+                            formatOperationError(error, t('workbench.task_fork_failed'))
                           )
                         }
                       }
@@ -1136,6 +1146,8 @@ function DesktopWorkbenchConversationSurface({
                       goalContinuing={paneSession.goalContinuing}
                       goalExecutionStatus={paneSession.goalExecutionStatus}
                       eventSubscriptionScope={eventSubscriptionScope}
+                      showLocalGitSettings={activeDevice?.device_type === 'local'}
+                      onRefreshEventSubscription={refreshCurrentEventSubscription}
                       onCancelEventSubscription={cancelCurrentEventSubscription}
                       eventCancellationUnsupported={eventCancellationUnsupported}
                       eventCancellationUnavailable={activeDeviceUnavailable || !deviceApi}

@@ -948,14 +948,18 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
     [compactContextAction]
   )
   const setCurrentGoal = useCallback(() => void setCurrentGoalAction(), [setCurrentGoalAction])
-  const { eventCancellationUnsupported, cancelCurrentEventSubscription, eventSubscriptionScope } =
-    useDesktopPaneConnectionEvents({
-      activeDevice,
-      activeDeviceUnavailable,
-      deviceApi: paneContext.deviceApi,
-      currentRuntimeTask: paneContext.currentRuntimeTask,
-      t: paneContext.t,
-    })
+  const {
+    eventCancellationUnsupported,
+    refreshCurrentEventSubscription,
+    cancelCurrentEventSubscription,
+    eventSubscriptionScope,
+  } = useDesktopPaneConnectionEvents({
+    activeDevice,
+    activeDeviceUnavailable,
+    deviceApi: paneContext.deviceApi,
+    currentRuntimeTask: paneContext.currentRuntimeTask,
+    t: paneContext.t,
+  })
   const pauseCurrentGoal = useCallback(
     () => void pauseCurrentGoalAction(),
     [pauseCurrentGoalAction]
@@ -984,6 +988,7 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
     observeInteractionView: panelSession.observeInteractionView,
     activeDeviceUnavailable,
     eventCancellationUnsupported,
+    refreshCurrentEventSubscription,
     cancelCurrentEventSubscription,
     eventSubscriptionScope,
     ...paneLayout,

@@ -730,6 +730,8 @@ sequenceDiagram
 
 ### WebSocket 架构（Socket.IO）
 
+Executor 在 `/local-executor` 命名空间注册设备，随后等待服务端确认每次心跳。连续两次心跳超时或被拒绝后，Executor 会重建连接并重新注册。等待确认期间，任务拉取和终端事件转发继续运行。
+
 聊天系统使用 Socket.IO 进行双向实时通信：
 
 **命名空间**: `/chat`

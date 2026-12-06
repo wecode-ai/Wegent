@@ -82,7 +82,7 @@ impl RuntimeWorkRpcHandler {
             Ok(result) => result,
             Err(error) => {
                 // A transport failure can follow acceptance. Keep the binding inspectable.
-                let rejected = (!backend_owned && self.store.get_task(&task).is_none())
+                let rejected = (!backend_owned && self.store.read_task(&task, |_| ()).is_none())
                     || error.code == "backend_request_rejected";
                 if rejected {
                     if let Some(key) = request_key.as_deref() {
@@ -166,9 +166,10 @@ impl RuntimeWorkRpcHandler {
         context: &ControlContext,
         args: &Value,
     ) -> Result<Value, AppIpcError> {
-        let source = self.store.get_task(&context.task_id).ok_or_else(|| {
-            AppIpcError::new("not_found", "Calling conversation no longer exists")
-        })?;
+        let source = self
+            .store
+            .read_task(&context.task_id, RuntimeTaskLink::shell_execution_snapshot)
+            .ok_or_else(|| AppIpcError::new("not_found", "Calling conversation no longer exists"))?;
         let mut intent = args.get("options").cloned().unwrap_or(json!({}));
         let explicit_model =
             intent.get("modelSelection").is_some() || intent.get("modelId").is_some();
@@ -178,12 +179,25 @@ impl RuntimeWorkRpcHandler {
             self.control_assert_device_available(context, &device)
                 .await?;
         }
-        let inherit_model =
-            !explicit_model && device == self.device_id && runtime == source.runtime;
+        let provider = if runtime == "acp" {
+            super::super::creation::creation_acp_provider(&intent)?
+        } else {
+            None
+        };
+        let source_provider = source.runtime_handle["providerInstanceId"].as_str();
+        let inherit_model = !explicit_model
+            && device == self.device_id
+            && runtime == source.runtime
+            && provider.is_none_or(|provider| source_provider == Some(provider));
         let default_selection = if !inherit_model && !explicit_model {
             Some(
-                self.control_default_model_selection(context, &device, &runtime)
-                    .await?,
+                self.control_default_model_selection(
+                    context,
+                    &device,
+                    &runtime,
+                    provider,
+                )
+                .await?,
             )
         } else {
             None
@@ -213,6 +227,9 @@ impl RuntimeWorkRpcHandler {
                 .collect::<String>())
         });
         let mut request = if inherit_model {
+            if let Some(provider) = source_provider.filter(|_| runtime == "acp") {
+                intent["providerInstanceId"] = json!(provider);
+            }
             let inherited = self
                 .control_execution_payload(
                     &source,
@@ -257,7 +274,12 @@ impl RuntimeWorkRpcHandler {
         ] {
             request.extra.remove(key);
         }
-        request.bot = json!([{"id":0,"shell_type":if runtime == "claude_code" {"ClaudeCode"} else {"Codex"}}]);
+        let shell = match runtime.as_str() {
+            "acp" => "Acp",
+            "claude_code" => "ClaudeCode",
+            _ => "Codex",
+        };
+        request.bot = json!([{"id":0,"shell_type":shell}]);
         // Remote creation compiles the intent on the target device and cannot
         // recover the shell type from executionRequest.
         intent["bot"] = request.bot.clone();
@@ -514,5 +536,128 @@ mod tests {
             .unwrap();
         assert_eq!(duplicate["accepted"], true);
         assert_eq!(duplicate["duplicate"], true);
+    }
+}
+
+#[cfg(test)]
+mod acp_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn acp_creation_preserves_the_selected_tool_and_execution_type() {
+        let (handler, _root) = crate::runtime_work::handler::tests::isolated_runtime_work_handler(
+            "control-acp-create",
+        );
+        super::super::tests::seed(&handler, "source");
+        let context = super::super::tests::context("source");
+        for provider in ["acp-opencode", "acp-antigravity"] {
+            let args = json!({
+                "message":"Continue as a personal task",
+                "options":{
+                    "runtime":"acp",
+                    "modelSelection":{
+                        "modelName":"fixture-model",
+                        "modelType":"runtime",
+                        "options":{"providerInstanceId":provider,"nativeModelId":"fixture-model"}
+                    }
+                }
+            });
+            workbench_control::validate_arguments("create_conversation", &args).unwrap();
+            let intent = handler
+                .control_creation_intent(&context, &args)
+                .await
+                .unwrap();
+            assert_eq!(intent["runtime"], "acp");
+            assert_eq!(
+                intent["modelSelection"]["options"]["providerInstanceId"],
+                provider
+            );
+            assert_eq!(intent["bot"][0]["shell_type"], "Acp");
+            assert_eq!(intent["executionRequest"]["bot"], intent["bot"]);
+        }
+    }
+
+    #[tokio::test]
+    async fn independent_acp_task_inherits_native_provider_without_a_catalog_selection() {
+        let (handler, _root) = crate::runtime_work::handler::tests::isolated_runtime_work_handler(
+            "control-acp-inherit",
+        );
+        let mut source = super::super::tests::seed(&handler, "source");
+        source.runtime = "acp".into();
+        source.runtime_handle = json!({
+            "runtime":"acp",
+            "providerInstanceId":"acp-opencode",
+            "executionRequest":{"model_config":{"model_id":"native-model"}}
+        });
+        handler.store.upsert_task(source);
+
+        let args = json!({"message":"Start an independent task"});
+        workbench_control::validate_arguments("create_conversation", &args).unwrap();
+        let context = super::super::tests::context("source");
+        let intent = handler
+            .control_creation_intent(&context, &args)
+            .await
+            .unwrap();
+        let compiled = handler.compile_creation_intent(intent).await.unwrap();
+        assert_eq!(compiled["providerInstanceId"], "acp-opencode");
+        let request = execution_request(&compiled).unwrap();
+        assert_eq!(request.model_config["model_id"], "native-model");
+        assert!(request.new_session);
+        assert_ne!(request.task_id, "source");
+
+        let conflicting = json!({
+            "message":"Start an independent task",
+            "options":{
+                "providerInstanceId":"acp-opencode",
+                "modelOptions":{"providerInstanceId":"acp-antigravity"}
+            }
+        });
+        workbench_control::validate_arguments("create_conversation", &conflicting).unwrap();
+        let error = handler
+            .control_creation_intent(&context, &conflicting)
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "invalid_creation_options");
+    }
+
+    #[test]
+    fn conflicting_acp_instances_are_rejected_before_creation() {
+        let normalized = super::super::super::creation::normalized_selection;
+        let mut intent = json!({
+            "runtime":"acp",
+            "providerInstanceId":"left",
+            "modelSelection":{
+                "modelName":"shared",
+                "options":{"providerInstanceId":"right"}
+            }
+        });
+        assert_eq!(
+            normalized(&intent).unwrap_err().code,
+            "invalid_creation_options"
+        );
+
+        intent["providerInstanceId"] = json!("right");
+        intent["modelOptions"] = json!({"providerInstanceId":"left"});
+        assert_eq!(
+            normalized(&intent).unwrap_err().code,
+            "invalid_creation_options"
+        );
+
+        intent["modelOptions"] = json!({});
+        assert_eq!(
+            normalized(&intent).unwrap().unwrap()["options"]["providerInstanceId"],
+            "right"
+        );
+    }
+
+    #[test]
+    fn acp_model_resolution_accepts_an_exact_provider() {
+        let query = json!({"name":"fixture-model","runtime":"acp","provider":"acp-opencode"});
+        workbench_control::validate_arguments("resolve_model", &query).unwrap();
+        assert!(workbench_control::validate_arguments(
+            "resolve_model",
+            &json!({"name":"fixture-model","runtime":"unknown-runtime"})
+        )
+        .is_err());
     }
 }

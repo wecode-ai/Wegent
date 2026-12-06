@@ -3869,7 +3869,7 @@ describe('CollaborationPlatformApp real component flow', () => {
     expect(portalByTestId('collaboration-project-name-input').getAttribute('value')).toBe(
       'Pending project'
     )
-    expect(document.body.textContent).toContain('creation failed')
+    expect(document.body.textContent).toContain('项目未能创建，请检查项目列表后再试')
   })
 
   it('uses the host importer for local projects and opens existing projects from the add menu', async () => {
@@ -4799,7 +4799,7 @@ describe('CollaborationPlatformApp real component flow', () => {
     await click(byTestId('collaboration-project-create-confirm'))
     expect(api.projects.create).toHaveBeenCalledTimes(1)
     expect(container.textContent).toContain('项目已创建')
-    expect(container.textContent).toContain('Configuration unavailable')
+    expect(container.textContent).toContain('检查项目设置和当前账号的配置权限')
     expect(
       container.querySelector('[role="alert"]')!.closest('.collaboration-project-create-footer')
     ).not.toBeNull()
@@ -5141,9 +5141,7 @@ describe('CollaborationPlatformApp real component flow', () => {
     expect(
       container.querySelector(`[data-testid="collaboration-devices-row-${environment.id}"]`)
     ).toBeNull()
-    expect(byTestId('collaboration-devices-error-cloud').textContent).toContain(
-      'Cloud connection lost'
-    )
+    expect(byTestId('collaboration-devices-error-cloud').textContent).toContain('云端设备加载失败')
     cloud.mockResolvedValue([])
     await click(byTestId('collaboration-devices-retry-cloud'))
     expect(
@@ -5159,7 +5157,7 @@ describe('CollaborationPlatformApp real component flow', () => {
     const { api } = createApi()
     api.resources!.devices.cloud = vi.fn().mockRejectedValue(new Error('Access denied'))
     await render(<PlatformHarness api={api} start={{ ...initialLocation, rootView: 'devices' }} />)
-    expect(byTestId('collaboration-devices-error-cloud').textContent).toContain('Access denied')
+    expect(byTestId('collaboration-devices-error-cloud').textContent).toContain('云端设备加载失败')
     expect(container.textContent).not.toContain('尚未添加设备')
     expect(
       container.querySelector('.collaboration-resource-collection-header')?.textContent
@@ -6449,12 +6447,12 @@ describe('CollaborationPlatformApp real component flow', () => {
     expect(priorityPicker.closest('[hidden]')).toBeNull()
     await sdkSelectValue(priorityPicker, 'urgent')
     await flush()
-    expect(byTestId('cloud-todo-save-error').textContent).toContain('Field save failed')
+    expect(byTestId('cloud-todo-save-error').textContent).toContain('保存任务失败')
     expect(byTestId('cloud-todo-field-retry')).toBeTruthy()
 
     await click(byTestId('cloud-todo-detail-assignee'))
     await click(portalByTestId('cloud-todo-detail-assignee-redeliver'))
-    expect(byTestId('cloud-todo-save-error').textContent).toContain('Redelivery failed')
+    expect(byTestId('cloud-todo-save-error').textContent).toContain('重新投递未完成')
     await click(byTestId('cloud-todo-field-retry'))
 
     expect(api.issues.update).toHaveBeenCalledTimes(3)
@@ -6462,7 +6460,7 @@ describe('CollaborationPlatformApp real component flow', () => {
       version: assigned.version,
       priority: 'urgent',
     })
-    expect(byTestId('cloud-todo-save-error').textContent).toContain('Redelivery failed')
+    expect(byTestId('cloud-todo-save-error').textContent).toContain('重新投递未完成')
     expect(container.querySelector('[data-testid="cloud-todo-field-retry"]')).toBeNull()
   })
 
@@ -6924,7 +6922,7 @@ describe('CollaborationPlatformApp real component flow', () => {
     expect(api.projects.addExecutionEnvironment).not.toHaveBeenCalled()
     expect(api.agents.create).not.toHaveBeenCalled()
     expect(container.querySelector('[role="alert"]')?.textContent).toContain(
-      'Insufficient permission'
+      '检查项目设置和当前账号的配置权限'
     )
   })
 

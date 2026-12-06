@@ -63,6 +63,43 @@ impl Drop for EnvGuard {
 }
 
 #[test]
+fn scheduled_cloud_selection_retains_the_catalog_identity_and_protocol() {
+    assert_eq!(
+        cloud_model_gateway_base_url("https://example.test/api/v1").unwrap(),
+        "https://example.test/api/runtime-work/llm-responses-proxy"
+    );
+    let mut payload = json!({
+        "modelSelection":{"modelName":"stale","modelType":"user","options":{
+            "weworkCloudModelNamespace":"stale","weworkCloudModelResourceUserId":"99",
+            "weworkCloudModelUpstreamApiFormat":"openai-responses"
+        }},
+        "executionRequest":{"model_config":{
+            "base_url":"https://example.test/gateway","api_key":"test-token",
+            "model_id":"claude","upstream_api_format":"anthropic-messages",
+            "default_headers":{"X-Wegent-Model-Type":"public","X-Wegent-Model-Namespace":"catalog",
+                "X-Wegent-Model-User-Id":"7"}
+        }}
+    });
+    assert!(bind_scheduled_cloud_selection(
+        &mut payload,
+        "https://example.test/gateway",
+        "other-token"
+    )
+    .is_err());
+    bind_scheduled_cloud_selection(&mut payload, "https://example.test/gateway", "test-token")
+        .unwrap();
+    assert_eq!(
+        payload["modelSelection"],
+        json!({
+            "modelName":"claude","modelType":"public","options":{
+                "weworkCloudModelNamespace":"catalog","weworkCloudModelResourceUserId":"7",
+                "weworkCloudModelUpstreamApiFormat":"anthropic-messages"
+            }
+        })
+    );
+}
+
+#[test]
 fn cloud_model_selection_fails_closed_without_backend_token() {
     let _lock = crate::test_env::lock();
     let _backend = EnvGuard::set("WEGENT_BACKEND_URL", "https://wegent.example");

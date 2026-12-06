@@ -402,20 +402,26 @@ export function reduceRuntimeConversationTurns(
       return bindAssistantTurn(turns, action);
     case "assistant_chunk":
       return updateTurn(turns, action.subtaskId, (turn) => {
-        let items = hasAssistantChunkProgress(action)
+        const settledItems = hasAssistantChunkProgress(action)
           ? settleRuntimeReconnectingBlocks(turn.items)
           : turn.items;
-        items = upsertReasoningChunk(
-          items,
+        let items = upsertReasoningChunk(
+          settledItems,
           action.subtaskId,
           action.reasoningChunk,
         );
         items = upsertBlocks(items, action.blocks);
-        const previousTail = items.at(-1);
+        const previousTail = turn.items.at(-1);
         const replacesTailText =
           items === turn.items &&
           previousTail?.type === "assistant_text" &&
           previousTail.id === action.itemId;
+        const replacesTailReasoning =
+          settledItems === turn.items &&
+          !action.content &&
+          !action.blocks?.length &&
+          previousTail?.type === "block" &&
+          previousTail.block.type === "thinking";
         if (action.content) {
           if (action.itemId) {
             items = upsertAssistantText(
@@ -447,12 +453,13 @@ export function reduceRuntimeConversationTurns(
           ),
         };
         if (
-          replacesTailText &&
+          (replacesTailText || replacesTailReasoning) &&
           next.items.at(-1) !== previousTail &&
           next.items.length === turn.items.length &&
           next.status === turn.status &&
           next.contentTruncated === turn.contentTruncated &&
-          next.streamingThinkingContent === turn.streamingThinkingContent
+          (replacesTailReasoning ||
+            next.streamingThinkingContent === turn.streamingThinkingContent)
         ) {
           retainProjectionForTailItem(turn, next);
         }

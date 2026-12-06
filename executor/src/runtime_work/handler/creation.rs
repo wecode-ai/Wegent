@@ -62,17 +62,9 @@ impl RuntimeWorkRpcHandler {
         if let Some(instructions) = payload["projectInstructions"].as_str() {
             request.system_prompt = instructions.trim().to_owned();
         }
+        let selection = normalized_selection(&payload)?;
         self.apply_creation_project(&mut payload, &mut request)?;
         let proxy_policy = payload.get("creationProxyPolicy").cloned();
-        let mut selection = normalized_selection(&payload)?;
-        if runtime == "acp" {
-            if let (Some(selection), Some(instance_id)) = (
-                selection.as_mut(),
-                string_field(&payload, "providerInstanceId"),
-            ) {
-                selection["options"]["providerInstanceId"] = json!(instance_id);
-            }
-        }
         if let Some(selection) = &selection {
             if payload["inheritModelConfiguration"] != true {
                 let config = self
@@ -220,7 +212,27 @@ impl RuntimeWorkRpcHandler {
     }
 }
 
+pub(super) fn creation_acp_provider(payload: &Value) -> Result<Option<&str>, AppIpcError> {
+    let mut instances = [
+        payload["providerInstanceId"].as_str(),
+        payload["modelOptions"]["providerInstanceId"].as_str(),
+        payload["modelSelection"]["options"]["providerInstanceId"].as_str(),
+    ]
+    .into_iter()
+    .flatten();
+    let first = instances.next();
+    if first.is_some_and(|first| instances.any(|other| other != first)) {
+        return Err(creation_error("Conflicting ACP provider instance selections"));
+    }
+    Ok(first)
+}
+
 pub(super) fn normalized_selection(payload: &Value) -> Result<Option<Value>, AppIpcError> {
+    let provider = if payload["runtime"] == "acp" {
+        creation_acp_provider(payload)?
+    } else {
+        None
+    };
     let mut selection = payload.get("modelSelection").filter(|value| !value.is_null()).cloned()
         .or_else(|| payload.get("modelId").map(|name| json!({"modelName":name,"modelType":payload.get("modelType").cloned().unwrap_or(json!("runtime")),"options":payload.get("modelOptions").cloned().unwrap_or(json!({}))})));
     if let Some(selection) = selection.as_mut() {
@@ -241,7 +253,11 @@ pub(super) fn normalized_selection(payload: &Value) -> Result<Option<Value>, App
             return Err(creation_error("Conflicting model identity fields"));
         }
         let mut options = normalized_model_options(&selection["options"]);
-        options.extend(normalized_model_options(&payload["modelOptions"]));
+        let payload_options = normalized_model_options(&payload["modelOptions"]);
+        options.extend(payload_options);
+        if let Some(provider) = provider {
+            options.insert("providerInstanceId".into(), json!(provider));
+        }
         selection["options"] = json!(options);
     }
     Ok(selection)

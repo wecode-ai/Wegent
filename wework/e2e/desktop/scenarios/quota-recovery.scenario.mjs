@@ -35,19 +35,20 @@ export function createDesktopScenario({ workspacePath, resultDir }) {
         held.requests += 1
         await held.wait
       }
-      if (holdQuota && Date.now() >= resetAt * 1000) {
-        resetAt = Math.floor(Date.now() / 1000) + 5
-      }
-      console.info('[desktop-e2e] quota usage snapshot', { at: Date.now(), resetAt, holdQuota })
+      const at = Date.now()
+      const seconds = Math.floor(at / 1000)
+      if (holdQuota && seconds >= resetAt) resetAt = seconds + 5
+      const limited = seconds < resetAt
+      console.info('[desktop-e2e] quota usage snapshot', { at, resetAt, holdQuota })
       return {
         plan_type: 'enterprise',
         rate_limit: {
-          allowed: Date.now() >= resetAt * 1000,
-          limit_reached: Date.now() < resetAt * 1000,
+          allowed: !limited,
+          limit_reached: limited,
           primary_window: {
-            used_percent: Date.now() < resetAt * 1000 ? 100 : 0,
+            used_percent: limited ? 100 : 0,
             reset_at: resetAt,
-            reset_after_seconds: Math.max(0, resetAt - Math.floor(Date.now() / 1000)),
+            reset_after_seconds: Math.max(0, resetAt - seconds),
             limit_window_seconds: 18_000,
           },
           secondary_window: null,

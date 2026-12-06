@@ -394,12 +394,18 @@ impl RuntimeWorkRpcHandler {
             };
         }
         trace_stage("prompt");
+        let mut sequence_started = false;
+
         let (result, stopped_by_owner) = {
             let prompt = session.prompt(
                 vec![json!({"type": "text", "text": text})],
                 actions,
                 |event| match event {
                     Event::Update(update) => {
+                        if !sequence_started && acp_update_confirms_prompt_started(&update) {
+                            sequence_started = true;
+                            self.record_sequence_shell_started(id, &request, execution_id);
+                        }
                         if update["sessionUpdate"] == "available_commands_update"
                             && update["availableCommands"].is_array()
                         {
@@ -422,6 +428,10 @@ impl RuntimeWorkRpcHandler {
                         if protected_broker.is_some() {
                             let _ = control.try_send(Control::Dismiss { request_id });
                             return;
+                        }
+                        if !sequence_started {
+                            sequence_started = true;
+                            self.record_sequence_shell_started(id, &request, execution_id);
                         }
                         while approvals.try_join_next().is_some() {}
                         let sink = sink.clone();
@@ -699,6 +709,15 @@ fn permission_decision(request_id: u64, allowed: bool, options: Vec<PermissionOp
     }
 }
 
+fn acp_update_confirms_prompt_started(update: &Value) -> bool {
+    let value = match update["sessionUpdate"].as_str() {
+        Some("agent_message_chunk" | "agent_thought_chunk") => &update["content"]["text"],
+        Some("tool_call") => &update["toolCallId"],
+        _ => return false,
+    };
+    value.as_str().is_some_and(|value| !value.is_empty())
+}
+
 fn project_update(
     update: &Value,
     builder: &ResponsesEventBuilder,
@@ -771,8 +790,30 @@ mod policy_tests {
     async fn replacing_an_acp_binding_terminates_a_turn_waiting_for_approval() {
         let root = tempfile::tempdir().unwrap();
         let (events, mut receiver) = broadcast::channel(32);
-        let mut handler = RuntimeWorkRpcHandler::with_event_sender("device", "unused", events);
+        let mut handler = {
+            let _lock = crate::test_env::lock();
+            let _home = crate::test_env::ScalarEnv::set(
+                "WEGENT_EXECUTOR_HOME",
+                root.path().to_str().unwrap(),
+            );
+            RuntimeWorkRpcHandler::with_event_sender_deferred_startup_recovery(
+                "device", "unused", events, None, None,
+            )
+        };
         handler.store = RuntimeWorkStore::new(root.path().join("tasks.json"));
+        handler.turn_queue_path = Arc::new(root.path().join("queue.sqlite"));
+        let batch = serde_json::from_value(json!({
+            "id":"batch",
+            "steps":[
+                {"id":"first","mode":"normal","content":"approval fixture"},
+                {"id":"second","mode":"normal","content":"Later"}
+            ]
+        }))
+        .unwrap();
+        handler
+            .persist_initial_message_sequence("task", batch)
+            .await
+            .unwrap();
         handler
             .store
             .upsert_task(RuntimeTaskLink::new_pending_with_runtime(
@@ -788,8 +829,29 @@ mod policy_tests {
             task_id: "task".into(),
             subtask_id: "turn".into(),
             prompt: json!("approval fixture"),
+            extra: serde_json::from_value(json!({
+                "user_id":0,
+                "runtime_command_id":"batch",
+                "runtime_command_input":{"message":"approval fixture"}
+            }))
+            .unwrap(),
             ..Default::default()
         };
+        let command_turn = serde_json::from_value(json!({
+            "localTaskId":"task","runtime":"acp","request":request
+        }))
+        .unwrap();
+        let command = super::super::command_journal::RuntimeCommand::from_turn(
+            &command_turn,
+            super::super::command_journal::CommandState::Dispatching,
+        )
+        .unwrap()
+        .unwrap();
+        handler
+            .command_journal
+            .lock()
+            .unwrap()
+            .insert(command.key(), command);
         let builder = ResponsesEventBuilder::new("task", "turn", "model");
         let sink = ShellRuntimeEventSink::new(
             handler.clone(),
@@ -799,12 +861,20 @@ mod policy_tests {
             request.clone(),
         );
         let marker = root.path().join("approved");
+        let metadata_received = root.path().join("metadata-received");
+        let request_approval = root.path().join("request-approval");
         let script = r#"
             IFS= read -r init || exit 1
             echo '{"jsonrpc":"2.0","id":0,"result":{"protocolVersion":1,"agentCapabilities":{}}}'
             IFS= read -r new || exit 2
             echo '{"jsonrpc":"2.0","id":1,"result":{"sessionId":"fixture"}}'
             IFS= read -r prompt || exit 3
+            echo '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"fixture","update":{"sessionUpdate":"available_commands_update","availableCommands":[]}}}'
+            echo '{"jsonrpc":"2.0","id":"barrier","method":"fs/read_text_file","params":{"sessionId":"fixture","path":"unused"}}'
+            IFS= read -r barrier || exit 5
+            case "$barrier" in *'"code":-32601'*) ;; *) exit 6 ;; esac
+            : > "$ACP_TEST_METADATA_RECEIVED"
+            while [ ! -e "$ACP_TEST_REQUEST_APPROVAL" ]; do sleep 0.01; done
             echo '{"jsonrpc":"2.0","id":"action","method":"session/request_permission","params":{"sessionId":"fixture","toolCall":{"toolCallId":"tool","title":"Create fixture"},"options":[{"kind":"allow_once","optionId":"once","name":"Allow once"}]}}'
             IFS= read -r reply || exit 4
             case "$reply" in *'"optionId":"once"'*) : > "$ACP_TEST_APPROVED";; esac
@@ -818,6 +888,14 @@ mod policy_tests {
         launch
             .env
             .insert("ACP_TEST_APPROVED".into(), marker.display().to_string());
+        launch.env.insert(
+            "ACP_TEST_METADATA_RECEIVED".into(),
+            metadata_received.display().to_string(),
+        );
+        launch.env.insert(
+            "ACP_TEST_REQUEST_APPROVAL".into(),
+            request_approval.display().to_string(),
+        );
         let binding = ("provider".to_owned(), "revision".to_owned());
         let lease = handler.live_acp_sessions.acquire(&binding.0, &binding.1);
         let turn = with_current_acp_binding(
@@ -828,22 +906,68 @@ mod policy_tests {
             ),
         );
         tokio::pin!(turn);
+        tokio::time::timeout(Duration::from_secs(5), async {
+            let mut tick = tokio::time::interval(Duration::from_millis(10));
+            loop {
+                tokio::select! {
+                    outcome = &mut turn => panic!("ACP finished before processing metadata: {outcome:?}"),
+                    _ = tick.tick() => {
+                        if metadata_received.exists() {
+                            break;
+                        }
+                    }
+                }
+            }
+        }).await.expect("ACP must process metadata before requesting approval");
+        let snapshot = handler.sequence_snapshot("task").await.unwrap();
+        assert_eq!(snapshot["headAttempt"], "batch");
+        assert_eq!(snapshot["headDelivered"], false);
+        std::fs::write(request_approval, []).unwrap();
+
         let approval = tokio::time::timeout(Duration::from_secs(5), async {
+            let mut approval = None;
+            let mut delivered = false;
             loop {
                 tokio::select! {
                     outcome = &mut turn => panic!("ACP finished before approval: {outcome:?}"),
                     event = receiver.recv() => {
                         let event = event.unwrap();
-                        let item = &event["payload"]["data"]["block"]["render_payload"];
+                        let data = &event["payload"]["data"];
+                        let item = &data["block"]["render_payload"];
                         if item["interactionStatus"] == "pending" {
-                            break item.clone();
+                            approval = Some(item.clone());
+                        }
+                        delivered |= event["event"] == "runtime.sequence.updated" && data["deliveredAttempt"] == "batch";
+                        if delivered {
+                            if let Some(approval) = approval.take() {
+                                break approval;
+                            }
                         }
                     }
                 }
             }
         })
-        .await
-        .expect("ACP must request approval before the configuration is replaced");
+        .await;
+        let snapshot = handler.sequence_snapshot("task").await.unwrap();
+        let approval = approval.unwrap_or_else(|error| {
+            let commands = handler.command_journal.lock().unwrap();
+            let command = &commands[&super::super::command_journal::key("task", "batch")];
+            panic!(
+                "ACP did not acknowledge delivery before revocation: {error}; state={:?}; delivered={}; queue_restore_failed={}",
+                command.state, snapshot["headDelivered"], handler.queue_restore_failed,
+            );
+        });
+        assert_eq!(snapshot["headDelivered"], true);
+        assert_eq!(
+            snapshot["steps"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|step| step["id"].as_str().unwrap())
+                .collect::<Vec<_>>(),
+            ["first", "second"]
+        );
+        assert!(!marker.exists());
 
         handler.live_acp_sessions.invalidate(&binding.0, &binding.1);
         let response = json!({

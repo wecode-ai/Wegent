@@ -1,7 +1,11 @@
 //! Primary stand-in orchestration uses the same task lifecycle as the workbench.
+use super::stand_in_role_delegation::denied;
 use super::stand_in_task_permissions::{AssistantPermissionAuthority, InitialStandInPermissions};
 use super::*;
 use crate::task_runtime::mcp::{stand_in_tasks, StandInMcpIdentity};
+use crate::task_runtime::personal_stand_in::{
+    supports_issue_role_delegation, supports_task_derivation,
+};
 use crate::workbench_control::ControlContext;
 
 mod execution_selection;
@@ -112,10 +116,20 @@ pub(super) fn allows_ordinary_followup(link: &RuntimeTaskLink) -> bool {
 }
 
 fn stand_in_orchestration_snapshot(link: &RuntimeTaskLink) -> RuntimeTaskLink {
-    link.with_runtime_handle(json!({
+    let mut handle = json!({
         "origin": link.runtime_handle["origin"],
         "executionRequest": link.runtime_handle["executionRequest"],
-    }))
+    });
+    for key in [
+        super::stand_in_task_permissions::TASK_PERMISSIONS,
+        "taskPermissionRevision",
+        "standInTaskPermissionsAccount",
+    ] {
+        if let Some(value) = link.runtime_handle.get(key) {
+            handle[key] = value.clone();
+        }
+    }
+    link.with_runtime_handle(handle)
 }
 
 pub(super) fn required<'a>(args: &'a Value, field: &str) -> Result<&'a str, AppIpcError> {
@@ -187,34 +201,59 @@ impl RuntimeWorkRpcHandler {
         caller_command: Option<&str>,
     ) -> Result<Value, AppIpcError> {
         let actor = self.stand_in_orchestration_task(&identity.task_id);
+        let execution_tool = matches!(
+            name,
+            "list_task_execution_options" | "create_task" | "continue_task"
+        );
+        if (execution_tool || name == "delegate_role_task")
+            && actor.as_ref().is_some_and(|actor| {
+                actor.runtime_handle["executionRequest"]["standInDelegation"]
+                    ["followupSourcePolicy"]
+                    == true
+            })
+        {
+            return Err(denied());
+        }
+        let issue_origin = actor
+            .as_ref()
+            .is_some_and(|actor| supports_issue_role_delegation(&actor.runtime_handle["origin"]));
+        let command_matches = caller_command.is_some()
+            && actor.as_ref().is_some_and(|actor| {
+                actor.runtime_handle["executionRequest"]["runtime_command_id"].as_str()
+                    == caller_command
+            });
+        let issue_execution = execution_tool && issue_origin;
+        let task_execution = execution_tool
+            && actor
+                .as_ref()
+                .is_some_and(|actor| supports_task_derivation(&actor.runtime_handle["origin"]));
+        let scoped_execution = issue_execution || task_execution;
         if let Some(actor) = actor.as_ref() {
             let origin = &actor.runtime_handle["origin"];
-            if crate::task_runtime::personal_stand_in::supports_issue_role_delegation(origin)
-                && (!matches!(
-                    name,
-                    "list_delegate_roles"
-                        | "delegate_role_task"
-                        | "list_role_tasks"
-                        | "read_task"
-                        | "follow_issue"
-                        | "unfollow_issue"
-                        | "list_followed_issues"
-                        | "resume_issue_feedback"
-                        | "find_dingtalk_inquiry_targets"
-                        | "ask_dingtalk"
-                        | "list_dingtalk_inquiries"
-                        | "close_dingtalk_inquiry"
-                        | "resolve_dingtalk_inquiry_reply"
-                        | "resume_dingtalk_inquiry"
-                ) || caller_command.is_none()
-                    || actor.runtime_handle["executionRequest"]["runtime_command_id"].as_str()
-                        != caller_command)
+            if issue_origin
+                && ((!issue_execution
+                    && !matches!(
+                        name,
+                        "list_delegate_roles"
+                            | "delegate_role_task"
+                            | "list_role_tasks"
+                            | "read_task"
+                            | "follow_issue"
+                            | "unfollow_issue"
+                            | "list_followed_issues"
+                            | "resume_issue_feedback"
+                            | "find_dingtalk_inquiry_targets"
+                            | "ask_dingtalk"
+                            | "list_dingtalk_inquiries"
+                            | "close_dingtalk_inquiry"
+                            | "resolve_dingtalk_inquiry_reply"
+                            | "resume_dingtalk_inquiry"
+                    ))
+                    || !command_matches)
             {
                 return Err(super::stand_in_role_delegation::denied());
             }
-            if crate::task_runtime::personal_stand_in::supports_issue_role_delegation(origin)
-                && matches!(name, "list_role_tasks" | "read_task")
-            {
+            if issue_origin && matches!(name, "list_role_tasks" | "read_task") {
                 let mut request: ExecutionRequest =
                     serde_json::from_value(actor.runtime_handle["executionRequest"].clone())
                         .map_err(|_| super::stand_in_role_delegation::denied())?;
@@ -228,9 +267,10 @@ impl RuntimeWorkRpcHandler {
             name,
             "list_delegate_roles" | "delegate_role_task" | "list_role_tasks"
         ) {
-            return self
-                .role_delegation_operation(&identity, name, &args, caller_command)
-                .await;
+            return super::dispatch::boxed_rpc(|| {
+                self.role_delegation_operation(&identity, name, &args, caller_command)
+            })
+            .await;
         }
         if matches!(
             name,
@@ -365,7 +405,7 @@ impl RuntimeWorkRpcHandler {
         }
         if identity.device != self.device_id
             || identity.work.is_some()
-            || !matches!(identity.role.as_deref(), None | Some("@primary"))
+            || (!scoped_execution && !matches!(identity.role.as_deref(), None | Some("@primary")))
         {
             return Err(AppIpcError::new(
                 "permission_denied",
@@ -377,16 +417,61 @@ impl RuntimeWorkRpcHandler {
         })?;
         if actor.runtime_handle["executionRequest"]["user_id"].as_i64() != Some(identity.user)
             || actor.runtime_handle["origin"]["userId"] != identity.user
-            || !matches!(
-                actor.runtime_handle["origin"]["type"].as_str(),
-                Some("stand_in_identity" | "stand_in_coordinator")
-            )
+            || (!scoped_execution
+                && !matches!(
+                    actor.runtime_handle["origin"]["type"].as_str(),
+                    Some("stand_in_identity" | "stand_in_coordinator")
+                ))
         {
             return Err(AppIpcError::new(
                 "permission_denied",
                 "Stand-in session owner changed",
             ));
         }
+        if scoped_execution
+            && (!command_matches
+                || actor.runtime_handle["origin"]["deviceId"] != self.device_id
+                || args["execution"].get("projectSpace").is_some()
+                || args["readSources"]
+                    .as_array()
+                    .is_some_and(|sources| !sources.is_empty()))
+        {
+            return Err(denied());
+        }
+        let cross_device = if issue_execution && name != "continue_task" {
+            let device = if name == "list_task_execution_options" {
+                self.assistant_execution_catalog_device(&args)
+            } else {
+                args["execution"]["deviceId"].as_str()
+            };
+            let cross_device = self
+                .authorize_issue_task_execution(&actor, identity.user, device)
+                .await?;
+            cross_device
+        } else if task_execution && name == "list_task_execution_options" {
+            let target = self.assistant_execution_catalog_device(&args);
+            self.authorize_derived_task_device_catalog(&actor, identity.user, target)
+                .await?
+        } else {
+            true
+        };
+        let operation_task = match name {
+            "create_task" => Some(primary_task_id(
+                identity.user,
+                &identity.task_id,
+                required(&args, "requestId")?,
+            )),
+            "continue_task" => Some(required(&args, "taskId")?.to_owned()),
+            _ => None,
+        };
+        // Initial dispatch may acquire the processing gate after reserving a task.
+        let operation = operation_task
+            .as_ref()
+            .map(|id| self.task_send_gate(&format!("stand-in-task-operation:{id}")));
+        let _operation_guard = match operation.as_ref() {
+            Some(gate) => Some(gate.lock().await),
+            None => None,
+        };
         let processing = self.task_send_gate(&format!("stand-in-processing:{}", identity.user));
         // Continuation admission becomes visible to the recovery scheduler
         // before inline dispatch. Hold its processing lock through that write.
@@ -397,7 +482,8 @@ impl RuntimeWorkRpcHandler {
         } else {
             None
         };
-        if let Some(batch) = identity.coordinator_batch.as_deref() {
+        let mut coordinator_task_in_scope = false;
+        let coordinator_store = if let Some(batch) = identity.coordinator_batch.as_deref() {
             let store = LocalTaskStore::open(self.task_store_path.as_ref())
                 .map_err(super::stand_in::settings_error)?;
             let state = store
@@ -406,13 +492,25 @@ impl RuntimeWorkRpcHandler {
             let settings = store
                 .personal_stand_in(identity.user, &self.device_id)
                 .map_err(super::stand_in::settings_error)?;
-            if state["batchId"] != batch || settings["primary"]["enabled"] == false {
+            if state["batchId"] != batch
+                || actor.runtime_handle["origin"]["type"] != "stand_in_coordinator"
+                || actor.runtime_handle["origin"]["batchId"] != batch
+                || settings["primary"]["enabled"] == false
+            {
                 return Err(AppIpcError::new(
                     "permission_denied",
                     "Background batch was revoked",
                 ));
             }
-        }
+            if name == "continue_task" {
+                coordinator_task_in_scope = state["snapshot"]["works"]
+                    .as_array()
+                    .is_some_and(|works| works.iter().any(|work| work["taskId"] == args["taskId"]));
+            }
+            Some(store)
+        } else {
+            None
+        };
         if matches!(
             name,
             "list_schedules" | "schedule_task" | "update_schedule" | "cancel_schedule"
@@ -428,53 +526,91 @@ impl RuntimeWorkRpcHandler {
                 .await;
         }
         if name == "list_task_execution_options" {
-            if actor.runtime_handle["origin"]["type"] != "stand_in_identity"
-                || !self.has_current_stand_in_owner_request(&actor)
+            if !scoped_execution
+                && (actor.runtime_handle["origin"]["type"] != "stand_in_identity"
+                    || !self.has_current_stand_in_owner_request(&actor))
             {
                 return Err(super::stand_in_role_delegation::denied());
             }
             return self
-                .list_assistant_task_execution_options(&identity, &args)
+                .list_assistant_task_execution_options(&identity, &args, cross_device)
                 .await;
         }
         if name == "create_task" {
-            let owner_request =
-                (actor.runtime_handle["origin"]["type"] == "stand_in_identity").then_some(&actor);
-            if owner_request
-                .is_some_and(|actor| !self.role_owner_request_is_current(actor, caller_command))
+            let owner_request = (scoped_execution
+                || actor.runtime_handle["origin"]["type"] == "stand_in_identity")
+                .then_some(&actor);
+            if !scoped_execution
+                && owner_request
+                    .is_some_and(|actor| !self.role_owner_request_is_current(actor, caller_command))
             {
                 return Err(super::stand_in_role_delegation::denied());
             }
-            return self
-                .create_primary_task(&identity, &args, owner_request, caller_command)
-                .await;
-        }
-        let id = required(&args, "taskId")?;
-        let gate = self.task_send_gate(&format!("stand-in-task-operation:{id}"));
-        let _guard = gate.lock().await;
-        let link = self.store.read_task(id, |link| {
-            owns_task(link, identity.user).then(|| stand_in_orchestration_snapshot(link))
-        });
-        if name == "continue_task"
-            && actor.runtime_handle["origin"]["type"] == "stand_in_identity"
-            && link.as_ref().is_none_or(|link| {
-                link.as_ref().is_some_and(|link| {
-                    link.runtime_handle["origin"]["standInId"] == "@primary"
-                        && link.runtime_handle["origin"]["roleDelegation"].is_object()
-                })
+            return super::dispatch::boxed_rpc(|| {
+                self.create_primary_task(
+                    &identity,
+                    &args,
+                    operation_task.as_deref().expect("create task ID"),
+                    owner_request,
+                    caller_command,
+                )
             })
-        {
-            return Box::pin(self.continue_owner_primary_task(
-                &identity,
-                &actor,
-                &args,
-                caller_command,
-                &processing,
-                &mut processing_guard,
-            ))
             .await;
         }
-        let link = link.flatten().ok_or_else(|| {
+        let id = required(&args, "taskId")?;
+        let link = self
+            .store
+            .read_task(id, |link| {
+                owns_task(link, identity.user).then(|| stand_in_orchestration_snapshot(link))
+            })
+            .flatten();
+        if let Some(store) = coordinator_store
+            .as_ref()
+            .filter(|_| name == "continue_task")
+        {
+            if let Some(target) = link
+                .as_ref()
+                .filter(|target| supports_task_derivation(&target.runtime_handle["origin"]))
+            {
+                if !coordinator_task_in_scope {
+                    return Err(denied());
+                }
+                return super::dispatch::boxed_rpc(|| {
+                    self.continue_coordinated_assistant_task(
+                        &identity,
+                        target,
+                        &args,
+                        super::stand_in_role_delegation::RoleContinuationAdmission {
+                            store,
+                            processing: &processing,
+                            guard: &mut processing_guard,
+                            source_policy: true,
+                        },
+                    )
+                })
+                .await;
+            }
+        }
+        if name == "continue_task"
+            && (scoped_execution
+                || (actor.runtime_handle["origin"]["type"] == "stand_in_identity"
+                    && link.as_ref().is_none_or(|link| {
+                        supports_task_derivation(&link.runtime_handle["origin"])
+                    })))
+        {
+            return super::dispatch::boxed_rpc(|| {
+                self.continue_assistant_task(
+                    &identity,
+                    &actor,
+                    &args,
+                    caller_command,
+                    &processing,
+                    &mut processing_guard,
+                )
+            })
+            .await;
+        }
+        let link = link.ok_or_else(|| {
             AppIpcError::new(
                 "permission_denied",
                 "Task does not belong to the current user",
@@ -585,6 +721,7 @@ impl RuntimeWorkRpcHandler {
         &self,
         identity: &StandInMcpIdentity,
         args: &Value,
+        id: &str,
         owner_request: Option<&RuntimeTaskLink>,
         caller_command: Option<&str>,
     ) -> Result<Value, AppIpcError> {
@@ -592,20 +729,13 @@ impl RuntimeWorkRpcHandler {
         if args.get("execution").is_some() && owner_request.is_none() {
             return Err(super::stand_in_role_delegation::denied());
         }
-        let id = primary_task_id(
-            identity.user,
-            &identity.task_id,
-            required(args, "requestId")?,
-        );
-        let gate = self.task_send_gate(&format!("stand-in-task-operation:{id}"));
-        let _guard = gate.lock().await;
         let store = LocalTaskStore::open(self.task_store_path.as_ref())
             .map_err(super::stand_in::settings_error)?;
         let has_delegation = store
-            .stand_in_role_request(&id, identity.user)
+            .stand_in_role_request(id, identity.user)
             .map_err(super::stand_in::settings_error)?
             .is_some();
-        if let Some(link) = self.local_task_link(&id) {
+        if let Some(link) = self.local_task_link(id) {
             if !owns_task(&link, identity.user) {
                 return Err(AppIpcError::new(
                     "permission_denied",
@@ -619,22 +749,25 @@ impl RuntimeWorkRpcHandler {
                 return Err(super::stand_in_role_delegation::denied());
             }
         }
-        // The role ledger admits selected sources and follow-ups under the current owner command.
-        let source_scoped = args["readSources"]
-            .as_array()
-            .is_some_and(|sources| !sources.is_empty());
-        if args.get("execution").is_some() || source_scoped || has_delegation {
-            let owner_request =
-                owner_request.ok_or_else(super::stand_in_role_delegation::denied)?;
-            return Box::pin(self.submit_owner_primary_task(
-                identity,
-                args,
-                owner_request,
-                caller_command,
-                &id,
-                &store,
-            ))
+        if let Some(owner_request) = owner_request {
+            return super::dispatch::boxed_rpc(|| {
+                self.submit_assistant_task(
+                    identity,
+                    args,
+                    owner_request,
+                    caller_command,
+                    id,
+                    &store,
+                )
+            })
             .await;
+        }
+        if has_delegation
+            || args["readSources"]
+                .as_array()
+                .is_some_and(|sources| !sources.is_empty())
+        {
+            return Err(denied());
         }
         store
             .materialize_implicit_primary(identity.user, &self.device_id)
@@ -644,21 +777,15 @@ impl RuntimeWorkRpcHandler {
             .map_err(super::stand_in::settings_error)?;
         let mut config = settings["primary"].clone();
         config["userId"] = json!(identity.user);
-        let owner_task = owner_request.is_some();
-        config["handlingPolicy"] = json!({"automatic":true,"askBeforeAct":owner_task});
+        config["handlingPolicy"] = json!({"automatic":true,"askBeforeAct":false});
         let sources = self.capture_delegated_read_sources(identity, args)?;
-        let authority = if owner_task {
-            AssistantPermissionAuthority::LocalRoleGrant
-        } else {
-            AssistantPermissionAuthority::SourcePolicy
-        };
         self.start_delegated_task(
             args,
-            &id,
+            id,
             &config,
-            json!({"userId":identity.user,"sourceTaskId":identity.task_id,"askBeforeAct":owner_task,"readSources":sources}),
-            authority,
-            owner_request,
+            json!({"userId":identity.user,"sourceTaskId":identity.task_id,"askBeforeAct":false,"readSources":sources}),
+            AssistantPermissionAuthority::SourcePolicy,
+            None,
         )
         .await
     }
@@ -684,9 +811,10 @@ impl RuntimeWorkRpcHandler {
                 &mut payload,
                 user.ok_or_else(super::stand_in_role_delegation::denied)?,
             )?;
-            let result = self
-                .send_prepared_role_attempt(args, payload, attempt)
-                .await;
+            let result = super::dispatch::boxed_rpc(|| {
+                self.send_prepared_role_attempt(args, payload, attempt)
+            })
+            .await;
             super::submitted_model::retain_accepted_binding(binding, &result);
             return result;
         }
@@ -822,7 +950,9 @@ impl RuntimeWorkRpcHandler {
         attempt: u64,
     ) -> Result<Value, AppIpcError> {
         payload["queueIfBusy"] = json!(true);
-        let result = Box::pin(self.send_stand_in_role_retry(intent, payload, attempt)).await?;
+        let result =
+            super::dispatch::boxed_rpc(|| self.send_stand_in_role_retry(intent, payload, attempt))
+                .await?;
         super::stand_in_execution::accepted_stand_in_result(result)
     }
 }
@@ -910,7 +1040,7 @@ mod tests {
         let args = json!({"requestId":"replay"});
         assert_eq!(
             handler
-                .create_primary_task(&identity, &args, None, None)
+                .create_primary_task(&identity, &args, &id, None, None)
                 .await
                 .unwrap()["alreadyExists"],
             true
@@ -927,7 +1057,7 @@ mod tests {
             )
             .unwrap();
         let error = handler
-            .create_primary_task(&identity, &args, None, None)
+            .create_primary_task(&identity, &args, &id, None, None)
             .await
             .unwrap_err();
         assert_eq!(error.code, "permission_denied");
@@ -1299,7 +1429,7 @@ mod operation_tests {
         let mut handler = RuntimeWorkRpcHandler::new("mac", "unused");
         handler.store = RuntimeWorkStore::new(root.path().join("runtime.json"));
         handler.task_store_path = Arc::new(root.path().join("tasks.sqlite"));
-        handler.upsert_local_task(RuntimeTaskLink { local_task_id: "coordinator".into(), runtime_handle: json!({"origin":{"type":"stand_in_coordinator","userId":7},"executionRequest":{"user_id":7}}), ..Default::default() });
+        handler.upsert_local_task(RuntimeTaskLink { local_task_id: "coordinator".into(), runtime_handle: json!({"origin":{"type":"stand_in_coordinator","userId":7,"batchId":"batch"},"executionRequest":{"user_id":7}}), ..Default::default() });
         let identity = StandInMcpIdentity {
             task_id: "coordinator".into(),
             user: 7,
@@ -1326,7 +1456,11 @@ mod operation_tests {
                 .unwrap();
             let gate = handler.task_send_gate("stand-in-processing:7");
             let guard = gate.lock().await;
-            let mutation = handler.stand_in_task_operation(identity.clone(), operation, json!({}));
+            let mutation = handler.stand_in_task_operation(
+                identity.clone(),
+                operation,
+                json!({"requestId":"request","taskId":"target"}),
+            );
             tokio::pin!(mutation);
             assert!(
                 tokio::time::timeout(Duration::from_millis(10), &mut mutation)
@@ -1336,7 +1470,9 @@ mod operation_tests {
             settings["processing"]["mode"] = json!("immediate");
             store.save_personal_stand_in(7, "mac", settings).unwrap();
             drop(guard);
-            assert_eq!(mutation.await.unwrap_err().code, "permission_denied");
+            let error = mutation.await.unwrap_err();
+            assert_eq!(error.code, "permission_denied");
+            assert_eq!(error.message, "Background batch was revoked");
         }
         assert_eq!(handler.local_task_links(true).len(), 1);
     }

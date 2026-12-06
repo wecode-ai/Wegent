@@ -2,8 +2,14 @@ import assert from 'node:assert/strict'
 import { constants } from 'node:fs'
 import { access, mkdir, readFile, realpath, writeFile } from 'node:fs/promises'
 import { delimiter, dirname, join } from 'node:path'
-import { DatabaseSync } from 'node:sqlite'
 import { fileURLToPath } from 'node:url'
+import {
+  readAcpMessageQueue,
+  readStoredConversation,
+  storedConversationContains,
+  submitAcpMessageSequence,
+  verifyAcpMessageSequence,
+} from '../modules/acp-message-sequence.mjs'
 import { ACP_ISSUE_PROMPT, ACP_ISSUE_RESULT } from '../modules/local-issue-dispatch.mjs'
 import { requestExecutor } from '../modules/executor-rpc.mjs'
 import { localHarnessCliPath } from '../modules/local-harness-cli.mjs'
@@ -39,6 +45,9 @@ const INITIAL_REPLY = 'OpenCode delivered the first ACP reply.'
 const RESUME = 'Verify that OpenCode resumed the same ACP session.'
 const RESUME_REPLY = 'The original OpenCode ACP session was restored.'
 const ALLOW = 'Write the allowed ACP artifact.'
+const AFTER_APPROVAL = 'Continue the ACP group after approval.'
+const AFTER_APPROVAL_REPLY = 'The next ACP message ran after approval.'
+const ALLOW_REPLY = 'The allowed ACP operation finished.'
 const DENY = 'Write the denied ACP artifact.'
 const STOP = 'Hold the ACP model stream until I stop the response.'
 const RECOVER = 'Send a new turn after stopping the ACP response.'
@@ -265,31 +274,6 @@ async function send(control, prompt) {
   await control.command('clickWhenEnabled', testId('send-message-button'))
 }
 
-function readStoredConversation(executorHome, taskId) {
-  const database = new DatabaseSync(join(executorHome, 'data', 'tasks.sqlite'), { readOnly: true })
-  try {
-    return database
-      .prepare(
-        'SELECT turn_id AS turnId, CAST(payload AS TEXT) AS payload FROM runtime_work_messages WHERE task_id = ? ORDER BY ordinal'
-      )
-      .all(taskId)
-      .map(({ turnId, payload }) => ({ ...JSON.parse(payload), turnId }))
-  } finally {
-    database.close()
-  }
-}
-
-function storedConversationContains(messages, prompt, reply) {
-  const user = messages.find(message => message.role === 'user' && message.content === prompt)
-  return Boolean(
-    user?.turnId &&
-    messages.some(
-      message =>
-        message.role === 'assistant' && message.turnId === user.turnId && message.content === reply
-    )
-  )
-}
-
 async function replyToApproval(control, allow) {
   const option = `${ACTIVE_APPROVAL} ${testId(`request-user-input-option-__mcp_approval-${allow ? 0 : 1}`)}`
   await control.command('waitFor', option)
@@ -421,6 +405,7 @@ export async function createDesktopScenario({
   const allowedArtifact = join(workspacePath, 'acp-allowed.txt')
   const deniedArtifact = join(workspacePath, 'acp-denied.txt')
   let stoppedStream = null
+  let afterApprovalRequests = 0
   const projectMigration =
     process.env.WEWORK_E2E_WITHOUT_CODEX === '1'
       ? createProjectStateMigration(executorHome, resultDir)
@@ -477,6 +462,16 @@ export async function createDesktopScenario({
           return true
         }
       }
+      if (prompt.includes(AFTER_APPROVAL)) {
+        afterApprovalRequests += 1
+        assert.ok(
+          JSON.stringify(body.messages).includes(ALLOW_REPLY),
+          'The queued follow-up must see the previous native turn'
+        )
+        chunk(response, { content: AFTER_APPROVAL_REPLY })
+        finishModelStream(response, 'stop')
+        return true
+      }
       if (prompt.includes(RESUME)) {
         assert.ok(
           JSON.stringify(body.messages).includes(INITIAL),
@@ -495,7 +490,7 @@ export async function createDesktopScenario({
       const reply = prompt.includes(RESUME)
         ? RESUME_REPLY
         : prompt.includes(ALLOW)
-          ? 'The allowed ACP operation finished.'
+          ? ALLOW_REPLY
           : prompt.includes(DENY)
             ? 'The denied ACP operation finished.'
             : prompt.includes(RECOVER)
@@ -647,7 +642,7 @@ export async function createDesktopScenario({
       )
       await capture('acp-conversation-04-resumed-history.png')
 
-      await send(control, ALLOW)
+      await submitAcpMessageSequence(control, ALLOW, AFTER_APPROVAL, { verifyModes: true })
       await control.command('waitFor', ACTIVE_APPROVAL, { timeoutMs: modelResponseTimeoutMs })
       assert.equal(
         Number(
@@ -660,13 +655,55 @@ export async function createDesktopScenario({
         'The approval card must require an explicit decision'
       )
       await assert.rejects(access(allowedArtifact), { code: 'ENOENT' })
+      const queue = await until(
+        () => readAcpMessageQueue(control, task.taskId, uiTimeoutMs),
+        snapshot => snapshot.headDelivered === true,
+        'The ACP approval must acknowledge the first queued message',
+        uiTimeoutMs
+      )
+      assert.deepEqual(
+        queue.steps.map(step => step.content),
+        [ALLOW, AFTER_APPROVAL]
+      )
+      const sequencePanel = testId('composer-message-sequence-queue')
+      const [first, second] = queue.steps
+      await control.command(
+        'waitFor',
+        `${sequencePanel} ${testId(`conversation-queue-row-${second.id}`)}`,
+        { text: AFTER_APPROVAL }
+      )
+      await control.command(
+        'waitFor',
+        `${sequencePanel} ${testId(`conversation-queue-row-${first.id}`)}`,
+        { visible: false }
+      )
+      assert.equal(afterApprovalRequests, 0, 'The queued follow-up must wait for approval')
+      assert.equal((await getTask()).runtimeHandle?.executorSession?.sessionId, sessionId)
       await capture('acp-conversation-05-approval.png')
       await replyToApproval(control, true)
       await control.command('waitFor', ASSISTANT, {
-        text: 'The allowed ACP operation finished.',
+        text: ALLOW_REPLY,
         timeoutMs: modelResponseTimeoutMs,
       })
       assert.equal(await readFile(allowedArtifact, 'utf8'), ARTIFACT_CONTENT)
+
+      await control.command('waitFor', ASSISTANT, {
+        text: AFTER_APPROVAL_REPLY,
+        timeoutMs: modelResponseTimeoutMs,
+      })
+      await verifyAcpMessageSequence(
+        control,
+        executorHome,
+        task.taskId,
+        [
+          [ALLOW, ALLOW_REPLY],
+          [AFTER_APPROVAL, AFTER_APPROVAL_REPLY],
+        ],
+        uiTimeoutMs
+      )
+      assert.equal(afterApprovalRequests, 1)
+      assert.equal((await getTask()).runtimeHandle?.executorSession?.sessionId, sessionId)
+      await capture('acp-conversation-05-message-sequence.png')
 
       await send(control, DENY)
       await control.command('waitFor', ACTIVE_APPROVAL, { timeoutMs: modelResponseTimeoutMs })

@@ -108,30 +108,36 @@ impl RuntimeWorkRpcHandler {
             return Err(invalid());
         }
         // Revalidate the actor and current source grants on every continuation.
-        let candidates = self.context_search_candidates(identity)?;
-        if cursor.task.is_none() {
-            let start = if cursor.after_task.is_empty() {
-                0
+        let store = LocalTaskStore::open(self.task_store_path.as_ref())
+            .map_err(super::stand_in::settings_error)?;
+        let scope = self.conversation_scope(identity, &store)?;
+        let readable = |id| {
+            self.store
+                .read_task(id, RuntimeTaskLink::list_summary)
+                .filter(|link| self.context_search_visible(link, identity, &scope, &store))
+        };
+        let original = if let Some(task) = &cursor.task {
+            Some(readable(task).ok_or_else(|| {
+                AppIpcError::new("permission_denied", "Context source is no longer readable")
+            })?)
+        } else {
+            let anchor = if cursor.after_task.is_empty() {
+                None
             } else {
-                candidates
-                    .iter()
-                    .position(|link| link.local_task_id == cursor.after_task)
-                    .ok_or_else(invalid)?
-                    + 1
+                Some(readable(&cursor.after_task).ok_or_else(invalid)?)
             };
-            cursor.task = candidates.get(start).map(|link| link.local_task_id.clone());
-        }
-        let Some(task) = cursor.task.clone() else {
+            let after = anchor
+                .as_ref()
+                .map(|link| (link.updated_at, link.local_task_id.as_str()));
+            self.next_context_search_candidate(identity, &scope, &store, after)
+        };
+        let Some(original) = original else {
             return Ok(
                 json!({"items":[],"nextCursor":null,"coverage":"local_conversations","complete":!cursor.incomplete,"traversalComplete":true,"sourceContentMayBeIncomplete":cursor.incomplete}),
             );
         };
-        if !candidates.iter().any(|link| link.local_task_id == task) {
-            return Err(AppIpcError::new(
-                "permission_denied",
-                "Context source is no longer readable",
-            ));
-        }
+        let task = original.local_task_id.clone();
+        cursor.task = Some(task.clone());
         let mut read = json!({"taskId":task,"limit":10});
         let chunk = cursor.chunks.pop();
         if let Some(value) = &chunk {
@@ -141,18 +147,10 @@ impl RuntimeWorkRpcHandler {
             read["beforeCursor"] = json!(value);
         }
         let page = Box::pin(self.read_stand_in_conversations(identity, "read_task", &read)).await?;
-        let store = LocalTaskStore::open(self.task_store_path.as_ref())
-            .map_err(super::stand_in::settings_error)?;
-        let original = candidates
-            .iter()
-            .find(|link| link.local_task_id == task)
-            .ok_or_else(invalid)?;
         let current = self.local_task_link(&task).ok_or_else(invalid)?;
         let scope = self.conversation_scope(identity, &store)?;
-        if !self.conversation_visible(original, identity, &scope, &store)
-            || !self.conversation_visible(&current, identity, &scope, &store)
-            || !self.source_visible_for_search(original, identity, &scope, &store)
-            || !self.source_visible_for_search(&current, identity, &scope, &store)
+        if !self.context_search_visible(&original, identity, &scope, &store)
+            || !self.context_search_visible(&current, identity, &scope, &store)
         {
             return Err(AppIpcError::new(
                 "permission_denied",
@@ -421,6 +419,43 @@ mod tests {
             .unwrap();
         assert_eq!(continued["items"][0]["taskId"], "mail-8");
         assert_eq!(request.prompt, "UNIQUE_CHAT_cloud release");
+    }
+
+    #[tokio::test]
+    async fn stand_in_context_resumes_old_cursor_at_the_current_visible_anchor() {
+        let (_root, handler, identity) = fixture();
+        let query = "release";
+        for id in ["a", "b", "c"] {
+            add(
+                &handler,
+                id,
+                7,
+                json!([{"id":id,"role":"user","content":"release plan"}]),
+            );
+        }
+        handler.store.update_task("b", |link| {
+            link.runtime_handle["origin"]["cloudProjectId"] = json!("ungranted-project");
+        });
+        let old = json!({
+            "binding": binding(&identity, query),
+            "query": query,
+            "after_task": "a",
+            "task": null,
+            "before": null,
+            "chunks": [],
+            "incomplete": false
+        });
+        let args = json!({"cursor": URL_SAFE_NO_PAD.encode(serde_json::to_vec(&old).unwrap())});
+        let page = search(&handler, &identity, args.clone()).await.unwrap();
+        assert_eq!(page["items"][0]["taskId"], "c");
+
+        handler.store.update_task("a", |link| link.updated_at = 999);
+        let page = search(&handler, &identity, args.clone()).await.unwrap();
+        assert_eq!(page["traversalComplete"], true);
+
+        handler.store.update_task("a", |link| link.ephemeral = true);
+        let error = search(&handler, &identity, args).await.unwrap_err();
+        assert_eq!(error.code, "bad_request");
     }
 
     #[tokio::test]

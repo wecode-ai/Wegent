@@ -284,29 +284,29 @@ impl RuntimeWorkRpcHandler {
             user,
         } = self.authorize_stand_in_schedule(request, schedule, task_id)?;
         let run = run.ok_or("Protected execution requires the original arrangement command")?;
-        if origin["type"] != "stand_in_schedule"
-            || origin["initiatedBy"] != "stand_in"
+        if !protected_schedule_origin(origin)
             || origin["automationId"] != automation.id
             || origin["userId"] != user
             || request.extra.get("user_id") != Some(&schedule["userId"])
             || origin["standInId"] != schedule["roleId"]
             || origin["deviceId"] != self.device_id
             || automation.task_request["deviceId"] != self.device_id
-            || origin["askBeforeAct"] != true
             || schedule["askBeforeAct"] != true
             || schedule["continuation"] == true
-            || origin["weeklyReview"] == true
-            || origin["memoryReview"] == true
         {
             return Err("The arrangement no longer authorizes this protected execution".into());
         }
         let task_bound = self.store.read_loaded_task(task_id, |link| {
             super::super::util::runtime_origin(&link.runtime_handle) == Some(origin)
                 && link.runtime_handle["executionRequest"]["standInSchedule"] == *schedule
+                && link.runtime_handle.get("standInTaskPermissionsAccount")
+                    == request.extra.get(super::turns::SAVED_TASK_GRANT_ACCOUNT)
         });
         if task_bound != Some(true) {
             return Err("The protected execution no longer belongs to the scheduled task".into());
         }
+        self.validate_saved_task_grant_account(task_id, request)
+            .map_err(|error| error.message)?;
         if run.trigger != "manual"
             && !wegent_automation::scheduled_dispatch_allowed(
                 &automation.schedule,
@@ -727,8 +727,29 @@ impl RuntimeWorkRpcHandler {
     }
 }
 
+pub(super) fn protected_schedule_origin(origin: &Value) -> bool {
+    origin["type"] == "stand_in_schedule"
+        && origin["initiatedBy"] == "stand_in"
+        && origin["askBeforeAct"] == true
+        && origin["weeklyReview"] != true
+        && origin["memoryReview"] != true
+        && origin["scheduledSourceRead"] != true
+        && origin["scheduledHistoryRead"] != true
+}
+
 fn validate_independent_schedule_runtime(prepared: &Value) -> Result<(), AppIpcError> {
+    let origin = &prepared["origin"];
     match prepared["runtime"].as_str() {
+        Some(runtime)
+            if is_claude_runtime(runtime)
+                && cfg!(target_os = "macos")
+                && protected_schedule_origin(origin)
+                && prepared["modelSelection"]["modelType"]
+                    .as_str()
+                    .is_some_and(|kind| super::claude_turns::CLOUD_MODEL_TYPES.contains(&kind)) =>
+        {
+            Ok(())
+        }
         // ACP turn admission rejects a Stand-in schedule. Fail before creating a task
         // or recording acceptance for a run no ACP provider can currently execute.
         Some("acp") => Err(AppIpcError::new(
@@ -797,6 +818,26 @@ mod tests {
             "confirmation_runtime_unsupported"
         );
         assert!(validate_independent_schedule_runtime(&json!({"runtime":"codex"})).is_ok());
+        let mut protected = json!({
+            "runtime":"claude_code",
+            "origin":{"type":"stand_in_schedule","initiatedBy":"stand_in","askBeforeAct":true},
+            "modelSelection":{"modelType":"public"}
+        });
+        assert_eq!(
+            validate_independent_schedule_runtime(&protected).is_ok(),
+            cfg!(target_os = "macos")
+        );
+        protected["origin"]["askBeforeAct"] = json!(false);
+        assert!(validate_independent_schedule_runtime(&protected).is_err());
+        protected["origin"]["askBeforeAct"] = json!(true);
+        protected["origin"]["weeklyReview"] = json!(true);
+        assert!(validate_independent_schedule_runtime(&protected).is_err());
+        protected["origin"]
+            .as_object_mut()
+            .unwrap()
+            .remove("weeklyReview");
+        protected["modelSelection"]["modelType"] = json!("local");
+        assert!(validate_independent_schedule_runtime(&protected).is_err());
     }
 
     fn owner() -> StandInMcpIdentity {

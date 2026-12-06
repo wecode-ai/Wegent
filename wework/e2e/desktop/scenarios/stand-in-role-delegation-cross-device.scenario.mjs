@@ -87,7 +87,8 @@ export function createDesktopScenario({
   const remoteFollowup = standInTaskFollowup({
     name: 'remote',
     deviceId: () => CLOUD_DEVICE_ID,
-    first: '在云机器上执行 pwd，告诉我工作目录。',
+    discoverCloudDevice: true,
+    first: '找一台云设备，在那台设备创建任务执行 pwd，告诉我工作目录。',
     next: '再帮我执行下 ls。',
     matchDelivery: (latest, taskId) =>
       latest.includes('An assistant task on the selected device has finished.') &&
@@ -671,7 +672,12 @@ export function createDesktopScenario({
           }),
       }
       const localContinuation = await localFollowup.verify({ ...followupControls, rpc })
-      const remoteContinuation = await remoteFollowup.verify({ ...followupControls, rpc: remote })
+      const { taskPermissions } = await reciprocalVerification.accountGrant('@primary')
+      const remoteContinuation = await remoteFollowup.verify({
+        ...followupControls,
+        rpc: remote,
+        expectedTaskPermissions: taskPermissions ?? { permissionMode: 'read-only' },
+      })
       await writeFile(
         join(resultDir, 'stand-in-task-followup-evidence.json'),
         JSON.stringify({ local: localContinuation, remote: remoteContinuation }, null, 2)

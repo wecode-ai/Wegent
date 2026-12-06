@@ -37,7 +37,11 @@ if [ "$1" = "resume" ] || [ "$1" = "load" ]; then
             case "$line" in *"$field"*) ;; *) exit 17 ;; esac
         done
     fi
-    echo '{"jsonrpc":"2.0","id":1,"result":{}}'
+    if [ "$WEGENT_ACP_TEST_SESSION_CHANGED" = "1" ]; then
+        echo '{"jsonrpc":"2.0","id":1,"result":{"sessionId":"different"}}'
+    else
+        echo '{"jsonrpc":"2.0","id":1,"result":{}}'
+    fi
     exit 0
 fi
 expect '"method":"session/new"'
@@ -207,6 +211,25 @@ async fn restore_uses_the_original_native_session() {
             .unwrap();
         assert_eq!(session.session_id(), "saved");
         assert!(session.can_resume());
+    }
+}
+
+#[tokio::test]
+async fn restore_rejects_a_different_session_in_the_provider_reply() {
+    for method in ["resume", "load"] {
+        let mut launch = launch(method);
+        launch
+            .env
+            .insert("WEGENT_ACP_TEST_SESSION_CHANGED".into(), "1".into());
+        assert!(
+            matches!(
+                AcpSession::launch(&launch, Some("saved")).await,
+                Err(AcpError::InvalidResponse(
+                    "provider returned a different session ID"
+                ))
+            ),
+            "A successful {method} response with a different ID must not open a session"
+        );
     }
 }
 

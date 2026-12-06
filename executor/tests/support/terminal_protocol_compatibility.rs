@@ -529,7 +529,7 @@ async fn permanent_backend_rejection_retires_terminal_without_reconnecting_devic
     wait_until(|| *transport.terminal_completion_count.lock().unwrap() == 1).await;
     let heartbeat_count = || {
         transport
-            .emits()
+            .calls()
             .iter()
             .filter(|call| call.event == "device:heartbeat")
             .count()
@@ -718,7 +718,7 @@ async fn terminal_delivery_is_sequential_per_session_and_concurrent_across_sessi
     wait_until(|| terminal_calls().len() >= 2).await;
     let heartbeats = || {
         transport
-            .emits()
+            .calls()
             .iter()
             .filter(|call| call.event == "device:heartbeat")
             .count()
@@ -800,13 +800,13 @@ async fn slow_terminal_delivery_keeps_heartbeats_running_until_backend_ack() {
         })
         .await;
         let before = transport
-            .emits()
+            .calls()
             .iter()
             .filter(|call| call.event == "device:heartbeat")
             .count();
         wait_until(|| {
             transport
-                .emits()
+                .calls()
                 .iter()
                 .filter(|call| call.event == "device:heartbeat")
                 .count()

@@ -143,6 +143,7 @@ fn control_context_preserves_personal_authority_and_denies_all_dispatch_aliases(
         "stand_in_coordinator",
         "stand_in_task",
         "project_coordinator",
+        "project_automation",
     ] {
         let mut restricted = original.clone();
         restricted

@@ -79,7 +79,7 @@ export class RuntimeEventProxy extends TransportFaultProxy {
     )
     this.readMessages(downstream, head, message => this.forwardMessage(socket, message))
     this.readMessages(socket, upstreamHead, message => {
-      if (!this.consumeAcknowledgement(message.text)) {
+      if (!this.consumeAcknowledgement(message.text, socket)) {
         for (const frame of message.frames) downstream.write(frame)
       }
     })

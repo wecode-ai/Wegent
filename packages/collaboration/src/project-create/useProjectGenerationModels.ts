@@ -39,7 +39,7 @@ function resolveSelection(
 export function useProjectGenerationModels(
   active: boolean,
   loader: (() => Promise<ProjectCreateGenerationModelCatalog>) | undefined,
-  formatError: ((cause: unknown) => string) | undefined,
+  formatError: ((cause: unknown, fallback: string) => string) | undefined,
   failedLabel: string
 ) {
   const resource = useMemo(
@@ -100,8 +100,7 @@ export function useProjectGenerationModels(
     }))
   const error =
     snapshot.status === 'error'
-      ? (formatError?.(snapshot.error) ??
-        (snapshot.error instanceof Error ? snapshot.error.message : failedLabel))
+      ? (formatError?.(snapshot.error, failedLabel) ?? failedLabel)
       : null
   return {
     models,

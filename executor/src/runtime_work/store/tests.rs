@@ -1,6 +1,59 @@
 use super::*;
 
 #[test]
+fn history_owner_batches_follow_id_and_recency_cursors_across_updates_and_reload() {
+    let directory = tempfile::tempdir().unwrap();
+    let legacy = directory.path().join("index.json");
+    let sqlite = directory.path().join("tasks.sqlite");
+    let store = RuntimeWorkStore::open_device(legacy.clone(), &sqlite, true);
+    for (id, user, updated_at) in [("d", 7, 2), ("c", 8, 3), ("b", 7, 2), ("a", 7, 1)] {
+        let mut task = RuntimeTaskLink::new_pending(id.into(), "/tmp".into(), id.into());
+        task.runtime_handle["executionRequest"] = serde_json::json!({"user_id": user});
+        task.updated_at = updated_at;
+        store.try_upsert_task(task).unwrap();
+    }
+    let reader = RuntimeWorkStore::open_device(legacy.clone(), &sqlite, false);
+    let ids = |store: &RuntimeWorkStore, cursor: &str, limit| {
+        store
+            .history_task_batch(7, cursor, limit)
+            .into_iter()
+            .map(|task| task.local_task_id)
+            .collect::<Vec<_>>()
+    };
+    let recent_ids = |store: &RuntimeWorkStore, cursor: Option<(i64, &str)>, limit| {
+        store
+            .history_search_batch(7, cursor, limit)
+            .into_iter()
+            .map(|task| task.local_task_id)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(ids(&store, "", 2), ["a", "b"]);
+    assert_eq!(ids(&store, "b", 2), ["d"]);
+    assert_eq!(recent_ids(&reader, None, 1), ["b"]);
+    assert_eq!(recent_ids(&reader, Some((2, "b")), 2), ["d", "a"]);
+    store
+        .update_task("a", |task| {
+            task.updated_at = 4;
+            task.title = "Renamed".into();
+        })
+        .unwrap();
+    assert_eq!(recent_ids(&store, None, 3), ["a", "b", "d"]);
+    assert_eq!(recent_ids(&reader, None, 3), ["a", "b", "d"]);
+    store
+        .update_task("b", |task| {
+            task.runtime_handle["executionRequest"]["user_id"] = serde_json::json!(8);
+        })
+        .unwrap();
+    assert_eq!(ids(&reader, "", 2), ["a", "d"]);
+    assert_eq!(recent_ids(&reader, None, 3), ["a", "d"]);
+    store.delete_task("d").unwrap();
+    assert!(recent_ids(&reader, Some((4, "a")), 2).is_empty());
+    drop(store);
+    let reopened = RuntimeWorkStore::open_device(legacy, &sqlite, false);
+    assert_eq!(recent_ids(&reopened, None, 3), ["a"]);
+}
+
+#[test]
 fn archived_cleanup_counts_blockers_across_task_updates_and_reload() {
     let directory = tempfile::tempdir().unwrap();
     let index_path = directory.path().join("index.json");

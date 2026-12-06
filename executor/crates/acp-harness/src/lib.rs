@@ -332,8 +332,16 @@ impl AcpSession {
             remember_setup_update(&mut updates, frame);
         })
         .await?;
+        let returned_session = metadata.get("sessionId");
+        if resume_session_id.is_some_and(|expected| {
+            returned_session.is_some_and(|actual| actual.as_str() != Some(expected))
+        }) {
+            return Err(AcpError::InvalidResponse(
+                "provider returned a different session ID",
+            ));
+        }
         let session_id = resume_session_id
-            .or_else(|| metadata["sessionId"].as_str())
+            .or_else(|| returned_session.and_then(Value::as_str))
             .filter(|value| !value.is_empty())
             .ok_or(AcpError::InvalidResponse("missing session ID"))?
             .to_owned();

@@ -1,6 +1,55 @@
 use super::*;
 
 #[test]
+fn guarded_upsert_writes_task_rows_without_replacing_collection_metadata() {
+    let directory = tempfile::tempdir().unwrap();
+    let legacy = directory.path().join("index.json");
+    let path = directory.path().join("tasks.sqlite");
+    let owner = RuntimeWorkStore::open_device(legacy.clone(), &path, true);
+    let pending = |id: &str| RuntimeTaskLink::new_pending(id.into(), "/tmp".into(), id.into());
+    owner.try_upsert_task(pending("source")).unwrap();
+    owner.bind_issue_conversation("issue", "source").unwrap();
+
+    let peer = RuntimeWorkStore::open_device(legacy, &path, false);
+    let sql = Connection::open(&path).unwrap();
+    sql.execute_batch(
+        "CREATE TRIGGER forbid_collection_replacement BEFORE UPDATE OF collection_metadata
+         ON runtime_work_import BEGIN SELECT RAISE(ABORT, 'expected only task rows'); END;",
+    )
+    .unwrap();
+
+    let denied = owner
+        .try_upsert_task_if_source_matches(pending("denied"), Some("other"), Some("issue"), |_| {
+            panic!("the source must not be evaluated when the issue binding does not match");
+        })
+        .unwrap();
+    assert!(denied.is_none());
+    assert!(peer.get_task("denied").is_none());
+
+    let created = owner
+        .try_upsert_task_if_source_matches(
+            pending("allowed"),
+            Some("source"),
+            Some("issue"),
+            |source| source.is_some_and(|task| task.local_task_id == "source"),
+        )
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        peer.get_task("allowed").unwrap().snapshot_revision,
+        created.snapshot_revision
+    );
+    assert_eq!(peer.issue_conversation("issue").as_deref(), Some("source"));
+
+    let persisted = peer.get_task("allowed").unwrap();
+    let mut same_revision = created;
+    same_revision.updated_at = persisted.updated_at + 1;
+    let unchanged = owner.try_upsert_task(same_revision).unwrap();
+    assert_eq!(unchanged.snapshot_revision, persisted.snapshot_revision);
+    assert_eq!(peer.get_task("allowed").unwrap().updated_at, persisted.updated_at);
+}
+
+#[test]
 fn worktree_reclaim_uses_sqlite_link_and_unlink_state_after_reopen() {
     let directory = tempfile::tempdir().unwrap();
     let legacy = directory.path().join("index.json");

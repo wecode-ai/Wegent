@@ -276,6 +276,8 @@ export interface ChatInputProps {
   goalExecutionStatus?: RuntimeGoalExecutionStatus | null
   eventSubscriptions?: unknown
   eventSubscriptionScope?: string
+  showLocalGitSettings?: boolean
+  onRefreshEventSubscription?: (key: string) => Promise<void>
   onCancelEventSubscription?: (key: string) => Promise<void>
   eventCancellationUnavailable?: boolean
   eventCancellationUnsupported?: boolean
@@ -423,6 +425,8 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
     goalExecutionStatus = null,
     eventSubscriptions,
     eventSubscriptionScope,
+    showLocalGitSettings,
+    onRefreshEventSubscription,
     onCancelEventSubscription,
     eventCancellationUnavailable,
     eventCancellationUnsupported,
@@ -1029,6 +1033,8 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
                     executionStatus={goalExecutionStatus}
                     subscriptions={eventSubscriptions}
                     eventSubscriptionScope={eventSubscriptionScope}
+                    showLocalGitSettings={showLocalGitSettings}
+                    onRefreshEventSubscription={onRefreshEventSubscription}
                     onCancelEventSubscription={onCancelEventSubscription}
                     eventCancellationUnavailable={eventCancellationUnavailable}
                     eventCancellationUnsupported={eventCancellationUnsupported}
@@ -1123,6 +1129,8 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
           executionStatus={goalExecutionStatus}
           subscriptions={eventSubscriptions}
           eventSubscriptionScope={eventSubscriptionScope}
+          showLocalGitSettings={showLocalGitSettings}
+          onRefreshEventSubscription={onRefreshEventSubscription}
           onCancelEventSubscription={onCancelEventSubscription}
           eventCancellationUnavailable={eventCancellationUnavailable}
           eventCancellationUnsupported={eventCancellationUnsupported}

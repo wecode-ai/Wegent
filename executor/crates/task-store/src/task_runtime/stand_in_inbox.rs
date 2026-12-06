@@ -869,6 +869,55 @@ impl LocalTaskStore {
         Ok(messages)
     }
 
+    /// Load the immutable records selected for a work in the caller's order.
+    pub fn stand_in_bound_messages(
+        &self,
+        user: i64,
+        work: &str,
+        record_ids: &[&str],
+    ) -> Result<Vec<Value>, TaskRuntimeError> {
+        let connection = self.connection()?;
+        let snapshot = connection.unchecked_transaction()?;
+        let record = read_record(&snapshot, work, "stand_in_work")?
+            .filter(|record| record["userId"] == user)
+            .ok_or(TaskRuntimeError::TaskNotFound)?;
+        if record["status"] == "sending" {
+            let count = snapshot.query_row(
+                "SELECT COUNT(*) FROM loop_items INDEXED BY ix_stand_in_work_messages
+                   WHERE resource_type='stand_in_message' AND json_valid(metadata)
+                     AND json_extract(metadata,'$.userId')=?1 AND json_extract(metadata,'$.workId')=?2",
+                params![user, work],
+                |row| row.get(0),
+            )?;
+            check_sending_message_count(&record, count, 0)?;
+        }
+        let mut messages = Vec::with_capacity(record_ids.len());
+        {
+            let mut lookup = snapshot.prepare_cached(
+                "SELECT metadata FROM loop_items
+                   WHERE id=?1 AND resource_type='stand_in_message' AND json_valid(metadata)",
+            )?;
+            for id in record_ids {
+                let Some(raw) = lookup
+                    .query_row([id], |row| row.get::<_, String>(0))
+                    .optional()?
+                else {
+                    continue;
+                };
+                let message: Value = serde_json::from_str(&raw)
+                    .map_err(|error| TaskRuntimeError::Invalid(error.to_string()))?;
+                if message["recordId"] == *id
+                    && message["userId"] == user
+                    && message["workId"] == work
+                {
+                    messages.push(message);
+                }
+            }
+        }
+        snapshot.commit()?;
+        Ok(messages)
+    }
+
     /// Authorization is projected by the caller from the complete history of
     /// each candidate; settled work without pending messages cannot dispatch.
     pub fn stand_in_dispatch_candidates(&self, user: i64) -> Result<Vec<Value>, TaskRuntimeError> {
@@ -1281,6 +1330,11 @@ mod organization_tests {
                 Err(TaskRuntimeError::StandInIncompleteDispatch)
             ));
             assert!(matches!(
+                store.stand_in_bound_messages(7, work, &[&pending_id]),
+                Err(TaskRuntimeError::StandInIncompleteDispatch)
+            ));
+
+            assert!(matches!(
                 store.update_stand_in_dispatch(
                     7,
                     work,
@@ -1408,6 +1462,19 @@ mod organization_tests {
         store
             .update_stand_in_dispatch(7, id, &ids, "sent", None)
             .unwrap();
+        let bound = store
+            .stand_in_bound_messages(7, id, &[&ids[1], &ids[0]])
+            .unwrap();
+        assert_eq!(bound[0]["recordId"], ids[1]);
+        assert_eq!(bound[1]["recordId"], ids[0]);
+        assert!(matches!(
+            store.stand_in_bound_messages(8, id, &[&ids[0]]),
+            Err(TaskRuntimeError::TaskNotFound)
+        ));
+        assert!(store
+            .stand_in_bound_messages(7, target_id, &[&ids[0], "missing"])
+            .unwrap()
+            .is_empty());
         let mut invalid = ids.clone();
         invalid.push("missing".into());
         assert!(store

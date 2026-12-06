@@ -648,6 +648,32 @@ impl RuntimeWorkRpcHandler {
         thread: &str,
         turn: &str,
     ) {
+        self.record_command_started(
+            task,
+            request,
+            generation,
+            Some((generation, thread.to_owned(), turn.to_owned())),
+        );
+    }
+
+    pub(super) fn record_sequence_shell_started(
+        &self,
+        task: &str,
+        request: &ExecutionRequest,
+        generation: u64,
+    ) {
+        if self.has_pending_message_sequence(task) {
+            self.record_command_started(task, request, generation, None);
+        }
+    }
+
+    fn record_command_started(
+        &self,
+        task: &str,
+        request: &ExecutionRequest,
+        generation: u64,
+        native: Option<(u64, String, String)>,
+    ) {
         let Some(id) = request
             .extra
             .get("runtime_command_id")
@@ -655,47 +681,51 @@ impl RuntimeWorkRpcHandler {
         else {
             return;
         };
-        let (id, task, thread, turn) = (
-            id.to_owned(),
-            task.to_owned(),
-            thread.to_owned(),
-            turn.to_owned(),
-        );
+        let task = task.to_owned();
+        let id = id.to_owned();
         let handler = self.clone();
         tokio::spawn(async move {
             let _operation = handler.turn_queue_operation.lock().await;
             if !handler.is_current_local_task_execution(&task, generation) {
                 return;
             }
-            let previous = {
-                let mut commands = handler
+            let key = key(&task, &id);
+            let mut command = {
+                let commands = handler
                     .command_journal
                     .lock()
                     .expect("command journal poisoned");
-                let Some(command) = commands.get_mut(&key(&task, &id)) else {
+                let Some(command) = commands.get(&key) else {
                     return;
                 };
-                if command.is_owner_abandoned()
-                    || !matches!(
-                        command.state,
-                        CommandState::Dispatching | CommandState::RecoveryRequired
-                    )
-                {
+                let may_start = command.state == CommandState::Dispatching
+                    || (native.is_some() && command.state == CommandState::RecoveryRequired);
+                if command.is_owner_abandoned() || !may_start {
                     return;
                 }
-                let previous = command.clone();
-                command.state = CommandState::Started;
-                command.native = Some((generation, thread, turn));
-                previous
+                command.clone()
             };
-            if let Err(error) = handler.persist_changed_command_locked(previous).await {
+            command.state = CommandState::Started;
+            command.native = native;
+            if let Err(error) = handler
+                .commit_queue_changes(super::turn_queue_store::Changes {
+                    commands: vec![(key.clone(), Some(command.clone()))],
+                    ..Default::default()
+                })
+                .await
+            {
                 log_executor_event(
                     "runtime command binding persistence failed",
                     &[("task_id", task), ("code", error.code)],
                 );
-            } else {
-                handler.publish_sequence_turn_started(&task, &id);
+                return;
             }
+            handler
+                .command_journal
+                .lock()
+                .expect("command journal poisoned")
+                .insert(key, command);
+            handler.publish_sequence_turn_started(&task, &id);
         });
     }
 

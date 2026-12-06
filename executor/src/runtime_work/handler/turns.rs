@@ -307,6 +307,10 @@ pub(super) struct ControlAccountScope {
 }
 
 impl ControlAccountScope {
+    pub(super) fn backend_url(&self) -> &str {
+        &self.backend_url
+    }
+
     pub(super) fn from_connection(connection: &ConnectionConfig) -> Option<Self> {
         let user = connection.authenticated_user_id?;
         if connection.auth_token.trim().is_empty() {
@@ -729,7 +733,8 @@ impl RuntimeWorkRpcHandler {
             self.refresh_stand_in_confirmation(&turn.local_task_id, &mut turn.request)?;
         }
         self.apply_project_workspace_roots(&mut turn.request);
-        let (accepted, _) = self.submit_turn(turn, admission, None).await?;
+        let (accepted, _) =
+            super::dispatch::boxed_rpc(|| self.submit_turn(turn, admission, None)).await?;
         if account_pending && accepted {
             self.ensure_quota_waker();
             self.quota_wake.notify_one();
@@ -819,7 +824,8 @@ impl RuntimeWorkRpcHandler {
             }
             let mut turn = turn;
             self.begin_personal_pipeline(&mut turn)?;
-            let Some((reserved, diagnostics)) = self.reserve_local_request(turn, admission).await?
+            let Some((reserved, diagnostics)) =
+                super::dispatch::boxed_rpc(|| self.reserve_local_request(turn, admission)).await?
             else {
                 return Ok((false, TaskStatus::Running));
             };
@@ -968,9 +974,10 @@ impl RuntimeWorkRpcHandler {
         } else {
             None
         };
-        let (turn_to_start, admission_diagnostics) = match self
-            .reserve_authorized_turn(turn, admission, queue_only, None)
-            .await
+        let (turn_to_start, admission_diagnostics) = match super::dispatch::boxed_rpc(|| {
+            self.reserve_authorized_turn(turn, admission, queue_only, None)
+        })
+        .await
         {
             Ok(reservation) => reservation,
             Err(error) => {
@@ -1071,12 +1078,14 @@ impl RuntimeWorkRpcHandler {
             // projects the queued follow-up onto native execution state.
             diagnostics["ownership"] = self.turn_admission_ownership(&local_task_id);
         }
-        self.commit_reserved_turns_with_owner(
-            previous,
-            queued_turns,
-            turn_to_start.as_slice(),
-            scoped_owner,
-        )
+        super::dispatch::boxed_rpc(|| {
+            self.commit_reserved_turns_with_owner(
+                previous,
+                queued_turns,
+                turn_to_start.as_slice(),
+                scoped_owner,
+            )
+        })
         .await?;
         Ok((turn_to_start, admission_diagnostics))
     }

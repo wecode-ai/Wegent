@@ -469,6 +469,72 @@ export function createDesktopScenario(options, { controlContextOnly = false } = 
         await control.command('waitFor', delivery, { text: 'PR 检查结果', timeoutMs: uiTimeoutMs })
         assert.ok(completed.has(phase))
 
+        phase = 'recovery'
+        const recoveryMarker = `${MARKER}_${phase}`
+        const status = '[data-testid="connection-event-status"]'
+        const retry = '[data-testid="connection-event-refresh"]'
+        await source.publishRecovery(
+          { failure: { code: 'request_timeout', retryAfterMs: 15000 } },
+          [failedChecks]
+        )
+        await control.command('fill', ACTIVE_COMPOSER_SELECTOR, {
+          value: `${recoveryMarker} 等待发布文档变化，然后继续目标。`,
+        })
+        await control.command('waitFor', ACTIVE_SEND_BUTTON_SELECTOR, { enabled: true })
+        await control.command('press', ACTIVE_COMPOSER_SELECTOR, { key: 'Enter' })
+        await control.command('waitFor', status, {
+          text: '正在恢复事件监听',
+          timeoutMs: modelResponseTimeoutMs,
+        })
+        await control.command('waitFor', retry, { visible: false, timeoutMs: 3000 })
+        const blockedGoal = await rpc(control, 'runtime.tasks.goal.get', {
+          address: originalAddress,
+        })
+        assert.equal(blockedGoal.goal.status, 'blocked')
+
+        await source.publishRecovery({ events: [] }, [failedChecks])
+        await control.command('waitFor', status, {
+          text: '等待事件，到达后自动继续',
+          timeoutMs: 25000,
+        })
+
+        await source.publishRecovery({ failure: { code: 'connector_auth_required' } }, [
+          failedChecks,
+        ])
+        await control.command('waitFor', status, {
+          text: '连接需要重新授权',
+          timeoutMs: 25000,
+        })
+        await control.command('waitFor', retry, { enabled: true, timeoutMs: 3000 })
+        await source.publishRecovery(
+          { failure: { code: 'connector_auth_required' }, requiresRefresh: true, events: [] },
+          [failedChecks]
+        )
+        await control.command('click', retry)
+        await control.command('waitFor', status, {
+          text: '等待事件，到达后自动继续',
+          timeoutMs: 10000,
+        })
+        assert.equal(
+          (await rpc(control, 'runtime.tasks.goal.get', { address: originalAddress })).goal.status,
+          'blocked'
+        )
+        await source.publishRecovery(
+          { events: [event('recovered', `${recoveryMarker}_EVENT_RECEIVED`)] },
+          [failedChecks]
+        )
+        await control.command('waitFor', assistant, {
+          text: `${recoveryMarker}_DONE`,
+          timeoutMs: 30000,
+        })
+        assert.equal((await getTask()).task.threadId, initialThread)
+        await waitForValue(
+          () => rpc(control, 'runtime.tasks.goal.get', { address: originalAddress }),
+          result => result.goal?.status === 'complete',
+          'The recovered event must complete the original Goal',
+          10000
+        )
+
         for (const story of [
           'ordinary',
           'review_feedback',

@@ -1,3 +1,5 @@
+import { ApiError } from '@/api/http'
+import zhCommon from '@/i18n/locales/zh-CN/common.json'
 import { useLayoutEffect } from 'react'
 import { cleanup, fireEvent, render, screen, waitFor, act } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -120,11 +122,11 @@ it.each(['mouse', 'keyboard'])('queries unloaded Issues using %s', async method 
 it('shows access/query failures and allows retry', async () => {
   const resolve = vi
     .fn()
-    .mockRejectedValueOnce(new Error('403'))
+    .mockRejectedValueOnce(new ApiError('Forbidden', 403))
     .mockResolvedValueOnce({ matches: [{ project, item }], failures: [] })
   const { select } = directSearch(resolve)
   fireEvent.click(screen.getByTestId('cloud-global-search-open-issue'))
-  expect(await screen.findByRole('alert')).toHaveTextContent('403')
+  expect(await screen.findByRole('alert')).toHaveTextContent(zhCommon.operation_errors.permission)
   expect(select).not.toHaveBeenCalled()
   fireEvent.click(screen.getByTestId('cloud-global-search-open-issue'))
   await waitFor(() => expect(select).toHaveBeenCalledOnce())
@@ -200,10 +202,10 @@ it.each(['12-999', '1ABC-999'])('accepts API-supported numeric project keys: %s'
 it('retains matches with source labels after a partial lookup failure and permits explicit choice', async () => {
   const { select } = directSearch(async () => ({
     matches: [{ project, item }],
-    failures: [{ location: 'local', message: 'Connection lost' }],
+    failures: [{ location: 'local', cause: new ApiError('Connection lost', 503) }],
   }))
   fireEvent.click(screen.getByTestId('cloud-global-search-open-issue'))
-  expect(await screen.findByRole('alert')).toHaveTextContent('Connection lost')
+  expect(await screen.findByRole('alert')).toHaveTextContent(zhCommon.operation_errors.service)
   expect(select).not.toHaveBeenCalled()
   const choice = screen.getByTestId('cloud-global-search-direct-backend:project-1')
   expect(choice).toHaveTextContent('云端')

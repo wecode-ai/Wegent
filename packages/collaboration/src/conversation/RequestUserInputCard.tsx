@@ -815,7 +815,8 @@ function highlightRm(commandText: string) {
 
 function nativeToolApprovalText(
   payload: RequestUserInputPayload,
-  question: RequestUserInputQuestion
+  question: RequestUserInputQuestion,
+  t: ReturnType<typeof useConversationTranslation>['t']
 ) {
   const { toolName, toolArguments } = payload
   if (
@@ -828,6 +829,31 @@ function nativeToolApprovalText(
     !question.question?.startsWith(toolName + '\n')
   )
     return question
+
+  const requestId = payload.requestId ?? payload.request_id
+  if (
+    typeof requestId === 'string' &&
+    /^hosted-command-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(
+      requestId
+    )
+  ) {
+    const { executable, arguments: args, workspace, ...other } = toolArguments
+    if (
+      typeof executable === 'string' &&
+      Array.isArray(args) &&
+      args.every(argument => typeof argument === 'string') &&
+      typeof workspace === 'string'
+    ) {
+      const lines = [
+        t('request_user_input.approval_host_command'),
+        t('request_user_input.approval_command_executable') + ' ' + JSON.stringify(executable),
+        t('request_user_input.approval_command_arguments') + ' ' + JSON.stringify(args),
+        t('request_user_input.approval_command_workspace') + ' ' + JSON.stringify(workspace),
+      ]
+      if (Object.keys(other).length > 0) lines.push(JSON.stringify(other, null, 2))
+      return { ...question, header: undefined, question: lines.join('\n') }
+    }
+  }
 
   let detail = ''
   if (toolName === 'Bash' && typeof toolArguments.command === 'string') {
@@ -856,7 +882,7 @@ function localizeApprovalQuestions(
     payload.questions?.length === 1 &&
     question?.id === '__mcp_approval'
   ) {
-    const approval = nativeToolApprovalText(payload, question)
+    const approval = nativeToolApprovalText(payload, question, t)
     return [
       {
         ...approval,

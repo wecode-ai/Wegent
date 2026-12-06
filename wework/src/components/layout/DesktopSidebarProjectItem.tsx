@@ -1,3 +1,4 @@
+import { formatOperationError } from '@/lib/operation-error'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
 import {
   Archive,
@@ -50,7 +51,6 @@ import type {
   RuntimeProjectWork,
   RuntimeTaskAddress,
   RuntimeTaskPinRequest,
-  UnifiedModel,
 } from '@/types/api'
 
 import type {
@@ -115,7 +115,6 @@ export function ProjectItem({
   runtimeProjectWork,
   currentRuntimeTask,
   splitGroupMemberships,
-  modelsByName,
   unreadTaskKeys,
   collapsedReadTaskKeys,
   imNotificationSettings,
@@ -148,7 +147,6 @@ export function ProjectItem({
   runtimeProjectWork?: RuntimeProjectWork
   currentRuntimeTask?: RuntimeTaskAddress | null
   splitGroupMemberships: Readonly<Record<string, WorkbenchSplitGroupMembership>>
-  modelsByName: ReadonlyMap<string, UnifiedModel[]>
   unreadTaskKeys: ReadonlySet<string>
   collapsedReadTaskKeys: ReadonlySet<string>
   imNotificationSettings?: RuntimeIMNotificationSettingsResponse | null
@@ -365,7 +363,7 @@ export function ProjectItem({
     } catch (error) {
       console.error('[Wework] Failed to update project appearance', error)
       workbench?.setWorkbenchError(
-        error instanceof Error ? error.message : t('workbench.change_project_appearance')
+        formatOperationError(error, t('operation_errors.project_appearance'))
       )
     }
   }
@@ -724,7 +722,6 @@ export function ProjectItem({
                   renderItem={({ workspace, task }) => (
                     <RuntimeTaskRow
                       nowMs={nowMs}
-                      modelsByName={modelsByName}
                       workspace={workspace}
                       devices={devices}
                       task={task}

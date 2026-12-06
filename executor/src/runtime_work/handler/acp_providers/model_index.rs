@@ -349,15 +349,20 @@ const FUZZY_QUERY: &str = "
     WHERE provider_model_search MATCH ?1 ORDER BY key.provider_id, key.ordinal
 ";
 
-pub(in crate::runtime_work::handler) fn default_model() -> Result<Option<Value>, AppIpcError> {
+pub(in crate::runtime_work::handler) fn default_model(
+    provider: Option<&str>,
+) -> Result<Option<Value>, AppIpcError> {
     if !provider_db_path().try_exists().map_err(store_error)? {
         return Ok(None);
     }
     let db = provider_db()?;
-    default_from(&db)
+    default_from(&db, provider)
 }
 
-fn default_from(db: &Connection) -> Result<Option<Value>, AppIpcError> {
+fn default_from(db: &Connection, provider: Option<&str>) -> Result<Option<Value>, AppIpcError> {
+    if let Some(provider) = provider {
+        return default_for_provider(db, provider);
+    }
     let first: Option<String> = db
         .query_row(
             "SELECT provider_id FROM provider_models ORDER BY provider_id LIMIT 1",
@@ -379,6 +384,10 @@ fn default_from(db: &Connection) -> Result<Option<Value>, AppIpcError> {
     if another {
         return Ok(None);
     }
+    default_for_provider(db, &provider)
+}
+
+fn default_for_provider(db: &Connection, provider: &str) -> Result<Option<Value>, AppIpcError> {
     let mut query = db
         .prepare_cached(
             "SELECT payload, is_default FROM provider_models WHERE provider_id = ?1
@@ -450,7 +459,10 @@ mod tests {
         assert_eq!(exact.len(), 2);
         assert_eq!(exact[0]["model_id"], "Alpha");
         assert_eq!(exact[1]["model_id"], "beta");
-        assert_eq!(default_from(&db).unwrap().unwrap()["model_id"], "beta");
+        assert_eq!(
+            default_from(&db, None).unwrap().unwrap()["model_id"],
+            "beta"
+        );
 
         let mut query = db
             .prepare(&format!("EXPLAIN QUERY PLAN {}", exact_query(true)))
@@ -470,12 +482,38 @@ mod tests {
             "{plan}"
         );
 
+        assert!(default_from(&db, Some("missing")).unwrap().is_none());
+        assert_eq!(
+            default_from(&db, Some(&provider.id)).unwrap().unwrap()["model_id"],
+            "beta"
+        );
+
         drop(query);
+        let other = AcpProvider::opencode();
+        let tx = db.transaction().unwrap();
+        tx.execute(
+            "INSERT INTO providers VALUES (?1, ?2, ?3)",
+            params![
+                other.id,
+                serde_json::to_string(&other).unwrap(),
+                serde_json::to_string(&discovery).unwrap(),
+            ],
+        )
+        .unwrap();
+        replace(&tx, &other, &discovery).unwrap();
+        tx.commit().unwrap();
+        assert!(default_from(&db, None).unwrap().is_none());
+        assert_eq!(
+            default_from(&db, Some(&other.id)).unwrap().unwrap()["provider_instance_id"],
+            other.id
+        );
+
         let tx = db.transaction().unwrap();
         replace(&tx, &provider, &Discovery::default()).unwrap();
+        replace(&tx, &other, &Discovery::default()).unwrap();
         tx.commit().unwrap();
         assert!(exact_matches(&db, "beta", None).unwrap().is_empty());
-        assert!(default_from(&db).unwrap().is_none());
+        assert!(default_from(&db, None).unwrap().is_none());
     }
 
     #[test]

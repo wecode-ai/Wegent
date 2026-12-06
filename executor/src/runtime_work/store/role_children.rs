@@ -69,23 +69,22 @@ impl RuntimeWorkIndex {
             .insert(task.local_task_id.clone(), deleted);
     }
 
-    pub(super) fn remove_deleted_role_attempt(&mut self, task: &RuntimeTaskLink) -> bool {
-        let Some(deleted) = DeletedRoleAttempt::from_task(task) else {
-            return false;
-        };
-        if self
-            .deleted_role_attempts
+    pub(super) fn matches_deleted_role_attempt(&self, task: &RuntimeTaskLink) -> bool {
+        self.deleted_role_attempts
             .get(&task.local_task_id)
             .is_some_and(|previous| {
-                previous.key == deleted.key && previous.attempt == deleted.attempt
+                DeletedRoleAttempt::from_task(task).is_some_and(|deleted| {
+                    previous.key == deleted.key && previous.attempt == deleted.attempt
+                })
             })
-        {
-            return self
+    }
+
+    pub(super) fn remove_deleted_role_attempt(&mut self, task: &RuntimeTaskLink) -> bool {
+        self.matches_deleted_role_attempt(task)
+            && self
                 .deleted_role_attempts
                 .remove(&task.local_task_id)
-                .is_some();
-        }
-        false
+                .is_some()
     }
 
     pub(super) fn update_role_child_task(
@@ -132,6 +131,42 @@ impl RuntimeWorkStore {
                     && deleted.key == RoleChildKey::new(user, device, root, parent)
             })
         })
+    }
+
+    pub(in crate::runtime_work) fn role_history_task_batch(
+        &self,
+        user: i64,
+        device: &str,
+        root: &str,
+        parent: &str,
+        cursor: &str,
+        limit: usize,
+    ) -> Vec<RuntimeTaskLink> {
+        use std::ops::Bound::{Excluded, Unbounded};
+
+        self.refresh_index_from_disk_if_changed();
+        let Ok(index) = self.index.lock() else {
+            return Vec::new();
+        };
+        let mut page: Vec<_> = index
+            .role_children
+            .get(&RoleChildKey::new(user, device, root, parent))
+            .into_iter()
+            .flat_map(|ids| ids.range::<str, _>((Excluded(cursor), Unbounded)))
+            .take(limit)
+            .filter_map(|id| index.tasks.get(id).map(RuntimeTaskLink::list_summary))
+            .collect();
+        if parent > cursor {
+            if let Some(task) = index.tasks.get(parent) {
+                if let Err(position) = page.binary_search_by(|task| task.local_task_id.as_str().cmp(parent)) {
+                    if position < limit {
+                        page.insert(position, task.list_summary());
+                        page.truncate(limit);
+                    }
+                }
+            }
+        }
+        page
     }
 
     /// Project only the unarchived children of the requested role parent.

@@ -298,6 +298,7 @@ const payload = {
 describe('RequestUserInputCard', () => {
   test.each([
     ['mcp__probe__environment', {}, 'mcp__probe__environment'],
+    ['Run command', {}, 'Run command'],
     [
       'Bash',
       { command: 'cat "$HOME/path"', description: 'Read a file', timeout: 1000 },
@@ -341,6 +342,58 @@ describe('RequestUserInputCard', () => {
       )
     }
   )
+
+  test('shows the exact hosted command in a localized approval and submits the original decision', async () => {
+    const requestId = 'hosted-command-5f22752e-d7c9-40f9-a497-048992ae5445'
+    const toolName = 'Run command'
+    const toolArguments = {
+      executable: '/bin/echo',
+      arguments: ['two words', '', 'quote"'],
+      workspace: '/tmp/with spaces',
+      extraOption: 7,
+    }
+    const onSubmit = vi.fn()
+    render(
+      <RequestUserInputCard
+        compact
+        payload={{
+          kind: 'request_user_input',
+          requestId,
+          interactionKind: 'mcp_form',
+          interactionScope: 'turn-1',
+          toolName,
+          toolArguments,
+          questions: [
+            {
+              id: '__mcp_approval',
+              header: toolName,
+              question: toolName + '\n' + JSON.stringify(toolArguments),
+              options: [{ label: 'Allow' }, { label: 'Decline' }],
+            },
+          ],
+        }}
+        onSubmit={onSubmit}
+      />
+    )
+
+    expect(screen.getByTestId('request-user-input-question-__mcp_approval').textContent).toBe(
+      [
+        '允许运行这条本机命令吗？',
+        '可执行文件： "/bin/echo"',
+        '参数： ' + JSON.stringify(toolArguments.arguments),
+        '工作目录： "/tmp/with spaces"',
+        JSON.stringify({ extraOption: 7 }, null, 2),
+      ].join('\n')
+    )
+    await userEvent.click(screen.getByRole('button', { name: /仅允许一次/ }))
+    expect(onSubmit).toHaveBeenCalledWith(
+      expect.objectContaining({
+        requestId,
+        interactionScope: 'turn-1',
+        answers: { __mcp_approval: { answers: ['Allow'] } },
+      })
+    )
+  })
 
   test.each([
     {

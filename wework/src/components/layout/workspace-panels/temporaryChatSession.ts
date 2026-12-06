@@ -69,7 +69,7 @@ interface TemporaryChatSessionSnapshot {
   acceptedSourceMessageIds: string[]
   loadedTranscriptRanges: LoadedTranscriptRange[]
   historyLoading: boolean
-  historyError: string | null
+  historyError: { cause: unknown } | null
   historyBeforeCursor: string | null
   historyLoadingMoreBefore: boolean
   pendingTerminalTurnId: string | null
@@ -267,7 +267,7 @@ export function createTemporaryChatSession() {
       syncCache()
     } catch (error) {
       if (currentScope(requested) && historyGeneration === version)
-        set('historyError', error instanceof Error ? error.message : String(error))
+        set('historyError', { cause: error })
     } finally {
       if (currentScope(requested) && historyGeneration === version) set('historyLoading', false)
     }
@@ -295,7 +295,7 @@ export function createTemporaryChatSession() {
       })
     } catch (error) {
       if (currentScope(requested) && historyGeneration === version)
-        set('historyError', error instanceof Error ? error.message : String(error))
+        set('historyError', { cause: error })
     } finally {
       if (currentScope(requested) && historyGeneration === version) {
         loadingMore = false

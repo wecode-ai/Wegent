@@ -23,10 +23,34 @@ pub(in crate::runtime_work::handler) fn supports_protected_turn(
     permission_revision: Option<uuid::Uuid>,
 ) -> bool {
     !super::super::automatic_turns::is_automatic_input(request)
-        && supports_protected_delegation(request, permission_revision)
+        && (supports_protected_delegation(request, permission_revision)
+            || (request
+                .extra
+                .get("origin")
+                .is_some_and(super::super::stand_in_schedules::protected_schedule_origin)
+                && request
+                    .extra
+                    .get("standInSchedule")
+                    .is_some_and(|schedule| {
+                        schedule["continuation"] == false && schedule["askBeforeAct"] == true
+                    })
+                && super::super::stand_in_arrangements::arrangement_run_command(request).is_some()
+                && supports_protected_policy(request, permission_revision)))
 }
 
 pub(in crate::runtime_work::handler) fn supports_protected_delegation(
+    request: &ExecutionRequest,
+    permission_revision: Option<uuid::Uuid>,
+) -> bool {
+    request
+        .extra
+        .get("origin")
+        .is_some_and(|origin| origin["type"] == "stand_in_task")
+        && !request.extra.contains_key("standInSchedule")
+        && supports_protected_policy(request, permission_revision)
+}
+
+fn supports_protected_policy(
     request: &ExecutionRequest,
     permission_revision: Option<uuid::Uuid>,
 ) -> bool {
@@ -43,11 +67,6 @@ pub(in crate::runtime_work::handler) fn supports_protected_delegation(
                         None | Some(StandInCommandApproval::Manual)
                     )
             })
-        && request
-            .extra
-            .get("origin")
-            .is_some_and(|origin| origin["type"] == "stand_in_task")
-        && !request.extra.contains_key("standInSchedule")
         && crate::runtime_work::util::external_work_policy(request).is_some_and(|policy| {
             policy.workspace == StandInPermissionMode::ReadOnly
                 && policy.review == StandInCommandApproval::Manual

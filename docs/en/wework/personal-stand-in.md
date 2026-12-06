@@ -271,6 +271,12 @@ When an assistant creates a Codex task for work you initiate, the task starts wi
 
 Assistant definitions for signed-in accounts are saved in the cloud. Switching execution devices keeps the assistant definition, default task permissions, and command review settings. Conversation history stays on the original device, so you may be unable to resume an old conversation on the new device.
 
+<a id="stand-in-issue-cross-device"></a>
+
+### Restrict cross-device execution from Issues
+
+Open **My assistants → select an assistant → Assistant details → Manage assistant → Execution environment**. **Allow cross-device execution from Issues** is on by default. It lets the assistant run tasks from an Issue conversation on other devices the account can use. To keep the assistant's Issue tasks on its current execution device, turn off the switch and save. With the switch off, Issue conversations cannot start or continue tasks on another device. Device authorization and native approvals still apply.
+
 <a id="stand-in-source-session-policy"></a>
 
 ## DingTalk and collaboration sources

@@ -1,3 +1,5 @@
+import i18n from '@/i18n'
+import { formatOperationError } from '@/lib/operation-error'
 import { isWorkspaceDirectoryCacheFresh } from '@/features/workbench/workspaceFileDirectoryCache'
 import type { WorkspaceFileEntry, WorkspaceTreeResponse } from '@/types/workspace-files'
 import { workspaceFileAncestorPaths } from './workspaceFileTreeModel'
@@ -90,10 +92,10 @@ export function createWorkspaceDirectoryState(
       .catch(error => {
         if (!isCurrent()) return undefined
         publish({
-          error:
-            error instanceof Error
-              ? error.message
-              : (input.errorMessage ?? 'Failed to load directory'),
+          error: formatOperationError(
+            error,
+            input.errorMessage ?? i18n.t('workbench.project_directory_load_failed')
+          ),
           retryPath: path,
         })
         return false

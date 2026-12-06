@@ -18,18 +18,24 @@ export function ComposerMessageSequenceEditor({
   onChange,
   disabled = false,
   allowFiles = false,
+  normalOnly = false,
 }: {
   steps: ComposerMessageStep[]
   disabled?: boolean
   allowFiles?: boolean
+  normalOnly?: boolean
   onChange: (steps: ComposerMessageStep[]) => void
 }) {
   const { t } = useTranslation('common')
   const fileInputs = useRef(new Map<string, HTMLInputElement>())
   const stepModes = [
     { value: 'normal', label: t('workbench.quick_phrase_mode_normal', '普通') },
-    { value: 'plan', label: t('workbench.quick_phrase_mode_plan', '计划模式') },
-    { value: 'goal', label: 'Goal' },
+    {
+      value: 'plan',
+      label: t('workbench.quick_phrase_mode_plan', '计划模式'),
+      disabled: normalOnly,
+    },
+    { value: 'goal', label: 'Goal', disabled: normalOnly },
   ] as const
 
   return (
@@ -56,6 +62,7 @@ export function ComposerMessageSequenceEditor({
               onChange={mode => update({ mode })}
               density="dense"
               disabled={disabled}
+              invalid={normalOnly && step.mode !== 'normal'}
               accessibleLabel={t('workbench.message_sequence_step_mode', { number })}
               testId={`sequence-mode-${number}`}
             />

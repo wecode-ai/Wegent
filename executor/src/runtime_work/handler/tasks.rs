@@ -26,9 +26,24 @@ struct MessageSendContext {
     owner_message: Option<OwnerMessage>,
     from_event: bool,
     prepared: Option<PreparedQuestionReply>,
-    role_retry_attempt: Option<u64>,
     portable_scope: Option<(String, String)>,
-    scoped_followup: Option<ScopedFollowupAdmission>,
+    stand_in_admission: Option<StandInSendAdmission>,
+}
+
+enum StandInSendAdmission {
+    RetryRole {
+        attempt: u64,
+        use_saved_permissions: bool,
+    },
+    ScopedFollowup(ScopedFollowupAdmission),
+}
+
+struct AbortRoleDispatch(tokio::task::AbortHandle);
+
+impl Drop for AbortRoleDispatch {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
 }
 
 enum MessageDispatch {
@@ -1136,7 +1151,22 @@ impl RuntimeWorkRpcHandler {
             } else if link.runtime_handle["origin"]["type"] == "stand_in_task"
                 && link.runtime_handle["origin"]["roleDelegation"].is_object()
             {
-                let link = self.store.try_upsert_task(link).map_err(|error| {
+                let source = initial_permissions
+                    .as_ref()
+                    .and_then(|grant| grant.source.as_deref());
+                let issue_identity = source
+                    .and_then(|source| self.owned_issue_origin(source))
+                    .map(super::stand_in_task_permissions::issue_conversation_identity);
+                let link = self.store.try_upsert_task_if_source_matches(
+                    link,
+                    source.map(|source| source.local_task_id.as_str()),
+                    issue_identity.as_deref(),
+                    |current| source.is_none_or(|source| current.is_some_and(|current| {
+                        !matches!(current.status.as_str(), "archived" | "cancelled")
+                            && current.runtime_handle["origin"] == source.runtime_handle["origin"]
+                            && super::stand_in_task_permissions::inherited_task_permission_inputs_match(source, current)
+                    })),
+                ).map_err(|error| {
                     log_executor_event(
                         "Specialist task persistence failed",
                         &[
@@ -1145,7 +1175,7 @@ impl RuntimeWorkRpcHandler {
                         ],
                     );
                     AppIpcError::new("runtime_task_save_failed", "Could not save delegated task")
-                })?;
+                })?.ok_or_else(super::stand_in_role_dependencies::role_settings_changed)?;
                 self.retain_runtime_model_config(&local_task_id, &request.model_config);
                 self.project_runtime_link_status(&link);
             } else {
@@ -1442,7 +1472,14 @@ impl RuntimeWorkRpcHandler {
         let task = runtime_task_id(&payload)
             .ok_or_else(|| AppIpcError::new("bad_request", "taskId is required"))?;
         let gate = self.task_send_gate(&task);
-        let _guard = gate.lock().await;
+        let guard = gate.lock_owned().await;
+        let context = MessageSendContext {
+            stand_in_admission: Some(StandInSendAdmission::RetryRole {
+                attempt,
+                use_saved_permissions: intent["followupSourcePolicy"] != true,
+            }),
+            ..Default::default()
+        };
         if intent["followupRequestId"].is_string() {
             normalize_user_message_presentation(&mut payload)?;
             let delegation = &payload["executionRequest"]["standInDelegation"];
@@ -1465,15 +1502,25 @@ impl RuntimeWorkRpcHandler {
                 attempt,
                 delegation["retrying"] == true,
             )?;
+            // The admitted attempt has a durable receipt. Poll native turn
+            // admission separately from the MCP stack while retaining the send gate.
+            let handler = self.clone();
+            let dispatch = tokio::spawn(super::dispatch::boxed_rpc(move || async move {
+                let _guard = guard;
+                handler
+                    .send_message_with_activity_checks(payload, context)
+                    .await
+            }));
+            let _abort_on_drop = AbortRoleDispatch(dispatch.abort_handle());
+            return dispatch.await.map_err(|error| {
+                AppIpcError::new(
+                    "dispatch_rejected",
+                    format!("Assistant turn admission: {error}"),
+                )
+            })?;
         }
-        self.send_message_with_activity_checks(
-            payload,
-            MessageSendContext {
-                role_retry_attempt: Some(attempt),
-                ..Default::default()
-            },
-        )
-        .await
+        let _guard = guard;
+        self.send_message_with_activity_checks(payload, context).await
     }
 
     pub(super) async fn send_message_from_owner(
@@ -1600,7 +1647,7 @@ impl RuntimeWorkRpcHandler {
                 from_event,
                 prepared,
                 portable_scope,
-                scoped_followup: scope,
+                stand_in_admission: scope.map(StandInSendAdmission::ScopedFollowup),
                 ..Default::default()
             },
         )
@@ -1808,10 +1855,18 @@ impl RuntimeWorkRpcHandler {
             owner_message,
             from_event,
             prepared,
-            role_retry_attempt,
             portable_scope,
-            scoped_followup,
+            stand_in_admission,
         } = context;
+        let (role_retry_attempt, scoped_followup, role_uses_saved_permissions) =
+            match stand_in_admission {
+                Some(StandInSendAdmission::RetryRole {
+                    attempt,
+                    use_saved_permissions,
+                }) => (Some(attempt), None, use_saved_permissions),
+                Some(StandInSendAdmission::ScopedFollowup(scope)) => (None, Some(scope), false),
+                None => (None, None, false),
+            };
         let requested_task_id = runtime_task_id(&payload)
             .ok_or_else(|| AppIpcError::new("bad_request", "taskId is required"))?;
         self.require_device_task_address(
@@ -2322,7 +2377,7 @@ impl RuntimeWorkRpcHandler {
             };
             let settled_through =
                 settles_async_questions.then(|| self.current_async_question_seq(&local_task_id));
-            let permission_source = if (owner_input || role_retry_attempt.is_some())
+            let permission_source = if (owner_input || role_uses_saved_permissions)
                 && !activity
                 && !from_event
                 && runtime == "acp"
@@ -2450,7 +2505,7 @@ impl RuntimeWorkRpcHandler {
             owner: owner_message,
             control_target_scope,
             reply: reply_input,
-            role_attempt: role_retry_attempt.is_some(),
+            role_attempt: role_uses_saved_permissions,
             role_result: activity
                 && from_event
                 && request

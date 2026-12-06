@@ -83,15 +83,25 @@ pub(super) fn task_permission_state(
         return (None, policy_required);
     };
     let role = origin["roleDelegation"].is_object();
-    let policy_required = policy_required || delegation["askBeforeAct"] == true;
+    let project_bound = !origin["cloudProjectId"].is_null();
+    let policy_required = policy_required || project_bound || delegation["askBeforeAct"] == true;
     if origin["roleDelegation"] != delegation["roleDelegation"] {
         return (None, policy_required);
     }
 
+    if project_bound
+        && (!matches!(origin["projectStore"].as_str(), Some("local" | "cloud"))
+            || origin["cloudProjectId"].as_str().is_none_or(str::is_empty)
+            || !crate::task_runtime::personal_stand_in::supports_task_derivation(origin))
+    {
+        return (None, policy_required);
+    }
     let permissions = match saved {
         Some(value) => StandInTaskPermissions::deserialize(value).ok(),
         // Existing Codex specialist work was created with the read-only policy.
-        None if role && is_codex_runtime(&link.runtime) => Some(StandInTaskPermissions::default()),
+        None if role && !project_bound && is_codex_runtime(&link.runtime) => {
+            Some(StandInTaskPermissions::default())
+        }
         None => None,
     };
     (permissions, policy_required)
@@ -115,7 +125,6 @@ fn owner_delegation<'a>(
         || origin["sourceTaskId"] != delegation["sourceTaskId"]
         || !origin["workId"].is_null()
         || !origin["sourceProvider"].is_null()
-        || !origin["cloudProjectId"].is_null()
         || !origin["loopItemId"].is_null()
         || !delegation["sourceMessageId"].is_null()
     {

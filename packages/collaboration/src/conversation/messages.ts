@@ -205,6 +205,10 @@ export const conversationMessages: Record<
       "拒绝本次请求，并停止当前执行。",
     "conversation.request_user_input.approval_command":
       "是否允许运行此命令？\n{{detail}}",
+    "conversation.request_user_input.approval_host_command": "允许运行这条本机命令吗？",
+    "conversation.request_user_input.approval_command_executable": "可执行文件：",
+    "conversation.request_user_input.approval_command_arguments": "参数：",
+    "conversation.request_user_input.approval_command_workspace": "工作目录：",
     "conversation.request_user_input.approval_decline": "拒绝",
     "conversation.request_user_input.approval_decline_description":
       "拒绝本次请求，并让 Codex 继续。",
@@ -291,7 +295,7 @@ export const conversationMessages: Record<
     "conversation.tool_activity.image_generation_running": "正在生成图片",
     "conversation.tool_activity.image_preview_alt": "工具查看的图片",
     "conversation.tool_activity.image_loading": "正在加载图片…",
-    "conversation.tool_activity.image_load_failed": "图片加载失败",
+    "conversation.tool_activity.image_load_failed": "无法加载图片，请确认文件仍可访问后重新打开。",
     "conversation.tool_activity.image_view": "查看 {{filename}}",
     "conversation.tool_activity.image_view_fallback": "查看图片",
     "conversation.tool_activity.javascript_done": "运行 JavaScript",
@@ -595,6 +599,10 @@ export const conversationMessages: Record<
       "Deny this request and stop the current turn.",
     "conversation.request_user_input.approval_command":
       "Allow this command?\n{{detail}}",
+    "conversation.request_user_input.approval_host_command": "Allow this command on this device?",
+    "conversation.request_user_input.approval_command_executable": "Executable:",
+    "conversation.request_user_input.approval_command_arguments": "Arguments:",
+    "conversation.request_user_input.approval_command_workspace": "Working directory:",
     "conversation.request_user_input.approval_decline": "Deny",
     "conversation.request_user_input.approval_decline_description":
       "Deny this request and let Codex continue.",
@@ -687,7 +695,7 @@ export const conversationMessages: Record<
     "conversation.tool_activity.image_generation_running": "Generating image",
     "conversation.tool_activity.image_preview_alt": "Image viewed by the tool",
     "conversation.tool_activity.image_loading": "Loading image…",
-    "conversation.tool_activity.image_load_failed": "Could not load image",
+    "conversation.tool_activity.image_load_failed": "The image could not be loaded. Check that it is still accessible and reopen it.",
     "conversation.tool_activity.image_view": "View {{filename}}",
     "conversation.tool_activity.image_view_fallback": "View image",
     "conversation.tool_activity.javascript_done": "Ran JavaScript",

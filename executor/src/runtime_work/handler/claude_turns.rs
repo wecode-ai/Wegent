@@ -26,11 +26,10 @@ mod protected_launch;
 mod protected_state;
 pub(super) use approvals::PendingApproval;
 
-const CLOUD_MODEL_TYPES: [&str; 3] = ["public", "user", "group"];
+pub(super) const CLOUD_MODEL_TYPES: [&str; 3] = ["public", "user", "group"];
 const CLOUD_MODEL_NAMESPACE_OPTION: &str = "weworkCloudModelNamespace";
 const CLOUD_MODEL_RESOURCE_USER_ID_OPTION: &str = "weworkCloudModelResourceUserId";
 const CLOUD_MODEL_UPSTREAM_API_FORMAT_OPTION: &str = "weworkCloudModelUpstreamApiFormat";
-const CLOUD_MODEL_GATEWAY_PATH: &str = "runtime-work/llm-responses-proxy";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct BackendSessionCredentials {
@@ -293,7 +292,20 @@ impl RuntimeWorkRpcHandler {
             snapshot["ghostVersion"] = Value::Null;
         }
         request.agent_home_runtime_task_id = Some(local_task_id.clone());
-        let backend_connection = match self.backend_connection_snapshot() {
+        let backend_connection = if protected && request.extra.contains_key("standInSchedule") {
+            self.validate_saved_task_grant_account(&local_task_id, &request)
+                .and_then(|connection| {
+                    connection.map(Some).ok_or_else(|| {
+                        AppIpcError::new(
+                            "permission_denied",
+                            "The scheduled model requires its original backend account",
+                        )
+                    })
+                })
+        } else {
+            self.backend_connection_snapshot()
+        };
+        let backend_connection = match backend_connection {
             Ok(connection) => connection,
             Err(error) => {
                 self.fail_local_task_execution_start(&local_task_id, &error, owner);
@@ -967,7 +979,7 @@ fn prepare_claude_cloud_model_route(
         ("upstream_api_format", Value::String(upstream_api_format)),
         (
             "base_url",
-            Value::String(cloud_model_gateway_base_url(&backend_url)),
+            Value::String(cloud_model_gateway_base_url(&backend_url)?),
         ),
         ("api_key", Value::String(auth_token)),
     ] {
@@ -1008,6 +1020,46 @@ fn prepare_claude_cloud_model_route(
     Ok(())
 }
 
+pub(super) fn bind_scheduled_cloud_selection(
+    payload: &mut Value,
+    gateway: &str,
+    token: &str,
+) -> Result<(), String> {
+    let config = &payload["executionRequest"]["model_config"];
+    if config["base_url"] != gateway || config["api_key"] != token {
+        return Err("The arrangement model was resolved under another account".into());
+    }
+    let headers = &config["default_headers"];
+    let mut selection = payload["modelSelection"].clone();
+    selection["modelName"] = config["model_id"].clone();
+    selection["modelType"] = headers["X-Wegent-Model-Type"].clone();
+    let options = selection["options"]
+        .as_object_mut()
+        .ok_or("Missing scheduled cloud model options")?;
+    for (key, value) in [
+        (
+            CLOUD_MODEL_NAMESPACE_OPTION,
+            &headers["X-Wegent-Model-Namespace"],
+        ),
+        (
+            CLOUD_MODEL_RESOURCE_USER_ID_OPTION,
+            &headers["X-Wegent-Model-User-Id"],
+        ),
+        (
+            CLOUD_MODEL_UPSTREAM_API_FORMAT_OPTION,
+            &config["upstream_api_format"],
+        ),
+    ] {
+        let value = value
+            .as_str()
+            .filter(|value| !value.trim().is_empty())
+            .ok_or("Incomplete scheduled cloud model metadata")?;
+        options.insert(key.into(), json!(value));
+    }
+    payload["modelSelection"] = selection;
+    Ok(())
+}
+
 fn prepare_protected_claude_model_route(
     request: &mut ExecutionRequest,
     backend_credentials: Option<&BackendSessionCredentials>,
@@ -1024,13 +1076,11 @@ fn prepare_protected_claude_model_route(
     Ok(())
 }
 
-fn cloud_model_gateway_base_url(backend_url: &str) -> String {
-    let base_url = backend_url.trim().trim_end_matches('/');
-    if base_url.ends_with("/api") {
-        format!("{base_url}/{CLOUD_MODEL_GATEWAY_PATH}")
-    } else {
-        format!("{base_url}/api/{CLOUD_MODEL_GATEWAY_PATH}")
-    }
+pub(super) fn cloud_model_gateway_base_url(backend_url: &str) -> Result<String, String> {
+    crate::agents::runtime_capabilities::api_url(
+        backend_url,
+        "/api/runtime-work/llm-responses-proxy",
+    )
 }
 
 #[cfg(test)]
