@@ -89,28 +89,61 @@ fn cloud_account_primary_device(account: &Value) -> Option<&str> {
 
 impl RuntimeWorkRpcHandler {
     pub(super) async fn cloud_assistant_account(&self) -> Result<Option<Value>, AppIpcError> {
-        let response = self
-            .runtime_request(reqwest::Method::GET, "/v1/personal-assistant", None)
-            .await?;
-        if matches!(response.status().as_u16(), 404 | 405) {
+        let connection = self.require_runtime_connection()?;
+        Self::cloud_assistant_account_on(&connection, true).await
+    }
+
+    pub(super) async fn cloud_assistant_account_on(
+        connection: &ConnectionConfig,
+        allow_unsupported: bool,
+    ) -> Result<Option<Value>, AppIpcError> {
+        let Some(body) = Self::request_cloud_assistant_account(
+            connection,
+            "/v1/personal-assistant",
+            allow_unsupported,
+        )
+        .await?
+        else {
+            return Ok(None);
+        };
+        match body.get("assistant") {
+            Some(Value::Null) => Ok(None),
+            Some(assistant) if assistant.is_object() => Ok(Some(assistant.clone())),
+            _ => Err(AppIpcError::new(
+                "cloud_response_invalid",
+                "Personal assistant account is missing from the response",
+            )),
+        }
+    }
+
+    pub(super) async fn request_cloud_assistant_account(
+        connection: &ConnectionConfig,
+        path: &str,
+        legacy_account_response: bool,
+    ) -> Result<Option<Value>, AppIpcError> {
+        let response =
+            Self::runtime_request_on(connection, reqwest::Method::GET, path, None).await?;
+        if legacy_account_response && matches!(response.status().as_u16(), 404 | 405) {
             return Ok(None);
         }
         if !response.status().is_success() {
+            let status = response.status();
             return Err(AppIpcError::new(
-                "cloud_request_failed",
-                format!(
-                    "Personal assistant account lookup returned {}",
-                    response.status()
-                ),
+                if !legacy_account_response
+                    && (status.is_server_error() || status == reqwest::StatusCode::REQUEST_TIMEOUT)
+                {
+                    "cloud_unavailable"
+                } else {
+                    "cloud_request_failed"
+                },
+                format!("Personal assistant account lookup returned {status}"),
             ));
         }
-        let body: Value = response
+        response
             .json()
             .await
-            .map_err(|error| AppIpcError::new("cloud_response_invalid", error.to_string()))?;
-        Ok(body["assistant"]
-            .is_object()
-            .then(|| body["assistant"].clone()))
+            .map(Some)
+            .map_err(|error| AppIpcError::new("cloud_response_invalid", error.to_string()))
     }
 
     pub(super) fn cloud_account_has_stop_intent_here(&self, account: &Value) -> bool {
@@ -300,6 +333,12 @@ impl RuntimeWorkRpcHandler {
         trigger: IssueIntakeTrigger,
         account: Option<&Value>,
     ) -> Result<Vec<Value>, AppIpcError> {
+        let definitions = account
+            .and_then(|account| account["definitions"].as_array())
+            .into_iter()
+            .flatten()
+            .filter_map(|definition| Some((definition["roleId"].as_str()?, definition)))
+            .collect::<std::collections::BTreeMap<_, _>>();
         let roles = settings
             .iter()
             .filter(|settings| {
@@ -318,6 +357,14 @@ impl RuntimeWorkRpcHandler {
                             Some((project, issue_id)),
                         )
                 })
+            })
+            .map(|mut role| {
+                if let Some(definition) = role["id"].as_str().and_then(|id| definitions.get(id)) {
+                    super::stand_in_conversations::apply_account_role_definition(
+                        &mut role, definition,
+                    );
+                }
+                role
             })
             .collect::<Vec<_>>();
         self.issue_intake_roles(&roles, user, project, "cloud", issue_id, Some(trigger))
@@ -572,7 +619,7 @@ impl RuntimeWorkRpcHandler {
     pub(super) async fn copy_stand_in_share(&self, payload: Value) -> Result<Value, AppIpcError> {
         let user = super::runtime_owner::runtime_user(&payload)?;
         let connection = self.require_runtime_connection()?;
-        if Self::connected_runtime_user(&connection).await? != user {
+        if self.connected_runtime_user(&connection).await? != user {
             return Err(AppIpcError::new(
                 "permission_denied",
                 "Share recipient must match the connected account",
@@ -630,7 +677,7 @@ impl RuntimeWorkRpcHandler {
     ) -> Result<Value, AppIpcError> {
         let user = super::runtime_owner::runtime_user(&payload)?;
         let connection = self.require_runtime_connection()?;
-        if Self::connected_runtime_user(&connection).await? != user {
+        if self.connected_runtime_user(&connection).await? != user {
             return Err(AppIpcError::new(
                 "permission_denied",
                 "Share account must match the connected account",

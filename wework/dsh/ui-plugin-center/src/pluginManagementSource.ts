@@ -310,7 +310,8 @@ export function createPluginManagementSource({
       await refreshInstalledPluginInventory({
         cacheKey,
         deviceId: knownDeviceId,
-        readLocal: () => localPluginApi.listInstalledPlugins(),
+        // The shared cache can paint first, but another client can change native membership.
+        readLocal: () => localPluginApi.listInstalledPlugins({ refresh: true }),
         readCloud: deviceId => cloudPluginApi.listInstalledPlugins(deviceId),
         isCurrent,
       })

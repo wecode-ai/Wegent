@@ -7,7 +7,7 @@ import { requestExecutor } from '../modules/executor-rpc.mjs'
 import { createSse, streamingTextEvents } from '../modules/response-protocol.mjs'
 import {
   findRuntimeWorkTask,
-  waitForCompletedOwnerTaskThread,
+  waitForCompletedOwnerTask,
 } from '../modules/runtime-task-evidence.mjs'
 
 const ACTIVE = '[data-workspace-tab-content][aria-hidden="false"]'
@@ -50,8 +50,11 @@ async function startWorktreeTask({
   const debug = JSON.parse(await control.command('getWorkbenchDebugSnapshot', 'body'))
   const selected = debug.workbench.currentRuntimeTask
   if (cloudProject) assert.equal(selected.deviceId, cloudProject.deviceId)
-  const threadId = await waitForCompletedOwnerTaskThread(readTask, selected.taskId, uiTimeoutMs)
-  const ownedTask = await readTask(selected.taskId)
+  const { task: ownedTask, threadId } = await waitForCompletedOwnerTask(
+    readTask,
+    selected.taskId,
+    uiTimeoutMs
+  )
   assert.equal(
     typeof ownedTask?.workspacePath,
     'string',

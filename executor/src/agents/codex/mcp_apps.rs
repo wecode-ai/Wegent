@@ -30,6 +30,7 @@ impl CodexAppServerClient {
             request_id,
             handle,
             response_rx,
+            None,
         )
         .await
         .map_err(CodexAppToolError::OutcomeUnknown)

@@ -286,6 +286,10 @@ const permissionShard = JSON.parse(outputs.wework_desktop_core_e2e_matrix).inclu
   shard => shard.segments.split(',').includes('permission-modes')
 )
 assert.equal(permissionShard?.id, 'core-4', 'Bounded permission fixtures must reuse an existing runner')
+const cloudPermissionShard = JSON.parse(outputs.wework_desktop_cloud_e2e_matrix).include.find(
+  shard => shard.segments.split(',').includes('permission-modes')
+)
+assert.equal(cloudPermissionShard?.id, 'cloud-8', 'Cloud permission fixtures must reuse an existing runner')
 const cloudJob = workflow.split('\n  wework-desktop-cloud-e2e:\n')[1]?.split(/\n  [\w-]+:\n/)[0]
 const minioSetup = cloudJob?.match(/- name: Set up real object storage for plugin sync recovery E2E\n([\s\S]*?)(?=\n      - name:)/)?.[1]
 assert.ok(minioSetup?.includes('uses: ./.github/actions/setup-minio-e2e'))

@@ -254,7 +254,7 @@ impl RuntimeWorkRpcHandler {
                 return Err(denied("The connected account changed"));
             }
             request["after"] = json!(inbox.cursor);
-        } else if Self::connected_runtime_user(&connection).await? != user {
+        } else if self.connected_runtime_user(&connection).await? != user {
             return Err(denied(
                 "The requested owner must match the connected account",
             ));
@@ -499,7 +499,7 @@ impl RuntimeWorkRpcHandler {
                 .filter_map(|settings| settings["userId"].as_i64())
                 .any(|user| !self.issue_inbox_candidates(&settings, user).is_empty()) =>
             {
-                (Self::connected_runtime_user(&connection).await?, true)
+                (self.connected_runtime_user(&connection).await?, true)
             }
             None => return Ok(()),
         };
@@ -539,7 +539,7 @@ impl RuntimeWorkRpcHandler {
                         record["event"]["projectStore"] != "local" && enabled(&record["roleId"])
                     }));
         let account = if needs_account {
-            if !verified && Self::connected_runtime_user(&connection).await? != user {
+            if !verified && self.connected_runtime_user(&connection).await? != user {
                 return Err(denied(
                     "The requested owner must match the connected account",
                 ));

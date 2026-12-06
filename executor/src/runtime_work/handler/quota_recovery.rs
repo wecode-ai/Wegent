@@ -218,21 +218,71 @@ impl RuntimeWorkRpcHandler {
         }
         let handler = self.clone();
         runtime.spawn(async move {
+            let mut owner_verification: Option<futures_util::future::BoxFuture<'_, ()>> = None;
+            let mut last_recovery_attempt = i64::MIN;
             loop {
                 // Register before inspecting the queue so no queue update is lost.
                 let notified = handler.quota_wake.notified();
                 tokio::pin!(notified);
                 notified.as_mut().enable();
-                let deadline = handler.turn_scheduler.lock().expect("turn scheduler poisoned")
-                    .queued_turns.iter().filter_map(wait).map(|wait| wait.next_check_at)
-                    .filter(|deadline| *deadline > now_ms()).min();
-                match deadline {
-                    Some(deadline) => tokio::select! {
-                        _ = &mut notified => {},
-                        _ = sleep(Duration::from_millis(deadline.saturating_sub(now_ms()).clamp(0, RECHECK_MS) as u64)) => {},
-                    },
-                    None => notified.await,
+                let (deadline, verify_owner) = {
+                    let scheduler = handler
+                        .turn_scheduler
+                        .lock()
+                        .expect("turn scheduler poisoned");
+                    let readiness = std::cell::OnceCell::new();
+                    let mut deadline: Option<i64> = None;
+                    let mut verify_owner = false;
+                    for turn in &scheduler.queued_turns {
+                        if let Some(next) = wait(turn)
+                            .map(|wait| wait.next_check_at)
+                            .filter(|next| *next > last_recovery_attempt)
+                        {
+                            deadline = Some(deadline.map_or(next, |current| current.min(next)));
+                        }
+                        if !verify_owner
+                            && super::turns::StandInPermissionSource::has_account_scope(
+                                &turn.request,
+                            )
+                        {
+                            verify_owner = readiness
+                                .get_or_init(|| scheduler.owner_verification_readiness())
+                                .as_ref()
+                                .is_some_and(|state| state.waits_for(&turn.request));
+                        }
+                    }
+                    (deadline, verify_owner)
+                };
+                if verify_owner && !handler.startup_recovery_deferred.load(Ordering::Acquire) {
+                    if owner_verification.is_none() {
+                        owner_verification = Some(Box::pin(async {
+                            if handler.verified_grant_connection().await.is_err() {
+                                sleep(Duration::from_secs(5)).await;
+                            }
+                        }));
+                    }
+                } else {
+                    owner_verification = None;
                 }
+                tokio::select! {
+                    _ = &mut notified => {},
+                    _ = async {
+                        let Some(deadline) = deadline else {
+                            return std::future::pending::<()>().await;
+                        };
+                        let delay = deadline.saturating_sub(now_ms()).clamp(0, RECHECK_MS);
+                        sleep(Duration::from_millis(delay as u64)).await;
+                    } => {},
+                    _ = async {
+                        let Some(probe) = owner_verification.as_mut() else {
+                            return std::future::pending::<()>().await;
+                        };
+                        probe.await;
+                    } => { owner_verification = None; },
+                }
+                // Record this before draining so a deadline that expires during
+                // the drain still triggers another wake.
+                last_recovery_attempt = now_ms();
                 if !handler.startup_recovery_deferred.load(Ordering::Acquire) {
                     handler.resume_persisted_turns().await;
                 }

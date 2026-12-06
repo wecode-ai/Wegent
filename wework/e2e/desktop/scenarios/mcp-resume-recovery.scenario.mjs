@@ -9,6 +9,7 @@ import {
   ACTIVE_WORKBENCH_SELECTOR,
   DEFAULT_MODEL_ID,
   MODEL_PROVIDER_ID,
+  fetchJson,
   selectE2EModel,
 } from '../modules/shared.mjs'
 import { readMcpToolOutput } from '../modules/mcp-tool-results.mjs'
@@ -48,6 +49,7 @@ export function createDesktopScenario({
     join(root, 'bin', `${name}${process.platform === 'win32' ? '.exe' : ''}`)
   let phase = 'initial'
   let taskId = 'mcp-resume-recovery'
+  let localUserId
   let threadId
   let modelFailure
   const rpc = (control, method, params) =>
@@ -130,6 +132,7 @@ export function createDesktopScenario({
         executionRequest: {
           task_id: taskId,
           subtask_id: `mcp-resume-recovery-${phase}`,
+          user_id: localUserId,
           prompt,
           project_workspace_path: workspacePath,
           new_session: create,
@@ -174,6 +177,13 @@ export function createDesktopScenario({
         await cloudProject.open()
         await selectE2EModel(control)
       } else {
+        // The normal IPC payload carries the same signed-in user on every turn.
+        // A different project-space principal legitimately tears down the thread.
+        const user = await fetchJson(new URL('/api/users/me', control.url), {
+          signal: AbortSignal.timeout(uiTimeoutMs),
+        })
+        assert.ok(Number.isSafeInteger(user?.id) && user.id > 0, 'The IPC fixture needs its owner')
+        localUserId = user.id
         await waitForValue(
           async () => JSON.parse(await control.command('getBundledPluginUpdates', 'body')),
           value => {

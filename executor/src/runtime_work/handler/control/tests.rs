@@ -997,6 +997,116 @@ async fn personal_account_credentials_require_the_execution_owner() {
 }
 
 #[tokio::test]
+async fn local_control_inherits_only_its_persisted_cloud_account() {
+    use crate::workbench_control::ControlTaskAuthority;
+
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("runtime.json");
+    let mut handler = RuntimeWorkRpcHandler::new("control-test-device", "unused");
+    handler.store = RuntimeWorkStore::new(path.clone());
+    let connection = |backend: &str| ConnectionConfig {
+        backend_url: backend.into(),
+        auth_token: "wg-device-key".into(),
+        authenticated_user_id: Some(7),
+        ..Default::default()
+    };
+    *handler.backend_connection.lock().unwrap() = Some(connection("https://first.example"));
+    let mut caller = context("caller");
+    caller.request.extra.insert("user_id".into(), json!(7));
+    caller.task_authority = Some(ControlTaskAuthority {
+        user_id: Some(7),
+        delegated: false,
+        personal_runtime_control: true,
+    });
+    seed(&handler, "caller");
+    handler.store.update_task("caller", |link| {
+        link.runtime_handle["executionRequest"]["user_id"] = json!(7);
+        link.runtime_handle["personalRuntimeControl"] = json!(true);
+    });
+    assert!(handler
+        .trusted_control_account_scope(&caller)
+        .await
+        .unwrap()
+        .is_none());
+
+    handler.store.update_task("caller", |link| {
+        link.runtime_handle["personalRuntimeControlScope"] =
+            json!({"controlUserId":7,"controlBackendUrl":"https://first.example"});
+    });
+    handler.store = RuntimeWorkStore::new(path);
+    assert!(handler
+        .trusted_control_account_scope(&caller)
+        .await
+        .unwrap()
+        .is_some());
+    *handler.backend_connection.lock().unwrap() = Some(connection("https://second.example"));
+    assert!(handler
+        .trusted_control_account_scope(&caller)
+        .await
+        .unwrap()
+        .is_none());
+}
+
+#[tokio::test]
+async fn desktop_control_uses_the_verified_session_for_its_bound_root() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let backend_url = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move {
+        let router = axum::Router::new().route(
+            "/api/users/me",
+            axum::routing::get(|| async { axum::Json(json!({"id":7})) }),
+        );
+        axum::serve(listener, router).await.unwrap();
+    });
+    let root = tempfile::tempdir().unwrap();
+    let mut handler = RuntimeWorkRpcHandler::new("control-test-device", "unused");
+    handler.store = RuntimeWorkStore::new(root.path().join("runtime.json"));
+    *handler.backend_connection.lock().unwrap() = Some(ConnectionConfig {
+        backend_url: backend_url.clone(),
+        auth_token: "desktop-session".into(),
+        authenticated_user_id: Some(7),
+        ..Default::default()
+    });
+    let mut caller = context("caller");
+    caller.task_authority = None;
+    caller.request.extra.insert("user_id".into(), json!(7));
+    seed(&handler, "caller");
+    assert!(handler
+        .control_account_connection(&caller)
+        .await
+        .unwrap()
+        .is_none());
+    handler.store.update_task("caller", |link| {
+        link.runtime_handle["executionRequest"]["user_id"] = json!(7);
+        link.runtime_handle["personalRuntimeControl"] = json!(true);
+        link.runtime_handle["personalRuntimeControlScope"] =
+            json!({"controlUserId":7,"controlBackendUrl":backend_url});
+    });
+    let validated = handler
+        .control_account_connection(&caller)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(validated.backend_url, backend_url);
+    assert!(handler
+        .trusted_control_account_scope(&caller)
+        .await
+        .unwrap()
+        .is_some());
+
+    *handler.backend_connection.lock().unwrap() = None;
+    assert_eq!(
+        handler
+            .control_account_connection(&caller)
+            .await
+            .unwrap_err()
+            .code,
+        "permission_denied"
+    );
+    server.abort();
+}
+
+#[tokio::test]
 async fn device_transcript_rechecks_cloud_permissions_and_binds_the_thread() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let backend_url = format!("http://{}", listener.local_addr().unwrap());

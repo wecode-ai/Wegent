@@ -14,7 +14,7 @@ impl RuntimeWorkRpcHandler {
         let mut context = self.assistant_creation_context(user, "");
         context.use_runtime_backend =
             if let Some(connection) = self.backend_connection_snapshot()? {
-                Self::connected_runtime_user(&connection).await.ok() == Some(user)
+                self.connected_runtime_user(&connection).await.ok() == Some(user)
             } else {
                 false
             };
@@ -66,7 +66,7 @@ impl RuntimeWorkRpcHandler {
         }
     }
 
-    pub(super) async fn queue_remote_primary_task(
+    pub(super) async fn submit_owner_primary_task(
         &self,
         identity: &StandInMcpIdentity,
         args: &Value,
@@ -75,40 +75,55 @@ impl RuntimeWorkRpcHandler {
         id: &str,
         store: &LocalTaskStore,
     ) -> Result<Value, AppIpcError> {
-        let device = required(&args["execution"], "deviceId")?;
-        if args["execution"]["projectSpace"]["store"] == "local" {
+        let selected = args["execution"]["deviceId"]
+            .as_str()
+            .unwrap_or(&self.device_id);
+        let local = self.stand_in_device_runs_here(selected);
+        let device: &str = if local { &self.device_id } else { selected };
+        if !local && args["execution"]["projectSpace"]["store"] == "local" {
             return Err(AppIpcError::new(
                 "invalid_creation_options",
                 "Local project spaces require their local executor",
             ));
         }
         let sources = self.capture_delegated_read_sources(identity, args)?;
-        if !sources.is_empty() {
+        if !local && !sources.is_empty() {
             return Err(AppIpcError::new(
                 "remote_read_scope_unavailable",
                 "Selected connections can only be read on the assistant device",
             ));
         }
-        let connection = self.require_runtime_connection()?;
-        if Self::connected_runtime_user(&connection).await? != identity.user {
-            return Err(denied());
-        }
-        self.control_assert_device_available(
-            &self.assistant_creation_context(identity.user, &identity.task_id),
-            device,
-        )
-        .await?;
+        let (source_route, backend_url) = if local {
+            store
+                .materialize_implicit_primary(identity.user, &self.device_id)
+                .map_err(super::super::stand_in::settings_error)?;
+            (None, None)
+        } else {
+            let connection = self.require_runtime_connection()?;
+            if self.connected_runtime_user(&connection).await? != identity.user {
+                return Err(denied());
+            }
+            self.control_assert_device_available(
+                &self.assistant_creation_context(identity.user, &identity.task_id),
+                device,
+            )
+            .await?;
+            (Some(self.cloud_device_id()?), Some(connection.backend_url))
+        };
         let request_id = required(args, "requestId")?;
         let metadata = delegation_metadata(actor, "@owner", "@primary")?;
         let root = required(&metadata, "root")?;
         let owner = &actor.runtime_handle["executionRequest"]
             [super::super::stand_in_proposal_continuations::OWNER];
-        let intent = json!({
-            "sourceDevice":self.device_id,"sourceTaskId":identity.task_id,"sourceRoute":self.cloud_device_id()?,
-            "backendUrl":connection.backend_url,"targetDevice":device,"ownerRequest":owner,"userId":identity.user,"roleId":"@primary","roleName":"Assistant",
+        let mut intent = json!({
+            "sourceDevice":self.device_id,"sourceTaskId":identity.task_id,"sourceRoute":source_route,
+            "backendUrl":backend_url,"targetDevice":device,"ownerRequest":owner,"userId":identity.user,"roleId":"@primary","roleName":"Assistant",
             "requestId":request_id,"title":required(args,"title")?,"message":required(args,"message")?,
             "roleDelegation":metadata,"execution":args["execution"]
         });
+        if local {
+            intent["readSources"] = json!(sources);
+        }
         let reservation = self
             .with_current_delegation_command(actor, caller_command, false, || {
                 store.reserve_stand_in_role_request(
@@ -120,14 +135,18 @@ impl RuntimeWorkRpcHandler {
                 )
             })
             .await?;
-        let mut result = self.role_submission_response(
-            identity.user,
-            id,
-            &reservation,
-            reservation["alreadyAccepted"] == true,
-        );
-        result["conversationId"] = json!(crate::workbench_control::conversation_id(device, id));
-        Ok(result)
+        let replayed = reservation["alreadyAccepted"] == true;
+        let row = if local && !replayed {
+            self.release_dependent_role(store, id, &reservation).await?;
+            store
+                .stand_in_role_request(id, identity.user)
+                .map_err(super::super::stand_in::settings_error)?
+                .ok_or_else(denied)?
+        } else {
+            reservation
+        };
+        let result = self.role_submission_response(identity.user, id, &row, replayed);
+        Ok(Self::owner_primary_task_receipt(result, id))
     }
 
     pub(super) async fn list_assistant_task_execution_options(
@@ -160,7 +179,7 @@ impl RuntimeWorkRpcHandler {
             };
         }
         let connection = self.require_runtime_connection()?;
-        if Self::connected_runtime_user(&connection).await? != identity.user {
+        if self.connected_runtime_user(&connection).await? != identity.user {
             return Err(denied());
         }
         self.control_assert_device_available(&context, device)
@@ -177,6 +196,7 @@ impl RuntimeWorkRpcHandler {
         &self,
         mut payload: Value,
         project: &Value,
+        initial_permissions: Option<InitialStandInPermissions>,
         owner_request: Option<&RuntimeTaskLink>,
     ) -> Result<Value, AppIpcError> {
         let user = payload["origin"]["userId"].as_i64().ok_or_else(denied)?;
@@ -201,6 +221,7 @@ impl RuntimeWorkRpcHandler {
             &context,
             payload,
             origin,
+            initial_permissions,
             owner_request,
         ))
         .await;
@@ -223,6 +244,7 @@ impl RuntimeWorkRpcHandler {
         context: &ControlContext,
         mut payload: Value,
         mut origin: Value,
+        initial_permissions: Option<InitialStandInPermissions>,
         owner_request: Option<&RuntimeTaskLink>,
     ) -> Result<Value, AppIpcError> {
         if payload["origin"]["projectStore"] == "cloud" {
@@ -258,7 +280,7 @@ impl RuntimeWorkRpcHandler {
         Box::pin(self.create_task_with_initial_permissions(
             payload,
             super::super::tasks::TaskStartInput::Other,
-            None,
+            initial_permissions,
             owner_request,
         ))
         .await

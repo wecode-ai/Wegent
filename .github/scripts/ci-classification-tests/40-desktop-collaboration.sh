@@ -91,12 +91,15 @@ for consent_path in \
   "packages/collaboration/src/conversation/McpUrlAuthorizationCard.tsx" \
   "packages/collaboration/src/conversation/RequestUserInputCard.tsx" \
   "wework/src/components/chat/RequestUserInputCard.tsx" \
+  "wework/e2e/desktop/modules/permission-mode-runtime.mjs" \
   "wework/scripts/mcp-elicitation-server.test.mjs"; do
   consent_output="$(GITHUB_OUTPUT=/dev/stdout "$desktop_classifier" "$consent_path")"
-  if [[ "$consent_output" != *permission-modes* ]]; then
-    printf 'MCP consent path did not select permission-modes: %s\n' "$consent_path" >&2
-    exit 1
-  fi
+  for suite in core cloud; do
+    if ! grep -Eq "^wework_desktop_${suite}_e2e_matrix=.*permission-modes" <<<"$consent_output"; then
+      printf 'MCP consent path did not select %s permission-modes: %s\n' "$suite" "$consent_path" >&2
+      exit 1
+    fi
+  done
 done
 
 personal_board_expected='wework_desktop_e2e=true
@@ -257,14 +260,17 @@ done
 
 for runtime_input_path in \
   "wework/e2e/desktop/scenarios/runtime-input-answer-persistence.scenario.mjs" \
+  "wework/e2e/desktop/modules/runtime-input-answer-transport.mjs" \
   "wework/e2e/desktop/scenarios/consecutive-questions.scenario.mjs" \
   "wework/e2e/desktop/modules/interaction-draft-windows.mjs" \
   "wework/e2e/desktop/modules/native-reply-recovery.mjs" \
   "wework/e2e/desktop/modules/pending-interactions-tab.mjs"; do
-  assert_desktop_case "Runtime input answer scenario dependency selects only its checkpoint: $runtime_input_path" \
+  assert_desktop_case "Shared answer persistence selects its local and remote checkpoints: $runtime_input_path" \
     'wework_desktop_e2e=true
 wework_desktop_core_e2e=true
 wework_desktop_core_e2e_matrix={"include":[{"id":"core-10","name":"Core / shard 10","segments":"runtime-input-answer-persistence"}]}
+wework_desktop_cloud_e2e=true
+wework_desktop_cloud_e2e_matrix={"include":[{"id":"cloud-4","name":"Cloud / shard 4","segments":"conversation-state"}]}
 wework_desktop_other_e2e=false
 wework_desktop_other_e2e_matrix={"include":[]}' \
     "$runtime_input_path"

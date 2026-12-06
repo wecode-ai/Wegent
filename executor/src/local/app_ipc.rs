@@ -1080,7 +1080,7 @@ impl AppIpcServer {
                 ));
             };
             return handler
-                .handle_runtime_rpc(json!({"method": method, "payload": params}))
+                .handle_app_runtime_rpc(json!({"method": method, "payload": params}))
                 .await;
         }
 
@@ -1243,7 +1243,10 @@ impl AppIpcServer {
         let (_lease, listener) = unix_endpoint::bind(Path::new(endpoint))?;
         write_executor_log_line(&format_executor_log(
             "app IPC local endpoint listening",
-            &[("transport", "unix".to_owned())],
+            &[
+                ("transport", "unix".to_owned()),
+                ("endpoint", endpoint.to_owned()),
+            ],
         ));
         on_listening();
         let (owner_closed_tx, mut owner_closed_rx) = mpsc::channel::<()>(1);

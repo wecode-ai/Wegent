@@ -23,6 +23,7 @@ impl CodexAppServerClient {
             request_id,
             handle,
             response_rx,
+            None,
         )
         .await?;
         Ok(())

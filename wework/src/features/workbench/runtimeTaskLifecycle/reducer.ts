@@ -19,24 +19,38 @@ function reduceNativeSnapshot(
     const task = state.task ? mergeRuntimeTaskSnapshotMetadata(state.task, event.task) : state.task
     return task === state.task ? state : { ...state, task }
   }
+  // An idle revision for the previous turn cannot settle a new admission.
+  const sameIdleTurn =
+    execution.phase === 'idle' &&
+    (previous
+      ? previous.phase === 'idle' &&
+        previous.epoch === execution.epoch &&
+        previous.latestTurnId === execution.latestTurnId &&
+        previous.executionOutcome === execution.executionOutcome
+      : state.latestTurnId === execution.latestTurnId)
+  const pendingAdmission =
+    sameIdleTurn && (state.turnPhase === 'submitting' || state.turnPhase === 'awaiting')
   return {
     ...state,
     address: mergeAddress(state.address, event.address),
     task: state.task ? mergeRuntimeTaskSnapshotMetadata(event.task, state.task) : event.task,
-    executionPhase: execution.phase,
-    turnPhase: execution.turnId
-      ? 'streaming'
-      : execution.phase === 'starting'
-        ? 'awaiting'
-        : 'idle',
+    executionPhase: pendingAdmission ? state.executionPhase : execution.phase,
+    turnPhase: pendingAdmission
+      ? state.turnPhase
+      : execution.turnId
+        ? 'streaming'
+        : execution.phase === 'starting'
+          ? 'awaiting'
+          : 'idle',
     activeTurnId: execution.turnId,
     latestTurnId: execution.latestTurnId,
-    turnOutcome: execution.outcome,
+    turnOutcome: pendingAdmission ? state.turnOutcome : execution.outcome,
+    sendCancelled: sameIdleTurn && state.sendCancelled,
     goalStatus: event.task.goalStatus ?? null,
     interactionStatus: event.task.interactionStatus ?? null,
     hasAuthoritativeGoalStatus: true,
     continuable: event.task.continuable !== false,
-    expectedExecutorRunning: null,
+    expectedExecutorRunning: pendingAdmission ? state.expectedExecutorRunning : null,
   }
 }
 
@@ -66,6 +80,7 @@ export function reduceRuntimeTaskLifecycle(
           ? { ...state.task, executionState: undefined, cachedProjection: true }
           : null,
         executionPhase: 'unknown',
+        sendCancelled: false,
         turnPhase: 'idle',
         activeTurnId: null,
         expectedExecutorRunning: null,
@@ -195,6 +210,10 @@ export function reduceRuntimeTaskLifecycle(
         executionPhase,
         turnPhase,
         turnOutcome: restoredTurnId ? null : state.turnOutcome,
+        sendCancelled:
+          state.sendCancelled &&
+          executionPhase === 'idle' &&
+          (snapshotTurnId === null || snapshotTurnId === state.latestTurnId),
         activeTurnId,
         latestTurnId:
           typeof event.task.runtimeHandle?.lastTurnId === 'string'
@@ -223,6 +242,7 @@ export function reduceRuntimeTaskLifecycle(
         executionPhase: 'starting',
         turnPhase: 'submitting',
         turnOutcome: null,
+        sendCancelled: false,
         expectedExecutorRunning: true,
         interactionStatus:
           state.interactionStatus === 'awaitingUserReply' ? state.interactionStatus : null,
@@ -269,6 +289,26 @@ export function reduceRuntimeTaskLifecycle(
       }
     }
 
+    case 'pending_send_cancelled': {
+      // The receipt settles the current admission before it has a native turn.
+      if (
+        state.activeTurnId !== null ||
+        state.task?.running === true ||
+        (state.task?.executionState && state.task.executionState.phase !== 'idle') ||
+        (state.turnPhase !== 'submitting' && state.turnPhase !== 'awaiting')
+      ) {
+        return state
+      }
+      return {
+        ...state,
+        executionPhase: 'idle',
+        turnPhase: 'idle',
+        turnOutcome: state.task?.executionState?.outcome ?? state.turnOutcome,
+        sendCancelled: true,
+        expectedExecutorRunning: false,
+      }
+    }
+
     case 'send_rejected': {
       const executorAlreadyConfirmed =
         state.executionPhase === 'running' || state.turnPhase === 'streaming'
@@ -306,6 +346,7 @@ export function reduceRuntimeTaskLifecycle(
     case 'executor_started':
       return {
         ...state,
+        sendCancelled: false,
         executionPhase: 'running',
         turnOutcome: null,
         expectedExecutorRunning: true,
@@ -324,6 +365,7 @@ export function reduceRuntimeTaskLifecycle(
     case 'turn_started':
       return {
         ...state,
+        sendCancelled: false,
         executionPhase: 'running',
         turnPhase: 'streaming',
         turnOutcome: null,
@@ -352,6 +394,7 @@ export function reduceRuntimeTaskLifecycle(
       return event.streaming
         ? {
             ...state,
+            sendCancelled: false,
             executionPhase: 'running',
             turnPhase: 'streaming',
             turnOutcome: null,

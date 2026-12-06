@@ -778,6 +778,7 @@ async def send_runtime_message(
     user_id: int,
     request: RuntimeSendRequest,
     allow_app_device_task_messaging: bool = False,
+    via_control_task: bool = False,
 ) -> RuntimeSendResponse:
     """Continue a LocalTask through the owning local executor."""
 
@@ -819,6 +820,7 @@ async def send_runtime_message(
         request=request,
         rpc_method="runtime.tasks.send",
         allow_app_device_task_messaging=allow_app_device_task_messaging,
+        via_control_task=via_control_task,
     )
 
 
@@ -877,6 +879,7 @@ async def _dispatch_runtime_send(
     request: RuntimeSendRequest,
     rpc_method: str,
     allow_app_device_task_messaging: bool = False,
+    via_control_task: bool = False,
 ) -> RuntimeSendResponse:
     """Send a runtime task message with the required execution request.
 
@@ -945,6 +948,12 @@ async def _dispatch_runtime_send(
             payload=payload,
             timeout_seconds=RUNTIME_SEND_TIMEOUT_SECONDS,
             allow_app_device_task_messaging=allow_app_device_task_messaging,
+            via_control_task=via_control_task,
+            **(
+                {"compiled_continuation": True}
+                if request.request_user_input_response is None
+                else {}
+            ),
         )
     except RuntimeRpcError as exc:
         raise HTTPException(
@@ -2692,6 +2701,7 @@ def _runtime_send_response(
         turnId=result.get("turnId") or result.get("turn_id"),
         guidanceId=result.get("guidanceId") or result.get("guidance_id"),
         sequenceQueued=result.get("sequenceQueued"),
+        sequenceRevision=result.get("sequenceRevision"),
         code=result.get("code"),
         error=result.get("error"),
     )

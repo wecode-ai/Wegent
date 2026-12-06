@@ -22,14 +22,19 @@ function taskStates(value) {
 function transportEvidence(capture) {
   if (!capture) return null
   const { value, ...timing } = capture
+  const executionState = value.payload?.data?.task?.executionState
   return {
     ...timing,
     taskId: value.params?.taskId ?? value.payload?.taskId,
+    deviceId: value.deviceId ?? value.payload?.deviceId,
+    projectId: value.params?.project_id,
     installationId: value.params?.installationId,
     includeFullContent: value.params?.includeFullContent,
     limit: value.params?.limit,
     event: value.event,
     sequence: value.sequence,
+    executionPhase: executionState?.phase,
+    executionRevision: executionState?.revision,
     subtaskId: value.payload?.subtaskId,
     goalStatus: value.payload?.data?.goal?.status,
     toolName: value.payload?.data?.block?.tool_name,

@@ -10,8 +10,8 @@ use crate::ConnectorState;
 use crate::apps_installed::{db, service as apps};
 use crate::http_compat::FastApiError;
 
+use super::list_connected_tools;
 use super::models::ConnectorToolListResponse;
-use super::service;
 
 /// GET /api/connector-runtime/tools: the connector-runtime tool listing,
 /// injecting the process-lifetime application state.
@@ -60,25 +60,24 @@ async fn connector_tools(
             .map_err(|error| scoped_session_error(slug, error))?;
     }
     let compact = loading == Some("compact");
-    let deferred_tools = if compact {
-        let connected = apps::connected_apps(&state.mysql, &catalog, user)
-            .await
-            .map_err(|_| FastApiError::internal())?;
-        Some(
-            connected
-                .into_iter()
-                .filter(|app| app.tool_loading_mode == "lazy")
-                .flat_map(super::loading::deferred_tools)
-                .collect(),
-        )
-    } else {
-        None
-    };
-    let catalog = catalog
+    let connected = apps::connected_apps(&state.mysql, &catalog, user)
+        .await
+        .map_err(|error| {
+            tracing::error!(%error, "connector authorization lookup failed");
+            FastApiError::internal()
+        })?;
+    let deferred_tools = compact.then(|| {
+        connected
+            .iter()
+            .copied()
+            .filter(|app| app.tool_loading_mode == "lazy")
+            .flat_map(super::loading::deferred_tools)
+            .collect()
+    });
+    let eager = connected
         .into_iter()
-        .filter(|app| !compact || app.tool_loading_mode != "lazy")
-        .collect::<Vec<_>>();
-    let tools = service::list_tools(&state.mysql, &catalog, user).await?;
+        .filter(|app| !compact || app.tool_loading_mode != "lazy");
+    let tools = list_connected_tools(&state.mysql, eager, user).await?;
     Ok(ConnectorToolListResponse {
         tools,
         deferred_tools,

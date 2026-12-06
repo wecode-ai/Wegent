@@ -4,6 +4,7 @@ import { afterEach, expect, test, vi } from 'vitest'
 import {
   armRuntimeTransportGate,
   deliverRuntimeTransport,
+  gateRuntimeRequest,
   gateRuntimeResponse,
   readRuntimeTransportGate,
   releaseRuntimeTransportGate,
@@ -16,12 +17,26 @@ afterEach(() => {
   vi.unstubAllEnvs()
 })
 
-test('production cannot install a runtime delivery barrier', () => {
+test('production neither installs a gate nor reads stored gates during delivery', async () => {
   vi.stubEnv('MODE', 'production')
   vi.stubEnv('VITE_WEWORK_E2E', 'false')
   expect(() =>
     armRuntimeTransportGate({ id: 'blocked', kind: 'event', name: 'response.completed' })
   ).toThrow('only available in E2E')
+  vi.resetModules()
+  const production = await import('./runtime-transport-gates')
+  const getItem = vi.fn(() => {
+    throw new Error('Production touched runtime gate storage')
+  })
+  vi.stubGlobal('sessionStorage', { getItem })
+  try {
+    const deliver = vi.fn()
+    production.deliverRuntimeTransport('event', 'response.completed', {}, deliver)
+    expect(deliver).toHaveBeenCalledOnce()
+    expect(getItem).not.toHaveBeenCalled()
+  } finally {
+    vi.unstubAllGlobals()
+  }
 })
 
 test('a request observation forwards the real operation without awaiting its response', () => {
@@ -118,6 +133,32 @@ test('drops one completed response as a transport loss and forwards the retry', 
   ).resolves.toBe(result)
 })
 
+test('rejects a held native request only after a second request has reached its gate', async () => {
+  vi.stubEnv('VITE_WEWORK_E2E', 'true')
+  const method = 'runtime.tasks.send'
+  const device = 'cloud-device'
+  armRuntimeTransportGate({
+    id: 'native',
+    kind: 'request',
+    name: method,
+    hold: true,
+    rejectRequest: 'native reply disconnected',
+    where: [{ path: 'params.clientUserMessageId', equals: 'native-reply' }],
+  })
+  armRuntimeTransportGate({ id: 'answer', kind: 'request', name: method })
+  const native = gateRuntimeRequest(method, { clientUserMessageId: 'native-reply' }, device)
+  const rejection = expect(native).rejects.toThrow('native reply disconnected')
+  const answer = gateRuntimeRequest(method, { clientUserMessageId: 'task-answer' }, device)
+  expect(readRuntimeTransportGate('native')).toMatchObject({ deliveries: 0 })
+  expect(readRuntimeTransportGate('native')?.dropped).toBeUndefined()
+  expect(readRuntimeTransportGate('answer')).toMatchObject({ deliveries: 0 })
+  releaseRuntimeTransportGate('answer')
+  await expect(answer).resolves.toBeUndefined()
+  releaseRuntimeTransportGate('native')
+  await rejection
+  expect(readRuntimeTransportGate('native')).toMatchObject({ deliveries: 0, dropped: true })
+})
+
 test('replaying an observed event preserves the real payload and reset releases pending readers', async () => {
   vi.stubEnv('VITE_WEWORK_E2E', 'true')
   armRuntimeTransportGate({ id: 'goal', kind: 'event', name: 'runtime.goal.updated', hold: false })
@@ -137,22 +178,33 @@ test('replaying an observed event preserves the real payload and reset releases 
   expect(await pending).toBe(work)
 })
 
-test('fresh responses cannot mask a held stale read before the race assertions finish', async () => {
+test('following responses stay held only for the matching device and request', async () => {
   vi.stubEnv('VITE_WEWORK_E2E', 'true')
   armRuntimeTransportGate({
     id: 'work',
     kind: 'response',
     name: 'runtime.tasks.list',
     holdFollowing: true,
+    where: [{ path: 'params.projectId', equals: 'project-1' }],
+    firstWhere: [{ path: 'result.running', equals: true }],
   })
   const stale = { running: true }
   const fresh = { running: false }
-  const first = gateRuntimeResponse('runtime.tasks.list', {}, stale)
+  const scope = { deviceId: 'cloud-device' }
+  const params = { projectId: 'project-1' }
+  const listWork = (deviceId: string, projectId: string, result: typeof stale) =>
+    gateRuntimeResponse('runtime.tasks.list', { projectId }, result, undefined, { deviceId })
+  await expect(listWork(scope.deviceId, params.projectId, fresh)).resolves.toBe(fresh)
+  expect(readRuntimeTransportGate('work')).toBeNull()
+  const first = listWork(scope.deviceId, params.projectId, stale)
   let freshDelivered = false
-  const following = gateRuntimeResponse('runtime.tasks.list', {}, fresh).then(value => {
+  const following = listWork(scope.deviceId, params.projectId, fresh).then(value => {
     freshDelivered = true
     return value
   })
+  await expect(listWork('other-device', params.projectId, fresh)).resolves.toBe(fresh)
+  await expect(listWork(scope.deviceId, 'project-2', fresh)).resolves.toBe(fresh)
+  expect(readRuntimeTransportGate('work')?.deliveries).toBe(0)
   releaseRuntimeTransportGate('work')
   expect(await first).toBe(stale)
   expect(freshDelivered).toBe(false)

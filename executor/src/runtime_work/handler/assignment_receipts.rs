@@ -290,7 +290,7 @@ impl RuntimeWorkRpcHandler {
                 continue;
             }
             // Match the recipient against the same connection used for the write.
-            let Ok(owner) = Self::connected_runtime_user(&connection).await else {
+            let Ok(owner) = self.connected_runtime_user(&connection).await else {
                 self.log_stand_in_receipt(&receipt, "identity_verification_failed", json!({}));
                 defer_receipt(&store, &id, &receipt, now)?;
                 continue;

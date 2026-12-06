@@ -440,6 +440,13 @@ async def create_loop_item(
         )
 
     # Lock waits must leave the event loop free to finish other transactions.
+    if project.task_provider == "local" and not selected_automation_id:
+        item = await run_in_threadpool(
+            loop_item_service.create, db, project.id, current_user.id, values
+        )
+        db.refresh(item)
+        return _loop_item_response(db, item, current_user)
+
     created = await run_in_threadpool(
         loop_item_provider_router.create, db, project, current_user, values
     )
@@ -1013,6 +1020,7 @@ async def create_issue_assignment(
             "Assignment is already active for this workflow step",
         )
 
+    is_agent_assignment = values.target_type == "agent"
     if is_external:
         comment_values = None
         if values.comment_body:
@@ -1092,16 +1100,17 @@ async def create_issue_assignment(
         except Exception:
             db.rollback()
             raise
-        issue_values = loop_item_service.response_values(
-            db, item, current_user.id, access=access
-        )
+        if not is_agent_assignment:
+            issue_values = loop_item_service.response_values(
+                db, item, current_user.id, access=access
+            )
         publish_loop_item_changed(
             db,
             item=item,
             reason="assignment",
             actor_user_id=current_user.id,
         )
-        if values.target_type == "agent":
+        if is_agent_assignment:
             agent = db.get(ProjectChatAgent, values.target_id)
             if agent is not None and agent.created_by_user_id:
                 from app.services.loop_item_executions.wake import wake_robot_creator
@@ -1112,7 +1121,7 @@ async def create_issue_assignment(
                     agent_id=agent.id,
                 )
 
-    if values.target_type == "agent":
+    if is_agent_assignment:
         from app.tasks.robot_queue_tasks import consume_queues_background
 
         background_tasks.add_task(consume_queues_background)

@@ -11,8 +11,10 @@ async fn check_replacement_is_not_cancelled(with_execution: bool) {
     handler.preparing_turns.lock().unwrap().insert(
         "task".into(),
         PreparingTurn {
+            client_user_message_id: None,
             owner_request: None,
             quota_recheck: None,
+            issue_grant_owner: None,
             cancellation_requested: false,
         },
     );
@@ -52,8 +54,10 @@ async fn check_replacement_is_not_cancelled(with_execution: bool) {
     handler.preparing_turns.lock().unwrap().insert(
         "task".into(),
         PreparingTurn {
+            client_user_message_id: None,
             owner_request: None,
             quota_recheck: None,
+            issue_grant_owner: None,
             cancellation_requested: false,
         },
     );
@@ -83,6 +87,46 @@ async fn captured_quota_cancellation_acknowledges_before_a_competing_send() {
 }
 
 #[tokio::test]
+async fn pending_message_cancel_does_not_stop_another_message_on_the_same_task() {
+    let (handler, _root) =
+        super::super::tests::isolated_runtime_work_handler("scoped-preparation-cancel");
+    handler.upsert_local_task(RuntimeTaskLink::new_pending(
+        "task".into(),
+        "/tmp/project".into(),
+        "Task".into(),
+    ));
+    handler.preparing_turns.lock().unwrap().insert(
+        "task".into(),
+        PreparingTurn {
+            client_user_message_id: Some("replacement".into()),
+            owner_request: None,
+            quota_recheck: None,
+            issue_grant_owner: None,
+            cancellation_requested: false,
+        },
+    );
+    for _ in 0..2 {
+        let response = handler
+            .cancel_task(json!({"taskId":"task","clientUserMessageId":"old"}))
+            .await
+            .unwrap();
+        assert_eq!(response["accepted"], true);
+        assert!(!handler.preparing_turns.lock().unwrap()["task"].cancellation_requested);
+        assert_eq!(handler.local_task_link("task").unwrap().status, "active");
+    }
+    assert_eq!(
+        handler.cancelled_pending_sends.lock().unwrap()["task"],
+        HashSet::from(["old".to_owned()]),
+    );
+    let response = handler
+        .cancel_task(json!({"taskId":"task","clientUserMessageId":"replacement"}))
+        .await
+        .unwrap();
+    assert_eq!(response["accepted"], true);
+    assert!(handler.preparing_turns.lock().unwrap()["task"].cancellation_requested);
+}
+
+#[tokio::test]
 async fn committed_quota_stop_acknowledges_while_the_queue_is_busy() {
     let (handler, root) =
         super::super::tests::isolated_runtime_work_handler("preparation-quota-stop-receipt");
@@ -92,7 +136,9 @@ async fn committed_quota_stop_acknowledges_while_the_queue_is_busy() {
     handler.preparing_turns.lock().unwrap().insert(
         "task".into(),
         PreparingTurn {
+            client_user_message_id: None,
             owner_request: None,
+            issue_grant_owner: None,
             quota_recheck: Some(Arc::clone(&recheck)),
             cancellation_requested: false,
         },

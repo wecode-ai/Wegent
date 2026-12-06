@@ -755,6 +755,7 @@ class RuntimeSendResponse(BaseModel):
     turn_id: Optional[str] = Field(default=None, alias="turnId")
     guidance_id: Optional[str] = Field(default=None, alias="guidanceId")
     sequence_queued: Optional[bool] = Field(default=None, alias="sequenceQueued")
+    sequence_revision: Optional[int] = Field(default=None, alias="sequenceRevision")
     code: Optional[str] = None
     error: Optional[str] = None
 
