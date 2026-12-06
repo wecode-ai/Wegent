@@ -141,11 +141,11 @@ impl RuntimeWorkRpcHandler {
             }
             (
                 preparation.owner_request.clone(),
-                preparation.quota_recheck_key.clone(),
+                preparation.quota_recheck.clone(),
             )
         };
-        if let Some(key) = recheck {
-            self.cancel_reserved_quota_recheck(key).await?;
+        if let Some(recheck) = recheck {
+            self.cancel_reserved_quota_recheck(&recheck).await?;
         }
         if let Some(owner) = owner {
             self.cancel_stand_in_owner_request(task_id, &owner)?;

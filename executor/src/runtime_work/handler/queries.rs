@@ -135,6 +135,26 @@ impl RuntimeWorkRpcHandler {
 
     pub(super) async fn list_tasks(&self, payload: &Value) -> Result<Value, AppIpcError> {
         let started_at = Instant::now();
+        let project_index = self.load_task_list_project_index(started_at);
+        self.list_tasks_with_project_index(payload, &project_index, started_at)
+            .await
+    }
+
+    pub(super) async fn list_tasks_for_app_ipc(
+        &self,
+        payload: &Value,
+    ) -> Result<wegent_execution_contracts::ipc::AppIpcRuntimeResult, AppIpcError> {
+        let started_at = Instant::now();
+        let project_index = self.load_task_list_project_index(started_at);
+        let (result, events) = self
+            .build_task_list(payload, &project_index, started_at, true)
+            .await?;
+        self.task_list_encoder
+            .encode(result, events)
+            .map_err(|error| AppIpcError::new("serialization_failed", error.to_string()))
+    }
+
+    fn load_task_list_project_index(&self, started_at: Instant) -> CodexGlobalProjectIndex {
         log_runtime_work_list_diagnostic("started", started_at, started_at, &[]);
         let stage_started_at = Instant::now();
         let project_index = CodexGlobalProjectIndex::load();
@@ -150,8 +170,7 @@ impl RuntimeWorkRpcHandler {
                 ),
             ],
         );
-        self.list_tasks_with_project_index(payload, &project_index, started_at)
-            .await
+        project_index
     }
 
     pub(super) async fn list_tasks_with_project_index(
@@ -160,8 +179,27 @@ impl RuntimeWorkRpcHandler {
         project_index: &CodexGlobalProjectIndex,
         started_at: Instant,
     ) -> Result<Value, AppIpcError> {
+        self.build_task_list(payload, project_index, started_at, false)
+            .await
+            .map(|(response, _)| response)
+    }
+
+    async fn build_task_list(
+        &self,
+        payload: &Value,
+        project_index: &CodexGlobalProjectIndex,
+        started_at: Instant,
+        encode_app_ipc: bool,
+    ) -> Result<
+        (
+            Value,
+            crate::local::backend::runtime_rpc_encoding::TaskListConnectionEvents,
+        ),
+        AppIpcError,
+    > {
         let prefer_cached = bool_field(payload, "preferCached").unwrap_or(false);
         let pending_only = bool_field(payload, "pendingOnly").unwrap_or(false);
+        let share_connection_events = encode_app_ipc && !prefer_cached && !pending_only;
         let awaits_user = |link: &RuntimeTaskLink| {
             matches!(
                 link.interaction_status.as_deref(),
@@ -173,6 +211,11 @@ impl RuntimeWorkRpcHandler {
             let (links, count) =
                 self.collect_cached_links(false, |link| !pending_only || awaits_user(link));
             (links, false, Some(count))
+        } else if share_connection_events {
+            let (links, complete) = self
+                .collect_projected_links(false, None, |_| true, RuntimeTaskLink::task_list_summary)
+                .await;
+            (links, complete, None)
         } else {
             let (links, complete) = self.collect_query_links(false).await;
             (links, complete, None)
@@ -201,7 +244,18 @@ impl RuntimeWorkRpcHandler {
             &[("visible_links", links.len().to_string())],
         );
         let stage_started_at = Instant::now();
-        let workspaces = workspace_response(links, codex_project_workspaces(project_index));
+        let (workspaces, connection_events) = if share_connection_events {
+            super::super::response::workspace_response_with_events(
+                links,
+                codex_project_workspaces(project_index),
+                true,
+            )
+        } else {
+            (
+                workspace_response(links, codex_project_workspaces(project_index)),
+                Vec::new(),
+            )
+        };
         let task_count = workspaces
             .iter()
             .filter_map(|workspace| workspace.get("tasks").and_then(Value::as_array))
@@ -253,7 +307,7 @@ impl RuntimeWorkRpcHandler {
                 ),
             }
         }
-        Ok(response)
+        Ok((response, connection_events))
     }
 
     fn reconcile_codex_threads_after_cached_list(&self) {
@@ -261,9 +315,13 @@ impl RuntimeWorkRpcHandler {
         tokio::spawn(async move {
             let started_at = Instant::now();
             // The bootstrap event triggers the authoritative list read; only warm the provider here.
-            handler
-                .read_codex_catalog(false, Some(CODEX_THREAD_LIST_MAX_ITEMS))
-                .await;
+            handler.ensure_notification_router().await;
+            if let Err(error) = handler.codex_app_server.ensure_started().await {
+                log_executor_event(
+                    "runtime work cached list provider startup failed",
+                    &[("error", error)],
+                );
+            }
             log_executor_event(
                 "runtime work cached list reconciliation finished",
                 &[("elapsed_ms", elapsed_ms(started_at))],

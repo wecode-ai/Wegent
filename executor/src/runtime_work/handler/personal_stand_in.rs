@@ -478,7 +478,10 @@ impl RuntimeWorkRpcHandler {
     }
 
     pub(super) fn local_stand_in_projects(&self) -> Result<Vec<Value>, AppIpcError> {
-        let store = LocalTaskStore::open(self.task_store_path.as_ref()).map_err(settings_error)?;
+        let store = self
+            .issue_store_pool
+            .open(&self.task_store_path)
+            .map_err(settings_error)?;
         let personal = store
             .all_personal_stand_ins(&self.device_id)
             .map_err(settings_error)?;

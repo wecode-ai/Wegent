@@ -112,18 +112,16 @@ fn migrate_local_comment_events(connection: &Connection) -> rusqlite::Result<()>
     ))
 }
 
-pub(super) fn schema_is_current(connection: &Connection) -> rusqlite::Result<bool> {
-    connection.query_row(
-        "SELECT count(*)=7 AND NOT EXISTS(SELECT 1 FROM sqlite_master WHERE name='local_issue_comment_events')
+pub(super) const SCHEMA_IS_CURRENT_SQL: &str = "SELECT count(*)=7 AND NOT EXISTS(SELECT 1 FROM sqlite_master WHERE name='local_issue_comment_events')
          AND EXISTS(SELECT 1 FROM sqlite_master WHERE name='local_issue_comment_completed'
              AND instr(sql,'stand_in_retired_publication')>0)
          FROM sqlite_master WHERE name IN (
            'ix_stand_in_comment_events_project','ix_stand_in_comment_events_issue',
            'ix_stand_in_comment_events_issue_time','ix_stand_in_comment_events_project_time',
-           'ix_local_issue_comment_participant','local_issue_comment_published','local_issue_comment_completed')",
-        [],
-        |row| row.get(0),
-    )
+           'ix_local_issue_comment_participant','local_issue_comment_published','local_issue_comment_completed')";
+
+pub(super) fn schema_is_current(connection: &Connection) -> rusqlite::Result<bool> {
+    connection.query_row(SCHEMA_IS_CURRENT_SQL, [], |row| row.get(0))
 }
 
 /// The existing history maintenance worker removes at most one small global

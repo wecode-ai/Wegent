@@ -45,12 +45,16 @@ export interface RuntimePaneSendOptions {
   runtimeExecutablePath?: string
   runtimePermissionMode?: 'default' | 'acceptEdits' | 'plan' | 'auto' | 'bypassPermissions'
   modelSelection?: ModelSelectionConfig | null
+  parallelModels?: readonly { label: string; selection: ModelSelectionConfig }[]
+  onParallelTaskReady?: (address: RuntimeTaskAddress, onError: (error: unknown) => void) => void
+  onParallelTasksReady?: (addresses: readonly RuntimeTaskAddress[]) => void
   additionalContext?: RuntimeAdditionalContext
   cloudProjectId?: string
   origin?: RuntimeTaskCreateRequest['origin']
   initialSupervisor?: RuntimeSupervisorCreateInput | null
   wegentTeamId?: number
   onRuntimeTaskCreated?: (address: RuntimeTaskAddress) => void
+  onRuntimeTaskCreationAbandoned?: (address: RuntimeTaskAddress) => void
   onRuntimeTaskReady?: (address: RuntimeTaskAddress) => void
 }
 

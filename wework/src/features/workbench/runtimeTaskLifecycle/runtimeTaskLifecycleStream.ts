@@ -383,7 +383,7 @@ export function createRuntimeTaskLifecycleStream(store: RuntimeTaskLifecycleStor
       })
     }
 
-    const reconcileTerminalTranscript = async (
+    const readTerminalTranscript = async (
       address: RuntimeTaskAddress,
       outcome?: 'succeeded' | 'failed' | 'cancelled',
       terminalTurnId?: string | null,
@@ -480,6 +480,40 @@ export function createRuntimeTaskLifecycleStream(store: RuntimeTaskLifecycleStor
       } finally {
         finishTranscriptRead?.()
       }
+    }
+
+    const terminalReconciliations = new Map<string, Promise<void>>()
+    const reconcileTerminalTranscript = (
+      address: RuntimeTaskAddress,
+      outcome: 'succeeded' | 'failed' | 'cancelled',
+      terminalTurnId: string | null,
+      hasAuthoritativeTask: boolean
+    ) => {
+      if (disposed) return Promise.resolve()
+      const execution = store.getTask(address)?.task?.executionState
+      const key = JSON.stringify([
+        address.deviceId,
+        address.taskId,
+        address.threadId,
+        address.projectSession?.projectId,
+        address.projectSession?.issueId,
+        execution?.epoch,
+        terminalTurnId,
+        outcome,
+        hasAuthoritativeTask,
+      ])
+      const existing = terminalReconciliations.get(key)
+      if (existing) return existing
+      const pending = readTerminalTranscript(
+        address,
+        outcome,
+        terminalTurnId,
+        hasAuthoritativeTask
+      ).finally(() => {
+        if (terminalReconciliations.get(key) === pending) terminalReconciliations.delete(key)
+      })
+      terminalReconciliations.set(key, pending)
+      return pending
     }
 
     const settlementChecks = new Map<
@@ -679,6 +713,7 @@ export function createRuntimeTaskLifecycleStream(store: RuntimeTaskLifecycleStor
         reconcile('event_lagged')
       },
       onRuntimeTransportReplaced: () => {
+        terminalReconciliations.clear()
         replacedAddresses.push(...store.invalidateNativeExecutions())
         reconcile('runtime_replaced')
       },

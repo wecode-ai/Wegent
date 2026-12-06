@@ -873,6 +873,79 @@ async function verifyFilePanel(control, task, markerName, markerText) {
   })
 }
 
+async function verifyFileSidebarNavigation(control, firstName, firstText, secondName, secondText) {
+  const tabs = '[data-testid="right-workspace-tabs-viewport"] [role="tab"]'
+  const filesTab = '[data-testid="right-workspace-file-tab"]'
+  const activeFilesTab = `${filesTab}[aria-selected="true"]`
+  const activeFileTab =
+    '[data-testid^="right-workspace-file-tab-"][role="tab"][aria-selected="true"]'
+  const preview = '[data-testid="workspace-markdown-preview"]'
+  const selectFile = async (name, options = {}) => {
+    await control.command('fill', '[data-testid="workspace-file-search-input"]', { value: name })
+    const row = `[data-testid="workspace-file-tree"] button[data-type="item"][aria-label="${name}"]`
+    await control.command('waitFor', row, { visible: true, timeoutMs: DEFAULT_STEP_TIMEOUT_MS })
+    await control.command('click', row, options)
+  }
+  const tabCount = Number(await control.command('getElementCount', tabs))
+  await selectFile(secondName)
+  await control.command('waitFor', activeFilesTab, { timeoutMs: DEFAULT_STEP_TIMEOUT_MS })
+  await control.command('waitFor', preview, {
+    text: secondText,
+    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+  })
+  assert.equal(
+    Number(await control.command('getElementCount', tabs)),
+    tabCount,
+    'Single-clicking another file must reuse the current Files tab'
+  )
+
+  await selectFile(secondName, {
+    clickModifier: process.platform === 'darwin' ? 'Meta' : 'Control',
+  })
+  await control.command('waitFor', activeFileTab, {
+    text: secondName,
+    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+  })
+  await control.command('waitFor', preview, {
+    text: secondText,
+    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+  })
+  assert.equal(Number(await control.command('getElementCount', tabs)), tabCount + 1)
+  await selectFile(firstName)
+  await control.command('waitFor', activeFileTab, {
+    text: firstName,
+    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+  })
+  await control.command('waitFor', preview, { text: firstText, timeoutMs: DEFAULT_STEP_TIMEOUT_MS })
+  assert.equal(
+    Number(await control.command('getElementCount', tabs)),
+    tabCount + 1,
+    'Browsing from a document tab must update that tab without opening another one'
+  )
+  await control.command('click', filesTab)
+  await control.command('waitFor', preview, {
+    text: secondText,
+    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+  })
+  await selectFile(firstName, {
+    clickModifier: process.platform === 'darwin' ? 'Meta' : 'Control',
+  })
+  await control.command('waitFor', activeFileTab, {
+    text: firstName,
+    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+  })
+  await control.command('waitFor', preview, { text: firstText, timeoutMs: DEFAULT_STEP_TIMEOUT_MS })
+  assert.equal(Number(await control.command('getElementCount', tabs)), tabCount + 1)
+  const openedTabId = await control.command('getAttribute', activeFileTab, { value: 'data-testid' })
+  await control.command('click', `[data-testid="${openedTabId}-close-button"]`)
+  await control.command('waitFor', activeFilesTab, { timeoutMs: DEFAULT_STEP_TIMEOUT_MS })
+  await control.command('waitFor', preview, {
+    text: secondText,
+    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+  })
+  assert.equal(Number(await control.command('getElementCount', tabs)), tabCount)
+}
+
 async function verifyGitPanel(control, markerName) {
   await control.command('click', '[data-testid="right-workspace-new-tab-button"]')
   await control.command('click', '[data-testid="right-workspace-review-option"]')
@@ -926,7 +999,17 @@ async function verifyTools(context) {
   )
   assert.equal(terminalRecord.path, task.workspacePath)
 
+  const secondMarkerName = 'worktree-tools-second.md'
+  const secondMarkerText = 'Second worktree preview'
+  await writeFile(join(task.workspacePath, secondMarkerName), `# ${secondMarkerText}\n`)
   await verifyFilePanel(context.control, task, markerName, markerText)
+  await verifyFileSidebarNavigation(
+    context.control,
+    markerName,
+    markerText,
+    secondMarkerName,
+    secondMarkerText
+  )
   await verifyGitPanel(context.control, markerName)
 
   const ideSelector = '[data-testid="open-code-server-titlebar-button"]'

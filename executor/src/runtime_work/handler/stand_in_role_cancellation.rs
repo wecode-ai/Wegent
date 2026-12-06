@@ -51,7 +51,10 @@ impl RuntimeWorkRpcHandler {
     }
 
     pub(super) async fn flush_local_role_cancellations(&self) -> Result<(), AppIpcError> {
-        let store = LocalTaskStore::open(self.task_store_path.as_ref()).map_err(settings_error)?;
+        let store = self
+            .issue_store_pool
+            .open(&self.task_store_path)
+            .map_err(settings_error)?;
         let tasks = store
             .pending_local_stand_in_role_cancellations(&self.device_id)
             .map_err(settings_error)?;

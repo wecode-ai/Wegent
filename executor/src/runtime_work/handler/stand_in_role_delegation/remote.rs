@@ -47,7 +47,10 @@ impl RuntimeWorkRpcHandler {
         if self.backend_connection_snapshot()?.as_ref() != Some(&connection) {
             return Ok(());
         }
-        let store = LocalTaskStore::open(self.task_store_path.as_ref()).map_err(settings_error)?;
+        let store = self
+            .issue_store_pool
+            .open(&self.task_store_path)
+            .map_err(settings_error)?;
         // Keep the oldest due request ahead of hints, before a hint clears its backoff.
         let due = if periodic {
             store

@@ -76,20 +76,25 @@ impl RuntimeWorkRpcHandler {
         let Some(connection) = self.backend_connection_snapshot()? else {
             return Ok(());
         };
-        let store = LocalTaskStore::open(self.task_store_path.as_ref()).map_err(settings_error)?;
-        for task in self.local_task_links(true) {
+        let store = self
+            .issue_store_pool
+            .open(&self.task_store_path)
+            .map_err(settings_error)?;
+        let candidates = self.store.list_filtered_task_summaries(true, |task| {
             let origin = &task.runtime_handle["origin"];
-            if origin["type"] != "issue_dispatch"
-                || origin["initiatedBy"] != "stand_in"
-                || origin["projectStore"] != "cloud"
-                || origin["trigger"] != "assignment"
-                || origin["roundId"] != "direct"
-                || origin["backendUrl"].as_str() != Some(connection.backend_url.as_str())
-                || !origin["assignmentId"].is_string()
-                || self.archived_link_is_deleted(&task)
-            {
+            origin["type"] == "issue_dispatch"
+                && origin["initiatedBy"] == "stand_in"
+                && origin["projectStore"] == "cloud"
+                && origin["trigger"] == "assignment"
+                && origin["roundId"] == "direct"
+                && origin["backendUrl"].as_str() == Some(connection.backend_url.as_str())
+                && origin["assignmentId"].is_string()
+        });
+        for task in candidates {
+            if self.archived_link_is_deleted(&task) {
                 continue;
             }
+            let origin = &task.runtime_handle["origin"];
             let (state, reason, result) = runtime_state(
                 &task.status,
                 task.running,

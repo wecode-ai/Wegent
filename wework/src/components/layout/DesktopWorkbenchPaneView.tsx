@@ -243,6 +243,7 @@ export function DesktopWorkbenchPaneView({
     selectFilesView,
     selectFileWorkspaceTarget,
     openFileTab,
+    retargetFileTab,
     handleFileWorkspaceSelectionChange,
     selectBrowserView,
     selectTerminalView,
@@ -444,6 +445,7 @@ export function DesktopWorkbenchPaneView({
                 initialFileSelection={initialFileWorkspaceSelection}
                 fileTabs={fileTabs}
                 onOpenFileTab={openFileTab}
+                onRetargetFileTab={retargetFileTab}
                 workspaceTargetError={
                   openFileRequest?.target || openFileRequest?.attachment
                     ? null

@@ -1661,7 +1661,9 @@ impl RuntimeWorkRpcHandler {
                         .get("client_user_message_id")
                         .and_then(Value::as_str)
                         .map(str::to_owned),
-                    quota_recheck_key: quota_recovery::recheck_key(turn),
+                    quota_recheck: quota_recovery::recheck_key(turn)
+                        .map(quota_recovery::QuotaRecheckCancellation::new)
+                        .map(Arc::new),
                     issue_grant_owner,
                     owner_request: turn
                         .request
@@ -2490,7 +2492,7 @@ impl RuntimeWorkRpcHandler {
             return None;
         }
         let cancelled = pending.cancellation_requested;
-        if pending.quota_recheck_key.is_some() {
+        if pending.quota_recheck.is_some() {
             pending.issue_grant_owner = None;
         } else {
             preparing.remove(&turn.local_task_id);

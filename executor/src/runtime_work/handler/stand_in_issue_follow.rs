@@ -448,7 +448,10 @@ impl RuntimeWorkRpcHandler {
     pub(super) async fn collect_local_stand_in_issue_events(&self) -> Result<(), AppIpcError> {
         let gate = self.task_send_gate("stand-in-issue-event-collection:local");
         let _guard = gate.lock().await;
-        let store = LocalTaskStore::open(self.task_store_path.as_ref()).map_err(settings_error)?;
+        let store = self
+            .issue_store_pool
+            .open(&self.task_store_path)
+            .map_err(settings_error)?;
         let settings = store
             .all_personal_stand_ins(&self.device_id)
             .map_err(settings_error)?;
@@ -479,7 +482,10 @@ impl RuntimeWorkRpcHandler {
     pub(super) async fn collect_remote_stand_in_issue_events(&self) -> Result<(), AppIpcError> {
         let gate = self.task_send_gate("stand-in-issue-event-collection:remote");
         let _guard = gate.lock().await;
-        let store = LocalTaskStore::open(self.task_store_path.as_ref()).map_err(settings_error)?;
+        let store = self
+            .issue_store_pool
+            .open(&self.task_store_path)
+            .map_err(settings_error)?;
         let settings = store
             .all_personal_stand_ins(&self.device_id)
             .map_err(settings_error)?;

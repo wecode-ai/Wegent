@@ -964,8 +964,12 @@ fn is_codex_chat_path(path: &str) -> bool {
     path.contains("/Codex/") || path.contains("\\Codex\\")
 }
 
+pub(super) fn is_codex_chat_workspace(path: &str) -> bool {
+    is_codex_chat_path(path) && super::restored_workspaces::workspace_root(path).is_none()
+}
+
 pub(crate) fn workspace_kind_and_worktree_id(path: &str) -> (&'static str, Option<String>) {
-    if is_codex_chat_path(path) && super::restored_workspaces::workspace_root(path).is_none() {
+    if is_codex_chat_workspace(path) {
         ("chat", None)
     } else if let Some(id) = infer_worktree_id(path) {
         ("worktree", Some(id))

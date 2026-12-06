@@ -417,3 +417,51 @@ fn renewal_waits_for_an_in_process_collection_transaction() {
         renewal_finished.recv().unwrap().unwrap();
     });
 }
+
+#[test]
+fn task_projection_releases_delivered_snapshots_without_deleting_receipts() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("events.sqlite");
+    let receipt = json!({
+        "task_id": "task",
+        "subscription_key": "wait",
+        "status": "delivered",
+        "source": {
+            "kind": "repository",
+            "providerId": "@wegent/dsh-connection-git/github",
+            "name": "owner/repo",
+            "profile": "[\"https://github.com\",\"fixture\"]",
+            "monitoredObjects": [{"entityKind": "change_request", "number": 1}],
+        },
+        "resource_states": [{"data": {"summary": "x".repeat(16_384)}}],
+        "handled_events": [{
+            "topicId": "https://github.com/owner/repo/pull/1",
+            "external": {"headSha": "head", "objectKind": "check_run", "conclusion": "failure"},
+        }],
+    });
+    update(&path, Scope::All, |state| {
+        state["operations"]["failure"] = receipt.clone();
+        state["operations"]["success"] = receipt.clone();
+        state["operations"]["success"]["handled_events"][0]["external"]["conclusion"] =
+            json!("success");
+        Ok(())
+    })
+    .unwrap();
+    read(&path, Scope::TaskProjection("task"), |state| {
+        let operations = state["operations"].as_object().unwrap();
+        assert_eq!(operations.len(), 1);
+        assert_eq!(
+            operations["failure"]["handled_events"],
+            receipt["handled_events"]
+        );
+        assert!(operations["failure"].get("resource_states").is_none());
+        Ok(())
+    })
+    .unwrap();
+    read(&path, Scope::Task("task"), |state| {
+        assert_eq!(state["operations"]["failure"], receipt);
+        assert_eq!(state["operations"].as_object().unwrap().len(), 2);
+        Ok(())
+    })
+    .unwrap();
+}
