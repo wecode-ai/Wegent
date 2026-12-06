@@ -86,12 +86,10 @@ async function assertRemaining(control, runtime, taskId, original, ordinaryFirst
   const [option, settledOption] = ordinaryFirst
     ? [mcpOption, ordinaryOption]
     : [ordinaryOption, mcpOption]
-  // Observe the two cards and the waiting indicator as soon as the renderer reconnects.
+  const restoredOption = `body:has([data-testid="${waitingId}"]):not(:has([data-testid="request-user-input-card"] ${settledOption})) ${option}`
   const [, , mcp] = await Promise.all([
-    visible(
-      control,
-      `body:has([data-testid="${waitingId}"]):not(:has([data-testid="request-user-input-card"] ${settledOption})) ${option}`
-    ),
+    // For ordinary-first the click observes this same selector inside the renderer.
+    ordinaryFirst ? undefined : visible(control, restoredOption),
     assertRuntimeWaiting(runtime, taskId, true),
     ordinaryFirst
       ? readMcp()
@@ -102,6 +100,7 @@ async function assertRemaining(control, runtime, taskId, original, ordinaryFirst
   ])
   assert.equal(mcp.interactionStatus, currentStatus)
   assert.equal(mcp.expiresAtUnixMs, original.expiresAtUnixMs)
+  return restoredOption
 }
 
 async function readMcpResult(action) {
@@ -113,7 +112,7 @@ async function readMcpResult(action) {
   return records[0]
 }
 
-async function settleMcp(control, action) {
+async function settleMcp(control, action, restoredOption) {
   if (action === 'timeout') {
     let nextProgress = performance.now()
     const result = await waitForEvidence(
@@ -134,12 +133,16 @@ async function settleMcp(control, action) {
       'Concurrent form expired before the configured deadline'
     )
   } else {
-    await control.command(
-      'click',
-      action === 'cancel'
-        ? `${mcpCard} [data-testid="request-user-input-ignore-button"]`
-        : mcpOption
-    )
+    if (restoredOption) {
+      await control.command('clickWhenEnabled', restoredOption, { visible: true })
+    } else {
+      await control.command(
+        'click',
+        action === 'cancel'
+          ? `${mcpCard} [data-testid="request-user-input-ignore-button"]`
+          : mcpOption
+      )
+    }
     await waitForEvidence(
       () => readMcpResult(action),
       'The real MCP server did not receive the form response'
@@ -152,6 +155,13 @@ async function settleMcp(control, action) {
       ? { action: 'cancel' }
       : { action: 'accept', content: { audience: 'owner' } }
   )
+}
+
+async function readActiveTaskId(control) {
+  const snapshot = JSON.parse(await control.command('getWorkbenchDebugSnapshot', 'body'))
+  const taskId = snapshot.workbench?.currentRuntimeTask?.taskId
+  assert.ok(taskId)
+  return taskId
 }
 
 async function verifyConcurrentCases(control, runtime) {
@@ -175,10 +185,13 @@ async function verifyConcurrentCases(control, runtime) {
         concurrentPrompt(action),
         CONCURRENT_SCENARIO
       )
+      let taskId
       if (ordinaryFirst) {
-        // The composer shows the newest pending card. Start the MCP form first
-        // for this case, then let the model publish the ordinary question.
+        // Resolve the active task before starting the timed form. The model has
+        // yielded its MCP cell and is waiting to publish the ordinary question.
         await control.awaitScenarioRequestCount(CONCURRENT_SCENARIO, index * 5 + 3)
+        taskId = await readActiveTaskId(control)
+        // The composer shows the newest pending card, so open the MCP form first.
         await writeFile(`${evidencePath}.concurrent_${action}.ready`, 'ready')
         await visible(control, mcpOption)
         releaseOrdinary()
@@ -188,9 +201,7 @@ async function verifyConcurrentCases(control, runtime) {
         await writeFile(`${evidencePath}.concurrent_${action}.ready`, 'ready')
         await visible(control, mcpOption)
       }
-      const snapshot = JSON.parse(await control.command('getWorkbenchDebugSnapshot', 'body'))
-      const taskId = snapshot.workbench?.currentRuntimeTask?.taskId
-      assert.ok(taskId)
+      taskId ??= await readActiveTaskId(control)
       // Read the restored state after reload so this step proves persistence
       // without spending the MCP form deadline on duplicate pre-reload checks.
       await reloadMainWindow(control, 'Reload failed while both native questions were pending')
@@ -241,7 +252,14 @@ async function verifyConcurrentCases(control, runtime) {
         )
       } else await settleMcp(control, action)
       await reloadMainWindow(control, 'Reload failed after settling only one concurrent request')
-      await assertRemaining(control, runtime, taskId, original, ordinaryFirst, status)
+      const restoredOption = await assertRemaining(
+        control,
+        runtime,
+        taskId,
+        original,
+        ordinaryFirst,
+        status
+      )
       if (!ordinaryFirst) {
         await captureVerificationScreenshot(
           control,
@@ -249,7 +267,7 @@ async function verifyConcurrentCases(control, runtime) {
         )
       }
 
-      if (ordinaryFirst) await settleMcp(control, action)
+      if (ordinaryFirst) await settleMcp(control, action, restoredOption)
       else await control.command('click', ordinaryOption)
       await writeFile(
         join(resultDir, `permission-concurrent-${action}-transcript.json`),
