@@ -1,3 +1,4 @@
+import { runtimeRequestParams } from '@/api/runtimeRequest'
 import type {
   RuntimeMessageSequenceRequest,
   RuntimeMessageSequenceResult,
@@ -1980,10 +1981,14 @@ function adaptRuntimeWorkListResponse(
 }
 
 export function createRuntimeWorkApiFromIpc(
-  request: LocalExecutorRequest,
+  requestExecutor: LocalExecutorRequest,
   getDefaultDeviceId: () => Promise<string>,
   options: RuntimeWorkIpcOptions = {}
 ) {
+  const request: LocalExecutorRequest = (method, ...args) => {
+    if (args[0]) args[0] = runtimeRequestParams(args[0])
+    return requestExecutor(method, ...args)
+  }
   const transportLabel = options.transportLabel ?? 'Local'
   const user = runtimeExecutionUser(options, transportLabel)
   const requireLocalCodexCatalog = options.syncConfiguredModelCatalog !== true
