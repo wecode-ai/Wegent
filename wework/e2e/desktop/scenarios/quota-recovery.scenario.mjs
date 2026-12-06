@@ -346,6 +346,11 @@ export function createDesktopScenario({ workspacePath, resultDir }) {
         await waitForExecutorRuntimeEvidence(control, executorLogPath)
       ).processIds.at(-1)
       const ownerExecutorPid = cloud.remoteExecutor.pid
+      const localApp = (await cloud.devices()).find(
+        device => device.device_type === 'app' && device.execution_target_id === teamRestart.deviceId
+      )
+      assert.ok(localApp?.device_id, 'The local Team target must have a registered App record')
+      assert.equal(localApp.status, 'online')
       assert.ok(previousExecutorPid && processIsAlive(previousExecutorPid))
       assert.ok(ownerExecutorPid && processIsAlive(ownerExecutorPid))
       let offlineCancellation
@@ -354,7 +359,13 @@ export function createDesktopScenario({ workspacePath, resultDir }) {
           controlRestart.afterStop()
           teamRestart.afterStop()
           assert.equal(processIsAlive(previousExecutorPid), false)
-          await cloud.waitForDeviceStatus(teamRestart.deviceId, 'offline', executorLogPath)
+          const offlineApp = await cloud.waitForDeviceStatus(
+            localApp.device_id,
+            'offline',
+            executorLogPath
+          )
+          assert.equal(offlineApp.id, localApp.id)
+          assert.equal(offlineApp.execution_target_id, teamRestart.deviceId)
           assert.equal(cloud.remoteExecutor.pid, ownerExecutorPid)
           assert.ok(processIsAlive(ownerExecutorPid))
           offlineCancellation = await teamRestart.cancelWhileOffline()
@@ -367,7 +378,13 @@ export function createDesktopScenario({ workspacePath, resultDir }) {
       ).processIds.at(-1)
       assert.ok(restartedExecutorPid && restartedExecutorPid !== previousExecutorPid)
       assert.ok(processIsAlive(restartedExecutorPid))
-      await cloud.waitForDeviceStatus(teamRestart.deviceId, 'online', executorLogPath)
+      const onlineApp = await cloud.waitForDeviceStatus(
+        localApp.device_id,
+        'online',
+        executorLogPath
+      )
+      assert.equal(onlineApp.id, localApp.id)
+      assert.equal(onlineApp.execution_target_id, teamRestart.deviceId)
       const confirmedCancellation = await teamRestart.verifyCancellation()
       assert.equal(confirmedCancellation.branch.taskId, offlineCancellation.taskId)
       assert.equal(confirmedCancellation.branch.root, offlineCancellation.root)
