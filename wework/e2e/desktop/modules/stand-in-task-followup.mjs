@@ -234,11 +234,13 @@ export function standInTaskFollowup({
         assert.equal(unchanged.threadId, resumed.threadId)
         assert.equal(unchanged.runtimeHandle.lastTurnId, resumed.runtimeHandle.lastTurnId)
         assert.equal(pausedExecutions, 0, 'The rejected continuation reached the model')
-        await waitForReply(pausedResult)
       } finally {
         const restored = await setPrimaryEnabled(await readSettings(), settings.primary.enabled)
         assert.equal(restored.primary.enabled, settings.primary.enabled)
       }
+      // In the local flow the paused target also owns the result conversation.
+      // Restore automatic input there before waiting for the rejected attempt's reply.
+      await waitForReply(pausedResult)
       return {
         deviceId: deviceId(),
         taskId,
