@@ -77,6 +77,7 @@ import {
   verifyActiveGoalIdleUnreadLifecycle,
   verifyBusyTurnGoalHandoff,
   verifyCloudGoalRestartRecoveryLifecycle,
+  verifyGoalRestartRecoveryLifecycle,
   verifyMissingGoalSnapshotReconciliation,
   verifyTaskSupervisorLifecycle,
 } from './goal-flows.mjs'
@@ -1222,6 +1223,27 @@ async function verifyCloudCheckpoint({
         control,
         executorProcessId: cloudEnvironment.remoteExecutor.pid,
         restartDesktopApp,
+      })
+      setPhase('cloud-goal-executor-restart')
+      await withCloudRuntimeRequest(cloudEnvironment, async request => {
+        const rpc = (method, params) => request(method, params, CLOUD_DEVICE_ID)
+        const { maxConcurrentTasks } = await rpc('runtime.settings.get', {})
+        assert.ok(
+          Number.isInteger(maxConcurrentTasks) && maxConcurrentTasks > 0,
+          'The cloud Executor did not report its concurrency limit'
+        )
+        await verifyGoalRestartRecoveryLifecycle({
+          control,
+          composerSelector,
+          newChatSelector,
+          verifyTaskOwner,
+          executorLogPath: remoteExecutorLogPath,
+          readExecutorProcessId: () => cloudEnvironment.remoteExecutor.pid,
+          readRuntimeWork: () => rpc('runtime.tasks.list', {}),
+          setMaxConcurrentTasks: limit => rpc('runtime.settings.update', { maxConcurrentTasks: limit }),
+          restartExecutor: () => cloudEnvironment.restartCloudExecutor({ shutdown: 'forced' }),
+          restoredConcurrencyLimit: maxConcurrentTasks,
+        })
       })
       setPhase('cloud-stopped-goal-resume-route')
       const story = createGoalResumeRouteStory()
