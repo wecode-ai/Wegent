@@ -16,6 +16,7 @@ export interface ConnectionEventSubscription {
   observed_events?: number
   last_collected_at?: number
   refresh_pending?: boolean
+  retry_pending?: boolean
   handled_events?: {
     topicId?: string
     version?: string
@@ -37,6 +38,7 @@ export interface ResourceState {
   topicId: string
   observedAt: string
   data: Record<string, unknown>
+  relatedChangeRequestErrorCode?: string
   errorCode?: string | null
 }
 

@@ -9,6 +9,8 @@ type Props = Omit<ComponentProps<typeof GoalStatusBar>, 'goal' | 'eventWaitState
   goalDraftActive?: boolean
   subscriptions?: unknown
   eventSubscriptionScope?: string
+  showLocalGitSettings?: boolean
+  onRefreshEventSubscription?: (key: string) => Promise<void>
   onCancelEventSubscription?: (key: string) => Promise<void>
   eventCancellationUnavailable?: boolean
   eventCancellationUnsupported?: boolean
@@ -22,6 +24,8 @@ export function ConversationEventContext({
   goalDraftActive,
   subscriptions,
   eventSubscriptionScope,
+  showLocalGitSettings,
+  onRefreshEventSubscription,
   onCancelEventSubscription,
   eventCancellationUnavailable,
   eventCancellationUnsupported,
@@ -44,6 +48,8 @@ export function ConversationEventContext({
         key={eventSubscriptionScope}
         subscriptions={subscriptions}
         interactionStatus={interactionStatus}
+        showLocalGitSettings={showLocalGitSettings}
+        onRefresh={onRefreshEventSubscription}
         onCancel={onCancelEventSubscription}
         unavailable={eventCancellationUnavailable}
         unsupported={eventCancellationUnsupported}
