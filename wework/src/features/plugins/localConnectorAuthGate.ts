@@ -116,6 +116,36 @@ function textHint(text: string): ConnectorAuthHint | null {
   return null
 }
 
+type MessageBlock = NonNullable<WorkbenchMessage['blocks']>[number]
+const stringBlockHints = new WeakMap<
+  MessageBlock,
+  {
+    toolOutput: string | null | undefined
+    text: string | undefined
+    hint: ConnectorAuthHint | null
+  }
+>()
+
+function blockAuthHint(block: MessageBlock): ConnectorAuthHint | null {
+  const output = 'toolOutput' in block ? block.toolOutput : undefined
+  const text = block.type === 'text' ? block.content : undefined
+  if (output == null && text === undefined) return null
+  // Structured outputs can be supplied by connectors as objects. Only reuse a
+  // result when both inspected inputs are immutable strings or absent.
+  if (output != null && typeof output !== 'string') {
+    return (
+      structuredHint(output) ??
+      (text === undefined ? null : (structuredHint(text) ?? textHint(text)))
+    )
+  }
+  const cached = stringBlockHints.get(block)
+  if (cached && cached.toolOutput === output && cached.text === text) return cached.hint
+  const hint =
+    structuredHint(output) ?? (text === undefined ? null : (structuredHint(text) ?? textHint(text)))
+  stringBlockHints.set(block, { toolOutput: output, text, hint })
+  return hint
+}
+
 export function latestConnectorAuthMessage(
   messages: WorkbenchMessage[]
 ): { message: WorkbenchMessage; hint: ConnectorAuthHint } | null {
@@ -124,11 +154,11 @@ export function latestConnectorAuthMessage(
 
   const error = message.error
   let hint = error ? (structuredHint(error) ?? textHint(error)) : null
-  for (const block of [...(message.blocks ?? [])].reverse()) {
-    if (hint) break
-    if ('toolOutput' in block) hint = structuredHint(block.toolOutput)
-    if (!hint && block.type === 'text')
-      hint = structuredHint(block.content) ?? textHint(block.content)
+  const blocks = message.blocks
+  if (blocks) {
+    for (let index = blocks.length - 1; index >= 0 && !hint; index--) {
+      hint = blockAuthHint(blocks[index])
+    }
   }
   hint ??= structuredHint(message.content) ?? textHint(message.content)
   return hint ? { message, hint } : null

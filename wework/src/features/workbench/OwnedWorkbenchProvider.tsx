@@ -48,7 +48,6 @@ import {
   resolveProjectWorkPreferenceScope,
 } from './projectWorkPreferences'
 import { findModelForSelection, modelSelectionFromRuntimeHandle } from './runtimeContextUsage'
-import { runtimeConversationKey } from './runtimeConversationCache'
 import { defaultNewChatModelSelection } from './runtimeModelSelection'
 import { RuntimeTaskLifecycleStore, useRuntimeTaskSummaryResolver } from './runtimeTaskLifecycle'
 import { useBlankPaneModelSelection } from './useBlankPaneModelSelection'
@@ -256,8 +255,12 @@ export function OwnedWorkbenchProvider({
       return listLocalApps
     },
   })
-  const { state, contextUsageByRuntimeTask, projectExecutionMode, projectWorktreeBranch } =
-    useSyncExternalStore(observation.subscribe, stateSource.getSnapshot, stateSource.getSnapshot)
+  const { state, currentContextUsage, projectExecutionMode, projectWorktreeBranch } =
+    useSyncExternalStore(
+      observation.subscribe,
+      stateSource.getRenderSnapshot,
+      stateSource.getRenderSnapshot
+    )
   const dispatch = stateSource.dispatch
   useDOMEvent('window', PLUGIN_TRIAL_QUEUED_EVENT, session.consumeQueuedPluginTrial, {
     enabled: consumePluginTrials,
@@ -276,10 +279,6 @@ export function OwnedWorkbenchProvider({
   const { localPluginApi, cloudPluginApi } = useWorkbenchPluginApis(cloudConnection)
 
   const isOptionsLocked = Boolean(state.currentRuntimeTask)
-
-  const currentContextUsage = state.currentRuntimeTask
-    ? contextUsageByRuntimeTask[runtimeConversationKey(state.currentRuntimeTask)]
-    : undefined
 
   const currentUser = state.user ?? user
   const activeProject = state.currentProject

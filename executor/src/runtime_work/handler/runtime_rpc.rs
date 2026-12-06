@@ -85,12 +85,18 @@ impl RuntimeWorkHandler for RuntimeWorkRpcHandler {
         Box::pin(self.personal_coordination_rpc(owner, method, payload))
     }
 
-    fn reconcile_bound_task_statuses<'a>(
+    fn bound_task_status_device_id(&self) -> Option<&str> {
+        Some(&self.device_id)
+    }
+
+    fn observe_bound_task_statuses<'a>(
         &'a self,
-    ) -> Pin<Box<dyn Future<Output = ()> + Send + 'a>> {
-        Box::pin(async move {
-            RuntimeWorkRpcHandler::reconcile_bound_task_statuses(self).await;
-        })
+        bound_ids: &'a HashSet<String>,
+    ) -> wegent_execution_contracts::ipc::BoxFuture<
+        'a,
+        Vec<wegent_execution_contracts::ipc::BoundTaskStatus>,
+    > {
+        Box::pin(self.collect_bound_task_statuses(bound_ids))
     }
 
     fn handle_runtime_rpc<'a>(
@@ -233,6 +239,16 @@ impl RuntimeWorkHandler for RuntimeWorkRpcHandler {
                 self.dispatch(&method, payload).await
             }
         })
+    }
+
+    fn handle_app_ipc_task_list(
+        &self,
+        payload: Value,
+    ) -> wegent_execution_contracts::ipc::BoxFuture<
+        '_,
+        Result<wegent_execution_contracts::ipc::AppIpcRuntimeResult, AppIpcError>,
+    > {
+        Box::pin(async move { self.list_tasks_for_app_ipc(&payload).await })
     }
 
     fn handle_codex_app_server_rpc<'a>(

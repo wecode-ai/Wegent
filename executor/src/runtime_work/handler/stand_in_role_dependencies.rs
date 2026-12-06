@@ -108,7 +108,10 @@ impl RuntimeWorkRpcHandler {
     }
 
     pub(super) async fn flush_stand_in_role_dependencies(&self) -> Result<(), AppIpcError> {
-        let store = LocalTaskStore::open(self.task_store_path.as_ref()).map_err(settings_error)?;
+        let store = self
+            .issue_store_pool
+            .open(&self.task_store_path)
+            .map_err(settings_error)?;
         for (id, request) in store
             .pending_stand_in_role_dependencies(&self.device_id)
             .map_err(settings_error)?

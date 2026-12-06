@@ -62,6 +62,17 @@ export function createConversationEventModel({
       }
       return [assistantMessage(`${marker}_DONE`)]
     }
+    if (phase === 'timeout') {
+      const userText = modelRequestTexts(body, 'user')
+      const allText = modelRequestTexts(body)
+      const markerText = marker + '_EVENT_RECEIVED'
+      console.info('[desktop-e2e] timeout wake model input', {
+        hasTimeout: userText.includes('"eventType":"connection.wait_timeout"'),
+        hasFreshEvent: allText.includes(markerText),
+        hasFreshUserEvent: userText.includes(markerText),
+        hasRenewal: requestContainsToolOutput(body, marker + '_renew'),
+      })
+    }
     if (
       phase === 'timeout' &&
       !modelRequestTexts(body, 'user').includes(`${marker}_EVENT_RECEIVED`) &&

@@ -1079,7 +1079,7 @@ function isStreamingConversationAction(
 ): boolean {
   if (action.type === 'assistant_chunk') return action.blocks?.every(isStreamingTextBlock) ?? true
   if (action.type === 'block_created') return isStreamingTextBlock(action.block)
-  if (action.type !== 'block_updated') return false
+  if (action.type !== 'block_updated' || action.snapshotBlock) return false
 
   const { toolOutputDelta, status, ...metadata } = action.updates
   if (

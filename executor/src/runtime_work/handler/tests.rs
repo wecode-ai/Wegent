@@ -310,7 +310,7 @@ fn deferred_worktree_preparation_can_be_cancelled_before_runtime_start() {
             .get("task-1"),
         Some(&PreparingTurn {
             owner_request: None,
-            quota_recheck_key: None,
+            quota_recheck: None,
             cancellation_requested: true
         })
     );

@@ -633,6 +633,7 @@ pub struct RuntimeWorkRpcHandler {
     archived_delete_tx: mpsc::UnboundedSender<RuntimeTaskLink>,
     automation_store: AutomationStore,
     task_store_path: Arc<PathBuf>,
+    task_list_encoder: Arc<crate::local::backend::runtime_rpc_encoding::TaskListEncoder>,
     issue_store_pool: Arc<crate::task_runtime::LocalTaskStorePool>,
     store: RuntimeWorkStore,
     worktrees: WorktreeManager,
@@ -694,7 +695,7 @@ struct ActiveLocalExecution {
 #[derive(Debug, PartialEq, Eq)]
 struct PreparingTurn {
     owner_request: Option<Value>,
-    quota_recheck_key: Option<String>,
+    quota_recheck: Option<Arc<quota_recovery::QuotaRecheckCancellation>>,
     cancellation_requested: bool,
 }
 
@@ -1227,6 +1228,7 @@ impl RuntimeWorkRpcHandler {
             archived_delete_tx,
             automation_store,
             task_store_path: Arc::new(LocalTaskStore::default_path()),
+            task_list_encoder: Arc::default(),
             issue_store_pool: Arc::default(),
             store,
             worktrees,

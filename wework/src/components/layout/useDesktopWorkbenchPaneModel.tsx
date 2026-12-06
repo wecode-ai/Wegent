@@ -19,9 +19,8 @@ import { useDOMEvent } from '@wegent/collaboration/dom-events'
 import { createDesktopPaneWorkspaceStateForPane } from './desktopPaneWorkspaceState'
 import { useQuestionDiscussionPanels } from '@/features/notifications/questionDiscussion'
 import { useMcpAppPanels } from '@/features/mcp-apps/workspacePanels'
-import { useCallback, useId, useMemo, useState, useSyncExternalStore } from 'react'
+import { useCallback, useMemo, useState, useSyncExternalStore } from 'react'
 import type { ProjectChatControls } from '@/components/chat/ChatInput'
-import { useRuntimeInteractions } from '@/features/notifications/RuntimeInteractionsContext'
 import { getPopoutComposerPlaceholder } from '@/features/workbench/popoutWorkspaceContext'
 import {
   findNativeLocalWorkbenchDevice,
@@ -44,7 +43,6 @@ import {
 import { useRightWorkspaceShortcuts } from './workspace-panels/useRightWorkspaceShortcuts'
 import { defaultLocalHarnessPreferences, type LocalHarnessId } from '@/lib/local-harness'
 import { WORKBENCH_NEW_CHAT_FOCUS_EVENT } from '@/lib/workbenchComposerFocus'
-import { requestUserInputPayloadKey } from '@/components/chat/requestUserInputMessages'
 import { pendingRequestUserInputPayload } from './requestUserInputOverlay'
 import { useDeadlineExpired } from '@wegent/collaboration/clock'
 import { type BottomPanelRenderContext } from './desktopWorkbenchPaneTypes'
@@ -127,10 +125,12 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
     runtimeWorkApi: paneContext.runtimeWorkApi,
   })
 
-  const initialBrowserWorkspaceState = createInitialBrowserWorkspaceState({
-    initialWorkspaceState: props.initialWorkspaceState,
-    defaultEmbeddedBrowserLabel: paneContext.defaultEmbeddedBrowserLabel,
-  })
+  const [initialBrowserWorkspaceState] = useState(() =>
+    createInitialBrowserWorkspaceState({
+      initialWorkspaceState: props.initialWorkspaceState,
+      defaultEmbeddedBrowserLabel: paneContext.defaultEmbeddedBrowserLabel,
+    })
+  )
   const browserTransferSourceLabels = useMemo(
     () =>
       Object.fromEntries(
@@ -173,15 +173,6 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
         openTab: panelActions.openRightPanelTab,
         closeTab: panelActions.closeRightPanelTab,
       }
-    },
-    get registerInteractionView() {
-      return registerInteractionView
-    },
-    get interactionViewOwner() {
-      return interactionViewOwner
-    },
-    get viewedInteractionId() {
-      return viewedInteraction?.id ?? null
     },
     get workspaceLaunchDeviceId() {
       return workspaceLaunchDeviceId
@@ -408,37 +399,15 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
   }, [panelSession.resources.activeBottomPanelContextRef])
 
   const paneMessages = paneContext.paneSession.messages
-  const pendingRequestUserInputCandidate = pendingRequestUserInputPayload(
-    paneMessages,
-    paneContext.paneSession.answeredRequestUserInputIds
+  const answeredRequestUserInputIds = paneContext.paneSession.answeredRequestUserInputIds
+  const pendingRequestUserInputCandidate = useMemo(
+    () => pendingRequestUserInputPayload(paneMessages, answeredRequestUserInputIds),
+    [paneMessages, answeredRequestUserInputIds]
   )
   const pendingRequestExpired = useDeadlineExpired(
     pendingRequestUserInputCandidate?.expiresAtUnixMs
   )
   const pendingRequestUserInput = pendingRequestExpired ? null : pendingRequestUserInputCandidate
-  const interactions = useRuntimeInteractions()
-  const interactionViewOwner = useId()
-  const registerInteractionView = interactions?.registerView
-  const pendingRequestUserInputKey = requestUserInputPayloadKey(pendingRequestUserInput)
-  const viewedInteraction = interactions?.pending
-    .filter(
-      item =>
-        pendingRequestUserInputKey !== null &&
-        item.task.address.deviceId === paneContext.currentRuntimeTask?.deviceId &&
-        item.task.address.taskId === paneContext.currentRuntimeTask?.taskId &&
-        (requestUserInputPayloadKey(item.payload) === pendingRequestUserInputKey ||
-          (pendingRequestUserInput &&
-            !pendingRequestUserInput.interactionScope &&
-            (item.payload.requestId ??
-              item.payload.request_id ??
-              item.payload.itemId ??
-              item.payload.item_id) ===
-              (pendingRequestUserInput.requestId ??
-                pendingRequestUserInput.request_id ??
-                pendingRequestUserInput.itemId ??
-                pendingRequestUserInput.item_id)))
-    )
-    .at(-1)
   const selectedAssistantPlanContent = findSelectedAssistantPlanContent(
     paneMessages,
     panelSnapshot.selectedAssistantPlan
@@ -888,6 +857,7 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
 
   return {
     ...panelSession.resources,
+    observeInteractionView: panelSession.observeInteractionView,
     activeDeviceUnavailable,
     eventCancellationUnsupported,
     cancelCurrentEventSubscription,

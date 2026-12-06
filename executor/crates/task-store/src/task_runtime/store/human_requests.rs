@@ -26,8 +26,9 @@ impl LocalTaskStore {
         {
             return Ok(false);
         }
-        let connection =
+        let mut connection =
             Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        super::sqlite_request_profile::attach_profile(&mut connection);
         pending_issue_human_requests_on(&connection, users)
     }
 

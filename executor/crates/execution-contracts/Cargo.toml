@@ -9,5 +9,5 @@ description = "Execution engine ports, outcomes, IPC contracts, and response eve
 [dependencies]
 tokio = { version = "1.48", features = ["sync"] }
 serde = { version = "1", features = ["derive"] }
-serde_json = { version = "1", features = ["preserve_order"] }
+serde_json = { version = "1", features = ["preserve_order", "raw_value"] }
 wegent-protocol = { path = "../../../shared/rust/protocol" }

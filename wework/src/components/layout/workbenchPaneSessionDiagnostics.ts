@@ -7,6 +7,7 @@ import {
   summarizeRuntimePaneMemory,
   unregisterRuntimePaneDebugSnapshotProvider,
 } from '@/lib/debugPanel'
+import { findActiveAssistantMessage } from '@/features/workbench/runtimePaneStatus'
 import type { PaneSessionFrame } from './workbenchPaneSessionFrame'
 
 function lifecycleTransitionKey(frame: PaneSessionFrame): string {
@@ -26,17 +27,23 @@ function lifecycleTransitionKey(frame: PaneSessionFrame): string {
 export function createPaneSessionDiagnostics() {
   let latest: PaneSessionFrame | undefined
   let lastTransitionKey = ''
+  let messages: PaneSessionFrame['messages'] | undefined
 
   const provideSnapshot = (): RuntimePaneDebugSnapshotInput | null => {
     const frame = latest
-    if (!frame || !frame.debugSnapshotEnabled) return null
+    if (!frame || !frame.debugSnapshotEnabled || !messages) return null
     return {
       currentRuntimeTask: frame.currentRuntimeTask,
-      status: frame.paneStatus,
-      messageSummary: summarizeMessages(frame.messages),
-      messageStyleComparison: compareMessageStyles(frame.messages),
+      status: {
+        ...frame.paneStatus,
+        activeAssistantMessage: frame.paneStatus.isAssistantStreaming
+          ? (findActiveAssistantMessage(messages) ?? null)
+          : null,
+      },
+      messageSummary: summarizeMessages(messages),
+      messageStyleComparison: compareMessageStyles(messages),
       memory: summarizeRuntimePaneMemory({
-        messages: frame.messages,
+        messages,
         currentRuntimeTask: frame.currentRuntimeTask,
         loadedRanges: frame.loadedTranscriptRanges,
       }),
@@ -61,13 +68,19 @@ export function createPaneSessionDiagnostics() {
   const clear = () => {
     unregisterRuntimePaneDebugSnapshotProvider(provideSnapshot)
     latest = undefined
+    messages = undefined
     lastTransitionKey = ''
   }
 
   return {
+    updateMessages(next: PaneSessionFrame['messages']) {
+      messages = next
+      if (latest?.debugSnapshotEnabled) registerRuntimePaneDebugSnapshotProvider(provideSnapshot)
+    },
     observe(frame: PaneSessionFrame) {
       if (!frame.debugSnapshotEnabled) return clear()
       latest = frame
+      messages = frame.messages
       registerRuntimePaneDebugSnapshotProvider(provideSnapshot)
       const transitionKey = lifecycleTransitionKey(frame)
       if (transitionKey !== lastTransitionKey) {

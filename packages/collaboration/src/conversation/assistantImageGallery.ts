@@ -46,16 +46,10 @@ function imageIdentity(image: GeneratedImageArtifact): string | null {
   }
 }
 
-/** Project owned local images once while preserving all other Markdown verbatim. */
-export function projectAssistantImageGallery({
-  blocks,
-  contents,
-  fallbackAlt,
-  resolveImageArtifact,
-}: ProjectAssistantImageGalleryOptions): {
-  images: GeneratedImageArtifact[]
-  contentBySource: Map<string, string>
-} {
+export function prepareToolImageGallery(
+  blocks: ProjectAssistantImageGalleryOptions['blocks'],
+  fallbackAlt: string
+) {
   const images: GeneratedImageArtifact[] = []
   const identities = new Set<string>()
   for (const image of getGeneratedImages(blocks, fallbackAlt)) {
@@ -70,6 +64,31 @@ export function projectAssistantImageGallery({
     if (known) continue
     images.push(image)
   }
+  return { images, identities }
+}
+
+/** Project owned local images once while preserving all other Markdown verbatim. */
+export function projectAssistantImageGallery({
+  blocks,
+  fallbackAlt,
+  ...markdown
+}: ProjectAssistantImageGalleryOptions) {
+  return projectAssistantMarkdownImages(prepareToolImageGallery(blocks, fallbackAlt), markdown)
+}
+
+export function projectAssistantMarkdownImages(
+  toolGallery: ReturnType<typeof prepareToolImageGallery>,
+  { contents, resolveImageArtifact }: Pick<
+    ProjectAssistantImageGalleryOptions,
+    'contents' | 'resolveImageArtifact'
+  >
+): {
+  images: GeneratedImageArtifact[]
+  contentBySource: Map<string, string>
+} {
+  const mayResolveImages = Boolean(resolveImageArtifact && contents.length)
+  const images = mayResolveImages ? [...toolGallery.images] : toolGallery.images
+  const identities = mayResolveImages ? new Set(toolGallery.identities) : toolGallery.identities
   const contentBySource = new Map<string, string>()
   for (const content of contents) {
     if (contentBySource.has(content)) continue
