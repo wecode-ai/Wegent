@@ -32,7 +32,7 @@ When a red error notice appears above the task composer, select **Dismiss notice
 
 ### Send messages in order
 
-In a new or existing personal Codex or Claude Code conversation, select the **Send in order** list icon in the composer toolbar. If the composer already has a draft, it becomes the first message. Enter the text, choose Normal, Plan or Goal for each message, and attach files separately. Use the up and down arrows to adjust the order.
+In a new or existing personal Codex or Claude Code conversation, select the **Send in order** list icon in the composer toolbar. If the entire draft is an ordered or unordered list, each nonempty top-level item fills one message in list order and nested lists stay with their parent item. Other drafts fill the first message. Edit each message, choose Normal, Plan or Goal, and attach files separately. Use the up and down arrows to adjust the order.
 
 Choose **Send message group**. Pending messages share one queue above the composer. Individual messages you queue while the conversation is busy join the end of that queue. A message leaves the pending list once the executor confirms its turn has started. A Normal or Plan message releases the next item after its turn succeeds. A Goal can span several turns. The next item waits until the Goal is complete and its last turn has settled. After a failure or cancellation, the queue shows the failed item and holds the following messages. Retry the current message, or remove it and resume manually.
 
