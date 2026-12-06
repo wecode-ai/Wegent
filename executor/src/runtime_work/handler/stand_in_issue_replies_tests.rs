@@ -151,7 +151,7 @@ async fn remote_issue_admission_rechecks_policy_after_reading_account_permission
         super::runtime_owner::connection_owner_key(&connection),
         Some(7),
     ));
-    *handler.backend_connection.lock().unwrap() = Some(connection);
+    *handler.backend_connection.lock().unwrap() = Some(connection.clone());
     let actor = handler.local_task_link("issue-chat").unwrap();
     let branch =
         super::stand_in_role_delegation::delegation_metadata(&actor, "@owner", "@primary").unwrap();
@@ -204,7 +204,52 @@ async fn remote_issue_admission_rechecks_policy_after_reading_account_permission
     );
     let error = handler.verify_remote_role_task(&request).await.unwrap_err();
     assert_eq!(error.code, "issue_channel_cross_device_disabled");
+    request["resolveTaskPermissions"] = json!(false);
+    request["requireIssueCrossDevice"] = json!(false);
+    let proof = handler.verify_remote_role_task(&request).await.unwrap();
+    assert_eq!(proof["verified"], true);
+    assert_eq!(proof["roleGrantAuthorized"], true);
+    request
+        .as_object_mut()
+        .unwrap()
+        .remove("requireIssueCrossDevice");
     server.abort();
+
+    // The source can now deny a new launch, while the destination still owns
+    // an admitted attempt whose first acknowledgement never reached the source.
+    let mut target = RuntimeWorkRpcHandler::new("other", "unused");
+    target.store = RuntimeWorkStore::new(root.path().join("target-runtime.json"));
+    target.task_store_path = Arc::new(root.path().join("target-tasks.sqlite"));
+    *target.verified_connection_owner.lock().unwrap() = Some((
+        super::runtime_owner::connection_owner_key(&connection),
+        Some(7),
+    ));
+    *target.backend_connection.lock().unwrap() = Some(connection);
+    target.upsert_local_task(RuntimeTaskLink {
+        local_task_id: id.clone(),
+        status: "done".into(),
+        runtime_handle: json!({
+            "origin":{"type":"stand_in_task","userId":7,"deviceId":"other",
+                "standInId":"@primary","sourceTaskId":"issue-chat","sourceDeviceId":"mac",
+                "roleDelegation":branch},
+            "executionRequest":{"user_id":7}
+        }),
+        ..Default::default()
+    });
+    let target_store = LocalTaskStore::open(target.task_store_path.as_ref()).unwrap();
+    target_store
+        .reserve_verified_stand_in_role_request(&id, 7, branch_root, &intent, 16, 0)
+        .unwrap();
+    let receipt = target.accept_remote_role_task(&request).await.unwrap();
+    assert_eq!(
+        receipt,
+        json!({"accepted":true,"taskId":id,"deviceId":"other","status":"done",
+            "attempt":0,"alreadyExists":true})
+    );
+    assert_eq!(
+        target_store.stand_in_role_request(&id, 7).unwrap().unwrap()["taskAddress"],
+        json!({"deviceId":"other","taskId":id})
+    );
 }
 
 #[tokio::test]

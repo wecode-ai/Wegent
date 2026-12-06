@@ -202,8 +202,8 @@ impl RuntimeWorkRpcHandler {
         let source_route = intent["sourceRoute"].as_str().ok_or_else(denied)?;
         let role_id = required(intent, "roleId")?;
         let primary_task = role_id == "@primary";
-        let needs_new_grant =
-            intent["followupRequestId"].is_null() && self.local_task_link(id).is_none();
+        let task_exists = self.store.read_task(id, |_| ()).is_some();
+        let needs_new_grant = intent["followupRequestId"].is_null() && !task_exists;
         let connection = if has_bound_role_grant(intent) {
             self.verify_role_grant_connection(&connection, user).await?
         } else {
@@ -212,6 +212,48 @@ impl RuntimeWorkRpcHandler {
             }
             connection
         };
+        let gate = self.task_send_gate(&format!("stand-in-processing:{user}"));
+        if intent.get(ISSUE_GRANT).is_some() && task_exists {
+            let _guard = gate.lock().await;
+            if self.backend_connection_snapshot()?.as_ref() != Some(&connection)
+                || intent["backendUrl"] != connection.backend_url
+            {
+                return Err(denied());
+            }
+            let store =
+                LocalTaskStore::open(self.task_store_path.as_ref()).map_err(settings_error)?;
+            let mut effective_intent = intent.clone();
+            effective_intent
+                .as_object_mut()
+                .ok_or_else(denied)?
+                .remove("requestBrief");
+            // Only acknowledge the exact already-committed attempt locally. If
+            // the relay lost its response, no new source grant or command is needed.
+            if let Some(link) = self
+                .store
+                .read_task(id, RuntimeTaskLink::list_summary)
+                .filter(|link| {
+                    remote_role_intent_matches_link(link, intent)
+                        && self.role_attempt_is_admitted(link, user, attempt)
+                })
+            {
+                if store
+                    .matching_stand_in_role_request(id, user, &effective_intent, Some(false))
+                    .map_err(settings_error)?
+                    .is_some_and(|row| {
+                        row["root"] == root
+                            && row["attempt"].as_u64().unwrap_or(0) == attempt
+                            && row["cancelGroup"] != true
+                    })
+                {
+                    store
+                        .record_stand_in_role_task_address(id, user, attempt, target)
+                        .map_err(settings_error)?;
+                    return Ok(json!({"accepted":true,"taskId":id,"deviceId":target,
+                        "status":link.status,"attempt":attempt,"alreadyExists":true}));
+                }
+            }
+        }
         let grant = if needs_new_grant && !primary_task {
             self.verified_account_role_permissions_on(&connection, role_id)
                 .await
@@ -232,7 +274,6 @@ impl RuntimeWorkRpcHandler {
         if verified["verified"] != true {
             return Err(denied());
         }
-        let gate = self.task_send_gate(&format!("stand-in-processing:{user}"));
         let mut guard = Some(gate.lock().await);
         if self.backend_connection_snapshot()?.as_ref() != Some(&connection) {
             return Err(denied());
@@ -428,11 +469,24 @@ impl RuntimeWorkRpcHandler {
             return Ok(json!({"verified":false}));
         }
         let issue_delegation = supports_issue_role_delegation(&actor.runtime_handle["origin"]);
-        let require_cross_device = payload["requireIssueCrossDevice"] == true;
+        let target = intent["targetDevice"].as_str();
+        let require_cross_device =
+            payload["requireIssueCrossDevice"]
+                .as_bool()
+                .unwrap_or_else(|| {
+                    target.is_some_and(|device| !self.stand_in_device_runs_here(device))
+                });
         if issue_delegation {
-            let target = intent["targetDevice"].as_str();
+            // Descendants verify the provenance of a historical route. For
+            // same-device work, that ancestor route is not a new dispatch.
             let (_, allowed) = self
-                .validate_issue_task_source(&store, &actor, &settings, user, target)
+                .validate_issue_task_source(
+                    &store,
+                    &actor,
+                    &settings,
+                    user,
+                    target.filter(|_| require_cross_device),
+                )
                 .await
                 .map_err(|error| log_denial("issue_context", error))?;
             if require_cross_device && !allowed {
@@ -452,14 +506,6 @@ impl RuntimeWorkRpcHandler {
             let mut result = json!({"verified":true,"roleDirectory":[],"retrying":role_request_is_retry(&request),
                 "roleGrantAuthorized":self.role_grant_is_authorized(&actor, intent)});
             let resolve_permissions = !continuing && payload["resolveTaskPermissions"] == true;
-            if resolve_permissions {
-                result["taskPermissions"] = json!(
-                    self.inherited_task_permissions(&actor, Some(&connection))
-                        .await?
-                        .permissions
-                );
-            }
-            // A descendant must revalidate its Issue chain after resolving the account grant.
             Box::pin(self.revalidate_issue_grant_within(
                 &actor,
                 intent,
@@ -467,6 +513,14 @@ impl RuntimeWorkRpcHandler {
                 require_cross_device,
             ))
             .await?;
+            // Make the account grant the last external read before signing.
+            if resolve_permissions {
+                result["taskPermissions"] = json!(
+                    self.inherited_task_permissions(&actor, Some(&connection))
+                        .await?
+                        .permissions
+                );
+            }
             let issue_identity = supports_issue_role_delegation(origin).then(|| {
                 super::super::stand_in_task_permissions::issue_conversation_identity(origin)
             });

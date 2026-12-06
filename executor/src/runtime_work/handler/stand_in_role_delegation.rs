@@ -521,7 +521,12 @@ impl RuntimeWorkRpcHandler {
         // Build the recursive relay future only for callers with an Issue grant.
         let verification = intent.get(ISSUE_GRANT).map(|_| {
             super::dispatch::boxed_rpc(|| {
-                self.revalidate_issue_grant_within(actor, intent, role_issue_budget(None), false)
+                self.revalidate_issue_grant_within(
+                    actor,
+                    intent,
+                    role_issue_budget(None),
+                    intent["sourceRoute"].is_string(),
+                )
             })
         });
         async move {
@@ -628,7 +633,7 @@ impl RuntimeWorkRpcHandler {
         actor: &RuntimeTaskLink,
         intent: &Value,
         budget: ReadBudget,
-        descendant_cross_device: bool,
+        require_cross_device: bool,
     ) -> Result<(), AppIpcError> {
         let Some(grant) = intent.get(ISSUE_GRANT) else {
             return Ok(());
@@ -643,7 +648,6 @@ impl RuntimeWorkRpcHandler {
             }
             return Ok(());
         }
-        let require_cross_device = descendant_cross_device || intent["sourceRoute"].is_string();
         let store = LocalTaskStore::open(self.task_store_path.as_ref())
             .map_err(super::stand_in::settings_error)?;
         let (_, row) = self
@@ -1102,14 +1106,6 @@ impl RuntimeWorkRpcHandler {
         }
         let role_id = super::stand_in_tasks::required(args, "roleId")?;
         let role = roles.into_iter().find(|role| role["id"] == role_id);
-        if !cross_device
-            && role
-                .as_ref()
-                .and_then(|role| role["executionDeviceId"].as_str())
-                .is_some_and(|device| !self.stand_in_device_runs_here(device))
-        {
-            return Err(issue_channel_denied());
-        }
         if !settings["lifecycle"]["status"].is_null()
             || (actor_role != "@primary"
                 && !settings["roles"].as_array().is_some_and(|roles| {
@@ -1155,29 +1151,6 @@ impl RuntimeWorkRpcHandler {
                     || saved_intent["roleDelegation"] != intent["roleDelegation"]
                 {
                     return Err(denied());
-                }
-                if !cross_device
-                    && saved_intent["targetDevice"]
-                        .as_str()
-                        .is_some_and(|device| !self.stand_in_device_runs_here(device))
-                {
-                    return Err(issue_channel_denied());
-                }
-                if let Some(grant) = inherited_issue {
-                    super::dispatch::boxed_rpc(|| {
-                        self.authorize_inherited_issue_role_target(
-                            &actor,
-                            grant,
-                            RoleAttemptAdmission {
-                                store: &store,
-                                intent: saved_intent,
-                                settings_version: &settings["version"],
-                                processing: &gate,
-                                guard: &mut guard,
-                            },
-                        )
-                    })
-                    .await?;
                 }
                 for key in ["targetDevice", "sourceRoute", "backendUrl"] {
                     intent[key] = saved_intent[key].clone();
@@ -1245,14 +1218,21 @@ impl RuntimeWorkRpcHandler {
             intent[ISSUE_GRANT] = grant.clone();
         }
         let target = role["executionDeviceId"].as_str().ok_or_else(denied)?;
-        if let Some(grant) = inherited_issue.filter(|_| previous.is_none()) {
+        // Replays returned above do not start work. A pending reservation
+        // keeps its original target while a new request uses the current role.
+        let dispatch_intent = previous.as_ref().map_or(&intent, |row| &row["intent"]);
+        let dispatch_device = required(dispatch_intent, "targetDevice")?;
+        if !cross_device && !self.stand_in_device_runs_here(dispatch_device) {
+            return Err(issue_channel_denied());
+        }
+        if let Some(grant) = inherited_issue {
             super::dispatch::boxed_rpc(|| {
                 self.authorize_inherited_issue_role_target(
                     &actor,
                     grant,
                     RoleAttemptAdmission {
                         store: &store,
-                        intent: &intent,
+                        intent: dispatch_intent,
                         settings_version: &settings["version"],
                         processing: &gate,
                         guard: &mut guard,

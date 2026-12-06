@@ -11,6 +11,10 @@ import {
 import { CLOUD_DEVICE_ID } from './shared.mjs'
 import { sendStandInNotificationFollowUp } from './stand-in-flows.mjs'
 import { standInTaskFollowup } from './stand-in-task-followup.mjs'
+import {
+  currentRuntimeTaskFromDebugSnapshot,
+  waitForWorkbenchDebugState,
+} from './workspace-flows.mjs'
 
 const ISSUE_POLICY_REQUEST = 'ISSUE_CLOUD_POLICY：请在刚才发现的云设备上创建一个新任务。'
 const ISSUE_POLICY_DENIED = '事项渠道已禁用跨设备任务。'
@@ -64,6 +68,7 @@ export function createStandInIssueCloudFollowup() {
         control,
         cloudRpc,
         localRpc,
+        uiTimeoutMs,
         modelResponseTimeoutMs,
         request,
         resultDir,
@@ -73,6 +78,8 @@ export function createStandInIssueCloudFollowup() {
       const readTask = async () => (await localRpc('runtime.tasks.get', { taskId })).task
       const original = await readTask()
       assert.ok(original.threadId, 'The assigned Issue must already have a native thread')
+      const { standInId: roleId, deviceId: runtimeDeviceId } = original.runtimeHandle.origin
+      assert.ok(runtimeDeviceId, 'The Issue origin must identify the Runtime device')
       const targetDefaults = await request('/v1/personal-assistant?roleId=%40primary')
       const permissions = {
         permissionMode:
@@ -87,10 +94,20 @@ export function createStandInIssueCloudFollowup() {
       })
       assert.deepEqual(saved.taskPermissions, permissions)
       const commentPath = `/v1/cloud-projects/${projectId}/loop-items/${issueId}/activity-comments`
-      const openIssueTask = () =>
-        control.command('openWeworkScheme', 'body', {
+      const openIssueTask = async () => {
+        await control.command('openWeworkScheme', 'body', {
           value: `wework://tasks/${encodeURIComponent(deviceId)}/${encodeURIComponent(taskId)}`,
         })
+        await waitForWorkbenchDebugState(
+          control,
+          snapshot => {
+            const current = currentRuntimeTaskFromDebugSnapshot(snapshot)
+            return current?.taskId === taskId && current.deviceId === runtimeDeviceId
+          },
+          'The Issue link did not select its bound Runtime task',
+          uiTimeoutMs
+        )
+      }
       await openIssueTask()
       const approvals = new Map()
       const approvalKey = item => JSON.stringify([item.interactionScope, item.requestId])
@@ -147,7 +164,6 @@ export function createStandInIssueCloudFollowup() {
           .map(branch => branch.taskId)
           .sort()
       const previousBranches = await readBranches()
-      const roleId = original.runtimeHandle.origin.standInId
       const primary = roleId === '@primary'
       const readRole = async () => {
         const settings = await localRpc('runtime.stand_in.personal.get', { userId })
@@ -156,7 +172,7 @@ export function createStandInIssueCloudFollowup() {
       const saveCrossDevicePolicy = async enabled => {
         await control.command('navigate', 'body', {
           value: `/stand-in?${new URLSearchParams({
-            deviceId,
+            deviceId: runtimeDeviceId,
             profileId: roleId,
             settingsRequest: crypto.randomUUID(),
           })}`,

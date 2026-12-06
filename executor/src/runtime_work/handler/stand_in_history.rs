@@ -89,10 +89,15 @@ fn source_scope(source: &Value) -> Value {
     scope
 }
 
+enum ReadTaskScope {
+    Listed(HashSet<String>),
+    DelegationBranch { root: Value },
+}
+
 pub(super) struct ReadScope {
     source: Option<Value>,
     role: Value,
-    coordinator_tasks: Option<HashSet<String>>,
+    tasks: Option<ReadTaskScope>,
     can_orchestrate: bool,
     window: Option<(i64, i64)>,
 }
@@ -252,7 +257,7 @@ impl RuntimeWorkRpcHandler {
             return Ok(ReadScope {
                 source: None,
                 role: role.clone(),
-                coordinator_tasks: Some(tasks),
+                tasks: Some(ReadTaskScope::Listed(tasks)),
                 can_orchestrate: false,
                 window: None,
             });
@@ -270,12 +275,12 @@ impl RuntimeWorkRpcHandler {
             return Ok(ReadScope {
                 source: None,
                 role: role.clone(),
-                coordinator_tasks: Some(
+                tasks: Some(ReadTaskScope::Listed(
                     ids.iter()
                         .filter_map(Value::as_str)
                         .map(str::to_owned)
                         .collect(),
-                ),
+                )),
                 can_orchestrate: false,
                 window: None,
             });
@@ -300,7 +305,7 @@ impl RuntimeWorkRpcHandler {
             return Ok(ReadScope {
                 source: None,
                 role: role.clone(),
-                coordinator_tasks: None,
+                tasks: None,
                 can_orchestrate: false,
                 window: Some((
                     if identity.memory_review {
@@ -312,7 +317,7 @@ impl RuntimeWorkRpcHandler {
                 )),
             });
         }
-        let mut coordinator_tasks = None;
+        let mut tasks = None;
         if coordinator {
             let state = store
                 .stand_in_processing_state(identity.user)
@@ -323,14 +328,14 @@ impl RuntimeWorkRpcHandler {
             {
                 return Err(denied());
             }
-            coordinator_tasks = Some(
+            tasks = Some(ReadTaskScope::Listed(
                 state["snapshot"]["works"]
                     .as_array()
                     .into_iter()
                     .flatten()
                     .filter_map(|work| work["taskId"].as_str().map(str::to_owned))
                     .collect(),
-            );
+            ));
         } else if identity.readonly_worker {
             let delegation = &actor.runtime_handle["executionRequest"]["standInDelegation"];
             if !delegation.is_null()
@@ -357,26 +362,12 @@ impl RuntimeWorkRpcHandler {
                         )
                     });
                 if !admitted {
-                    let mut tasks = HashSet::from([identity.task_id.clone()]);
-                    tasks.extend(
-                        self.local_task_links(false)
-                            .into_iter()
-                            .filter(|link| {
-                                let child = &link.runtime_handle["origin"];
-                                super::stand_in_role_delegation::owned_role_task(
-                                    link,
-                                    identity.user,
-                                    &self.device_id,
-                                ) && child["sourceTaskId"] == identity.task_id
-                                    && child["roleDelegation"]["root"]
-                                        == origin["roleDelegation"]["root"]
-                            })
-                            .map(|link| link.local_task_id),
-                    );
                     return Ok(ReadScope {
                         source: None,
                         role: role.clone(),
-                        coordinator_tasks: Some(tasks),
+                        tasks: Some(ReadTaskScope::DelegationBranch {
+                            root: origin["roleDelegation"]["root"].clone(),
+                        }),
                         can_orchestrate: false,
                         window: None,
                     });
@@ -391,7 +382,9 @@ impl RuntimeWorkRpcHandler {
                 return Ok(ReadScope {
                     source: None,
                     role: role.clone(),
-                    coordinator_tasks: Some(HashSet::from([identity.task_id.clone()])),
+                    tasks: Some(ReadTaskScope::Listed(HashSet::from([identity
+                        .task_id
+                        .clone()]))),
                     can_orchestrate: false,
                     window: None,
                 });
@@ -439,7 +432,7 @@ impl RuntimeWorkRpcHandler {
         Ok(ReadScope {
             source,
             role: role.clone(),
-            coordinator_tasks,
+            tasks,
             window: None,
             can_orchestrate: !identity.readonly_worker
                 && identity.work.is_none()
@@ -552,17 +545,30 @@ impl RuntimeWorkRpcHandler {
         {
             return false;
         }
-        if scope.coordinator_tasks.as_ref().is_some_and(|tasks| {
-            link.runtime_handle["origin"]["type"] == "stand_in_identity"
-                || !tasks.contains(&link.local_task_id)
-        }) {
-            return false;
+        let origin = &link.runtime_handle["origin"];
+        if let Some(tasks) = &scope.tasks {
+            let in_scope = match tasks {
+                ReadTaskScope::Listed(ids) => ids.contains(&link.local_task_id),
+                ReadTaskScope::DelegationBranch { root } => {
+                    link.local_task_id == identity.task_id
+                        || (link.status != "archived"
+                            && origin["sourceTaskId"] == identity.task_id
+                            && origin["roleDelegation"]["root"] == *root
+                            && super::stand_in_role_delegation::owned_role_task(
+                                link,
+                                identity.user,
+                                &self.device_id,
+                            ))
+                }
+            };
+            if origin["type"] == "stand_in_identity" || !in_scope {
+                return false;
+            }
         }
         if identity.memory_review && !self.memory_review_source_visible(link, identity.user, store)
         {
             return false;
         }
-        let origin = &link.runtime_handle["origin"];
         if matches!(
             origin["type"].as_str(),
             Some("connection_work" | "dingtalk_work")
@@ -1176,6 +1182,34 @@ mod tests {
                 "{task}"
             );
             assert!(items.iter().all(|row| row["canContinue"] == false));
+        }
+
+        // The unadmitted worker retains its own history and that of live,
+        // owned direct children of its exact delegation branch.
+        let valid = link(
+            "direct-child",
+            0,
+            json!({"type":"stand_in_task","userId":0,"deviceId":"mac","standInId":"@primary",
+                "sourceTaskId":identity.task_id,"roleDelegation":{"root":identity.task_id}}),
+        );
+        let mut archived = valid.clone();
+        archived.local_task_id = "archived-child".into();
+        archived.status = "archived".into();
+        let mut wrong_branch = valid.clone();
+        wrong_branch.local_task_id = "wrong-branch".into();
+        wrong_branch.runtime_handle["origin"]["roleDelegation"]["root"] = json!("other");
+        let mut remote = valid.clone();
+        remote.local_task_id = "remote-child".into();
+        remote.runtime_handle["origin"]["deviceId"] = json!("remote");
+        for child in [&valid, &archived, &wrong_branch, &remote] {
+            handler.upsert_local_task(child.clone());
+        }
+        let scope = handler.conversation_scope(&identity, &store).unwrap();
+        let worker = handler.local_task_link(&identity.task_id).unwrap();
+        assert!(handler.conversation_visible(&worker, &identity, &scope, &store));
+        assert!(handler.conversation_visible(&valid, &identity, &scope, &store));
+        for outside_scope in [&archived, &wrong_branch, &remote] {
+            assert!(!handler.conversation_visible(outside_scope, &identity, &scope, &store));
         }
     }
 

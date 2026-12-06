@@ -861,6 +861,7 @@ export function createDesktopScenario({
             control,
             cloudRpc,
             localRpc,
+            uiTimeoutMs,
             modelResponseTimeoutMs,
             request,
             resultDir,
