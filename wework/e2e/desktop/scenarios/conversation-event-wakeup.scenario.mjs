@@ -39,6 +39,7 @@ import {
 } from '../modules/response-protocol.mjs'
 
 const MARKER = 'WEWORK_CONVERSATION_EVENT'
+const QUEUED_AFTER_SUBSCRIPTION = `${MARKER}_QUEUED_AFTER_SUBSCRIPTION`
 const CONTROL_MCP_IDLE_TTL_MS = 1000
 
 function latestWaitingSubscriptions(body) {
@@ -281,6 +282,21 @@ export function createDesktopScenario(options, { controlContextOnly = false } = 
       'The subscription must suspend the original Goal',
       uiTimeoutMs
     )
+    const getSequence = () => rpc(control, 'runtime.tasks.sequence.get', { taskId })
+    const queued = await rpc(control, 'runtime.tasks.sequence.append', {
+      taskId,
+      batch: {
+        id: `${taskId}-after-subscription`,
+        steps: [{ id: `${taskId}-next`, mode: 'normal', content: QUEUED_AFTER_SUBSCRIPTION }],
+      },
+    })
+    assert.equal(queued.accepted, true)
+    const pending = await getSequence()
+    assert.deepEqual(
+      pending.steps.map(step => step.id),
+      [`${taskId}-next`]
+    )
+    assert.equal(pending.started, false, 'The blocked Goal must hold the queue')
     events.push(event('resumed-goal-event', `${marker}_EVENT_RECEIVED`))
     await saveEvents()
     await waitForValue(
@@ -293,15 +309,21 @@ export function createDesktopScenario(options, { controlContextOnly = false } = 
           const { error, result } = journal.operations[wait.operation_id]
           assert.fail(`The event continuation was rejected: ${JSON.stringify(error ?? result)}`)
         }
-        const { goal } = await getGoal()
-        return { wait, goal }
+        const { task } = await getTask()
+        return { wait, goalStatus: task.goalStatus }
       },
-      ({ wait, goal }) => {
+      ({ wait, goalStatus }) => {
         assert.ok(!wait?.error_code, `Event delivery failed: ${JSON.stringify(wait)}`)
-        return completed.has(phase) && goal?.status === 'complete'
+        return completed.has(phase) && goalStatus === 'complete'
       },
       'The event must wake and complete the original Goal',
       30000
+    )
+    await waitForValue(
+      getSequence,
+      snapshot => completed.has(QUEUED_AFTER_SUBSCRIPTION) && snapshot.steps.length === 0,
+      'The queued message must run and leave the queue after the subscription resumes its Goal',
+      modelResponseTimeoutMs
     )
     assert.equal((await getTask()).task.threadId, initial.task.threadId)
   }
@@ -374,8 +396,14 @@ export function createDesktopScenario(options, { controlContextOnly = false } = 
       const held = phase === 'human' ? human.intercept(modelRequestTexts(body), response) : null
       if (held) return held
       const id = `conversation-event-${++sequence}`
-      const modelOutput =
-        phase === 'resumed_goal_seed'
+      const queuedAfterSubscription = modelRequestTexts(body).includes(QUEUED_AFTER_SUBSCRIPTION)
+      if (queuedAfterSubscription) {
+        assert.ok(completed.has('resumed_goal'), 'The queued message overtook the Goal')
+        completed.add(QUEUED_AFTER_SUBSCRIPTION)
+      }
+      const modelOutput = queuedAfterSubscription
+        ? [assistantMessage('The queued message ran after the subscribed Goal.')]
+        : phase === 'resumed_goal_seed'
           ? [assistantMessage('Ready to resume a Goal.')]
           : modelEvents(body, phase)
       const goalCompletion =
