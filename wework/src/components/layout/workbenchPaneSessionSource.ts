@@ -54,7 +54,6 @@ import {
   clearRuntimePaneGoalSeed,
   isPendingGoalVisibleForRuntimeTarget,
   runtimeTaskLoadTargetFromAddress,
-  runtimeTaskLoadAddressKey,
 } from './workbenchPaneSessionHelpers'
 
 /** One pane owns query cancellation, local drafts and the shared conversation subscriptions. */
@@ -64,8 +63,11 @@ export function createWorkbenchPaneSessionSource(
 ) {
   const reconnect = createWorkbenchDeviceReconnect()
   let external = initial
+  let currentRuntimeTaskLoadTarget = initial.currentRuntimeTask
+    ? runtimeTaskLoadTargetFromAddress(initial.currentRuntimeTask)
+    : null
   let accountId = initial.workbench.state.user?.id
-  let state = createPaneSessionState(initial.currentRuntimeTask)
+  let state = createPaneSessionState(currentRuntimeTaskLoadTarget)
   const lifecycleStore = initial.lifecycleStore
   const ownerKey = JSON.stringify([lifecycleStore.notificationScope, accountId ?? null])
   const listeners = new Set<() => void>()
@@ -139,11 +141,7 @@ export function createWorkbenchPaneSessionSource(
   const isActive = () => listeners.size > 0
   const currentInputScope = () => external.inputScopeKey
   const target = () => {
-    const current = external.currentRuntimeTask
-      ? runtimeTaskLoadTargetFromAddress(external.currentRuntimeTask)
-      : null
-    const retained = state.retainedRuntimeTaskLoadTarget
-    const candidate = current ?? retained
+    const candidate = currentRuntimeTaskLoadTarget ?? state.retainedRuntimeTaskLoadTarget
     return candidate && !isRuntimeConversationArchived(candidate.address) ? candidate : null
   }
   let transcriptReader:
@@ -173,7 +171,7 @@ export function createWorkbenchPaneSessionSource(
     return port
   }
   const frame = (readConversation = getRuntimeConversationSnapshot) =>
-    createPaneSessionFrame(external, state, readPort(), readConversation)
+    createPaneSessionFrame(external, state, currentRuntimeTaskLoadTarget, readPort(), readConversation)
   const diagnostics = createPaneSessionDiagnostics()
   const live: PaneTransactionState = {
     browserAnnotationCommandSequence: 0,
@@ -755,6 +753,9 @@ export function createWorkbenchPaneSessionSource(
         pendingStreamPresentation = false
       }
       external = next
+      currentRuntimeTaskLoadTarget = next.currentRuntimeTask
+        ? runtimeTaskLoadTargetFromAddress(next.currentRuntimeTask)
+        : null
       accountId ??= next.workbench.state.user?.id
       listeners.add(listener)
       if (previousInputScope !== currentInputScope()) {
@@ -768,7 +769,7 @@ export function createWorkbenchPaneSessionSource(
       const signature = [
         next.t,
         next.workbench.state.devices,
-        next.currentRuntimeTask ? runtimeTaskLoadAddressKey(next.currentRuntimeTask) : null,
+        currentRuntimeTaskLoadTarget?.key ?? null,
         next.currentRuntimeTask?.workspacePath,
         next.workbench.state.runtimeWork,
         inputScope,

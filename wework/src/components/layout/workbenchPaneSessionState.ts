@@ -1,6 +1,6 @@
 import { type SetStateAction } from 'react'
 
-import type { RuntimeTaskAddress, RuntimeTurnNavigationItem } from '@/types/api'
+import type { RuntimeTurnNavigationItem } from '@/types/api'
 
 import type { WorkbenchMessage } from '@/types/workbench'
 import type { CodeCommentContext } from '@/types/workspace-files'
@@ -11,10 +11,6 @@ import type {
   PendingRuntimeGoalState,
   RuntimeTaskLoadTarget,
 } from './workbenchPaneSessionTypes'
-import {
-  runtimeTaskLoadTargetFromAddress,
-  runtimeTaskLoadAddressKey,
-} from './workbenchPaneSessionHelpers'
 
 export interface PaneSessionState {
   codeCommentContexts: CodeCommentContext[]
@@ -40,15 +36,14 @@ export type PaneSessionStateActions = {
   ) => void
 }
 export function createPaneSessionState(
-  currentRuntimeTask: RuntimeTaskAddress | null
+  currentRuntimeTaskLoadTarget: RuntimeTaskLoadTarget | null
 ): PaneSessionState {
   return {
     codeCommentContexts: [],
     browserAnnotationCommand: null,
     localError: null,
     answeredRequestUserInputIds: (() => new Set())(),
-    transcriptLoadingKey: (() =>
-      currentRuntimeTask ? runtimeTaskLoadAddressKey(currentRuntimeTask) : null)(),
+    transcriptLoadingKey: currentRuntimeTaskLoadTarget?.key ?? null,
     transcriptError: null,
     transcriptReloadVersion: 0,
     transcriptHasMoreBefore: false,
@@ -58,8 +53,7 @@ export function createPaneSessionState(
     loadedTranscriptRanges: [],
     turnNavigation: [],
     pendingGoalState: null,
-    retainedRuntimeTaskLoadTarget: (() =>
-      currentRuntimeTask ? runtimeTaskLoadTargetFromAddress(currentRuntimeTask) : null)(),
+    retainedRuntimeTaskLoadTarget: currentRuntimeTaskLoadTarget,
     draftMessages: [],
   }
 }
