@@ -15,7 +15,7 @@ use sha2::{Digest, Sha256};
 
 mod branches;
 mod continuation;
-use continuation::role_dependencies;
+use continuation::{role_dependencies, RoleContinuationAdmission};
 mod remote;
 
 pub(super) const MAX_ROLE_TASKS: usize = 16;
@@ -788,7 +788,18 @@ impl RuntimeWorkRpcHandler {
         if let Some(task_id) = args.get("taskId") {
             intent["taskId"] = task_id.clone();
             return super::dispatch::boxed_rpc(|| {
-                self.continue_role_task(&store, &actor, &mut role, intent, caller_command, None)
+                self.continue_role_task(
+                    &actor,
+                    &role,
+                    intent,
+                    caller_command,
+                    None,
+                    RoleContinuationAdmission {
+                        store: &store,
+                        processing: &gate,
+                        guard: &mut guard,
+                    },
+                )
             })
             .await;
         }

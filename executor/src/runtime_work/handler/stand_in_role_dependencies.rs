@@ -579,7 +579,7 @@ impl RuntimeWorkRpcHandler {
         )
     }
 
-    async fn start_local_role_request(
+    pub(super) async fn start_local_role_request(
         &self,
         id: &str,
         request: &Value,

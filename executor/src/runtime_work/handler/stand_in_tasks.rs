@@ -363,13 +363,13 @@ impl RuntimeWorkRpcHandler {
                 "Stand-in session owner changed",
             ));
         }
-        let gate = self.task_send_gate(&format!("stand-in-processing:{}", identity.user));
+        let processing = self.task_send_gate(&format!("stand-in-processing:{}", identity.user));
         // Continuation admission becomes visible to the recovery scheduler
         // before inline dispatch. Hold its processing lock through that write.
-        let _processing_guard = if name == "continue_task"
+        let mut processing_guard = if name == "continue_task"
             || (name == "create_task" && identity.coordinator_batch.is_some())
         {
-            Some(gate.lock().await)
+            Some(processing.lock().await)
         } else {
             None
         };
@@ -441,6 +441,8 @@ impl RuntimeWorkRpcHandler {
                 &actor,
                 &args,
                 caller_command,
+                &processing,
+                &mut processing_guard,
             ))
             .await;
         }

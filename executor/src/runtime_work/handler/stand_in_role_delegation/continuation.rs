@@ -1,9 +1,14 @@
 //! Admit a new turn on the exact branch previously dispatched by this actor.
 use super::super::stand_in::settings_error;
 use super::super::stand_in_proposal_continuations::OWNER;
-use super::super::stand_in_role_dependencies::enabled_role_attempt_target;
 use super::super::stand_in_role_results::role_result_receipt;
 use super::*;
+
+pub(super) struct RoleContinuationAdmission<'a, 'lock, 'guard> {
+    pub(super) store: &'a LocalTaskStore,
+    pub(super) processing: &'lock tokio::sync::Mutex<()>,
+    pub(super) guard: &'guard mut Option<tokio::sync::MutexGuard<'lock, ()>>,
+}
 
 pub(super) fn role_dependencies(args: &Value) -> Result<Value, AppIpcError> {
     let Some(value) = args.get("dependsOn") else {
@@ -111,12 +116,14 @@ impl RuntimeWorkRpcHandler {
         operation().map_err(reservation_error)
     }
 
-    pub(in crate::runtime_work::handler) async fn continue_owner_primary_task(
+    pub(in crate::runtime_work::handler) async fn continue_owner_primary_task<'lock>(
         &self,
         identity: &StandInMcpIdentity,
         actor: &RuntimeTaskLink,
         args: &Value,
         caller_command: Option<&str>,
+        processing: &'lock tokio::sync::Mutex<()>,
+        guard: &mut Option<tokio::sync::MutexGuard<'lock, ()>>,
     ) -> Result<Value, AppIpcError> {
         use super::super::stand_in_tasks::required;
         let id = required(args, "taskId")?;
@@ -140,14 +147,25 @@ impl RuntimeWorkRpcHandler {
             // Remote primary requests cannot carry device-local read references.
             super::super::stand_in_read_sources::validate_continued_source_selection(&[], args)?;
         }
-        let mut role = json!({"id":"@primary","executionDeviceId":intent["targetDevice"]});
+        let role = json!({"id":"@primary","executionDeviceId":intent["targetDevice"]});
         let message = required(args, "message")?;
         let input = json!({
             "taskId":id, "roleDelegation":delegation_metadata(actor, "@owner", "@primary")?,
             "requestId":required(args, "requestId")?, "message":message, "requestBrief":message,
         });
         let result = self
-            .continue_role_task(&store, actor, &mut role, input, caller_command, Some(saved))
+            .continue_role_task(
+                actor,
+                &role,
+                input,
+                caller_command,
+                Some(saved),
+                RoleContinuationAdmission {
+                    store: &store,
+                    processing,
+                    guard,
+                },
+            )
             .await?;
         Ok(Self::owner_primary_task_receipt(result, id))
     }
@@ -165,13 +183,18 @@ impl RuntimeWorkRpcHandler {
 
     pub(super) async fn continue_role_task(
         &self,
-        store: &LocalTaskStore,
         actor: &RuntimeTaskLink,
-        role: &mut Value,
+        role: &Value,
         mut input: Value,
         caller_command: Option<&str>,
         saved: Option<Value>,
+        admission: RoleContinuationAdmission<'_, '_, '_>,
     ) -> Result<Value, AppIpcError> {
+        let RoleContinuationAdmission {
+            store,
+            processing,
+            guard,
+        } = admission;
         let user = actor.runtime_handle["origin"]["userId"]
             .as_i64()
             .ok_or_else(denied)?;
@@ -297,35 +320,22 @@ impl RuntimeWorkRpcHandler {
             && admitted_intent["dependsOn"].is_null()
         {
             let result = super::super::dispatch::boxed_rpc(|| async {
-                self.validate_local_primary_followup(admitted_intent)?;
                 let settings = store
                     .read_personal_stand_in(user, &self.device_id)
                     .map_err(settings_error)?;
-                let mut target = enabled_role_attempt_target(
-                    &settings,
-                    &admitted_intent["roleId"],
-                    &self.device_id,
-                )?;
-                let mut prepared = RoleAttemptInput {
-                    user,
-                    attempt: Some(next),
-                    retrying: false,
-                    role_directory: &actor.runtime_handle["executionRequest"]["standInDelegation"]
-                        ["roleDirectory"],
-                    evidence: &Value::Null,
-                }
-                .prepare(admitted_intent, &mut target);
-                if target["id"] == "@primary" {
-                    prepared.delegation["readSources"] = admitted_intent["readSources"].clone();
-                }
-                // A committed follow-up resumes the existing task with its saved permissions.
-                self.start_delegated_task(
-                    prepared.args.as_ref(),
+                self.start_local_role_request(
                     id,
-                    &target,
-                    prepared.delegation,
-                    AssistantPermissionAuthority::SourcePolicy,
-                    None,
+                    &row,
+                    actor,
+                    &settings,
+                    &Value::Null,
+                    RoleAttemptAdmission {
+                        store,
+                        intent: admitted_intent,
+                        settings_version: &settings["version"],
+                        processing,
+                        guard,
+                    },
                 )
                 .await
             })
@@ -338,7 +348,7 @@ impl RuntimeWorkRpcHandler {
                 admitted_intent,
                 result
                     .as_ref()
-                    .map(|_| ())
+                    .copied()
                     .map_err(|error| error.code.as_str()),
             )?;
         }
