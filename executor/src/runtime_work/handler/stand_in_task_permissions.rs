@@ -984,19 +984,26 @@ mod tests {
     use super::super::turns::TurnAdmission;
     use super::*;
 
+    fn task_with_saved_role_grant(device: &str, backend: &str) -> RuntimeTaskLink {
+        let mut link =
+            RuntimeTaskLink::new_pending("task".into(), "/tmp/task".into(), "Task".into());
+        link.runtime_handle = json!({
+            "origin":{"type":"stand_in_task","initiatedBy":"stand_in","deviceId":device,"userId":7,"sourceTaskId":"parent"},
+            "executionRequest":{"user_id":7,"standInDelegation":{"userId":7,"sourceTaskId":"parent"}},
+            "standInTaskPermissionsAccount":{"controlUserId":7,"controlBackendUrl":backend},
+            "taskPermissions":{"permissionMode":"workspace-write","commandApproval":"ai"},
+        });
+        link
+    }
+
     #[tokio::test]
     async fn shared_role_admission_checks_the_grant_before_acknowledging_a_turn() {
         let (handler, root) =
             super::super::tests::isolated_runtime_work_handler("bound-role-grant");
-        let mut link =
-            RuntimeTaskLink::new_pending("task".into(), "/tmp/task".into(), "Task".into());
-        link.runtime_handle = json!({
-            "origin":{"type":"stand_in_task","deviceId":"device-1","userId":7},
-            "executionRequest":{"user_id":7},
-            "standInTaskPermissionsAccount":{"controlUserId":7,"controlBackendUrl":"https://original.example"},
-            "taskPermissions":{"permissionMode":"workspace-write","commandApproval":"ai"},
-        });
-        handler.store.upsert_task(link);
+        handler.store.upsert_task(task_with_saved_role_grant(
+            &handler.device_id,
+            "https://original.example",
+        ));
         let turn = || {
             let mut request = ExecutionRequest::default();
             request.extra.insert(
@@ -1137,15 +1144,10 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let mut handler = RuntimeWorkRpcHandler::new("mac", "unused");
         handler.store = RuntimeWorkStore::new(root.path().join("runtime.json"));
-        let mut link =
-            RuntimeTaskLink::new_pending("task".into(), "/tmp/task".into(), "Task".into());
-        link.runtime_handle = json!({
-            "origin": {"type":"stand_in_task","deviceId":"mac","userId":7},
-            "executionRequest": {"user_id":7},
-            "standInTaskPermissionsAccount": {"controlUserId":7,"controlBackendUrl":"https://first.example"},
-            "taskPermissions": {"permissionMode":"workspace-write","commandApproval":"ai"},
-        });
-        handler.store.upsert_task(link);
+        handler.store.upsert_task(task_with_saved_role_grant(
+            &handler.device_id,
+            "https://first.example",
+        ));
         let update = json!({"taskId":"task","userId":7,
             "taskPermissions":{"permissionMode":"read-only"}});
         let connection = |url: &str| ConnectionConfig {

@@ -117,7 +117,7 @@ async fn shell_preparation_failure_does_not_consume_an_undelivered_role_result()
 
 #[test]
 fn control_launch_uses_the_connection_that_authorized_the_queued_turn() {
-    let (handler, root) = isolated_runtime_work_handler("prepared-control-connection");
+    let (handler, _) = isolated_runtime_work_handler("prepared-control-connection");
     let original = ConnectionConfig {
         backend_url: "https://original.example".into(),
         authenticated_user_id: Some(7),
@@ -194,7 +194,6 @@ fn control_launch_uses_the_connection_that_authorized_the_queued_turn() {
     );
     assert_eq!(request.auth_token.as_deref(), Some("original-auth"));
     assert!(request.skill_identity_token.is_none());
-    fs::remove_dir_all(root).unwrap();
 }
 
 #[tokio::test]

@@ -517,7 +517,8 @@ mod tests {
                     .stand_in_role_request(&child.task_id, parent.user)
                     .unwrap()
                     .unwrap();
-                assert_eq!(before["attempt"], 0);
+                // The initial owner-side reservation omits its generation.
+                assert!(before["attempt"].is_null() || before["attempt"] == 0);
                 drop(recovery);
                 let accepted = continuation.await.unwrap();
                 assert_eq!(accepted["accepted"], true);
