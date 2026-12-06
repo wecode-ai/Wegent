@@ -1,3 +1,7 @@
+import type {
+  RuntimeMessageSequenceRequest,
+  RuntimeMessageSequenceResult,
+} from '@/api/runtimeMessageSequence'
 import { getDesktopE2ERuntimeConfig } from '@/e2e/runtime-config'
 import { runtimeProjectRefFromWorkspace } from '../../../../packages/chat-core/src/runtime-project-metadata'
 import type { RuntimeTaskArchiveRequest } from '../../../../packages/chat-core/src/runtime-management-types'
@@ -2668,6 +2672,11 @@ export function createRuntimeWorkApiFromIpc(
       const payload = await prepareRuntimeMessagePayload(data, localDeviceId)
       validateRuntimeMessagePayload(payload, 'interrupt')
       return request('runtime.tasks.interrupt_and_send', payload, localDeviceId)
+    },
+    controlRuntimeMessageSequence(
+      data: RuntimeMessageSequenceRequest
+    ): Promise<RuntimeMessageSequenceResult> {
+      return requestWithLocalDevice(`runtime.tasks.sequence.${data.action}`, data)
     },
     getRuntimeGoal(data: RuntimeGoalGetRequest): Promise<RuntimeGoalGetResponse> {
       return requestWithLocalDevice('runtime.tasks.goal.get', data)

@@ -33,6 +33,7 @@ export const RESPONSE_API_STREAM_EVENTS = [
   "response.guidance.applied",
   "runtime.task.title.updated",
   "runtime.work.changed",
+  "runtime.sequence.updated",
   "runtime.goal.updated",
   "runtime.goal.cleared",
   "runtime.turn.updated",

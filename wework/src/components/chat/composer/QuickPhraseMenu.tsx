@@ -1,3 +1,4 @@
+import type { QuickPhraseGroup } from '@wegent/chat-core/composer-quick-phrases'
 import { memo } from 'react'
 import {
   QuickPhraseMenu as SharedQuickPhraseMenu,
@@ -10,9 +11,12 @@ import { getAppPreferences, updateAppPreferences } from '@/desktop/appPreference
 import { useQuickPhrases } from '@/hooks/useQuickPhrases'
 import { desktopFileUrl } from '../assistantMarkdownLinks'
 
-export const QuickPhraseMenu = memo(function QuickPhraseMenu(
-  props: Pick<QuickPhraseMenuProps, 'disabled' | 'compact' | 'projectPhrases' | 'onSelect'>
-) {
+export const QuickPhraseMenu = memo(function QuickPhraseMenu({
+  onSelectGroup,
+  ...props
+}: Pick<QuickPhraseMenuProps, 'disabled' | 'compact' | 'projectPhrases' | 'onSelect'> & {
+  onSelectGroup?: (group: QuickPhraseGroup) => void
+}) {
   const { t } = useTranslation('common')
   const globalPhrases = useQuickPhrases()
   return (
@@ -20,8 +24,13 @@ export const QuickPhraseMenu = memo(function QuickPhraseMenu(
       {...props}
       translate={(key, fallback, options) => t(key, fallback ?? key, options)}
       globalPhrases={globalPhrases}
+      showMessageGroups={Boolean(onSelectGroup)}
       attachmentUrl={desktopFileUrl}
       onSelect={phrase => {
+        if (phrase.steps) {
+          onSelectGroup?.(phrase)
+          return
+        }
         props.onSelect(phrase)
         track('quick_phrase_used', { mode: phrase.mode })
       }}

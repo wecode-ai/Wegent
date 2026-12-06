@@ -171,7 +171,7 @@ impl RuntimeWorkRpcHandler {
                     .lock()
                     .expect("turn scheduler poisoned");
                 let previous = scheduler.clone();
-                scheduler.queued_turns.retain(|turn| {
+                scheduler.retain_queued(|turn| {
                     turn.local_task_id != task
                         || !wait(turn)
                             .is_some_and(|wait| wait.recovery.turn_id == target.recovery.turn_id)
@@ -387,7 +387,7 @@ impl RuntimeWorkRpcHandler {
 
     async fn park_quota_turn_locked(
         &self,
-        mut turn: SpawnTurnRequest,
+        turn: SpawnTurnRequest,
         execution: Option<u64>,
     ) -> Result<(), AppIpcError> {
         let task = turn.local_task_id.clone();
@@ -402,8 +402,7 @@ impl RuntimeWorkRpcHandler {
             }
             let previous = scheduler.clone();
             scheduler.release_session(&task);
-            turn.clear_reservation_owner();
-            scheduler.queued_turns.push_back(turn);
+            scheduler.enqueue_queued(turn);
             previous
         };
         // The quota record replaces the active Goal journal atomically in the same file.
@@ -836,7 +835,7 @@ impl RuntimeWorkRpcHandler {
                 .position(|turn| recheck_key(turn).as_ref() == Some(&key))
                 .map(|position| {
                     let previous = scheduler.clone();
-                    scheduler.queued_turns.remove(position);
+                    scheduler.remove_queued_at(position);
                     (previous, scheduler.queued_turns.clone())
                 })
         };

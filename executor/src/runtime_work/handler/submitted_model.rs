@@ -447,7 +447,14 @@ impl RuntimeWorkRpcHandler {
             .as_object_mut()
             .ok_or_else(|| binding_error("Invalid submitted interface binding"))?;
         fields.remove("modelConfig");
-        if fields.get("generatedCommandId") == Some(&Value::Bool(true))
+        if method == "runtime.tasks.create" {
+            if let Some(sequence_id) = payload["initialMessageSequence"]["id"].as_str() {
+                let command = json!(sequence_id);
+                payload["commandId"] = command.clone();
+                metadata["commandId"] = command;
+            }
+        }
+        if metadata.get("generatedCommandId") == Some(&Value::Bool(true))
             && method == "runtime.tasks.send"
         {
             // Older executors use the gateway UUID. Owner input on this

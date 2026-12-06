@@ -44,6 +44,29 @@ fn submitted_interface_rejects_every_binding_identity_mismatch() {
     assert!(handler.submitted_model_bindings.lock().unwrap().is_empty());
 }
 
+#[test]
+fn submitted_create_retains_the_model_under_the_first_sequence_command() {
+    let handler = RuntimeWorkRpcHandler::new("target", "unused");
+    let (mut payload, mut binding) = fixture();
+    payload["initialMessageSequence"] = json!({"id":"sequence-1"});
+    binding["generatedCommandId"] = json!(true);
+
+    let registration = handler
+        .bind_submitted_interface("runtime.tasks.create", &mut payload, Some(&binding))
+        .unwrap()
+        .unwrap();
+    assert_eq!(payload["commandId"], "sequence-1");
+    let mut request = execution_request(&payload).unwrap();
+    request
+        .extra
+        .insert("runtime_command_id".into(), json!("sequence-1"));
+    assert!(handler
+        .resolve_submitted_interface(&mut request, "remote-task")
+        .unwrap());
+    assert_eq!(request.model_config["api_key"], "task-secret");
+    drop(registration);
+}
+
 #[tokio::test]
 async fn submitted_send_and_interrupt_release_only_their_own_registration() {
     let handler = RuntimeWorkRpcHandler::new("target", "unused");

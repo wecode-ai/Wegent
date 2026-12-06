@@ -246,6 +246,7 @@ mod transcript_search;
 mod transcript_sync;
 mod turn_settlement;
 use turn_settlement::TurnSettlement;
+mod message_sequences;
 mod turn_queue_store;
 mod turns;
 mod workspace_read;
@@ -604,6 +605,9 @@ pub struct RuntimeWorkRpcHandler {
     command_journal: Arc<Mutex<command_journal::CommandJournal>>,
     legacy_owner_replays: Arc<Mutex<submitted_model::LegacyOwnerReplayIndex>>,
     turn_queue_operation: Arc<AsyncMutex<()>>,
+    message_sequence_tasks: Arc<Mutex<HashMap<String, message_sequences::SequenceWake>>>,
+    message_sequence_restore_started: Arc<AtomicBool>,
+    message_sequence_restored: Arc<AtomicBool>,
     turn_queue_path: Arc<PathBuf>,
     history_maintenance_wakeup: Arc<tokio::sync::Notify>,
     quota_wake: Arc<tokio::sync::Notify>,
@@ -1209,6 +1213,9 @@ impl RuntimeWorkRpcHandler {
                 restore_startup_concurrency,
             )),
             turn_queue_operation: Arc::new(AsyncMutex::new(())),
+            message_sequence_tasks: Arc::default(),
+            message_sequence_restore_started: Arc::default(),
+            message_sequence_restored: Arc::default(),
             turn_queue_path: Arc::new(turn_queue_path),
             history_maintenance_wakeup: Arc::default(),
             quota_wake: Arc::new(tokio::sync::Notify::new()),

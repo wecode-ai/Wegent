@@ -507,10 +507,16 @@ impl RuntimeWorkRpcHandler {
         }
         self.bind_stand_in_owner_command(&mut payload, matches!(input, TaskStartInput::Activity));
         normalize_user_message_presentation(&mut payload)?;
-        let command_gate = payload
-            .get("commandId")
-            .and_then(|_| runtime_task_id(&payload))
-            .map(|id| self.task_send_gate(&id));
+        if payload.get("initialMessageSequence").is_some() {
+            if let Some(task) = runtime_task_id(&payload) {
+                payload["taskId"] = json!(task);
+            }
+        }
+        let command_gate = (payload.get("commandId").is_some()
+            || payload.get("initialMessageSequence").is_some())
+        .then(|| runtime_task_id(&payload))
+        .flatten()
+        .map(|id| self.task_send_gate(&id));
         let _command_guard = match command_gate.as_ref() {
             Some(gate) => Some(gate.lock().await),
             None => None,
@@ -547,7 +553,15 @@ impl RuntimeWorkRpcHandler {
                 format!("runtime task create schemaVersion {schema_version} is unsupported"),
             ));
         }
+        let initial_sequence = self.prepare_initial_message_sequence(&mut payload)?;
         if let Some(receipt) = self.existing_payload_command(&payload, false).await? {
+            if let Some(batch) = initial_sequence {
+                self.persist_initial_message_sequence(
+                    &runtime_task_id(&payload).expect("message sequence requires a task ID"),
+                    batch,
+                )
+                .await?;
+            }
             return Ok(receipt);
         }
         if schema_version == 2 {
@@ -987,6 +1001,11 @@ impl RuntimeWorkRpcHandler {
                 link.supervisor = Some(configured);
             }
         }
+        let initial_sequence_attempt = initial_sequence.as_ref().map(|batch| batch.id.clone());
+        if let Some(batch) = initial_sequence {
+            self.persist_initial_message_sequence(&local_task_id, batch)
+                .await?;
+        }
         let mut runtime_handle = runtime_handle_json(&link);
         {
             // Owner admissions publish under the queue lock and cancellation
@@ -1049,6 +1068,20 @@ impl RuntimeWorkRpcHandler {
         .permission_source(&turn);
         if let Err(error) = self.schedule_turn(turn, admission, permission_source).await {
             self.retain_failed_runtime_task(&local_task_id, &error);
+            if let Some(attempt) = initial_sequence_attempt {
+                if let Err(settlement) = self
+                    .settle_sequence_admission_error(&local_task_id, attempt)
+                    .await
+                {
+                    log_executor_event(
+                        "initial message sequence failed admission settlement",
+                        &[
+                            ("task_id", local_task_id.clone()),
+                            ("code", settlement.code),
+                        ],
+                    );
+                }
+            }
             if !claude {
                 self.forget_runtime_model_config(&local_task_id);
                 self.supervisor_model_configs
@@ -1351,6 +1384,14 @@ impl RuntimeWorkRpcHandler {
         let _binding = self
             .stage_submitted_send(&mut payload, submitted, &local_task_id)
             .await?;
+        if !from_event && prepared.is_none() {
+            if let Some(receipt) = self
+                .append_followup_to_message_sequence(&local_task_id, &payload)
+                .await?
+            {
+                return Ok(receipt);
+            }
+        }
         self.send_message_with_activity_checks(
             payload,
             false,
@@ -1360,6 +1401,42 @@ impl RuntimeWorkRpcHandler {
             None,
         )
         .await
+    }
+
+    pub(super) fn consume_cancelled_pending_send(
+        &self,
+        task: &str,
+        payload: &Value,
+    ) -> Option<Value> {
+        let id = string_field(payload, "clientUserMessageId")
+            .or_else(|| string_field(payload, "client_user_message_id"))?;
+        let mut pending = self
+            .cancelled_pending_sends
+            .lock()
+            .expect("cancelled pending sends lock should not be poisoned");
+        let messages = pending.get_mut(task)?;
+        if !messages.remove(&id) {
+            return None;
+        }
+        if messages.is_empty() {
+            pending.remove(task);
+        }
+        Some(json!({
+            "success": false,
+            "accepted": false,
+            "taskId": task,
+            "runtime": "codex",
+            "code": "cancelled",
+            "error": "send was cancelled before executor dispatch",
+        }))
+    }
+
+    pub(super) async fn send_sequence_step_under_gate(
+        &self,
+        payload: Value,
+    ) -> Result<Value, AppIpcError> {
+        self.send_message_with_activity_checks(payload, false, None, false, None, None)
+            .await
     }
 
     pub(super) async fn send_coordination_assessment(
@@ -1530,32 +1607,8 @@ impl RuntimeWorkRpcHandler {
                 ],
             );
         }
-        if let Some(client_user_message_id) = string_field(&payload, "clientUserMessageId")
-            .or_else(|| string_field(&payload, "client_user_message_id"))
-        {
-            let cancelled = {
-                let mut pending = self
-                    .cancelled_pending_sends
-                    .lock()
-                    .expect("cancelled pending sends lock should not be poisoned");
-                let cancelled = pending
-                    .get_mut(&local_task_id)
-                    .is_some_and(|message_ids| message_ids.remove(&client_user_message_id));
-                if cancelled && pending.get(&local_task_id).is_some_and(HashSet::is_empty) {
-                    pending.remove(&local_task_id);
-                }
-                cancelled
-            };
-            if cancelled {
-                return Ok(MessageDispatch::Completed(json!({
-                    "success": false,
-                    "accepted": false,
-                    "taskId": local_task_id,
-                    "runtime": "codex",
-                    "code": "cancelled",
-                    "error": "send was cancelled before executor dispatch",
-                })));
-            }
+        if let Some(receipt) = self.consume_cancelled_pending_send(&local_task_id, &payload) {
+            return Ok(MessageDispatch::Completed(receipt));
         }
         self.bind_stand_in_owner_command(&mut payload, activity);
         normalize_user_message_presentation(&mut payload)?;

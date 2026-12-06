@@ -777,6 +777,7 @@ impl RuntimeWorkRpcHandler {
         // Its admission receipt, rather than its lifecycle phase, owns the new reservation.
         self.finish_owned_scheduled_turn_locked(task, reservation_owner, operation)
             .await;
+        self.wake_message_sequence(task);
     }
 }
 
@@ -983,6 +984,7 @@ impl RuntimeWorkRpcHandler {
         }
         self.finish_owned_scheduled_turn_locked(&turn.local_task_id, owner, operation)
             .await;
+        self.wake_message_sequence(&turn.local_task_id);
     }
 }
 

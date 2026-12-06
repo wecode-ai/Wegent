@@ -10,7 +10,7 @@ use crate::remote_control_is_enabled;
 
 use super::runtime_rpc::Route;
 
-const PERSONAL_TASK_METHODS: [&str; 26] = [
+const PERSONAL_TASK_METHODS: [&str; 29] = [
     "runtime.tasks.create",
     "runtime.tasks.open_platform_task",
     "runtime.tasks.list",
@@ -21,6 +21,9 @@ const PERSONAL_TASK_METHODS: [&str; 26] = [
     "runtime.tasks.permissions.set",
     "runtime.tasks.guidance",
     "runtime.tasks.cancel",
+    "runtime.tasks.sequence.get",
+    "runtime.tasks.sequence.append",
+    "runtime.tasks.sequence.change",
     "runtime.tasks.goal.get",
     "runtime.tasks.goal.set",
     "runtime.tasks.goal.clear",

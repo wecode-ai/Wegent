@@ -1330,6 +1330,15 @@ export function createHybridWorkbenchServices(
       }
       return routeByAddress(data.address).guideRuntimeTask(data)
     },
+    controlRuntimeMessageSequence(data) {
+      const api = isLocalDeviceId(data.address.deviceId)
+        ? localServices.runtimeWorkApi
+        : cloudServices.runtimeWorkApi
+      if (!api?.controlRuntimeMessageSequence) {
+        throw new Error('The executor does not support sequential sending')
+      }
+      return api.controlRuntimeMessageSequence(data)
+    },
     getRuntimeGoal(data) {
       return routeByAddress(data.address).getRuntimeGoal(data)
     },
@@ -2320,6 +2329,7 @@ function filterRuntimeChatStreamHandlers(
       : route(handlers.onRuntimeWorkChanged),
     onRuntimeGoalUpdated: route(handlers.onRuntimeGoalUpdated),
     onRuntimeGoalCleared: route(handlers.onRuntimeGoalCleared),
+    onRuntimeMessageSequenceChanged: route(handlers.onRuntimeMessageSequenceChanged),
     onRuntimeSupervisorUpdated: route(handlers.onRuntimeSupervisorUpdated),
     onRuntimeTurnUpdated: route(handlers.onRuntimeTurnUpdated),
     onRuntimePlanUpdated: route(handlers.onRuntimePlanUpdated),

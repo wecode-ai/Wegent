@@ -60,6 +60,7 @@ import {
   scheduleStreamingConversationNotification,
   projectedMessagesByConversation,
   queuedMessagesByConversation,
+  queuesWithSequenceFollowers,
   queuedMessagesPausedByConversation,
   runtimeConversationKey,
   turnsByConversation,
@@ -556,6 +557,16 @@ export function getRuntimeConversationQueuedMessages(
   address: RuntimeTaskAddress
 ): RuntimePaneQueuedMessage[] {
   return getRuntimeConversationQueuedMessagesByKey(runtimeConversationKey(address))
+}
+
+export function hasWaitingSequenceFollowers(address: RuntimeTaskAddress): boolean {
+  const key = runtimeConversationKey(address)
+  const messages = queuedMessagesByConversation.get(key)
+  return Boolean(
+    messages &&
+    !queuedMessagesPausedByConversation.get(key) &&
+    queuesWithSequenceFollowers.has(messages)
+  )
 }
 
 export function getRuntimeConversationQueuedMessagesByKey(key: string): RuntimePaneQueuedMessage[] {
