@@ -67,6 +67,9 @@ impl RoleAttemptInput<'_> {
         if let Some(followup) = intent["followupRequestId"].as_str() {
             delegation["followupRequestId"] = json!(followup);
             delegation["retrying"] = json!(self.retrying);
+            if intent["followupSourcePolicy"] == true {
+                delegation["followupSourcePolicy"] = json!(true);
+            }
         }
         PreparedRoleAttempt { args, delegation }
     }

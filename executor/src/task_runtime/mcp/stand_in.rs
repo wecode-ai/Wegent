@@ -299,8 +299,12 @@ pub(crate) fn stand_in_mcp_client_config(
         .and_then(Value::as_str)
         .map(str::to_owned);
     let origin = &request.extra["origin"];
-    context.stand_in_task_derivation =
-        crate::task_runtime::personal_stand_in::supports_task_derivation(origin)
+    let source_policy = request
+        .extra
+        .get("standInDelegation")
+        .is_some_and(|delegation| delegation["followupSourcePolicy"] == true);
+    context.stand_in_task_derivation = !source_policy
+        && crate::task_runtime::personal_stand_in::supports_task_derivation(origin)
             && context.stand_in_caller_command.is_some();
     context.stand_in_scheduled_read = ScheduledRead::from_origin(origin);
     context.stand_in_delegated_source_read = origin["type"] == "stand_in_task"
@@ -318,7 +322,8 @@ pub(crate) fn stand_in_mcp_client_config(
                 .get("source")
                 .is_some_and(|source| source["source"] == "im"))
             || crate::task_runtime::personal_stand_in::supports_issue_role_delegation(origin)
-            || (origin["type"] == "stand_in_task"
+            || (!source_policy
+                && origin["type"] == "stand_in_task"
                 && origin["roleDelegation"].is_object()
                 && origin["roleDelegation"]["team"] != true);
     let registered = super::super::mcp_http::register_space_mcp_context(context)?;

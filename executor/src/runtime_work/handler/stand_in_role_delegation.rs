@@ -16,7 +16,8 @@ use sha2::{Digest, Sha256};
 
 mod branches;
 mod continuation;
-use continuation::{role_dependencies, RoleContinuationAdmission};
+use continuation::role_dependencies;
+pub(super) use continuation::RoleContinuationAdmission;
 mod remote;
 
 pub(super) const MAX_ROLE_TASKS: usize = 16;
@@ -350,6 +351,21 @@ impl RuntimeWorkRpcHandler {
         actor: &RuntimeTaskLink,
         user: i64,
     ) -> Result<Option<(&'static str, Value)>, AppIpcError> {
+        let request = self.bound_delegation_request(store, actor, user)?;
+        if request.as_ref().is_some_and(|(_, row)| {
+            !self.role_attempt_is_admitted(actor, user, row["attempt"].as_u64().unwrap_or(0))
+        }) {
+            return Err(denied());
+        }
+        Ok(request)
+    }
+
+    fn bound_delegation_request(
+        &self,
+        store: &LocalTaskStore,
+        actor: &RuntimeTaskLink,
+        user: i64,
+    ) -> Result<Option<(&'static str, Value)>, AppIpcError> {
         let origin = &actor.runtime_handle["origin"];
         let branch = &origin["roleDelegation"];
         if origin["type"] != "stand_in_task" || branch["team"] == true {
@@ -368,7 +384,6 @@ impl RuntimeWorkRpcHandler {
             (None, None) => return Ok(None),
             (Some(_), Some(_)) => return Err(denied()),
         };
-        let attempt = row["attempt"].as_u64().unwrap_or(0);
         if matches!(actor.status.as_str(), "archived" | "cancelled")
             || row["cancelRequested"] == true
             || row["cancelGroup"] == true
@@ -376,11 +391,41 @@ impl RuntimeWorkRpcHandler {
             || grant["userId"] != user
             || grant["root"] != branch["root"]
             || !role_intent_matches_link(actor, parent)
-            || !self.role_attempt_is_admitted(actor, user, attempt)
         {
             return Err(denied());
         }
         Ok(Some((key, row)))
+    }
+
+    pub(super) fn local_owner_task_request(
+        &self,
+        store: &LocalTaskStore,
+        task: &RuntimeTaskLink,
+        user: i64,
+    ) -> Result<Option<Value>, AppIpcError> {
+        let origin = &task.runtime_handle["origin"];
+        let branch = &origin["roleDelegation"];
+        if origin["standInId"] != "@primary"
+            || branch["roles"] != json!(["@owner", "@primary"])
+            || branch["ancestors"] != json!([origin["sourceTaskId"]])
+            || branch["rootDevice"] != self.device_id
+            || branch["team"] == true
+        {
+            return Ok(None);
+        }
+        Ok(self
+            .bound_delegation_request(store, task, user)?
+            .filter(|(key, row)| {
+                let intent = &row["intent"];
+                *key == OWNER_GRANT
+                    && intent["sourceDevice"] == self.device_id
+                    && intent["targetDevice"] == self.device_id
+                    && intent["sourceRoute"].is_null()
+                    && intent[OWNER_GRANT]["rootTaskId"] == origin["sourceTaskId"]
+                    && intent["execution"]["projectSpace"].is_null()
+                    && intent["readSources"].as_array().is_some_and(Vec::is_empty)
+            })
+            .map(|(_, row)| row))
     }
 
     pub(super) fn revalidate_inherited_issue_grant<'a>(
@@ -1031,6 +1076,7 @@ impl RuntimeWorkRpcHandler {
                         store: &store,
                         processing: &gate,
                         guard: &mut guard,
+                        source_policy: false,
                     },
                 )
             })

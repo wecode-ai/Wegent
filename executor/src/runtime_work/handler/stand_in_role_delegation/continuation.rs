@@ -4,10 +4,11 @@ use super::super::stand_in_proposal_continuations::OWNER;
 use super::super::stand_in_role_results::role_result_receipt;
 use super::*;
 
-pub(super) struct RoleContinuationAdmission<'a, 'lock, 'guard> {
-    pub(super) store: &'a LocalTaskStore,
-    pub(super) processing: &'lock tokio::sync::Mutex<()>,
-    pub(super) guard: &'guard mut Option<tokio::sync::MutexGuard<'lock, ()>>,
+pub(in crate::runtime_work::handler) struct RoleContinuationAdmission<'a, 'lock, 'guard> {
+    pub(in crate::runtime_work::handler) store: &'a LocalTaskStore,
+    pub(in crate::runtime_work::handler) processing: &'lock tokio::sync::Mutex<()>,
+    pub(in crate::runtime_work::handler) guard: &'guard mut Option<tokio::sync::MutexGuard<'lock, ()>>,
+    pub(in crate::runtime_work::handler) source_policy: bool,
 }
 
 pub(super) fn role_dependencies(args: &Value) -> Result<Value, AppIpcError> {
@@ -179,9 +180,59 @@ impl RuntimeWorkRpcHandler {
                     store: &store,
                     processing,
                     guard,
+                    source_policy: false,
                 },
             )
             .await?;
+        Ok(Self::assistant_task_receipt(result, id))
+    }
+
+    pub(in crate::runtime_work::handler) async fn continue_coordinated_assistant_task(
+        &self,
+        identity: &StandInMcpIdentity,
+        target: &RuntimeTaskLink,
+        args: &Value,
+        admission: RoleContinuationAdmission<'_, '_, '_>,
+    ) -> Result<Value, AppIpcError> {
+        admission.guard.as_ref().ok_or_else(denied)?;
+        let batch = identity.coordinator_batch.as_deref().ok_or_else(denied)?;
+        let id = &target.local_task_id;
+        let saved = self
+            .local_owner_task_request(admission.store, target, identity.user)?
+            .ok_or_else(denied)?;
+        let intent = &saved["intent"];
+        let branch = &intent["roleDelegation"];
+        let source = self
+            .local_task_link(intent["sourceTaskId"].as_str().ok_or_else(denied)?)
+            .filter(|source| {
+                supports_role_delegation(&source.runtime_handle["origin"])
+                    && owned_role_task(source, identity.user, &self.device_id)
+            })
+            .ok_or_else(denied)?;
+        self.validate_continued_read_sources(identity, target, args)?;
+        let role = json!({"id":"@primary","executionDeviceId":self.device_id});
+        use sha2::{Digest, Sha256};
+        let request = super::super::stand_in_tasks::required(args, "requestId")?;
+        let message = super::super::stand_in_tasks::required(args, "message")?;
+        let request = format!(
+            "coordinator:{:x}",
+            Sha256::digest(json!([batch, request]).to_string())
+        );
+        let input = json!({
+            "taskId":id, "roleDelegation":branch, "requestId":request,
+            "message":message, "requestBrief":message,
+        });
+        let result = super::super::dispatch::boxed_rpc(|| {
+            self.continue_role_task(
+                &source,
+                &role,
+                input,
+                None,
+                Some(saved),
+                admission,
+            )
+        })
+        .await?;
         Ok(Self::assistant_task_receipt(result, id))
     }
 
@@ -209,6 +260,7 @@ impl RuntimeWorkRpcHandler {
             store,
             processing,
             guard,
+            source_policy,
         } = admission;
         let user = actor.runtime_handle["origin"]["userId"]
             .as_i64()
@@ -249,6 +301,14 @@ impl RuntimeWorkRpcHandler {
         intent["followupRequestId"] = input["requestId"].clone();
         intent["requestBrief"] = input["requestBrief"].clone();
         intent["message"] = input["message"].clone();
+        if source_policy {
+            intent["followupSourcePolicy"] = json!(true);
+        } else {
+            intent
+                .as_object_mut()
+                .ok_or_else(denied)?
+                .remove("followupSourcePolicy");
+        }
         if role["id"] == "@primary" && supports_role_delegation(&actor.runtime_handle["origin"]) {
             intent["followupOwnerRequest"] =
                 actor.runtime_handle["executionRequest"][OWNER].clone();
@@ -295,7 +355,9 @@ impl RuntimeWorkRpcHandler {
             let link = self.local_task_link(id).ok_or_else(denied)?;
             self.validate_local_role_attempt_binding(&link, &intent, user)?;
             self.validate_role_attempt_state(Some(&link), &intent, user, next, false)?;
-            if role_attempt(&link) != attempt {
+            if role_attempt(&link) != attempt
+                || (source_policy && !self.role_attempt_is_admitted(&link, user, attempt))
+            {
                 return Err(AppIpcError::new(
                     "conflict",
                     "The specialist has a pending turn",

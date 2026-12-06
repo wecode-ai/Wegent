@@ -345,29 +345,42 @@ impl RuntimeWorkRpcHandler {
                 {
                     return Err(denied());
                 }
-                let mut tasks = HashSet::from([identity.task_id.clone()]);
-                tasks.extend(
-                    self.local_task_links(false)
-                        .into_iter()
-                        .filter(|link| {
-                            let child = &link.runtime_handle["origin"];
-                            super::stand_in_role_delegation::owned_role_task(
-                                link,
-                                identity.user,
-                                &self.device_id,
-                            ) && child["sourceTaskId"] == identity.task_id
-                                && child["roleDelegation"]["root"]
-                                    == origin["roleDelegation"]["root"]
-                        })
-                        .map(|link| link.local_task_id),
-                );
-                return Ok(ReadScope {
-                    source: None,
-                    role: role.clone(),
-                    coordinator_tasks: Some(tasks),
-                    can_orchestrate: false,
-                    window: None,
-                });
+                // A direct owner's generic task retains its existing read-only
+                // history when its dispatch uses the role ledger.
+                let admitted = self
+                    .local_owner_task_request(store, &actor, identity.user)?
+                    .is_some_and(|row| {
+                        self.role_attempt_is_admitted(
+                            &actor,
+                            identity.user,
+                            row["attempt"].as_u64().unwrap_or(0),
+                        )
+                    });
+                if !admitted {
+                    let mut tasks = HashSet::from([identity.task_id.clone()]);
+                    tasks.extend(
+                        self.local_task_links(false)
+                            .into_iter()
+                            .filter(|link| {
+                                let child = &link.runtime_handle["origin"];
+                                super::stand_in_role_delegation::owned_role_task(
+                                    link,
+                                    identity.user,
+                                    &self.device_id,
+                                ) && child["sourceTaskId"] == identity.task_id
+                                    && child["roleDelegation"]["root"]
+                                        == origin["roleDelegation"]["root"]
+                            })
+                            .map(|link| link.local_task_id),
+                    );
+                    return Ok(ReadScope {
+                        source: None,
+                        role: role.clone(),
+                        coordinator_tasks: Some(tasks),
+                        can_orchestrate: false,
+                        window: None,
+                    });
+                }
             }
 
             let parent = self
@@ -1124,6 +1137,40 @@ mod tests {
             .unwrap()
             .iter()
             .all(|row| row["canContinue"] == false));
+
+        let store = LocalTaskStore::open(handler.task_store_path.as_ref()).unwrap();
+        store.materialize_implicit_primary(7, "mac").unwrap();
+        use super::super::stand_in_role_delegation::{ISSUE_GRANT, OWNER_GRANT};
+        for (task, source, read_sources, project, expected) in [
+            ("owner-worker", OWNER_GRANT, json!([]), Value::Null, true),
+            ("issue-worker", ISSUE_GRANT, json!([]), Value::Null, false),
+            ("source-worker", OWNER_GRANT, json!([{"id":"selected-source"}]), Value::Null, false),
+            ("project-worker", OWNER_GRANT, json!([]), json!({"space_id":"project","store":"local"}), false),
+        ] {
+            let branch = json!({"root":task,"ancestors":["primary"],"roles":["@owner","@primary"],"rootDevice":"mac"});
+            let mut worker = link(task, 7, json!({"type":"stand_in_task","userId":7,
+                "deviceId":"mac","standInId":"@primary","sourceTaskId":"primary","roleDelegation":branch}));
+            worker.runtime_handle["executionRequest"]["standInDelegation"] =
+                json!({"sourceTaskId":"primary","userId":7,"roleDelegation":branch});
+            let mut intent = json!({"sourceTaskId":"primary","roleId":"@primary",
+                "sourceDevice":"mac","targetDevice":"mac","roleDelegation":branch,
+                "readSources":read_sources,"execution":{"projectSpace":project}});
+            intent[source] = json!({"root":task,"rootTaskId":"primary","userId":7});
+            store.reserve_stand_in_role_request(task, 7, task, &intent, 16).unwrap();
+            handler.upsert_local_task(worker);
+            identity.task_id = task.into();
+            let page = handler
+                .read_stand_in_conversations(&identity, "list_tasks", &json!({}))
+                .await
+                .unwrap();
+            assert_eq!(
+                page["items"].as_array().unwrap().iter().any(|row| row["taskId"] == "primary"),
+                expected,
+                "{task}"
+            );
+            assert!(page["items"].as_array().unwrap().iter().all(|row| row["canContinue"] == false));
+        }
+        identity.task_id = "owner-worker".into();
         for field in ["userId", "deviceId", "type", "standInId"] {
             let mut parent = handler.local_task_link("primary").unwrap();
             let saved = parent.clone();

@@ -21,8 +21,19 @@ pub(super) enum OwnerMessage {
 }
 
 enum StandInSendAdmission {
-    RetryRole(u64),
+    RetryRole {
+        attempt: u64,
+        use_saved_permissions: bool,
+    },
     ScopedFollowup(ScopedFollowupAdmission),
+}
+
+struct AbortRoleDispatch(tokio::task::AbortHandle);
+
+impl Drop for AbortRoleDispatch {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
 }
 
 enum MessageDispatch {
@@ -1319,7 +1330,11 @@ impl RuntimeWorkRpcHandler {
         let task = runtime_task_id(&payload)
             .ok_or_else(|| AppIpcError::new("bad_request", "taskId is required"))?;
         let gate = self.task_send_gate(&task);
-        let _guard = gate.lock().await;
+        let guard = gate.lock_owned().await;
+        let admission = StandInSendAdmission::RetryRole {
+            attempt,
+            use_saved_permissions: intent["followupSourcePolicy"] != true,
+        };
         if intent["followupRequestId"].is_string() {
             normalize_user_message_presentation(&mut payload)?;
             let delegation = &payload["executionRequest"]["standInDelegation"];
@@ -1342,16 +1357,33 @@ impl RuntimeWorkRpcHandler {
                 attempt,
                 delegation["retrying"] == true,
             )?;
+            // The admitted attempt has a durable receipt. Poll native turn
+            // admission separately from the MCP stack while retaining the send gate.
+            let handler = self.clone();
+            let dispatch = tokio::spawn(super::dispatch::boxed_rpc(move || async move {
+                let _guard = guard;
+                handler
+                    .send_message_with_activity_checks(
+                        payload,
+                        false,
+                        None,
+                        false,
+                        None,
+                        Some(admission),
+                    )
+                    .await
+            }));
+            let _abort_on_drop = AbortRoleDispatch(dispatch.abort_handle());
+            return dispatch.await.map_err(|error| {
+                AppIpcError::new(
+                    "dispatch_rejected",
+                    format!("Assistant turn admission: {error}"),
+                )
+            })?;
         }
-        self.send_message_with_activity_checks(
-            payload,
-            false,
-            None,
-            false,
-            None,
-            Some(StandInSendAdmission::RetryRole(attempt)),
-        )
-        .await
+        let _guard = guard;
+        self.send_message_with_activity_checks(payload, false, None, false, None, Some(admission))
+            .await
     }
 
     pub(super) async fn send_message_from_owner(
@@ -1624,11 +1656,15 @@ impl RuntimeWorkRpcHandler {
         prepared: Option<PreparedQuestionReply>,
         stand_in_admission: Option<StandInSendAdmission>,
     ) -> Result<MessageDispatch, AppIpcError> {
-        let (role_retry_attempt, scoped_followup) = match stand_in_admission {
-            Some(StandInSendAdmission::RetryRole(attempt)) => (Some(attempt), None),
-            Some(StandInSendAdmission::ScopedFollowup(scope)) => (None, Some(scope)),
-            None => (None, None),
-        };
+        let (role_retry_attempt, scoped_followup, role_uses_saved_permissions) =
+            match stand_in_admission {
+                Some(StandInSendAdmission::RetryRole {
+                    attempt,
+                    use_saved_permissions,
+                }) => (Some(attempt), None, use_saved_permissions),
+                Some(StandInSendAdmission::ScopedFollowup(scope)) => (None, Some(scope), false),
+                None => (None, None, false),
+            };
         let requested_task_id = runtime_task_id(&payload)
             .ok_or_else(|| AppIpcError::new("bad_request", "taskId is required"))?;
         let local_task_id = self.canonical_local_task_id(&requested_task_id);
@@ -2201,7 +2237,7 @@ impl RuntimeWorkRpcHandler {
             owner: owner_message,
             control_target_scope,
             reply: reply_input,
-            role_attempt: role_retry_attempt.is_some(),
+            role_attempt: role_uses_saved_permissions,
             role_result: activity
                 && from_event
                 && request

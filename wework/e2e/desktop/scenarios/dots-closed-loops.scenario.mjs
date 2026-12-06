@@ -1,5 +1,4 @@
 import assert from 'node:assert/strict'
-import { openStandInActivity } from '../modules/stand-in-profile-navigation.mjs'
 import { execFileSync } from 'node:child_process'
 import { mkdir, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises'
 import { basename, join } from 'node:path'
@@ -392,12 +391,22 @@ export function createDesktopScenario(options) {
   }
 
   async function openWork(control) {
-    await control.command('clickWhenEnabled', '[data-testid="personal-stand-in-button"]')
-    await openStandInActivity(control)
-    const card = `[data-testid="stand-in-work-dialog"] [data-testid="stand-in-activity-task-${tasks.get(story)}"]`
-    await control.command('waitFor', card, { timeoutMs: options.modelResponseTimeoutMs })
-    await control.command('click', card)
-    await control.command('clickWhenEnabled', '[data-testid="stand-in-preview-open"]')
+    const taskId = tasks.get(story)
+    const address = await storyUntil(
+      async () =>
+        (
+          await rpc(control, 'runtime.stand_in.role_task.branches', {
+            userId: STORY_USER,
+            taskId: STORY_PRIMARY,
+          })
+        ).items.find(branch => branch.taskId === taskId)?.taskAddress,
+      address => address?.taskId === taskId && Boolean(address.deviceId),
+      options.uiTimeoutMs,
+      'The original assistant conversation must expose the delegated task'
+    )
+    await control.command('openWeworkScheme', 'body', {
+      value: `wework://tasks/${encodeURIComponent(address.deviceId)}/${encodeURIComponent(taskId)}`,
+    })
   }
 
   async function approveWrite(control, commandId) {
