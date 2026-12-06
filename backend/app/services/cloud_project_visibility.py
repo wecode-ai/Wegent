@@ -10,14 +10,12 @@ from sqlalchemy import (
     case,
     cast,
     func,
-    literal,
     or_,
     select,
-    union_all,
 )
 from sqlalchemy.orm import Query, Session, with_expression
 from sqlalchemy.sql import Select
-from sqlalchemy.sql.selectable import CTE
+from sqlalchemy.sql.selectable import Subquery
 
 from app.models.cloud_project import CloudProject
 from app.models.delivery import project_parent_relationships
@@ -93,26 +91,18 @@ def workspace_project_ids(workspace_id: int) -> Select:
     return select(CloudProject.id).where(CloudProject.workspace_id == workspace_id)
 
 
-def _inherited_project_grants(user_id: int, parents: CTE) -> Select:
-    members = user_memberships(user_id, ResourceType.WORKSPACE.value).subquery()
-    is_admin = or_(Kind.user_id == user_id, members.c.role == BaseRole.Maintainer.value)
+def _membership_priorities(memberships: Select, *, project: bool = False) -> Subquery:
+    grants = memberships.subquery()
+    grant_id = (
+        cast(grants.c.resource_id, String(64)) if project else grants.c.resource_id
+    )
     return (
         select(
-            CloudProject.id.label("project_id"),
-            case(
-                (is_admin, ROLE_HIERARCHY[BaseRole.Maintainer.value]),
-                else_=case(ROLE_HIERARCHY, value=members.c.role),
-            ).label("priority"),
+            grant_id.label("resource_id"),
+            func.min(case(ROLE_HIERARCHY, value=grants.c.role)).label("priority"),
         )
-        .join(parents, parents.c.project_id == cast(CloudProject.id, Integer))
-        .join(Kind, Kind.id == parents.c.workspace_id)
-        .outerjoin(members, members.c.resource_id == Kind.id)
-        .where(
-            Kind.kind == "CollaborationWorkspace",
-            Kind.is_active.is_(True),
-            or_(is_admin, members.c.resource_id.is_not(None)),
-            or_(is_admin, CloudProject.membership_mode == "inherit"),
-        )
+        .group_by(grants.c.resource_id)
+        .subquery()
     )
 
 
@@ -120,15 +110,9 @@ def project_access_query(
     db: Session, user_id: int, project_id: int | str | None = None
 ) -> Query:
     """Creators and public visitors are never implicit administrators."""
-    direct = user_memberships(
-        user_id, ResourceType.CLOUD_PROJECT.value
-    ).with_only_columns(
-        cast(ResourceMember.resource_id, String(64)).label("project_id"),
-        case(ROLE_HIERARCHY, value=collaboration_role_expression()).label("priority"),
-    )
-    public = select(
-        cast(ResourceMember.resource_id, String(64)).label("project_id"),
-        literal(ROLE_HIERARCHY[BaseRole.Viewer.value]).label("priority"),
+    direct_query = user_memberships(user_id, ResourceType.CLOUD_PROJECT.value)
+    public_query = select(
+        cast(ResourceMember.resource_id, String(64)).label("resource_id")
     ).where(
         ResourceMember.resource_type == ResourceType.CLOUD_PROJECT.value,
         ResourceMember.entity_type == AUTHENTICATED_ENTITY_TYPE,
@@ -138,55 +122,64 @@ def project_access_query(
     )
     parents_query = project_parent_relationships()
     if project_id is not None:
-        direct = direct.where(ResourceMember.resource_id == int(project_id))
-        public = public.where(ResourceMember.resource_id == int(project_id))
-        parents_query = parents_query.where(
-            ResourceMember.resource_id == int(project_id)
-        )
-    parents = parents_query.cte()
-    inherited = _inherited_project_grants(user_id, parents)
+        target = ResourceMember.resource_id == int(project_id)
+        direct_query = direct_query.where(target)
+        public_query = public_query.where(target)
+        parents_query = parents_query.where(target)
+
+    parents = parents_query.subquery()
+    direct = _membership_priorities(direct_query, project=True)
+    members = _membership_priorities(
+        user_memberships(user_id, ResourceType.WORKSPACE.value)
+    )
+    public = public_query.distinct().subquery()
+    maintainer = ROLE_HIERARCHY[BaseRole.Maintainer.value]
+    is_admin = or_(Kind.user_id == user_id, members.c.priority == maintainer)
+    inherits = CloudProject.membership_mode == "inherit"
     if project_id is not None:
-        inherited = inherited.where(CloudProject.id == str(project_id))
-    grants = union_all(
-        direct.add_columns(literal(1).label("authority")),
-        inherited.add_columns(
+        # Inherited access uses the requested Issue project's stored ID.
+        # Direct and public grants use the canonical string of resource_id.
+        matches_requested_id = CloudProject.id == str(project_id)
+        is_admin = and_(is_admin, matches_requested_id)
+        inherits = and_(inherits, matches_requested_id)
+    priority = case(
+        (is_admin, maintainer),
+        else_=func.coalesce(
+            direct.c.priority,
+            case((inherits, members.c.priority)),
             case(
                 (
-                    inherited.selected_columns.priority
-                    == ROLE_HIERARCHY[BaseRole.Maintainer.value],
-                    0,
-                ),
-                else_=2,
-            ).label("authority")
+                    public.c.resource_id.is_not(None),
+                    ROLE_HIERARCHY[BaseRole.Viewer.value],
+                )
+            ),
         ),
-        public.add_columns(literal(3).label("authority")),
-    ).subquery()
-    priority = func.coalesce(
-        *(
-            func.min(case((grants.c.authority == authority, grants.c.priority)))
-            for authority in range(4)
-        )
     )
-    roles = (
-        select(grants.c.project_id, priority.label("priority"))
-        .group_by(grants.c.project_id)
-        .subquery()
-    )
-    return (
-        db.query(CloudProject, roles.c.priority)
+    query = (
+        db.query(CloudProject, priority.label("priority"))
         .options(with_expression(CloudProject.workspace_id, parents.c.workspace_id))
-        .join(roles, CloudProject.id == roles.c.project_id)
         .join(parents, parents.c.project_id == cast(CloudProject.id, Integer))
         .join(Kind, Kind.id == parents.c.workspace_id)
+        .outerjoin(members, members.c.resource_id == Kind.id)
+        .outerjoin(direct, direct.c.resource_id == CloudProject.id)
+        .outerjoin(public, public.c.resource_id == CloudProject.id)
         .filter(
             CloudProject.status == "active",
             Kind.kind == "CollaborationWorkspace",
             Kind.is_active.is_(True),
+            priority.is_not(None),
             select(User.id)
             .where(User.id == user_id, User.is_active.is_(True))
             .exists(),
         )
     )
+    if project_id is not None:
+        query = query.filter(
+            CloudProject.id.in_(
+                tuple(dict.fromkeys((str(project_id), str(int(project_id)))))
+            )
+        )
+    return query
 
 
 def accessible_cloud_projects(db: Session, user_id: int) -> Query[CloudProject]:

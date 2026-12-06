@@ -147,6 +147,9 @@ def test_cp02_cp03_cp04_cp05_cp06_cp07_cp13_cp18_cp19_rust_catalog_mysql_policy(
             # A creator's explicit administration is Maintainer, never Owner.
             direct_admin = grant("CloudProject", 1001, "user", member.id, "Maintainer")
             assert priorities(member.id) == {"1001": 1}
+            aliased_id = "001001"
+            assert project_access_query(db, member.id, aliased_id).one()[1] == 1
+            assert project_access_query(db, owner.id, aliased_id).first() is None
             db.delete(direct_admin)
             # Transferring actual ownership moves inherited project authority;
             # historical creator identity cannot preserve or elevate access.
