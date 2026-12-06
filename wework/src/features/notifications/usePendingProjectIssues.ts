@@ -14,7 +14,9 @@ import {
   type PendingProjectIssue,
 } from './pendingProjectIssuesStore'
 
-export type { PendingProjectIssue } from './pendingProjectIssuesStore'
+export type PendingProjectIssueWithAge = PendingProjectIssue & {
+  waitingSince: string | null
+}
 
 function issueKey(store: string, projectId: string | number, itemId: string) {
   return JSON.stringify([store, String(projectId), itemId])
@@ -23,8 +25,8 @@ function issueKey(store: string, projectId: string | number, itemId: string) {
 export const projectItemId = ({ item, store }: PendingProjectIssue) =>
   `project-issue:${store}:${item.cloud_project_id}:${item.id}`
 
-export const projectDismissalId = (row: PendingProjectIssue) =>
-  `${projectItemId(row)}:${issueWaitingSince(row.item, row.userId) ?? 'untracked'}`
+export const projectDismissalId = (row: PendingProjectIssueWithAge) =>
+  `${projectItemId(row)}:${row.waitingSince ?? 'untracked'}`
 
 /** The page and tab share this projection of current Issues and conversation requests. */
 export function usePendingProjectIssues(
@@ -59,12 +61,15 @@ export function usePendingProjectIssues(
   const { pending, isDismissed, history } = interactions
   const candidates = useMemo(() => {
     const dismissed = new Set(history.filter(entry => entry.dismissed).map(entry => entry.id))
-    return snapshot.items.filter(row => {
+    const rows: PendingProjectIssueWithAge[] = []
+    for (const row of snapshot.items) {
       if (pendingIssueHumanRequests(row.item).length || !issueAwaitsUser(row.item, row.userId))
-        return false
-      const id = projectDismissalId(row)
-      return !dismissed.has(id) && !isDismissed?.(id)
-    })
+        continue
+      const candidate = { ...row, waitingSince: issueWaitingSince(row.item, row.userId) }
+      const id = projectDismissalId(candidate)
+      if (!dismissed.has(id) && !isDismissed?.(id)) rows.push(candidate)
+    }
+    return rows
   }, [snapshot.items, isDismissed, history])
   const questionIssues = useMemo(
     () =>

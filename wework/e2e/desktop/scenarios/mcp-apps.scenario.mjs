@@ -196,6 +196,10 @@ export function createDesktopScenario({
         'waitFor',
         '[data-testid="mcp-app-workspace-panel"] [data-testid="mcp-app"][data-display-mode="fullscreen"]'
       )
+      await control.command(
+        'waitFor',
+        '[data-testid="right-workspace-panel-shell"][data-panel-settled="true"]'
+      )
       const [viewport] = JSON.parse(await control.command('getElementMetrics', 'body'))
       const [fullscreen] = JSON.parse(
         await control.command(

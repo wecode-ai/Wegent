@@ -274,11 +274,11 @@ impl RuntimeWorkRpcHandler {
                 })
     }
 
-    pub(super) async fn park_waiting_automatic_turn(&self, turn: SpawnTurnRequest) {
+    pub(super) async fn park_waiting_prepared_turn(&self, turn: SpawnTurnRequest) {
         let task = turn.local_task_id.clone();
         if let Err(error) = self.park_automatic_turn(turn, None).await {
             log_executor_event(
-                "Automatic input queue persistence failed",
+                "Prepared turn queue persistence failed",
                 &[("task_id", task), ("code", error.code)],
             );
         }
@@ -289,6 +289,12 @@ impl RuntimeWorkRpcHandler {
         turn: SpawnTurnRequest,
         execution: Option<u64>,
     ) -> Result<bool, AppIpcError> {
+        let issue_send =
+            if execution.is_none() && self.issue_grant_preparation_cancelled(&turn).is_some() {
+                Some(self.task_send_gate(&turn.local_task_id).lock_owned().await)
+            } else {
+                None
+            };
         let operation = self.turn_queue_operation.clone().lock_owned().await;
         if self
             .turn_scheduler
@@ -316,6 +322,13 @@ impl RuntimeWorkRpcHandler {
                     CODEX_APP_SERVER_TURN_CANCELLED,
                 ));
             }
+            if issue_send.is_some() {
+                self.cancel_preparing_turn(&turn.local_task_id);
+                drop(operation);
+                drop(issue_send);
+                self.finish_cancelled_issue_grant(&turn).await;
+                return Ok(true);
+            }
             self.preparing_turns
                 .lock()
                 .expect("preparation map poisoned")
@@ -332,13 +345,24 @@ impl RuntimeWorkRpcHandler {
                 .await;
             return Ok(true);
         }
+        let issue_preparation = if issue_send.is_some() {
+            match self.claim_issue_grant_parking(&turn) {
+                Ok(preparation) => preparation,
+                Err(()) => {
+                    drop(operation);
+                    drop(issue_send);
+                    self.finish_cancelled_issue_grant(&turn).await;
+                    return Ok(true);
+                }
+            }
+        } else {
+            None
+        };
         let (previous, ready, queued) = {
             let mut scheduler = self.turn_scheduler.lock().expect("turn scheduler poisoned");
             let previous = scheduler.clone();
             scheduler.release_session(&turn.local_task_id);
-            let mut parked = turn.clone();
-            parked.clear_reservation_owner();
-            scheduler.queued_turns.push_front(parked);
+            scheduler.enqueue_queued_first(turn.clone());
             scheduler.refresh_automatic_waits(&self.store, None);
             let ready = scheduler.take_available();
             (previous, ready, scheduler.queued_turns.clone())
@@ -348,6 +372,12 @@ impl RuntimeWorkRpcHandler {
             .await
         {
             *self.turn_scheduler.lock().expect("turn scheduler poisoned") = previous;
+            if issue_preparation.is_some() {
+                // This preparation has no worker once parking fails.
+                drop(operation);
+                self.finish_prepared_command(&turn, command_journal::CommandState::Failed)
+                    .await;
+            }
             return Err(error);
         }
         if let Some(execution) = execution {
@@ -390,6 +420,7 @@ mod tests {
         request.extra.insert("user_id".into(), json!(7));
         apply_runtime_payload_metadata(&mut request, &payload);
         SpawnTurnRequest {
+            scoped_followup: None,
             platform_command: None,
             task_kind: None,
             local_task_id: "waiting-work".into(),

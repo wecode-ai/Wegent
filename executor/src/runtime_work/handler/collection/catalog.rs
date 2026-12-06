@@ -27,6 +27,17 @@ impl RuntimeWorkRpcHandler {
         limit: Option<usize>,
         matches_task: impl Fn(&RuntimeTaskLink) -> bool,
     ) -> (Vec<RuntimeTaskLink>, bool) {
+        self.collect_projected_links(archived, limit, matches_task, RuntimeTaskLink::list_summary)
+            .await
+    }
+
+    pub(in crate::runtime_work::handler) async fn collect_projected_links(
+        &self,
+        archived: bool,
+        limit: Option<usize>,
+        matches_task: impl Fn(&RuntimeTaskLink) -> bool,
+        project: fn(&RuntimeTaskLink) -> RuntimeTaskLink,
+    ) -> (Vec<RuntimeTaskLink>, bool) {
         let started_at = Instant::now();
         let mut links = Vec::new();
         let mut discovered_thread_ids = HashSet::new();
@@ -34,25 +45,8 @@ impl RuntimeWorkRpcHandler {
 
         let (threads, mut complete) = self.read_codex_catalog(archived, limit).await;
         let stage_started_at = Instant::now();
-        let closed_threads: HashSet<_> = self
-            .store
-            .list_filtered_task_values(
-                true,
-                |link| {
-                    link.runtime_handle
-                        .get(crate::runtime_work::conversation_sessions::SESSIONS_KEY)
-                        .is_some()
-                },
-                |link| {
-                    crate::runtime_work::conversation_sessions::closed_sessions(link)
-                        .unwrap_or_default()
-                },
-            )
-            .into_iter()
-            .flatten()
-            .map(|session| session.thread_id)
-            .collect();
-        let owners = self.store.catalog_thread_owners();
+        let (owners, closed_threads) = self.store.catalog_threads();
+        let deleted = self.store.deleted_archived_ids();
         for thread in threads {
             let thread_started_at = Instant::now();
             let Some(thread_id) = thread["id"]
@@ -73,10 +67,7 @@ impl RuntimeWorkRpcHandler {
                 continue;
             }
             let owner = owners.get(thread_id);
-            let local_link = owner.and_then(|id| {
-                self.store
-                    .read_loaded_task(id, RuntimeTaskLink::list_summary)
-            });
+            let local_link = owner.and_then(|id| self.store.read_loaded_task(id, project));
             let mut link = self.link_from_thread(&thread, local_link);
             log_slow_runtime_collect_thread(archived, thread_id, thread_started_at, &thread, &link);
             if link.ephemeral
@@ -85,7 +76,12 @@ impl RuntimeWorkRpcHandler {
             {
                 continue;
             }
-            if self.archived_link_is_deleted(&link) {
+            if deleted.contains(&link.local_task_id)
+                || link
+                    .thread_id
+                    .as_ref()
+                    .is_some_and(|id| deleted.contains(id))
+            {
                 log_executor_event(
                     "runtime work codex link hidden by deleted marker",
                     &[
@@ -131,9 +127,9 @@ impl RuntimeWorkRpcHandler {
             archived,
             matches_task,
             &mut links,
-            &discovered_thread_ids,
-            &discovered_local_task_ids,
+            (&discovered_thread_ids, &discovered_local_task_ids),
             started_at,
+            project,
         );
 
         (links, complete)
@@ -150,9 +146,9 @@ impl RuntimeWorkRpcHandler {
             archived,
             matches_task,
             &mut links,
-            &HashSet::new(),
-            &HashSet::new(),
+            (&HashSet::new(), &HashSet::new()),
             started_at,
+            RuntimeTaskLink::list_summary,
         );
         (links, summary_count)
     }
@@ -162,26 +158,30 @@ impl RuntimeWorkRpcHandler {
         archived: bool,
         matches_task: impl Fn(&RuntimeTaskLink) -> bool,
         links: &mut Vec<RuntimeTaskLink>,
-        discovered_thread_ids: &HashSet<String>,
-        discovered_local_task_ids: &HashSet<String>,
+        (discovered_thread_ids, discovered_local_task_ids): (&HashSet<String>, &HashSet<String>),
         started_at: Instant,
+        project: fn(&RuntimeTaskLink) -> RuntimeTaskLink,
     ) -> usize {
         let stage_started_at = Instant::now();
         let deleted = self.store.deleted_archived_ids();
-        let summaries = self.store.list_filtered_task_summaries(true, |link| {
-            (link.status == "archived") == archived
-                && !link.ephemeral
-                && (link.runtime_handle["origin"]["type"] != "stand_in_coordinator"
-                    || link.interaction_status.is_some())
-                && matches_task(link)
-                && !deleted.contains(&link.local_task_id)
-                && !link
-                    .thread_id
-                    .as_ref()
-                    .is_some_and(|id| deleted.contains(id))
-                && !discovered_local_task_ids.contains(&link.local_task_id)
-                && !thread_already_listed(link, discovered_thread_ids)
-        });
+        let summaries = self.store.list_filtered_task_values(
+            true,
+            |link| {
+                (link.status == "archived") == archived
+                    && !link.ephemeral
+                    && (link.runtime_handle["origin"]["type"] != "stand_in_coordinator"
+                        || link.interaction_status.is_some())
+                    && matches_task(link)
+                    && !deleted.contains(&link.local_task_id)
+                    && !link
+                        .thread_id
+                        .as_ref()
+                        .is_some_and(|id| deleted.contains(id))
+                    && !discovered_local_task_ids.contains(&link.local_task_id)
+                    && !thread_already_listed(link, discovered_thread_ids)
+            },
+            project,
+        );
         let summary_count = summaries.len();
         for mut link in summaries {
             let running = self.is_active_local_task(&link.local_task_id);
@@ -499,6 +499,9 @@ impl RuntimeWorkRpcHandler {
         links: &mut [RuntimeTaskLink],
         project_index: &CodexGlobalProjectIndex,
     ) {
+        if !project_index.has_manual_thread_orders() {
+            return;
+        }
         struct ManualProjectTaskGroups {
             unlisted: Vec<usize>,
             listed: Vec<usize>,
@@ -586,7 +589,7 @@ fn runtime_task_sidebar_project_key(
     {
         return format!("local:{workspace_path}");
     }
-    if link.workspace_kind() == "chat" {
+    if crate::runtime_work::util::is_codex_chat_workspace(&link.workspace_path) {
         return "chats".to_owned();
     }
     format!("local:{}", workspace_group_path(&link.workspace_path))

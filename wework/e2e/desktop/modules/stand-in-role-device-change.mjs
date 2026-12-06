@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { withCloudRuntimeRequest } from './cloud-runtime-request.mjs'
+import { createNativeProfileWaiter } from './stand-in-role-browser-checks.mjs'
 
 const ROLE_DEVICE = '[data-testid="stand-in-role-device"]'
 const PROFILE_PANEL = '[data-testid="stand-in-profile-panel"]'
@@ -8,6 +9,41 @@ const SAVE = '[data-testid="stand-in-save"]'
 const PERMISSION =
   '[data-testid="stand-in-task-permissions"] [data-testid="permission-mode-menu-button"]'
 const WORKSPACE_WRITE = { permissionMode: 'workspace-write' }
+const READ_ONLY = { permissionMode: 'read-only' }
+const FULL_ACCESS_AI = { permissionMode: 'full-access', commandApproval: 'ai' }
+
+const ACCOUNT_PATH = '/v1/personal-assistant'
+
+export async function updateIssueAssistantDefinitions(request, roles, removed = []) {
+  const account = (await request(ACCOUNT_PATH)).assistant
+  const definitions = new Map(
+    (account?.definitions ?? []).map(definition => [
+      definition.roleId,
+      {
+        roleId: definition.roleId,
+        name: definition.team?.metadata.displayName ?? definition.bot.metadata?.displayName ?? '',
+        prompt: definition.ghost.spec.systemPrompt,
+        executionDeviceId: definition.bot.spec?.execution_policy?.environment_id,
+      },
+    ])
+  )
+  if (!account) definitions.set('@primary', { roleId: '@primary', name: '', prompt: '' })
+  for (const id of removed) definitions.delete(id)
+  for (const role of roles) {
+    definitions.set(role.id, {
+      roleId: role.id,
+      name: role.name,
+      prompt: role.prompt,
+      executionDeviceId: role.executionDeviceId,
+      taskPermissions: role.taskPermissions,
+    })
+  }
+  const desired = { definitions: [...definitions.values()] }
+  if (account) {
+    return request(ACCOUNT_PATH, { revision: account.revision, desired }, undefined, 'PATCH')
+  }
+  return request(ACCOUNT_PATH, desired)
+}
 
 /** Reuse the suite's real App/cloud Executors, backend and scripted model. */
 export async function verifyStandInRoleDeviceChange({
@@ -24,6 +60,8 @@ export async function verifyStandInRoleDeviceChange({
   existingTask,
   resultText,
   existingResultText,
+  executorLogPath,
+  uiTimeoutMs,
 }) {
   const target = (await environment.devices()).find(
     device => device.device_type === 'cloud' && device.status === 'online'
@@ -46,6 +84,9 @@ export async function verifyStandInRoleDeviceChange({
       ),
     },
   })
+  const readCloudGrant = () => request(`${ACCOUNT_PATH}?roleId=${encodeURIComponent(roleId)}`)
+  assert.deepEqual(await readCloudGrant(), { roleId, taskPermissions: FULL_ACCESS_AI })
+
   const openRole = async device => {
     await control.command('navigate', 'body', {
       value: `/stand-in?${new URLSearchParams({
@@ -110,6 +151,11 @@ export async function verifyStandInRoleDeviceChange({
     'The original execution must settle on its original Runtime'
   )
   assert.equal(after.task.threadId, before.task.threadId)
+  assert.deepEqual(
+    after.task.runtimeHandle.taskPermissions,
+    before.task.runtimeHandle.taskPermissions,
+    'Continuing work on the source must preserve the original effective permissions'
+  )
   const remainingBindings = await request(`/v1/loop-items/${existingIssue.id}/tasks`)
   assert.equal(remainingBindings.length, 1)
   assert.equal(remainingBindings[0].device_id, originalBindings[0].device_id)
@@ -122,22 +168,45 @@ export async function verifyStandInRoleDeviceChange({
       'The assigned task must settle on the newly selected cloud device'
     )
     assert.equal(targetTask.task.taskId, targetTaskId)
+    assert.deepEqual(
+      targetTask.task.runtimeHandle.taskPermissions,
+      FULL_ACCESS_AI,
+      'The actual cloud task must resolve the account assistant grant'
+    )
+    await createNativeProfileWaiter(environment.remoteExecutorLogPath, uiTimeoutMs)(
+      targetTaskId,
+      ':danger-full-access',
+      0,
+      { reviewer: 'auto_review', threadId: targetTask.task.threadId }
+    )
     const readTarget = () =>
       remoteRpc('runtime.stand_in.personal.get', { userId: user.id }, target.device_id)
     const transferred = findRole(await readTarget())
     assert.ok(transferred?.enabled, 'The transfer must activate the role on the target')
-    assert.equal(transferred.taskPermissions, undefined, 'The first transfer must start read-only')
+    assert.equal(
+      transferred.taskPermissions,
+      undefined,
+      'Moving the role must not copy a cloud account grant into the target device profile'
+    )
+    assert.deepEqual(await readCloudGrant(), { roleId, taskPermissions: FULL_ACCESS_AI })
 
     await openRole(target.device_id)
     await control.command('clickWhenEnabled', '[data-testid="stand-in-advanced-open"]')
-    await control.command('clickWhenEnabled', `${PERMISSION}[aria-label*="只读"]`)
-    await control.command('clickWhenEnabled', '[data-testid="permission-mode-workspace-write"]')
+    const selectedPermission = `${PERMISSION}[aria-label*="完整访问"]`
+    await control.command('waitFor', selectedPermission)
+    assert.match(
+      await control.command('getAttribute', selectedPermission, { value: 'aria-label' }),
+      /AI/,
+      'Switching devices must display the same command review policy'
+    )
+    await control.command('clickWhenEnabled', selectedPermission)
+    await control.command('clickWhenEnabled', '[data-testid="permission-mode-read-only"]')
     await control.command('clickWhenEnabled', SAVE)
     await control.command('waitFor', '[data-testid="stand-in-saved"]')
     assert.deepEqual(
-      findRole(await readTarget()).taskPermissions,
-      WORKSPACE_WRITE,
-      'The target owner must still be able to change the imported role’s default'
+      await readCloudGrant(),
+      { roleId, taskPermissions: READ_ONLY },
+      'The target owner must be able to revoke the cloud account grant'
     )
 
     await moveRoleTo(source.executionDeviceId)
@@ -145,11 +214,38 @@ export async function verifyStandInRoleDeviceChange({
     assert.ok(returned?.enabled, 'Returning must activate the existing role on its original device')
     assert.equal(returned.executionDeviceId, source.executionDeviceId)
     assert.equal(returned.migrationSource, transferred.migrationSource)
-    assert.equal(returned.taskPermissions, undefined, 'A repeat transfer must also start read-only')
+    assert.deepEqual(
+      await readCloudGrant(),
+      { roleId, taskPermissions: READ_ONLY },
+      'Returning to the source must preserve the reduced cloud account grant'
+    )
+
+    const afterRevocation = await request(`/v1/cloud-projects/${project.id}/loop-items`, {
+      title: `${marker} after role grant revocation`,
+      tags: ['room'],
+      assignee_user_id: user.id,
+    })
+    const [newBinding] = await until(
+      () => request(`/v1/loop-items/${afterRevocation.id}/tasks`),
+      rows => rows.length === 1 && rows[0].stand_in_pending === false,
+      'The current device must accept a new task after cloud revocation'
+    )
+    const newTask = await until(
+      () => rpc('runtime.tasks.get', { taskId: newBinding.task_id }),
+      value => value.task?.threadId && value.task.status === 'done' && !value.task.running,
+      'The original device must execute new work under the revoked cloud grant'
+    )
+    assert.deepEqual(newTask.task.runtimeHandle.taskPermissions, READ_ONLY)
+    await createNativeProfileWaiter(executorLogPath, uiTimeoutMs)(
+      newBinding.task_id,
+      'wework-source-read',
+      0,
+      { threadId: newTask.task.threadId }
+    )
 
     // Address the old receiver directly because its role now redirects to the original device.
     const targetSettings = await readTarget()
-    assert.deepEqual(findRole(targetSettings).taskPermissions, WORKSPACE_WRITE)
+    assert.equal(findRole(targetSettings).taskPermissions, undefined)
     await remoteRpc(
       'runtime.stand_in.personal.save',
       {

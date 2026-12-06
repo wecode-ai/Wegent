@@ -13,6 +13,7 @@ import {
 import { createSetupRenderingEvidence } from '../modules/setup-rendering-evidence.mjs'
 import { ensureExperimentalFeaturesEnabled } from '../modules/preferences-automation-flows.mjs'
 import { waitForWorkbenchDebugState } from '../modules/workspace-flows.mjs'
+import { waitForValue } from '../modules/wait.mjs'
 import { verifyBrowserChromeFocus } from './browser-chrome-focus.mjs'
 import {
   handleBrowserHistoryModelRequest,
@@ -29,6 +30,7 @@ import {
   videoSettingsFixtureHtml,
 } from './browser-video-settings-regression.mjs'
 import {
+  ACTIVE_COMPOSER_SELECTOR,
   ACTIVE_SEND_BUTTON_SELECTOR,
   DEFAULT_MODEL_ID,
   DEFAULT_MODEL_LABEL,
@@ -530,6 +532,105 @@ async function waitForControlValue(control, selector, expected, timeoutMs, messa
     await new Promise(resolve => setTimeout(resolve, 100))
   }
   throw new Error(message)
+}
+
+async function verifyRetainedBrowserPanelToggle(control, fixtureUrl) {
+  const shell = `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="right-workspace-panel-shell"]`
+  const key = process.platform === 'darwin' ? 'Meta+Shift+B' : 'Control+Shift+B'
+  const timeoutMs = 5_000
+  const label = await control.command(
+    'getAttribute',
+    `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="workspace-browser-panel"]`,
+    { value: 'data-embedded-browser-label', visible: true }
+  )
+  const host = `[data-wework-browser-webview="${label}"]`
+  const motionHost = `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="right-workspace-panel-motion-host"]`
+  const motion = `${shell} [data-testid="right-workspace-panel-motion"]`
+  const nativeMotion = `[data-wework-browser-motion="${label}"]`
+
+  await control.command('setReducedMotion', 'body', { value: 'no-preference' })
+  try {
+    await control.command('startElementMetricsSampling', 'body', {
+      target: [motionHost, shell, motion, nativeMotion, host].join(', '),
+      value: String(4 * timeoutMs),
+    })
+    let sample
+    try {
+      await control.command('pressWindowKey', 'body', { key, value: label })
+      await control.command('waitFor', `${shell}[data-panel-present="false"]`, { timeoutMs })
+      await control.command('waitFor', host, { visible: false, timeoutMs })
+      await control.command('nativePress', ACTIVE_COMPOSER_SELECTOR, { key })
+      await control.command('waitFor', `${shell}[aria-hidden="false"]`, { timeoutMs })
+      await control.command('waitFor', host, { visible: true, timeoutMs })
+      await control.command('waitFor', `${shell}[data-panel-settled="true"]`, { timeoutMs })
+    } finally {
+      sample = JSON.parse(await control.command('stopElementMetricsSampling', 'body'))
+    }
+    assert.equal(sample.expired, false, 'Browser motion sampling expired')
+    let closingMotion = false
+    let openingMotion = false
+    let initialHost
+    for (const frame of sample.frames) {
+      const hostMotion = frame.elements.find(
+        element => element.testId === 'right-workspace-panel-motion-host'
+      )
+      const panel = frame.elements.find(element => element.testId === 'right-workspace-panel-shell')
+      const track = frame.elements.find(
+        element => element.testId === 'right-workspace-panel-motion'
+      )
+      const native = frame.elements.find(
+        element => element.testId === 'workspace-browser-electron-motion'
+      )
+      const guest = frame.elements.find(
+        element => element.testId === 'workspace-browser-electron-webview'
+      )
+      assert.ok(
+        panel && track && native && guest,
+        'The original panel and browser must remain mounted'
+      )
+      initialHost ??= guest
+      assert.equal(guest.identity, initialHost.identity, 'Toggling must retain the native browser')
+      assert.ok(
+        Math.abs(guest.width - initialHost.width) <= 1,
+        'The native browser must keep its viewport width'
+      )
+      const slideAnimations = hostMotion?.animations.length
+        ? hostMotion.animations
+        : panel.animations
+      if (
+        panel.width > 1 &&
+        panel.width < track.width - 1 &&
+        slideAnimations.some(animation => animation.state === 'running')
+      ) {
+        assert.ok(
+          Math.abs(native.left - panel.left) <= 2,
+          'The native browser and panel must slide together'
+        )
+        if (panel.ariaHidden === 'true') closingMotion = true
+        else openingMotion = true
+      }
+    }
+    assert.ok(
+      closingMotion && openingMotion,
+      'The retained browser must visibly slide in both directions'
+    )
+    await waitForControlValue(
+      control,
+      BROWSER_INPUT_SELECTOR,
+      fixtureUrl,
+      timeoutMs,
+      'Toggling the panel lost the browser URL'
+    )
+    const sidePanelKey = process.platform === 'win32' ? 'Control+Alt+B' : 'Meta+Alt+B'
+    await control.command('pressWindowKey', 'body', { key: sidePanelKey, value: label })
+    await control.command('waitFor', `${shell}[aria-hidden="true"]`, { timeoutMs })
+    await control.command('nativePress', ACTIVE_COMPOSER_SELECTOR, { key: sidePanelKey })
+    await control.command('waitFor', `${shell}[aria-hidden="false"]`, { timeoutMs })
+    await control.command('waitFor', host, { visible: true, timeoutMs })
+    await control.command('waitFor', `${shell}[data-panel-settled="true"]`, { timeoutMs })
+  } finally {
+    await control.command('setReducedMotion', 'body', { value: 'system' })
+  }
 }
 
 async function verifyPendingApprovalTakeover(bridgeCall, control, label, timeoutMs) {
@@ -1757,6 +1858,7 @@ export function createDesktopScenario({
         timeoutMs: 5_000,
       })
       assert.equal(readyWait.ok, true, `Bridge fixture wait failed: ${JSON.stringify(readyWait)}`)
+      await verifyRetainedBrowserPanelToggle(control, fixtureUrl)
       const browserTaskTabTestId = await control.command(
         'getAttribute',
         '[data-tab-kind="task"][aria-selected="true"]',

@@ -1,3 +1,8 @@
+import { runtimeRequestParams } from '@/api/runtimeRequest'
+import type {
+  RuntimeMessageSequenceRequest,
+  RuntimeMessageSequenceResult,
+} from '@/api/runtimeMessageSequence'
 import { getDesktopE2ERuntimeConfig } from '@/e2e/runtime-config'
 import { runtimeProjectRefFromWorkspace } from '../../../../packages/chat-core/src/runtime-project-metadata'
 import type { RuntimeTaskArchiveRequest } from '../../../../packages/chat-core/src/runtime-management-types'
@@ -58,6 +63,7 @@ import { listLocalInstalledPluginsFromDisk } from '@/api/local/codexPlugins'
 import { getAppPreferences } from '@/desktop/appPreferences'
 import type { RuntimeWorkListRequestOptions } from '@/api/runtimeWork'
 import { buildProjectPluginCatalog } from '@/features/plugins/projectPluginCatalog'
+import { normalizeRuntimeWorkspacePath } from '@/lib/runtime-project'
 import { parseRuntimeRemoteProjectStateId } from '@/lib/runtime-project-identity'
 import i18n from '@/i18n'
 import type {
@@ -1348,6 +1354,12 @@ function normalizeRuntimeProjectKeyForDevice(
     : { ...data, runtimeProjectKey: executorProjectKey }
 }
 
+function usesBackendTeamWorkspace(data: RuntimeTaskCreateRequest): boolean {
+  return Boolean(
+    data.wegentTeamId && data.origin?.projectStore !== 'local' && data.projectId != null
+  )
+}
+
 async function resolveLocalRuntimeTaskWorkspace(
   data: RuntimeTaskCreateRequest,
   localDeviceId: string,
@@ -1356,7 +1368,8 @@ async function resolveLocalRuntimeTaskWorkspace(
   createStandaloneWorkspace = true
 ): Promise<RuntimeTaskCreateRequest> {
   const resolvedData = normalizeRuntimeProjectKeyForDevice(data, localDeviceId)
-  if (runtimeWorkspacePath(resolvedData)) return resolvedData
+  if (usesBackendTeamWorkspace(resolvedData) || runtimeWorkspacePath(resolvedData))
+    return resolvedData
 
   const needsRuntimeWork =
     resolvedData.projectId != null ||
@@ -1478,7 +1491,9 @@ async function createLocalRuntimeTaskPayload(
   requireLocalCodexCatalog: boolean,
   materializeRuntimeTask?: RuntimeWorkIpcOptions['materializeRuntimeTask']
 ): Promise<Record<string, unknown>> {
-  const runtimeWorkspace = await prepareLocalRuntimeWorkspace(data, requestWithLocalDevice)
+  const runtimeWorkspace = usesBackendTeamWorkspace(data)
+    ? null
+    : await prepareLocalRuntimeWorkspace(data, requestWithLocalDevice)
   const execution = runtimeWorkspace ? executionWithWorkspace(data, runtimeWorkspace) : null
   const normalizedData: RuntimeTaskCreateRequest = {
     ...data,
@@ -1489,7 +1504,12 @@ async function createLocalRuntimeTaskPayload(
   if (execution) normalizedData.execution = execution
   const materialized =
     normalizedData.origin?.projectStore !== 'local' && normalizedData.wegentTeamId
-      ? await materializeTeamRuntimeTask(normalizedData, materializeRuntimeTask)
+      ? await materializeTeamRuntimeTask(
+          usesBackendTeamWorkspace(normalizedData) && normalizedData.executionDeviceId
+            ? { ...normalizedData, deviceId: normalizedData.executionDeviceId }
+            : normalizedData,
+          materializeRuntimeTask
+        )
       : null
   const collaborationMode =
     runtimeCollaborationMode(normalizedData.modelOptions) ||
@@ -1536,7 +1556,7 @@ async function createLocalRuntimeTaskPayload(
         cloudModelGateway,
         resolveProxy,
         localDeviceId,
-        workspacePath: runtimeWorkspace?.workspacePath,
+        workspacePath: runtimeWorkspace?.workspacePath ?? stringValue(payload.workspacePath),
         standaloneChatWorkspace: normalizedData.standaloneChatWorkspace,
         workspaceSource: runtimeWorkspace?.workspaceSource ?? 'local_path',
         branch: runtimeWorkspace?.branch,
@@ -1976,10 +1996,14 @@ function adaptRuntimeWorkListResponse(
 }
 
 export function createRuntimeWorkApiFromIpc(
-  request: LocalExecutorRequest,
+  requestExecutor: LocalExecutorRequest,
   getDefaultDeviceId: () => Promise<string>,
   options: RuntimeWorkIpcOptions = {}
 ) {
+  const request: LocalExecutorRequest = (method, ...args) => {
+    if (args[0]) args[0] = runtimeRequestParams(args[0])
+    return requestExecutor(method, ...args)
+  }
   const transportLabel = options.transportLabel ?? 'Local'
   const user = runtimeExecutionUser(options, transportLabel)
   const requireLocalCodexCatalog = options.syncConfiguredModelCatalog !== true
@@ -2309,6 +2333,37 @@ export function createRuntimeWorkApiFromIpc(
     return true
   }
 
+  const prepareRuntimeMessagePayload = async (data: RuntimeSendRequest, deviceId: string) => {
+    if (!(await prepareRuntimeModel({ deviceId, modelId: data.modelId }))) {
+      throw modelCatalogSyncCancelled()
+    }
+    return createLocalRuntimeSendPayload(
+      data,
+      deviceId,
+      options.cloudModelGateway,
+      resolveProxy,
+      user,
+      requireLocalCodexCatalog,
+      options.materializeRuntimeTask
+    )
+  }
+
+  const validateRuntimeMessagePayload = (
+    payload: Record<string, unknown>,
+    operation: 'send' | 'rollback' | 'interrupt'
+  ) => {
+    const fields = {
+      taskId: payload.taskId,
+      address: runtimeAddressDebug(payload),
+      payloadKeys: Object.keys(payload).sort(),
+    }
+    if (!payload.executionRequest) {
+      console.warn(`[Wework] Local runtime ${operation} payload missing executionRequest`, fields)
+      throw new Error(`Runtime ${operation} payload missing executionRequest`)
+    }
+    console.debug(`[Wework] Local runtime ${operation} payload`, fields)
+  }
+
   return {
     prepareRuntimeModel,
     openPlatformTask(
@@ -2530,61 +2585,15 @@ export function createRuntimeWorkApiFromIpc(
           localDeviceId
         )
       }
-      if (!(await prepareRuntimeModel({ deviceId: localDeviceId, modelId: data.modelId }))) {
-        throw modelCatalogSyncCancelled()
-      }
-      const payload = await createLocalRuntimeSendPayload(
-        data,
-        localDeviceId,
-        options.cloudModelGateway,
-        resolveProxy,
-        user,
-        requireLocalCodexCatalog,
-        options.materializeRuntimeTask
-      )
+      const payload = await prepareRuntimeMessagePayload(data, localDeviceId)
       logLocalIssueRuntimeContext('send-payload-built', data, payload)
-      if (!payload.executionRequest) {
-        console.warn('[Wework] Local runtime send payload missing executionRequest', {
-          taskId: payload.taskId,
-          address: runtimeAddressDebug(payload),
-          payloadKeys: Object.keys(payload).sort(),
-        })
-        throw new Error('Runtime send payload missing executionRequest')
-      }
-      console.debug('[Wework] Local runtime send payload', {
-        taskId: payload.taskId,
-        address: runtimeAddressDebug(payload),
-        payloadKeys: Object.keys(payload).sort(),
-      })
+      validateRuntimeMessagePayload(payload, 'send')
       return request('runtime.tasks.send', payload, localDeviceId)
     },
     async rollbackRuntimeTask(data: RuntimeRollbackRequest): Promise<RuntimeSendResponse> {
       const localDeviceId = await resolveDeviceId(data as unknown as Record<string, unknown>)
-      if (!(await prepareRuntimeModel({ deviceId: localDeviceId, modelId: data.modelId }))) {
-        throw modelCatalogSyncCancelled()
-      }
-      const payload = await createLocalRuntimeSendPayload(
-        data,
-        localDeviceId,
-        options.cloudModelGateway,
-        resolveProxy,
-        user,
-        requireLocalCodexCatalog,
-        options.materializeRuntimeTask
-      )
-      if (!payload.executionRequest) {
-        console.warn('[Wework] Local runtime rollback payload missing executionRequest', {
-          taskId: payload.taskId,
-          address: runtimeAddressDebug(payload),
-          payloadKeys: Object.keys(payload).sort(),
-        })
-        throw new Error('Runtime rollback payload missing executionRequest')
-      }
-      console.debug('[Wework] Local runtime rollback payload', {
-        taskId: payload.taskId,
-        address: runtimeAddressDebug(payload),
-        payloadKeys: Object.keys(payload).sort(),
-      })
+      const payload = await prepareRuntimeMessagePayload(data, localDeviceId)
+      validateRuntimeMessagePayload(payload, 'rollback')
       return request('runtime.tasks.rollback', payload, localDeviceId)
     },
     async compactRuntimeTask(data: RuntimeCompactRequest): Promise<RuntimeSendResponse> {
@@ -2665,32 +2674,14 @@ export function createRuntimeWorkApiFromIpc(
       data: RuntimeInterruptAndSendRequest
     ): Promise<RuntimeSendResponse> {
       const localDeviceId = await resolveDeviceId(data as unknown as Record<string, unknown>)
-      if (!(await prepareRuntimeModel({ deviceId: localDeviceId, modelId: data.modelId }))) {
-        throw modelCatalogSyncCancelled()
-      }
-      const payload = await createLocalRuntimeSendPayload(
-        data,
-        localDeviceId,
-        options.cloudModelGateway,
-        resolveProxy,
-        user,
-        requireLocalCodexCatalog,
-        options.materializeRuntimeTask
-      )
-      if (!payload.executionRequest) {
-        console.warn('[Wework] Local runtime interrupt payload missing executionRequest', {
-          taskId: payload.taskId,
-          address: runtimeAddressDebug(payload),
-          payloadKeys: Object.keys(payload).sort(),
-        })
-        throw new Error('Runtime interrupt payload missing executionRequest')
-      }
-      console.debug('[Wework] Local runtime interrupt payload', {
-        taskId: payload.taskId,
-        address: runtimeAddressDebug(payload),
-        payloadKeys: Object.keys(payload).sort(),
-      })
+      const payload = await prepareRuntimeMessagePayload(data, localDeviceId)
+      validateRuntimeMessagePayload(payload, 'interrupt')
       return request('runtime.tasks.interrupt_and_send', payload, localDeviceId)
+    },
+    controlRuntimeMessageSequence(
+      data: RuntimeMessageSequenceRequest
+    ): Promise<RuntimeMessageSequenceResult> {
+      return requestWithLocalDevice(`runtime.tasks.sequence.${data.action}`, data)
     },
     getRuntimeGoal(data: RuntimeGoalGetRequest): Promise<RuntimeGoalGetResponse> {
       return requestWithLocalDevice('runtime.tasks.goal.get', data)
@@ -2922,6 +2913,7 @@ export function createRuntimeWorkApiFromIpc(
       )
       if (
         !runtimeWorkspacePath(resolvedData) &&
+        !usesBackendTeamWorkspace(resolvedData) &&
         !resolvedData.standaloneChatWorkspace &&
         !resolvedData.runtimeProjectKey &&
         !resolvedData.workspaceSourceTask
@@ -3024,11 +3016,30 @@ export function createRuntimeWorkApiFromIpc(
         accepted: response.accepted ?? true,
       })
       const responseRecord = recordValue(response)
+      const rejected = response.accepted === false || responseRecord.success === false
+      const reportedWorkspacePath =
+        stringValue(responseRecord.workspacePath) ?? stringValue(responseRecord.workspace_path)
+      const sourceWorkspacePath = stringValue(payload.workspacePath)
+      const materializedTeam = Boolean(
+        recordValue(recordValue(payload.runtimeHandle).wegentTeam).id
+      )
+      const workspacePending = materializedTeam && responseRecord.workspacePending === true
+      const worktreePrepareFailed =
+        materializedTeam &&
+        !rejected &&
+        !workspacePending &&
+        (executionRequest.workspace_source === 'git_worktree' ||
+          runtimeWorkspaceSource(resolvedData) === 'git_worktree') &&
+        (!reportedWorkspacePath ||
+          (sourceWorkspacePath !== null &&
+            normalizeRuntimeWorkspacePath(reportedWorkspacePath) ===
+              normalizeRuntimeWorkspacePath(sourceWorkspacePath)))
       const workspacePath =
-        stringValue(responseRecord.workspacePath) ??
-        stringValue(responseRecord.workspace_path) ??
-        stringValue(payload.workspacePath) ??
-        requiredRuntimeWorkspacePath(resolvedData)
+        workspacePending || worktreePrepareFailed
+          ? ''
+          : (reportedWorkspacePath ??
+            sourceWorkspacePath ??
+            (rejected ? '' : requiredRuntimeWorkspacePath(resolvedData)))
       const taskId =
         stringValue(responseRecord.taskId) ??
         stringValue(responseRecord.task_id) ??
@@ -3040,11 +3051,23 @@ export function createRuntimeWorkApiFromIpc(
       }
       return {
         ...response,
-        accepted: response.accepted ?? true,
+        accepted: !rejected && !worktreePrepareFailed,
         deviceId: localDeviceId,
         taskId,
         workspacePath,
         runtime: response.runtime ?? resolvedData.runtime,
+        ...(worktreePrepareFailed
+          ? {
+              error:
+                response.error ||
+                'Git worktree preparation did not return an independent workspacePath',
+              errorCode:
+                stringValue(responseRecord.errorCode) ??
+                stringValue(responseRecord.error_code) ??
+                stringValue(responseRecord.code) ??
+                'worktree_prepare_failed',
+            }
+          : {}),
         ...(Object.keys(runtimeHandle).length > 0 ? { runtimeHandle } : {}),
       }
     },

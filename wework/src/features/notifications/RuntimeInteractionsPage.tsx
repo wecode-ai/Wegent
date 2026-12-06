@@ -5,7 +5,6 @@ import { useTranslation } from '@/hooks/useTranslation'
 import { useStableEvent } from '@/features/workbench/useStableEvent'
 import { cn } from '@/lib/utils'
 import type { RuntimeTaskAddress } from '@/types/api'
-import { issueWaitingSince } from '@wegent/collaboration'
 import {
   CollapsiblePanel,
   CollapsibleRoot,
@@ -34,10 +33,10 @@ import { openWeworkScheme } from './schemeEvents'
 import {
   projectDismissalId,
   projectItemId,
-  type PendingProjectIssue,
+  type PendingProjectIssueWithAge,
 } from './usePendingProjectIssues'
 
-const EMPTY_PROJECT_ROWS: PendingProjectIssue[] = []
+const EMPTY_PROJECT_ROWS: PendingProjectIssueWithAge[] = []
 
 interface PendingWorkRow {
   id: string
@@ -195,8 +194,7 @@ export function RuntimeInteractionsPage({
   const projectEntries = useMemo<PendingWorkRow[]>(
     () =>
       projectRows.map(projectRow => {
-        const { item, store, userId } = projectRow
-        const waitingSince = issueWaitingSince(item, userId)
+        const { item, store, waitingSince } = projectRow
         return {
           id: projectItemId(projectRow),
           dismissalId: projectDismissalId(projectRow),

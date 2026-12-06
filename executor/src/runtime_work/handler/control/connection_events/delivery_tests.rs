@@ -82,7 +82,7 @@ fn received_event_enters_the_message_queue_while_the_conversation_is_busy() {
         let mut link = seed(&handler,"caller");
         link.runtime_handle["executionRequest"]["user_id"] = json!(7);
         handler.store.upsert_task(link.clone());
-        handler.preparing_turns.lock().unwrap().insert("caller".into(), PreparingTurn { owner_request:None,quota_recheck_key:None,cancellation_requested:false });
+        handler.preparing_turns.lock().unwrap().insert("caller".into(), PreparingTurn { client_user_message_id:None,owner_request:None,quota_recheck:None,issue_grant_owner:None,cancellation_requested:false });
         handler.turn_scheduler.lock().unwrap().active_task_ids.insert("caller".into(), RuntimeTaskKind::Personal.into());
         let key = "a".repeat(64);
         let subscription_key = "busy-event";

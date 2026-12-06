@@ -1463,6 +1463,7 @@ def test_runtime_send_requires_a_same_owner_personal_control_task(
         assert response.status_code == expected
     service.assert_awaited_once()
     assert service.await_args.kwargs["user_id"] == test_user.id
+    assert service.await_args.kwargs["via_control_task"] is True
 
 
 def test_devices_online_accepts_valid_device_key_and_rejects_invalid_key(

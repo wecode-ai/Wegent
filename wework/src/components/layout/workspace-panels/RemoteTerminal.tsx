@@ -1,6 +1,6 @@
 import '@xterm/xterm/css/xterm.css'
 import { useCallback, useMemo, useRef, useState } from 'react'
-import { useElementGeometry } from '@wegent/collaboration/dom-events'
+import { readElementSizeRect, useElementGeometry } from '@wegent/collaboration/dom-events'
 import type { RemoteTerminalClientFactory } from '@/lib/remote-terminal-socket'
 import { defaultAppearance, useOptionalAppearance } from '@/features/appearance'
 import { useTranslation } from '@/hooks/useTranslation'
@@ -37,7 +37,7 @@ export function RemoteTerminal({
   const appearance = useOptionalAppearance()?.appearance ?? defaultAppearance
   const containerRef = useRef<HTMLDivElement | null>(null)
   const targets = useMemo(() => [containerRef], [])
-  const geometry = useElementGeometry(targets)
+  const geometry = useElementGeometry(targets, true, readElementSizeRect)
   const [widget] = useState(createRemoteTerminalWidget)
   const attachTerminal = useCallback(
     (container: HTMLDivElement | null) => {

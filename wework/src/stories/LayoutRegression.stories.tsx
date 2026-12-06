@@ -1,5 +1,8 @@
 import { QuickPhrasesEditor } from '@wegent/collaboration/composer/QuickPhrasesEditor'
-import { defaultQuickPhrases } from '@wegent/chat-core/composer-quick-phrases'
+import {
+  defaultQuickPhrases,
+  type QuickPhraseEntry,
+} from '@wegent/chat-core/composer-quick-phrases'
 import { useTranslation } from '@/hooks/useTranslation'
 import type { Meta, StoryObj } from '@storybook/react-vite'
 import { Bot, CalendarClock, Plus } from 'lucide-react'
@@ -119,7 +122,7 @@ export const NavigationAndLongNotice: Story = {
 export const QuickPhraseActions: Story = {
   render: function Example() {
     const { t } = useTranslation('common')
-    const [phrases, setPhrases] = useState(() => defaultQuickPhrases.map(phrase => ({ ...phrase })))
+    const [phrases, setPhrases] = useState<QuickPhraseEntry[]>(defaultQuickPhrases)
     return (
       <div className="mx-auto max-w-3xl p-6" data-testid="catalog-quick-phrases-layout">
         <QuickPhrasesEditor

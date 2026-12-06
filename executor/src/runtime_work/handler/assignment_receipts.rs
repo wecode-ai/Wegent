@@ -262,7 +262,10 @@ impl RuntimeWorkRpcHandler {
     ) -> Result<(), AppIpcError> {
         let gate = self.task_send_gate("assignment-receipt-sync");
         let _guard = gate.lock().await;
-        let store = LocalTaskStore::open(self.task_store_path.as_ref()).map_err(settings_error)?;
+        let store = self
+            .issue_store_pool
+            .open(&self.task_store_path)
+            .map_err(settings_error)?;
         // Authorization can recover; retain failures for 30 days instead of guessing from 403/404.
         store
             .expire_assignment_receipts(&(now - chrono::Duration::days(30)).to_rfc3339())
@@ -287,7 +290,7 @@ impl RuntimeWorkRpcHandler {
                 continue;
             }
             // Match the recipient against the same connection used for the write.
-            let Ok(owner) = Self::connected_runtime_user(&connection).await else {
+            let Ok(owner) = self.connected_runtime_user(&connection).await else {
                 self.log_stand_in_receipt(&receipt, "identity_verification_failed", json!({}));
                 defer_receipt(&store, &id, &receipt, now)?;
                 continue;

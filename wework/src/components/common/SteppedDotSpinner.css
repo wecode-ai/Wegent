@@ -7,27 +7,42 @@
   display: block;
   width: min(100cqw, 100cqh);
   height: min(100cqw, 100cqh);
+  overflow: hidden;
 }
 
 .wework-stepped-dot-spinner-dot {
   position: absolute;
   border-radius: 50%;
   background-color: currentColor;
-  animation-name: wework-stepped-dot-opacity;
+}
+
+.wework-stepped-dot-spinner-frames {
+  display: none;
+  height: 100%;
+  background-color: currentColor;
+  mask-size: 100% 100%;
+  mask-repeat: no-repeat;
+  animation-name: wework-stepped-dot-frames;
   animation-iteration-count: infinite;
   animation-play-state: paused;
 }
 
-.wework-stepped-dot-spinner[data-animation-running='true'] > .wework-stepped-dot-spinner-dot {
-  will-change: opacity;
-}
-
-@keyframes wework-stepped-dot-opacity {
-  from {
-    opacity: 0;
+@supports (mask-image: none) {
+  .wework-stepped-dot-spinner-frames {
+    display: block;
   }
 
+  .wework-stepped-dot-spinner-dot {
+    display: none;
+  }
+}
+
+.wework-stepped-dot-spinner-frames[data-animation-running='true'] {
+  animation-play-state: running;
+}
+
+@keyframes wework-stepped-dot-frames {
   to {
-    opacity: 1;
+    transform: translateX(-100%);
   }
 }

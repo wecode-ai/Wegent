@@ -54,12 +54,28 @@ export function syncTrayMenuState(
   const state = getTrayMenuState(language)
   if (dequal(lastRequestedState, state)) return
   lastRequestedState = state
+  const trace = (phase: 'requested' | 'applied') => {
+    if (import.meta.env.VITE_WEWORK_E2E === 'true') {
+      console.info(
+        '[wework-e2e-tray]',
+        JSON.stringify({
+          phase,
+          unreadTasks: state.unread.length + state.unreadMore.length,
+          unreadNotifications: state.unreadCount,
+          runningTasks: state.running.length + state.runningMore.length,
+        })
+      )
+    }
+  }
+  trace('requested')
   void invokeDesktopHost('tray.setState', {
     state,
-  }).catch(error => {
-    if (lastRequestedState === state) lastRequestedState = null
-    console.error('[Wework] Failed to sync tray menu state', error)
   })
+    .then(() => trace('applied'))
+    .catch(error => {
+      if (lastRequestedState === state) lastRequestedState = null
+      console.error('[Wework] Failed to sync tray menu state', error)
+    })
 }
 
 export function installTraySettingsNavigation() {

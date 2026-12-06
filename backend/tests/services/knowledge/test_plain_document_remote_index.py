@@ -137,7 +137,7 @@ def _index_kwargs(kb: Kind, document: KnowledgeDocument, user: User) -> dict[str
     }
 
 
-def _patch_remote_request(mocker: Any, *, index_status_code: int = 200) -> MagicMock:
+def _patch_remote_request(mocker: Any, *, index_status_code: int = 202) -> MagicMock:
     """Patch the runtime POST and return the recorded mock."""
     delete_path = "/internal/rag/delete-document-index"
     index_path = "/internal/rag/index"
@@ -158,9 +158,7 @@ def _patch_remote_request(mocker: Any, *, index_status_code: int = 200) -> Magic
                     "retryable": True,
                 },
             )
-        return _response(
-            url, status_code=200, json_body={"status": "success", "indexed_count": 1}
-        )
+        return _response(url, status_code=202, json_body={"status": "accepted"})
 
     return mocker.patch("httpx.AsyncClient.post", side_effect=_post)
 
@@ -187,28 +185,18 @@ def test_document_index_request_reaches_runtime_with_authorized_resources(
 
     result = run_document_indexing(**_index_kwargs(kb, document, test_user), db=test_db)
 
-    assert result["status"] == "success"
+    assert result["status"] == "accepted"
     index_calls = [
         call
         for call in post.await_args_list
         if call.args[0].endswith("/internal/rag/index")
     ]
     assert len(index_calls) == 1
-    # Rebuild order: the stale index is deleted from the runtime before the
-    # new generation is written, so the newest content wins.
-    paths = [call.args[0] for call in post.await_args_list]
-    delete_position = next(
-        i
-        for i, path in enumerate(paths)
-        if path.endswith("/internal/rag/delete-document-index")
-    )
-    index_position = next(
-        i for i, path in enumerate(paths) if path.endswith("/internal/rag/index")
-    )
-    assert delete_position < index_position
+    assert len(post.await_args_list) == 1
     body = index_calls[0].kwargs["json"]
     assert body["knowledge_base_id"] == kb.id
     assert body["document_id"] == document.id
+    assert body["attempt"]["generation"] == 0
     assert body["authorized_resources"] == {
         "knowledge_base_id": kb.id,
         "index_owner_user_id": test_user.id,
@@ -413,9 +401,11 @@ def test_create_and_rebuild_entries_drive_the_remote_index_request(
         for key, value in rebuild_task.items()
         if key not in {"index_generation", "trigger"}
     }
-    result = run_document_indexing(**task_kwargs, db=test_db)
+    result = run_document_indexing(
+        **task_kwargs, generation=rebuild_task["index_generation"], db=test_db
+    )
 
-    assert result["status"] == "success"
+    assert result["status"] == "accepted"
     index_calls = [
         call
         for call in post.await_args_list
@@ -427,6 +417,7 @@ def test_create_and_rebuild_entries_drive_the_remote_index_request(
     request = RemoteIndexRequest.model_validate(index_calls[0].kwargs["json"])
     assert request.knowledge_base_id == kb.id
     assert request.document_id == created.id
+    assert request.attempt.generation == 3
     assert request.file_extension == ".md"
     assert request.authorized_resources is not None
     assert request.authorized_resources.knowledge_base_id == kb.id

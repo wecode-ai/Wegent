@@ -17,6 +17,7 @@ export interface ManagedExecutorRuntimeOptions {
   deviceId: string
   deviceName: string
   onEvent?: (event: string, payload: Record<string, unknown>) => void
+  onRestarted?: () => void
 }
 
 export class ManagedExecutorRuntime {
@@ -68,9 +69,16 @@ export class ManagedExecutorRuntime {
         recordReleaseDiagnostic('executor-probe', { phase: 'owner-finish' }, true)
       },
     })
-    this.process.on('exit', () => {
+    let unexpectedExit = false
+    this.process.on('exit', (_code, _signal, expected) => {
+      if (!expected) unexpectedExit = true
       this.ownerSocket?.destroy()
       this.ownerSocket = null
+    })
+    this.process.on('state', state => {
+      if (state !== 'ready' || !unexpectedExit) return
+      unexpectedExit = false
+      this.options.onRestarted?.()
     })
   }
 

@@ -59,6 +59,7 @@ pub(crate) struct ControlContext {
 pub(crate) struct ControlTaskAuthority {
     pub user_id: Option<i64>,
     pub delegated: bool,
+    pub personal_runtime_control: bool,
 }
 
 fn task_authority(request: &ExecutionRequest) -> Option<ControlTaskAuthority> {
@@ -71,6 +72,12 @@ fn task_authority(request: &ExecutionRequest) -> Option<ControlTaskAuthority> {
             || !claims["dispatch_id"].is_null()
             || !claims["manager_agent_id"].is_null()
             || !claims["dispatch_role"].is_null(),
+        personal_runtime_control: claims["personal_runtime_control"] == true
+            && claims["task_id"].as_i64() == Some(0)
+            && claims["subtask_id"].as_i64() == Some(0)
+            && claims["exp"]
+                .as_i64()
+                .is_some_and(|expires| expires > chrono::Utc::now().timestamp()),
     })
 }
 
@@ -512,6 +519,33 @@ mod tests {
             json!({"sourceTaskId": "primary"}),
         );
         assert!(restricted_request(&request));
+    }
+
+    #[test]
+    fn only_current_unbound_personal_tokens_supply_control_claims() {
+        let now = chrono::Utc::now().timestamp();
+        for (personal, task, subtask, expires, expected) in [
+            (true, 0, 0, now + 60, true),
+            (false, 0, 0, now + 60, false),
+            (true, 1, 2, now + 60, false),
+            (true, 0, 0, now - 60, false),
+        ] {
+            let claims = json!({
+                "type":"task_token", "user_id":7, "task_id":task, "subtask_id":subtask,
+                "personal_runtime_control":personal, "exp":expires
+            });
+            let request = ExecutionRequest {
+                auth_token: Some(format!(
+                    "fixture.{}.fixture",
+                    URL_SAFE_NO_PAD.encode(claims.to_string())
+                )),
+                ..Default::default()
+            };
+            assert_eq!(
+                task_authority(&request).unwrap().personal_runtime_control,
+                expected
+            );
+        }
     }
 
     #[tokio::test]

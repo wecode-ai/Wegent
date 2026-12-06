@@ -1,3 +1,4 @@
+import type { QuickPhraseMode } from './composer-quick-phrases'
 import type { ModelOptions, ModelType } from './models'
 import type {
   ModelSelectionConfig,
@@ -219,6 +220,8 @@ export interface RuntimeSendResponse {
   guidanceId?: string
   taskId: string
   status?: 'queued' | 'running'
+  sequenceQueued?: boolean
+  sequenceRevision?: number
   guided?: boolean
   queuePosition?: number | null
   turnId?: string
@@ -292,8 +295,22 @@ export interface RuntimeTaskCancelResponse {
   error?: string | null
 }
 
+export interface RuntimeMessageSequenceStep {
+  id: string
+  content: string
+  mode: QuickPhraseMode
+  attachments?: Attachment[]
+  attachmentIds?: number[]
+}
+
+export interface RuntimeMessageSequenceBatch {
+  id: string
+  steps: RuntimeMessageSequenceStep[]
+}
+
 /** Canonical creation fields shared by browser comments and the desktop workbench. */
 export interface RuntimeTaskCreateIntent {
+  initialMessageSequence?: RuntimeMessageSequenceBatch;
   schemaVersion?: 1 | 2 | 3
   wegentTeamId?: number
   runtime: RuntimeName

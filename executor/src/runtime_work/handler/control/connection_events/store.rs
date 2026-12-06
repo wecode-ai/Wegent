@@ -163,6 +163,9 @@ fn save(
             .map(|(key, value)| (key.clone(), value.clone()))
             .collect();
         serde_json::to_string(&fields).map_err(storage)?
+    } else if section == "operations" && record["status"] == "delivered" {
+        let projection = crate::runtime_work::response::task_connection_subscriptions([record]);
+        serde_json::to_string(&projection.first()).map_err(storage)?
     } else if section == "operations" {
         serde_json::to_string(&public_subscription(record)).map_err(storage)?
     } else {
@@ -191,7 +194,7 @@ fn load(connection: &Connection, scope: Scope<'_>) -> Result<Value, AppIpcError>
         Scope::Row(section, id) => ("SELECT section,id,value FROM records WHERE section=?1 AND id=?2", vec![section,id]),
         Scope::Task(task) => ("SELECT section,id,value FROM records WHERE section='operations' AND task=?1", vec![task]),
         Scope::AwaitingEvent(task) => ("SELECT section,id,value FROM records WHERE section='operations' AND task=?1 AND status IN ('preparing','armed')", vec![task]),
-        Scope::TaskProjection(task) => ("SELECT section,id,metadata FROM records WHERE section='operations' AND task=?1 AND status IN ('preparing','armed','pending','resuming_goal','needs_attention','error','delivered')", vec![task]),
+        Scope::TaskProjection(task) => ("SELECT section,id,metadata FROM records WHERE section='operations' AND task=?1 AND status IN ('preparing','armed','pending','resuming_goal','needs_attention','error','delivered') AND metadata<>'null'", vec![task]),
         Scope::Waiting(task) => ("SELECT section,id,value FROM records WHERE section='operations' AND task=?1 AND waiting=1", vec![task]),
         Scope::TaskEvents(task) => ("SELECT section,id,value FROM records WHERE section='operations' AND task=?1 UNION ALL SELECT section,id,value FROM records WHERE section='observations' AND id IN (SELECT source FROM records WHERE section='operations' AND task=?1)", vec![task]),
         Scope::InquiryTask(task) => ("SELECT section,id,value FROM records WHERE section='inquiries' AND task=?1", vec![task]),

@@ -7,6 +7,7 @@ import {
 } from './workspaceBrowserSession'
 import { createBrowserSessionDom } from './workspaceBrowserPanelDom'
 import type { BrowserSessionOptions } from './workspaceBrowserSessionTypes'
+import { readRightWorkspacePanelLayoutRect } from './rightWorkspacePanelGeometry'
 export function useWorkspaceBrowserPanelSession({
   active,
   hideToolbar,
@@ -42,7 +43,7 @@ export function useWorkspaceBrowserPanelSession({
       readAddressInput,
     },
   ] = useState(createBrowserSessionDom)
-  const geometry = useElementGeometry(geometryTargets)
+  const geometry = useElementGeometry(geometryTargets, true, readRightWorkspacePanelLayoutRect)
   const options = useMemo(
     () => ({
       active,

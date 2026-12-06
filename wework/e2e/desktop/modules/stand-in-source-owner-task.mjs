@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
 import { readMcpToolOutput } from './mcp-tool-results.mjs'
 import { shellCommandResponse } from './shell-command-response.mjs'
+import { CLOUD_DEVICE_ID } from './shared.mjs'
 import { createDotsCheckedCommand } from './dots-story-fixtures.mjs'
 import {
   startSourceStory,
@@ -52,6 +53,7 @@ export function createSourceOwnerTaskStory(options) {
     workerRuns: 0,
     thirdParty: false,
     rejected: false,
+    remoteRejected: false,
   }
   const checked = createDotsCheckedCommand((body, id, command) =>
     shellCommandResponse(body, id, command, options.workspacePath)
@@ -167,6 +169,7 @@ export function createSourceOwnerTaskStory(options) {
         )
         const read = 'owner-source-read',
           catalog = 'owner-source-catalog',
+          remote = 'owner-task-remote-denied',
           create = 'owner-task-create',
           duplicate = 'owner-task-duplicate',
           reply = 'owner-task-reply'
@@ -177,8 +180,22 @@ export function createSourceOwnerTaskStory(options) {
           assert.equal(message.isSelfConversation, true)
           state.record = message.recordId
           events = call(body, catalog, 'list_connection_providers', {})
-        } else if (!has(body, create)) {
+        } else if (!has(body, remote)) {
           assert.ok(output(body, catalog).items[0].assistance)
+          events = call(body, remote, 'create_task', {
+            messageId: state.record,
+            requestId: 'remote-selection-must-fail',
+            title: `${MARKER} remote selection must fail`,
+            message: `${MARKER}_WORKER: perform the repair on a selected remote device.`,
+            execution: { deviceId: CLOUD_DEVICE_ID },
+          })
+        } else if (!has(body, create)) {
+          assert.match(
+            readMcpToolOutput(body, remote),
+            /permission_denied/,
+            'A connected-source worker cannot select another execution device'
+          )
+          state.remoteRejected = true
           events = call(body, create, 'create_task', {
             messageId: state.record,
             requestId: 'fix-once',
@@ -215,6 +232,9 @@ export function createSourceOwnerTaskStory(options) {
     },
     async verify(control, rpc) {
       let original
+      const readTasks = async () =>
+        JSON.parse(await readFile(join(options.executorHome, 'runtime-work/index.json'), 'utf8'))
+          .tasks
       const awaitReport = (taskId, result) =>
         storyUntil(
           () => rpc('runtime.tasks.transcript', { taskId: `stand-in-chat-9001-role-${ROLE}` }),
@@ -337,6 +357,32 @@ export function createSourceOwnerTaskStory(options) {
           'The source reply turn must complete before testing a different participant'
         )
         await awaitReport(source.taskId, OWNER_RESULT)
+        assert.equal(state.remoteRejected, true)
+        assert.equal(child.task.runtimeHandle.origin.sourceTaskId, source.taskId)
+        const snapshot = (await readTasks())[state.child]
+        const handle = snapshot.runtime_handle
+        const request = handle.executionRequest
+        assert.equal(snapshot.local_task_id, child.task.taskId)
+        assert.equal(snapshot.thread_id, child.task.runtimeHandle.threadId)
+        assert.equal(handle.origin.type, 'stand_in_task')
+        assert.equal(handle.origin.deviceId, original.executionDeviceId)
+        assert.equal(handle.origin.userId, 9001)
+        assert.equal(request.standInDelegation.sourceTaskId, source.taskId)
+        assert.equal(request.standInDelegation.sourceMessageId, state.record)
+        assert.equal(request.standInDelegation.askBeforeAct, false)
+        assert.deepEqual(request.standInDelegation.readSources, [])
+        assert.ok(!handle.standInOwnerRequest && !request.standInOwnerRequest)
+        assert.ok(!handle.taskPermissions, 'The source worker must not inherit a private grant')
+        const permissionLog = (await readFile(join(options.resultDir, 'executor.log'), 'utf8'))
+          .split('\n')
+          .find(
+            line =>
+              line.includes('codex source sandbox applied') &&
+              line.includes(` task_id=${state.child} `) &&
+              line.includes(` thread_id=${snapshot.thread_id} `)
+          )
+        assert.ok(permissionLog?.includes('wework-source-project'))
+        assert.ok(permissionLog?.includes('auto_review'))
         state.thirdParty = true
         const settings = await rpc('runtime.stand_in.personal.get', { userId: 9001 })
         const role = settings.roles.find(item => item.id === ROLE)
@@ -392,6 +438,19 @@ export function createSourceOwnerTaskStory(options) {
           item => item.roleId === ROLE && item.source?.id === 'other-person'
         )
         await awaitReport(thirdParty.taskId, THIRD_PARTY_RESULT)
+        const sourceTaskIds = new Set([source.taskId, thirdParty.taskId])
+        const derivatives = Object.values(await readTasks())
+          .filter(task =>
+            sourceTaskIds.has(
+              task.runtime_handle?.executionRequest?.standInDelegation?.sourceTaskId
+            )
+          )
+          .map(task => task.local_task_id)
+        assert.deepEqual(
+          derivatives,
+          [state.child],
+          'Denied device selection and third-party requests must not create any derived task'
+        )
         assert.equal(state.workerRuns, 1)
         assert.equal(
           (await readFile(join(root, 'replies.txt'), 'utf8')).trim().split('\n').length,
@@ -405,6 +464,7 @@ export function createSourceOwnerTaskStory(options) {
             workerTask: state.child,
             replies: replies.length,
             workerRuns: state.workerRuns,
+            remoteDeviceSelectionRejected: state.remoteRejected,
           })
         )
       } finally {

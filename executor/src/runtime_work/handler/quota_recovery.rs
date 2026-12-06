@@ -29,6 +29,21 @@ pub(super) fn is_ready(turn: &SpawnTurnRequest, now: i64) -> bool {
         || wait(turn).is_none_or(|wait| wait.next_check_at <= now)
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct QuotaRecheckCancellation {
+    key: String,
+    committed: OnceLock<()>,
+}
+
+impl QuotaRecheckCancellation {
+    pub(super) fn new(key: String) -> Self {
+        Self {
+            key,
+            committed: OnceLock::new(),
+        }
+    }
+}
+
 pub(super) fn recheck_key(turn: &SpawnTurnRequest) -> Option<String> {
     if turn.request.extra.contains_key("runtime_command_id") {
         return None;
@@ -171,7 +186,7 @@ impl RuntimeWorkRpcHandler {
                     .lock()
                     .expect("turn scheduler poisoned");
                 let previous = scheduler.clone();
-                scheduler.queued_turns.retain(|turn| {
+                scheduler.retain_queued(|turn| {
                     turn.local_task_id != task
                         || !wait(turn)
                             .is_some_and(|wait| wait.recovery.turn_id == target.recovery.turn_id)
@@ -203,21 +218,71 @@ impl RuntimeWorkRpcHandler {
         }
         let handler = self.clone();
         runtime.spawn(async move {
+            let mut owner_verification: Option<futures_util::future::BoxFuture<'_, ()>> = None;
+            let mut last_recovery_attempt = i64::MIN;
             loop {
                 // Register before inspecting the queue so no queue update is lost.
                 let notified = handler.quota_wake.notified();
                 tokio::pin!(notified);
                 notified.as_mut().enable();
-                let deadline = handler.turn_scheduler.lock().expect("turn scheduler poisoned")
-                    .queued_turns.iter().filter_map(wait).map(|wait| wait.next_check_at)
-                    .filter(|deadline| *deadline > now_ms()).min();
-                match deadline {
-                    Some(deadline) => tokio::select! {
-                        _ = &mut notified => {},
-                        _ = sleep(Duration::from_millis(deadline.saturating_sub(now_ms()).clamp(0, RECHECK_MS) as u64)) => {},
-                    },
-                    None => notified.await,
+                let (deadline, verify_owner) = {
+                    let scheduler = handler
+                        .turn_scheduler
+                        .lock()
+                        .expect("turn scheduler poisoned");
+                    let readiness = std::cell::OnceCell::new();
+                    let mut deadline: Option<i64> = None;
+                    let mut verify_owner = false;
+                    for turn in &scheduler.queued_turns {
+                        if let Some(next) = wait(turn)
+                            .map(|wait| wait.next_check_at)
+                            .filter(|next| *next > last_recovery_attempt)
+                        {
+                            deadline = Some(deadline.map_or(next, |current| current.min(next)));
+                        }
+                        if !verify_owner
+                            && super::turns::StandInPermissionSource::has_account_scope(
+                                &turn.request,
+                            )
+                        {
+                            verify_owner = readiness
+                                .get_or_init(|| scheduler.owner_verification_readiness())
+                                .as_ref()
+                                .is_some_and(|state| state.waits_for(&turn.request));
+                        }
+                    }
+                    (deadline, verify_owner)
+                };
+                if verify_owner && !handler.startup_recovery_deferred.load(Ordering::Acquire) {
+                    if owner_verification.is_none() {
+                        owner_verification = Some(Box::pin(async {
+                            if handler.verified_grant_connection().await.is_err() {
+                                sleep(Duration::from_secs(5)).await;
+                            }
+                        }));
+                    }
+                } else {
+                    owner_verification = None;
                 }
+                tokio::select! {
+                    _ = &mut notified => {},
+                    _ = async {
+                        let Some(deadline) = deadline else {
+                            return std::future::pending::<()>().await;
+                        };
+                        let delay = deadline.saturating_sub(now_ms()).clamp(0, RECHECK_MS);
+                        sleep(Duration::from_millis(delay as u64)).await;
+                    } => {},
+                    _ = async {
+                        let Some(probe) = owner_verification.as_mut() else {
+                            return std::future::pending::<()>().await;
+                        };
+                        probe.await;
+                    } => { owner_verification = None; },
+                }
+                // Record this before draining so a deadline that expires during
+                // the drain still triggers another wake.
+                last_recovery_attempt = now_ms();
                 if !handler.startup_recovery_deferred.load(Ordering::Acquire) {
                     handler.resume_persisted_turns().await;
                 }
@@ -337,7 +402,7 @@ impl RuntimeWorkRpcHandler {
 
     async fn park_quota_turn_locked(
         &self,
-        mut turn: SpawnTurnRequest,
+        turn: SpawnTurnRequest,
         execution: Option<u64>,
     ) -> Result<(), AppIpcError> {
         let task = turn.local_task_id.clone();
@@ -352,8 +417,7 @@ impl RuntimeWorkRpcHandler {
             }
             let previous = scheduler.clone();
             scheduler.release_session(&task);
-            turn.clear_reservation_owner();
-            scheduler.queued_turns.push_back(turn);
+            scheduler.enqueue_queued(turn);
             previous
         };
         // The quota record replaces the active Goal journal atomically in the same file.
@@ -650,7 +714,22 @@ impl RuntimeWorkRpcHandler {
             if !self.is_current_local_task_execution(&turn.local_task_id, execution) {
                 return;
             }
-            if let Err(error) = self.cancel_reserved_quota_recheck(key).await {
+            let recheck = self
+                .preparing_turns
+                .lock()
+                .expect("preparation map poisoned")
+                .get(&turn.local_task_id)
+                .and_then(|preparation| preparation.quota_recheck.clone())
+                .filter(|recheck| recheck.key == key);
+            let standalone;
+            let recheck = match recheck.as_deref() {
+                Some(recheck) => recheck,
+                None => {
+                    standalone = QuotaRecheckCancellation::new(key);
+                    &standalone
+                }
+            };
+            if let Err(error) = self.cancel_reserved_quota_recheck(recheck).await {
                 log_executor_event(
                     "quota recovery dispatch cleanup failed",
                     &[
@@ -775,18 +854,28 @@ impl RuntimeWorkRpcHandler {
 
     pub(super) async fn cancel_reserved_quota_recheck(
         &self,
-        key: String,
+        recheck: &QuotaRecheckCancellation,
     ) -> Result<(), AppIpcError> {
+        if recheck.committed.get().is_some() {
+            return Ok(());
+        }
+        let started = std::time::Instant::now();
         let _operation = self.turn_queue_operation.lock().await;
+        let acquired = std::time::Instant::now();
+        // The worker and the stop RPC may race. Share a successful durable
+        // cancellation, while a failed write remains retryable by either one.
+        if recheck.committed.get().is_some() {
+            return Ok(());
+        }
         let parked_again = {
             let mut scheduler = self.turn_scheduler.lock().expect("turn scheduler poisoned");
             scheduler
                 .queued_turns
                 .iter()
-                .position(|turn| recheck_key(turn).as_ref() == Some(&key))
+                .position(|turn| recheck_key(turn).as_ref() == Some(&recheck.key))
                 .map(|position| {
                     let previous = scheduler.clone();
-                    scheduler.queued_turns.remove(position);
+                    scheduler.remove_queued_at(position);
                     (previous, scheduler.queued_turns.clone())
                 })
         };
@@ -795,9 +884,21 @@ impl RuntimeWorkRpcHandler {
                 *self.turn_scheduler.lock().expect("turn scheduler poisoned") = previous;
                 return Err(error);
             }
-            return Ok(());
+        } else {
+            self.delete_quota_recheck(recheck.key.clone()).await?;
         }
-        self.delete_quota_recheck(key).await
+        let _ = recheck.committed.set(());
+        log_executor_event(
+            "quota recheck cancellation committed",
+            &[
+                (
+                    "queue_wait_ms",
+                    (acquired - started).as_millis().to_string(),
+                ),
+                ("persist_ms", acquired.elapsed().as_millis().to_string()),
+            ],
+        );
+        Ok(())
     }
 
     async fn delete_quota_recheck(&self, key: String) -> Result<(), AppIpcError> {

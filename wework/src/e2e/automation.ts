@@ -3122,6 +3122,7 @@ async function executeDesktopControlCommand(command: DesktopControlCommand): Pro
     case 'pressWindowKey':
       await invokeDesktopHost('e2e.pressKey', {
         windowLabel: getDesktopWindowLabel(),
+        browserLabel: command.value,
         key: command.key,
         phase: 'press',
       })
@@ -3694,7 +3695,15 @@ async function executeDesktopControlCommand(command: DesktopControlCommand): Pro
         { commandId: command.id, selector: command.selector },
         'debug'
       )
-      element.click()
+      if (command.clickModifier) {
+        element.dispatchEvent(
+          new MouseEvent('click', {
+            ...desktopControlEventOptions(element),
+            metaKey: command.clickModifier === 'Meta',
+            ctrlKey: command.clickModifier === 'Control',
+          })
+        )
+      } else element.click()
       logRuntimeTaskCreateStage(
         'desktop-control-click-dispatched',
         { commandId: command.id, elapsedMs: Date.now() - startedAt },

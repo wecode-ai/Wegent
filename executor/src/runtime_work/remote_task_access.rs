@@ -28,6 +28,9 @@ pub(crate) const TASK_METHODS: &[&str] = &[
     "runtime.tasks.permissions.set",
     "runtime.tasks.guidance",
     "runtime.tasks.cancel",
+    "runtime.tasks.sequence.get",
+    "runtime.tasks.sequence.append",
+    "runtime.tasks.sequence.change",
     "runtime.tasks.goal.get",
     "runtime.tasks.goal.set",
     "runtime.tasks.goal.clear",
@@ -127,6 +130,8 @@ impl RemoteTaskAccess {
             || (access_scope == Some("project-session") && project_method)
             || (access_scope == Some("stand-in-conversation")
                 && method == "runtime.stand_in.conversation")
+            || (access_scope == Some("stand-in-role-result-ready")
+                && method == "runtime.stand_in.role_task.result_ready")
             || (access_scope == Some("stand-in-role-task")
                 && matches!(
                     method,

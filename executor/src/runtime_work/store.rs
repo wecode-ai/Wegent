@@ -5,7 +5,7 @@
 use crate::runtime_work::conversation_sessions::PENDING_ISSUE_START;
 use std::{
     cmp::Reverse,
-    collections::{btree_map::Entry, BTreeMap, BTreeSet, HashMap},
+    collections::{btree_map::Entry, BTreeMap, BTreeSet, HashMap, HashSet},
     fs, io,
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
@@ -47,7 +47,10 @@ const PERSISTED_RUNTIME_HANDLE_KEYS: &[&str] = &[
     "modelSelection",
     "model_selection",
     "origin",
+    "personalRuntimeControl",
+    "personalRuntimeControlScope",
     super::stand_in_task_permissions::TASK_PERMISSIONS,
+    "standInTaskPermissionsAccount",
     "standInOwnerRequest",
     OWNER_STOPPED_THROUGH,
     "standInResult",
@@ -448,6 +451,7 @@ impl PersistedRuntimeTask {
             recency_at,
             completed_at: None,
             runtime_handle: persisted_runtime_handle(&self.runtime_handle, &self.runtime),
+            task_list_connection_events: Default::default(),
             execution_state: None,
             gateway_binding: self.gateway_binding,
             execution_backend: self.execution_backend,
@@ -871,6 +875,34 @@ impl RuntimeWorkStore {
         self.index.lock().ok()?.tasks.get(local_task_id).map(read)
     }
 
+    // The caller has already refreshed the index outside the native writer.
+    // Recheck freshness under the store locks before inspecting the selected task.
+    pub(super) fn try_read_current_task<T>(
+        &self,
+        local_task_id: &str,
+        read: impl FnOnce(&RuntimeTaskLink) -> T,
+    ) -> io::Result<Option<T>> {
+        fn unavailable<T>(error: std::sync::TryLockError<T>) -> io::Error {
+            match error {
+                std::sync::TryLockError::WouldBlock => io::ErrorKind::WouldBlock.into(),
+                std::sync::TryLockError::Poisoned(_) => {
+                    io::Error::other("Runtime index lock poisoned")
+                }
+            }
+        }
+        let _write = self.write_lock.try_lock().map_err(unavailable)?;
+        let index = self.index.try_lock().map_err(unavailable)?;
+        let file = self.index_file.try_lock().map_err(unavailable)?;
+        let signature = index_file_signature(&self.index_path);
+        if file.signature != signature {
+            return Err(io::ErrorKind::WouldBlock.into());
+        }
+        if signature.is_none() || !file.readable {
+            return Ok(None);
+        }
+        Ok(index.tasks.get(local_task_id).map(read))
+    }
+
     pub(super) fn read_retained_task<T>(
         &self,
         local_task_id: &str,
@@ -892,9 +924,10 @@ impl RuntimeWorkStore {
         Some(read(task))
     }
 
-    pub(super) fn catalog_thread_owners(&self) -> HashMap<String, String> {
+    pub(super) fn catalog_threads(&self) -> (HashMap<String, String>, HashSet<String>) {
         self.refresh_index_from_disk_if_changed();
         let mut owners = HashMap::new();
+        let mut closed = HashSet::new();
         if let Ok(index) = self.index.lock() {
             for (id, link) in index.tasks.iter() {
                 for thread in provider_thread_ids(link) {
@@ -902,9 +935,21 @@ impl RuntimeWorkStore {
                         .entry(thread.to_owned())
                         .or_insert_with(|| id.clone());
                 }
+                if link
+                    .runtime_handle
+                    .get(super::conversation_sessions::SESSIONS_KEY)
+                    .is_some()
+                {
+                    closed.extend(
+                        super::conversation_sessions::closed_sessions(link)
+                            .unwrap_or_default()
+                            .into_iter()
+                            .map(|session| session.thread_id),
+                    );
+                }
             }
         }
-        owners
+        (owners, closed)
     }
 
     pub fn find_summary_by_thread_id(&self, thread_id: &str) -> Option<RuntimeTaskLink> {
@@ -1037,10 +1082,24 @@ impl RuntimeWorkStore {
         local_task_id: &str,
         updater: impl FnOnce(&mut RuntimeTaskLink),
     ) -> io::Result<Option<RuntimeTaskLink>> {
+        self.try_update_task_with_issue_binding(local_task_id, None, updater)
+    }
+
+    pub(super) fn try_update_task_with_issue_binding(
+        &self,
+        local_task_id: &str,
+        issue_identity: Option<&str>,
+        updater: impl FnOnce(&mut RuntimeTaskLink),
+    ) -> io::Result<Option<RuntimeTaskLink>> {
         let poisoned = || io::Error::other("Runtime index lock is poisoned");
         let _write_guard = self.write_lock.lock().map_err(|_| poisoned())?;
         self.refresh_index_with_write_lock(true);
         let mut index = self.index.lock().map_err(|_| poisoned())?;
+        if issue_identity.is_some_and(|identity| {
+            index.issue_conversations.get(identity).map(String::as_str) != Some(local_task_id)
+        }) {
+            return Ok(None);
+        }
         let Some(mut updated) = index.tasks.get(local_task_id).cloned() else {
             return Ok(None);
         };

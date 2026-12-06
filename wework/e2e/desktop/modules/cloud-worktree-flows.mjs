@@ -1,3 +1,9 @@
+import {
+  verifyCapacityBlockedQueueActions,
+  verifyQueuedWorktreeStartsWhenSlotOpens,
+  verifyRuntimeQueuePriority,
+  verifyQueueStaysBlockedAtCapacity,
+} from './runtime-queue-controls.mjs'
 import { assertProjectRunningStatus } from './workspace-flows.mjs'
 import { sep } from 'node:path'
 import { openBottomWorkspaceTerminal } from './conversation-layout.mjs'
@@ -8,6 +14,11 @@ import {
   verifyCloudPermanentWorktreeFailure,
 } from './cloud-permanent-worktree-flow.mjs'
 import { assertMarkdownPreviewAndSource } from './markdown-file-preview.mjs'
+import {
+  assertIndependentConcurrencyLimits,
+  independentLimits,
+} from './runtime-concurrency-settings.mjs'
+import { withCloudRuntimeRequest } from './cloud-runtime-request.mjs'
 
 import {
   ACTIVE_COMPOSER_SELECTOR,
@@ -44,6 +55,7 @@ const ACTIVE_WORKBENCH_SELECTOR =
   '[data-testid="desktop-workbench-main"][data-active-workbench-pane="true"]'
 const WORKTREE_QUEUE_SCENARIO = 'worktree_queue_hold'
 const WORKTREE_RESTART_SCENARIO = 'worktree_restart_hold'
+const WORKTREE_SLOT_SCENARIO = 'worktree_status_hold'
 const WORKTREE_QUEUE_PROMPT = 'WEWORK_DESKTOP_E2E_WORKTREE_QUEUE_HOLD'
 const WORKTREE_ARCHIVE_RESTORE_PROMPT = 'WEWORK_DESKTOP_E2E_WORKTREE_ARCHIVE_RESTORE_HOLD'
 
@@ -292,7 +304,9 @@ async function cleanupCompletedWorktree(control, task) {
 }
 
 async function setRuntimeConcurrency(context, value) {
-  const settings = await context.cloudEnvironment.updateRuntimeSettings(value)
+  const settings = await context.cloudEnvironment.updateRuntimeSettings({
+    max_concurrent_tasks: value,
+  })
   assert.equal(
     settings.max_concurrent_tasks,
     value,
@@ -533,38 +547,47 @@ export async function verifyQueuedWorktreeCancellation({
 async function verifyCapacityBlockedFollowUps(context, task) {
   const { control, composerSelector } = context
   const scenario = WORKTREE_RESTART_SCENARIO
+  control.setScenario(scenario)
   const count = scenarioRequestCount(control, scenario)
   const cancelPrompt = 'Cancel this cloud follow-up while the device is full'
   const forcePrompt = 'Run this follow-up on the occupied cloud device'
-  const queue = '[data-testid="conversation-queue-panel"]'
-  const submit = async prompt => {
-    await sendPrompt(control, composerSelector, prompt)
-    await control.command('waitFor', queue, { text: prompt, timeoutMs: DEFAULT_STEP_TIMEOUT_MS })
-  }
-  await submit(cancelPrompt)
-  await control.command('clickWhenEnabled', '[data-testid^="queue-cancel-button-"]')
-  await control.command('waitFor', queue, { visible: false, timeoutMs: DEFAULT_STEP_TIMEOUT_MS })
-  assert.equal(
-    scenarioRequestCount(control, scenario),
-    count,
-    'The cancelled follow-up reached the model'
-  )
-  await submit(forcePrompt)
-  control.holdScenarioResponse(scenario)
   try {
-    await control.command('clickWhenEnabled', '[data-testid^="queue-force-start-button-"]')
-    await control.awaitScenarioRequestCount(scenario, count + 1, WORKBENCH_READY_TIMEOUT_MS)
-    await control.command('waitFor', queue, { visible: false, timeoutMs: DEFAULT_STEP_TIMEOUT_MS })
-    await control.command('waitFor', '[data-testid="message-user"]', {
-      text: forcePrompt,
-      timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
-    })
-    const active = await waitForCurrentTask(
+    await verifyCapacityBlockedQueueActions({
       control,
-      task.taskId,
-      'Forced follow-up switched cloud tasks'
-    )
-    assert.equal(active.deviceId, context.deviceId)
+      cancelPrompt,
+      forcePrompt,
+      timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+      submit: prompt => sendPrompt(control, composerSelector, prompt),
+      async verifyCancelled(queue) {
+        await control.command('waitFor', queue, {
+          visible: false,
+          timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+        })
+        assert.equal(
+          scenarioRequestCount(control, scenario),
+          count,
+          'The cancelled follow-up reached the model'
+        )
+      },
+      beforeForce: () => control.holdScenarioResponse(scenario),
+      async verifyStarted(queue) {
+        await control.awaitScenarioRequestCount(scenario, count + 1, WORKBENCH_READY_TIMEOUT_MS)
+        await control.command('waitFor', queue, {
+          visible: false,
+          timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+        })
+        await control.command('waitFor', '[data-testid="message-user"]', {
+          text: forcePrompt,
+          timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+        })
+        const active = await waitForCurrentTask(
+          control,
+          task.taskId,
+          'Forced follow-up switched cloud tasks'
+        )
+        assert.equal(active.deviceId, context.deviceId)
+      },
+    })
   } finally {
     control.releaseScenarioResponse(scenario)
   }
@@ -574,10 +597,29 @@ async function verifyCapacityBlockedFollowUps(context, task) {
   })
 }
 
-async function verifyCloudQueuePriority(context, waitingTask) {
+async function verifyCloudQueuePriority(
+  context,
+  waitingTask,
+  runningTask,
+  { waitingPrompt, expectedModelCount }
+) {
   const { control } = context
+  const readModelCount = () => scenarioRequestCount(control, WORKTREE_SLOT_SCENARIO)
+  const priorityRequestsBefore = scenarioRequestCount(control, WORKTREE_RESTART_SCENARIO)
+  const verifyBlocked = remainingTaskId =>
+    withCloudRuntimeRequest(context.cloudEnvironment, request =>
+      verifyQueueStaysBlockedAtCapacity({
+        readCapacity: async () =>
+          (await request('runtime.capacity.get', {}, CLOUD_DEVICE_ID)).categories.personal,
+        readModelCount,
+        expectedModelCount,
+        remainingTaskId,
+        timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+      })
+    )
   control.holdScenarioResponse(WORKTREE_RESTART_SCENARIO)
   try {
+    await verifyBlocked(runningTask.taskId)
     const priority = await launchTask(context, {
       mode: 'current_workspace',
       prompt: 'Run this cloud task ahead of the queued Worktree',
@@ -585,34 +627,58 @@ async function verifyCloudQueuePriority(context, waitingTask) {
       waitForModel: false,
       waitForCompletion: false,
     })
-    const button = (action, id) => `[data-testid="runtime-local-task-${action}-${id}"]`
-    const position = (task, text) =>
-      control.command('waitFor', button('queue-position', task.taskId), {
-        text,
-        timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
-      })
-    await position(waitingTask, '1')
-    await position(priority, '2')
-    await control.command('hover', `[data-testid="${priority.rowTestId}"]`)
-    await control.command('clickWhenEnabled', button('queue-up', priority.taskId))
-    await position(priority, '1')
-    await position(waitingTask, '2')
-    await control.command('hover', `[data-testid="${priority.rowTestId}"]`)
-    await control.command('clickWhenEnabled', button('force-start', priority.taskId))
-    await control.awaitScenarioRequestCount(
-      WORKTREE_RESTART_SCENARIO,
-      1,
-      WORKBENCH_READY_TIMEOUT_MS
-    )
-    await control.command('waitFor', button('running', priority.taskId), {
+    await verifyRuntimeQueuePriority({
+      control,
+      waiting: waitingTask,
+      priority,
       timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+      positionTimeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+      observeForceStart: () =>
+        control.awaitScenarioRequestCount(
+          WORKTREE_RESTART_SCENARIO,
+          priorityRequestsBefore + 1,
+          WORKBENCH_READY_TIMEOUT_MS
+        ),
     })
-    await position(waitingTask, '1')
+    await control.command(
+      'waitFor',
+      `[data-testid="runtime-local-task-queue-position-${waitingTask.taskId}"]`,
+      { text: '1', timeoutMs: DEFAULT_STEP_TIMEOUT_MS }
+    )
     await assertProjectRunningStatus(control, context.projectUiId, {
       expanded: true,
       timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
     })
-    control.releaseScenarioResponse(WORKTREE_RESTART_SCENARIO)
+
+    control.releaseScenarioResponse(WORKTREE_QUEUE_SCENARIO)
+    await verifyBlocked(priority.taskId)
+    assert.equal(
+      scenarioRequestCount(control, WORKTREE_RESTART_SCENARIO),
+      priorityRequestsBefore + 1,
+      'The queued Worktree reached the model before the forced task released capacity'
+    )
+    control.setScenario(WORKTREE_SLOT_SCENARIO)
+    await verifyQueuedWorktreeStartsWhenSlotOpens({
+      releaseRunningTask: () => control.releaseScenarioResponse(WORKTREE_RESTART_SCENARIO),
+      async waitForQueuedModelRequest() {
+        await control.awaitScenarioRequestCount(
+          WORKTREE_SLOT_SCENARIO,
+          expectedModelCount + 1,
+          WORKBENCH_READY_TIMEOUT_MS
+        )
+        const requests = control.scenarioRequests.get(WORKTREE_SLOT_SCENARIO)
+        assert.ok(
+          JSON.stringify(requests[expectedModelCount].body).includes(waitingPrompt),
+          'The next model request did not belong to the reordered cloud Worktree'
+        )
+        await control.command(
+          'waitFor',
+          `[data-testid="runtime-local-task-running-${waitingTask.taskId}"]`,
+          { timeoutMs: DEFAULT_STEP_TIMEOUT_MS }
+        )
+      },
+      worktreeExists: () => pathExists(waitingTask.workspacePath),
+    })
     await control.command('waitFor', '[data-testid="message-assistant"]', {
       text: `${WORKTREE_RESTART_SCENARIO.toUpperCase()}_COMPLETE`,
       timeoutMs: WORKBENCH_READY_TIMEOUT_MS,
@@ -621,18 +687,33 @@ async function verifyCloudQueuePriority(context, waitingTask) {
       visible: false,
       timeoutMs: WORKBENCH_READY_TIMEOUT_MS,
     })
-    await verifyCapacityBlockedFollowUps(context, priority)
+    return priority
   } finally {
     control.releaseScenarioResponse(WORKTREE_RESTART_SCENARIO)
   }
 }
 
 async function verifyQueuedCancel(context) {
-  const previousConcurrency = (await context.cloudEnvironment.runtimeSettings())
-    .max_concurrent_tasks
-  await setRuntimeConcurrency(context, 1)
-  context.control.holdScenarioResponse(WORKTREE_QUEUE_SCENARIO)
+  const { cloudEnvironment } = context
+  const { max_concurrent_tasks, max_concurrent_stand_in_tasks, max_concurrent_agent_tasks } =
+    await cloudEnvironment.runtimeSettings()
   try {
+    const updated = await cloudEnvironment.updateRuntimeSettings({
+      max_concurrent_tasks: independentLimits.maxConcurrentTasks,
+      max_concurrent_stand_in_tasks: independentLimits.maxConcurrentStandInTasks,
+      max_concurrent_agent_tasks: independentLimits.maxConcurrentAgentTasks,
+    })
+    assert.equal(
+      updated.max_concurrent_tasks,
+      independentLimits.maxConcurrentTasks,
+      'The cloud Runtime concurrency setting did not update to the requested limit'
+    )
+    await withCloudRuntimeRequest(cloudEnvironment, async request => {
+      const settings = await request('runtime.settings.get', {}, CLOUD_DEVICE_ID)
+      const capacity = await request('runtime.capacity.get', {}, CLOUD_DEVICE_ID)
+      assertIndependentConcurrencyLimits(settings, capacity)
+    })
+    context.control.holdScenarioResponse(WORKTREE_QUEUE_SCENARIO)
     const first = await launchTask(context, {
       mode: 'current_workspace',
       prompt: WORKTREE_QUEUE_PROMPT,
@@ -664,7 +745,6 @@ async function verifyQueuedCancel(context) {
       waitForModel: false,
       waitForCompletion: false,
     })
-    await verifyCloudQueuePriority(context, queued)
     await verifyQueuedWorktreeCancellation({
       control: context.control,
       workspacePath: context.workspacePath,
@@ -673,6 +753,28 @@ async function verifyQueuedCancel(context) {
       requestsBefore: queuedModelRequestsBefore,
       readModelCount: () => scenarioRequestCount(context.control, 'checkpoint_task'),
     })
+
+    const slotReleasePrompt = `${CHECKPOINT_TASK_PROMPT} drain after cloud task completion`
+    const expectedModelCount = scenarioRequestCount(context.control, WORKTREE_SLOT_SCENARIO)
+    context.control.holdScenarioResponse(WORKTREE_SLOT_SCENARIO)
+    const waitingForSlot = await launchTask(context, {
+      prompt: slotReleasePrompt,
+      scenario: WORKTREE_SLOT_SCENARIO,
+      waitForModel: false,
+      waitForCompletion: false,
+    })
+    assert.equal(await pathExists(waitingForSlot.workspacePath), false)
+    const priority = await verifyCloudQueuePriority(context, waitingForSlot, first, {
+      waitingPrompt: slotReleasePrompt,
+      expectedModelCount,
+    })
+    const activePriority = await waitForCurrentTask(
+      context.control,
+      priority.taskId,
+      'Forced cloud Worktree scheduling switched away from the priority conversation'
+    )
+    assert.equal(activePriority.deviceId, context.deviceId)
+    await verifyCapacityBlockedFollowUps(context, priority)
 
     const drainPrompt = `${CHECKPOINT_TASK_PROMPT} drain on cloud capacity increase`
     const pending = await launchTask(context, {
@@ -700,7 +802,17 @@ async function verifyQueuedCancel(context) {
     })
     await assertWorktreeCreated(pending, context.workspacePath)
 
-    context.control.releaseScenarioResponse(WORKTREE_QUEUE_SCENARIO)
+    await setRuntimeConcurrency(context, 1)
+    context.control.releaseScenarioResponse(WORKTREE_SLOT_SCENARIO)
+    await context.control.command('click', `[data-testid="${waitingForSlot.rowTestId}"]`)
+    await context.control.command(
+      'waitFor',
+      `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="message-assistant"]`,
+      {
+        text: `${WORKTREE_SLOT_SCENARIO.toUpperCase()}_COMPLETE`,
+        timeoutMs: WORKBENCH_READY_TIMEOUT_MS,
+      }
+    )
     await context.control.command('click', `[data-testid="${first.rowTestId}"]`)
     await context.control.command('waitFor', '[data-testid="message-assistant"]', {
       text: `${WORKTREE_QUEUE_SCENARIO.toUpperCase()}_COMPLETE`,
@@ -717,7 +829,15 @@ async function verifyQueuedCancel(context) {
     )
   } finally {
     context.control.releaseScenarioResponse(WORKTREE_QUEUE_SCENARIO)
-    await setRuntimeConcurrency(context, previousConcurrency)
+    context.control.releaseScenarioResponse(WORKTREE_SLOT_SCENARIO)
+    const restored = await cloudEnvironment.updateRuntimeSettings({
+      max_concurrent_tasks,
+      max_concurrent_stand_in_tasks,
+      max_concurrent_agent_tasks,
+    })
+    assert.equal(restored.max_concurrent_tasks, max_concurrent_tasks)
+    assert.equal(restored.max_concurrent_stand_in_tasks, max_concurrent_stand_in_tasks)
+    assert.equal(restored.max_concurrent_agent_tasks, max_concurrent_agent_tasks)
   }
 }
 
@@ -751,6 +871,79 @@ async function verifyFilePanel(control, task, markerName, markerText) {
   await assertMarkdownPreviewAndSource(control, markerText, {
     timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
   })
+}
+
+async function verifyFileSidebarNavigation(control, firstName, firstText, secondName, secondText) {
+  const tabs = '[data-testid="right-workspace-tabs-viewport"] [role="tab"]'
+  const filesTab = '[data-testid="right-workspace-file-tab"]'
+  const activeFilesTab = `${filesTab}[aria-selected="true"]`
+  const activeFileTab =
+    '[data-testid^="right-workspace-file-tab-"][role="tab"][aria-selected="true"]'
+  const preview = '[data-testid="workspace-markdown-preview"]'
+  const selectFile = async (name, options = {}) => {
+    await control.command('fill', '[data-testid="workspace-file-search-input"]', { value: name })
+    const row = `[data-testid="workspace-file-tree"] button[data-type="item"][aria-label="${name}"]`
+    await control.command('waitFor', row, { visible: true, timeoutMs: DEFAULT_STEP_TIMEOUT_MS })
+    await control.command('click', row, options)
+  }
+  const tabCount = Number(await control.command('getElementCount', tabs))
+  await selectFile(secondName)
+  await control.command('waitFor', activeFilesTab, { timeoutMs: DEFAULT_STEP_TIMEOUT_MS })
+  await control.command('waitFor', preview, {
+    text: secondText,
+    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+  })
+  assert.equal(
+    Number(await control.command('getElementCount', tabs)),
+    tabCount,
+    'Single-clicking another file must reuse the current Files tab'
+  )
+
+  await selectFile(secondName, {
+    clickModifier: process.platform === 'darwin' ? 'Meta' : 'Control',
+  })
+  await control.command('waitFor', activeFileTab, {
+    text: secondName,
+    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+  })
+  await control.command('waitFor', preview, {
+    text: secondText,
+    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+  })
+  assert.equal(Number(await control.command('getElementCount', tabs)), tabCount + 1)
+  await selectFile(firstName)
+  await control.command('waitFor', activeFileTab, {
+    text: firstName,
+    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+  })
+  await control.command('waitFor', preview, { text: firstText, timeoutMs: DEFAULT_STEP_TIMEOUT_MS })
+  assert.equal(
+    Number(await control.command('getElementCount', tabs)),
+    tabCount + 1,
+    'Browsing from a document tab must update that tab without opening another one'
+  )
+  await control.command('click', filesTab)
+  await control.command('waitFor', preview, {
+    text: secondText,
+    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+  })
+  await selectFile(firstName, {
+    clickModifier: process.platform === 'darwin' ? 'Meta' : 'Control',
+  })
+  await control.command('waitFor', activeFileTab, {
+    text: firstName,
+    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+  })
+  await control.command('waitFor', preview, { text: firstText, timeoutMs: DEFAULT_STEP_TIMEOUT_MS })
+  assert.equal(Number(await control.command('getElementCount', tabs)), tabCount + 1)
+  const openedTabId = await control.command('getAttribute', activeFileTab, { value: 'data-testid' })
+  await control.command('click', `[data-testid="${openedTabId}-close-button"]`)
+  await control.command('waitFor', activeFilesTab, { timeoutMs: DEFAULT_STEP_TIMEOUT_MS })
+  await control.command('waitFor', preview, {
+    text: secondText,
+    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+  })
+  assert.equal(Number(await control.command('getElementCount', tabs)), tabCount)
 }
 
 async function verifyGitPanel(control, markerName) {
@@ -806,7 +999,17 @@ async function verifyTools(context) {
   )
   assert.equal(terminalRecord.path, task.workspacePath)
 
+  const secondMarkerName = 'worktree-tools-second.md'
+  const secondMarkerText = 'Second worktree preview'
+  await writeFile(join(task.workspacePath, secondMarkerName), `# ${secondMarkerText}\n`)
   await verifyFilePanel(context.control, task, markerName, markerText)
+  await verifyFileSidebarNavigation(
+    context.control,
+    markerName,
+    markerText,
+    secondMarkerName,
+    secondMarkerText
+  )
   await verifyGitPanel(context.control, markerName)
 
   const ideSelector = '[data-testid="open-code-server-titlebar-button"]'

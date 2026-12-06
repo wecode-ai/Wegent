@@ -186,6 +186,12 @@ impl RuntimeWorkRpcHandler {
                 return task_action_failure(link, error);
             }
         }
+        if let Err(error) = self
+            .delete_archived_message_sequence(&link.local_task_id)
+            .await
+        {
+            return task_action_failure(link, error.message);
+        }
         if let Err(error) = self.mark_archived_link_deleted(link) {
             return task_action_failure(link, error.to_string());
         }
@@ -377,6 +383,8 @@ impl RuntimeWorkRpcHandler {
         let link = self.task_link_from_payload(&payload, false).await?;
         let gate = self.task_send_gate(&format!("goal-status:{}", link.local_task_id));
         let _guard = gate.lock().await;
+        let sequence_gate = self.task_send_gate(&link.local_task_id);
+        let _sequence_guard = sequence_gate.lock().await;
         let _mutation = self.begin_goal_status_mutation(&link.local_task_id);
         let link = self
             .store
@@ -493,12 +501,44 @@ impl RuntimeWorkRpcHandler {
     }
 
     pub(super) async fn clear_task_goal(&self, payload: Value) -> Result<Value, AppIpcError> {
+        self.clear_task_goal_with_sequence_gate(payload, false)
+            .await
+    }
+
+    pub(super) async fn clear_completed_sequence_goal(
+        &self,
+        task: &str,
+    ) -> Result<Value, AppIpcError> {
+        self.clear_task_goal_with_sequence_gate(json!({"taskId":task}), true)
+            .await
+    }
+
+    async fn clear_task_goal_with_sequence_gate(
+        &self,
+        payload: Value,
+        completed_sequence_goal: bool,
+    ) -> Result<Value, AppIpcError> {
         let link = self.task_link_from_payload(&payload, false).await?;
-        let gate = self.task_send_gate(&format!("goal-status:{}", link.local_task_id));
-        let _guard = gate.lock().await;
+        // The sequence driver already holds both gates in this order.
+        let goal_gate = (!completed_sequence_goal)
+            .then(|| self.task_send_gate(&format!("goal-status:{}", link.local_task_id)));
+        let _goal_guard = match goal_gate.as_ref() {
+            Some(gate) => Some(gate.lock().await),
+            None => None,
+        };
+        let sequence_gate =
+            (!completed_sequence_goal).then(|| self.task_send_gate(&link.local_task_id));
+        let _sequence_guard = match sequence_gate.as_ref() {
+            Some(gate) => Some(gate.lock().await),
+            None => None,
+        };
         let _mutation = self.begin_goal_status_mutation(&link.local_task_id);
         if is_claude_runtime(&link.runtime) {
             let cleared = self.clear_claude_goal(&link);
+            if cleared {
+                self.pause_message_sequence_for_cleared_goal(&link.local_task_id)
+                    .await?;
+            }
             self.sync_runtime_task_goal_status(&link.local_task_id, None, None);
             let mut response = task_action_success(&link);
             response["cleared"] = Value::Bool(cleared);
@@ -508,11 +548,28 @@ impl RuntimeWorkRpcHandler {
             return Ok(task_goal_missing_session(&link));
         };
 
+        if completed_sequence_goal {
+            let current = self
+                .call_codex_thread_method("thread/goal/get", json!({"threadId": thread_id}))
+                .await
+                .map_err(|error| AppIpcError::new("goal_read_failed", error))?;
+            if !current["goal"].is_null() && current["goal"]["status"] != "complete" {
+                return Err(AppIpcError::new(
+                    "goal_changed",
+                    "The previous Goal is still active",
+                ));
+            }
+        }
+
         match self
             .call_codex_thread_method("thread/goal/clear", json!({"threadId": thread_id}))
             .await
         {
             Ok(result) => {
+                if result["cleared"] == true && !completed_sequence_goal {
+                    self.pause_message_sequence_for_cleared_goal(&link.local_task_id)
+                        .await?;
+                }
                 self.sync_runtime_task_goal_status(&link.local_task_id, None, None);
                 let mut response = task_action_success(&link);
                 response["cleared"] = result.get("cleared").cloned().unwrap_or(Value::Bool(false));
@@ -773,6 +830,14 @@ impl RuntimeWorkRpcHandler {
                         ("error", error),
                     ],
                 );
+            }
+        }
+        if errors.is_empty() {
+            if let Err(error) = self
+                .delete_archived_message_sequence(&link.local_task_id)
+                .await
+            {
+                errors.push(error.message);
             }
         }
         if errors.is_empty() {

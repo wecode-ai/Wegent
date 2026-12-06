@@ -3727,6 +3727,7 @@ mod tests {
 
     fn task_link(id: &str) -> RuntimeTaskLink {
         RuntimeTaskLink {
+            task_list_connection_events: Default::default(),
             snapshot_revision: None,
             local_task_id: id.to_owned(),
             thread_id: None,

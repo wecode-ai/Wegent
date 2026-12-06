@@ -14,8 +14,11 @@ use tokio::{
     time::{Duration, Instant},
 };
 
-use super::backend::runtime_rpc_encoding::{encode_app_ipc_response, serialize_app_ipc_response};
+use super::backend::runtime_rpc_encoding::{
+    encode_app_ipc_response, serialize_app_ipc_raw_response, serialize_app_ipc_response,
+};
 use super::event_stream::{event_sequence, ExecutorEventHub};
+use wegent_execution_contracts::ipc::AppIpcRuntimeResult;
 mod connection_read_scope;
 mod project_listing;
 mod read_requests;
@@ -63,8 +66,8 @@ use crate::{
         execute_workspace_file_command_with_input, is_workspace_file_command,
     },
     logging::{
-        format_executor_log, reserve_executor_stdout_for_protocol, write_executor_error_line,
-        write_executor_log_line,
+        format_executor_log, log_executor_event, reserve_executor_stdout_for_protocol,
+        write_executor_error_line, write_executor_log_line,
     },
     runtime_work::{RuntimeWorkRpcHandler, CONTEXT_COMPACTION_ACTION_BUDGET_SECONDS},
     task_runtime::{
@@ -455,14 +458,19 @@ impl AppIpcServer {
     }
 
     pub async fn handle_line(&self, line: &str) -> Option<Value> {
-        let mut response = self.handle_request_line(line).await?;
-        if let Some(result) = response.get_mut("result") {
+        let AppIpcResponse {
+            mut header,
+            serialized,
+        } = self.handle_request_line(line).await?;
+        if let Some(result) = serialized {
+            header["result"] = serde_json::from_str(result.get()).ok()?;
+        } else if let Some(result) = header.get_mut("result") {
             *result = encode_app_ipc_response("app_ipc_request", result.take());
         }
-        Some(response)
+        Some(header)
     }
 
-    async fn handle_request_line(&self, line: &str) -> Option<Value> {
+    async fn handle_request_line(&self, line: &str) -> Option<AppIpcResponse> {
         if line.trim().is_empty() {
             return None;
         }
@@ -472,30 +480,81 @@ impl AppIpcServer {
             Ok(Value::Object(message)) => {
                 request_id = match request_id_from(&message) {
                     Ok(request_id) => Some(request_id),
-                    Err(error) => return Some(error_message(None, &error)),
+                    Err(error) => return Some(error_message(None, &error).into()),
                 };
 
                 match request_from_message(&message) {
-                    Ok((method, params)) => match self.dispatch(&method, params).await {
+                    Ok((method, params)) => match self
+                        .dispatch_with_sqlite_profile(request_id.as_deref(), &method, params)
+                        .await
+                    {
                         Ok(result) => {
-                            response_message(request_id.as_deref().unwrap_or_default(), result)
+                            AppIpcResponse::new(request_id.as_deref().unwrap_or_default(), result)
                         }
-                        Err(error) => error_message(request_id.as_deref(), &error),
+                        Err(error) => error_message(request_id.as_deref(), &error).into(),
                     },
-                    Err(error) => error_message(request_id.as_deref(), &error),
+                    Err(error) => error_message(request_id.as_deref(), &error).into(),
                 }
             }
             Ok(_) => error_message(
                 request_id.as_deref(),
                 &AppIpcError::new("invalid_request", "Request must be a JSON object"),
-            ),
+            )
+            .into(),
             Err(error) => error_message(
                 request_id.as_deref(),
                 &AppIpcError::new("invalid_json", error.to_string()),
-            ),
+            )
+            .into(),
         };
 
         Some(response)
+    }
+
+    async fn dispatch_with_sqlite_profile(
+        &self,
+        request_id: Option<&str>,
+        method: &str,
+        params: Value,
+    ) -> Result<AppIpcRuntimeResult, AppIpcError> {
+        use wegent_local_task_store::store::sqlite_request_profile::{
+            profile_sqlite_request, sqlite_request_profile_enabled,
+        };
+
+        let dispatch = async {
+            // Only the unrestricted local endpoint can use the prepared inventory.
+            // The worker and connector endpoints still go through scoped dispatch.
+            if method == "runtime.tasks.list"
+                && self.personal_coordination_owner.is_none()
+                && !self.connection_read_only
+            {
+                if let Some(handler) = &self.runtime_work_handler {
+                    return handler.handle_app_ipc_task_list(params).await;
+                }
+            }
+            self.dispatch(method, params)
+                .await
+                .map(AppIpcRuntimeResult::Json)
+        };
+        if !matches!(
+            method,
+            "todos.list" | "runtime.tasks.list" | "runtime.codex.plugin.sync_bundled"
+        ) || !sqlite_request_profile_enabled()
+        {
+            return dispatch.await;
+        }
+        let (result, work) =
+            profile_sqlite_request(request_id.unwrap_or_default().to_owned(), dispatch).await;
+        log_executor_event(
+            "app IPC local Issue SQLite profile",
+            &[
+                ("request_id", request_id.unwrap_or_default().to_owned()),
+                ("method", method.to_owned()),
+                ("sqlite_statements", work.statements.to_string()),
+                ("sqlite_vm_steps", work.vm_steps.to_string()),
+            ],
+        );
+        result
     }
 
     pub async fn dispatch(&self, method: &str, mut params: Value) -> Result<Value, AppIpcError> {
@@ -994,23 +1053,21 @@ impl AppIpcServer {
             || method.starts_with("chat_agents.")
             || method.starts_with("executions.")
         {
-            let should_reconcile_before = method == "todos.list";
+            let path = LocalTaskStore::default_path();
+            let should_reconcile_before = method == "todos.list" && path.exists();
             let should_reconcile_after = matches!(method, "todos.bind" | "projects.bind_task");
-            if should_reconcile_before {
-                if let Some(handler) = &self.runtime_work_handler {
-                    handler.reconcile_bound_task_statuses().await;
-                }
-            }
             let store = self
                 .task_store_pool
-                .open(&LocalTaskStore::default_path())
+                .open(&path)
                 .map_err(task_runtime_error)?;
+            if should_reconcile_before {
+                self.reconcile_bound_task_statuses(&store).await;
+            }
+            let store_for_reconciliation = should_reconcile_after.then(|| store.clone());
             let runtime = TaskRuntime::new(store).map_err(task_runtime_error)?;
             let result = handle_task_runtime_request(&runtime, method, params).await?;
-            if should_reconcile_after {
-                if let Some(handler) = &self.runtime_work_handler {
-                    handler.reconcile_bound_task_statuses().await;
-                }
+            if let Some(store) = store_for_reconciliation {
+                self.reconcile_bound_task_statuses(&store).await;
             }
             return Ok(result);
         }
@@ -1023,7 +1080,7 @@ impl AppIpcServer {
                 ));
             };
             return handler
-                .handle_runtime_rpc(json!({"method": method, "payload": params}))
+                .handle_app_runtime_rpc(json!({"method": method, "payload": params}))
                 .await;
         }
 
@@ -1186,7 +1243,10 @@ impl AppIpcServer {
         let (_lease, listener) = unix_endpoint::bind(Path::new(endpoint))?;
         write_executor_log_line(&format_executor_log(
             "app IPC local endpoint listening",
-            &[("transport", "unix".to_owned())],
+            &[
+                ("transport", "unix".to_owned()),
+                ("endpoint", endpoint.to_owned()),
+            ],
         ));
         on_listening();
         let (owner_closed_tx, mut owner_closed_rx) = mpsc::channel::<()>(1);
@@ -1491,7 +1551,7 @@ impl AppIpcServer {
                                 Some(error_message(
                                     request_id.as_deref(),
                                     &AppIpcError::new("request_cancelled", "History read cancelled"),
-                                ))
+                                ).into())
                             }
                             // Expired queued reads must not enter their handler when
                             // an active request releases its permit at the same deadline.
@@ -1512,12 +1572,12 @@ impl AppIpcServer {
                                             "app IPC request timed out after {timeout_seconds}s"
                                         ),
                                     ),
-                                ))
+                                ).into())
                             },
                             response = async {
                                 if let Some(guard) = &mut read_guard {
                                     if let Err(error) = guard.wait_for_admission().await {
-                                        return Some(error_message(request_id.as_deref(), &error));
+                                        return Some(error_message(request_id.as_deref(), &error).into());
                                     }
                                 }
                                 admitted_ms = Some(started_at.elapsed().as_millis());
@@ -1543,13 +1603,16 @@ impl AppIpcServer {
                             );
                         }
 
-                        if let Some(mut response) = outcome {
+                        if let Some(AppIpcResponse { header: mut response, serialized }) = outcome {
                             let ok = response.get("ok").and_then(Value::as_bool);
                             let elapsed_ms = started_at.elapsed().as_millis();
-                            let encoded_response = serialize_app_ipc_response(
-                                method.as_deref().unwrap_or("app_ipc_request"),
-                                &mut response,
-                            );
+                            let encoded_response = match serialized {
+                                Some(result) => serialize_app_ipc_raw_response(&response, &result),
+                                None => serialize_app_ipc_response(
+                                    method.as_deref().unwrap_or("app_ipc_request"),
+                                    &mut response,
+                                ),
+                            };
                             let response_bytes = encoded_response.as_ref().map_or(0, Vec::len);
                             log_app_ipc_request(
                                 "app IPC request finished",
@@ -2200,6 +2263,46 @@ fn app_ipc_event_data(message: &Value) -> Option<&Value> {
     message
         .get("payload")
         .and_then(|payload| payload.get("data"))
+}
+
+impl AppIpcServer {
+    async fn reconcile_bound_task_statuses(&self, store: &LocalTaskStore) {
+        let Some(handler) = &self.runtime_work_handler else {
+            return;
+        };
+        let Some(device_id) = handler.bound_task_status_device_id() else {
+            return;
+        };
+        let bound_ids = match store.bound_runtime_task_ids(device_id) {
+            Ok(ids) => ids,
+            Err(error) => {
+                log_executor_event(
+                    "runtime task Issue status reconciliation unavailable",
+                    &[("error", error.to_string())],
+                );
+                return;
+            }
+        };
+        if bound_ids.is_empty() {
+            return;
+        }
+        let observations = handler.observe_bound_task_statuses(&bound_ids).await;
+        let observations = observations
+            .iter()
+            .map(|(id, status, at)| (id.as_str(), *status, *at))
+            .collect::<Vec<_>>();
+        match store.project_bound_task_statuses(device_id, &observations) {
+            Ok(0) => {}
+            Ok(changed) => log_executor_event(
+                "runtime task Issue statuses reconciled",
+                &[("changed", changed.to_string())],
+            ),
+            Err(error) => log_executor_event(
+                "runtime task Issue status reconciliation failed",
+                &[("error", error.to_string())],
+            ),
+        }
+    }
 }
 
 async fn handle_task_runtime_request(
@@ -4052,14 +4155,34 @@ fn request_id_from(message: &serde_json::Map<String, Value>) -> Result<String, A
         .ok_or_else(|| AppIpcError::new("invalid_request", "Request id is required"))
 }
 
-fn response_message(request_id: &str, result: Value) -> Value {
-    let mut response = json!({
-        "type": "response",
-        "id": request_id,
-        "ok": true,
-    });
-    response["result"] = result;
-    response
+struct AppIpcResponse {
+    header: Value,
+    serialized: Option<Arc<serde_json::value::RawValue>>,
+}
+
+impl From<Value> for AppIpcResponse {
+    fn from(header: Value) -> Self {
+        Self {
+            header,
+            serialized: None,
+        }
+    }
+}
+
+impl AppIpcResponse {
+    fn new(request_id: &str, result: AppIpcRuntimeResult) -> Self {
+        let mut header = json!({"type": "response", "id": request_id, "ok": true});
+        match result {
+            AppIpcRuntimeResult::Json(result) => {
+                header["result"] = result;
+                header.into()
+            }
+            AppIpcRuntimeResult::Serialized(result) => Self {
+                header,
+                serialized: Some(result),
+            },
+        }
+    }
 }
 
 fn error_message(request_id: Option<&str>, error: &AppIpcError) -> Value {

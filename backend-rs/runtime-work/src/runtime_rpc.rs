@@ -421,6 +421,29 @@ pub(super) async fn call_with_device_read(
     .map_err(|error| CallFailure::Rpc(*error))
 }
 
+/// Forward a scheduling hint received on an authenticated device session.
+/// Ordinary account Runtime requests cannot invoke this method.
+pub async fn relay_role_result_ready(
+    app: &RuntimeRequestServices<'_>,
+    user: i64,
+    sender: [&str; 2],
+    source_route: &str,
+    task: &str,
+    attempt: u64,
+) {
+    let Ok(route) = resolve_route(app, user, source_route).await else {
+        return;
+    };
+    let payload = json!({"taskId": task, "userId": user, "attempt": attempt, "sender": sender});
+    let method = runtime_rpc_policy::STAND_IN_ROLE_RESULT_READY_METHOD;
+    let Ok(mut request) = runtime_request_envelope(method, payload, user, &route.runtime_device_id)
+    else {
+        return;
+    };
+    request["appTaskAccessScope"] = json!("stand-in-role-result-ready");
+    let _ = call_runtime_method_envelope(app.transport, user, &route.socket_id, request, 3).await;
+}
+
 fn stand_in_owner_payload(method: &str, user_id: i64, payload: &Value) -> bool {
     match method {
         "runtime.stand_in.device_identity" => true,
@@ -610,7 +633,9 @@ fn runtime_request_envelope(
             task_id = Some(id);
         }
     }
-    let command_id = identifier(&payload, "commandId")
+    let client_command = identifier(&payload, "commandId");
+    let generated_command = client_command.is_none();
+    let command_id = client_command
         .unwrap_or_else(|| format!("remote-command-{}", super::runtime_request::uuid4()));
     payload["commandId"] = json!(command_id);
     Ok(json!({
@@ -618,6 +643,7 @@ fn runtime_request_envelope(
         "modelBinding":{
             "kind":"submitted_interface", "actorUserId":user_id, "deviceId":runtime_device_id,
             "taskId":task_id, "commandId":command_id, "modelConfig":config,
+            "generatedCommandId":generated_command,
         },
     }))
 }

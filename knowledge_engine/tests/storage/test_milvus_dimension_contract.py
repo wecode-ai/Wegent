@@ -48,6 +48,26 @@ class TestEmbeddingDimensionContract:
             created_at="2026-01-01T00:00:00",
         )
 
+    @pytest.mark.parametrize("declared_dimension", [None, 3])
+    def test_prepared_batches_reject_mixed_dimensions_before_reading_storage(
+        self, declared_dimension
+    ):
+        backend = self._backend()
+        model = MagicMock(dimensions=declared_dimension, embed_batch_size=1)
+        model.get_text_embedding_batch.side_effect = [[[0.1, 0.2, 0.3]], [[0.4, 0.5]]]
+        with (
+            patch.object(backend, "_collection_snapshot") as snapshot,
+            pytest.raises(EmbeddingDimensionMismatchError) as mismatch,
+        ):
+            backend.prepare_index_vectors(
+                [TextNode(text="first"), TextNode(text="second")],
+                model,
+                lambda: None,
+                self._chunk_metadata(),
+            )
+        assert (mismatch.value.expected, mismatch.value.actual) == (3, 2)
+        snapshot.assert_not_called()
+
     @patch("knowledge_engine.storage.milvus_backend.VectorStoreIndex")
     @patch("knowledge_engine.storage.milvus_backend.StorageContext")
     @patch("knowledge_engine.storage.milvus_backend.LazyAsyncMilvusVectorStore")

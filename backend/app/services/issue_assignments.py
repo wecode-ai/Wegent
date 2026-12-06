@@ -5,12 +5,14 @@
 
 from __future__ import annotations
 
+import logging
+import os
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from hashlib import sha256
 
 from fastapi import HTTPException, status
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Query, Session, load_only
 
 from app.db.timezone import database_datetime_as_utc
 from app.models.delivery import (
@@ -35,6 +37,8 @@ from app.services.loop_item_history_actor import automation_history_actor
 from app.services.loop_items.access import can_view_item
 
 ASSIGNMENT_EVENT_TYPE = "assignment"
+_TRACE_ASSIGNMENT_HISTORY = os.getenv("WEGENT_E2E_TRACE_ASSIGNMENT_HISTORY") == "1"
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -533,16 +537,17 @@ class IssueAssignmentService:
     def _assignment_comments(
         db: Session, issue_ids: list[str], *, for_update: bool = False
     ) -> list[LoopItemComment]:
-        model = LoopNode if for_update else LoopItemComment
-        query = (
-            db.query(model)
-            .filter(model.loop_item_id.in_(issue_ids))
-            .order_by(model.created_at, model.id)
-        )
         if for_update:
             # Lock by Issue identity alone: subtype/deletion indexes can scan
             # another Issue's uncommitted rows before applying the Issue filter.
-            nodes = query.populate_existing().with_for_update().all()
+            nodes = (
+                db.query(LoopNode)
+                .filter(LoopNode.loop_item_id.in_(issue_ids))
+                .order_by(LoopNode.created_at, LoopNode.id)
+                .populate_existing()
+                .with_for_update()
+                .all()
+            )
             return [
                 node
                 for node in nodes
@@ -551,11 +556,57 @@ class IssueAssignmentService:
                 and isinstance(node.metadata_json, dict)
                 and node.metadata_json.get("event_type") == ASSIGNMENT_EVENT_TYPE
             ]
-        return query.filter(
-            loop_datetime_is_unset(LoopItemComment.deleted_at),
-            LoopItemComment.metadata_json["event_type"].as_string()
-            == ASSIGNMENT_EVENT_TYPE,
-        ).all()
+        query = IssueAssignmentService._assignment_history_query(db, issue_ids)
+        if not _TRACE_ASSIGNMENT_HISTORY or len(issue_ids) <= 1:
+            return query.all()
+
+        started_at = datetime.now(timezone.utc)
+        comments = query.all()
+        finished_at = datetime.now(timezone.utc)
+        logger.info(
+            "assignment_history_batch started_at=%s finished_at=%s "
+            "issue_count=%d result_count=%d",
+            started_at.isoformat(timespec="milliseconds"),
+            finished_at.isoformat(timespec="milliseconds"),
+            len(issue_ids),
+            len(comments),
+        )
+        return comments
+
+    @staticmethod
+    def _assignment_history_query(
+        db: Session, issue_ids: list[str]
+    ) -> Query[LoopItemComment]:
+        comment = LoopItemComment
+        query = (
+            db.query(comment)
+            .options(
+                load_only(
+                    comment.loop_item_id,
+                    comment.created_by_user_id,
+                    comment.description,
+                    comment.created_at,
+                    comment.updated_at,
+                    comment.metadata_json,
+                    raiseload=True,
+                )
+            )
+            .filter(
+                comment.loop_item_id.in_(issue_ids),
+                loop_datetime_is_unset(comment.deleted_at),
+                comment.metadata_json["event_type"].as_string()
+                == ASSIGNMENT_EVENT_TYPE,
+            )
+            .order_by(comment.created_at, comment.id)
+        )
+        if len(issue_ids) > 1:
+            # Keep batched history reads on the Issue FK instead of scanning comments.
+            # This hint leaves older servers and alternate index names usable.
+            query = query.prefix_with(
+                "/*+ JOIN_INDEX(loop_items ix_loop_items_loop_item_id) */",
+                dialect="mysql",
+            )
+        return query
 
     def _reduce_events(
         self, comments: list[LoopItemComment]

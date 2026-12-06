@@ -485,20 +485,25 @@ impl RuntimeWorkRpcHandler {
             let mut interval = tokio::time::interval(poll_interval);
             interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
             loop {
-                interval.tick().await;
-                if let Err(error) = handler.flush_local_role_cancellations().await {
-                    log_executor_event(
-                        "Specialist cancellation reconciliation failed",
-                        &[("code", error.code)],
-                    );
+                let periodic = tokio::select! {
+                    _ = interval.tick() => true,
+                    _ = handler.remote_role_result_wakeup.notified() => false,
+                };
+                if periodic {
+                    if let Err(error) = handler.flush_local_role_cancellations().await {
+                        log_executor_event(
+                            "Specialist cancellation reconciliation failed",
+                            &[("code", error.code)],
+                        );
+                    }
+                    if let Err(error) = handler.flush_stand_in_role_dependencies().await {
+                        log_executor_event(
+                            "Specialist prerequisite dispatch failed",
+                            &[("code", error.code)],
+                        );
+                    }
                 }
-                if let Err(error) = handler.flush_stand_in_role_dependencies().await {
-                    log_executor_event(
-                        "Specialist prerequisite dispatch failed",
-                        &[("code", error.code)],
-                    );
-                }
-                if let Err(error) = handler.flush_remote_stand_in_role_requests().await {
+                if let Err(error) = handler.flush_remote_stand_in_role_requests(periodic).await {
                     log_executor_event(
                         "Specialist dispatch reconciliation failed",
                         &[("code", error.code)],
@@ -583,7 +588,10 @@ impl RuntimeWorkRpcHandler {
     async fn poll_local_stand_in(&self, configs: &[Value]) -> Result<(), AppIpcError> {
         let project = configs[0]["projectId"].as_str().unwrap_or_default();
         let user = configs[0]["userId"].as_i64().unwrap_or_default();
-        let store = LocalTaskStore::open(self.task_store_path.as_ref()).map_err(settings_error)?;
+        let store = self
+            .issue_store_pool
+            .open(&self.task_store_path)
+            .map_err(settings_error)?;
         let participant_ids = if configs
             .iter()
             .any(crate::task_runtime::personal_stand_in::role_receives_participating_issues)
@@ -623,6 +631,10 @@ impl RuntimeWorkRpcHandler {
                         participant_ids.contains(&issue.id),
                         Some(IssueIntakeTrigger::Assignment),
                     )
+                    .map(|mut scoped| {
+                        scoped["projectName"] = config["projectName"].clone();
+                        scoped
+                    })
                 })
                 .filter(|config| {
                     self.stand_in_issue_runs_here(config, &issue_value)
@@ -890,12 +902,12 @@ impl RuntimeWorkRpcHandler {
             config["projectId"].as_str().unwrap_or_default(),
             issue["id"].as_str().unwrap_or_default()
         ));
-        let _guard = if config["manual"] == true {
+        let manual = config["manual"] == true;
+        let mut execution_config = std::borrow::Cow::Borrowed(config);
+        let _guard = if manual {
             None
         } else {
-            Some(gate.lock().await)
-        };
-        if config["manual"] != true {
+            let guard = gate.lock().await;
             let store =
                 LocalTaskStore::open(self.task_store_path.as_ref()).map_err(settings_error)?;
             let bindings = store
@@ -911,8 +923,21 @@ impl RuntimeWorkRpcHandler {
             }) {
                 return Ok(());
             }
-        }
-        self.execute_stand_in_task(config, issue, binding).await
+            if config["projectName"]
+                .as_str()
+                .is_none_or(|name| name.trim().is_empty())
+            {
+                let project = config["projectId"]
+                    .as_str()
+                    .and_then(|id| store.get_project(id).ok());
+                if let Some(project) = project {
+                    execution_config.to_mut()["projectName"] = json!(project.name);
+                }
+            }
+            Some(guard)
+        };
+        self.execute_stand_in_task(&execution_config, issue, binding)
+            .await
     }
 
     /// Prepare an independent stand-in profile using its model policy.

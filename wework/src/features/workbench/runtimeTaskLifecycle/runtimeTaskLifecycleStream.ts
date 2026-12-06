@@ -1,4 +1,8 @@
 import {
+  notifyRuntimeMessageSequenceChanged,
+  refreshPendingRuntimeSequenceTransfers,
+} from '@/features/workbench/runtimeMessageSequenceStore'
+import {
   beginTerminalTranscriptRead,
   hasRuntimeTranscriptAuthority,
 } from '../runtimeConversationCacheStore'
@@ -300,6 +304,7 @@ export function createRuntimeTaskLifecycleStream(store: RuntimeTaskLifecycleStor
           const recoverNext = async () => {
             while (!disposed && nextAddress < addresses.length) {
               const address = addresses[nextAddress++]
+              refreshPendingRuntimeSequenceTransfers(address)
               const results = await Promise.all([
                 reconcileRuntimeTask(address, reconciliationReason),
                 reconcileRuntimeTranscript(address, reconciliationReason),
@@ -382,7 +387,7 @@ export function createRuntimeTaskLifecycleStream(store: RuntimeTaskLifecycleStor
       })
     }
 
-    const reconcileTerminalTranscript = async (
+    const readTerminalTranscript = async (
       address: RuntimeTaskAddress,
       outcome?: 'succeeded' | 'failed' | 'cancelled',
       terminalTurnId?: string | null,
@@ -479,6 +484,40 @@ export function createRuntimeTaskLifecycleStream(store: RuntimeTaskLifecycleStor
       } finally {
         finishTranscriptRead?.()
       }
+    }
+
+    const terminalReconciliations = new Map<string, Promise<void>>()
+    const reconcileTerminalTranscript = (
+      address: RuntimeTaskAddress,
+      outcome: 'succeeded' | 'failed' | 'cancelled',
+      terminalTurnId: string | null,
+      hasAuthoritativeTask: boolean
+    ) => {
+      if (disposed) return Promise.resolve()
+      const execution = store.getTask(address)?.task?.executionState
+      const key = JSON.stringify([
+        address.deviceId,
+        address.taskId,
+        address.threadId,
+        address.projectSession?.projectId,
+        address.projectSession?.issueId,
+        execution?.epoch,
+        terminalTurnId,
+        outcome,
+        hasAuthoritativeTask,
+      ])
+      const existing = terminalReconciliations.get(key)
+      if (existing) return existing
+      const pending = readTerminalTranscript(
+        address,
+        outcome,
+        terminalTurnId,
+        hasAuthoritativeTask
+      ).finally(() => {
+        if (terminalReconciliations.get(key) === pending) terminalReconciliations.delete(key)
+      })
+      terminalReconciliations.set(key, pending)
+      return pending
     }
 
     const settlementChecks = new Map<
@@ -596,6 +635,7 @@ export function createRuntimeTaskLifecycleStream(store: RuntimeTaskLifecycleStor
         if (
           previous &&
           current &&
+          !current.sendCancelled &&
           (previous.turn.active ||
             (previous.turn.latestId !== turnId && store.getCurrentTask()?.key === current.key)) &&
           !current.turn.active &&
@@ -671,11 +711,13 @@ export function createRuntimeTaskLifecycleStream(store: RuntimeTaskLifecycleStor
           Boolean(payload.task)
         )
       },
+      onRuntimeMessageSequenceChanged: notifyRuntimeMessageSequenceChanged,
       onRuntimeEventLagged: payload => {
         console.warn('[Wework] Runtime event stream lagged; reconciling task state', payload)
         reconcile('event_lagged')
       },
       onRuntimeTransportReplaced: () => {
+        terminalReconciliations.clear()
         replacedAddresses.push(...store.invalidateNativeExecutions())
         reconcile('runtime_replaced')
       },

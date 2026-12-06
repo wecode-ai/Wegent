@@ -61,3 +61,39 @@ export async function initializeFixtureAssistant(backendUrl, token, executionDev
     }),
   })
 }
+
+export function fixtureAssistantRequest(
+  cloud,
+  token,
+  { method = 'GET', body, roleId, timeoutMs = 10000 } = {}
+) {
+  assert.ok(token, 'The assertion must use the authenticated assistant fixture owner')
+  const url = new URL('/api/v1/personal-assistant', cloud.backendUrl)
+  if (roleId) url.searchParams.set('roleId', roleId)
+  return fetchJson(url, {
+    method,
+    headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+    body: body === undefined ? undefined : JSON.stringify(body),
+    signal: AbortSignal.timeout(timeoutMs),
+  })
+}
+
+export async function updateFixturePrimary(cloud, token, { settings, taskPermissions }) {
+  const { assistant } = await fixtureAssistantRequest(cloud, token)
+  assert.ok(assistant?.definitions.some(definition => definition.roleId === '@primary'))
+  const definitions = assistant.definitions.map(definition => ({
+    roleId: definition.roleId,
+    name: definition.team.metadata.displayName ?? '',
+    prompt: definition.ghost.spec.systemPrompt,
+    ...(definition.roleId === '@primary'
+      ? {
+          ...(settings && { settings: { ...definition.settings, ...settings } }),
+          ...(taskPermissions && { taskPermissions }),
+        }
+      : {}),
+  }))
+  return fixtureAssistantRequest(cloud, token, {
+    method: 'PATCH',
+    body: { revision: assistant.revision, desired: { definitions } },
+  })
+}

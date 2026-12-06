@@ -315,9 +315,18 @@ function getActivityStats(blocks: ToolBlock[]): ActivityStats {
   );
 }
 
-export function getToolActivityKind(
-  block: Pick<ToolBlock, "toolName" | "toolInput">,
-): ToolActivityKind {
+type ToolActivityInput = Pick<ToolBlock, "toolName" | "toolInput">;
+const activityKinds = new WeakMap<ToolActivityInput, ToolActivityKind>();
+
+export function getToolActivityKind(block: ToolActivityInput): ToolActivityKind {
+  const cached = activityKinds.get(block);
+  if (cached) return cached;
+  const kind = classifyToolActivity(block);
+  activityKinds.set(block, kind);
+  return kind;
+}
+
+function classifyToolActivity(block: ToolActivityInput): ToolActivityKind {
   const name = block.toolName.toLowerCase();
   if (isFileReadToolName(name)) return "file";
   if (isFileCreateToolName(name)) return "create";

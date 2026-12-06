@@ -3,7 +3,11 @@ import {
   normalizeRightWorkspacePanelView,
   normalizeRightWorkspacePanelTab,
 } from './desktopWorkbenchMainHelpers'
-import { type WorkspaceFileTabs } from './workspace-panels/workspaceFileTabs'
+import {
+  workspaceFileTabId,
+  type WorkspaceFileTabId,
+  type WorkspaceFileTabs,
+} from './workspace-panels/workspaceFileTabs'
 import {
   type RightWorkspaceBrowserState,
   type RightWorkspaceBrowserTab,
@@ -116,6 +120,29 @@ export function createDesktopPaneWorkspaceState(initial: DesktopPaneWorkspaceSna
     ) => update('selectedWorkspaceFile', value),
     setFileTabs: (value: SetStateAction<DesktopPaneWorkspaceSnapshot['fileTabs']>) =>
       update('fileTabs', value),
+    retargetFileTab(tab: WorkspaceFileTabId, path: string) {
+      if (!alive || snapshot.rightPanelView !== tab) return
+      const current = snapshot.fileTabs[tab]
+      if (!current) return
+      const next = workspaceFileTabId(current.target, path)
+      if (next === tab) return
+      if (snapshot.fileTabs[next]) {
+        update('rightPanelView', next)
+        return
+      }
+      const fileTabs: WorkspaceFileTabs = {
+        ...snapshot.fileTabs,
+        [next]: { target: current.target, path },
+      }
+      delete fileTabs[tab]
+      snapshot = {
+        ...snapshot,
+        fileTabs,
+        rightPanelView: next,
+        rightPanelTabs: snapshot.rightPanelTabs.map(item => (item === tab ? next : item)),
+      }
+      publish()
+    },
     setReviewState: (value: SetStateAction<DesktopPaneWorkspaceSnapshot['reviewState']>) =>
       update('reviewState', value),
     setFileWorkspaceDirty: (

@@ -11,6 +11,12 @@ const EXPECTED: &str = "standInExpectedOwnerRequest";
 #[path = "stand_in_proposal_continuations_tests.rs"]
 mod tests;
 
+pub(super) fn owner_revision_is_after_last_stop(link: &RuntimeTaskLink, revision: u64) -> bool {
+    link.runtime_handle[OWNER_STOPPED_THROUGH]
+        .as_u64()
+        .is_none_or(|stopped_through| revision > stopped_through)
+}
+
 fn denied() -> AppIpcError {
     AppIpcError::new(
         "owner_request_changed",
@@ -178,9 +184,10 @@ impl RuntimeWorkRpcHandler {
         let Some(task) = runtime_task_id(payload) else {
             return;
         };
+        // Send has already refreshed through task lookup before taking its gate.
         let origin = self
-            .local_task_link(&task)
-            .map(|link| link.runtime_handle["origin"].clone())
+            .store
+            .read_loaded_task(&task, |link| link.runtime_handle["origin"].clone())
             .or_else(|| {
                 execution_request(payload).and_then(|request| request.extra.get("origin").cloned())
             });
@@ -190,12 +197,15 @@ impl RuntimeWorkRpcHandler {
         let Some(user) = origin["userId"].as_i64().filter(|id| *id >= 0) else {
             return;
         };
-        if !self.matches_identity_conversation(
+        if !stand_in_conversations::scoped_conversation_task_id(
             user,
             origin["standInId"].as_str(),
             &origin["conversationScope"],
-            &task,
-        ) {
+        )
+        .is_ok_and(|identity| {
+            self.store
+                .identity_conversation_matches_loaded(&identity, &task)
+        }) {
             return;
         }
         let id = payload
@@ -258,9 +268,7 @@ impl RuntimeWorkRpcHandler {
         };
         self.store
             .read_task(task, |link| {
-                link.runtime_handle[OWNER_STOPPED_THROUGH]
-                    .as_u64()
-                    .is_none_or(|stopped_through| revision > stopped_through)
+                owner_revision_is_after_last_stop(link, revision)
             })
             .unwrap_or(false)
     }
@@ -364,7 +372,9 @@ impl RuntimeWorkRpcHandler {
     }
 
     pub(super) async fn flush_stand_in_proposal_continuations(&self) -> Result<(), AppIpcError> {
-        let store = LocalTaskStore::open(self.task_store_path.as_ref())
+        let store = self
+            .issue_store_pool
+            .open(&self.task_store_path)
             .map_err(super::stand_in::settings_error)?;
         for row in store
             .pending_stand_in_proposal_continuations(&self.device_id)

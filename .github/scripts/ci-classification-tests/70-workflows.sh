@@ -286,6 +286,10 @@ const permissionShard = JSON.parse(outputs.wework_desktop_core_e2e_matrix).inclu
   shard => shard.segments.split(',').includes('permission-modes')
 )
 assert.equal(permissionShard?.id, 'core-4', 'Bounded permission fixtures must reuse an existing runner')
+const cloudPermissionShard = JSON.parse(outputs.wework_desktop_cloud_e2e_matrix).include.find(
+  shard => shard.segments.split(',').includes('permission-modes')
+)
+assert.equal(cloudPermissionShard?.id, 'cloud-8', 'Cloud permission fixtures must reuse an existing runner')
 const cloudJob = workflow.split('\n  wework-desktop-cloud-e2e:\n')[1]?.split(/\n  [\w-]+:\n/)[0]
 const minioSetup = cloudJob?.match(/- name: Set up real object storage for plugin sync recovery E2E\n([\s\S]*?)(?=\n      - name:)/)?.[1]
 assert.ok(minioSetup?.includes('uses: ./.github/actions/setup-minio-e2e'))
@@ -532,12 +536,6 @@ if [[ "$wework_summary_job" == *"RUN_DESKTOP_CORE_E2E: \${{ github.event_name !=
   printf 'Wework E2E summary must honor merge-group change classification\n' >&2
   exit 1
 fi
-if [[ "$wework_summary_job" != *"RUN_WINDOWS_DESKTOP_CORE_E2E:"* ]] ||
-  [[ "$(grep -Fc "\"\$RUN_WINDOWS_DESKTOP_CORE_E2E\" == \"true\"" <<<"$wework_summary_job")" -ne 2 ]]; then
-  printf 'Wework E2E summary must check Windows Core only when explicitly scheduled\n' >&2
-  exit 1
-fi
-
 if grep -q '^  push:' "$wework_workflow"; then
   printf 'Wework E2E must not run the full suite after every main push\n' >&2
   exit 1

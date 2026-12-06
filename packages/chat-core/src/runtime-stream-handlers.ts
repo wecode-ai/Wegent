@@ -270,8 +270,9 @@ export function createRuntimeConversationStreamHandlers(
       forward(payload, (entry) => entry.onChatRecovered?.(payload)),
     onBlockCreated: (payload) =>
       forward(payload, (entry) => entry.onBlockCreated?.(payload)),
-    onBlockUpdated: (payload) =>
-      forward(payload, (entry) => entry.onBlockUpdated?.(payload)),
+    acceptsToolSnapshotUpdates: true,
+    onBlockUpdated: (payload, snapshot) =>
+      forward(payload, (entry) => entry.onBlockUpdated?.(payload, snapshot)),
     onSubagentActivity: (payload) =>
       forward(payload, (entry) => entry.onSubagentActivity?.(payload)),
     onRuntimeTaskTitleUpdated: (payload) =>
@@ -702,7 +703,7 @@ export function createRuntimeTaskStreamHandlers(
         settleAssistantTurn(identity.subtaskId, "succeeded", false);
       }
     },
-    onBlockUpdated: (payload) => {
+    onBlockUpdated: (payload, snapshot) => {
       if (!isRuntimeTaskStreamPayload(address, payload)) return;
       const identity = runtimeStreamTaskSubtaskIdentity(payload);
       if (!identity) {
@@ -743,10 +744,12 @@ export function createRuntimeTaskStreamHandlers(
           fileChanges,
         );
       }
+      const snapshotBlock = snapshot && normalizeChatBlock(identity.subtaskId, snapshot);
       handlers.onMessageAction({
         type: "block_updated",
         subtaskId: identity.subtaskId,
         blockId: payload.blockId,
+        ...(snapshotBlock && { snapshotBlock }),
         updates: {
           ...(payload.content !== undefined && { content: payload.content }),
           ...(payload.contentDelta !== undefined && {
@@ -771,7 +774,7 @@ export function createRuntimeTaskStreamHandlers(
             renderPayload: payload.renderPayload,
           }),
           ...(payload.fileChanges !== undefined && {
-            fileChanges: normalizeTurnFileChanges(payload.fileChanges),
+            fileChanges,
           }),
           ...(payload.output !== undefined && { output: payload.output }),
           ...(payload.summary !== undefined && { summary: payload.summary }),
