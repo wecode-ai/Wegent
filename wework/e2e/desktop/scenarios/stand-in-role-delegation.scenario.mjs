@@ -530,6 +530,16 @@ export function createDesktopScenario({
         const executorLog = join(resultDir, 'executor.log')
         const waitForNativeProfile = createNativeProfileWaiter(executorLog, uiTimeoutMs)
         const ordinaryTaskId = 'stand-in-delegation-story-ordinary-task'
+        const ordinaryProjectKey = 'stand-in-delegation-story-ordinary-project'
+        const ordinaryWorkspace = join(workspacePath, ordinaryProjectKey)
+        await mkdir(ordinaryWorkspace, { recursive: true })
+        await control.command('seedLocalProject', 'body', {
+          value: JSON.stringify({
+            projectKey: ordinaryProjectKey,
+            name: 'Release calendar',
+            path: await realpath(ordinaryWorkspace),
+          }),
+        })
         const origin = {
           type: 'stand_in_task',
           initiatedBy: 'stand_in',
@@ -541,7 +551,7 @@ export function createDesktopScenario({
           taskId: ordinaryTaskId,
           title: ORDINARY_TASK,
           runtime: 'codex',
-          workspacePath,
+          workspacePath: ordinaryWorkspace,
           message: ORDINARY_TASK,
           origin,
           executionRequest: {

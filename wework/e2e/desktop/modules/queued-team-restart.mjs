@@ -17,11 +17,19 @@ export async function captureQueuedTeamRestart({
     (await readTeamBranches()).items.find(branch => branch.taskId === queuedId)
   const readTask = async () => (await targetRpc('runtime.tasks.get', { taskId: queuedId })).task
   assert.ok(queuedId)
-  const sourceBranch = await readBranch()
+  // The coordinator accepts the delegation before the target durably admits it.
+  const sourceBranch = await storyUntil(
+    readBranch,
+    branch => Boolean(branch?.taskAddress || branch?.errorCode),
+    timeoutMs,
+    'The source Team did not receive the target admission for the queued child'
+  )
   assert.ok(sourceBranch?.root)
   assert.equal(sourceBranch.deviceId, deviceId)
   assert.equal(sourceBranch.parentTaskId, parentTaskId)
   assert.equal(sourceBranch.attempt, 0)
+  assert.ok(!sourceBranch.errorCode, `Target admission failed: ${sourceBranch.errorCode}`)
+  assert.deepEqual(sourceBranch.taskAddress, { deviceId, taskId: queuedId })
   assert.ok(taskPermissions, 'The Team specialist must have a saved account grant')
   const commandId = `${queuedId}:create`
   const readReceipt = () =>

@@ -8,6 +8,7 @@ import { TransportFaultProxy } from './transport-fault-proxy.mjs'
 import { waitForValue, withTimeout } from './wait.mjs'
 import { createCachedHistoryTask, verifyCachedHistorySearch } from './cached-history-search.mjs'
 import { verifyLateBoundIssueTools } from './late-bound-issue-flow.mjs'
+import { ensureTaskRowVisible } from './memory-tool-flows.mjs'
 import { ensureExperimentalFeaturesEnabled } from './preferences-automation-flows.mjs'
 import {
   TERMINAL_HISTORY_SEARCH_CASES,
@@ -71,8 +72,11 @@ async function bindLateCloudIssue(request, task, projectId, issue) {
 }
 
 async function verifyLateCloudIssue(control, { address, projectId, issue, readThreadId, threadId }) {
-  const row = `[data-testid="runtime-local-task-row-${address.taskId}"]`
-  await control.command('clickWhenEnabled', row, { timeoutMs: WORKBENCH_READY_TIMEOUT_MS })
+  const rowTestId = `runtime-local-task-row-${address.taskId}`
+  await ensureTaskRowVisible(control, rowTestId)
+  await control.command('clickWhenEnabled', `[data-testid="${rowTestId}"]`, {
+    timeoutMs: WORKBENCH_READY_TIMEOUT_MS,
+  })
   await waitForPane(
     control,
     pane =>

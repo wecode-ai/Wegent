@@ -302,8 +302,11 @@ pub(crate) fn stand_in_mcp_client_config(
     context.stand_in_scheduled_read = ScheduledRead::from_origin(origin);
     context.stand_in_delegated_source_read = origin["type"] == "stand_in_task"
         && origin["standInId"] == "@primary"
-        && request.extra["standInDelegation"]["readSources"]
-            .as_array()
+        && request
+            .extra
+            .get("standInDelegation")
+            .and_then(|delegation| delegation.get("readSources"))
+            .and_then(Value::as_array)
             .is_some_and(|sources| !sources.is_empty());
     context.stand_in_role_delegation =
         (crate::task_runtime::personal_stand_in::supports_role_delegation(origin)
