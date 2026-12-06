@@ -982,7 +982,7 @@ class Settings(BaseSettings):
 # than from ``Settings``. Keep local ``backend/.env`` startup behavior aligned
 # with Docker's explicit environment injection, without overriding deployment
 # environment variables.
-load_git_token_crypto_environment(Path(__file__).resolve().parents[2] / ".env")
+load_git_token_crypto_environment(Path(__file__).resolve().parents[1] / ".env")
 
 # Global configuration instance
 settings = Settings()
