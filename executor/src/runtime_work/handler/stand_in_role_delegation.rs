@@ -195,20 +195,16 @@ impl RuntimeWorkRpcHandler {
         let Some(scope) = super::turns::ControlAccountScope::new(user, backend) else {
             return false;
         };
-        if grant["userId"] != user
-            || Some(scope) != super::turns::ControlAccountScope::new(user, &connection.backend_url)
-            || super::runtime_owner::cached_connection_owner(
+        grant["userId"] == user
+            && Some(scope) == super::turns::ControlAccountScope::new(user, &connection.backend_url)
+            && super::runtime_owner::cached_connection_owner(
                 &self.verified_connection_owner,
                 &connection,
             )
-            .is_some_and(|owner| owner != Some(user))
-            || grant["root"] != intent["roleDelegation"]["root"]
-            || intent["sourceTaskId"] != actor.local_task_id
-            || !owned_role_task(actor, user, &self.device_id)
-        {
-            return false;
-        }
-        true
+            .is_none_or(|owner| owner == Some(user))
+            && grant["root"] == intent["roleDelegation"]["root"]
+            && intent["sourceTaskId"] == actor.local_task_id
+            && owned_role_task(actor, user, &self.device_id)
     }
 
     async fn verify_role_grant_connection(

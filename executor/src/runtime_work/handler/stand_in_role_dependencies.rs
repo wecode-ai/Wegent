@@ -21,62 +21,6 @@ pub(super) fn role_attempt_waits_for_first_command(link: &RuntimeTaskLink, attem
             == Some(command.as_str())
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[tokio::test]
-    async fn reopened_primary_materialization_needs_the_durable_command() {
-        let (mut handler, root) =
-            super::super::tests::isolated_runtime_work_handler("role-first-admission");
-        let id = "primary-work";
-        let command = super::super::stand_in_tasks::role_attempt_command(id, 0);
-        let ancestry = json!({"root":"root","branch":"worker"});
-        let delegation =
-            json!({"userId":7,"sourceTaskId":"owner","roleDelegation":ancestry,"attempt":0});
-        let intent = json!({"roleId":"@primary","sourceTaskId":"owner","roleDelegation":ancestry});
-        let mut link = RuntimeTaskLink::new_pending(id.into(), "/tmp/role".into(), "Role".into());
-        link.runtime_handle = json!({
-            "origin":{"type":"stand_in_task","standInId":"@primary","sourceTaskId":"owner",
-                "deviceId":handler.device_id,"userId":7,"roleDelegation":ancestry},
-            "executionRequest":{"user_id":7,"runtime_command_id":command,"standInDelegation":delegation}
-        });
-        handler.store.try_upsert_task(link).unwrap();
-        handler.store = RuntimeWorkStore::new(handler.store.index_path().to_path_buf());
-        let link = handler.local_task_link(id).unwrap();
-        assert!(!handler.role_attempt_is_admitted(&link, 7, 0));
-        handler
-            .validate_local_role_attempt_binding(&link, &intent, 7)
-            .unwrap();
-        handler
-            .validate_role_attempt_state(Some(&link), &intent, 7, 0, false)
-            .unwrap();
-
-        let mut request = ExecutionRequest::default();
-        request.extra.extend([
-            ("runtime_command_id".into(), json!(command)),
-            (
-                "runtime_command_input".into(),
-                json!({"message":"Start work"}),
-            ),
-            ("user_id".into(), json!(7)),
-            ("standInDelegation".into(), delegation),
-        ]);
-        let turn = SpawnTurnRequest::new(id.into(), "codex".into(), request);
-        handler
-            .persist_turn_queue(std::collections::VecDeque::from([turn]), None, &[])
-            .await
-            .unwrap();
-        *handler.command_journal.lock().unwrap() =
-            super::super::turns::read_runtime_turn_state(handler.turn_queue_path.as_ref())
-                .unwrap()
-                .commands;
-        assert!(handler.role_attempt_is_admitted(&link, 7, 0));
-        assert!(!handler.role_attempt_is_admitted(&link, 8, 0));
-        fs::remove_dir_all(root).unwrap();
-    }
-}
-
 pub(super) struct RoleAttemptInput<'a> {
     pub user: i64,
     pub attempt: Option<u64>,
@@ -708,5 +652,61 @@ impl RuntimeWorkRpcHandler {
         } else {
             Ok(("ready", Some(json!(results))))
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn reopened_primary_materialization_needs_the_durable_command() {
+        let (mut handler, root) =
+            super::super::tests::isolated_runtime_work_handler("role-first-admission");
+        let id = "primary-work";
+        let command = super::super::stand_in_tasks::role_attempt_command(id, 0);
+        let ancestry = json!({"root":"root","branch":"worker"});
+        let delegation =
+            json!({"userId":7,"sourceTaskId":"owner","roleDelegation":ancestry,"attempt":0});
+        let intent = json!({"roleId":"@primary","sourceTaskId":"owner","roleDelegation":ancestry});
+        let mut link = RuntimeTaskLink::new_pending(id.into(), "/tmp/role".into(), "Role".into());
+        link.runtime_handle = json!({
+            "origin":{"type":"stand_in_task","standInId":"@primary","sourceTaskId":"owner",
+                "deviceId":handler.device_id,"userId":7,"roleDelegation":ancestry},
+            "executionRequest":{"user_id":7,"runtime_command_id":command,"standInDelegation":delegation}
+        });
+        handler.store.try_upsert_task(link).unwrap();
+        handler.store = RuntimeWorkStore::new(handler.store.index_path().to_path_buf());
+        let link = handler.local_task_link(id).unwrap();
+        assert!(!handler.role_attempt_is_admitted(&link, 7, 0));
+        handler
+            .validate_local_role_attempt_binding(&link, &intent, 7)
+            .unwrap();
+        handler
+            .validate_role_attempt_state(Some(&link), &intent, 7, 0, false)
+            .unwrap();
+
+        let mut request = ExecutionRequest::default();
+        request.extra.extend([
+            ("runtime_command_id".into(), json!(command)),
+            (
+                "runtime_command_input".into(),
+                json!({"message":"Start work"}),
+            ),
+            ("user_id".into(), json!(7)),
+            ("standInDelegation".into(), delegation),
+        ]);
+        let turn = SpawnTurnRequest::new(id.into(), "codex".into(), request);
+        handler
+            .persist_turn_queue(std::collections::VecDeque::from([turn]), None, &[])
+            .await
+            .unwrap();
+        *handler.command_journal.lock().unwrap() =
+            super::super::turns::read_runtime_turn_state(handler.turn_queue_path.as_ref())
+                .unwrap()
+                .commands;
+        assert!(handler.role_attempt_is_admitted(&link, 7, 0));
+        assert!(!handler.role_attempt_is_admitted(&link, 8, 0));
+        fs::remove_dir_all(root).unwrap();
     }
 }
