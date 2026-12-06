@@ -26,10 +26,6 @@ export function equalExcept<T extends object>(before: T, after: T, ...omitted: (
   return true
 }
 
-function grows(before: string, after: string) {
-  return after.length > before.length && after.startsWith(before)
-}
-
 function isReasoningUpdate(before: RuntimeConversationTurn, after: RuntimeConversationTurn) {
   if (!equalExcept(before, after, 'items', 'streamingThinkingContent')) return false
   return before.items.every((item, index) => {
@@ -75,27 +71,35 @@ export function isTranscriptOnlyStreamingUpdate(previous: Conversation, current:
 
   const first = before.items.at(-1)
   const next = after.items.at(-1)
-  // Authorization is derived from the tail message, including its live text.
-  if (latestConnectorAuthMessage(previous.messages) || latestConnectorAuthMessage(current.messages))
-    return false
-  if (first?.type === 'assistant_text' && next?.type === 'assistant_text') {
-    return (
-      equalExcept(first, next, 'content', 'streamTextOffset') && grows(first.content, next.content)
-    )
-  }
+  let previousText: string
+  let currentText: string
   if (
+    first?.type === 'assistant_text' &&
+    next?.type === 'assistant_text' &&
+    equalExcept(first, next, 'content', 'streamTextOffset')
+  ) {
+    previousText = first.content
+    currentText = next.content
+  } else if (
     first?.type === 'block' &&
     next?.type === 'block' &&
     first.block.type === 'text' &&
-    next.block.type === 'text'
+    next.block.type === 'text' &&
+    equalExcept(first, next, 'block') &&
+    equalExcept(first.block, next.block, 'content')
   ) {
-    return (
-      equalExcept(first, next, 'block') &&
-      equalExcept(first.block, next.block, 'content') &&
-      grows(first.block.content, next.block.content)
-    )
+    previousText = first.block.content
+    currentText = next.block.content
+  } else {
+    return false
   }
-  return false
+  // An append can complete an authorization hint, so it may still need to update the pane.
+  return (
+    currentText.length > previousText.length &&
+    !latestConnectorAuthMessage(previous.messages) &&
+    !latestConnectorAuthMessage(current.messages) &&
+    currentText.startsWith(previousText)
+  )
 }
 
 function deferTurnText(
