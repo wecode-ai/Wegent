@@ -11,7 +11,7 @@ export interface IssueReferenceResult {
 
 export interface IssueReferenceLookup {
   matches: IssueReferenceResult[]
-  failures: Array<{ location: 'local' | 'cloud'; message: string }>
+  failures: Array<{ location: 'local' | 'cloud'; cause: unknown }>
 }
 
 function isMissingIssue(error: unknown): boolean {
@@ -56,8 +56,7 @@ export async function resolveIssueReference(
         ? [
             {
               location: sources[index].location,
-              message:
-                result.reason instanceof Error ? result.reason.message : String(result.reason),
+              cause: result.reason,
             },
           ]
         : []

@@ -1,3 +1,4 @@
+import { formatOperationError } from '@/lib/operation-error'
 import {
   readRuntimeThreadConversation,
   synchronizeRuntimeConversation,
@@ -291,10 +292,7 @@ export function useWorkbenchRuntimeTasks({
   )
 
   const archiveRuntimeConversations = useCallback(
-    async (
-      addresses: RuntimeTaskAddress[],
-      fallbackError: string
-    ): Promise<ArchiveRuntimeConversationsResult> => {
+    async (addresses: RuntimeTaskAddress[]): Promise<ArchiveRuntimeConversationsResult> => {
       const archiveTargets = uniqueRuntimeTaskAddresses(addresses)
       if (archiveTargets.length === 0) return { status: 'archived' }
       const localFailedTargets = archiveTargets.filter(address => {
@@ -337,12 +335,10 @@ export function useWorkbenchRuntimeTasks({
         archivedAddresses.forEach(address => logRuntimeQueueStage(address, 'queue-archive-evicted'))
         markRuntimeTasksArchived(archivedAddresses)
         const cleanupFailures = archiveResults.filter(result => result.response?.cleanupError)
-        for (const result of cleanupFailures) {
+        if (cleanupFailures.length > 0) {
           dispatch({
             type: 'error_set',
-            error: t('workbench.archive_runtime_task_remove_failed_detail', {
-              message: result.response!.cleanupError!,
-            }),
+            error: t('workbench.archive_runtime_task_remove_failed'),
           })
         }
         clearCurrentRuntimeTaskIfArchived(archivedAddresses)
@@ -359,9 +355,10 @@ export function useWorkbenchRuntimeTasks({
       track('operation_failed', { operation: 'conversation_archive' })
       dispatch({
         type: 'error_set',
-        error:
-          failedResult.response?.error ||
-          (failedResult.error instanceof Error ? failedResult.error.message : fallbackError),
+        error: formatOperationError(
+          failedResult.error ?? failedResult.response,
+          t('workbench.archive_runtime_task_failed')
+        ),
       })
       return { status: 'failed' }
     },
@@ -385,7 +382,7 @@ export function useWorkbenchRuntimeTasks({
         address: runtimeAddressDebug(address),
         force: Boolean(options.force),
       })
-      const result = await archiveRuntimeConversations([address], 'Failed to archive runtime task')
+      const result = await archiveRuntimeConversations([address])
       console.debug('[Wework] Runtime archive task finished', {
         address: runtimeAddressDebug(address),
         status: result.status,
@@ -417,7 +414,7 @@ export function useWorkbenchRuntimeTasks({
         addresses: addresses.map(runtimeAddressDebug),
         force: Boolean(options.force),
       })
-      const result = await archiveRuntimeConversations(addresses, 'Failed to archive project')
+      const result = await archiveRuntimeConversations(addresses)
       console.debug('[Wework] Runtime archive project finished', {
         runtimeProjectKey,
         status: result.status,
@@ -442,10 +439,7 @@ export function useWorkbenchRuntimeTasks({
         addresses: archivedAddresses.map(runtimeAddressDebug),
         force: Boolean(options.force),
       })
-      const result = await archiveRuntimeConversations(
-        archivedAddresses,
-        'Failed to archive project conversations'
-      )
+      const result = await archiveRuntimeConversations(archivedAddresses)
       console.debug('[Wework] Runtime archive projects finished', {
         runtimeProjectKeys: uniqueProjectKeys,
         status: result.status,
@@ -467,10 +461,7 @@ export function useWorkbenchRuntimeTasks({
         addresses: addresses.map(runtimeAddressDebug),
         force: Boolean(options.force),
       })
-      const result = await archiveRuntimeConversations(
-        addresses,
-        'Failed to archive chat conversations'
-      )
+      const result = await archiveRuntimeConversations(addresses)
       console.debug('[Wework] Runtime archive chats finished', {
         status: result.status,
         archivedAddresses: addresses.length,
@@ -554,10 +545,7 @@ export function useWorkbenchRuntimeTasks({
         })
         setComposerErrorForScope(
           getRuntimeTaskChatScopeKey(response.target),
-          t('workbench.task_fork_setup_failed', {
-            taskId: response.target.taskId,
-            error: message,
-          })
+          t('workbench.task_fork_setup_failed')
         )
       }
       if (response.setupError) reportSetupError(response.setupError)
@@ -607,7 +595,7 @@ export function useWorkbenchRuntimeTasks({
       if (!response.accepted) {
         dispatch({
           type: 'error_set',
-          error: response.error || t('workbench.goal_set_failed', 'Failed to set goal'),
+          error: formatOperationError(response, t('workbench.goal_set_failed')),
         })
       }
       return response
@@ -621,7 +609,7 @@ export function useWorkbenchRuntimeTasks({
       if (!response.accepted) {
         dispatch({
           type: 'error_set',
-          error: response.error || t('workbench.goal_clear_failed', 'Failed to delete goal'),
+          error: formatOperationError(response, t('workbench.goal_clear_failed')),
         })
       }
       return response

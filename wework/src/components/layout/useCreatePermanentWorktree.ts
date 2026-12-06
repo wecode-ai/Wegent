@@ -1,16 +1,8 @@
+import { formatOperationError } from '@/lib/operation-error'
 import { useCallback } from 'react'
 import type { WorkbenchContextValue } from '@/features/workbench/workbenchContextTypes'
 import type { WorkbenchServices } from '@/features/workbench/workbenchServices'
 import { useTranslation } from '@/hooks/useTranslation'
-
-function getPermanentWorktreeError(error: unknown, fallback: string) {
-  if (error instanceof Error && error.message.trim()) return error.message
-  if (error && typeof error === 'object' && 'message' in error) {
-    const message = String(error.message).trim()
-    if (message) return message
-  }
-  return fallback
-}
 
 export function useCreatePermanentWorktree(
   runtimeWorkApi: WorkbenchServices['runtimeWorkApi'],
@@ -43,7 +35,7 @@ export function useCreatePermanentWorktree(
         })
       } catch (error) {
         throw new Error(
-          getPermanentWorktreeError(error, t('workbench.create_permanent_worktree_failed')),
+          formatOperationError(error, t('workbench.create_permanent_worktree_failed')),
           { cause: error }
         )
       }

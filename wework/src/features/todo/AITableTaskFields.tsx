@@ -1,3 +1,5 @@
+import i18n from '@/i18n'
+import { formatOperationError } from '@/lib/operation-error'
 import { createAsyncResource, getIdleResourceSnapshot } from '@wegent/chat-core/async-resource'
 import { Checkbox } from '@wegent/collaboration/controls/Checkbox'
 import {
@@ -369,9 +371,7 @@ export function AITableTaskFields({
   const record = snapshot.data?.record ?? null
   const error =
     snapshot.status === 'error'
-      ? snapshot.error instanceof Error
-        ? snapshot.error.message
-        : '字段加载失败'
+      ? formatOperationError(snapshot.error, i18n.t('operation_errors.load_dingtalk_fields'))
       : null
 
   const layout = useMemo(() => {
