@@ -1,3 +1,4 @@
+import { runtimeRequestParams } from './runtimeRequest'
 import type {
   RuntimeMessageSequenceRequest,
   RuntimeMessageSequenceResult,
@@ -185,7 +186,7 @@ export function createRuntimeWorkApi(client: HttpClient) {
       request: RuntimeTranscriptRequest,
       options?: Pick<HttpRequestOptions, 'signal'>
     ): Promise<RuntimeTranscriptResponse> {
-      return readRuntimeTranscript({ ...request }, query =>
+      return readRuntimeTranscript(runtimeRequestParams({ ...request }), query =>
         options
           ? client.post('/runtime-work/transcript', query, options)
           : client.post('/runtime-work/transcript', query)
@@ -194,7 +195,7 @@ export function createRuntimeWorkApi(client: HttpClient) {
     searchRuntimeTranscript(
       request: RuntimeTranscriptSearchRequest
     ): Promise<RuntimeTranscriptSearchResponse> {
-      return client.post('/runtime-work/transcript/search', request)
+      return client.post('/runtime-work/transcript/search', runtimeRequestParams({ ...request }))
     },
     searchRuntimeWork(data: RuntimeWorkSearchRequest): Promise<RuntimeWorkSearchResponse> {
       return client.post('/runtime-work/search', data)

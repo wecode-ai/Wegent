@@ -365,7 +365,9 @@ impl RuntimeWorkRpcHandler {
         let Value::Object(operations) = projected["operations"].take() else {
             unreachable!("event subscription projection always contains operations");
         };
-        let subscriptions = Value::Array(operations.into_values().collect());
+        let subscriptions = Value::Array(
+            crate::runtime_work::response::task_connection_subscriptions(operations.values()),
+        );
         if let Some(task) = record["task_id"].as_str() {
             let mut changed = false;
             self.store.update_task_without_snapshot(task, |link| {

@@ -5,6 +5,7 @@ import { readPersistedRuntimeWorkTask } from './runtime-task-evidence.mjs'
 import { createRequire } from 'node:module'
 import { CLOUD_PUBLIC_MODEL_NAME } from './shared.mjs'
 import { waitForValue } from './workspace-agent-setup.mjs'
+import { readProjectChatMessages } from './project-chat-snapshot.mjs'
 import {
   assistantMessage,
   createSse,
@@ -439,6 +440,29 @@ export function createBoardReplyModelRegression({
           initialRun,
           `${INITIAL}_DONE`,
           uiTimeoutMs
+        )
+        const initialMessage = scope(
+          `[data-testid="cloud-task-activity-message-${initialRun.messageId}"]`
+        )
+        const copyMarkdown = scope(
+          `[data-testid="cloud-task-activity-copy-markdown-${initialRun.messageId}"]`
+        )
+        await control.command('scrollIntoView', initialMessage)
+        await control.command('waitFor', initialMessage, {
+          text: `${INITIAL}_DONE`,
+          timeoutMs: uiTimeoutMs,
+        })
+        await control.command('waitFor', copyMarkdown, { visible: true, timeoutMs: uiTimeoutMs })
+        const expectedMarkdown = (await readProjectChatMessages(cloud, issue.id, uiTimeoutMs)).find(
+          message => message.messageId === initialRun.messageId
+        )?.content
+        assert.ok(expectedMarkdown, 'The persisted agent reply has no Markdown content')
+        await control.command('clickWhenEnabled', copyMarkdown, { timeoutMs: uiTimeoutMs })
+        await control.command('waitFor', copyMarkdown, { text: '已复制', timeoutMs: uiTimeoutMs })
+        assert.equal(
+          await control.command('getClipboardText', ''),
+          expectedMarkdown,
+          'Issue reply copy did not send the complete agent Markdown through the Electron clipboard'
         )
 
         const original = readPersistedRuntimeWorkTask(
