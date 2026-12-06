@@ -59,6 +59,7 @@ import {
 
 const LEGEND_CATEGORY_ORDER = [
   'agent',
+  'model',
   'subagent',
   'tool',
   'waiting_user',
@@ -457,7 +458,9 @@ function TimelineTrace({
   const tracks = useMemo(() => buildTimelineTracks(data.spans, bounds), [bounds, data.spans])
   const scale = Math.max((bounds.end ?? 0) - (bounds.start ?? 0), 1)
   const ticks = [0, 0.25, 0.5, 0.75, 1]
-  const waitingUserSpans = data.spans.filter(span => timelineCategory(span.kind) === 'waiting_user')
+  const waitingUserSpans = data.spans.filter(
+    span => timelineCategory(span.kind, span.actor_type) === 'waiting_user'
+  )
   const canCollapseWaitingUser = waitingUserSpans.length > 0
   const canCollapseGaps = gaps.length > 0
   const hasCollapsedCategories = collapsedCategories.size > 0
@@ -598,7 +601,8 @@ function TimelineTrace({
                     {lane.map(span => {
                       const interval = spanInterval(span, bounds)
                       if (!interval) return null
-                      const isWaitingUser = timelineCategory(span.kind) === 'waiting_user'
+                      const isWaitingUser =
+                        timelineCategory(span.kind, span.actor_type) === 'waiting_user'
                       const duration = interval.end - interval.start
                       const isCollapsedSpan =
                         isWaitingUser && collapsedCategories.has('waiting_user')
@@ -612,7 +616,9 @@ function TimelineTrace({
                         <Tooltip key={span.id}>
                           <TooltipTrigger asChild>
                             <span
-                              className={`group absolute inset-y-0.5 cursor-default rounded-sm timing-span-pulse ${categoryBackground(span.kind)}`}
+                              className={`group absolute inset-y-0.5 cursor-default rounded-sm timing-span-pulse ${categoryBackground(
+                                timelineCategory(span.kind, span.actor_type)
+                              )}`}
                               style={{
                                 ...position,
                                 minWidth: isCollapsedSpan
@@ -676,7 +682,9 @@ function TimingSpanTooltip({ span, bounds }: { span: TimingSpan; bounds: Timelin
           {span.actor_label || span.kind}
         </p>
         <p className="mt-0.5 text-[11px] text-popover-foreground/70">
-          {t(`timing.summary.${timelineCategory(span.kind)}`, { defaultValue: span.kind })}
+          {t(`timing.summary.${timelineCategory(span.kind, span.actor_type)}`, {
+            defaultValue: span.kind,
+          })}
         </p>
       </div>
       <TimingTooltipRow
@@ -898,7 +906,7 @@ function SpanTable({ data, bounds }: { data: TaskTimingResponse; bounds: Timelin
                     {span.subtask_id ?? '--'}
                   </td>
                   <td className="border-b border-border px-2 py-1.5">
-                    {t(`timing.summary.${timelineCategory(span.kind)}`, {
+                    {t(`timing.summary.${timelineCategory(span.kind, span.actor_type)}`, {
                       defaultValue: span.kind,
                     })}
                   </td>

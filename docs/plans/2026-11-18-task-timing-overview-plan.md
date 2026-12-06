@@ -5,6 +5,7 @@ sidebar_position: 20
 # 任务时间占用 Profile 实施计划
 
 设计依据：[任务时间占用 Profile](../specs/2026-11-18-task-timing-overview.md)。
+演进参照：[任务耗时可观测性演进参考](../specs/2026-12-03-task-timing-observability-evolution.md)。
 
 ## 目标
 
@@ -139,6 +140,7 @@ RUSTUP_TOOLCHAIN=1.88.0 cargo test --test runner_contract --test callback_contra
 ## 切片 3：Backend callback 汇聚
 
 状态：已移除。原 Python 路径修改不是生产 active path。
+
 ### 行为
 
 - `CallbackRequest` 增加可选 timing 字段。
@@ -161,6 +163,7 @@ RUSTUP_TOOLCHAIN=1.88.0 cargo test --test runner_contract --test callback_contra
 
 `POST /api/internal/callback` 已由 `backend-rs/config/routes.toml` 选中，生产请求走
 Rust handler。切片 7 必须在 Rust 中实现，不得恢复 Python fallback 行为。
+
 ## 切片 4：前端总览
 
 状态：已按会话级产品目标调整为用户主动打开的右侧面板。
@@ -443,3 +446,17 @@ pnpm --dir frontend test --runTestsByPath \
 5. 切片 1-4 保留的数据源逐步迁移；不符合 active ownership 的 Python 修改需要移除或重定位。
 
 每个切片完成后更新本文档状态，并补充实际测试命令与结果。
+
+## 后续演进追踪
+
+当前阶段以低风险语义收口为边界：基于既有 `kind` 与 `actor_type` 拆出模型调用，并修正
+工具调用、等待用户、未观测、未归类等术语。排队与环境准备暂保持合并，待出队到派发边界
+可靠后再拆分。该边界不是禁止改 schema 或加埋点；后续按可验证、可 review 的切片推进。
+
+后续追踪项：
+
+1. 模型调用详情：Duration / TTFT / Generation Time / token 指标；
+2. 拆分 Queue Time 与 Environment Setup Time；
+3. 细分 Agent self time 中的 state I/O、context assembly、event processing；
+4. 增加 Main Agent / Subagent actor 维度分析；
+5. 增加 Top Latency Contributors、Suspected Bottlenecks 与 Suggested Investigations。

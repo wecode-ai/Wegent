@@ -4,6 +4,9 @@ sidebar_position: 20
 
 # 任务时间占用 Profile
 
+演进参照：[任务耗时可观测性演进参考](./2026-12-03-task-timing-observability-evolution.md)。
+该参考是阶段调研快照，不是长期硬约束；第一版实现范围以其中的低风险切片为准。
+
 ## 目标
 
 让研发/进阶用户在长时间任务中主动打开一个会话级时间占用 profile，在不阅读日志的情况下快速判断：
@@ -117,12 +120,12 @@ Backend project projection 也会把子 Agent 活动投影为带 `parent_agent_i
 
 这个需求本质上是 tracing/profile 视图，而不是普通指标图表。可借鉴的既有实践包括：
 
-| 来源 | 可借鉴点 | Wegent 取舍 |
-| --- | --- | --- |
-| Chrome DevTools Performance | 顶部 summary 与可下钻泳道、Main/Network/Timings 分轨、未知空档保留 | 使用用户主动打开的会话面板，主视图默认不改变 |
-| 火焰图 / KCachegrind | inclusive/exclusive/critical path 分离；并行调用不简单相加 | 父 Agent 显示 inclusive，子 Agent 独立泳道，根路径聚合用区间并集 |
-| OpenTelemetry Traces | Trace + Span + parent/attributes；span 可重叠、可嵌套 | 保留 OTel 语义但内嵌到任务 UI，不要求外部 OTel 后端 |
-| Langfuse / LangSmith | LLM 调用、工具、嵌套 run 的 latency tree | 先做产品级时间线，后续可选导出 OTel |
+| 来源                        | 可借鉴点                                                           | Wegent 取舍                                                      |
+| --------------------------- | ------------------------------------------------------------------ | ---------------------------------------------------------------- |
+| Chrome DevTools Performance | 顶部 summary 与可下钻泳道、Main/Network/Timings 分轨、未知空档保留 | 使用用户主动打开的会话面板，主视图默认不改变                     |
+| 火焰图 / KCachegrind        | inclusive/exclusive/critical path 分离；并行调用不简单相加         | 父 Agent 显示 inclusive，子 Agent 独立泳道，根路径聚合用区间并集 |
+| OpenTelemetry Traces        | Trace + Span + parent/attributes；span 可重叠、可嵌套              | 保留 OTel 语义但内嵌到任务 UI，不要求外部 OTel 后端              |
+| Langfuse / LangSmith        | LLM 调用、工具、嵌套 run 的 latency tree                           | 先做产品级时间线，后续可选导出 OTel                              |
 
 ## TimingSpan 数据契约
 
@@ -206,15 +209,15 @@ agentDurationMs -> agent span
 
 第一版必须区分责任，而不是只展示技术层：
 
-| 分类 | 指向 | 第一版数据来源 | 备注 |
-| --- | --- | --- | --- |
-| 命令/工具执行 | 任务/工程环境/网络 | tool span + tool name/input | 可识别 `npm`、`pnpm`、`uv`、`cargo`、`git` 等常见命令 |
-| 网络/仓库 | Infra/网络配置 | git clone 事件、tool input 中的域名 | 第一版不做网络探测，只从命令名和域名做粗提示 |
-| 模型/Agent | 模型或编排负责人 | agent exclusive + reasoning tokens | thinking 时间若无法从事件直接得到，归为 Agent 自身，不伪造模型细分 |
-| 子 Agent | 编排负责人 | subagent span + parent | 看并行与 critical path |
-| 等待用户 | 发起人 | interaction_status | 不算 Agent 执行 |
-| Infra/runtime | Infra | queue/provision span | 排队、容器创建、就绪、派发 |
-| 未观测 | 需要进一步排查 | gap | 不摊派 |
+| 分类          | 指向               | 第一版数据来源                      | 备注                                                               |
+| ------------- | ------------------ | ----------------------------------- | ------------------------------------------------------------------ |
+| 命令/工具执行 | 任务/工程环境/网络 | tool span + tool name/input         | 可识别 `npm`、`pnpm`、`uv`、`cargo`、`git` 等常见命令              |
+| 网络/仓库     | Infra/网络配置     | git clone 事件、tool input 中的域名 | 第一版不做网络探测，只从命令名和域名做粗提示                       |
+| 模型/Agent    | 模型或编排负责人   | agent exclusive + reasoning tokens  | thinking 时间若无法从事件直接得到，归为 Agent 自身，不伪造模型细分 |
+| 子 Agent      | 编排负责人         | subagent span + parent              | 看并行与 critical path                                             |
+| 等待用户      | 发起人             | interaction_status                  | 不算 Agent 执行                                                    |
+| Infra/runtime | Infra              | queue/provision span                | 排队、容器创建、就绪、派发                                         |
+| 未观测        | 需要进一步排查     | gap                                 | 不摊派                                                             |
 
 `npm/uv/cargo` 下载慢是否由 mirror 配置引起，第一版不做配置归因，只在 Top suspects 中
 显示具体命令和耗时，让用户能判断“这是包管理命令慢”。后续可加配置提示或网络 span。
@@ -403,6 +406,7 @@ Web 也遵循同一语义：入口放在对话 composer toolbar 的诊断/工具
 的可读性。
 
 后续如果需要轻量提示，可显示“耗时分析”按钮上的红点或总耗时数字，但不默认展开图形。
+
 - 面板可从会话开始看到当前时刻，运行中定期刷新 open span
 
 ### Overview
@@ -487,14 +491,14 @@ duration 展示在 tooltip 与详情中，避免时钟差影响条宽解读。
 
 与常见工具对齐后的取舍：
 
-| 工具 | 可借鉴 | 第一版取舍 |
-| --- | --- | --- |
-| Chrome DevTools Summary | 第一屏给出大类占比和主线索 | 保留互斥大类 + Top suspects |
-| Chrome Network/Waterfall | 按请求看耗时与阻塞 | 第一版只通过 tool span 近似，不做 HTTP 捕获 |
-| 火焰图 | inclusive/exclusive/critical path | 不做火焰图；保留 agent/subagent 泳道下钻 |
-| OTel/Jaeger | span/parent/trace | 数据模型保留；UI 不做完整 trace 树 |
-| Langfuse | LLM call latency tree | reasoning 归入 Agent/模型分类，不伪造逐次 LLM call span |
-| KCacheGrind | callee 分组与 self/inclusive | 借鉴 self/exclusive 概念，但第一版不展示树形全量数据 |
+| 工具                     | 可借鉴                            | 第一版取舍                                              |
+| ------------------------ | --------------------------------- | ------------------------------------------------------- |
+| Chrome DevTools Summary  | 第一屏给出大类占比和主线索        | 保留互斥大类 + Top suspects                             |
+| Chrome Network/Waterfall | 按请求看耗时与阻塞                | 第一版只通过 tool span 近似，不做 HTTP 捕获             |
+| 火焰图                   | inclusive/exclusive/critical path | 不做火焰图；保留 agent/subagent 泳道下钻                |
+| OTel/Jaeger              | span/parent/trace                 | 数据模型保留；UI 不做完整 trace 树                      |
+| Langfuse                 | LLM call latency tree             | reasoning 归入 Agent/模型分类，不伪造逐次 LLM call span |
+| KCacheGrind              | callee 分组与 self/inclusive      | 借鉴 self/exclusive 概念，但第一版不展示树形全量数据    |
 
 ### 降级
 

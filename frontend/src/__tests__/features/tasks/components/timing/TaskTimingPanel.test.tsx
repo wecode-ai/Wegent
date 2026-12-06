@@ -35,6 +35,7 @@ const timingResponse: TaskTimingResponse = {
   session_end_at_ms: 21_000,
   triage: [
     { kind: 'agent', duration_ms: 8_000, sample_count: 1, observed: true },
+    { kind: 'model', duration_ms: 10_000, sample_count: 1, observed: true },
     { kind: 'tool', duration_ms: 4_000, sample_count: 1, observed: true },
     { kind: 'gap', duration_ms: 1_000, sample_count: 0, observed: false },
   ],
@@ -94,6 +95,11 @@ const emptyResponse: TaskTimingResponse = {
 
 const modelCallTimingResponse: TaskTimingResponse = {
   ...timingResponse,
+  triage: [
+    { kind: 'agent', duration_ms: 0, sample_count: 0, observed: false },
+    { kind: 'model', duration_ms: 10_000, sample_count: 1, observed: true },
+    { kind: 'tool', duration_ms: 0, sample_count: 0, observed: false },
+  ],
   spans: [
     timingResponse.spans[0],
     {
@@ -292,8 +298,8 @@ describe('TaskTimingPanel', () => {
     expect(await screen.findByTestId('task-timing-attribution-bar')).toBeInTheDocument()
     expect(screen.getByTestId('task-timing-wall-time')).toHaveTextContent('17s')
     expect(screen.getByTestId('task-timing-status')).toHaveTextContent('timing.status.COMPLETED')
-    expect(screen.getAllByTestId('task-timing-legend-item')).toHaveLength(3)
-    expect(screen.getAllByTestId('task-timing-attribution-segment')).toHaveLength(3)
+    expect(screen.getAllByTestId('task-timing-legend-item')).toHaveLength(4)
+    expect(screen.getAllByTestId('task-timing-attribution-segment')).toHaveLength(4)
     expect(screen.getAllByTestId('task-timing-span-row')).toHaveLength(2)
     expect(screen.getByTestId('task-timing-span-pagination')).toHaveTextContent(
       'timing.spans.pagination_range:1,2,2'

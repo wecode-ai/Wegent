@@ -462,12 +462,17 @@ mod timestamp_tests {
 
 fn triage_categories(spans: &[SpanView], window: Option<(i64, i64)>) -> Vec<TimingCategory> {
     let tool_intervals = clip_intervals(intervals_by_kinds(spans, &["tool"], window), window);
+    let model_intervals = clip_intervals(
+        intervals_by_actor_types(spans, &["agent"], &["model"], window),
+        window,
+    );
     let subagent_intervals =
         clip_intervals(intervals_by_kinds(spans, &["subagent"], window), window);
     let waiting_intervals =
         clip_intervals(intervals_by_kinds(spans, &["waiting_user"], window), window);
     let exclusive_subagent_intervals = subtract_intervals(&subagent_intervals, &tool_intervals);
     let child_intervals = merge_intervals(&tool_intervals, &exclusive_subagent_intervals);
+    let child_intervals = merge_intervals(&child_intervals, &model_intervals);
     let agent_intervals = subtract_intervals(
         &clip_intervals(intervals_by_kinds(spans, &["agent"], window), window),
         &child_intervals,
@@ -491,6 +496,11 @@ fn triage_categories(spans: &[SpanView], window: Option<(i64, i64)>) -> Vec<Timi
     );
     let mut categories = vec![
         category_with_samples(
+            "model",
+            union_ms(&model_intervals),
+            model_sample_count(spans),
+        ),
+        category_with_samples(
             "tool",
             union_ms(&tool_intervals),
             sample_count(spans, &["tool"]),
@@ -503,7 +513,7 @@ fn triage_categories(spans: &[SpanView], window: Option<(i64, i64)>) -> Vec<Timi
         category_with_samples(
             "agent",
             union_ms(&agent_intervals),
-            sample_count(spans, &["agent"]),
+            agent_self_sample_count(spans),
         ),
         category_with_samples(
             "waiting_user",
@@ -532,6 +542,14 @@ fn triage_categories(spans: &[SpanView], window: Option<(i64, i64)>) -> Vec<Timi
 fn coverage_categories(spans: &[SpanView], window: Option<(i64, i64)>) -> Vec<TimingCategory> {
     let other_intervals = clip_intervals(other_intervals(spans, window), window);
     vec![
+        category_with_samples(
+            "model",
+            union_ms(&clip_intervals(
+                intervals_by_actor_types(spans, &["agent"], &["model"], window),
+                window,
+            )),
+            model_sample_count(spans),
+        ),
         category_with_samples(
             "agent",
             union_ms(&clip_intervals(
@@ -636,6 +654,43 @@ fn sample_count(spans: &[SpanView], kinds: &[&str]) -> usize {
     spans
         .iter()
         .filter(|span| kinds.contains(&span.kind.as_str()))
+        .count()
+}
+
+fn intervals_by_actor_types(
+    spans: &[SpanView],
+    kinds: &[&str],
+    actor_types: &[&str],
+    window: Option<(i64, i64)>,
+) -> Vec<(i64, i64)> {
+    spans
+        .iter()
+        .filter(|span| {
+            kinds.contains(&span.kind.as_str()) && actor_types.contains(&span.actor_type.as_str())
+        })
+        .filter_map(|span| {
+            let start = span.start_at_ms?;
+            let end = span
+                .end_at_ms
+                .filter(|end| *end >= start)
+                .or_else(|| span.duration_ms.map(|duration| start + duration))
+                .unwrap_or_else(|| window.map(|(_, end)| end).unwrap_or(start));
+            Some((start, end))
+        })
+        .collect()
+}
+
+fn model_sample_count(spans: &[SpanView]) -> usize {
+    spans
+        .iter()
+        .filter(|span| span.kind == "agent" && span.actor_type == "model")
+        .count()
+}
+
+fn agent_self_sample_count(spans: &[SpanView]) -> usize {
+    spans
+        .iter()
+        .filter(|span| span.kind == "agent" && span.actor_type != "model")
         .count()
 }
 
@@ -777,6 +832,14 @@ mod tests {
             source: "test".to_string(),
             metadata: brz_mysql::Json(json!({})),
         }
+    }
+
+    fn model_span(start: i64, end: i64) -> TimingSpanRow {
+        let mut row = span("agent", start, end);
+        row.actor_id = "provider/model".to_string();
+        row.actor_type = "model".to_string();
+        row.actor_label = "Model call: model".to_string();
+        row
     }
 
     fn turn_row(
@@ -1083,6 +1146,29 @@ mod tests {
         };
         assert_eq!(get("tool"), 10);
         assert_eq!(get("agent"), 10);
+        assert_eq!(get("gap"), 0);
+    }
+
+    #[test]
+    fn triage_separates_model_call_from_agent_self_time() {
+        let rows = vec![
+            span("agent", 0, 20),
+            model_span(4, 12),
+            span("tool", 14, 18),
+        ];
+        let response = aggregate(1, 7, "RUNNING", session(None, None), rows, Vec::new(), 20);
+        let get = |kind: &str| {
+            response
+                .triage
+                .iter()
+                .find(|item| item.kind == kind)
+                .unwrap()
+                .duration_ms
+        };
+
+        assert_eq!(get("model"), 8);
+        assert_eq!(get("tool"), 4);
+        assert_eq!(get("agent"), 8);
         assert_eq!(get("gap"), 0);
     }
 

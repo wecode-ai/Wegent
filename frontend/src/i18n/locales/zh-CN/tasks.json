@@ -245,19 +245,20 @@
     "summary": {
       "title": "时间构成",
       "wall_time": "会话 {{duration}}",
-      "tool": "命令/工具",
+      "tool": "工具调用",
       "subagent": "子 Agent",
-      "agent": "Agent/模型",
-      "waiting_user": "等待输入",
-      "runtime": "Infra",
-      "gap": "未采样",
+      "agent": "Agent 自身耗时",
+      "model": "模型调用",
+      "waiting_user": "等待用户",
+      "runtime": "排队与环境准备",
+      "gap": "未观测",
       "no_samples_compact": "{{count}} 类暂无采样点",
-      "coverage": "采样覆盖 {{observed}} · {{percent}}",
-      "hint": "等待输入指系统交还控制权后的时间；并行执行只计一次；未采样只出现在系统执行窗口内，不代表空闲。"
+      "coverage": "观测覆盖 {{observed}} · {{percent}}",
+      "hint": "等待用户指系统交还控制权后的时间；模型调用、工具调用与子 Agent 并行时只计一次；未观测表示没有采样记录，不代表空闲。"
     },
     "categories": {
       "tool": {
-        "description": "命令、文件与工具调用",
+        "description": "Agent 发起的工具执行",
         "example": "Bash、pnpm、git、MCP 工具"
       },
       "subagent": {
@@ -265,23 +266,27 @@
         "example": "并行 worker、reviewer、researcher"
       },
       "agent": {
-        "description": "主 Agent 的模型调用与编排",
-        "example": "模型响应、thinking、编排决策"
+        "description": "主 Agent 执行区间中，未被模型调用、工具调用或子 Agent 覆盖的时间",
+        "example": "主循环、状态读写、上下文组装、事件处理"
+      },
+      "model": {
+        "description": "一次模型 API 调用的完整耗时",
+        "example": "请求发送、TTFT、生成、响应完成"
       },
       "waiting_user": {
         "description": "系统交还控制权后，等待用户回复、确认或批准",
         "example": "上一轮结束后等待追问、批准、澄清或表单"
       },
       "runtime": {
-        "description": "排队、调度与环境准备",
+        "description": "任务出队前后的排队、实例创建、就绪与派发",
         "example": "队列等待、调度、环境准备"
       },
       "gap": {
-        "description": "窗口内暂无采样点覆盖的区间",
+        "description": "窗口内暂无观测记录覆盖的区间",
         "example": "需要结合任务日志判断，不代表空闲"
       },
       "other": {
-        "description": "尚未归类的采样点",
+        "description": "有观测记录但尚未映射到已知类型",
         "example": "后端新增但前端尚未归类的类型"
       },
       "no_samples": "暂无采样点"
@@ -292,8 +297,8 @@
       "empty": "暂无执行区间",
       "span_meta": "{{kind}} · 子任务 {{subtask}} · {{duration}}",
       "open_span_meta": "{{kind}} · 子任务 {{subtask}} · 进行中（截至快照时间）",
-      "coverage": "采样覆盖",
-      "gap_meta": "未采样 {{start}} → {{end}} · {{duration}} · 请结合任务日志判断原因",
+      "coverage": "观测覆盖",
+      "gap_meta": "未观测 {{start}} → {{end}} · {{duration}} · 请结合任务日志判断原因",
       "collapse_title": "折叠：",
       "compressed_note": "已折叠区间显示为固定宽度标记；其余区间按剩余空间展示，顺序不变，不代表真实时间比例。"
     },

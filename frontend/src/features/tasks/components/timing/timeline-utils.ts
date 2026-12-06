@@ -9,7 +9,15 @@ type TimelinePosition = { left: string; width: string }
 
 const COLLAPSED_MARKER_WIDTH_PX = 2
 
-const TIMELINE_CATEGORY_ORDER = ['agent', 'subagent', 'tool', 'waiting_user', 'runtime', 'other']
+const TIMELINE_CATEGORY_ORDER = [
+  'agent',
+  'model',
+  'tool',
+  'subagent',
+  'waiting_user',
+  'runtime',
+  'other',
+]
 
 export function buildTimelineTracks(
   spans: TimingSpan[],
@@ -20,7 +28,7 @@ export function buildTimelineTracks(
 }> {
   const grouped = new Map<string, TimingSpan[]>()
   for (const span of spans) {
-    const category = timelineCategory(span.kind)
+    const category = timelineCategory(span.kind, span.actor_type)
     const trackSpans = grouped.get(category) ?? []
     trackSpans.push(span)
     grouped.set(category, trackSpans)
@@ -95,7 +103,7 @@ export function buildCollapsedTimelineOffsets(
   const collapsedIntervals = mergeTimelineIntervals([
     ...(collapsedCategories.has('waiting_user')
       ? intervals
-          .filter(({ span }) => timelineCategory(span.kind) === 'waiting_user')
+          .filter(({ span }) => timelineCategory(span.kind, span.actor_type) === 'waiting_user')
           .map(({ interval }) => interval)
       : []),
     ...(collapsedCategories.has('gap') ? gaps : []),
@@ -146,7 +154,8 @@ export function buildCollapsedTimelineOffsets(
   const positionBySpanId = new Map<number, TimelinePosition>()
   for (const { span, interval } of intervals) {
     const isCollapsed =
-      timelineCategory(span.kind) === 'waiting_user' && collapsedCategories.has('waiting_user')
+      timelineCategory(span.kind, span.actor_type) === 'waiting_user' &&
+      collapsedCategories.has('waiting_user')
     if (isCollapsed) {
       positionBySpanId.set(span.id, positionForTimestamp(interval.start))
       continue
@@ -193,7 +202,8 @@ function intervalDurationBefore(
   }, 0)
 }
 
-export function timelineCategory(kind: string): string {
+export function timelineCategory(kind: string, actorType?: string | null): string {
+  if (kind === 'agent' && actorType === 'model') return 'model'
   switch (kind) {
     case 'agent':
     case 'subagent':
@@ -209,9 +219,11 @@ export function timelineCategory(kind: string): string {
 }
 
 export function categoryBackground(kind: string): string {
-  switch (timelineCategory(kind)) {
+  switch (kind) {
     case 'agent':
       return 'h-full bg-blue-500 dark:bg-blue-400'
+    case 'model':
+      return 'h-full bg-sky-500 dark:bg-sky-400'
     case 'subagent':
       return 'h-full bg-violet-500 dark:bg-violet-400'
     case 'tool':
@@ -273,7 +285,9 @@ export function spanTooltip(
   const subtaskId = span.subtask_id ?? '--'
   return [
     span.actor_label || span.kind,
-    t(`timing.summary.${timelineCategory(span.kind)}`, { defaultValue: span.kind }),
+    t(`timing.summary.${timelineCategory(span.kind, span.actor_type)}`, {
+      defaultValue: span.kind,
+    }),
     isOpenSpan(span)
       ? t('timing.timeline.open_span_meta', { kind: span.kind, subtask: subtaskId })
       : t('timing.timeline.span_meta', {
