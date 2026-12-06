@@ -6,10 +6,10 @@ import {
 } from './issue-manager-cancellation.mjs'
 import { waitForValue } from './wait.mjs'
 
-export function createRemoteManagerCancellation() {
+export function createRemoteManagerCancellation(title = 'Stop the remote manager during planning') {
   const model = createHeldManagerRequest()
   return {
-    title: 'Stop the remote manager during planning',
+    title,
     hold: model.hold,
     cleanup: model.cleanup,
     async verify({ control, scoped, request, projectId, issueId, deviceId, timeoutMs }) {
