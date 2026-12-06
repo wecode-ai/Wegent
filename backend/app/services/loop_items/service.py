@@ -1262,7 +1262,28 @@ class LoopItemService:
             if item.cloud_project_id
             else None
         )
-        return self.detail_values(db, item, user_id, access)
+        related = (
+            self._related_issue_rows(db, item)
+            if access is not None
+            and not any(
+                source.get("kind") == "issue_invitation" for source in access.sources
+            )
+            else None
+        )
+        return self.detail_values(db, item, user_id, access, related=related)
+
+    @staticmethod
+    def _related_issue_rows(db: Session, item: LoopItem) -> list[LoopItem]:
+        return (
+            db.query(LoopItem)
+            .filter(
+                LoopItem.cloud_project_id == item.cloud_project_id,
+                loop_datetime_is_unset(LoopItem.deleted_at),
+                or_(LoopItem.parent_id == item.id, LoopItem.id == item.parent_id),
+            )
+            .order_by(LoopItem.created_at, LoopItem.id)
+            .all()
+        )
 
     def detail_values(
         self,
@@ -1270,21 +1291,22 @@ class LoopItemService:
         item: LoopItem,
         user_id: int,
         access: CloudProjectAccess | None = None,
+        *,
+        related: list[LoopItem] | None = None,
     ) -> dict[str, object]:
-        values = self.response_values(db, item, user_id, access)
+        context = (
+            LoopItemReadContext.load(db, [item, *related], user_id, access)
+            if related
+            else None
+        )
+        values = self.response_values(db, item, user_id, access, read_context=context)
         if values["can_view_detail"]:
-            related = (
-                db.query(LoopItem)
-                .filter(
-                    LoopItem.cloud_project_id == item.cloud_project_id,
-                    loop_datetime_is_unset(LoopItem.deleted_at),
-                    or_(LoopItem.parent_id == item.id, LoopItem.id == item.parent_id),
-                )
-                .order_by(LoopItem.created_at, LoopItem.id)
-                .all()
-            )
+            if related is None:
+                related = self._related_issue_rows(db, item)
             if related:
-                context = LoopItemReadContext.load(db, related, user_id, access)
+                context = context or LoopItemReadContext.load(
+                    db, related, user_id, access
+                )
                 values["related_issues"] = [
                     self.response_values(
                         db, relation, user_id, access, read_context=context
