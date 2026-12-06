@@ -37,7 +37,7 @@
   }
 }
 
-.wework-stepped-dot-spinner[data-animation-running='true'] > .wework-stepped-dot-spinner-frames {
+.wework-stepped-dot-spinner-frames[data-animation-running='true'] {
   animation-play-state: running;
 }
 
