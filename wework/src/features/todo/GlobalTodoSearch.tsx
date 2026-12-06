@@ -80,7 +80,7 @@ export function GlobalTodoSearch({
           ? failures
               .map(
                 failure =>
-                  `${t(failure.location === 'local' ? 'workbench.global_search_source_local' : 'workbench.global_search_source_cloud')}: ${failure.message}`
+                  `${t(failure.location === 'local' ? 'workbench.global_search_source_local' : 'workbench.global_search_source_cloud')}: ${formatOperationError(failure.cause, t('workbench.global_search_lookup_failed'), t)}`
               )
               .join('; ')
           : matches.length === 0
@@ -93,7 +93,7 @@ export function GlobalTodoSearch({
         query,
         scope: lookupScope,
         busy: false,
-        error: formatOperationError(error, t('workbench.global_search_lookup_failed')),
+        error: formatOperationError(error, t('workbench.global_search_lookup_failed'), t),
       })
     }
   }
@@ -188,7 +188,7 @@ export function GlobalTodoSearch({
         <div className="max-h-[560px] overflow-y-auto p-2">
           {currentLookup?.error && (
             <p role="alert" className="px-3 py-2 text-sm text-text-muted">
-              {t('workbench.global_search_lookup_failed')} {currentLookup.error}
+              {currentLookup.error}
             </p>
           )}
           {currentLookup?.matches?.map(({ project, item }) => (

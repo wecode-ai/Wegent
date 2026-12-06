@@ -156,6 +156,7 @@ export const platformMessages = {
     createWorkspace: "创建分组",
     creatingWorkspace: "正在创建…",
     createWorkspaceFailed: "创建云端分组失败，请重试。",
+    createWorkspaceInvalid: "分组信息未通过校验，请检查名称、描述和归属后再试。",
     cloudStorageNotice:
       "分组、项目与 Issue 将保存在 Wegent 云端，可在 Wework 和网页端跨设备协作。",
     localStorage: "本地 · 仅当前设备",
@@ -416,6 +417,7 @@ export const platformMessages = {
     createWorkspace: "Create group",
     creatingWorkspace: "Creating…",
     createWorkspaceFailed: "Failed to create cloud group. Please try again.",
+    createWorkspaceInvalid: "Check the group name, description, and owner, then try again.",
     cloudStorageNotice:
       "The group, projects, and issues are stored in Wegent Cloud for cross-device collaboration in Wework and on the web.",
     localStorage: "Local · This device only",

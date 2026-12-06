@@ -11,6 +11,7 @@ const messages = {
   createWorkspace: 'Create cloud space',
   creatingWorkspace: 'Creating…',
   createWorkspaceFailed: 'Failed to create cloud space. Please try again.',
+  createWorkspaceInvalid: 'Check the group name, description, and owner, then try again.',
   cloudStorageNotice: 'Stored in the cloud',
   name: 'Name',
   description: 'Description',
@@ -172,9 +173,13 @@ describe('WorkspaceCreateDialog', () => {
     expect(container.querySelector('[role="alert"]')).toBeNull()
   })
 
-  it.each([new Error('Workspace could not be created'), null])(
+  it.each([
+    [new Error('Workspace could not be created'), messages.createWorkspaceFailed],
+    [null, messages.createWorkspaceFailed],
+    [Object.assign(new Error('Request parameter validation failed'), { status: 422 }), messages.createWorkspaceInvalid],
+  ])(
     'retains input after failure and allows a successful retry (%s)',
-    async failure => {
+    async (failure, expectedError) => {
       const pending = deferred()
       const onCreate = vi.fn().mockRejectedValueOnce(failure).mockReturnValueOnce(pending.promise)
       await render(onCreate)
@@ -182,7 +187,7 @@ describe('WorkspaceCreateDialog', () => {
       await change('collaboration-workspace-owner-select', 'engineering')
       await click('collaboration-workspace-create-confirm')
 
-      expect(container.querySelector('[role="alert"]')?.textContent).toBe(messages.createWorkspaceFailed)
+      expect(container.querySelector('[role="alert"]')?.textContent).toBe(expectedError)
       expect(byTestId<HTMLInputElement>('collaboration-workspace-name-input').value).toBe(
         'Retry space'
       )

@@ -33,7 +33,11 @@ const reasonByStatus = new Map([
 
 /** Translate transport failures at the presentation boundary. The caller supplies
  * the localized recovery message for its operation when the cause is unknown. */
-export function formatOperationError(error: unknown, fallback: string): string {
+export function formatOperationError(
+  error: unknown,
+  fallback: string,
+  translate: (key: string) => string = key => i18n.t(key)
+): string {
   const { code, errorCode, status } = (error && typeof error === 'object' ? error : {}) as {
     code?: unknown
     errorCode?: unknown
@@ -44,5 +48,5 @@ export function formatOperationError(error: unknown, fallback: string): string {
     (typeof code === 'string' ? reasonByCode.get(code) : undefined) ??
     (typeof status === 'number' ? reasonByStatus.get(status) : undefined) ??
     reasonByCode.get(getErrorMessage(error, '').slice(0, 64).split(':', 1)[0])
-  return reason ? i18n.t(`common:operation_errors.${reason}`) : fallback
+  return reason ? translate(`common:operation_errors.${reason}`) : fallback
 }

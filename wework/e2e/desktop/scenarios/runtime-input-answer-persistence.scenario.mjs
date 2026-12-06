@@ -420,7 +420,7 @@ function createPersistenceScenario({ resultDir, uiTimeoutMs, modelResponseTimeou
       await transport.waitForRejectedSend?.(failureAddress.taskId, taskTimeoutMs)
       await waitForWorkbenchDebugState(
         control,
-        snapshot => String(snapshot.workbench?.error ?? '').includes('transport failure'),
+        snapshot => snapshot.workbench?.error === '消息未能发送，请检查对话和设备状态后重试。',
         'The rejected transport did not surface an error',
         taskTimeoutMs
       )

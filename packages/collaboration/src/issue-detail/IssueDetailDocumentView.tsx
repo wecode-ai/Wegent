@@ -703,7 +703,10 @@ export function IssueDetailDocumentView({ model }: { model: IssueDetailViewModel
               runnerEnvironmentError(fieldSaves.error, t) ??
               (fieldSaves.error instanceof IssueAssigneeSaveError
                 ? fieldSaves.error.message
-                : t('todo.save_issue_failed', '保存任务失败'))}
+                : fieldSaves.error instanceof Error &&
+                    fieldSaves.error.name === 'RunnerSelectionCancelled'
+                  ? t('workbench.runner_selection_cancelled', '已取消执行配置选择')
+                  : t('todo.save_issue_failed', '保存任务失败'))}
             {fieldSaves.canRetry ? (
               <ControlButton
                 variant="unstyled"

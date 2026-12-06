@@ -14,6 +14,7 @@ interface WorkspaceCreateMessages {
   createWorkspace: string
   creatingWorkspace: string
   createWorkspaceFailed: string
+  createWorkspaceInvalid: string
   cloudStorageNotice: string
   name: string
   description: string
@@ -56,8 +57,9 @@ export function WorkspaceCreateDialog({
         description: description.trim() || undefined,
         namespace,
       })
-    } catch {
-      setError(messages.createWorkspaceFailed)
+    } catch (cause) {
+      const invalid = cause && typeof cause === 'object' && 'status' in cause && cause.status === 422
+      setError(invalid ? messages.createWorkspaceInvalid : messages.createWorkspaceFailed)
     } finally {
       submittingRef.current = false
       setSaving(false)

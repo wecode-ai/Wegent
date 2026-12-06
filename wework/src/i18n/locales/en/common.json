@@ -2626,7 +2626,7 @@
     "smart_apps_decision_router_unavailable": "The Smart app decision router is unavailable.",
     "smart_apps_missing_web_url": "The Smart app did not return a usable address.",
     "smart_apps_launch_failed": "Failed to start the Smart app.",
-    "smart_apps_load_failed": "Failed to load the Smart app.",
+    "smart_apps_load_failed": "Smart apps could not be loaded. Check your connection and try again.",
     "smart_apps_marketplace_title": "Smart app marketplace",
     "smart_apps_marketplace_description": "Discover official apps, apps available to everyone, and apps shared directly with you.",
     "smart_apps_owned_description": "Create or import Smart apps, then publish them to selected members or departments.",

@@ -32,8 +32,6 @@ export function environmentConfigurationConflictMessage(translate: Collaboration
   )
 }
 
-// Device errors embed the executor's absolute paths and the whole git stderr;
-// keep the stage prefix and git's decisive line, the full text stays in title.
 const LEGACY_REPOSITORY_FREE_ERROR =
   'Execution environment must have exactly one primary repository'
 

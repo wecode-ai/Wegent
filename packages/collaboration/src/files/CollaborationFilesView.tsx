@@ -121,7 +121,7 @@ function CollaborationFilesContent({
   const error =
     operationError ??
     (loadFailure
-      ? t('todo.files_load_failed', '加载文件失败')
+      ? t('todo.files_load_failed', '无法加载文件，请检查连接后重试。')
       : null)
   const [editingFileId, setEditingFileId] = useState<string | null>(null)
   const [editingPath, setEditingPath] = useState('')

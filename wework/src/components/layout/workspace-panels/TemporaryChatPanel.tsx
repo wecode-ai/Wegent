@@ -490,13 +490,20 @@ export function TemporaryChatPanel({
     error,
     sending,
     historyLoading,
-    historyError,
+    historyError: historyFailure,
     historyBeforeCursor,
     historyLoadingMoreBefore,
     pendingTerminalTurnId,
     queuedMessages,
     hiddenRequestUserInputIds,
   } = useSyncExternalStore(observation.subscribe, observation.getSnapshot, observation.getSnapshot)
+  const historyError = useMemo(
+    () =>
+      historyFailure
+        ? formatOperationError(historyFailure.cause, t('workbench.runtime_task_load_failed'), t)
+        : null,
+    [historyFailure, t]
+  )
   const sessionCommands = observation.commands
   const {
     setInput,
@@ -791,7 +798,7 @@ export function TemporaryChatPanel({
       })
       await onOpenRuntimeTask(target)
     } catch (cause) {
-      setError(formatOperationError(cause, t('workbench.runtime_task_load_failed')))
+      setError(formatOperationError(cause, t('workbench.runtime_task_load_failed'), t))
     }
   }
 
@@ -890,7 +897,7 @@ export function TemporaryChatPanel({
         }
       )
     } catch (cause) {
-      submissionError = formatOperationError(cause, fallback)
+      submissionError = formatOperationError(cause, fallback, t)
     } finally {
       setInputSubmissions(current => {
         const next = { ...current }
@@ -914,7 +921,7 @@ export function TemporaryChatPanel({
     try {
       cancelled = await cancelRuntimePaneTask(address)
     } catch (cause) {
-      cancelError = formatOperationError(cause, t('interactions.failed'))
+      cancelError = formatOperationError(cause, t('operation_errors.stop_reply'), t)
     }
     if (!cancelled && key) {
       setHiddenRequestUserInputIds(current => {

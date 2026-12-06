@@ -2617,7 +2617,7 @@
     "smart_apps_decision_router_unavailable": "智能工作台决策路由不可用。",
     "smart_apps_missing_web_url": "智能工作台没有返回可用地址。",
     "smart_apps_launch_failed": "智能工作台启动失败。",
-    "smart_apps_load_failed": "智能工作台加载失败。",
+    "smart_apps_load_failed": "无法加载智能工作台，请检查连接后重试。",
     "smart_apps_marketplace_title": "智能工作台市场",
     "smart_apps_marketplace_description": "发现官方工作台、面向全员发布的工作台，以及成员定向分享给你的工作台。",
     "smart_apps_owned_description": "创建或导入智能工作台，并按需发布给成员或部门。",

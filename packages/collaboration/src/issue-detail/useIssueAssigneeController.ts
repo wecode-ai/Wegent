@@ -33,6 +33,13 @@ function createAssignmentScope(getOwner: () => number) {
 
 export class IssueAssigneeSaveError extends Error {}
 
+function inactiveRecipientError(error: unknown, translate: CollaborationTranslate) {
+  if (!(error instanceof Error) || error.message !== 'Issue recipient must be an active user') {
+    return null
+  }
+  return new IssueAssigneeSaveError(translate('todo.assignment_inactive_recipient'), { cause: error })
+}
+
 export function useIssueAssigneeController({
   props,
   item,
@@ -226,6 +233,8 @@ export function useIssueAssigneeController({
         (error && typeof error === 'object' && 'status' in error && error.status === 409)
       if (!collections.isActive(owner) || error instanceof IssueAssigneeSaveError) throw error
       if (!conflict) {
+        const inactive = inactiveRecipientError(error, t)
+        if (inactive) throw inactive
         const fallback = shortcut.kind === 'redeliver' ? 'todo.redeliver_failed' : 'todo.reassign_failed'
         throw new IssueAssigneeSaveError(runnerEnvironmentError(error, t) ?? t(fallback), {
           cause: error,
@@ -254,7 +263,7 @@ export function useIssueAssigneeController({
           setIssueDraftField('assigneeTarget', current =>
             current === next ? issueAssigneeTarget(latest) : current
           )
-        throw error
+        throw inactiveRecipientError(error, t) ?? error
       }
       const latest = fieldSaves.getSource() ?? item
       if (latest?.id === source.id) {
