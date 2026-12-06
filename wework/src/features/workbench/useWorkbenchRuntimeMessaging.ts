@@ -1656,6 +1656,7 @@ export function useWorkbenchRuntimeMessaging({
           taskId,
           deviceId: optimisticAddress.deviceId,
           runtime,
+          worktreeRefProvided: Boolean(createRequest.execution?.workspace?.branch),
         })
         launchStage = 'dispatch'
         return executorClient.runtime.createRuntimeTask(createRequest)

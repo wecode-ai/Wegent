@@ -617,6 +617,13 @@ impl WorktreeManager {
                     })?;
                 }
                 measure_stage(worktree_id, "git_worktree_add", || {
+                    crate::logging::log_executor_event(
+                        "runtime worktree start ref resolved",
+                        &[
+                            ("task_id", worktree_id.to_owned()),
+                            ("explicit_ref", git_ref.is_some().to_string()),
+                        ],
+                    );
                     add_git_worktree(&source_path, path, git_ref)
                 })?;
                 validate_existing_worktree_identity(
