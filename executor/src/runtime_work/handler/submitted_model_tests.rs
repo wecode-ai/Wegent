@@ -207,6 +207,47 @@ fn submitted_interface_is_not_reusable_by_another_task_actor_or_command() {
 }
 
 #[test]
+fn same_model_fork_can_fork_again_with_its_own_submitted_interface() {
+    let handler = RuntimeWorkRpcHandler::new("target", "unused");
+    let original = bind(&handler);
+    let mut request = original.clone();
+    for (source, child) in [
+        ("remote-task", "child-task"),
+        ("child-task", "grandchild-task"),
+    ] {
+        let source_command = request.extra[BINDING_KEY]["commandId"].clone();
+        handler
+            .bind_forked_submitted_interface(&mut request, source, child)
+            .unwrap();
+        let mut handle = json!({});
+        store_runtime_execution_request(&mut handle, &request);
+        assert!(!handle.to_string().contains("task-secret"));
+        let persisted = &handle["executionRequest"];
+        assert_eq!(persisted[BINDING_KEY]["taskId"], child);
+        assert_ne!(persisted[BINDING_KEY]["commandId"], source_command);
+        assert_eq!(
+            persisted[BINDING_KEY]["commandId"],
+            persisted["runtime_command_id"]
+        );
+        request = serde_json::from_value(persisted.clone()).unwrap();
+        assert_eq!(
+            handler
+                .resolve_local_model_reference(&mut request, source)
+                .unwrap_err()
+                .code,
+            "RUNNER_MODEL_BINDING_INVALID"
+        );
+        handler
+            .resolve_local_model_reference(&mut request, child)
+            .unwrap();
+        assert_eq!(request.model_config, original.model_config);
+    }
+    handler
+        .resolve_local_model_reference(&mut original.clone(), "remote-task")
+        .unwrap();
+}
+
+#[test]
 fn submitted_interface_snapshot_has_no_credentials_and_restart_requires_restore() {
     let handler = RuntimeWorkRpcHandler::new("target", "unused");
     let request = bind(&handler);

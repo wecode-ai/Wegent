@@ -450,22 +450,26 @@ impl RuntimeWorkRpcHandler {
                 }
             }
             selection["options"] = Value::Object(options);
-            let inherited = self
-                .runtime_model_config(&source.local_task_id)
-                .unwrap_or_else(|| request.model_config.clone());
-            let (model_config, local_model_resolved) = self
-                .resolve_fork_model_config(&selection, saved_selection, &inherited, connection)
-                .await?;
-            request.model_config = model_config;
             let switches_identity = requested_selection.is_some()
                 && !saved_selection
                     .is_some_and(|saved| same_fork_model_identity(saved, &selection));
-            self.resolve_remote_fork_model_binding(
-                &mut request,
-                &source.local_task_id,
-                switches_identity,
-                local_model_resolved,
-            )?;
+            if switches_identity
+                || !self.resolve_submitted_interface(&mut request, &source.local_task_id)?
+            {
+                let inherited = self
+                    .runtime_model_config(&source.local_task_id)
+                    .unwrap_or_else(|| request.model_config.clone());
+                let (model_config, local_model_resolved) = self
+                    .resolve_fork_model_config(&selection, saved_selection, &inherited, connection)
+                    .await?;
+                request.model_config = model_config;
+                self.resolve_remote_fork_model_binding(
+                    &mut request,
+                    &source.local_task_id,
+                    switches_identity,
+                    local_model_resolved,
+                )?;
+            }
             let mut model_options = serde_json::Map::new();
             for key in ["reasoning", "speed"] {
                 if let Some(value) = selection["options"].get(key) {
@@ -566,6 +570,7 @@ impl RuntimeWorkRpcHandler {
         );
         let mut source_for_fork = source.clone();
         set_runtime_handle_model_selection(&mut source_for_fork.runtime_handle, &payload);
+        let remote = resolved_request.is_some();
         let mut request =
             resolved_request.unwrap_or_else(|| runtime_event_request_from_link(&source_for_fork));
         apply_runtime_payload_metadata(&mut request, &payload);
@@ -577,7 +582,6 @@ impl RuntimeWorkRpcHandler {
         {
             request.model_config = model_config;
         }
-        store_runtime_execution_request(&mut source_for_fork.runtime_handle, &request);
         self.ensure_notification_router().await;
         let response = match self
             .codex_app_server
@@ -603,6 +607,15 @@ impl RuntimeWorkRpcHandler {
             AppIpcError::new("invalid_response", "thread/fork did not return thread.id")
         })?;
         let local_task_id = thread_id.clone();
+        if remote {
+            // The source binding authorizes launch. The child owns future model resolution.
+            self.bind_forked_submitted_interface(
+                &mut request,
+                &source.local_task_id,
+                &local_task_id,
+            )?;
+        }
+        store_runtime_execution_request(&mut source_for_fork.runtime_handle, &request);
         let title = string_field(&payload, "title").unwrap_or_else(|| source.title.clone());
         let link = forked_task_link(
             &source_for_fork,

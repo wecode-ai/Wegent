@@ -703,8 +703,22 @@ impl RuntimeWorkRpcHandler {
         request: &mut ExecutionRequest,
         task_id: &str,
     ) -> Result<bool, AppIpcError> {
-        let Some(metadata) = request.extra.get(BINDING_KEY) else {
+        let Some((_, config)) = self.resolved_submitted_interface(request, task_id)? else {
             return Ok(false);
+        };
+        // The binding supplies this command's exact interface; target registry entries
+        // with the same display identity must neither replace nor authorize it.
+        request.model_config = config;
+        Ok(true)
+    }
+
+    fn resolved_submitted_interface(
+        &self,
+        request: &ExecutionRequest,
+        task_id: &str,
+    ) -> Result<Option<(SubmittedInterfaceIdentity, Value)>, AppIpcError> {
+        let Some(metadata) = request.extra.get(BINDING_KEY) else {
+            return Ok(None);
         };
         let metadata = SubmittedInterfaceIdentity::deserialize(metadata)
             .map_err(|_| binding_error("Invalid submitted interface identity"))?;
@@ -737,10 +751,41 @@ impl RuntimeWorkRpcHandler {
             .get(&binding_key(&metadata))
             .filter(|binding| binding.metadata == metadata)
             .ok_or_else(submitted_interface_credentials_required)?;
-        // The binding supplies this command's exact interface; target registry entries
-        // with the same display identity must neither replace nor authorize it.
-        request.model_config = binding.config.clone();
-        Ok(true)
+        Ok(Some((metadata, binding.config.clone())))
+    }
+
+    pub(super) fn bind_forked_submitted_interface(
+        &self,
+        request: &mut ExecutionRequest,
+        source_task_id: &str,
+        fork_task_id: &str,
+    ) -> Result<(), AppIpcError> {
+        let Some((mut metadata, config)) =
+            self.resolved_submitted_interface(request, source_task_id)?
+        else {
+            return Ok(());
+        };
+        metadata.task_id = fork_task_id.to_owned();
+        metadata.command_id = uuid::Uuid::new_v4().to_string();
+        metadata.generated_command_id = None;
+        let registration = self
+            .register_submitted_interface(
+                SubmittedInterfaceBinding {
+                    metadata: metadata.clone(),
+                    config,
+                    registration: Arc::new(()),
+                    pending: 1,
+                    retained: false,
+                },
+                fork_task_id,
+            )?
+            .ok_or_else(|| binding_error("The fork command already has an accepted receipt"))?;
+        request
+            .extra
+            .insert("runtime_command_id".into(), json!(metadata.command_id));
+        request.extra.insert(BINDING_KEY.into(), json!(metadata));
+        registration.retain();
+        Ok(())
     }
 }
 

@@ -2119,9 +2119,10 @@ fn remote_fork_switch_keeps_the_resolved_invocation_model_without_the_old_bindin
     assert!(!same_fork_model_identity(&saved, &selected));
 
     let handler = RuntimeWorkRpcHandler::new("device-1", "/bin/false");
-    let mut invocation = ExecutionRequest::default();
-    invocation.model_config =
-        json!({"model_id": "source-model", "model_provider": "target-provider"});
+    let mut invocation = ExecutionRequest {
+        model_config: json!({"model_id": "source-model", "model_provider": "target-provider"}),
+        ..Default::default()
+    };
     invocation
         .extra
         .insert(BINDING_KEY.into(), json!("stale-binding"));
