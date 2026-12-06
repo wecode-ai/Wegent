@@ -54,7 +54,10 @@ export function createDesktopScenario(options) {
   const questions = createRuntimeImQuestions(options)
   const questionFiles = createCloudQuestionAttachments(options)
   const consecutiveQuestions = createCloudConsecutiveQuestions(options)
-  const appEnvironment = { ...existing.appEnvironment }
+  const appEnvironment = {
+    ...existing.appEnvironment,
+    LOCAL_HEARTBEAT_CALL_TIMEOUT: '2',
+  }
   let cloud
   let proxy
   let active = false
