@@ -53,7 +53,7 @@ async function waitForEvidence(predicate, description, timeoutMs = DEFAULT_STEP_
   throw new Error(description)
 }
 
-async function assertWaiting(control, runtime, taskId, waiting, remainingCard) {
+async function assertRuntimeWaiting(runtime, taskId, waiting) {
   const task = await waitForEvidence(
     async () => {
       const task = await runtime.readTask(taskId)
@@ -62,16 +62,12 @@ async function assertWaiting(control, runtime, taskId, waiting, remainingCard) {
     `Task ${taskId} did not ${waiting ? 'retain' : 'clear'} waitingForUserInput`
   )
   assert.equal(task.running, true, 'The model completion gate must keep the native turn running')
+}
+
+async function assertWaiting(control, runtime, taskId, waiting) {
+  await assertRuntimeWaiting(runtime, taskId, waiting)
   await ensureTaskRowVisible(control, `runtime-local-task-row-${taskId}`)
   const waitingId = `runtime-local-task-waiting-${taskId}`
-  if (remainingCard) {
-    // Check both cards and the sidebar in one renderer round trip after reload.
-    await visible(
-      control,
-      `body:has([data-testid="${waitingId}"]):not(:has([data-testid="request-user-input-card"] ${remainingCard.settledOption})) ${remainingCard.option}`
-    )
-    return
-  }
   await waitForSnapshot(
     control,
     snapshot => snapshot.testIds.includes(waitingId) === waiting,
@@ -86,11 +82,17 @@ async function visible(control, selector) {
 async function assertRemaining(control, runtime, taskId, original, ordinaryFirst, expectedStatus) {
   const readMcp = () => readMatchingElicitation(control, taskId, original, runtime.transcript)
   const currentStatus = ordinaryFirst ? 'pending' : expectedStatus
-  const [, mcp] = await Promise.all([
-    assertWaiting(control, runtime, taskId, true, {
-      option: ordinaryFirst ? mcpOption : ordinaryOption,
-      settledOption: ordinaryFirst ? ordinaryOption : mcpOption,
-    }),
+  const waitingId = `runtime-local-task-waiting-${taskId}`
+  const [option, settledOption] = ordinaryFirst
+    ? [mcpOption, ordinaryOption]
+    : [ordinaryOption, mcpOption]
+  // Observe the two cards and the waiting indicator as soon as the renderer reconnects.
+  const [, , mcp] = await Promise.all([
+    visible(
+      control,
+      `body:has([data-testid="${waitingId}"]):not(:has([data-testid="request-user-input-card"] ${settledOption})) ${option}`
+    ),
+    assertRuntimeWaiting(runtime, taskId, true),
     ordinaryFirst
       ? readMcp()
       : waitForEvidence(async () => {
@@ -192,10 +194,9 @@ async function verifyConcurrentCases(control, runtime) {
       // Read the restored state after reload so this step proves persistence
       // without spending the MCP form deadline on duplicate pre-reload checks.
       await reloadMainWindow(control, 'Reload failed while both native questions were pending')
-      await waitForRestoredTranscript(control, taskId, WORKBENCH_READY_TIMEOUT_MS)
-      await visible(control, ordinaryFirst ? ordinaryOption : mcpOption)
-      // Inspect both restored states before answering without serializing their reads.
-      const [, transcript] = await Promise.all([
+      const [, , , transcript] = await Promise.all([
+        waitForRestoredTranscript(control, taskId, WORKBENCH_READY_TIMEOUT_MS),
+        visible(control, ordinaryFirst ? ordinaryOption : mcpOption),
         assertWaiting(control, runtime, taskId, true),
         runtime.transcript(taskId),
       ])
