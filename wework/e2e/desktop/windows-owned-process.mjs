@@ -3,6 +3,7 @@ import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
+import { withTimeout } from './modules/wait.mjs'
 
 export function windowsApplicationCommandLine(executable, args) {
   return [executable, ...args]
@@ -50,6 +51,38 @@ async function applicationHandle(launcher, pidPath, timeoutMs, state) {
   } catch (error) {
     launcher.kill('SIGTERM')
     throw error
+  }
+}
+
+export async function waitForOwnedWindowsApplicationReady(
+  application,
+  readiness,
+  timeoutMs,
+  timeoutMessage
+) {
+  const { launcher } = application
+  let onExit
+  const exited = new Promise((_, reject) => {
+    onExit = (code, signal) => {
+      const detail =
+        code === null
+          ? `signal ${signal}`
+          : `exit code ${code} (0x${(code >>> 0).toString(16).padStart(8, '0')})`
+      reject(
+        new Error(
+          `Windows Electron launcher for application PID ${application.pid} exited before connecting to the Desktop E2E controller: ${detail}`
+        )
+      )
+    }
+    launcher.once('exit', onExit)
+    if (launcher.exitCode !== null || launcher.signalCode !== null) {
+      onExit(launcher.exitCode, launcher.signalCode)
+    }
+  })
+  try {
+    return await withTimeout(Promise.race([readiness, exited]), timeoutMs, timeoutMessage)
+  } finally {
+    launcher.off('exit', onExit)
   }
 }
 

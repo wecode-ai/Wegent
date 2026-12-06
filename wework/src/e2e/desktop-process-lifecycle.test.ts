@@ -1085,6 +1085,31 @@ describe('desktop process lifecycle', () => {
     expect(() => windowsApplicationCommandLine(executable, ['bad\0argument'])).toThrow('NUL')
   })
 
+  test.each([true, false])(
+    'reports Windows startup exit (already exited: %s)',
+    async alreadyExited => {
+      const moduleUrl = pathToFileURL(
+        resolve(import.meta.dirname, '../../e2e/desktop/windows-owned-process.mjs')
+      ).href
+      const { waitForOwnedWindowsApplicationReady } = await import(/* @vite-ignore */ moduleUrl)
+      const code = 0xffff7003
+      const launcher = Object.assign(new EventEmitter(), {
+        exitCode: alreadyExited ? code : null,
+        signalCode: null,
+      })
+      const waiting = waitForOwnedWindowsApplicationReady(
+        { pid: 8648, launcher },
+        new Promise(() => {}),
+        180_000,
+        'controller timeout'
+      )
+      if (!alreadyExited) launcher.emit('exit', code, null)
+
+      await expect(waiting).rejects.toThrow(/PID 8648.*4294930435 \(0xffff7003\)/)
+      expect(launcher.listenerCount('exit')).toBe(0)
+    }
+  )
+
   test.each(['degraded', 'unowned', 'missing identity', 'future identity', 'stale'])(
     'rejects a %s crash snapshot before signaling any process',
     async invalid => {
