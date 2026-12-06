@@ -13,6 +13,7 @@ import {
 } from '../modules/stand-in-flows.mjs'
 import { verifyProjectIntakeBoundary } from '../modules/stand-in-project-intake-boundary.mjs'
 import { issueCommentFormSelector } from '../modules/issue-comment-selectors.mjs'
+import { toolDetailsMcpConfigToml } from '../modules/desktop-build-flows.mjs'
 import { storyUntil } from '../modules/stand-in-source-story-evidence.mjs'
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
@@ -52,8 +53,19 @@ const FOLLOW_FEEDBACK = `LOCAL_ISSUE_FOLLOW_${process.pid}`
 const FOLLOW_REGISTERED = '这条事项已加入持续跟进。'
 const FOLLOW_RECEIVED = '已收到事项的新反馈，并在原会话继续。'
 const FOLLOW_CALL = 'local-issue-follow'
+const USER_MCP_CALL = 'local-issue-user-mcp'
 // The ordinary desktop fixture authenticates /api/users/me as this account.
 const USER_ID = 9001
+
+function userMcpInvocation(body) {
+  return mcpToolRequestEvents(body, {
+    toolName: 'js',
+    directToolName: 'mcp__node_repl__js',
+    argumentsValue: { code: '40 + 44' },
+    searchCallId: `${USER_MCP_CALL}-search`,
+    toolCallId: USER_MCP_CALL,
+  }).events
+}
 
 async function waitForExecution(control, issueId, timeoutMs, roleIds = ['default']) {
   const deadline = Date.now() + timeoutMs
@@ -131,9 +143,11 @@ export async function createDesktopScenario({
   let feedbackTarget, followReceipt
   let directCalls = 0
   let followCalls = 0
+  let userMcpReviewCount = 0
   const tagRequests = { review: 0, docs: 0 }
   return {
     appEnvironment: { WEGENT_CLAUDE_HOME: claudeHome },
+    codexConfigToml: toolDetailsMcpConfigToml('approve'),
     async handleHttp(request, response, url) {
       if (request.method !== 'POST' || !['/responses', '/v1/responses'].includes(url.pathname))
         return false
@@ -161,6 +175,29 @@ export async function createDesktopScenario({
           response.end(createSse([responseCreated(id), ...events, responseCompleted(id)]))
           return true
         }
+        if (followReceipt && body.text?.format?.schema?.properties?.risk_level) {
+          assert.match(text, /node_repl/)
+          userMcpReviewCount += 1
+          return respond([
+            assistantMessage(
+              JSON.stringify({
+                risk_level: 'low',
+                user_authorization: 'high',
+                outcome: 'allow',
+                rationale: 'The configured MCP runs a bounded arithmetic check.',
+              })
+            ),
+          ])
+        }
+        if (followReceipt && latestUser.includes(DIRECT_FEEDBACK)) {
+          const result = toolOutputText(body, USER_MCP_CALL)
+          if (result) {
+            assert.match(result, /84/)
+            assert.ok(userMcpReviewCount > 0, 'The user MCP must go through native AI review')
+            return respond([assistantMessage(FOLLOW_REGISTERED)])
+          }
+          return respond(userMcpInvocation(body))
+        }
         if (latestUser.includes(FOLLOW_FEEDBACK)) {
           assert.ok(followReceipt, 'The original Issue follow must exist before new feedback')
           followCalls += 1
@@ -177,7 +214,7 @@ export async function createDesktopScenario({
           )
           assert.equal(followReceipt.taskId, feedbackTarget.taskId)
           assert.equal(followReceipt.source.id, feedbackTarget.issueId)
-          return respond([assistantMessage(FOLLOW_REGISTERED)])
+          return respond(userMcpInvocation(body))
         }
         if (
           latestUser.includes(DIRECT_FEEDBACK) ||
@@ -1007,6 +1044,11 @@ export async function createDesktopScenario({
       const directRows = await untilComment(
         FOLLOW_REGISTERED,
         'The automatic assistant did not register the Issue follow after a local reply without @'
+      )
+      assert.equal(
+        await control.command('getElementCount', '[data-testid="request-user-input-card"]'),
+        '0',
+        'Following the bound Issue must finish without a human approval card'
       )
       const direct = directRows.find(row => row.content === DIRECT_FEEDBACK)
       assert.equal(direct.reply_to_message_id, publicResult.message_id)

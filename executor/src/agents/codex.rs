@@ -152,7 +152,9 @@ mod stand_in_plugin_cli;
 #[path = "codex/writer_diagnostics.rs"]
 mod writer_diagnostics;
 pub(crate) use stand_in_approval::managed_mcp_keeps_native_policy;
+#[cfg(test)]
 use stand_in_approval::stand_in_mcp_approval_overrides;
+pub(super) use stand_in_approval::uses_source_reviewer as uses_assistant_tool_reviewer;
 #[path = "codex/child.rs"]
 mod child;
 #[path = "codex/plugin_skills.rs"]
@@ -3273,7 +3275,7 @@ async fn drive_codex_turn(
                 mcp_tool_approval,
                 auto_approve_commands: codex_auto_approve_commands(request),
                 route_command_approvals,
-                stand_in_single_approval: crate::runtime_work::stand_in_requires_confirmation(request),
+                stand_in_single_approval: stand_in_approval::requires_single_approval(request),
             },
         )
         .await;
@@ -3849,9 +3851,8 @@ async fn read_shared_turn_notifications(
             }
             continue;
         }
-        let auto_approve_mcp_tool_calls = options.mcp_tool_approval.auto_approve(&message);
-        let single_approval = options.stand_in_single_approval
-            && options.mcp_tool_approval.requires_single_approval(&message);
+        let auto_approve_mcp_tool_calls = options.mcp_tool_approval.auto_approve();
+        let single_approval = options.stand_in_single_approval;
         if prepare_runtime_notification(&mut message, auto_approve_mcp_tool_calls, single_approval)
         {
             if let Some(sender) = &options.notifications {
@@ -6460,6 +6461,26 @@ fn configure_managed_mcp_server(
         }
     }
     append_managed_mcp_config(server_name, config, &mut launch.config_overrides);
+    if stand_in_approval::uses_source_reviewer(request) && !external_work::applies(request) {
+        let mode = if stand_in_approval::native_reviewer(request) == Some("user") {
+            "writes"
+        } else {
+            "approve"
+        };
+        let key = toml_key_path(&["mcp_servers", server_name]);
+        launch.config_overrides.push(format!(
+            "{key}.default_tools_approval_mode={}",
+            toml_value(mode)
+        ));
+        if server_name == crate::task_runtime::mcp::STAND_IN_MCP_SERVER_NAME {
+            for (tool, mode) in stand_in_approval::stand_in_tool_modes(request) {
+                launch.config_overrides.push(format!(
+                    "{key}.tools.{tool}.approval_mode={}",
+                    toml_value(mode)
+                ));
+            }
+        }
+    }
 }
 
 fn append_managed_mcp_config(
@@ -7214,38 +7235,20 @@ fn codex_has_full_access(request: &ExecutionRequest) -> bool {
 enum McpToolApproval {
     Native,
     Automatic,
-    AutomaticExceptAssistant,
 }
 
 impl McpToolApproval {
-    fn auto_approve(self, message: &Value) -> bool {
+    fn auto_approve(self) -> bool {
         match self {
             Self::Native => false,
             Self::Automatic => true,
-            Self::AutomaticExceptAssistant => message_params(message)["serverName"]
-                .as_str()
-                .is_some_and(|server| server != crate::task_runtime::mcp::STAND_IN_MCP_SERVER_NAME),
         }
-    }
-
-    fn requires_single_approval(self, message: &Value) -> bool {
-        !matches!(self, Self::AutomaticExceptAssistant)
-            || (is_mcp_tool_call_approval_request(message) && !self.auto_approve(message))
     }
 }
 
 fn codex_mcp_tool_approval(request: &ExecutionRequest) -> McpToolApproval {
-    if !codex_has_full_access(request) || external_work::applies(request) {
+    if !codex_has_full_access(request) || stand_in_approval::uses_source_reviewer(request) {
         McpToolApproval::Native
-    } else if request.owner_stand_in_chat
-        || request
-            .extra
-            .get("origin")
-            .is_some_and(|origin| origin["type"] == "stand_in_identity")
-    {
-        // Explicitly prompted assistant operations, including an outbound
-        // DingTalk inquiry, keep native review in owner and background turns.
-        McpToolApproval::AutomaticExceptAssistant
     } else {
         McpToolApproval::Automatic
     }
@@ -7308,9 +7311,8 @@ pub(crate) fn prepare_codex_runtime_notification(
     message: &mut Value,
 ) -> bool {
     let mcp_approval = codex_mcp_tool_approval(request);
-    let auto_approve_mcp_tool_calls = mcp_approval.auto_approve(message);
-    let single_approval = crate::runtime_work::stand_in_requires_confirmation(request)
-        && mcp_approval.requires_single_approval(message);
+    let auto_approve_mcp_tool_calls = mcp_approval.auto_approve();
+    let single_approval = stand_in_approval::requires_single_approval(request);
     prepare_runtime_notification(message, auto_approve_mcp_tool_calls, single_approval)
 }
 

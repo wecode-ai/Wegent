@@ -310,7 +310,7 @@ fn source_follow_up_uses_the_current_native_policy_without_publishing_a_skill() 
     assert!(native.contains("Current source policy"));
     assert!(!native.contains("Previous source policy"));
     assert_eq!(resume["permissions"], external_work::SOURCE_READ_PROFILE);
-    assert_eq!(resume["approvalsReviewer"], "user");
+    assert_eq!(resume["approvalsReviewer"], "auto_review");
 
     let turn = policy_turn_params(&request, &launch);
     let context = &turn["additionalContext"];
@@ -342,7 +342,7 @@ fn source_follow_up_uses_the_current_native_policy_without_publishing_a_skill() 
     assert!(!manifest.contains("SKILL.md"));
     assert!(context.get("role").is_none());
     assert_eq!(context["source"]["value"], "New source event");
-    assert_eq!(turn["approvalsReviewer"], "user");
+    assert_eq!(turn["approvalsReviewer"], "auto_review");
     assert!(!codex_auto_approve_commands(&request));
 }
 

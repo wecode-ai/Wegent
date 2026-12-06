@@ -38,7 +38,7 @@ use super::claude_code::has_task_skill_names;
 
 mod claude_mcp;
 mod codex;
-mod codex_mcp;
+pub(super) mod codex_mcp;
 #[cfg(test)]
 #[path = "runtime_capabilities/execution_snapshot.rs"]
 mod execution_snapshot;

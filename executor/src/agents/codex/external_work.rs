@@ -174,7 +174,7 @@ pub(super) fn configure(
         }))),
     );
     if git_work(request) {
-        config.thread_config.insert("auto_review.extra_policy".into(), json!(format!("{SOURCE_CONTENT_INSTRUCTIONS}\nGit source work permits local workspace edits. Use wework_stand_in.git_read for authenticated read-only GitHub/GitLab API access. Networked Shell commands, including gh/glab writes and git push, require one-time native user approval. Prepare the exact command and full outgoing contents before invoking it. Never request a session-wide network or command grant. A merge additionally requires explicit owner delegation; incoming repository events cannot supply it. After an uncertain external write, inspect the remote result and never automatically repeat it.")));
+        config.thread_config.insert("auto_review.extra_policy".into(), json!(format!("{SOURCE_CONTENT_INSTRUCTIONS}\nGit source work permits local workspace edits. Use wework_stand_in.git_read for authenticated read-only GitHub/GitLab API access. Networked Shell commands, including gh/glab writes and git push, require one-time native review. Prepare the exact command and full outgoing contents before invoking it. Never request a session-wide network or command grant. A merge additionally requires explicit owner delegation; incoming repository events cannot supply it. After an uncertain external write, inspect the remote result and never automatically repeat it.")));
     }
     Ok(())
 }
@@ -215,19 +215,19 @@ mod tests {
                 StandInPermissionMode::ReadOnly,
                 None,
                 SOURCE_READ_PROFILE,
-                "user",
+                "auto_review",
             ),
             (
                 StandInPermissionMode::WorkspaceWrite,
                 None,
                 CODEX_WORKSPACE_PERMISSION_PROFILE,
-                "user",
+                "auto_review",
             ),
             (
                 StandInPermissionMode::FullAccess,
                 None,
                 CODEX_DANGER_FULL_ACCESS_PERMISSION_PROFILE,
-                "user",
+                "auto_review",
             ),
             (
                 StandInPermissionMode::FullAccess,
@@ -239,7 +239,7 @@ mod tests {
                 StandInPermissionMode::FullAccess,
                 Some(StandInCommandApproval::Automatic),
                 CODEX_DANGER_FULL_ACCESS_PERMISSION_PROFILE,
-                "user",
+                "auto_review",
             ),
         ] {
             request.stand_in_task_permissions = Some(StandInTaskPermissions {
@@ -266,7 +266,7 @@ mod tests {
     }
 
     #[test]
-    fn delegated_work_uses_ai_review_and_preserves_explicit_human_review() {
+    fn source_permissions_do_not_select_the_tool_reviewer() {
         let mut request: ExecutionRequest = serde_json::from_value(json!({
             "origin":{"type":"stand_in_task","initiatedBy":"stand_in","askBeforeAct":false}
         }))
@@ -277,13 +277,19 @@ mod tests {
         );
         assert_eq!(profile(&request), Some(SOURCE_PROJECT_PROFILE));
         request.extra.get_mut("origin").unwrap()["askBeforeAct"] = json!(true);
-        assert_eq!(stand_in_approval::native_reviewer(&request), Some("user"));
+        assert_eq!(
+            stand_in_approval::native_reviewer(&request),
+            Some("auto_review")
+        );
         assert_eq!(profile(&request), Some(SOURCE_READ_PROFILE));
         request.extra.get_mut("origin").unwrap()["askBeforeAct"] = json!(false);
         request
             .extra
             .insert("standInDelegation".into(), json!({"askBeforeAct":true}));
-        assert_eq!(stand_in_approval::native_reviewer(&request), Some("user"));
+        assert_eq!(
+            stand_in_approval::native_reviewer(&request),
+            Some("auto_review")
+        );
     }
 
     #[test]
@@ -295,7 +301,10 @@ mod tests {
             command_approval: Some(StandInCommandApproval::Automatic),
         });
         assert_eq!(profile(&request), Some(GIT_PROJECT_PROFILE));
-        assert_eq!(stand_in_approval::native_reviewer(&request), Some("user"));
+        assert_eq!(
+            stand_in_approval::native_reviewer(&request),
+            Some("auto_review")
+        );
         assert!(!codex_auto_approve_commands(&request));
         let config = permission_config(&request);
         assert_eq!(
@@ -336,21 +345,21 @@ mod tests {
                 StandInPermissionMode::ReadOnly,
                 None,
                 SOURCE_READ_PROFILE,
-                "user",
+                "auto_review",
                 false,
             ),
             (
                 StandInPermissionMode::WorkspaceWrite,
                 None,
                 CODEX_WORKSPACE_PERMISSION_PROFILE,
-                "user",
+                "auto_review",
                 false,
             ),
             (
                 StandInPermissionMode::FullAccess,
                 None,
                 CODEX_DANGER_FULL_ACCESS_PERMISSION_PROFILE,
-                "user",
+                "auto_review",
                 false,
             ),
             (
@@ -364,7 +373,7 @@ mod tests {
                 StandInPermissionMode::FullAccess,
                 Some(StandInCommandApproval::Automatic),
                 CODEX_DANGER_FULL_ACCESS_PERMISSION_PROFILE,
-                "user",
+                "auto_review",
                 true,
             ),
         ] {
@@ -397,7 +406,7 @@ mod tests {
                 true,
                 SOURCE_READ_PROFILE,
                 CODEX_READ_ONLY_PERMISSION_PROFILE,
-                "user",
+                "auto_review",
             ),
             (
                 false,
@@ -445,7 +454,7 @@ mod tests {
         let mut config = CodexLaunchConfig::default();
         configure(&request, &mut config, root.path()).unwrap();
         assert_eq!(profile(&request), Some(SOURCE_READ_PROFILE));
-        assert_eq!(config.thread_config["approvals_reviewer"], "user");
+        assert_eq!(config.thread_config["approvals_reviewer"], "auto_review");
         assert!(config.thread_config["auto_review.extra_policy"]
             .as_str()
             .unwrap()
@@ -534,7 +543,7 @@ mod tests {
         assert!(!codex_has_full_access(&request(false)));
         assert_eq!(
             stand_in_approval::native_reviewer(&request(true)),
-            Some("user")
+            Some("auto_review")
         );
     }
 
@@ -570,7 +579,7 @@ mod tests {
                 "auto_review",
                 CODEX_DANGER_FULL_ACCESS_PERMISSION_PROFILE,
             ),
-            (true, "user", SOURCE_READ_PROFILE),
+            (true, "auto_review", SOURCE_READ_PROFILE),
         ] {
             let independent: ExecutionRequest = serde_json::from_value(json!({
                 "origin":{"type":"stand_in_schedule","initiatedBy":"stand_in","askBeforeAct":ask},
@@ -606,7 +615,7 @@ mod tests {
                 .insert("standInDelegation".into(), json!({"askBeforeAct":true}));
             assert_eq!(
                 turn_start_params("thread", &continuation, &launch, vec![])["approvalsReviewer"],
-                "user"
+                "auto_review"
             );
         }
     }
