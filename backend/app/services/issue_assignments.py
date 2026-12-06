@@ -595,7 +595,7 @@ class IssueAssignmentService:
             .filter(
                 comment.loop_item_id.in_(issue_ids),
                 loop_datetime_is_unset(comment.deleted_at),
-                comment.assignment_event == true(),
+                comment.__table__.c.assignment_event == true(),
             )
             .order_by(comment.created_at, comment.id)
         )

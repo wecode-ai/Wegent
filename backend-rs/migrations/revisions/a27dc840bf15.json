@@ -1,0 +1,47 @@
+{
+  "revision": "a27dc840bf15",
+  "parents": [
+    "9f3d1b7c4a26"
+  ],
+  "source": "20261208_a27dc840bf15_index_notification_inbox.py",
+  "upgrade": [
+    {
+      "sql": [
+        "ALTER TABLE wework_notifications ALGORITHM=INPLACE, LOCK=NONE, ADD COLUMN inbox_is_collaboration BOOL GENERATED ALWAYS AS (kind IN ('assignment', 'mention', 'execution', 'issue_dispatch_assignment', 'issue_shared')) VIRTUAL"
+      ],
+      "when": {
+        "query": "SELECT COUNT(*) AS n FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='wework_notifications' AND COLUMN_NAME='inbox_is_collaboration'",
+        "nonzero": false
+      }
+    },
+    {
+      "sql": [
+        "ALTER TABLE wework_notifications ALGORITHM=INPLACE, LOCK=NONE, ADD INDEX idx_wework_notifications_category_page (user_id, inbox_is_collaboration, created_at, id), ADD INDEX idx_wework_notifications_unread (user_id, is_read, inbox_is_collaboration)"
+      ],
+      "when": {
+        "query": "SELECT COUNT(*) AS n FROM information_schema.STATISTICS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='wework_notifications' AND INDEX_NAME='idx_wework_notifications_category_page'",
+        "nonzero": false
+      }
+    }
+  ],
+  "downgrade": [
+    {
+      "sql": [
+        "ALTER TABLE wework_notifications ALGORITHM=INPLACE, LOCK=NONE, DROP INDEX idx_wework_notifications_category_page, DROP INDEX idx_wework_notifications_unread"
+      ],
+      "when": {
+        "query": "SELECT COUNT(*) AS n FROM information_schema.STATISTICS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='wework_notifications' AND INDEX_NAME='idx_wework_notifications_category_page'",
+        "nonzero": true
+      }
+    },
+    {
+      "sql": [
+        "ALTER TABLE wework_notifications ALGORITHM=INPLACE, LOCK=NONE, DROP COLUMN inbox_is_collaboration"
+      ],
+      "when": {
+        "query": "SELECT COUNT(*) AS n FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='wework_notifications' AND COLUMN_NAME='inbox_is_collaboration'",
+        "nonzero": true
+      }
+    }
+  ]
+}

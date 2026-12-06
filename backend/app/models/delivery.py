@@ -26,7 +26,7 @@ from sqlalchemy import (
 )
 from sqlalchemy.engine import Connection
 from sqlalchemy.ext.hybrid import hybrid_property
-from sqlalchemy.orm import column_property, deferred
+from sqlalchemy.orm import column_property
 from sqlalchemy.sql import func
 
 from app.core.provider_credentials import mask_provider_config
@@ -169,19 +169,21 @@ class LoopNode(Base):
     delivered_at = Column(DateTime, nullable=True)
     deleted_at = Column(DateTime, nullable=True, index=True)
 
-    __mapper_args__ = {"polymorphic_on": resource_type, "polymorphic_identity": "node"}
-    assignment_event = deferred(
-        Column(
-            Boolean,
-            Computed(
-                "CASE WHEN resource_type = 'comment' AND "
-                "JSON_EXTRACT(metadata, '$.event_type') = 'assignment' "
-                "THEN 1 ELSE 0 END",
-                persisted=False,
-            ),
+    assignment_event = Column(
+        Boolean,
+        Computed(
+            "CASE WHEN resource_type = 'comment' AND "
+            "JSON_EXTRACT(metadata, '$.event_type') = 'assignment' "
+            "THEN 1 ELSE 0 END",
+            persisted=False,
         ),
-        raiseload=True,
     )
+
+    __mapper_args__ = {
+        "polymorphic_on": resource_type,
+        "polymorphic_identity": "node",
+        "exclude_properties": ["assignment_event"],
+    }
 
     __table_args__ = (
         Index(
