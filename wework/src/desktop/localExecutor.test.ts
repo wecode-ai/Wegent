@@ -906,7 +906,7 @@ describe('localExecutor', () => {
       if (method === 'executor.plugins.initialize_bundled_marketplace')
         return Promise.resolve({
           ...marketplace,
-          defaultPluginNames: ['smart-app-builder', 'wework-space'],
+          defaultPluginNames: ['wework-space', 'smart-app-builder'],
         })
       if (
         method === 'runtime.codex.plugin.sync_bundled' &&
@@ -917,8 +917,10 @@ describe('localExecutor', () => {
         )
       return original(method, params)
     })
-    await ensureBundledPluginInstalled('smart-app-builder')
-    expect(getBundledPluginUpdateState('smart-app-builder')?.status).toBe('ready')
+    await ensureLocalExecutorStarted()
+    await vi.waitFor(() =>
+      expect(getBundledPluginUpdateState('smart-app-builder')?.status).toBe('ready')
+    )
     expect(getBundledPluginUpdateState('wework-space')?.status).toBe('failed')
   })
 

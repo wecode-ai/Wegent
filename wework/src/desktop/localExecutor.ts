@@ -362,16 +362,18 @@ function bundledMarketplaceManifestPath(path: string): string {
 }
 
 async function installBundledMarketplaceDefaults(
-  marketplace: BundledPluginMarketplace
+  marketplace: BundledPluginMarketplace,
+  epoch: number
 ): Promise<void> {
-  const defaultPluginNames = marketplace.defaultPluginNames ?? []
-  if (defaultPluginNames.length === 0) return
-  const results = await Promise.allSettled(
-    defaultPluginNames.map(name => synchronizeBundledPlugin(name, marketplace))
-  )
-  const failure = results.find(result => result.status === 'rejected')
-  if (failure?.status === 'rejected')
-    console.warn('[local-ipc] bundled plugin update failed', failure.reason)
+  // Keep the other background transport lane available for workbench reads.
+  for (const name of marketplace.defaultPluginNames ?? []) {
+    if (epoch !== bundledPluginUpdateEpoch) return
+    try {
+      await synchronizeBundledPlugin(name, marketplace)
+    } catch (error) {
+      console.warn('[local-ipc] bundled plugin update failed', error)
+    }
+  }
 }
 
 async function reconcileBundledPluginMarketplace(
@@ -384,6 +386,7 @@ async function reconcileBundledPluginMarketplace(
     marketplace.contentHash,
   ].join(':')
   if (reconciledBundledPluginMarketplaceKey === reconciliationKey) return
+  const epoch = bundledPluginUpdateEpoch
   const reconciled = await requestLocalExecutor<{ marketplaceName: string; action: string }>(
     'runtime.codex.plugin.reconcile_bundled_marketplace',
     {
@@ -391,12 +394,13 @@ async function reconcileBundledPluginMarketplace(
       source: marketplace.path,
     }
   )
+  if (epoch !== bundledPluginUpdateEpoch) return
   if (reconciled.marketplaceName !== marketplace.id) {
     throw new Error(
       `Bundled plugin marketplace resolved to ${reconciled.marketplaceName || 'an unknown name'}`
     )
   }
-  void installBundledMarketplaceDefaults(marketplace).catch(error => {
+  void installBundledMarketplaceDefaults(marketplace, epoch).catch(error => {
     console.warn('[local-ipc] bundled plugin updates failed', error)
   })
   reconciledBundledPluginMarketplaceKey = reconciliationKey
