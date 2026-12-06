@@ -17,7 +17,7 @@ import {
 } from './turnNavigationConstants'
 import {
   buildUserTurnsForNavigation,
-  getUserTurnsSignature,
+  getTurnGeometrySignature,
   getNavigationHeight,
   getMarkerTopPx,
   getMarkerWidthPx,
@@ -316,7 +316,10 @@ function ConversationTurnNavigation({
     scrollToMessageId,
   ])
 
-  const userTurnsSignature = getUserTurnsSignature(userTurns)
+  const turnGeometrySignature = getTurnGeometrySignature(userTurns)
+  const hoveredTurn = hoveredMarkerId ? userTurns.find(turn => turn.id === hoveredMarkerId) : null
+  const hoveredPrompt = hoveredTurn?.promptPreview
+  const hoveredResponse = hoveredTurn?.responsePreview
 
   useLayoutEffect(() => {
     messagesRef.current = messages
@@ -367,7 +370,15 @@ function ConversationTurnNavigation({
       window.removeEventListener('resize', measure)
       observer?.disconnect()
     }
-  }, [hoveredMarkerId, insetPx, portalTarget, scrollRef, userTurnsSignature])
+  }, [
+    hoveredMarkerId,
+    hoveredPrompt,
+    hoveredResponse,
+    insetPx,
+    portalTarget,
+    scrollRef,
+    turnGeometrySignature,
+  ])
 
   const calculateMarkers = geometry.calculate
   const scheduleCalculateMarkers = geometry.schedule
@@ -379,7 +390,7 @@ function ConversationTurnNavigation({
       return
     }
     scheduleCalculateMarkers('messages-effect')
-  }, [calculateMarkers, contentRef, scheduleCalculateMarkers, scrollRef, userTurnsSignature])
+  }, [calculateMarkers, contentRef, scheduleCalculateMarkers, scrollRef, turnGeometrySignature])
 
   useLayoutEffect(() => {
     if (!pendingScrollTarget) return
@@ -614,6 +625,8 @@ function ConversationTurnNavigation({
         </div>
       </div>
       {markers.map((marker, index) => {
+        const liveTurn = userTurns[index]
+        const preview = liveTurn?.id === marker.id ? liveTurn : marker
         const previewTopPx = getMarkerTopPx(index) - navigationScrollTop
         const clampedPreviewTopPx =
           previewClamp?.markerId === marker.id
@@ -640,15 +653,15 @@ function ConversationTurnNavigation({
             style={{ top: `${clampedPreviewTopPx}px` }}
           >
             <p className="break-words text-xs font-semibold leading-4 text-text-primary">
-              {marker.promptPreview ||
+              {preview.promptPreview ||
                 t('conversation.message_navigation.turn_label', undefined, {
                   index: marker.turnIndex + 1,
                   defaultValue: `第 ${marker.turnIndex + 1} 轮对话`,
                 })}
             </p>
-            {marker.responsePreview && (
+            {preview.responsePreview && (
               <p className="mt-1 break-words text-xs leading-4 text-text-muted">
-                {marker.responsePreview}
+                {preview.responsePreview}
               </p>
             )}
           </div>

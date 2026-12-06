@@ -53,8 +53,21 @@ export function buildUserTurnsForNavigation(
   )
 }
 
-export function getUserTurnsSignature(turns: UserTurn[]) {
-  return JSON.stringify(turns)
+export function getTurnGeometrySignature(turns: UserTurn[]) {
+  return JSON.stringify(
+    turns.map(
+      ({ id, userMessageId, runtimeGuidance, turnId, turnIndex, messageIndex, cursor, loaded }) => [
+        id,
+        userMessageId,
+        runtimeGuidance,
+        turnId,
+        turnIndex,
+        messageIndex,
+        cursor,
+        loaded,
+      ]
+    )
+  )
 }
 
 function buildUserTurns(messages: NavigationMessage[]): UserTurn[] {
@@ -388,7 +401,7 @@ export function getTurnVisibilityBounds(
   turns: UserTurn[],
   messages: NavigationMessage[],
   anchorByMessageId: ReadonlyMap<string, HTMLElement>,
-  scroller: HTMLDivElement
+  toContentY: (viewportY: number) => number
 ): Map<string, TurnVisibilityBounds> {
   const boundsByTurnId = new Map<string, TurnVisibilityBounds>()
   const messagePositionById = buildMessageTimelinePositions(messages)
@@ -421,8 +434,8 @@ export function getTurnVisibilityBounds(
     if (!turn) return
 
     const anchorRect = anchor.getBoundingClientRect()
-    const top = getContentPositionForViewportY(scroller, anchorRect.top)
-    const bottom = getContentPositionForViewportY(scroller, anchorRect.bottom)
+    const top = toContentY(anchorRect.top)
+    const bottom = toContentY(anchorRect.bottom)
     const current = boundsByTurnId.get(turn.id)
     boundsByTurnId.set(turn.id, {
       top: current ? Math.min(current.top, top) : top,
