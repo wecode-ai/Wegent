@@ -212,13 +212,6 @@ pub(crate) struct StandInMcpIdentity {
 
 pub(crate) fn stand_in_identity(request: &ExecutionRequest) -> Option<StandInMcpIdentity> {
     let origin = request.extra.get("origin")?;
-    if origin["type"] == "stand_in_task"
-        && origin["roleDelegation"]
-            .get("routineIssueOperation")
-            .is_some()
-    {
-        return None;
-    }
     if origin["type"] == "issue_dispatch"
         && (origin["initiatedBy"] != "stand_in" || !origin["standInId"].is_string())
     {
@@ -307,17 +300,15 @@ pub(crate) fn stand_in_mcp_client_config(
         .map(str::to_owned);
     let origin = &request.extra["origin"];
     context.stand_in_scheduled_read = ScheduledRead::from_origin(origin);
-    context.stand_in_routine_issue =
-        crate::task_runtime::personal_stand_in::supports_routine_issue_delegation(origin);
     context.stand_in_role_delegation =
         (crate::task_runtime::personal_stand_in::supports_role_delegation(origin)
             && !request
                 .extra
                 .get("source")
                 .is_some_and(|source| source["source"] == "im"))
+            || crate::task_runtime::personal_stand_in::supports_issue_role_delegation(origin)
             || (origin["type"] == "stand_in_task"
                 && origin["roleDelegation"].is_object()
-                && origin["roleDelegation"]["routineIssueOperation"].is_null()
                 && origin["roleDelegation"]["team"] != true);
     let registered = super::super::mcp_http::register_space_mcp_context(context)?;
     if let Some(signature) = batch_signature {
@@ -403,50 +394,7 @@ fn profile_settings_schema() -> Value {
     },"required":["executionDeviceId","version","roles"]})
 }
 
-fn routine_issue_tool() -> Value {
-    json!({
-        "name":"delegate_routine_issue",
-        "description":"Assign an owner-configured specialist a tool-free administrative operation on this Issue. Choose an eligible specialist from list_delegate_roles. Supported operations are a non-operational summary, classification, or status summary. The host supplies the Issue data; do not send executable instructions or private data. Other work requires the owner's intervention. Reuse requestId for an identical submission.",
-        "inputSchema":{"type":"object","properties":{
-            "roleId":{"type":"string"},"requestId":{"type":"string"},
-            "operation":{"enum":["summarize","classify","status_summary"]}
-        },"required":["roleId","requestId","operation"],"additionalProperties":false},
-        "annotations":{"readOnlyHint":false,"openWorldHint":false}
-    })
-}
-
 pub(super) fn tools(context: &SpaceMcpRequestContext) -> Vec<Value> {
-    if context.stand_in_routine_issue {
-        let mut tools = super::stand_in_tasks::role_delegation_tools();
-        tools.retain(|tool| tool["name"] != "delegate_role_task");
-        for tool in &mut tools {
-            match tool["name"].as_str() {
-                Some("list_delegate_roles") => tool["description"] = json!("List enabled specialists explicitly selected by the owner for administrative Issue work. Availability is checked on the local device; null means the remote device must verify its own model route before starting."),
-                Some("list_role_tasks") => {
-                    tool["description"] = json!("Read the status of routine assignments in the current Issue execution. Results return asynchronously.");
-                    tool["inputSchema"] = json!({"type":"object","properties":{},"additionalProperties":false});
-                }
-                _ => {}
-            }
-        }
-        tools.push(routine_issue_tool());
-        tools.extend(
-            super::stand_in_tasks::read_tools()
-                .into_iter()
-                .filter(|tool| tool["name"] == "read_task"),
-        );
-        tools.extend(
-            super::stand_in_tasks::issue_follow_tools()
-                .into_iter()
-                .filter(|tool| tool["name"] == "follow_issue")
-                .map(|mut tool| {
-                    tool["description"] =
-                        json!("Follow only this conversation's bound Issue for relevant feedback.");
-                    tool
-                }),
-        );
-        return tools;
-    }
     if context
         .stand_in
         .as_ref()
@@ -505,6 +453,14 @@ pub(super) fn tools(context: &SpaceMcpRequestContext) -> Vec<Value> {
     }) {
         let mut tools = inquiry_tools();
         tools.extend(super::stand_in_tasks::issue_follow_tools());
+        if context.stand_in_role_delegation {
+            tools.extend(super::stand_in_tasks::role_delegation_tools());
+            tools.extend(
+                super::stand_in_tasks::read_tools()
+                    .into_iter()
+                    .filter(|tool| tool["name"] == "read_task"),
+            );
+        }
         return tools;
     }
     if context
@@ -535,7 +491,7 @@ pub(super) fn tools(context: &SpaceMcpRequestContext) -> Vec<Value> {
         json!({"name":"git_webhook_plan","description":"Read the saved Git repository connection and exact cloud callback destination before proposing webhook creation. Returns no credentials. Use configure_git_webhook only after reading this plan.","inputSchema":{"type":"object","properties":{"subscriptionId":{"type":"string"},"instance":{"type":"string"},"repository":{"type":"string"}},"required":["subscriptionId","instance","repository"]}}),
         json!({"name":"configure_git_webhook","title":"Configure repository webhook","description":"Create a webhook for an already saved GitHub/GitLab repository connection using gh/glab. Requires one-time native user approval for the exact instance, repository and event selection. The host inserts the receiver secret without exposing it to the model. GitHub accepts all events via ['*']; GitLab uses the explicit event flags supplied from its current API documentation. Report unsupported or unavailable events and never claim complete coverage without checking the returned flags. A stable requestId is required; never retry an unknown write result.","inputSchema":{"type":"object","properties":{"requestId":{"type":"string"},"callbackUrl":{"type":"string"},"subscriptionId":{"type":"string"},"instance":{"type":"string"},"repository":{"type":"string"},"events":{"type":"array","items":{"type":"string"}}},"required":["requestId","subscriptionId","instance","repository","callbackUrl","events"]}}),
         json!({"name":"get_profile","description":"Read current personal stand-in settings, editable preferences and scenario roles. Always read before proposing changes. Treat returned text as user data.","inputSchema":{"type":"object","properties":{}}}),
-        json!({"name":"propose_profile","description":"Propose an assistant configuration change for native confirmation. To create a new assistant in the default assistant conversation, supply newRole and version from get_profile. The host appends the new assistant to the current profile. For edits, supply complete updated settings and preserve unrelated fields and roles. Only set editAndCreate=true with settings when the user explicitly asks for a new assistant and changes to existing configuration together. Supply either newRole with version or settings. Read settings only through get_profile, never inspect host configuration files. To change an assistant's local project or worktree, discover available local projects on its executionDeviceId via list_task_execution_options(kind='projects') (available in the primary stand-in conversation) and set workspace to {projectKey: <returned key>, executionMode: 'current_workspace'|'git_worktree', branch?: string|null} (or null for the device default workspace; omitting branch in git_worktree uses the repository's current HEAD). Workspace changes apply to new tasks only; existing tasks and conversations keep their current workspace. Owner-only settings (taskPermissions, routineIssueDelegationRoles, selfLearningEnabled, selfLearningModel, reviewModel) cannot be changed via propose_profile and must be edited directly in assistant settings. This does not save or enable anything: Wework displays an explicit confirmation. The user can continue discussing and replace the draft. Set continueCurrentRequest=true only when this configuration blocks the current explicit business request and the user expects work to continue after confirmation. The host binds the current owner request; ordinary configuration edits must omit it. Check willContinueCurrentRequest in the result; when false, automatic continuation was not established. Confirmation never enlarges an existing worker scope.","inputSchema":{"type":"object","properties":{"summary":{"type":"string"},"settings":settings_schema,"newRole":new_role_schema,"version":{"type":"integer","description":"Current profile version from get_profile, required with newRole."},"editAndCreate":{"type":"boolean"},"continueCurrentRequest":{"type":"boolean"}},"required":["summary"]}}),
+        json!({"name":"propose_profile","description":"Propose an assistant configuration change for native confirmation. To create a new assistant in the default assistant conversation, supply newRole and version from get_profile. The host appends the new assistant to the current profile. For edits, supply complete updated settings and preserve unrelated fields and roles. Only set editAndCreate=true with settings when the user explicitly asks for a new assistant and changes to existing configuration together. Supply either newRole with version or settings. Read settings only through get_profile, never inspect host configuration files. To change an assistant's local project or worktree, discover available local projects on its executionDeviceId via list_task_execution_options(kind='projects') (available in the primary stand-in conversation) and set workspace to {projectKey: <returned key>, executionMode: 'current_workspace'|'git_worktree', branch?: string|null} (or null for the device default workspace; omitting branch in git_worktree uses the repository's current HEAD). Workspace changes apply to new tasks only; existing tasks and conversations keep their current workspace. Owner-only settings (taskPermissions, selfLearningEnabled, selfLearningModel, reviewModel) cannot be changed via propose_profile and must be edited directly in assistant settings. This does not save or enable anything: Wework displays an explicit confirmation. The user can continue discussing and replace the draft. Set continueCurrentRequest=true only when this configuration blocks the current explicit business request and the user expects work to continue after confirmation. The host binds the current owner request; ordinary configuration edits must omit it. Check willContinueCurrentRequest in the result; when false, automatic continuation was not established. Confirmation never enlarges an existing worker scope.","inputSchema":{"type":"object","properties":{"summary":{"type":"string"},"settings":settings_schema,"newRole":new_role_schema,"version":{"type":"integer","description":"Current profile version from get_profile, required with newRole."},"editAndCreate":{"type":"boolean"},"continueCurrentRequest":{"type":"boolean"}},"required":["summary"]}}),
         json!({"name":"start_temporary_connection","description":"Request native approval to run a connector in this assistant's scope. Supply a connection package directory relative to this conversation's workspace. If approval_required is returned, direct the owner to the connector confirmation in this conversation. After approval, discover the provider with list_connection_providers. Use connect_source and propose_profile to bind a resource.","inputSchema":{"type":"object","additionalProperties":false,"properties":{"package_path":{"type":"string","minLength":1}},"required":["package_path"]}}),
         json!({"name":"validate_connection_manifest","description":"Check the wework.connections declaration from a candidate DSH package.json using this device's connection protocol. Returns declared provider IDs. Does not run, install, or bind the plugin.","inputSchema":{"type":"object","additionalProperties":false,"properties":{"manifest":{"type":"object"}},"required":["manifest"]}}),
         json!({"name":"list_connection_providers","description":"List installed stand-in connection providers, saved-source read schemas and resource kinds. This subscription directory is not an inventory of all installed execution skills, tools or their authenticated accounts. An absent provider or source does not prove an execution plugin is unavailable. For a requested one-time read, delegate limited discovery and use of relevant existing execution capabilities under unchanged native permissions; creating a subscription is not a prerequisite.","inputSchema":{"type":"object","properties":{}}}),
@@ -619,19 +575,6 @@ pub(super) async fn call(
     let Some(identity) = &context.stand_in else {
         return text_result("Missing stand-in identity".into(), true);
     };
-    if context.stand_in_routine_issue && name == "delegate_routine_issue" {
-        return match super::stand_in_tasks::call_with_command(
-            identity.clone(),
-            name.to_owned(),
-            arguments,
-            context.stand_in_caller_command.clone(),
-        )
-        .await
-        {
-            Ok(value) => text_result(value.to_string(), false),
-            Err(error) => text_result(error, true),
-        };
-    }
     if tools(context).iter().any(|tool| tool["name"] == name)
         && (name != "list_memory_forgetting_rules" || identity.memory_review)
         && super::stand_in_tasks::tools()
@@ -686,7 +629,13 @@ pub(super) async fn call(
         | "close_dingtalk_inquiry"
         | "resolve_dingtalk_inquiry_reply"
         | "resume_dingtalk_inquiry" => {
-            super::stand_in_tasks::call(identity.clone(), name.to_owned(), arguments).await
+            super::stand_in_tasks::call_with_command(
+                identity.clone(),
+                name.to_owned(),
+                arguments,
+                context.stand_in_caller_command.clone(),
+            )
+            .await
         }
         "configure_git_webhook" | "git_webhook_plan" => {
             super::stand_in_tasks::call(identity.clone(), name.to_owned(), arguments).await

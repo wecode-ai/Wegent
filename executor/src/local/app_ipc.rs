@@ -1408,6 +1408,8 @@ impl AppIpcServer {
                         writer_task.abort();
                         return Ok(());
                     }
+                    #[cfg(test)]
+                    let frame_read_at = Instant::now();
                     // A live event can interrupt the read after consuming a prefix.
                     // Only take the buffer when the read has finished.
                     let request_line = match String::from_utf8(std::mem::take(&mut frame)) {
@@ -1456,8 +1458,22 @@ impl AppIpcServer {
                         }
                         None => (None, None),
                     };
+                    #[cfg(test)]
+                    let health_dispatch_timing = (method.as_deref() == Some("executor.health"))
+                        .then(|| (frame_read_at, Instant::now()));
                     tokio::spawn(async move {
                         let started_at = Instant::now();
+                        #[cfg(test)]
+                        if let Some((read_at, spawned_at)) = health_dispatch_timing {
+                            crate::logging::log_executor_event(
+                                "app IPC health dispatch",
+                                &[
+                                    ("request_id", request_id.as_deref().unwrap_or("").to_owned()),
+                                    ("frame_read_to_spawn_us", spawned_at.duration_since(read_at).as_micros().to_string()),
+                                    ("spawn_to_first_poll_us", started_at.duration_since(spawned_at).as_micros().to_string()),
+                                ],
+                            );
+                        }
                         log_app_ipc_request(
                             "app IPC request started",
                             request_id.as_deref(),

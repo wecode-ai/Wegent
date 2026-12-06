@@ -30,7 +30,8 @@ import { TaskSupervisorStatusButton } from './TaskSupervisorControl'
 import type { PaneTranscript } from './workbenchPaneConversationPresentation'
 
 const EMPTY_MESSAGES: readonly WorkbenchMessage[] = []
-const readEmptyMessages = () => EMPTY_MESSAGES
+const EMPTY_OUTPUTS = buildConversationOutputs(EMPTY_MESSAGES)
+const readEmptyOutputs = () => EMPTY_OUTPUTS
 const ignoreTranscript = () => () => {}
 const EnvironmentContribution = memo(DshContributionSlotSurface)
 
@@ -150,12 +151,24 @@ export function EnvironmentInfoPopover({
     onOpenChange(next)
     if (next) void onRefresh?.()
   }
-  const visibleMessages = useSyncExternalStore(
+  const readOutputs = useMemo(() => {
+    if (!open) return readEmptyOutputs
+    let lastMessages: readonly WorkbenchMessage[] | undefined
+    let currentOutputs = EMPTY_OUTPUTS
+    return () => {
+      const messages = transcript.getSnapshot().messages
+      if (messages !== lastMessages) {
+        currentOutputs = buildConversationOutputs(messages)
+        lastMessages = messages
+      }
+      return currentOutputs
+    }
+  }, [open, transcript])
+  const outputs = useSyncExternalStore(
     open ? transcript.subscribe : ignoreTranscript,
-    open ? () => transcript.getSnapshot().messages : readEmptyMessages,
-    readEmptyMessages
+    readOutputs,
+    readEmptyOutputs
   )
-  const outputs = useMemo(() => buildConversationOutputs(visibleMessages), [visibleMessages])
   const workspaceIsGitRepository = gitRepositoryContextValue(info, isGitRepository)
   const contribution = useMemo(() => {
     const environmentService: EnvironmentHostService = {
@@ -320,7 +333,7 @@ export function EnvironmentInfoPopover({
             <div
               data-environment-info-popover
               data-testid="environment-info-popover"
-              className="pointer-events-auto ml-2 mr-5 mt-3 rounded-xl border border-border bg-background p-5 text-text-primary shadow-lg"
+              className="pointer-events-auto mb-14 ml-2 mr-5 mt-3 min-h-0 overflow-y-auto overscroll-contain rounded-xl border border-border bg-background p-5 text-text-primary shadow-lg"
             >
               {content}
             </div>,

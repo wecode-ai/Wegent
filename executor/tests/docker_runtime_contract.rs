@@ -65,7 +65,7 @@ async fn default_docker_router_runs_claude_subprocess_and_sends_callbacks() {
         fixture.path(),
         "docker-fake-claude",
         r#"#!/bin/sh
-input=$(cat)
+input=$(cat) || exit $?
 case "$input" in
   *"run in docker"*) ;;
   *) exit 1 ;;

@@ -257,31 +257,38 @@ test('attributes a main-thread long task to the matching native turn update', as
 
   const listeners = window.__WEWORK_E2E_RUNTIME_EVENT_LISTENERS__
   const probe = window.__weworkProfileTurnUpdates
-  function emit(taskId, status, at) {
+  function emit(taskId, turnId, status, at) {
     now = at
     for (const listener of listeners) {
-      listener({ event: 'runtime.turn.updated', payload: { taskId, data: { status, task: {} } } })
+      listener({
+        event: 'runtime.turn.updated',
+        payload: { taskId, data: { turnId, status, task: {} } },
+      })
     }
   }
 
-  emit('measured', 'started', 25)
+  emit('measured', 'turn-1', 'started', 25)
   now = 55
   microtasks.shift()()
-  emit('other', 'settled', 410)
+  emit('other', 'another-turn', 'settled', 410)
+  microtasks.shift()()
   expect(probe.waitForSettled('other', 1000)).toBe(true)
   const settled = probe.waitForSettled('measured', 1000)
-  emit('measured', 'settled', 500)
+  emit('measured', 'turn-1', 'settled', 500)
+  now = 503
+  microtasks.shift()()
   expect(await settled).toBe(true)
 
   expect(probe.stop('measured')).toEqual([
     {
+      turnId: 'turn-1',
       status: 'started',
       observedAt: 25,
       longTaskMs: 180,
       longTaskStartMs: 20,
       afterDeliveryAt: 55,
     },
-    { status: 'settled', observedAt: 500, longTaskMs: 0 },
+    { turnId: 'turn-1', status: 'settled', observedAt: 500, afterDeliveryAt: 503, longTaskMs: 0 },
   ])
   expect(listeners.size).toBe(0)
 })

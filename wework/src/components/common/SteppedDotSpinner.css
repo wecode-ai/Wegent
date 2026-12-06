@@ -1,0 +1,48 @@
+.wework-stepped-dot-spinner-container {
+  container-type: size;
+}
+
+.wework-stepped-dot-spinner {
+  position: relative;
+  display: block;
+  width: min(100cqw, 100cqh);
+  height: min(100cqw, 100cqh);
+  overflow: hidden;
+}
+
+.wework-stepped-dot-spinner-dot {
+  position: absolute;
+  border-radius: 50%;
+  background-color: currentColor;
+}
+
+.wework-stepped-dot-spinner-frames {
+  display: none;
+  height: 100%;
+  background-color: currentColor;
+  mask-size: 100% 100%;
+  mask-repeat: no-repeat;
+  animation-name: wework-stepped-dot-frames;
+  animation-iteration-count: infinite;
+  animation-play-state: paused;
+}
+
+@supports (mask-image: none) {
+  .wework-stepped-dot-spinner-frames {
+    display: block;
+  }
+
+  .wework-stepped-dot-spinner-dot {
+    display: none;
+  }
+}
+
+.wework-stepped-dot-spinner[data-animation-running='true'] > .wework-stepped-dot-spinner-frames {
+  animation-play-state: running;
+}
+
+@keyframes wework-stepped-dot-frames {
+  to {
+    transform: translateX(-100%);
+  }
+}

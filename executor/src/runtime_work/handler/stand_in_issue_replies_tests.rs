@@ -119,24 +119,49 @@ fn paused_issue_fixture(root: &Path) -> (RuntimeWorkRpcHandler, LocalTaskStore, 
 }
 
 #[tokio::test]
-async fn routine_issue_dispatch_rechecks_owner_scope_and_current_source() {
+async fn issue_delegation_rechecks_current_source_and_lists_enabled_roles() {
     let root = tempfile::tempdir().unwrap();
     let (handler, store, mut origin, mut settings) = paused_issue_fixture(root.path());
     settings["roles"][0]["enabled"] = json!(true);
     settings["roles"][0]["collaboration"]["policy"]["automatic"] = json!(true);
-    settings["roles"][0]["routineIssueDelegationRoles"] = json!(["specialist"]);
     let mut specialist = crate::test_env::stand_in_role("mac");
     specialist["id"] = json!("specialist");
+    specialist["name"] = json!("Dev Assistant");
+    specialist["prompt"] = json!("Fix code and run tests");
     specialist["enabled"] = json!(true);
+    specialist["taskPermissions"] =
+        json!({"permissionMode": "full-access", "commandApproval": "ai"});
+    let mut paused = crate::test_env::stand_in_role("mac");
+    paused["id"] = json!("paused-specialist");
+    paused["enabled"] = json!(false);
     settings["roles"].as_array_mut().unwrap().push(specialist);
+    settings["roles"].as_array_mut().unwrap().push(paused);
     let settings = store.save_personal_stand_in(7, "mac", settings).unwrap();
     origin["deviceId"] = json!("mac");
-    origin["askBeforeAct"] = json!(false);
+    origin["askBeforeAct"] = json!(true);
     origin["trigger"] = json!("assignment");
     handler.store.update_task("issue-chat", |link| {
         link.runtime_handle = json!({"origin":origin,"executionRequest":{"user_id":7,"runtime_command_id":"turn"}});
     });
     let actor = handler.local_task_link("issue-chat").unwrap();
+    // Unbound or superseded Issue conversations cannot delegate specialist tasks.
+    assert!(handler
+        .validate_issue_delegation_context(&store, &actor, &settings, 7)
+        .await
+        .is_err());
+    let issue_identity = super::stand_in::stand_in_issue_identity(
+        &json!({
+            "userId": 7,
+            "id": origin["standInId"],
+            "projectStore": origin["projectStore"],
+            "projectId": origin["cloudProjectId"],
+        }),
+        &json!({"id": origin["loopItemId"]}),
+    );
+    handler
+        .store
+        .bind_issue_conversation(&issue_identity, "issue-chat")
+        .unwrap();
     let request: ExecutionRequest =
         serde_json::from_value(json!({"task_id":"issue-chat","origin":origin})).unwrap();
     let identity = crate::task_runtime::mcp::stand_in_identity(&request).unwrap();
@@ -146,72 +171,36 @@ async fn routine_issue_dispatch_rechecks_owner_scope_and_current_source() {
         .unwrap();
     assert_eq!(listed["roles"].as_array().unwrap().len(), 1);
     assert_eq!(listed["roles"][0]["id"], "specialist");
+    assert_eq!(
+        listed["roles"][0]["responsibilities"],
+        "Fix code and run tests"
+    );
     assert!(handler
         .read_stand_in_conversations(&identity, "read_task", &json!({"taskId":"issue-chat"}))
         .await
         .is_err());
-    for (name, args) in [
-        (
+    // Disabled roles cannot be delegated.
+    assert!(handler
+        .role_delegation_operation(
+            &identity,
             "delegate_role_task",
-            json!({"roleId":"specialist","requestId":"bad","message":"arbitrary work"}),
-        ),
-        (
-            "delegate_routine_issue",
-            json!({"roleId":"specialist","requestId":"bad","operation":"execute"}),
-        ),
-        (
-            "delegate_routine_issue",
-            json!({"roleId":"specialist","requestId":"bad","operation":"summarize","message":"arbitrary work"}),
-        ),
-    ] {
-        assert!(handler
-            .role_delegation_operation(&identity, name, &args, Some("turn"))
-            .await
-            .is_err());
-    }
+            &json!({"roleId":"paused-specialist","requestId":"bad","title":"Fix","message":"Work"}),
+            Some("turn"),
+        )
+        .await
+        .is_err());
     let issue = handler
-        .validate_routine_issue_target(&store, &actor, &settings, "specialist", 7)
+        .validate_issue_delegation_context(&store, &actor, &settings, 7)
         .await
         .unwrap();
     assert_eq!(issue["title"], "Review");
+    let mut disabled_source = settings.clone();
+    disabled_source["roles"][0]["enabled"] = json!(false);
+    let disabled_source = store
+        .save_personal_stand_in(7, "mac", disabled_source)
+        .unwrap();
     assert!(handler
-        .validate_routine_issue_target(&store, &actor, &settings, "unapproved", 7)
-        .await
-        .is_err());
-    let intent = json!({"sourceDevice":"mac","sourceTaskId":"issue-chat",
-        "targetDevice":"mac","roleId":"specialist",
-        "roleDelegation":{"root":"routine-root","ancestors":["issue-chat"],"roles":["default","specialist"],"routineIssueOperation":"summarize"}});
-    store
-        .reserve_stand_in_role_request("routine-branch", 7, "routine-root", &intent, 16)
-        .unwrap();
-    store
-        .record_stand_in_role_route_failure("routine-branch", 7, 0, "dispatch_rejected", false)
-        .unwrap();
-    let failed = store
-        .stand_in_role_request("routine-branch", 7)
-        .unwrap()
-        .unwrap();
-    let mut disabled = settings.clone();
-    disabled["roles"][1]["enabled"] = json!(false);
-    let settings = store.save_personal_stand_in(7, "mac", disabled).unwrap();
-    let error = handler
-        .request_role_retry(json!({"userId":7,"taskId":"issue-chat",
-        "root":"routine-root","branchTaskId":"routine-branch","attempt":0}))
-        .await
-        .unwrap_err();
-    assert_eq!(error.message, "The specialist role is unavailable");
-    assert_eq!(
-        store
-            .stand_in_role_request("routine-branch", 7)
-            .unwrap()
-            .unwrap(),
-        failed
-    );
-    let mut revoked = settings;
-    revoked["roles"][0]["routineIssueDelegationRoles"] = json!([]);
-    let revoked = store.save_personal_stand_in(7, "mac", revoked).unwrap();
-    assert!(handler
-        .validate_routine_issue_target(&store, &actor, &revoked, "specialist", 7)
+        .validate_issue_delegation_context(&store, &actor, &disabled_source, 7)
         .await
         .is_err());
 }

@@ -13,7 +13,7 @@ import type { EnvironmentInfo } from '@/types/environment'
 import { useDeadlineExpired } from '@wegent/collaboration/clock'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
 import { Check, CircleAlert, Cloud, Copy, FolderOpen, Laptop, Server } from 'lucide-react'
-import { useRef, useState } from 'react'
+import { memo, useRef, useState } from 'react'
 
 const COPIED_PATH_DURATION_MS = 2000
 
@@ -30,7 +30,7 @@ function normalizeWorkspacePathForComparison(workspacePath: string): string {
   return /^(?:[A-Za-z]:|\/\/)/.test(normalizedPath) ? normalizedPath.toLowerCase() : normalizedPath
 }
 
-export function EnvironmentSummaryOverview({
+export const EnvironmentSummaryOverview = memo(function EnvironmentSummaryOverview({
   devices,
   info,
 }: {
@@ -214,4 +214,4 @@ export function EnvironmentSummaryOverview({
       )}
     </>
   )
-}
+})

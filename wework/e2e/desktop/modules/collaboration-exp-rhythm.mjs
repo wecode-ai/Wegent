@@ -109,6 +109,8 @@ export function createCollaborationExpRhythmFixture(rpc, timeoutMs) {
       const native = await rpc('runtime.tasks.get', { taskId })
       assert.equal(native.task.status, 'done')
       assert.notEqual(native.task.running, true)
+      const reportTaskId = `stand-in-chat-${ownerId}-role-${COLLABORATION_EXP_RHYTHM_ROLE}`
+      await waitForCompletedRuntimeTaskThread(control, reportTaskId, timeoutMs)
     },
     async cleanup() {
       if (!original) return

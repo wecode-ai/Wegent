@@ -344,6 +344,7 @@ export const WorkspaceTabSurface = memo(function WorkspaceTabSurface({
       {renderWorkbench ? (
         <div
           data-testid="desktop-workbench-surface"
+          data-collaboration-workbench=""
           className={cn('h-full', !nativeWorkbenchActive && 'hidden')}
           aria-hidden={!nativeWorkbenchActive}
         >

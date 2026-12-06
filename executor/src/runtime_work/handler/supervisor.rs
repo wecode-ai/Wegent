@@ -4,8 +4,7 @@
 
 use super::*;
 use crate::runtime_work::response::{
-    local_task_json, RuntimeSupervisorCompletionReview, RuntimeSupervisorState,
-    RuntimeSupervisorSuggestion,
+    RuntimeSupervisorCompletionReview, RuntimeSupervisorState, RuntimeSupervisorSuggestion,
 };
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
@@ -644,7 +643,7 @@ impl RuntimeWorkRpcHandler {
             "runtime.supervisor.updated",
             local_task_id,
             &request,
-            json!({"supervisor": link.supervisor.clone(), "task": local_task_json(link)}),
+            json!({"supervisor": link.supervisor.clone(), "task": self.local_task_json_with_permissions(link)}),
         );
     }
 }
@@ -1058,6 +1057,7 @@ fn truncate_visible_tail(value: &str, max_chars: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::runtime_work::response::local_task_json;
 
     #[test]
     fn correction_request_preserves_the_original_execution_route_and_capabilities() {

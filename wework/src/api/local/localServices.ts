@@ -1,3 +1,8 @@
+import { runtimeRequestParams } from '@/api/runtimeRequest'
+import type {
+  RuntimeMessageSequenceRequest,
+  RuntimeMessageSequenceResult,
+} from '@/api/runtimeMessageSequence'
 import { getDesktopE2ERuntimeConfig } from '@/e2e/runtime-config'
 import { runtimeProjectRefFromWorkspace } from '../../../../packages/chat-core/src/runtime-project-metadata'
 import type { RuntimeTaskArchiveRequest } from '../../../../packages/chat-core/src/runtime-management-types'
@@ -1976,10 +1981,14 @@ function adaptRuntimeWorkListResponse(
 }
 
 export function createRuntimeWorkApiFromIpc(
-  request: LocalExecutorRequest,
+  requestExecutor: LocalExecutorRequest,
   getDefaultDeviceId: () => Promise<string>,
   options: RuntimeWorkIpcOptions = {}
 ) {
+  const request: LocalExecutorRequest = (method, ...args) => {
+    if (args[0]) args[0] = runtimeRequestParams(args[0])
+    return requestExecutor(method, ...args)
+  }
   const transportLabel = options.transportLabel ?? 'Local'
   const user = runtimeExecutionUser(options, transportLabel)
   const requireLocalCodexCatalog = options.syncConfiguredModelCatalog !== true
@@ -2691,6 +2700,11 @@ export function createRuntimeWorkApiFromIpc(
         payloadKeys: Object.keys(payload).sort(),
       })
       return request('runtime.tasks.interrupt_and_send', payload, localDeviceId)
+    },
+    controlRuntimeMessageSequence(
+      data: RuntimeMessageSequenceRequest
+    ): Promise<RuntimeMessageSequenceResult> {
+      return requestWithLocalDevice(`runtime.tasks.sequence.${data.action}`, data)
     },
     getRuntimeGoal(data: RuntimeGoalGetRequest): Promise<RuntimeGoalGetResponse> {
       return requestWithLocalDevice('runtime.tasks.goal.get', data)

@@ -75,6 +75,18 @@
         "authentication": "ON_USE"
       },
       "category": "Built-in Plugins"
+    },
+    {
+      "name": "wework-web-search-builtin",
+      "source": {
+        "source": "local",
+        "path": "./plugins/wework-web-search-builtin"
+      },
+      "policy": {
+        "installation": "INSTALLED_BY_DEFAULT",
+        "authentication": "ON_USE"
+      },
+      "category": "Built-in Plugins"
     }
   ]
 }

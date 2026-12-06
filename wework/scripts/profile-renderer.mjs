@@ -268,7 +268,13 @@ export function installTurnUpdateProbe() {
     const status = payload.data?.status
     if (event !== 'runtime.turn.updated' || !payload.data?.task) return
     if (status !== 'started' && status !== 'settled') return
-    const update = { taskId: payload.taskId, status, observedAt: performance.now() }
+    const turnId = payload.data.turnId
+    const update = {
+      taskId: payload.taskId,
+      turnId: typeof turnId === 'string' ? turnId : null,
+      status,
+      observedAt: performance.now(),
+    }
     updates.push(update)
     // The observer runs before the application handlers. Record the first
     // microtask checkpoint after this event, within the same browser task.
@@ -310,7 +316,7 @@ export function installTurnUpdateProbe() {
       let index = 0
       return updates
         .filter(update => update.taskId === taskId)
-        .map(({ status, observedAt, afterDeliveryAt }) => {
+        .map(({ turnId, status, observedAt, afterDeliveryAt }) => {
           while (
             longTasks[index] &&
             longTasks[index].startTime + longTasks[index].duration <= observedAt
@@ -323,13 +329,12 @@ export function installTurnUpdateProbe() {
             entry => entry.startTime <= observedAt && observedAt < entry.startTime + entry.duration
           )
           return {
+            turnId,
             status,
             observedAt,
+            afterDeliveryAt,
             longTaskMs: longTask?.duration ?? 0,
-            ...(longTask && {
-              longTaskStartMs: longTask.startTime,
-              afterDeliveryAt,
-            }),
+            ...(longTask && { longTaskStartMs: longTask.startTime }),
             ...(frame && {
               frame: {
                 startMs: frame.startTime,
@@ -542,6 +547,7 @@ async function measureConcurrentTasks({
   )
   assert.ok([...concurrentResponses.values()].every(response => !response.destroyed))
   const foregroundBefore = await windowState()
+  const foregroundStartMetrics = await readRendererMetrics?.()
   await mark('concurrent-conversation-start')
   const foregroundSamples = [await sampleCpu()]
   startConcurrent.resolve()
@@ -570,6 +576,7 @@ async function measureConcurrentTasks({
   foregroundSamples.push(await sampleCpu())
   const foregroundAfter = await windowState()
   await mark('concurrent-conversation-end')
+  const foregroundEndMetrics = await readRendererMetrics?.()
   await control.command(
     'clickWhenEnabled',
     '[data-testid="workspace-tab-select-pending-interactions"]'
@@ -624,6 +631,7 @@ async function measureConcurrentTasks({
   return {
     boundRefresh: { databaseIssueCount, refreshes },
     concurrentCpuSamples: { foreground: foregroundSamples, pending: pendingSamples },
+    foregroundRendererMetrics: { start: foregroundStartMetrics, end: foregroundEndMetrics },
     pendingRendererMetrics: { start: pendingStartMetrics, end: pendingEndMetrics },
     foregroundWindow: { before: foregroundBefore, after: foregroundAfter },
   }
@@ -1033,6 +1041,8 @@ export function createDesktopScenario({
         ? () => readRendererCpuDiagnostics(command)
         : undefined
       let probingTurnUpdates = false
+      let performanceMetricsEnabled = false
+      let verificationFailed = false
       try {
         // Bundled plugin synchronization can restart the shared app-server during warmup.
         const readCatalogActivity = () => evaluate(`(${readRendererCatalogActivity.toString()})()`)
@@ -1110,7 +1120,10 @@ export function createDesktopScenario({
           if (threadTiming) markSingleTask = mark
         }
         // Read same-run CDP counters outside the process CPU measurement windows.
-        if (enforceBudgets) await command('Performance.enable', { timeDomain: 'timeTicks' })
+        if (enforceBudgets) {
+          await command('Performance.enable', { timeDomain: 'timeTicks' })
+          performanceMetricsEnabled = true
+        }
         const executorPid = await currentExecutorPid(control)
         assert.ok(executorPid, 'The isolated executor did not report its PID')
         sampleCpu = () => cpuSnapshot(pids, executorPid)
@@ -1224,7 +1237,6 @@ export function createDesktopScenario({
           `window.__weworkProfileTurnUpdates.stop(${JSON.stringify(taskId)})`
         )
         probingTurnUpdates = false
-        if (enforceBudgets) await command('Performance.disable')
         assert.ok(
           turnUpdates.some(update => update.status === 'started'),
           'The profiled task did not receive a started runtime.turn.updated snapshot'
@@ -1259,26 +1271,31 @@ export function createDesktopScenario({
                 )
               })
           : undefined
-        const { boundRefresh, concurrentCpuSamples, foregroundWindow, pendingRendererMetrics } =
-          await measureConcurrentTasks({
-            control,
-            workspacePath,
-            executorHome,
-            executorLog,
-            uiTimeoutMs,
-            modelResponseTimeoutMs,
-            observeForegroundText: text => observeText(client, target, text, textTimeoutMs),
-            mark,
-            windowState,
-            readRendererMetrics,
-            sampleCpu,
-            concurrentResponses,
-            getForegroundToolsSent: () => foregroundToolsSent,
-            startConcurrent,
-            finishConcurrent,
-            streamMilestones,
-            capturePendingExecutor,
-          })
+        const {
+          boundRefresh,
+          concurrentCpuSamples,
+          foregroundWindow,
+          foregroundRendererMetrics,
+          pendingRendererMetrics,
+        } = await measureConcurrentTasks({
+          control,
+          workspacePath,
+          executorHome,
+          executorLog,
+          uiTimeoutMs,
+          modelResponseTimeoutMs,
+          observeForegroundText: text => observeText(client, target, text, textTimeoutMs),
+          mark,
+          windowState,
+          readRendererMetrics,
+          sampleCpu,
+          concurrentResponses,
+          getForegroundToolsSent: () => foregroundToolsSent,
+          startConcurrent,
+          finishConcurrent,
+          streamMilestones,
+          capturePendingExecutor,
+        })
         concurrentCpuEvidence = concurrentCpuSamples
         await sampleHeap('ten-tasks')
         const measuredToolsSent = [...measuredBatches.values()].reduce(
@@ -1339,6 +1356,7 @@ export function createDesktopScenario({
           concurrentCpuPercent,
           executorConcurrentCpuPercent,
           concurrentCpuSamples,
+          foregroundRendererMetrics,
           pendingRendererMetrics,
           turnUpdates,
           heapSamples: samples,
@@ -1370,14 +1388,28 @@ export function createDesktopScenario({
             `Performance budget exceeded: ${JSON.stringify(exceededLimits)}; see renderer-threshold-measurements.json`
           )
         }
+      } catch (error) {
+        verificationFailed = true
+        throw error
       } finally {
         try {
-          if (probingTurnUpdates) await evaluate('window.__weworkProfileTurnUpdates?.stop()')
+          if (performanceMetricsEnabled) {
+            try {
+              await command('Performance.disable')
+            } catch (error) {
+              if (!verificationFailed) throw error
+              console.warn('[renderer-profile] Performance metrics cleanup failed:', error)
+            }
+          }
         } finally {
           try {
-            if (recording) await finishRecording()
+            if (probingTurnUpdates) await evaluate('window.__weworkProfileTurnUpdates?.stop()')
           } finally {
-            await client({ action: 'detach', target })
+            try {
+              if (recording) await finishRecording()
+            } finally {
+              await client({ action: 'detach', target })
+            }
           }
         }
       }

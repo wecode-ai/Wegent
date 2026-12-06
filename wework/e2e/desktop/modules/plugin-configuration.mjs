@@ -4,6 +4,11 @@ import { join } from 'node:path'
 import { requestExecutor } from './executor-rpc.mjs'
 import { testId, until } from './plugin-regression-fixture.mjs'
 import { DEFAULT_STEP_TIMEOUT_MS, PLUGIN_MARKETPLACE_NAME, PLUGIN_NAME } from './shared.mjs'
+import {
+  beginInteractivePluginConfiguration,
+  completeInteractivePluginConfiguration,
+  prepareInteractivePluginConfiguration,
+} from './plugin-configuration-interactive.mjs'
 
 const SECONDARY = 'desktop-e2e-configuration-ready'
 const PLAIN = 'desktop-e2e-without-configuration'
@@ -67,16 +72,18 @@ export async function preparePluginConfigurationFixture(marketplacePath, executo
   }
   const manifestPath = join(marketplacePath, '.agents/plugins/marketplace.json')
   const marketplace = JSON.parse(await readFile(manifestPath, 'utf8'))
+  const interactive = await prepareInteractivePluginConfiguration(marketplacePath, executorHome)
   marketplace.plugins.push(
     ...[SECONDARY, PLAIN].map(name => ({
       name,
       source: { source: 'local', path: `./plugins/${name}` },
       policy: { installation: 'AVAILABLE', authentication: 'ON_USE' },
       category: 'Developer Tools',
-    }))
+    })),
+    interactive.marketplaceEntry
   )
   await writeFile(manifestPath, JSON.stringify(marketplace))
-  return { evidence, failure, manifestPath }
+  return { evidence, failure, manifestPath, interactive }
 }
 
 async function counter(path) {
@@ -88,11 +95,20 @@ async function counter(path) {
   }
 }
 
-async function openFixture(control, name) {
+async function openFixture(control, name, refresh = false) {
   await control.command('click', testId('plugin-detail-back-button'))
   await control.command('waitFor', testId('plugins-search-input'), {
     timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
   })
+  if (refresh) {
+    await control.command('clickWhenEnabled', testId('plugins-refresh-button'), {
+      timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+    })
+    await control.command('waitFor', testId('plugins-refresh-button'), {
+      enabled: true,
+      timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+    })
+  }
   await control.command('fill', testId('plugins-search-input'), { value: name })
   await control.command(
     'clickWhenEnabled',
@@ -176,6 +192,14 @@ export async function verifyPluginConfiguration({ control, fixture, codexHome, a
   // Seed only this isolated fixture's authorization marker to observe unwanted logout.
   const authorization = 'configuration-must-preserve-authorization\n'
   await writeFile(authMarker, authorization)
+  const initialInteractive = await beginInteractivePluginConfiguration({
+    control,
+    fixture: fixture.interactive,
+    codexHome,
+    manifestPath: fixture.manifestPath,
+    selectPlugin: (name, refresh) => openFixture(control, name, refresh),
+  })
+  await openFixture(control, PLUGIN_NAME)
   for (const expected of [1, 2]) {
     await control.command('clickWhenEnabled', OPEN, { timeoutMs: DEFAULT_STEP_TIMEOUT_MS })
     const state = await until(
@@ -258,4 +282,20 @@ export async function verifyPluginConfiguration({ control, fixture, codexHome, a
   await rm(fixture.failure)
   await openFixture(control, PLUGIN_NAME)
   await control.command('waitFor', OPEN, { enabled: true, timeoutMs: DEFAULT_STEP_TIMEOUT_MS })
+  await completeInteractivePluginConfiguration({
+    control,
+    fixture: fixture.interactive,
+    initial: initialInteractive,
+    selectPlugin: name => openFixture(control, name),
+  })
+  await openFixture(control, PLUGIN_NAME)
+  await control.command('clickWhenEnabled', OPEN, { timeoutMs: DEFAULT_STEP_TIMEOUT_MS })
+  await until(
+    () => counter(fixture.evidence(PLUGIN_NAME)),
+    value => value?.count === 4,
+    'An interactive configuration failure blocked a command configuration'
+  )
+  await control.command('waitFor', OPEN, { enabled: true, timeoutMs: DEFAULT_STEP_TIMEOUT_MS })
+  assert.equal(Number(await control.command('getElementCount', ERROR)), 0)
+  assert.equal(await readFile(authMarker, 'utf8'), authorization)
 }

@@ -196,6 +196,22 @@ Wework 会把当前模型类别写入本地运行时请求。Codex 官方模型�
 
 从插件详情或市场列表点击“在对话中试用”时，Wework 会按 Codex 协议写入单条 plugin mention，而不是同时写入 plugin 和 skill 两条 mention。试用内容会进入新对话草稿，相关模板会显示在输入框上方；用户发送后，消息气泡继续把 `plugin://` mention 渲染成 badge，避免把协议字符串作为普通文本展示。
 
+### 内置联网搜索成功链路回归
+
+内置联网搜索的**协议集成 E2E**复用现有 `builtin-web-search` 桌面 checkpoint。完成现有桌面 E2E 的依赖和应用构建准备后，在仓库根目录运行：
+
+```bash
+pnpm --filter wework e2e:desktop --segment builtin-web-search
+```
+
+[场景实现](../../../../wework/e2e/desktop/scenarios/builtin-web-search.scenario.mjs)覆盖配置检查、未配置服务的失败、成功搜索和继续对话四个阶段。[搜索 API fixture](../../../../wework/e2e/desktop/modules/search-api-fixture.mjs)复用现有 `DesktopE2EServer` 的 loopback HTTP 路由，返回符合 SearXNG JSON 协议的测试响应。这个用例模拟搜索 API 和模型服务；Electron、Codex、生产 MCP 工具、HTTP 传输、搜索结果规范化、模型上下文传递及桌面 UI 均执行真实流程。
+
+模型 fixture 在 MCP 调用前确认上下文不含测试响应中的唯一摘要和来源 URL；收到后续模型请求时，读取实际 MCP output，校验查询词、provider、检索时间与预期结果，再从返回的标题、摘要和 URL 生成助手回答。场景等待这些内容和来源链接在助手正文中显示，并检查成功搜索及后续消息继续使用原任务和 Codex thread。
+
+测试沿用既有 checkpoint、HTTP server 和 CI 分片，不新增搜索服务进程、搜索引擎或镜像下载，也不需要外部服务地址或凭据。测试配置写入本次隔离 HOME 的默认配置路径，结束后只清理本次创建的配置。实际通过情况以本次执行和 CI 证据为准。
+
+这条协议集成 E2E 验证桌面到搜索 API 的协议链路；**真实 SearXNG 部署的兼容性、鉴权、可用性和搜索结果质量仍未验证**。
+
 ## Backend 市场与上传
 
 Backend 同时接受 Codex 与 Claude Code 插件包，支持上传、云端市场发布、安装与设备同步，并为每个存储包标准化生成两个运行时的清单。Wegent 云端市场以 Backend 的安装记录为准；本地自定义市场和 OpenAI 官方市场仍以本机 Codex app-server 为准。

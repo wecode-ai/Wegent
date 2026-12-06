@@ -1,6 +1,6 @@
 ---
 name: image-generation
-description: Generate or edit images with configured OpenAI Images, Seedream or custom services when the current task has no native tool for the requested operation, or the user explicitly chooses this plugin or a configured provider. Prefer available native image tools by default.
+description: Generate or edit images when this task has no native tool for the requested operation, or the user explicitly chooses this plugin or a configured provider.
 ---
 
 # Image generation and editing

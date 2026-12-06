@@ -42,6 +42,10 @@ Run from ``backend/`` after the CI services are up:
 from __future__ import annotations
 
 import asyncio
+import base64
+import json
+import os
+import time
 import uuid
 
 import httpx
@@ -63,6 +67,7 @@ from knowledge_remote_index_support import (
     CONVERSION_MARKER_PREFIX,
     EMBEDDING_MODEL_URL,
     KNOWLEDGE_RUNTIME_URL,
+    MINERU_BASE_URL,
     UNREACHABLE_EMBEDDING_URL,
     _assert_local_operations_are_refused,
     _assert_records_reference_document,
@@ -372,6 +377,119 @@ def _run_converted_document_scenario(
             token,
             document_id=document_id,
             knowledge_base_id=knowledge_base_id,
+            resource_name=resource_name,
+        )
+
+
+def _duplicate_unacknowledged_conversion(document_id: int, generation: int) -> dict:
+    """Replay the exact delivery while the original still owns its lock."""
+    from celery.backends.redis import RedisBackend
+    from celery.exceptions import TimeoutError as CeleryTimeout
+
+    from app.core.celery_app import celery_app
+
+    task_name = "knowledge_doc_converter.convert_document"
+    deadline = time.monotonic() + 15
+    with celery_app.connection_for_read() as connection:
+        channel = connection.channel()
+        lock_key = f"wegent:lock:knowledge:convert_document:{document_id}"
+        while time.monotonic() < deadline:
+            row = _load_document_row(document_id)
+            _check(
+                row["index_generation"] == generation
+                and row["index_status"] in {"pending_conversion", "converting"},
+                f"document {document_id} left the expected conversion attempt: {row}",
+            )
+            if row["index_status"] == "converting" and channel.client.exists(lock_key):
+                for _, raw in channel.client.hscan_iter(channel.unacked_key):
+                    message, _, queue = json.loads(raw)
+                    headers = message["headers"]
+                    if headers.get("task") != task_name:
+                        continue
+                    args, kwargs, _ = json.loads(base64.b64decode(message["body"]))
+                    if (kwargs.get("document_id"), kwargs.get("index_generation")) != (
+                        document_id,
+                        generation,
+                    ):
+                        continue
+                    task_id = headers["id"]
+                    celery_app.send_task(
+                        task_name,
+                        args=args,
+                        kwargs=kwargs,
+                        task_id=task_id,
+                        queue=queue,
+                    )
+                    backend = RedisBackend(
+                        app=celery_app, url=os.environ["E2E_CONVERSION_RESULT_BACKEND"]
+                    )
+                    try:
+                        return celery_app.AsyncResult(task_id, backend=backend).get(
+                            timeout=20
+                        )
+                    except CeleryTimeout as exc:
+                        raise AssertionError(
+                            f"duplicate conversion task {task_id} for document "
+                            f"{document_id} generation {generation} did not finish"
+                        ) from exc
+            time.sleep(0.2)
+    raise AssertionError(
+        f"document {document_id} generation {generation} never held a conversion lock "
+        "with an unacknowledged broker delivery"
+    )
+
+
+def _run_duplicate_conversion_delivery_scenario(
+    client: httpx.Client, token: str, owner_user_id: int
+) -> None:
+    """A losing delivery must leave the holder's document state intact."""
+    resource_name = f"e2e-convert-duplicate-{uuid.uuid4().hex[:10]}"
+    marker = f"{CONVERSION_MARKER_PREFIX}-HOLD-{uuid.uuid4().hex[:8]}"
+    _create_retrieval_resources(
+        client, token, resource_name, embedding_url=EMBEDDING_MODEL_URL
+    )
+    kb_id = int(
+        _create_knowledge_base(client, token, resource_name, resource_name)["id"]
+    )
+    attachment_id, _ = _upload_conversion_attachment(client, token, marker)
+    document = _create_document(
+        client, token, kb_id, attachment_id, name="duplicate.pdf", file_extension="pdf"
+    )
+    doc_id = int(document["id"])
+    try:
+        try:
+            before = _load_document_row(doc_id)
+            generation = before["index_generation"]
+            result = _duplicate_unacknowledged_conversion(doc_id, generation)
+            _check(
+                result.get("status") == "skipped"
+                and result.get("reason") == "lock_retry_exhausted",
+                f"duplicate conversion {doc_id} did not exhaust lock retries: {result}",
+            )
+            after = _load_document_row(doc_id)
+            _check(
+                after["index_generation"] == generation
+                and after["index_status"] == "converting"
+                and after["converted_attachment_id"] is None,
+                f"duplicate conversion changed the holder's state: {after}",
+            )
+        finally:
+            release = client.post(f"{MINERU_BASE_URL}/e2e/release/{marker}", timeout=5)
+            _check(release.status_code == 204, f"releasing conversion {doc_id} failed")
+        _wait_for_index_status(
+            client, token, kb_id, doc_id, "success", generation=generation
+        )
+        query = _internal_retrieve(client, kb_id, doc_id, marker, user_id=owner_user_id)
+        _check(query.status_code == 200, f"querying converted document {doc_id} failed")
+        _assert_records_reference_document(
+            query.json().get("records", []), kb_id, doc_id, marker
+        )
+    finally:
+        _delete_scenario_fixtures(
+            client,
+            token,
+            document_id=doc_id,
+            knowledge_base_id=kb_id,
             resource_name=resource_name,
         )
 
@@ -804,6 +922,7 @@ def run() -> None:
         run_contract_scenarios(client, token, owner_user_id)
         _run_plain_document_scenario(client, token, owner_user_id)
         _run_converted_document_scenario(client, token, owner_user_id)
+        _run_duplicate_conversion_delivery_scenario(client, token, owner_user_id)
         _run_conversion_failure_scenario(client, token, owner_user_id)
         run_admin_scenarios(client, token, owner_user_id)
         run_document_delete_scenario(client, token, owner_user_id)

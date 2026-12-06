@@ -8,6 +8,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
+mod connection_subscriptions;
+pub(crate) use connection_subscriptions::task_connection_subscriptions;
 mod task_workspace;
 mod workspaces;
 pub(crate) use workspaces::workspace_response;
@@ -1017,6 +1019,19 @@ pub(crate) fn local_task_json(mut link: RuntimeTaskLink) -> Value {
 fn archived_conversation_item(link: &RuntimeTaskLink, device_id: &str) -> Value {
     let project_key = archived_conversation_project_key(link);
     let project_name = workspace_label(&project_key);
+    let selection = link
+        .runtime_handle
+        .get("modelSelection")
+        .or_else(|| link.runtime_handle.get("model_selection"));
+    let model_name = selection.and_then(|selection| {
+        string_field(selection, "modelName").or_else(|| string_field(selection, "model_name"))
+    });
+    let model_provider = selection.and_then(|selection| {
+        let options = selection.get("options")?;
+        string_field(options, "weworkCloudModelNamespace")
+            .or_else(|| string_field(options, "codexProviderId"))
+            .or_else(|| string_field(options, "runnerModelProvider"))
+    });
     json!({
         "id": link.local_task_id,
         "taskId": link.local_task_id,
@@ -1027,6 +1042,8 @@ fn archived_conversation_item(link: &RuntimeTaskLink, device_id: &str) -> Value 
         "workspacePath": link.workspace_path,
         "workspaceKind": link.workspace_kind(),
         "runtimeHandle": archived_cleanup_runtime_handle(link),
+        "modelName": model_name,
+        "modelProvider": model_provider,
         "deviceId": device_id,
         "deviceName": device_id,
         "source": "local",
@@ -1136,6 +1153,12 @@ pub(crate) fn runtime_handle_list_summary_map(runtime_handle: &Value) -> Map<Str
                 .collect()
         })
         .unwrap_or_default();
+    if let Some(subscriptions) = runtime_handle["connectionEventSubscriptions"].as_array() {
+        summary.insert(
+            "connectionEventSubscriptions".into(),
+            json!(task_connection_subscriptions(subscriptions)),
+        );
+    }
     if let Some(state) = runtime_handle.get("personalPipeline") {
         let count = state["members"]
             .as_array()
@@ -1183,6 +1206,7 @@ fn runtime_handle_list_payload_key(key: &str) -> bool {
         key,
         "message"
             | "cloudTranscript"
+            | "connectionEventSubscriptions"
             | "collaborationMemberRuntimeProfiles"
             | "personalPipeline"
             | "messages"

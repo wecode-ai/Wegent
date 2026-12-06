@@ -20,7 +20,7 @@ import {
 } from './checkpoint-scheduler.mjs'
 import { UPGRADE_DIAGNOSTIC_CHECKPOINTS, rejectFailedReleaseCheckpoint } from './upgrade-suite.mjs'
 import { checkpointScenarioEnv } from './checkpoint-scenario-env.mjs'
-import { rejectRecordedCheckpointFailure } from './checkpoint-result.mjs'
+import { readFailureSummary, rejectRecordedCheckpointFailure } from './checkpoint-result.mjs'
 import { createXvfbDisplayAllocator, prepareXvfbSocketDirectory } from './xvfb-display.mjs'
 import {
   consumeCheckpointProgress,
@@ -240,25 +240,6 @@ function runTaskFlow(args, env, label) {
       }).then(resolvePromise, reject)
     })
   })
-}
-
-async function readFailureSummary(result) {
-  if (result.resultDir) {
-    try {
-      const failure = await readFile(join(result.resultDir, 'failure.txt'), 'utf8')
-      const firstLine = failure.split(/\r?\n/, 1)[0]?.trim()
-      if (firstLine) return firstLine
-    } catch {
-      // Fall back to captured stderr when failure evidence was not written.
-    }
-  }
-  return (
-    result.stderrTail
-      .split(/\r?\n/)
-      .map(line => line.trim())
-      .filter(Boolean)
-      .at(-1) ?? 'No failure details were emitted'
-  )
 }
 
 function annotateCheckpointFailure(checkpoint, failure) {

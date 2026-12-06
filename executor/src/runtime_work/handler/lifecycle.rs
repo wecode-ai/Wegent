@@ -5,7 +5,7 @@
 use super::*;
 use crate::runtime_work::{
     codex_notifications::is_root_codex_turn_event, events::next_runtime_event_sequence,
-    response::local_task_json, util::timestamp_ms_field,
+    util::timestamp_ms_field,
 };
 
 use crate::runtime_work::lifecycle::*;
@@ -255,7 +255,7 @@ impl RuntimeWorkRpcHandler {
         mut data: Value,
     ) {
         if let Some(link) = self.local_task_link(task_id) {
-            data["task"] = local_task_json(link);
+            data["task"] = self.local_task_json_with_permissions(link);
         }
         emit_response_event(
             &self.event_tx,
@@ -537,7 +537,7 @@ impl RuntimeWorkRpcHandler {
             }
             _ => return,
         };
-        data["task"] = local_task_json(snapshot);
+        data["task"] = self.local_task_json_with_permissions(snapshot);
         emit_response_event(
             &self.event_tx,
             &self.device_id,
@@ -611,6 +611,9 @@ impl RuntimeWorkRpcHandler {
         };
         self.release_settled_native_capacity(task_id, &state);
         self.project_runtime_link_status_now(&link);
+        if state.phase == NativeExecutionPhase::Idle {
+            self.wake_message_sequence(task_id);
+        }
         let turn_id = state.latest_turn_id.clone();
         let event_request = self.request_for_codex_event(task_id, request, turn_id.as_deref());
         emit_response_event(
@@ -623,7 +626,7 @@ impl RuntimeWorkRpcHandler {
                 "status": if state.turn_id.is_some() { "started" } else { "settled" },
                 "threadId": link.thread_id,
                 "turnId": turn_id,
-                "task": local_task_json(link),
+                "task": self.local_task_json_with_permissions(link),
             }),
         );
     }

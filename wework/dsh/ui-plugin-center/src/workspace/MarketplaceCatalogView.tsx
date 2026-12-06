@@ -1,6 +1,7 @@
 import { Button } from '@/components/ui/button'
 import { useTranslation } from '@/hooks/useTranslation'
 import type { PluginMarketplaceItem } from '@/types/api'
+import { PLUGIN_SOURCE_PRESENTATION_ORDER } from '@/components/plugins/pluginSourcePresentation'
 import { SegmentedControl } from '@wegent/collaboration/controls/SegmentedControl'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
 import { Boxes, RefreshCw } from 'lucide-react'
@@ -115,11 +116,9 @@ export const MarketplaceCatalogView = memo(function MarketplaceCatalogView({
     () =>
       [
         ['all', t('workbench.plugins_distribution_all', '全部')],
-        ['builtin', marketplaceDistributionLabels.builtin],
-        ['official', marketplaceDistributionLabels.official],
-        ['public', marketplaceDistributionLabels.public],
-        ['workspace', marketplaceDistributionLabels.workspace],
-        ['personal', marketplaceDistributionLabels.personal],
+        ...PLUGIN_SOURCE_PRESENTATION_ORDER.filter(source => source !== 'external').map(
+          source => [source, marketplaceDistributionLabels[source]] as const
+        ),
       ] as const,
     [marketplaceDistributionLabels, t]
   )

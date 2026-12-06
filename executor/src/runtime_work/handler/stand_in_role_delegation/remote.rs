@@ -197,10 +197,7 @@ impl RuntimeWorkRpcHandler {
                     "Role is no longer enabled on this execution device",
                 )
             })?;
-        let mut args = with_prerequisite_results(intent, &verified["dependencyEvidence"]);
-        if intent["roleDelegation"]["routineIssueOperation"].is_string() {
-            args["message"] = json!(required(&verified, "routineIssueData")?);
-        }
+        let args = with_prerequisite_results(intent, &verified["dependencyEvidence"]);
         reserve()?;
         role["userId"] = json!(user);
         role["handlingPolicy"] = json!({"automatic":true,"askBeforeAct":true});
@@ -242,14 +239,11 @@ impl RuntimeWorkRpcHandler {
                 id,
                 &role,
                 delegation,
-                Some(
-                    if primary_task || intent["roleDelegation"]["routineIssueOperation"].is_string()
-                    {
-                        StandInTaskPermissions::default()
-                    } else {
-                        StandInTaskPermissions::from_role(&role)
-                    },
-                ),
+                Some(if primary_task {
+                    StandInTaskPermissions::default()
+                } else {
+                    StandInTaskPermissions::from_role(&role)
+                }),
                 None,
             )
             .await?;
@@ -312,23 +306,11 @@ impl RuntimeWorkRpcHandler {
         {
             return Ok(json!({"verified":false}));
         }
-        let current_issue = if intent["roleDelegation"]["routineIssueOperation"].is_string() {
-            if intent["followupRequestId"].is_string() || intent["dependsOn"].is_array() {
-                return Ok(json!({"verified":false}));
-            }
-            Some(
-                self.validate_routine_issue_target(
-                    &store,
-                    &actor,
-                    &settings,
-                    required(intent, "roleId")?,
-                    user,
-                )
-                .await?,
-            )
-        } else {
-            None
-        };
+        let issue_delegation = supports_issue_role_delegation(&actor.runtime_handle["origin"]);
+        if issue_delegation {
+            self.validate_issue_delegation_context(&store, &actor, &settings, user)
+                .await?;
+        }
         if intent["roleId"] == "@primary" {
             let owner_authorized = if intent["followupRequestId"].is_string() {
                 let admitted = &intent["followupOwnerRequest"];
@@ -362,7 +344,7 @@ impl RuntimeWorkRpcHandler {
             &settings,
             &actor.runtime_handle["executionRequest"]["standInDelegation"]["roleDirectory"],
         );
-        if (intent["roleDelegation"]["routineIssueOperation"].is_string()
+        if (issue_delegation
             || intent["followupRequestId"].is_string()
             || team_scope_id(&actor.runtime_handle["origin"]["conversationScope"]).is_some())
             && !directory.iter().any(|role| {
@@ -386,11 +368,9 @@ impl RuntimeWorkRpcHandler {
             .collect::<Vec<_>>();
         let evidence = &request["dependencyEvidence"];
         let retrying = role_request_is_retry(&request);
-        let mut response = json!({"verified":true,"roleDirectory":routes,"dependencyEvidence":evidence,"retrying":retrying});
-        if let Some(issue) = current_issue {
-            response["routineIssueData"] = json!(routine_issue_data(&issue));
-        }
-        Ok(response)
+        Ok(
+            json!({"verified":true,"roleDirectory":routes,"dependencyEvidence":evidence,"retrying":retrying}),
+        )
     }
 }
 

@@ -35,7 +35,7 @@ pub(super) fn restore_stand_in_gateway_credential(
         origin["type"].as_str(),
         Some("stand_in_identity" | "stand_in_task")
     )
-        || crate::task_runtime::personal_stand_in::supports_routine_issue_delegation(origin);
+        || crate::task_runtime::personal_stand_in::supports_issue_role_delegation(origin);
     if !supported_origin
         || origin["userId"] != owner
         || request.extra.get("user_id") != Some(&json!(owner))

@@ -84,7 +84,7 @@ impl RuntimeWorkRpcHandler {
         let assignments = payload["assignments"]
             .as_array()
             .ok_or_else(|| AppIpcError::new("bad_request", "assignments is required"))?;
-        let items: Vec<Value> = self
+        let mut links: Vec<RuntimeTaskLink> = self
             .local_task_links(true)
             .into_iter()
             .filter(|task| {
@@ -106,8 +106,9 @@ impl RuntimeWorkRpcHandler {
                             && assignment["humanAssignmentId"] == origin["humanAssignmentId"]
                     })
             })
-            .map(local_task_json)
             .collect();
+        self.apply_owner_issue_permissions_to_links(&mut links);
+        let items: Vec<Value> = links.into_iter().map(local_task_json).collect();
         Ok(json!({"items":items}))
     }
 }
@@ -622,6 +623,10 @@ impl RuntimeWorkRpcHandler {
                         participant_ids.contains(&issue.id),
                         Some(IssueIntakeTrigger::Assignment),
                     )
+                    .map(|mut scoped| {
+                        scoped["projectName"] = config["projectName"].clone();
+                        scoped
+                    })
                 })
                 .filter(|config| {
                     self.stand_in_issue_runs_here(config, &issue_value)
@@ -910,6 +915,20 @@ impl RuntimeWorkRpcHandler {
             }) {
                 return Ok(());
             }
+            if config["projectName"]
+                .as_str()
+                .is_some_and(|name| !name.trim().is_empty())
+            {
+                return self.execute_stand_in_task(config, issue, binding).await;
+            }
+            let mut config = config.clone();
+            if let Some(project) = config["projectId"]
+                .as_str()
+                .and_then(|id| store.get_project(id).ok())
+            {
+                config["projectName"] = json!(project.name);
+            }
+            return self.execute_stand_in_task(&config, issue, binding).await;
         }
         self.execute_stand_in_task(config, issue, binding).await
     }
@@ -1140,6 +1159,8 @@ impl RuntimeWorkRpcHandler {
         if matches!(
             payload["origin"]["type"].as_str(),
             Some("connection_work" | "dingtalk_work" | "stand_in_schedule")
+        ) || crate::task_runtime::personal_stand_in::supports_issue_role_delegation(
+            &payload["origin"],
         ) {
             if let Some(user) = config["userId"].as_i64() {
                 let (identity, _) =
@@ -1154,6 +1175,7 @@ impl RuntimeWorkRpcHandler {
         }
         if config["handlingPolicy"]["askBeforeAct"] == true
             && payload["runtime"] != "claude_code"
+            && payload["origin"]["type"] != "issue_dispatch"
             && !super::super::util::private_stand_in_chat(&payload["origin"])
         {
             payload["executionRequest"]["runtime_permission_profile"] = json!(":read-only");

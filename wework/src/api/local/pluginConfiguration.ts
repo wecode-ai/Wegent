@@ -6,7 +6,7 @@ export interface PluginConfigurationTarget {
 }
 
 export interface PluginConfigurationResult {
-  status: 'configured' | 'cancelled' | 'expired'
+  status: 'opened' | 'configured' | 'cancelled' | 'expired'
 }
 
 export async function openPluginConfiguration(

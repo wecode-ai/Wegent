@@ -403,7 +403,8 @@ export function createPaneMessagesCommands(sessionOwner: PaneCommandContext) {
         sendError = error
       },
     })
-    if (result.queued) retainRuntimeQueuedMessage(message, result.queuePosition)
+    if (result.queued && !result.sequenceQueued)
+      retainRuntimeQueuedMessage(message, result.queuePosition)
     if (result.accepted) return true
     if (!isRuntimeTaskBusyError(sendError)) {
       setError(sendError ?? i18n.t('workbench.project_chat_send_failed'))

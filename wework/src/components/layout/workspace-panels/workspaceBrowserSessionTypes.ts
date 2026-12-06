@@ -29,6 +29,7 @@ import type { createBrowserViewport } from './workspaceBrowserViewport'
 import type { BrowserViewportObserver } from './workspaceBrowserViewportObserver'
 import type { createBrowserAnnotations } from './workspaceBrowserAnnotations'
 import type { createBrowserActions } from './workspaceBrowserActions'
+import { readRightWorkspacePanelGeometry } from './rightWorkspacePanelGeometry'
 export const EMBEDDED_BROWSER_STATE_INTERVAL_MS = 1000
 export const EMBEDDED_BROWSER_BOUNDS_DEBOUNCE_MS = 80
 export const EMBEDDED_BROWSER_VISIBLE_HOST_TIMEOUT_MS = 12_000
@@ -169,7 +170,7 @@ export function shouldShowAgentState(state: BrowserAgentState | null) {
   return Boolean(state && ['paused', 'needs_user', 'error'].includes(state.status))
 }
 export function getElementBounds(element: HTMLElement): EmbeddedBrowserBounds | null {
-  const rect = element.getBoundingClientRect()
+  const { bounds: rect } = readRightWorkspacePanelGeometry(element)
   if (rect.width < 1 || rect.height < 1) return null
   return {
     x: rect.left,
