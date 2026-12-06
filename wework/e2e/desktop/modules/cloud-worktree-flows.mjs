@@ -698,13 +698,16 @@ async function verifyQueuedCancel(context) {
   const { max_concurrent_tasks, max_concurrent_stand_in_tasks, max_concurrent_agent_tasks } =
     await cloudEnvironment.runtimeSettings()
   try {
-    await setRuntimeConcurrency(context, independentLimits.maxConcurrentTasks)
-    await cloudEnvironment.updateRuntimeSettings({
+    const updated = await cloudEnvironment.updateRuntimeSettings({
+      max_concurrent_tasks: independentLimits.maxConcurrentTasks,
       max_concurrent_stand_in_tasks: independentLimits.maxConcurrentStandInTasks,
-    })
-    await cloudEnvironment.updateRuntimeSettings({
       max_concurrent_agent_tasks: independentLimits.maxConcurrentAgentTasks,
     })
+    assert.equal(
+      updated.max_concurrent_tasks,
+      independentLimits.maxConcurrentTasks,
+      'The cloud Runtime concurrency setting did not update to the requested limit'
+    )
     await withCloudRuntimeRequest(cloudEnvironment, async request => {
       const settings = await request('runtime.settings.get', {}, CLOUD_DEVICE_ID)
       const capacity = await request('runtime.capacity.get', {}, CLOUD_DEVICE_ID)

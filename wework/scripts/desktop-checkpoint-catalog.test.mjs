@@ -390,8 +390,8 @@ test('database counters exclude the sampler and enforce declared limits', () => 
       processId: 1,
       lost: 0,
       digests: [
-        { digest: 'a', statements: 0, rowsExamined: 0 },
-        { digest: 'a', statements: 2, rowsExamined: 10 },
+        { digest: 'a', statements: 0, rowsExamined: 0, firstTableFullScans: 0 },
+        { digest: 'a', statements: 2, rowsExamined: 10, firstTableFullScans: 1 },
       ],
     },
     redis: parseRedisUsage('run_id:abc\r\n# Commandstats\r\ncmdstat_info:calls=2,usec=0\r\n', 1),
@@ -400,9 +400,9 @@ test('database counters exclude the sampler and enforce declared limits', () => 
     mysql: {
       ...before.mysql,
       digests: [
-        { digest: 'a', statements: 0, rowsExamined: 0 },
-        { digest: 'a', statements: 3, rowsExamined: 14 },
-        { digest: 'b', statements: 2, rowsExamined: 7 },
+        { digest: 'a', statements: 0, rowsExamined: 0, firstTableFullScans: 0 },
+        { digest: 'a', statements: 3, rowsExamined: 14, firstTableFullScans: 2 },
+        { digest: 'b', statements: 2, rowsExamined: 7, firstTableFullScans: 0 },
       ],
     },
     redis: parseRedisUsage(
@@ -413,6 +413,13 @@ test('database counters exclude the sampler and enforce declared limits', () => 
   const actual = measureResourceUsage(before, after)
   assert.equal(actual.mysqlStatements, 3)
   assert.equal(actual.mysqlRowsExamined, 11)
+  assert.deepEqual(
+    actual.digests.map(({ digest, firstTableFullScans }) => [digest, firstTableFullScans]),
+    [
+      ['a', 1],
+      ['b', 0],
+    ]
+  )
   assert.equal(actual.redisCommands, 4)
   assert.deepEqual(actual.commands, { get: 4 })
   const budget = {
