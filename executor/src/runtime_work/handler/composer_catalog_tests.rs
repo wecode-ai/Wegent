@@ -182,7 +182,7 @@ async fn composer_catalog_reads_installed_membership_without_discovering_global_
     assert_eq!(calls[1].0, "plugin/list");
     assert_eq!(
         calls[1].1,
-        json!({"cwds": ["/side-workspace"], "marketplaceKinds": ["local"], "forceRefetch": false})
+        json!({"cwds": ["/side-workspace"], "marketplaceKinds": ["local"], "skipFeatured": true, "forceRefetch": false})
     );
     assert_eq!(snapshot["partial"], false);
     assert!(replies.is_empty());

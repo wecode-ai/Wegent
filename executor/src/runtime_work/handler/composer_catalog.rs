@@ -327,7 +327,7 @@ where
     // plugin/installed also synchronously reads the account's remote plugins.
     let listed = request(
         "plugin/list",
-        json!({"cwds": cwds, "marketplaceKinds": ["local"], "forceRefetch": false}),
+        json!({"cwds": cwds, "marketplaceKinds": ["local"], "skipFeatured": true, "forceRefetch": false}),
     )
     .await?;
     let mut marketplaces = required_array(&listed, "marketplaces")?.clone();
