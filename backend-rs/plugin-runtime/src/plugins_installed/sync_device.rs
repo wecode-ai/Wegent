@@ -48,7 +48,9 @@ use super::plugin_sync_protocol::{
     retry_plugin_receipt, supports_plugin_sync_v2, validate_plugin_ack,
 };
 use super::record_sync_result::{SyncResult, record_device_sync_result_for_installs};
-use super::report::{DESIRED_INSTALLS_QUERY, DEVICE_ROW_QUERY, INSERT_INSTALLATION_QUERY};
+use super::report::{
+    DESIRED_INSTALLS_QUERY, DEVICE_ROW_QUERY, INSERT_INSTALLATION_QUERY, load_installation_scope,
+};
 use super::write_coordination::PluginWriteLease;
 
 /// `PLUGIN_AUTO_UPDATE_FAILURE_LIMIT` (`app/core/constants.py`).
@@ -617,10 +619,9 @@ where
     if normalized_device_id.is_empty() {
         return Ok(0);
     }
-    let mut desired: Vec<DesiredInstalledKind> = session
-        .fetch_all(DESIRED_INSTALLS_QUERY, (user_id,))
-        .await?;
-    desired.retain(|row| installed_ids.is_none_or(|ids| ids.contains(&row.id)));
+    let desired: Vec<DesiredInstalledKind> =
+        load_installation_scope(session, DESIRED_INSTALLS_QUERY, "", user_id, installed_ids)
+            .await?;
     let mut changed = 0usize;
     // The session's identity map is seeded by `reconcile_plugin_device_rows`'s
     // leading read (primary-key ascending), so the flush emits the UPDATE

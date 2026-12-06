@@ -20,7 +20,9 @@ use crate::plugins_marketplace::db::InstalledKindRow;
 use wegent_backend_persistence::mysql_query::MysqlQuery;
 use wegent_plugin_store::PluginDeviceInstallationRow;
 
-use super::report::{DESIRED_INSTALLS_QUERY, DEVICE_ROW_QUERY, INSERT_INSTALLATION_QUERY};
+use super::report::{
+    DESIRED_INSTALLS_QUERY, DEVICE_ROW_QUERY, INSERT_INSTALLATION_QUERY, load_installation_scope,
+};
 
 mod local_completion;
 mod versioned;
@@ -162,10 +164,9 @@ where
         )
         .await;
     }
-    let mut installs: Vec<InstalledKindRow> = session
-        .fetch_all(DESIRED_INSTALLS_QUERY, (user_id,))
-        .await?;
-    installs.retain(|row| installed_ids.is_none_or(|ids| ids.contains(&row.id)));
+    let installs: Vec<InstalledKindRow> =
+        load_installation_scope(session, DESIRED_INSTALLS_QUERY, "", user_id, installed_ids)
+            .await?;
     // Source `current_legacy_plugin_ids` fences a legacy acknowledgement: only
     // installs whose desired payload is byte-identical to the one dispatched
     // may be rewritten. The fence re-loads that payload by the dispatched

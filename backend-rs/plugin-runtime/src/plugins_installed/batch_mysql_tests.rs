@@ -7,6 +7,44 @@ use serde_json::json;
 
 #[tokio::test]
 #[ignore = "requires disposable loopback MySQL; invoked by Rust CI"]
+async fn leased_install_reads_exclude_other_rows_in_one_query() {
+    use super::report::{DESIRED_INSTALLS_QUERY, load_installation_scope};
+    use crate::plugins_marketplace::db::InstalledKindRow;
+
+    with_database(|mysql| async move {
+        seed(&mysql, 20).await;
+        mysql
+            .execute("UPDATE kinds SET user_id=8 WHERE id=2", ())
+            .await
+            .unwrap();
+        mysql
+            .execute("UPDATE kinds SET is_active=false WHERE id=3", ())
+            .await
+            .unwrap();
+        let observed = ObservedMysql::new(mysql);
+        let rows: Vec<InstalledKindRow> = load_installation_scope(
+            &mut &observed,
+            DESIRED_INSTALLS_QUERY,
+            " ORDER BY kinds.id ASC",
+            7,
+            Some(&[19, 3, 4, 2, 900, 4]),
+        )
+        .await
+        .unwrap();
+        assert_eq!(rows.iter().map(|row| row.id).collect::<Vec<_>>(), [4, 19]);
+        assert_eq!(observed.take_reads().len(), 1);
+        let rows: Vec<InstalledKindRow> =
+            load_installation_scope(&mut &observed, DESIRED_INSTALLS_QUERY, "", 7, Some(&[]))
+                .await
+                .unwrap();
+        assert!(rows.is_empty());
+        assert!(observed.take_reads().is_empty());
+    })
+    .await;
+}
+
+#[tokio::test]
+#[ignore = "requires disposable loopback MySQL; invoked by Rust CI"]
 async fn marketplace_missing_device_has_constant_reads() {
     for count in [1, 20, 100] {
         with_database(move |mysql| async move {
