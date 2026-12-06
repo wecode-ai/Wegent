@@ -432,10 +432,7 @@ impl RuntimeWorkRpcHandler {
         }
         if intent["roleId"] == "@primary" {
             let owner_authorized = if intent["followupRequestId"].is_string() {
-                let admitted = &intent["followupOwnerRequest"];
-                self.current_stand_in_owner_request(source)
-                    .is_some_and(|current| admitted_primary_followup(admitted, &current))
-                    && self.stand_in_followup_is_after_last_stop(source, admitted)
+                self.primary_followup_is_authorized(source, &intent["followupOwnerRequest"])
             } else {
                 self.has_current_stand_in_owner_request(&actor)
                     && intent["ownerRequest"]
@@ -518,23 +515,9 @@ impl RuntimeWorkRpcHandler {
     }
 }
 
-fn admitted_primary_followup(admitted: &Value, current: &Value) -> bool {
-    // The relay already matched the durable, uncancelled branch attempt. A new
-    // owner message can advance the generation before that attempt is delivered.
-    admitted["cancelled"] == false
-        && current["cancelled"] == false
-        && admitted["commandId"].is_string()
-        && ["taskId", "userId", "deviceId", "roleId"]
-            .iter()
-            .all(|key| admitted[*key] == current[*key])
-        && match (admitted["revision"].as_u64(), current["revision"].as_u64()) {
-            (Some(before), Some(now)) => before < now || (before == now && admitted == current),
-            _ => false,
-        }
-}
-
 #[cfg(test)]
 mod primary_task_tests {
+    use super::super::continuation::admitted_primary_followup;
     use super::*;
 
     #[test]
@@ -667,6 +650,9 @@ mod primary_task_tests {
             .unwrap();
         let verify = json!({"userId":7,"taskId":id,"intent":admitted["intent"],
             "attempt":admitted["attempt"],"resumeExistingTask":true});
+        let mut local_intent = admitted["intent"].clone();
+        local_intent["sourceRoute"] = Value::Null;
+        local_intent["targetDevice"] = json!(handler.device_id);
         assert_eq!(
             handler.verify_remote_role_task(&verify).await.unwrap()["verified"],
             true
@@ -676,6 +662,9 @@ mod primary_task_tests {
             handler.verify_remote_role_task(&verify).await.unwrap()["verified"],
             true
         );
+        handler
+            .validate_local_primary_followup(&local_intent)
+            .unwrap();
         handler
             .invalidate_stand_in_owner_request(source_id)
             .unwrap();
@@ -692,6 +681,17 @@ mod primary_task_tests {
             handler.verify_remote_role_task(&verify).await.unwrap()["verified"],
             false
         );
+        assert_eq!(
+            handler
+                .validate_local_primary_followup(&local_intent)
+                .unwrap_err()
+                .code,
+            "permission_denied"
+        );
+        local_intent["followupOwnerRequest"] = latest.clone();
+        handler
+            .validate_local_primary_followup(&local_intent)
+            .unwrap();
         // A late cancellation of an older preparation cannot lower the stop boundary.
         handler
             .cancel_stand_in_owner_request(source_id, &owner)

@@ -605,6 +605,7 @@ impl RuntimeWorkRpcHandler {
                 return Ok(());
             }
         }
+        self.validate_local_primary_followup(intent)?;
         let retrying = role_request_is_retry(request);
         self.validate_role_attempt_state(link.as_ref(), intent, user, attempt, retrying)?;
         if role["id"] == "@primary"

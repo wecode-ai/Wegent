@@ -42,7 +42,40 @@ pub(super) fn matches_delegation_command(
                     || supports_issue_role_delegation(origin))))
 }
 
+pub(super) fn admitted_primary_followup(admitted: &Value, current: &Value) -> bool {
+    // A subsequent owner message may advance the generation before delivery.
+    admitted["cancelled"] == false
+        && current["cancelled"] == false
+        && admitted["commandId"].is_string()
+        && ["taskId", "userId", "deviceId", "roleId"]
+            .iter()
+            .all(|key| admitted[*key] == current[*key])
+        && match (admitted["revision"].as_u64(), current["revision"].as_u64()) {
+            (Some(before), Some(now)) => before < now || (before == now && admitted == current),
+            _ => false,
+        }
+}
+
 impl RuntimeWorkRpcHandler {
+    pub(super) fn primary_followup_is_authorized(&self, source: &str, admitted: &Value) -> bool {
+        self.current_stand_in_owner_request(source)
+            .is_some_and(|current| admitted_primary_followup(admitted, &current))
+            && self.stand_in_followup_is_after_last_stop(source, admitted)
+    }
+
+    pub(in crate::runtime_work::handler) fn validate_local_primary_followup(
+        &self,
+        intent: &Value,
+    ) -> Result<(), AppIpcError> {
+        if intent["roleId"] == "@primary" && intent["followupRequestId"].is_string() {
+            let source = intent["sourceTaskId"].as_str().ok_or_else(denied)?;
+            if !self.primary_followup_is_authorized(source, &intent["followupOwnerRequest"]) {
+                return Err(denied());
+            }
+        }
+        Ok(())
+    }
+
     pub(in crate::runtime_work::handler) async fn with_current_delegation_command<T>(
         &self,
         actor: &RuntimeTaskLink,
@@ -264,6 +297,7 @@ impl RuntimeWorkRpcHandler {
             && admitted_intent["dependsOn"].is_null()
         {
             let result = super::super::dispatch::boxed_rpc(|| async {
+                self.validate_local_primary_followup(admitted_intent)?;
                 let settings = store
                     .read_personal_stand_in(user, &self.device_id)
                     .map_err(settings_error)?;
