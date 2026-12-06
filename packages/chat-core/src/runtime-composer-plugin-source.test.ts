@@ -148,6 +148,26 @@ describe('runtime composer plugin source', () => {
     expect(read).toHaveBeenCalledTimes(3)
   })
 
+  it('offers retry for an unavailable installed inventory without hiding known plugins or skills', async () => {
+    const incomplete = decodeRuntimeComposerSnapshot(address, {
+      ...wire,
+      skills: [{ skills: [{ name: 'review', path: '/skills/review/SKILL.md' }] }],
+      partial: true,
+      unavailableSources: ['codex-marketplaces'],
+    })
+    const available = { ...snapshot(), unavailableSources: incomplete.unavailableSources }
+    const read = vi.fn().mockResolvedValueOnce(incomplete).mockResolvedValue(available)
+    const source = createRuntimeComposerPluginSource(read, address, translate, async path => path)
+
+    const failedApps = expect(source.listApps()).rejects.toThrow(
+      'Could not read the installed Codex plugins'
+    )
+    await expect(source.listSkills()).resolves.toEqual(incomplete.skills)
+    await failedApps
+    expect(read).toHaveBeenCalledTimes(1)
+    expect(await source.listApps()).toHaveLength(1)
+  })
+
   it('exposes the installed package for chat authorization without enabling the inaccessible app', () => {
     const value = snapshot()
     value.apps = [{ id: 'pdf', name: 'PDF', isAccessible: false }]

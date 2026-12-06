@@ -1,4 +1,5 @@
 import { normalizeProjectPluginNames } from './composer-plugin-scope'
+import { isComposerAppSelectable } from './composer-plugin-metadata'
 import { buildComposerPluginInventory } from './composer-plugin-inventory'
 import type {
   RuntimeComposerCatalogSnapshot,
@@ -71,19 +72,24 @@ export function createRuntimeComposerPluginSource(
     listApps: () => {
       if (pendingApps) return pendingApps
       const request = load()
-        .then(snapshot =>
-          Promise.all(
-            composerAppsFromRuntimeSnapshot(snapshot, address.deviceId, translate).map(
-              async app => {
-                const [logoUrl, logoUrlDark] = await Promise.all([
-                  app.logoUrl ? resolveAsset(app.logoUrl) : app.logoUrl,
-                  app.logoUrlDark ? resolveAsset(app.logoUrlDark) : app.logoUrlDark,
-                ])
-                return { ...app, logoUrl, logoUrlDark }
-              }
-            )
+        .then(snapshot => {
+          const apps = composerAppsFromRuntimeSnapshot(snapshot, address.deviceId, translate)
+          if (
+            snapshot.unavailableSources?.includes('codex-marketplaces') &&
+            !apps.some(isComposerAppSelectable)
+          ) {
+            throw new Error('Could not read the installed Codex plugins')
+          }
+          return Promise.all(
+            apps.map(async app => {
+              const [logoUrl, logoUrlDark] = await Promise.all([
+                app.logoUrl ? resolveAsset(app.logoUrl) : app.logoUrl,
+                app.logoUrlDark ? resolveAsset(app.logoUrlDark) : app.logoUrlDark,
+              ])
+              return { ...app, logoUrl, logoUrlDark }
+            })
           )
-        )
+        })
         .finally(() => {
           if (pendingApps === request) pendingApps = null
         })
