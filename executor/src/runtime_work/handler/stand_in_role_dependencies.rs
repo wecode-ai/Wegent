@@ -339,6 +339,24 @@ impl RuntimeWorkRpcHandler {
         Ok(())
     }
 
+    pub(super) fn local_role_attempt_is_admitted(
+        &self,
+        link: &RuntimeTaskLink,
+        intent: &Value,
+        user: i64,
+        attempt: u64,
+    ) -> Result<bool, AppIpcError> {
+        let source_device = &link.runtime_handle["origin"]["sourceDeviceId"];
+        if intent["sourceDevice"] != self.device_id
+            || intent["targetDevice"] != self.device_id
+            || (!source_device.is_null() && *source_device != self.device_id)
+        {
+            return Err(denied());
+        }
+        self.validate_local_role_attempt_binding(link, intent, user)?;
+        Ok(self.role_attempt_is_admitted(link, user, attempt))
+    }
+
     // Admission checks ownership and source binding before returning a replay.
     pub(super) fn validate_role_attempt_state(
         &self,
@@ -462,6 +480,34 @@ impl RuntimeWorkRpcHandler {
         if !settings["lifecycle"]["status"].is_null() {
             return Ok(());
         }
+        if intent["sourceRoute"].is_null() {
+            if let Some(link) = self.local_task_link(id) {
+                let outcome =
+                    match self.local_role_attempt_is_admitted(&link, intent, user, attempt) {
+                        Ok(true) => Some(
+                            self.validate_local_role_request_source(
+                                store, &actor, &settings, intent, user,
+                            )
+                            .await,
+                        ),
+                        Ok(false) => None,
+                        Err(error) => Some(Err(error)),
+                    };
+                if let Some(outcome) = outcome {
+                    return self.record_local_role_attempt_outcome(
+                        store,
+                        id,
+                        user,
+                        attempt,
+                        intent,
+                        outcome
+                            .as_ref()
+                            .copied()
+                            .map_err(|error| error.code.as_str()),
+                    );
+                }
+            }
+        }
         if intent["roleDelegation"]["team"] == true
             && !actor_role_directory(&actor, &settings, &Value::Null)
                 .iter()
@@ -538,34 +584,18 @@ impl RuntimeWorkRpcHandler {
         let intent = &request["intent"];
         let user = request["userId"].as_i64().ok_or_else(denied)?;
         let attempt = request["attempt"].as_u64().unwrap_or(0);
-        if crate::task_runtime::personal_stand_in::supports_issue_role_delegation(
-            &actor.runtime_handle["origin"],
-        ) {
-            self.validate_issue_delegation_context(admission.store, actor, settings, user)
-                .await?;
-        }
-        let mut role = enabled_role_attempt_target(settings, &intent["roleId"], &self.device_id)?;
+        self.validate_local_role_request_source(admission.store, actor, settings, intent, user)
+            .await?;
         let link = self.local_task_link(id);
         if let Some(link) = link.as_ref() {
-            self.validate_local_role_attempt_binding(link, intent, user)?;
-            if self.role_attempt_is_admitted(link, user, attempt) {
+            if self.local_role_attempt_is_admitted(link, intent, user, attempt)? {
                 return Ok(());
             }
         }
+        let mut role = enabled_role_attempt_target(settings, &intent["roleId"], &self.device_id)?;
         self.validate_local_primary_followup(intent)?;
         let retrying = role_request_is_retry(request);
         self.validate_role_attempt_state(link.as_ref(), intent, user, attempt, retrying)?;
-        if role["id"] == "@primary"
-            && intent["followupRequestId"].is_null()
-            && !self.role_grant_is_authorized(actor, intent)
-        {
-            return Err(denied());
-        }
-        if super::stand_in_role_delegation::has_bound_role_grant(intent)
-            && !self.role_grant_is_authorized(actor, intent)
-        {
-            return Err(denied());
-        }
         let mut prepared = RoleAttemptInput {
             user,
             attempt: Some(attempt),
@@ -598,6 +628,27 @@ impl RuntimeWorkRpcHandler {
                 "The specialist task was not accepted",
             ))
         }
+    }
+
+    async fn validate_local_role_request_source(
+        &self,
+        store: &LocalTaskStore,
+        actor: &RuntimeTaskLink,
+        settings: &Value,
+        intent: &Value,
+        user: i64,
+    ) -> Result<(), AppIpcError> {
+        if supports_issue_role_delegation(&actor.runtime_handle["origin"]) {
+            self.validate_issue_delegation_context(store, actor, settings, user)
+                .await?;
+        }
+        if ((intent["roleId"] == "@primary" && intent["followupRequestId"].is_null())
+            || super::stand_in_role_delegation::has_bound_role_grant(intent))
+            && !self.role_grant_is_authorized(actor, intent)
+        {
+            return Err(denied());
+        }
+        Ok(())
     }
 
     async fn prerequisite_evidence(
