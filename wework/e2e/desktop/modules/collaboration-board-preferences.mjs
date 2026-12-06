@@ -96,6 +96,7 @@ async function switchAccount(control, restartDesktopApp, token, user) {
     '',
     'Logging out did not clear the previous cloud connection'
   )
+  await control.command('flushRendererStorage', 'body')
   // Bootstrap authenticates this real backend token with /users/me before mounting the workbench.
   await restartDesktopApp({ appEnvironmentOverrides: { WEWORK_E2E_CLOUD_TOKEN: token } })
   await control.command('waitFor', '[data-testid="settings-button"]', {
@@ -153,7 +154,8 @@ export async function verifyBoardPreferenceIsolation(
     await selectProjectForOwner(control, reader, localProject.name, uiTimeoutMs)
     await selectProjectForOwner(control, reader, null, uiTimeoutMs)
 
-    // This stops and starts Electron with the same user data directory, rather than reloading React.
+    // Wait for the host write before the harness terminates the Electron process.
+    await control.command('flushRendererStorage', 'body')
     await restartDesktopApp()
     await assertProjectSelection(control, reader, null, uiTimeoutMs)
     await openProjectBoard(control, scoped, localProject)
