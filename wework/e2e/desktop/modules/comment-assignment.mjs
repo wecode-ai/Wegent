@@ -189,6 +189,7 @@ export async function verifyCommentAssignment(
   const threadChildAction = scoped(
     `[data-testid="issue-comment-create-child-${threadReply.messageId}"]`
   )
+  await control.command('scrollIntoView', threadChildAction)
   await control.command('waitFor', threadChildAction, { visible: true, timeoutMs: uiTimeoutMs })
   await control.command('click', threadChildAction)
   await control.command(
