@@ -208,9 +208,9 @@ export function createDesktopScenario(options, { controlContextOnly = false } = 
     const receipt = journal.operations[replay.operationId]
     assert.equal(replay.status, 'delivered', JSON.stringify(receipt?.error ?? replay))
     assert.equal(replay.errorCode, null)
-    assert.notEqual(replay.operationId, original.operation_id)
+    assert.notEqual(replay.operationId, original.operationId)
     assert.equal(receipt?.delivery_status, 'accepted')
-    assert.equal(receipt.result.commandId, original.operation_id)
+    assert.equal(receipt.result.commandId, original.operationId)
     await control.command('waitFor', '[data-testid="connection-event-status"]', { visible: false })
     const { task: after } = await getTask()
     assert.equal(after.threadId, before.threadId)
