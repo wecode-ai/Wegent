@@ -137,9 +137,15 @@ export async function verifyAcpCollaboration(
   const { task } = await rpc('runtime.tasks.get', { taskId: execution.runtime_task_id })
   assert.equal(task?.runtime, 'acp')
   assert.equal(task.modelSelection?.options?.providerInstanceId, providerId)
-  await control.command('waitFor', scoped('cloud-task-activity-list'), {
-    text: issueReply,
-    timeoutMs,
-  })
+  const replyId = await waitForTestIdByText(
+    control,
+    scoped('cloud-task-activity-list'),
+    'cloud-task-activity-message-',
+    issueReply,
+    timeoutMs
+  )
+  const reply = scoped(replyId)
+  await control.command('scrollIntoView', reply)
+  await control.command('waitFor', reply, { text: issueReply, visible: true, timeoutMs })
   await capture('acp-conversation-09-collaboration-result.png')
 }
