@@ -87,6 +87,7 @@ export function createDesktopScenario({
 }) {
   let backendUrl
   let cloudEnvironment
+  let assignmentPlanDatabaseUrl
   let remoteExecutorRuntimeLogPath
   let authToken
   let deviceKey
@@ -205,6 +206,7 @@ export function createDesktopScenario({
       })
     },
     setCloudEnvironment(cloud) {
+      assignmentPlanDatabaseUrl = cloud.databaseUrl
       remoteExecutorRuntimeLogPath = cloud.remoteExecutorRuntimeLogPath
       actionConfirmation = createCloudActionConfirmation(
         join(cloud.runtimeWorkspaceRoot, 'cloud-stand-in-confirmation')
@@ -219,6 +221,7 @@ export function createDesktopScenario({
       if (process.env.GITHUB_ACTIONS !== 'true' || !project || !user) return
       // The runner finalizes the resource budget before scenario cleanup.
       try {
+        assert.ok(assignmentPlanDatabaseUrl, 'The assignment plan requires the isolated CI database')
         const { stdout } = await run(
           'uv',
           [
@@ -236,7 +239,7 @@ export function createDesktopScenario({
               PYTHONPATH: [join(repoRoot, 'backend'), repoRoot, process.env.PYTHONPATH]
                 .filter(Boolean)
                 .join(delimiter),
-              WEWORK_E2E_DATABASE_URL: cloudEnvironment.databaseUrl,
+              WEWORK_E2E_DATABASE_URL: assignmentPlanDatabaseUrl,
             },
             timeout: 20_000,
           }
