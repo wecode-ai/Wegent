@@ -105,7 +105,7 @@ impl PreparedRoleAttempt<'_> {
             // processing for it, then restore the caller's guard before adjudicating
             // the outcome or updating the durable attempt.
             drop(guard.take());
-            let lookup = async {
+            let lookup = super::dispatch::boxed_rpc(|| async {
                 let actor = required_source_actor(handler, intent, user)?;
                 let grant = if primary {
                     let verified = match connection.as_ref() {
@@ -116,10 +116,11 @@ impl PreparedRoleAttempt<'_> {
                         ),
                         None => None,
                     };
-                    handler
-                        .inherited_task_permissions(&actor, verified.as_ref())
-                        .await
-                        .map(Some)
+                    super::dispatch::boxed_rpc(|| {
+                        handler.inherited_task_permissions(&actor, verified.as_ref())
+                    })
+                    .await
+                    .map(Some)
                 } else {
                     let connection = connection.as_ref().ok_or_else(denied)?;
                     handler
@@ -153,7 +154,7 @@ impl PreparedRoleAttempt<'_> {
                     .revalidate_inherited_issue_grant(&actor, intent)
                     .await?;
                 Ok::<_, AppIpcError>((actor, grant))
-            }
+            })
             .await;
             *guard = Some(processing.lock().await);
             let row = store
@@ -203,8 +204,8 @@ impl PreparedRoleAttempt<'_> {
         } else {
             authority
         };
-        handler
-            .start_delegated_task(
+        super::dispatch::boxed_rpc(|| {
+            handler.start_delegated_task(
                 self.args.as_ref(),
                 id,
                 role,
@@ -212,7 +213,8 @@ impl PreparedRoleAttempt<'_> {
                 authority,
                 owner_request,
             )
-            .await
+        })
+        .await
     }
 }
 
