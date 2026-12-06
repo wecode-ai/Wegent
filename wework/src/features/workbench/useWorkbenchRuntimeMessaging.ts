@@ -641,9 +641,7 @@ export function useWorkbenchRuntimeMessaging({
             })
           }
           if (isLatestRuntimeSendAttempt(sendAttemptsRef.current, sendAttempt)) {
-            lifecycleStore.stopRequested(outboundRequest.address)
-            lifecycleStore.turnSettled(outboundRequest.address, undefined, 'cancelled')
-            lifecycleStore.executorSettled(outboundRequest.address)
+            lifecycleStore.pendingSendCancelled(outboundRequest.address)
           }
           await refreshWorkLists().catch(error => {
             console.warn('[Wework] Cancelled stale send but work list refresh failed', {

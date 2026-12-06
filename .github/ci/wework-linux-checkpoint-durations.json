@@ -27,6 +27,7 @@
   "workers": 4,
   "cloudProvisionalCosts": {
     "async-turn-hooks": "Core observation (40 seconds) plus 40 seconds for Cloud setup.",
+    "claude-runtime-message-sequence": "Use the Cloud Goal lifecycle observation (218 seconds) for the two-turn Claude queue flow until measured independently.",
     "cloud-executor-restart": "Reserve two Core quota recovery observations (248 seconds) for the Cloud restart flows until measured independently.",
     "message-sequence": "Use the Cloud Goal lifecycle observation (218 seconds) until the first independent Cloud message sequence run.",
     "permission-modes": "Conservative Core observation (486 seconds) pending the first complete Cloud run."
@@ -296,6 +297,7 @@
       "automation-lifecycle": 104,
       "browser-multi-tabs": 82,
       "cloud-device-lifecycle": 129,
+      "claude-runtime-message-sequence": 218,
       "cloud-executor-restart": 248,
       "cloud-http-authorization": 225,
       "cloud-model-presets": 81,

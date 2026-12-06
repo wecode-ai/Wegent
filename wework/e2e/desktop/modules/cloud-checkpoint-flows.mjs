@@ -78,11 +78,16 @@ import {
 } from './goal-flows.mjs'
 
 import { verifyPastedZipAttachment } from './path-attachment-flows.mjs'
+import {
+  cloudCancellationTransport,
+  verifyPreDispatchCancellation,
+} from './pre-dispatch-cancellation.mjs'
 
 import {
   verifyAnthropicEmptyResponseRecovery,
   verifyConversationSendAndQueue,
   verifyConversationTurnRecovery,
+  verifyModelProxyRestartRecovery,
 } from './resilience-flows.mjs'
 
 import {
@@ -1281,6 +1286,26 @@ async function verifyCloudCheckpoint({
         verifySubmittedTask,
         queueOptions: { newChatSelector, verifySubmittedTask },
       })
+      setPhase('cloud-early-cancellation')
+      const cancellation = await verifyPreDispatchCancellation({
+        composerSelector,
+        control,
+        transport: cloudCancellationTransport(control, CLOUD_DEVICE_ID),
+      })
+      await writeFile(
+        join(resultDir, 'pre-dispatch-cancellation-evidence.json'),
+        JSON.stringify(
+          {
+            ...cancellation.transportEvidence,
+            unboundTurnId: cancellation.unboundCancellationTurn.id,
+            optimisticPromptVisibleBeforeCancel: cancellation.earlyPromptVisibleBeforeCancel,
+            modelRequestsBeforeStop: cancellation.cancellationRequestCountBeforeStop,
+            modelRequestsAfterRelease: control.scenarioRequests.get('cancellation')?.length ?? 0,
+          },
+          null,
+          2
+        )
+      )
       await verifyConversationTurnRecovery({
         composerSelector,
         control,
@@ -1294,6 +1319,30 @@ async function verifyCloudCheckpoint({
         verifyRetry: verifyRetryFailureRestoration,
         readTask: verifySubmittedTask,
         targetName: 'cloud',
+        async prepareReconnectTask() {
+          setPhase('cloud-model-proxy-restart-recovery')
+          await verifyModelProxyRestartRecovery({
+            composerSelector,
+            control,
+            async openConversation() {
+              await control.command('clickWhenEnabled', newChatSelector)
+              await selectE2EModel(control)
+            },
+            readExecutorProcessId: () => cloudEnvironment.remoteExecutor.pid,
+            async restartExecutor() {
+              await cloudEnvironment.restartCloudExecutor({ shutdown: 'graceful' })
+              const readyCount = control.readyCount
+              await control.command('reloadMainWindow', 'body')
+              await withTimeout(
+                control.awaitReadyAfter(readyCount),
+                WORKBENCH_READY_TIMEOUT_MS,
+                'Wework did not reconnect after the cloud model-proxy restart'
+              )
+            },
+            verifyTask: verifyTaskOwner,
+          })
+          return verifySubmittedTask()
+        },
       })
       setPhase('cloud-anthropic-empty')
       await verifyAnthropicEmptyResponseRecovery({ composerSelector, control, newChatSelector })
@@ -1580,6 +1629,15 @@ async function verifyCloudCheckpoint({
         control,
         restartDesktopApp,
         workspacePath,
+        lateBound: {
+          address,
+          readThreadId: () =>
+            withCloudRuntimeRequest(cloudEnvironment, async request => {
+              const { task } = await request('runtime.tasks.get', { address }, address.deviceId)
+              assert.equal(task?.taskId, address.taskId)
+              return task.threadId
+            }),
+        },
       })
       // Reuse the real Cloud Issue fixture for the shared conversation scenario.
       assert.ok(desktopScenario, 'conversation-state requires its desktop scenario module')

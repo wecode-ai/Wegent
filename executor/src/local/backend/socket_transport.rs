@@ -267,9 +267,7 @@ impl SocketIoTransport {
                             .and_then(Value::as_str)
                             .unwrap_or("-")
                             .to_owned();
-                        let ack_payload = if handler_event == RUNTIME_RPC_EVENT
-                            && value["method"] == "runtime.stand_in.role_task.result_ready"
-                        {
+                        let ack_payload = if handler_event == RUNTIME_RPC_EVENT {
                             INBOUND_SOCKET_BINDING
                                 .scope(binding, async move { handler(value).await })
                                 .await

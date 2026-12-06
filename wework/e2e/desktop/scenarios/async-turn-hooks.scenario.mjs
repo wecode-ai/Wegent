@@ -107,7 +107,6 @@ export function createDesktopScenario({ resultDir, uiTimeoutMs, modelResponseTim
           prepareModel: () =>
             control.command('ensureLocalModelCatalogReady', 'body', { timeoutMs: uiTimeoutMs }),
           userId: 9001,
-          fixtureParent: tmpdir(),
         })
       }
       assert.ok(cloudEnvironment, 'Cloud Hook verification requires a real Executor')
@@ -122,15 +121,14 @@ export function createDesktopScenario({ resultDir, uiTimeoutMs, modelResponseTim
           // Cloud startup writes the native model configuration before device registration.
           prepareModel: async () => {},
           userId: owner.id,
-          fixtureParent: resultDir,
           expectedDeviceId: CLOUD_DEVICE_ID,
         })
       )
     },
   }
 
-  async function verifyHooks({ rpc, prepareModel, userId, fixtureParent, expectedDeviceId }) {
-    root = await mkdtemp(join(fixtureParent, 'wework-async-hooks-'))
+  async function verifyHooks({ rpc, prepareModel, userId, expectedDeviceId }) {
+    root = await mkdtemp(join(tmpdir(), 'wework-async-hooks-'))
     const pluginId = `async-hooks-${randomUUID()}`
     const tasks = []
     let installed = false

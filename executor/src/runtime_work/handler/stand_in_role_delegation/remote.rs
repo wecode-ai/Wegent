@@ -1,7 +1,9 @@
 //! Route specialist attempts between their two owning Executors.
 use super::super::runtime_owner::runtime_user;
 use super::super::stand_in::settings_error;
-use super::super::stand_in_role_dependencies::role_settings_changed;
+use super::super::stand_in_role_dependencies::{
+    enabled_role_attempt_target, role_settings_changed,
+};
 use super::super::stand_in_role_results::matches_role_reply;
 use super::super::stand_in_task_permissions::InitialStandInPermissions;
 use super::super::stand_in_tasks::required;
@@ -275,20 +277,7 @@ impl RuntimeWorkRpcHandler {
         let settings = store
             .personal_stand_in(user, &self.device_id)
             .map_err(settings_error)?;
-        let mut role = stand_in_identities(&settings)
-            .into_iter()
-            .find(|role| {
-                role["id"] == intent["roleId"]
-                    && role["enabled"] == true
-                    && (primary_task || role["executionDeviceId"] == self.device_id)
-            })
-            .filter(|_| settings["lifecycle"]["status"].is_null())
-            .ok_or_else(|| {
-                AppIpcError::new(
-                    "role_unavailable",
-                    "Role is no longer enabled on this execution device",
-                )
-            })?;
+        let mut role = enabled_role_attempt_target(&settings, &intent["roleId"], &self.device_id)?;
         reserve()?;
         role["userId"] = json!(user);
         let mut prepared = RoleAttemptInput {
@@ -363,10 +352,23 @@ impl RuntimeWorkRpcHandler {
         let intent = &payload["intent"];
         validate_remote_intent(intent, id)?;
         let source = intent["sourceTaskId"].as_str().ok_or_else(denied)?;
+        let log_denial = |stage: &str, error: AppIpcError| {
+            log_executor_event(
+                "remote stand-in role verification rejected",
+                &[
+                    ("source_task_id", source.to_owned()),
+                    ("stage", stage.to_owned()),
+                    ("code", error.code.clone()),
+                ],
+            );
+            error
+        };
         let cancelling = payload["cancel"] == true;
         let bound_grant = has_bound_role_grant(intent) && !cancelling;
         let connection = if bound_grant {
-            self.verify_role_grant_connection(&connection, user).await?
+            self.verify_role_grant_connection(&connection, user)
+                .await
+                .map_err(|error| log_denial("grant_connection", error))?
         } else {
             if self.connected_runtime_user(&connection).await? != user {
                 return Err(denied());
@@ -379,12 +381,12 @@ impl RuntimeWorkRpcHandler {
                 owned_role_task(link, user, &self.device_id)
                     && (cancelling || !matches!(link.status.as_str(), "archived" | "cancelled"))
             })
-            .ok_or_else(denied)?;
+            .ok_or_else(|| log_denial("source_task", denied()))?;
         if intent["sourceDevice"] != self.device_id
             || intent["backendUrl"] != connection.backend_url
             || self.backend_connection_snapshot()?.as_ref() != Some(&connection)
         {
-            return Err(denied());
+            return Err(log_denial("source_connection", denied()));
         }
         let store = LocalTaskStore::open(self.task_store_path.as_ref()).map_err(settings_error)?;
         let settings = store
@@ -412,7 +414,8 @@ impl RuntimeWorkRpcHandler {
         let issue_delegation = supports_issue_role_delegation(&actor.runtime_handle["origin"]);
         if issue_delegation {
             self.validate_issue_delegation_context(&store, &actor, &settings, user)
-                .await?;
+                .await
+                .map_err(|error| log_denial("issue_context", error))?;
             if self.backend_connection_snapshot()?.as_ref() != Some(&connection) {
                 return Err(denied());
             }

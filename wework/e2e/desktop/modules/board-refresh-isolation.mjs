@@ -190,6 +190,9 @@ export function createBoardRefreshVerification({ workspacePath, uiTimeoutMs, res
           const owner = myTasks ? 'cloud-todo-workspace' : 'collaboration-root'
           await control.command('waitFor', `${CONTENT} [data-testid="${owner}"]`)
           if (myTasks) {
+            // This fixture starts the remote task outside the desktop composer.
+            // Load the board's runtime inventory before observing metadata-only updates.
+            if (cloud) await control.command('refreshRuntimeWork', 'body')
             await control.command(
               'waitFor',
               `${CONTENT} [data-testid="cloud-todo-column-in_progress"] ${card}`,

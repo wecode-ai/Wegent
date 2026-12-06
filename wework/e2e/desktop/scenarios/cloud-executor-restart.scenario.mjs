@@ -6,6 +6,8 @@ import { createCloudProjectFixture } from '../modules/cloud-checkpoint-flows.mjs
 import { createCloudConfigModelService } from '../modules/cloud-config-model-service.mjs'
 import { verifyCloudInterruptedTaskRecovery } from '../modules/cloud-interrupted-task-recovery.mjs'
 import { withCloudRuntimeRequest } from '../modules/cloud-runtime-request.mjs'
+import { requestExecutor } from '../modules/executor-rpc.mjs'
+import { queueTeamRestart } from '../modules/queue-team-restart.mjs'
 import { queueControlRestart } from '../modules/queued-control-restart.mjs'
 import { CLOUD_DEVICE_ID, fetchJson } from '../modules/shared.mjs'
 
@@ -18,6 +20,7 @@ export function createDesktopScenario({ resultDir, workspacePath }) {
 
   return {
     requiresCloudEnvironment: true,
+    requiresNativeCloudAuthorization: true,
     modelProviderId: 'openai',
     modelId: MODEL,
     prepareRemoteEnvironment({ modelServerUrl, ...options }) {
@@ -51,6 +54,7 @@ export function createDesktopScenario({ resultDir, workspacePath }) {
       'GPT-6.1 Sol'
     )
     let controlEvidence
+    let teamEvidence
     await verifyCloudInterruptedTaskRecovery({
       control,
       model,
@@ -105,19 +109,43 @@ export function createDesktopScenario({ resultDir, workspacePath }) {
             }
           },
         })
-        await fixture.beforeRestart()
         const previousPid = cloud.remoteExecutor.pid
-        await cloud.restartCloudExecutor({ shutdown, beforeSpawn: fixture.afterStop })
-        const restartedPid = cloud.remoteExecutor.pid
-        assert.ok(restartedPid && restartedPid !== previousPid)
-        controlEvidence = {
-          ...(await fixture.verify()),
-          previousPid,
-          restartedPid,
+        const team = await queueTeamRestart({
+          model,
+          cloud,
+          source: {
+            rpc: (method, params) => requestExecutor(control, method, params, RECOVERY_TIMEOUT_MS),
+            modelTarget: 'local',
+          },
+          target: { rpc: request, modelTarget: 'cloud' },
+          userId: owner.id,
+          timeoutMs: RECOVERY_TIMEOUT_MS,
+        })
+        try {
+          await fixture.beforeRestart()
+          await cloud.restartCloudExecutor({
+            shutdown,
+            beforeSpawn() {
+              fixture.afterStop()
+              team.afterStop()
+            },
+          })
+          team.releaseAfterRestart()
+          const restartedPid = cloud.remoteExecutor.pid
+          assert.ok(restartedPid && restartedPid !== previousPid)
+          controlEvidence = { ...(await fixture.verify()), previousPid, restartedPid }
+          teamEvidence = { ...(await team.verify()), previousPid, restartedPid }
+        } finally {
+          await team.restore()
         }
       },
     })
     assert.ok(controlEvidence, 'Cloud Control did not use the graceful Executor restart')
+    assert.ok(teamEvidence, 'Cloud Team did not use the graceful Executor restart')
+    await writeFile(
+      join(resultDir, 'stand-in-team-target-queue-evidence.json'),
+      JSON.stringify(teamEvidence, null, 2)
+    )
     await writeFile(
       join(resultDir, 'queued-control-restart-evidence.json'),
       JSON.stringify({ cloud: controlEvidence }, null, 2)

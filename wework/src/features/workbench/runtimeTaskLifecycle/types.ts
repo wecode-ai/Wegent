@@ -85,6 +85,7 @@ export type RuntimeTaskLifecycleEvent =
   | { type: 'send_accepted' }
   | { type: 'send_queued'; queuePosition?: number | null }
   | { type: 'send_rejected' }
+  | { type: 'pending_send_cancelled' }
   | { type: 'send_blocked_by_active_turn' }
   | { type: 'stop_requested' }
   | { type: 'stop_rejected' }

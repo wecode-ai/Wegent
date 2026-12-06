@@ -266,7 +266,11 @@ export function createDesktopScenario({
         const callId = followup ? 'primary-continue-task' : 'primary-create-task'
         if (requestContainsToolOutput(body, callId)) {
           const result = JSON.parse(readMcpToolOutput(body, callId))
-          assert.equal(result.success, true, 'Task orchestration must actually succeed')
+          assert.equal(
+            followup ? result.success : result.accepted,
+            true,
+            'Task orchestration must actually succeed'
+          )
           if (!followup) createdTaskId = result.taskId
           events = [
             assistantMessage(followup ? '已在原任务追加进度追问。' : '已创建独立处理任务。'),

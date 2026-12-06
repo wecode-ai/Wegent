@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { withCloudRuntimeRequest } from './cloud-runtime-request.mjs'
+import { randomUUID } from 'node:crypto'
 import { readMcpToolOutput } from './mcp-tool-results.mjs'
 import { captureQueuedTeamRestart } from './queued-team-restart.mjs'
 import {
@@ -7,23 +7,31 @@ import {
   mcpToolRequestEvents,
   requestContainsToolOutput,
 } from './response-protocol.mjs'
-import { CLOUD_DEVICE_ID, fetchJson } from './shared.mjs'
+import { fetchJson } from './shared.mjs'
 import { standInRoleFixture } from './stand-in-role-fixture.mjs'
 import { storyUntil } from './stand-in-source-story-evidence.mjs'
 
-const roleId = 'team-restart-local-specialist'
-const teamId = 'team-restart-local'
 const taskPermissions = { permissionMode: 'workspace-write', commandApproval: 'manual' }
 const result = 'The queued Team specialist verified the release after desktop restart.'
 const deliveryMarker = 'A specialist task on another device has finished.'
 
-export async function queueLocalTeamRestart({ model, cloud, local, userId, timeoutMs }) {
-  const source = (method, params) =>
-    withCloudRuntimeRequest(cloud, rpc => rpc(method, params, CLOUD_DEVICE_ID))
-  const localIdentity = await local('runtime.stand_in.device_identity', {})
-  const deviceId = localIdentity.backendDeviceId
+export async function queueTeamRestart({
+  model,
+  cloud,
+  source: { rpc: source, modelTarget: sourceModel },
+  target: { rpc: target, modelTarget: targetModel },
+  userId,
+  timeoutMs,
+}) {
+  const sourceIdentity = await source('runtime.stand_in.device_identity', {})
+  const targetIdentity = await target('runtime.stand_in.device_identity', {})
+  const sourceDeviceId = sourceIdentity.backendDeviceId
+  const deviceId = targetIdentity.backendDeviceId
+  assert.ok(sourceDeviceId)
   assert.ok(deviceId)
-  assert.notEqual(deviceId, CLOUD_DEVICE_ID)
+  assert.notEqual(deviceId, sourceDeviceId)
+  const roleId = `team-restart-${targetModel}-specialist`
+  const teamId = randomUUID()
   const account = (method = 'GET', payload, query = '') =>
     fetchJson(`${cloud.backendUrl}/api/v1/personal-assistant${query}`, {
       method,
@@ -37,7 +45,7 @@ export async function queueLocalTeamRestart({ model, cloud, local, userId, timeo
   const { assistant } = await account()
   const definition = {
     roleId,
-    name: 'Local Team specialist',
+    name: 'Team restart specialist',
     prompt: '',
     executionDeviceId: deviceId,
     taskPermissions,
@@ -62,7 +70,7 @@ export async function queueLocalTeamRestart({ model, cloud, local, userId, timeo
           roleId: '@primary',
           name: 'Team coordinator',
           prompt: '',
-          executionDeviceId: CLOUD_DEVICE_ID,
+          executionDeviceId: sourceDeviceId,
         },
         definition,
       ],
@@ -78,16 +86,16 @@ export async function queueLocalTeamRestart({ model, cloud, local, userId, timeo
     return { runtime: 'codex', provider: selection.provider, model_id: selection.model_id }
   }
 
-  const target = await local('runtime.stand_in.personal.get', { userId })
+  const targetSettings = await target('runtime.stand_in.personal.get', { userId })
   const role = {
-    ...standInRoleFixture(localIdentity.deviceId, roleId),
+    ...standInRoleFixture(targetIdentity.deviceId, roleId),
     name: definition.name,
     enabled: true,
-    model: await defaultModel(local),
+    model: await defaultModel(target),
   }
-  await local('runtime.stand_in.personal.save', {
+  await target('runtime.stand_in.personal.save', {
     userId,
-    settings: { ...target, roles: [...target.roles, role] },
+    settings: { ...targetSettings, roles: [...targetSettings.roles, role] },
   })
   await source('runtime.stand_in.onboarding.complete', {
     userId,
@@ -125,15 +133,16 @@ export async function queueLocalTeamRestart({ model, cloud, local, userId, timeo
     },
   })
 
-  const previous = await local('runtime.settings.get', {})
-  await local('runtime.settings.update', { maxConcurrentStandInTasks: 1 })
-  const blockerBrief = 'WEWORK_TEAM_RESTART_HOLD_LOCAL_SLOT'
+  const previous = await target('runtime.settings.get', {})
+  await target('runtime.settings.update', { maxConcurrentStandInTasks: 1 })
+  const blockerBrief = 'WEWORK_TEAM_RESTART_HOLD_TARGET_SLOT'
   const queuedBrief = 'WEWORK_TEAM_RESTART_QUEUED_CHILD'
-  const blocker = model.plan(blockerBrief, [
-    { hold: true },
-    { hold: true, text: 'Team slot released.' },
-  ])
-  const child = model.plan(queuedBrief, [{ hold: true, text: result }])
+  const blocker = model.plan(
+    blockerBrief,
+    [{ hold: true }, { hold: true, text: 'Team slot released.' }],
+    targetModel
+  )
+  const child = model.plan(queuedBrief, [{ hold: true, text: result }], targetModel)
   const taskIds = new Map()
   let deliveries = 0
   const parentTaskId = `stand-in-team-chat-${userId}-${teamId}-@primary`
@@ -144,7 +153,7 @@ export async function queueLocalTeamRestart({ model, cloud, local, userId, timeo
   const restore = async () => {
     blocker.rounds[0].release()
     releaseAfterRestart()
-    await local('runtime.settings.update', {
+    await target('runtime.settings.update', {
       maxConcurrentStandInTasks: previous.maxConcurrentStandInTasks,
     })
   }
@@ -158,6 +167,7 @@ export async function queueLocalTeamRestart({ model, cloud, local, userId, timeo
         body => {
           if (requestContainsToolOutput(body, callId)) {
             const receipt = JSON.parse(readMcpToolOutput(body, callId))
+            assert.equal(receipt.accepted, true)
             assert.equal(receipt.deviceId, deviceId)
             assert.ok(receipt.taskId)
             taskIds.set(index, receipt.taskId)
@@ -171,7 +181,7 @@ export async function queueLocalTeamRestart({ model, cloud, local, userId, timeo
             searchCallId: `${callId}-search`,
           }).events
         },
-        'cloud'
+        sourceModel
       )
       await source('runtime.stand_in.conversation', {
         userId,
@@ -189,7 +199,7 @@ export async function queueLocalTeamRestart({ model, cloud, local, userId, timeo
           () => blocker.count,
           count => count === 1,
           timeoutMs,
-          'The Team blocker did not occupy the desktop slot'
+          'The Team blocker did not occupy the target slot'
         )
       }
     }
@@ -207,10 +217,10 @@ export async function queueLocalTeamRestart({ model, cloud, local, userId, timeo
         assert.ok(latest.includes(taskIds.get(0)), 'Unexpected Team completion identity')
         return [assistantMessage('The Team blocker has finished.')]
       },
-      'cloud'
+      sourceModel
     )
     const queued = await captureQueuedTeamRestart({
-      targetRpc: local,
+      targetRpc: target,
       deviceId,
       queuedId,
       parentTaskId,

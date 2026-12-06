@@ -818,6 +818,8 @@ export function createDesktopScenario({
       assert.ok(localDeviceId)
       const followupControls = {
         modelResponseTimeoutMs,
+        sourceRpc: rpc,
+        userId,
         async send(value) {
           await control.command('fill', input, { value })
           await control.command('clickWhenEnabled', `${CHAT} ${testId('send-message-button')}`)

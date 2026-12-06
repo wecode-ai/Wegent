@@ -533,7 +533,8 @@ export function createReciprocalDelegation(workerResult, parentResult, root = nu
         timeoutMs
       )
       assert.equal(owner.origin.deviceId, ownerDevice.identity.deviceId)
-      assert.equal(owner.origin.standInId, root?.owner.roleId ?? '@primary')
+      // The default assistant omits roleId; only named conversations persist one.
+      assert.equal(owner.origin.standInId, root?.owner.roleId ?? null)
       assert.equal(owner.origin.type, 'stand_in_identity')
 
       const worker = await completedNativeResult(

@@ -163,7 +163,11 @@ export function createRuntimeWorkApi(client: HttpClient) {
       return client.post('/runtime-work/workspace/search', data)
     },
     rollbackRuntimeTask(data: RuntimeRollbackRequest): Promise<RuntimeSendResponse> {
-      return client.post('/runtime-work/rollback', data)
+      return Promise.resolve({
+        accepted: false,
+        taskId: data.address.taskId,
+        code: 'remote_control_disabled',
+      })
     },
     compactRuntimeTask(data: RuntimeCompactRequest): Promise<RuntimeSendResponse> {
       void data

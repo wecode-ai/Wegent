@@ -1,6 +1,7 @@
 //! Admit a new turn on the exact branch previously dispatched by this actor.
 use super::super::stand_in::settings_error;
 use super::super::stand_in_proposal_continuations::OWNER;
+use super::super::stand_in_role_dependencies::enabled_role_attempt_target;
 use super::super::stand_in_role_results::role_result_receipt;
 use super::*;
 
@@ -254,28 +255,39 @@ impl RuntimeWorkRpcHandler {
             && admitted_intent["sourceRoute"].is_null()
             && admitted_intent["dependsOn"].is_null()
         {
-            let mut prepared = RoleAttemptInput {
-                user,
-                attempt: Some(next),
-                retrying: false,
-                role_directory: &actor.runtime_handle["executionRequest"]["standInDelegation"]
-                    ["roleDirectory"],
-                evidence: &Value::Null,
-            }
-            .prepare(admitted_intent, role);
-            if role["id"] == "@primary" {
-                prepared.delegation["readSources"] = admitted_intent["readSources"].clone();
-            }
-            let result = match self
-                .prepare_delegated_turn(prepared.args.as_ref(), id, role, prepared.delegation)
-                .await
-            {
-                Ok(payload) => {
-                    self.send_prepared_role_attempt(admitted_intent, payload, next)
-                        .await
+            let result = async {
+                let settings = store
+                    .read_personal_stand_in(user, &self.device_id)
+                    .map_err(settings_error)?;
+                let mut target = enabled_role_attempt_target(
+                    &settings,
+                    &admitted_intent["roleId"],
+                    &self.device_id,
+                )?;
+                let mut prepared = RoleAttemptInput {
+                    user,
+                    attempt: Some(next),
+                    retrying: false,
+                    role_directory: &actor.runtime_handle["executionRequest"]["standInDelegation"]
+                        ["roleDirectory"],
+                    evidence: &Value::Null,
                 }
-                Err(error) => Err(error),
-            };
+                .prepare(admitted_intent, &mut target);
+                if target["id"] == "@primary" {
+                    prepared.delegation["readSources"] = admitted_intent["readSources"].clone();
+                }
+                // A committed follow-up resumes the existing task with its saved permissions.
+                self.start_delegated_task(
+                    prepared.args.as_ref(),
+                    id,
+                    &target,
+                    prepared.delegation,
+                    AssistantPermissionAuthority::SourcePolicy,
+                    None,
+                )
+                .await
+            }
+            .await;
             self.record_local_role_attempt_outcome(
                 store,
                 id,

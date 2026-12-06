@@ -6,10 +6,12 @@ import { createCloudConfigModelService } from '../modules/cloud-config-model-ser
 import { queueCloudQuotaGoals } from '../modules/cloud-quota-goal-recovery.mjs'
 import { requestExecutor } from '../modules/executor-rpc.mjs'
 import { verifyRestoredQueuedTask } from '../modules/interrupted-task-recovery.mjs'
-import { queueLocalTeamRestart } from '../modules/local-queued-team-restart.mjs'
+import { withCloudRuntimeRequest } from '../modules/cloud-runtime-request.mjs'
+import { queueTeamRestart } from '../modules/queue-team-restart.mjs'
 import { queueControlRestart } from '../modules/queued-control-restart.mjs'
 import {
   createSingleRootLocalProject,
+  CLOUD_DEVICE_ID,
   DEFAULT_STEP_TIMEOUT_MS,
   fetchJson,
 } from '../modules/shared.mjs'
@@ -84,10 +86,13 @@ export function createDesktopScenario({ workspacePath, resultDir }) {
       await createSingleRootLocalProject(control, workspacePath, 'quota-recovery')
       const rpc = (method, params) =>
         requestExecutor(control, method, params, DEFAULT_STEP_TIMEOUT_MS)
-      teamRestart = await queueLocalTeamRestart({
+      const cloudRpc = (method, params) =>
+        withCloudRuntimeRequest(cloud, request => request(method, params, CLOUD_DEVICE_ID))
+      teamRestart = await queueTeamRestart({
         model,
         cloud,
-        local: rpc,
+        source: { rpc: cloudRpc, modelTarget: 'cloud' },
+        target: { rpc, modelTarget: 'local' },
         userId: owner.id,
         timeoutMs: RECOVERY_TIMEOUT_MS,
       })

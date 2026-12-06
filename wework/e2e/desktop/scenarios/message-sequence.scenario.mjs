@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
+import { writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
 import {
   createCloudProjectFixture,
   openCloudProjectConversation,
@@ -44,7 +46,7 @@ const NEW_LAST_ANSWER = 'The new conversation executed its entire message group.
 const COMPLETE_NEW_GOAL = 'complete-new-conversation-goal'
 const GROUP_TITLE = 'Sequential project check'
 
-export function createDesktopScenario({ workspacePath }) {
+export function createDesktopScenario({ resultDir, workspacePath }) {
   let cloud
   let requestCount = 0
   let goalRequests = 0
@@ -187,6 +189,7 @@ export function createDesktopScenario({ workspacePath }) {
     assert.equal(accepted.accepted, true)
     assert.equal((await append()).accepted, true)
     let deadline
+    let waitingStepIds
     try {
       await control.command('waitFor', '[data-testid="message-assistant"]', {
         text: INTERMEDIATE,
@@ -206,8 +209,9 @@ export function createDesktopScenario({ workspacePath }) {
       ])
       const waiting = await get()
       assert.equal(waiting.started, true)
+      waitingStepIds = waiting.steps.map(step => step.id)
       assert.deepEqual(
-        waiting.steps.map(step => step.id),
+        waitingStepIds,
         batch.steps.slice(1).map(step => step.id)
       )
       assert.equal(lastSentBeforeGoal, false)
@@ -233,13 +237,32 @@ export function createDesktopScenario({ workspacePath }) {
     assert.equal(complete.stopReason, null)
     assert.deepEqual(complete.steps, [])
     assert.equal(lastSentBeforeGoal, false)
-    await verifyNewConversationWithQuickPhrase({
+    const newTaskId = await verifyNewConversationWithQuickPhrase({
       control,
       openConversation,
       previousTask: address.taskId,
       requestQueue,
       assertDevice,
     })
+    await writeFile(
+      join(resultDir, 'message-sequence-evidence.json'),
+      JSON.stringify(
+        {
+          deviceId,
+          taskId: address.taskId,
+          newTaskId,
+          sequenceId: batch.id,
+          submittedStepIds: batch.steps.map(step => step.id),
+          waitingStepIds,
+          remainingStepCount: complete.steps.length,
+          stopReason: complete.stopReason,
+          goalRequests,
+          lastSentBeforeGoal,
+        },
+        null,
+        2
+      )
+    )
   }
 }
 
@@ -293,4 +316,5 @@ async function verifyNewConversationWithQuickPhrase({
   await control.command('waitFor', '[data-testid="sequence-mode-1"][data-value="goal"]', {
     timeoutMs: 6_000,
   })
+  return address.taskId
 }

@@ -215,19 +215,7 @@ impl PreparedRoleAttempt<'_> {
             {
                 return Err(role_settings_changed());
             }
-            if !settings["lifecycle"]["status"].is_null()
-                || !stand_in_identities(&settings).iter().any(|current| {
-                    current["id"] == role["id"]
-                        && current["enabled"] == true
-                        && (current["id"] == "@primary"
-                            || current["executionDeviceId"] == handler.device_id)
-                })
-            {
-                return Err(AppIpcError::new(
-                    "role_unavailable",
-                    "The specialist role is unavailable",
-                ));
-            }
+            enabled_role_attempt_target(&settings, &role["id"], &handler.device_id)?;
             if supports_issue_role_delegation(&current_actor.runtime_handle["origin"]) {
                 handler.validate_issue_delegation_source(&current_actor, &settings, user)?;
             }
@@ -279,6 +267,29 @@ fn required_source_actor(
                 && !matches!(actor.status.as_str(), "archived" | "cancelled")
         })
         .ok_or_else(denied)
+}
+
+pub(super) fn enabled_role_attempt_target(
+    settings: &Value,
+    role_id: &Value,
+    device_id: &str,
+) -> Result<Value, AppIpcError> {
+    settings["lifecycle"]["status"]
+        .is_null()
+        .then(|| {
+            stand_in_identities(settings).into_iter().find(|role| {
+                role["id"] == *role_id
+                    && role["enabled"] == true
+                    && (role["id"] == "@primary" || role["executionDeviceId"] == device_id)
+            })
+        })
+        .flatten()
+        .ok_or_else(|| {
+            AppIpcError::new(
+                "role_unavailable",
+                "The specialist role is unavailable on this execution device",
+            )
+        })
 }
 
 impl RuntimeWorkRpcHandler {
@@ -586,16 +597,7 @@ impl RuntimeWorkRpcHandler {
             self.validate_issue_delegation_context(admission.store, actor, settings, user)
                 .await?;
         }
-        let Some(mut role) = stand_in_identities(settings).into_iter().find(|role| {
-            role["id"] == intent["roleId"]
-                && role["enabled"] == true
-                && (role["id"] == "@primary" || role["executionDeviceId"] == self.device_id)
-        }) else {
-            return Err(AppIpcError::new(
-                "role_unavailable",
-                "The specialist role is unavailable",
-            ));
-        };
+        let mut role = enabled_role_attempt_target(settings, &intent["roleId"], &self.device_id)?;
         let link = self.local_task_link(id);
         if let Some(link) = link.as_ref() {
             self.validate_local_role_attempt_binding(link, intent, user)?;

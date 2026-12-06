@@ -27,13 +27,21 @@ export function standInTaskFollowup({
   const nextWork = 'TASK_FOLLOWUP_' + name + '_WORK_LS'
   const firstDone = 'TASK_FOLLOWUP_' + name + '_PWD_DONE'
   const nextDone = 'TASK_FOLLOWUP_' + name + '_LS_DONE'
+  const paused = 'TASK_FOLLOWUP_' + name + '_PAUSED_REQUEST'
+  const pausedWork = 'TASK_FOLLOWUP_' + name + '_PAUSED_WORK'
   const initialCall = name + '-followup-pwd'
   const nextCall = name + '-followup-ls'
+  const pausedCall = name + '-followup-paused'
   let taskId
   let workingDirectory
   let completed = 0
+  let pausedExecutions = 0
 
   function model(body, latest) {
+    if (latest.includes(pausedWork)) {
+      pausedExecutions++
+      return [assistantMessage('A paused target incorrectly executed the continuation.')]
+    }
     if (taskId && matchDelivery(latest, taskId)) {
       assert.ok(completed === 1 || completed === 2, 'A reported task must have executed')
       if (reportDelivery) return reportDelivery(body)
@@ -63,12 +71,17 @@ export function standInTaskFollowup({
       completed++
       return [assistantMessage(followup ? nextDone : firstDone)]
     }
-    if (!latest.includes(first) && !latest.includes(next)) return null
-    const followup = latest.includes(next)
+    const pausedFollowup = latest.includes(paused)
+    if (!latest.includes(first) && !latest.includes(next) && !pausedFollowup) return null
+    const followup = pausedFollowup || latest.includes(next)
     const toolName = followup ? 'continue_task' : 'create_task'
-    const requestId = followup ? nextCall : initialCall
+    const requestId = pausedFollowup ? pausedCall : followup ? nextCall : initialCall
     if (requestContainsToolOutput(body, requestId)) {
       const receipt = JSON.parse(readMcpToolOutput(body, requestId))
+      if (pausedFollowup) {
+        assert.equal(receipt.taskId, taskId)
+        return [assistantMessage('已提交续接申请。')]
+      }
       assert.equal(receipt.accepted, true, JSON.stringify(receipt))
       assert.equal(receipt.deviceId, deviceId())
       assert.ok(receipt.taskId)
@@ -78,14 +91,14 @@ export function standInTaskFollowup({
       return [assistantMessage('已安排执行。')]
     }
     if (followup) {
-      verifySourceContext?.(body)
+      if (!pausedFollowup) verifySourceContext?.(body)
       assert.ok(taskId)
     }
     return mcpToolRequestEvents(body, {
       toolName,
       directToolName: `mcp__wework_stand_in__${toolName}`,
       argumentsValue: followup
-        ? { requestId, taskId, message: nextWork }
+        ? { requestId, taskId, message: pausedFollowup ? pausedWork : nextWork }
         : {
             requestId,
             title: name + ' shell follow-up',
@@ -99,7 +112,7 @@ export function standInTaskFollowup({
 
   return {
     model,
-    async verify({ send, waitForReply, rpc, modelResponseTimeoutMs }) {
+    async verify({ send, waitForReply, rpc, sourceRpc, userId, modelResponseTimeoutMs }) {
       const read = async () => (await rpc('runtime.tasks.get', { taskId })).task
       async function verifyPersistedReply(task, marker) {
         const turnId = task.runtimeHandle.lastTurnId
@@ -152,6 +165,60 @@ export function standInTaskFollowup({
       assert.equal(resumed.workspacePath, original.workspacePath)
       await verifyPersistedReply(resumed, nextDone)
       assert.equal(completed, 2, 'Exactly one pwd and one ls turn must execute')
+      const source = await sourceRpc('runtime.stand_in.conversation', { userId, resolveOnly: true })
+      const sourceTaskId = source.conversationTaskId
+      const readBranch = async () => {
+        const { items } = await sourceRpc('runtime.stand_in.role_task.branches', {
+          userId,
+          taskId: sourceTaskId,
+        })
+        return items.find(branch => branch.taskId === taskId)
+      }
+      const settled = await waitForValue(
+        readBranch,
+        branch => branch?.status === 'done',
+        'The source did not persist the successful specialist continuation',
+        modelResponseTimeoutMs
+      )
+      const readSettings = () => rpc('runtime.stand_in.personal.get', { userId })
+      const setPrimaryEnabled = (settings, enabled) =>
+        rpc('runtime.stand_in.personal.save', {
+          userId,
+          settings: { ...settings, primary: { ...settings.primary, enabled } },
+        })
+      const settings = await readSettings()
+      assert.equal(
+        settings.primary?.enabled,
+        true,
+        'The target was not enabled for the first rounds'
+      )
+      let rejected
+      try {
+        const saved = await setPrimaryEnabled(settings, false)
+        assert.equal(saved.primary.enabled, false)
+        // Send through the same source conversation even when its own automatic role is paused.
+        const sent = await sourceRpc('runtime.stand_in.conversation', {
+          userId,
+          message: paused,
+          options: { expectedConversationTaskId: sourceTaskId },
+        })
+        assert.equal(sent.taskId, sourceTaskId)
+        rejected = await waitForValue(
+          readBranch,
+          branch => branch?.attempt === settled.attempt + 1 && branch.status === 'failed',
+          'The paused target did not reject the new attempt',
+          modelResponseTimeoutMs
+        )
+        assert.equal(rejected.errorCode, 'role_unavailable')
+        assert.equal(rejected.deviceId, settled.deviceId)
+        const unchanged = await read()
+        assert.equal(unchanged.threadId, resumed.threadId)
+        assert.equal(unchanged.runtimeHandle.lastTurnId, resumed.runtimeHandle.lastTurnId)
+        assert.equal(pausedExecutions, 0, 'The rejected continuation reached the model')
+      } finally {
+        const restored = await setPrimaryEnabled(await readSettings(), settings.primary.enabled)
+        assert.equal(restored.primary.enabled, settings.primary.enabled)
+      }
       return {
         deviceId: deviceId(),
         taskId,
@@ -160,6 +227,11 @@ export function standInTaskFollowup({
         workingDirectory,
         turnIds: [original.runtimeHandle.lastTurnId, resumed.runtimeHandle.lastTurnId],
         executions: completed,
+        pausedContinuation: {
+          attempt: rejected.attempt,
+          errorCode: rejected.errorCode,
+          executions: pausedExecutions,
+        },
         modelType: original.runtimeHandle.modelSelection?.modelType,
       }
     },

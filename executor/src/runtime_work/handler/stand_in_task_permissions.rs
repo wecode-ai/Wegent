@@ -1717,8 +1717,9 @@ mod tests {
             .is_some());
         let mut compiled_issue = turn.request.clone();
         compiled_issue.auth_token = Some("scoped-issue-token".into());
-        let validate_compiled =
-            |request| handler.validate_saved_task_grant_account(&turn.local_task_id, request);
+        let validate_compiled = |request: &ExecutionRequest| {
+            handler.validate_saved_task_grant_account(&turn.local_task_id, request)
+        };
         assert_eq!(
             validate_compiled(&compiled_issue).unwrap_err().code,
             "permission_denied"

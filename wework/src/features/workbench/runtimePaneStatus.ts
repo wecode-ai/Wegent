@@ -73,6 +73,10 @@ export function deriveRuntimePaneStatus({
   const continuable = lifecycle?.continuable ?? false
   const settledResponseAwaitingExecution =
     turnPhase === 'idle' && lifecycle?.turn.outcome != null && lifecycle.goalStatus !== 'active'
+  const taskStatus = lifecycle?.task?.status?.trim().toLowerCase() || null
+  // A pre-dispatch cancellation has no native task status for the attempted turn.
+  const cancelledIdleAdmission =
+    !running && !isBusy && lifecycle?.turn.outcome === 'cancelled' && taskStatus !== 'archived'
 
   return {
     sendPhase,
@@ -84,7 +88,7 @@ export function deriveRuntimePaneStatus({
       known: lifecycle?.execution.known ?? false,
       running,
       continuable,
-      status: lifecycle?.task?.status?.trim().toLowerCase() || null,
+      status: cancelledIdleAdmission ? 'cancelled' : taskStatus,
     },
     isSubmitting,
     isCreatingTask: isCreatingRuntimeTask(lifecycle),

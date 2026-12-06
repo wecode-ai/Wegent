@@ -300,6 +300,11 @@ pub(crate) fn stand_in_mcp_client_config(
         .map(str::to_owned);
     let origin = &request.extra["origin"];
     context.stand_in_scheduled_read = ScheduledRead::from_origin(origin);
+    context.stand_in_delegated_source_read = origin["type"] == "stand_in_task"
+        && origin["standInId"] == "@primary"
+        && request.extra["standInDelegation"]["readSources"]
+            .as_array()
+            .is_some_and(|sources| !sources.is_empty());
     context.stand_in_role_delegation =
         (crate::task_runtime::personal_stand_in::supports_role_delegation(origin)
             && !request
@@ -430,7 +435,9 @@ pub(super) fn tools(context: &SpaceMcpRequestContext) -> Vec<Value> {
         }
         if context.stand_in_role_delegation {
             tools.extend(super::stand_in_tasks::role_delegation_tools());
-            return tools;
+            if !context.stand_in_delegated_source_read {
+                return tools;
+            }
         }
         tools.push(json!({"name":"list_connection_providers","description":"List only host-captured delegated source references and their provider read schemas. This cannot discover ungranted resources or change subscriptions.","inputSchema":{"type":"object","properties":{}},"annotations":{"readOnlyHint":true,"openWorldHint":false}}));
         let mut read = connections::read_tool(false);

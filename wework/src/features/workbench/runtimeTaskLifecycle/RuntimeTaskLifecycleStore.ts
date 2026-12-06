@@ -438,6 +438,10 @@ export class RuntimeTaskLifecycleStore {
     this.dispatch(address, { type: 'send_rejected' })
   }
 
+  pendingSendCancelled(address: RuntimeTaskAddress): void {
+    this.dispatch(address, { type: 'pending_send_cancelled' })
+  }
+
   sendBlockedByActiveTurn(address: RuntimeTaskAddress): void {
     this.dispatch(address, { type: 'send_blocked_by_active_turn' })
   }

@@ -643,7 +643,7 @@ impl RuntimeWorkRpcHandler {
         Ok(payload)
     }
 
-    pub(super) async fn send_prepared_role_attempt(
+    async fn send_prepared_role_attempt(
         &self,
         intent: &Value,
         mut payload: Value,

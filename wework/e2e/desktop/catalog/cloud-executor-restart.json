@@ -13,6 +13,8 @@
     "wework/e2e/desktop/modules/cloud-config-model-service.mjs",
     "wework/e2e/desktop/modules/cloud-interrupted-task-recovery.mjs",
     "wework/e2e/desktop/modules/interrupted-task-recovery.mjs",
+    "wework/e2e/desktop/modules/queue-team-restart.mjs",
+    "wework/e2e/desktop/modules/queued-team-restart.mjs",
     "wework/e2e/desktop/modules/queued-control-restart.mjs"
   ],
   "ci": { "cloud": { "order": 45500, "shard": 6, "position": 6500 } }

@@ -151,6 +151,36 @@ impl CodexAppServerClient {
                     .get(thread_id)
                     .cloned();
                 if config_reload_resume_thread_id(plan, request, loaded.as_ref()).is_some() {
+                    if let CodexThreadStart::Request { params, .. } = &plan.start {
+                        let desired = thread_context_configuration(params);
+                        let previous = loaded.as_ref();
+                        let changed = |key: &str| {
+                            previous.and_then(|config| config.get(key)) != desired.get(key)
+                        };
+                        log_executor_event(
+                            "codex thread admission requires unloading",
+                            &[
+                                ("thread_id", thread_id.to_owned()),
+                                (
+                                    "previous_configuration_known",
+                                    previous.is_some().to_string(),
+                                ),
+                                ("mcp_servers_changed", changed("mcp_servers").to_string()),
+                                (
+                                    "runtime_shell_identity_changed",
+                                    changed("runtimeShellIdentity.sha256").to_string(),
+                                ),
+                                (
+                                    "developer_instructions_changed",
+                                    changed("developerInstructions.sha256").to_string(),
+                                ),
+                                (
+                                    "inference_profile_changed",
+                                    changed("inferenceProfile.sha256").to_string(),
+                                ),
+                            ],
+                        );
+                    }
                     if let Err(error) = self
                         .release_thread_subscription_under_admission(thread_id, true)
                         .await

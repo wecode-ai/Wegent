@@ -31,8 +31,12 @@ import { readInspectorEndpoint } from './inspect-before-start.mjs'
 import { submitBlockedPermanentWorktree } from './cloud-permanent-worktree-flow.mjs'
 import { createCloudProjectFixture, verifyCloudCheckpoint } from './cloud-checkpoint-flows.mjs'
 import { withCloudRuntimeRequest } from './cloud-runtime-request.mjs'
-import { localPermissionModeRuntime, remotePermissionModeRuntime } from './permission-mode-runtime.mjs'
+import {
+  localPermissionModeRuntime,
+  remotePermissionModeRuntime,
+} from './permission-mode-runtime.mjs'
 import { createCloudHistorySearchVerification } from './cloud-history-search.mjs'
+import { verifyLateBoundIssueTools } from './late-bound-issue-flow.mjs'
 import { verifyLocalBoardUnread } from './local-board-unread.mjs'
 import { verifyRiskyCommandApproval } from './risky-command-approval-flow.mjs'
 import { verifyMcpElicitationInFullAccess } from './mcp-elicitation-flow.mjs'
@@ -160,6 +164,11 @@ import {
   verifyRateLimitRecovery,
 } from './resilience-flows.mjs'
 
+import {
+  localCancellationTransport,
+  verifyPreDispatchCancellation,
+} from './pre-dispatch-cancellation.mjs'
+
 import { matrixCaseId } from './response-protocol.mjs'
 import {
   collectWindowsNetworkDiagnostics,
@@ -226,8 +235,6 @@ import {
   LOCAL_MODEL_SWITCH_INITIAL_COMPLETE,
   LOCAL_MODEL_SWITCH_INITIAL_PROMPT,
   LOCAL_VISION_SIDECAR_CASE,
-  LATE_BOUND_PROJECT_SPACE_COMPLETION_TEXT,
-  LATE_BOUND_PROJECT_SPACE_PROMPT,
   MACOS_LAUNCH_SERVICES_REGISTER,
   MEMORY_ONLY,
   MESSAGE_EDIT_ONLY,
@@ -371,17 +378,6 @@ function escapeLogPath(filePath) {
 
 function startupFailurePattern(dataFile) {
   return new RegExp(`\\[startup\\] failure[\\s\\S]{0,4000}?${escapeLogPath(dataFile)}`)
-}
-
-async function waitForLocalExecutorRequestCompletion(control, completedCount, message) {
-  const deadline = Date.now() + DEFAULT_STEP_TIMEOUT_MS
-  let last
-  while (Date.now() < deadline) {
-    last = JSON.parse(await control.command('getLocalExecutorRequestHoldSnapshot', 'body'))
-    if ((last?.completedCount ?? 0) >= completedCount) return last
-    await new Promise(resolvePromise => setTimeout(resolvePromise, 50))
-  }
-  assert.fail(`${message}: ${JSON.stringify(last)}`)
 }
 
 function assertDefaultIssueContextAbsent(request) {
@@ -2620,7 +2616,11 @@ source = ${JSON.stringify(staleBundledMarketplacePath)}`
 
     if (permissionModes) {
       phase = 'permission-modes'
-      await verifyPermissionModeCheckpoint(control, workspacePath, localPermissionModeRuntime(control))
+      await verifyPermissionModeCheckpoint(
+        control,
+        workspacePath,
+        localPermissionModeRuntime(control)
+      )
       console.log(`Wework desktop permission-modes checkpoint passed. Evidence: ${resultDir}`)
       return
     }
@@ -3155,31 +3155,7 @@ source = ${JSON.stringify(staleBundledMarketplacePath)}`
           captureScreenshots: false,
         })
         phase = 'late-bound-project-space-attachment-tools'
-        control.setScenario('late_bound_project_space')
-        const lateBoundRequestCount =
-          control.scenarioRequests.get('late_bound_project_space')?.length ?? 0
-        // Native admission precedes this four-request tool loop. Reuse its
-        // model-request readiness boundary instead of spending the loop budget
-        // on UI submission and native thread initialization.
-        await sendPromptUntilScenarioRequest(
-          control,
-          composerSelector,
-          LATE_BOUND_PROJECT_SPACE_PROMPT,
-          'late_bound_project_space'
-        )
-        await control.awaitScenarioRequestCount(
-          'late_bound_project_space',
-          lateBoundRequestCount + 4
-        )
-        await control.command('waitFor', '[data-testid="message-assistant"]', {
-          text: LATE_BOUND_PROJECT_SPACE_COMPLETION_TEXT,
-          timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
-        })
-        await control.command('click', '[data-testid="work-item-guide-open-summary"]')
-        await control.command('waitFor', '[data-testid="work-item-context-panel"]', {
-          visible: true,
-          timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
-        })
+        await verifyLateBoundIssueTools(control, composerSelector)
         await captureVerificationScreenshot(control, 'task-board-association-context-pill-open.png')
         await writeFile(
           join(resultDir, 'model-requests.json'),
@@ -3800,107 +3776,18 @@ source = ${JSON.stringify(staleBundledMarketplacePath)}`
       })
 
       phase = 'early-cancellation'
-      control.setScenario('cancellation')
-      await control.command('holdLocalExecutorRequests', 'body', {
-        value: JSON.stringify({ method: 'runtime.tasks.send', phase: 'before-dispatch' }),
-      })
-      let cancelledTaskId
-      let cancellationRequestCountBeforeStop
-      let earlyPromptVisibleBeforeCancel = false
-      let unboundCancellationTurn
-      try {
-        await sendPrompt(control, composerSelector, CANCELLATION_PROMPT)
-        const heldSend = JSON.parse(
-          await withTimeout(
-            control.command('awaitLocalExecutorRequestHold', 'body'),
-            DEFAULT_STEP_TIMEOUT_MS,
-            'The cancellation fixture did not reach the pre-dispatch send gate'
-          )
-        )
-        assert.equal(
-          heldSend?.method,
-          'runtime.tasks.send',
-          'The cancellation fixture held an unexpected local executor request'
-        )
-        await control.command('waitFor', '[data-testid="pause-response-button"]', {
-          timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
-        })
-        const cancellationTaskSnapshot = await waitForWorkbenchDebugState(
-          control,
-          snapshot =>
-            Boolean(snapshot.workbench?.currentRuntimeTask?.taskId) &&
-            snapshot.workbench?.activeLifecycle?.turn?.active === true &&
-            snapshot.workbench.activeLifecycle.turn.id === null,
-          'The early cancellation did not run against an unbound turn'
-        )
-        cancelledTaskId = cancellationTaskSnapshot.workbench.currentRuntimeTask.taskId
-        unboundCancellationTurn = cancellationTaskSnapshot.workbench.activeLifecycle.turn
-        assert.equal(
-          cancellationTaskSnapshot.pane?.messageSummary?.activeAssistantMessage,
-          null,
-          'Cancellation was delayed until an assistant turn was already streaming'
-        )
-        cancellationRequestCountBeforeStop =
-          control.scenarioRequests.get('cancellation')?.length ?? 0
-        assert.equal(
-          cancellationRequestCountBeforeStop,
-          0,
-          'The pre-bind cancellation fixture reached the model before stopping'
-        )
-        const cancellationTextBeforeStop = await control.command('getText', 'body')
-        earlyPromptVisibleBeforeCancel = cancellationTextBeforeStop.includes(CANCELLATION_PROMPT)
-        assert.equal(
-          earlyPromptVisibleBeforeCancel,
-          true,
-          'The unbound cancellation fixture did not render its optimistic prompt'
-        )
-        const cancellationExecutorLogOffset = (
-          await readFile(executorLogPath, 'utf8').catch(() => '')
-        ).length
-        await control.command('click', '[data-testid="pause-response-button"]')
-        await waitForLogPattern(
-          executorLogPath,
-          /app IPC request finished .* method=runtime\.tasks\.cancel .* ok=true/,
-          { fromOffset: cancellationExecutorLogOffset }
-        )
-        assert.equal(
-          await control.command('releaseLocalExecutorRequestHold', 'body'),
-          'true',
-          'The held send was not released after the cancellation acknowledgement'
-        )
-        await waitForLocalExecutorRequestCompletion(
-          control,
-          1,
-          'The cancelled pre-dispatch send did not settle'
-        )
-        await waitForWorkbenchDebugState(
-          control,
-          snapshot =>
-            snapshot.workbench?.currentRuntimeTask?.taskId === cancelledTaskId &&
-            snapshot.workbench?.lifecycleCurrentTaskRunning === false &&
-            snapshot.pane?.status?.taskExecution?.status === 'cancelled',
-          'The current cancellation did not settle after releasing the held send'
-        )
-      } finally {
-        await control.command('releaseLocalExecutorRequestHold', 'body').catch(() => undefined)
-      }
-      const cancelledTaskUnreadTestId = `runtime-local-task-unread-dot-${cancelledTaskId}`
-      await waitForSnapshot(
+      const {
+        cancelledTaskId,
+        cancellationRequestCountBeforeStop,
+        earlyPromptVisibleBeforeCancel,
+        unboundCancellationTurn,
+        cancellationText,
+        transportEvidence,
+      } = await verifyPreDispatchCancellation({
+        composerSelector,
         control,
-        snapshot => !snapshot.testIds.includes(cancelledTaskUnreadTestId),
-        'Stopping the task being viewed incorrectly marked it unread'
-      )
-      const cancellationText = await control.command('getText', 'body')
-      assert.equal(
-        cancellationText.includes(CANCELLATION_COMPLETION_TEXT),
-        false,
-        'The cancelled task unexpectedly rendered a completion response'
-      )
-      assert.equal(
-        cancellationText.includes(CANCELLATION_PROMPT),
-        false,
-        'The unbound cancelled prompt remained visible after cancellation'
-      )
+        transport: localCancellationTransport(control, executorLogPath),
+      })
 
       phase = 'running-cancellation'
       control.setScenario('cancellation')
@@ -4044,6 +3931,7 @@ source = ${JSON.stringify(staleBundledMarketplacePath)}`
             cancellationRequestCountAfterRelease,
             cancellationRequestCountBeforeRelease,
             cancellationRequestCountBeforeStop,
+            preDispatchReceipt: transportEvidence,
             cancelledTaskId,
             earlyPromptVisibleBeforeCancel,
             earlyPromptVisibleAfterCancel: cancellationText.includes(CANCELLATION_PROMPT),

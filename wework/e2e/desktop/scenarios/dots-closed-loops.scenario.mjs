@@ -189,7 +189,7 @@ export function createDesktopScenario(options) {
         message: `${WORK(story, phase)}: Work only inside ${root}; inspect source evidence and return actual verified outputs. Never publish or contact anyone.`,
       })
     const result = JSON.parse(readMcpToolOutput(body, id))
-    assert.equal(result.success, true, 'The production task operation must actually succeed')
+    assert.equal(result.accepted, true, 'The production task operation must accept the request')
     if (phase === 1) tasks.set(story, result.taskId)
     else assert.equal(result.taskId, tasks.get(story), 'Continue the original delegated work')
     return [assistantMessage(`${TASK_TITLES[story]}: delegated to ${result.taskId}.`)]

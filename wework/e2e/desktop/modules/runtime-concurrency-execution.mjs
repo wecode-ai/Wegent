@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
-import { modelInterfaceRuntimeConfig } from '../../../electron/src/host/model-interface-runtime.ts'
 import { requestExecutor } from './executor-rpc.mjs'
+import { loadMobileLocalPayloadBuilders } from './mobile-local-payload-builders.mjs'
 import { DEFAULT_MODEL_ID, MODEL_API_KEY } from './shared.mjs'
 import { waitForValue } from './workspace-agent-setup.mjs'
 import { waitForCompletedOwnerTaskThread } from './runtime-task-evidence.mjs'
@@ -96,16 +96,18 @@ export function createConcurrencyExecutionVerification({
         model_provider: model.provider,
         runtime_config: { codex: { use_user_config: true, configured: true } },
       }
-      const followupModel = submittedModelServerUrl
-        ? modelInterfaceRuntimeConfig({
-            id: 'owner-concurrency-replay',
-            modelId: DEFAULT_MODEL_ID,
-            displayName: 'Owner concurrency replay',
-            baseUrl: new URL('/v1', submittedModelServerUrl).href,
-            apiFormat: 'openai-responses',
-            apiKey: MODEL_API_KEY,
-          })
-        : runnerModel
+      let followupModel = runnerModel
+      if (submittedModelServerUrl) {
+        const { modelInterfaceRuntimeConfig } = await loadMobileLocalPayloadBuilders()
+        followupModel = modelInterfaceRuntimeConfig({
+          id: 'owner-concurrency-replay',
+          modelId: DEFAULT_MODEL_ID,
+          displayName: 'Owner concurrency replay',
+          baseUrl: new URL('/v1', submittedModelServerUrl).href,
+          apiFormat: 'openai-responses',
+          apiKey: MODEL_API_KEY,
+        })
+      }
       const personal = await rpc('runtime.stand_in.personal.get', { userId })
       try {
         await rpc('runtime.stand_in.personal.save', {

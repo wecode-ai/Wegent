@@ -269,6 +269,24 @@ export function reduceRuntimeTaskLifecycle(
       }
     }
 
+    case 'pending_send_cancelled': {
+      // The receipt settles the current admission before it has a native turn.
+      if (
+        state.activeTurnId !== null ||
+        state.task?.running === true ||
+        (state.turnPhase !== 'submitting' && state.turnPhase !== 'awaiting')
+      ) {
+        return state
+      }
+      return {
+        ...state,
+        executionPhase: 'idle',
+        turnPhase: 'idle',
+        turnOutcome: 'cancelled',
+        expectedExecutorRunning: false,
+      }
+    }
+
     case 'send_rejected': {
       const executorAlreadyConfirmed =
         state.executionPhase === 'running' || state.turnPhase === 'streaming'

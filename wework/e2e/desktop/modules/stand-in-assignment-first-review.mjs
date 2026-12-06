@@ -709,8 +709,20 @@ export function createStandInAssignmentFirstReview(workspacePath) {
         assert.equal(await readFile(proofFile, 'utf8'), proofContents)
         await assert.rejects(access(allowedPath), { code: 'ENOENT' })
         assert.ok(active.childTaskId, 'The reviewed Issue must delegate to the specialist')
-        const readChild = async () =>
-          (await peer.rpc('runtime.tasks.get', { taskId: active.childTaskId })).task
+        const readChild = async () => {
+          try {
+            return (await peer.rpc('runtime.tasks.get', { taskId: active.childTaskId })).task
+          } catch (error) {
+            // Delegation can return its child ID before the owning Runtime creates the task.
+            if (
+              error?.code === 'ERR_ASSERTION' &&
+              error.message.split('\n', 1)[0] === 'Task not found on the owning Runtime'
+            ) {
+              return null
+            }
+            throw error
+          }
+        }
         const childWithWriteProbe = await until(
           readChild,
           child => {
