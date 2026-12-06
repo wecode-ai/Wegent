@@ -1,4 +1,3 @@
-import { ComposerMessageSequenceQueue } from '@/components/chat/composer/ComposerMessageSequenceQueue'
 import { useDesktopPaneMessageSequence } from './useDesktopPaneMessageSequence'
 import { PersonalPipelineConfirmation } from '@/components/chat/PersonalPipelineConfirmation'
 import {
@@ -686,12 +685,6 @@ export function DesktopWorkbenchConversationView({
                                       onDismiss={suggestion =>
                                         resolveTaskSupervisorSuggestion(suggestion, 'dismissed')
                                       }
-                                    />
-                                  )}
-                                  {messageSequenceTarget?.queue && (
-                                    <ComposerMessageSequenceQueue
-                                      key={paneSession.scopeKey}
-                                      {...messageSequenceTarget.queue}
                                     />
                                   )}
                                   <ScopedDraftChatInput

@@ -32,6 +32,8 @@ export interface ConversationQueuePanelProps {
   onEditQueuedMessage?: (id: string) => void
   canEditQueuedMessage?: (id: string) => boolean
   onReorderQueuedMessages?: (sourceId: string, targetId: string) => void
+  canDragQueuedMessage?: (id: string) => boolean
+  canExpediteQueuedMessage?: (id: string) => boolean
   queuePaused?: boolean
   preserveQueueOrder?: boolean
   resumeQueueLabel?: string
@@ -52,6 +54,8 @@ export function ConversationQueuePanel({
   onEditQueuedMessage,
   canEditQueuedMessage,
   onReorderQueuedMessages,
+  canDragQueuedMessage,
+  canExpediteQueuedMessage,
   queuePaused = false,
   preserveQueueOrder = false,
   resumeQueueLabel,
@@ -64,8 +68,14 @@ export function ConversationQueuePanel({
     [queuedMessages]
   )
   const queuedMessageIds = useMemo(
-    () => visibleQueuedMessages.filter(canReorderQueuedMessage).map(message => message.id),
-    [visibleQueuedMessages]
+    () =>
+      visibleQueuedMessages
+        .filter(
+          message =>
+            canReorderQueuedMessage(message) && canDragQueuedMessage?.(message.id) !== false
+        )
+        .map(message => message.id),
+    [visibleQueuedMessages, canDragQueuedMessage]
   )
   const displayedQueuedMessages = useMemo(
     () =>
@@ -151,20 +161,30 @@ export function ConversationQueuePanel({
                   runtimeQueued={message.runtimeQueued}
                   runtimeQueuePosition={message.runtimeQueuePosition}
                   mode="queue"
-                  onForceStart={onForceStartQueuedMessage}
-                  onGuide={onSendQueuedAsGuidance}
-                  onInterrupt={onInterruptAndSendQueuedMessage}
+                  onForceStart={message.sequenceTransfer ? undefined : onForceStartQueuedMessage}
+                  onGuide={
+                    canExpediteQueuedMessage?.(message.id) === false
+                      ? undefined
+                      : onSendQueuedAsGuidance
+                  }
+                  onInterrupt={
+                    canExpediteQueuedMessage?.(message.id) === false
+                      ? undefined
+                      : onInterruptAndSendQueuedMessage
+                  }
                   onEdit={
-                    canEditQueuedMessage?.(message.id) === false ? undefined : onEditQueuedMessage
+                    message.sequenceTransfer || canEditQueuedMessage?.(message.id) === false
+                      ? undefined
+                      : onEditQueuedMessage
                   }
                   moves={getQueueMoveActions?.(message.id)}
                   canReorder={
-                    canReorderQueuedMessage(message) &&
+                    reorderable.has(message.id) &&
                     queuedMessageIds.length > 1 &&
                     Boolean(onReorderQueuedMessages)
                   }
                   onCancel={
-                    canCancelQueuedMessage?.(message.id) === false
+                    message.sequenceTransfer || canCancelQueuedMessage?.(message.id) === false
                       ? undefined
                       : onCancelQueuedMessage
                   }

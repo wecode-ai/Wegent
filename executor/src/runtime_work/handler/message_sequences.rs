@@ -291,11 +291,25 @@ impl RuntimeWorkRpcHandler {
             .await
             .map_err(queue_error)?
             .map_err(queue_error)?;
+        let head_delivered = snapshot.attempt.as_ref().is_some_and(|attempt| {
+            self.command_journal
+                .lock()
+                .expect("command journal poisoned")
+                .get(&command_journal::key(task, attempt))
+                .is_some_and(|command| {
+                    matches!(
+                        command.state,
+                        CommandState::Started | CommandState::AwaitingUser | CommandState::Settled
+                    )
+                })
+        });
         Ok(json!({
             "taskId":task,
             "revision":snapshot.revision,
             "steps":snapshot.steps,
             "started":snapshot.attempt.is_some(),
+            "headAttempt":snapshot.attempt,
+            "headDelivered":head_delivered,
             "stopReason":snapshot.stop_reason,
         }))
     }
@@ -467,14 +481,30 @@ impl RuntimeWorkRpcHandler {
     }
 
     fn publish_message_sequence_change(&self, task: &str) {
+        self.emit_message_sequence_event(task, json!({}));
+    }
+
+    fn emit_message_sequence_event(&self, task: &str, payload: Value) {
         emit_response_event(
             &self.event_tx,
             &self.device_id,
             "runtime.sequence.updated",
             task,
             &ExecutionRequest::default(),
-            json!({}),
+            payload,
         );
+    }
+
+    pub(super) fn publish_sequence_turn_started(&self, task: &str, attempt: &str) {
+        let pending = self
+            .message_sequence_tasks
+            .lock()
+            .expect("message sequence index poisoned")
+            .get(task)
+            .is_some_and(|entry| entry.pending);
+        if pending {
+            self.emit_message_sequence_event(task, json!({"deliveredAttempt":attempt}));
+        }
     }
 
     fn register_message_sequence(&self, task: &str, pending: bool, has_followups: bool) {

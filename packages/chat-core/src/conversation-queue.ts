@@ -15,6 +15,7 @@ export interface QueuedWorkbenchMessage {
   content: string
   status: QueuedMessageStatus
   runtimeQueued?: boolean
+  sequenceTransfer?: boolean
   runtimeQueuePosition?: number | null
   runtimeTurnIdsBeforeStart?: string[]
   deliveryMode?: 'message' | 'guidance'
