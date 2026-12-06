@@ -494,5 +494,32 @@ describe('DevTools evidence analysis', () => {
       }, 'trace')
     ).toBe('hi')
     expect(calls).toEqual(['IO.read', 'IO.close'])
+    for (const base64Encoded of [false, true]) {
+      for (const maxBytes of [3, 4]) {
+        let reads = 0
+        let closed = false
+        const bounded = readProtocolStream(
+          async method => {
+            if (method === 'IO.close') {
+              closed = true
+              return {}
+            }
+            reads++
+            return {
+              data: base64Encoded ? Buffer.from('é').toString('base64') : 'é',
+              base64Encoded,
+              eof: reads === 2,
+            }
+          },
+          'bounded-trace',
+          { maxBytes }
+        )
+        if (maxBytes === 3)
+          await expect(bounded).rejects.toMatchObject({ code: 'PROTOCOL_STREAM_MAX_BYTES' })
+        else await expect(bounded).resolves.toBe('éé')
+        expect(closed).toBe(true)
+        expect(reads).toBe(2)
+      }
+    }
   })
 })

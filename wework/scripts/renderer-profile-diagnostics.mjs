@@ -56,6 +56,118 @@ const nativeCpuFrameCategories = new Map([
 ])
 const rendererAssetPath = /^\/wework\/app\/assets\/([A-Za-z0-9_.-]+-[A-Za-z0-9_-]{8}\.js)$/
 
+const maximumPhaseEvents = 20_000
+export const rendererTaskEventNames = new Set([
+  'RunTask',
+  'ThreadControllerImpl::RunTask',
+  'ThreadPool_RunTask',
+])
+
+function intervalUnion(intervals) {
+  intervals.sort((left, right) => left[0] - right[0])
+  let total = 0
+  let end = -Infinity
+  for (const [start, nextEnd] of intervals) {
+    total += Math.max(0, nextEnd - Math.max(start, end))
+    end = Math.max(end, nextEnd)
+  }
+  return total
+}
+
+function threadCpuLowerBounds(events, window) {
+  if (!Number.isFinite(window?.start) || !Number.isFinite(window?.end))
+    return { threads: [], omittedThreads: 0 }
+  const threads = new Map()
+  for (const event of events) {
+    if (event.ph !== 'X' || event.ts + event.dur < window.start || event.ts > window.end) continue
+    const key = `${event.pid}:${event.tid}`
+    let thread = threads.get(key)
+    if (!thread) {
+      thread = { pid: event.pid, tid: event.tid, complete: [], boundaryEvents: 0 }
+      threads.set(key, thread)
+    }
+    // CPU cannot be prorated from wall time for an event crossing a window boundary.
+    if (event.ts < window.start || event.ts + event.dur > window.end) thread.boundaryEvents++
+    else thread.complete.push(event)
+  }
+  const summarized = [...threads.values()]
+    .slice(0, 128)
+    .map(({ pid, tid, complete, boundaryEvents }) => {
+      const clocked = complete.filter(
+        event => Number.isFinite(event.tts) && Number.isFinite(event.tdur) && event.tdur >= 0
+      )
+      const intervals = predicate =>
+        clocked.filter(predicate).map(event => [event.tts, event.tts + event.tdur])
+      const all = intervals(() => true)
+      let clockEnd = 0
+      for (const [, end] of all) clockEnd = Math.max(clockEnd, end)
+      const observedCpuUnionUs = intervalUnion(all)
+      return {
+        pid,
+        tid,
+        completeEvents: complete.length,
+        boundaryEvents,
+        missingThreadClocks: complete.length - clocked.length,
+        observedCpuUnionUs,
+        threadClockSpanLowerBoundUs: all.length ? clockEnd - all[0][0] : null,
+        taskCpuUnionUs: intervalUnion(intervals(event => rendererTaskEventNames.has(event.name))),
+        microtaskCpuUnionUs: intervalUnion(intervals(event => event.name === 'RunMicrotasks')),
+        gcCpuUnionUs: intervalUnion(
+          intervals(event => /^(?:MajorGC|MinorGC|V8\.GC)/.test(event.name))
+        ),
+      }
+    })
+  return { threads: summarized, omittedThreads: Math.max(0, threads.size - summarized.length) }
+}
+
+/** Summarize sanitized phase events only after measurement, without summing nested CPU slices. */
+export function summarizeRendererPhaseTrace(formatted, phase) {
+  const events = formatted.traceEvents
+  const marks = events.filter(event => /^wework-profile:turn-(?:started|settled)$/.test(event.name))
+  const turnTasks = marks.slice(-8).map(mark => {
+    let task
+    for (const event of events) {
+      if (
+        rendererTaskEventNames.has(event.name) &&
+        event.ph === 'X' &&
+        event.pid === mark.pid &&
+        event.tid === mark.tid &&
+        event.ts <= mark.ts &&
+        event.ts + event.dur >= mark.ts &&
+        (!task || event.dur > task.dur)
+      )
+        task = event
+    }
+    return {
+      status: mark.name.endsWith('settled') ? 'settled' : 'started',
+      atUs: mark.ts,
+      task: task ?? null,
+      ...(task && {
+        threadCpu: threadCpuLowerBounds(events, { start: task.ts, end: task.ts + task.dur }),
+      }),
+    }
+  })
+  const window = phase === 'idle' ? formatted.idleWindowUs : formatted.singleTaskWindowUs
+  const metadata = events.filter(event => event.ph !== 'X')
+  const slices = events.filter(event => event.ph === 'X')
+  const retained = slices.slice(-maximumPhaseEvents)
+  return {
+    ...formatted,
+    traceEvents: [...metadata.slice(-128), ...retained],
+    retention: {
+      maximumSlices: maximumPhaseEvents,
+      discardedSlices: slices.length - retained.length,
+      discardedMetadata: Math.max(0, metadata.length - 128),
+      policy:
+        'Latest slices retain terminal work; window and turn summaries use all sanitized events.',
+    },
+    threadCpu: threadCpuLowerBounds(events, window),
+    turnTasks,
+    cpuAccounting:
+      'Per-thread CPU intervals are unioned within the reported marker window, which differs from process CPU sample boundaries. Clock spans and unions are lower bounds, not exclusive categories; missing clocks and boundary events are excluded.',
+  }
+}
+
 export async function readRendererCpuDiagnostics(command) {
   const system = { availableParallelism: availableParallelism(), loadAverage: loadavg() }
   try {

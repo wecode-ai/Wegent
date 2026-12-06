@@ -43,12 +43,13 @@ import {
   readRendererCpuDiagnostics,
   sanitizeRendererCpuProfile,
   rendererCpuFrame,
+  rendererTaskEventNames,
   sampleNativeProcess,
 } from './renderer-profile-diagnostics.mjs'
 
 import { measureBoundRefresh, seedIssueHistory } from './profile-renderer-bound-refresh.mjs'
 import { concurrentPercent, cpuPercent, cpuSnapshot } from './profile-renderer-cpu.mjs'
-import { createRendererIdleGcTrace } from './renderer-idle-gc-trace.mjs'
+import { createRendererPhaseTrace } from './renderer-idle-gc-trace.mjs'
 import { createRendererAllocationSampling } from './renderer-allocation-sampling.mjs'
 import {
   executorHistoryHandle,
@@ -106,7 +107,8 @@ const limits = {
 }
 
 const rendererTimingEvents = new Set([
-  'RunTask',
+  ...rendererTaskEventNames,
+  'RunMicrotasks',
   'ProcessTask',
   'FunctionCall',
   'EvaluateScript',
@@ -181,8 +183,29 @@ export function formatRendererThreadTiming(trace, rendererPids, profile, rendere
   const end = markers.findLast(({ name }) => name === 'wework-profile:single-task-end')?.ts
   const turnStart = markers.find(({ name }) => name === 'wework-profile:turn-started')?.ts
   const turnEnd = markers.findLast(({ name }) => name === 'wework-profile:turn-settled')?.ts
-  const evidenceStart = turnStart === undefined ? start : Math.min(turnStart, start ?? turnStart)
-  const evidenceEnd = turnEnd === undefined ? end : Math.max(turnEnd, end ?? turnEnd)
+  let evidenceStart = turnStart === undefined ? start : Math.min(turnStart, start ?? turnStart)
+  let evidenceEnd = turnEnd === undefined ? end : Math.max(turnEnd, end ?? turnEnd)
+  const turnMarks = markers.filter(({ name }) => /^wework-profile:turn-/.test(name)).slice(-8)
+  // A terminal mark is inside the delivery callback, before the measured microtask tail.
+  // Retain its complete browser task rather than ending diagnostic evidence at the mark.
+  for (const event of rendererEvents) {
+    if (
+      rendererTaskEventNames.has(event.name) &&
+      event.ph === 'X' &&
+      Number.isFinite(event.ts) &&
+      Number.isFinite(event.dur) &&
+      turnMarks.some(
+        mark =>
+          mark.pid === event.pid &&
+          mark.tid === event.tid &&
+          event.ts <= mark.ts &&
+          event.ts + event.dur >= mark.ts
+      )
+    ) {
+      evidenceStart = Math.min(evidenceStart ?? event.ts, event.ts)
+      evidenceEnd = Math.max(evidenceEnd ?? event.ts, event.ts + event.dur)
+    }
+  }
   const concurrentWindow = phase => ({
     start: markers.find(({ name }) => name === `wework-profile:${phase}-start`)?.ts ?? null,
     end: markers.findLast(({ name }) => name === `wework-profile:${phase}-end`)?.ts ?? null,
@@ -273,9 +296,7 @@ export function formatRendererThreadTiming(trace, rendererPids, profile, rendere
       return []
     // Keep only packaged renderer bundle coordinates so hot callbacks can be located.
     const location = name === 'FunctionCall' ? args?.data : null
-    const bundle = location?.url?.match(
-      /^https?:\/\/(?:127\.0\.0\.1|localhost)(?::\d+)?\/(?:wework\/app\/)?assets\/([\w.-]+\.js)$/
-    )
+    const bundle = location ? rendererCpuFrame(location, rendererOrigin).asset : undefined
     return [
       {
         name,
@@ -287,7 +308,7 @@ export function formatRendererThreadTiming(trace, rendererPids, profile, rendere
         ...(bundle &&
           Number.isSafeInteger(location.lineNumber) &&
           Number.isSafeInteger(location.columnNumber) && {
-            bundle: bundle[1],
+            bundle,
             line: location.lineNumber,
             column: location.columnNumber,
           }),
@@ -1240,12 +1261,25 @@ export function createDesktopScenario({
         ? () => readRendererCpuDiagnostics(command)
         : undefined
       const idleGcTrace = enforceBudgets
-        ? createRendererIdleGcTrace({
+        ? createRendererPhaseTrace({
             client,
             command,
             target,
             pids,
             formatTrace: formatRendererThreadTiming,
+            phase: 'idle',
+            rendererOrigin,
+          })
+        : undefined
+      const singleTaskTrace = enforceBudgets
+        ? createRendererPhaseTrace({
+            client,
+            command,
+            target,
+            pids,
+            formatTrace: formatRendererThreadTiming,
+            phase: 'single-task',
+            rendererOrigin,
           })
         : undefined
       const allocationSampling =
@@ -1393,7 +1427,9 @@ export function createDesktopScenario({
             'The renderer did not report its navigation clock'
           )
           readSingleTaskRendererMetrics = readRendererMetrics
+          markSingleTask = mark
         }
+        await singleTaskTrace?.start()
 
         const controller = new AbortController()
         const collect = async () => {
@@ -1461,6 +1497,8 @@ export function createDesktopScenario({
           `window.__weworkProfileTurnUpdates.stop(${JSON.stringify(taskId)})`
         )
         probingTurnUpdates = false
+        await singleTaskTrace?.stop()
+        await singleTaskTrace?.cleanup()
         assert.ok(
           turnUpdates.some(update => update.status === 'started'),
           'The profiled task did not receive a started runtime.turn.updated snapshot'
@@ -1575,6 +1613,7 @@ export function createDesktopScenario({
           singleTaskWindow: {
             start: { ...start, ...singleTaskStartMetrics },
             end: { ...end, ...endMetrics },
+            trace: singleTaskTrace?.result,
           },
           concurrentCpuPercent,
           executorConcurrentCpuPercent,
@@ -1625,6 +1664,8 @@ export function createDesktopScenario({
         try {
           await idleGcTrace?.stop()
           await idleGcTrace?.cleanup()
+          await singleTaskTrace?.stop()
+          await singleTaskTrace?.cleanup()
           await allocationSampling?.cleanup()
           if (performanceMetricsEnabled) {
             try {

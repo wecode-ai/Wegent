@@ -12,11 +12,12 @@ import {
   readTurnDeliveryTimings,
 } from './profile-renderer.mjs'
 import { concurrentPercent, parseCpuCounters, peakTenSecondCpu } from './profile-renderer-cpu.mjs'
-import { createRendererIdleGcTrace } from './renderer-idle-gc-trace.mjs'
+import { createRendererPhaseTrace } from './renderer-idle-gc-trace.mjs'
 import { sanitizeRendererAllocations } from './renderer-allocation-sampling.mjs'
 import {
   archiveRendererAssets,
   readRendererCatalogActivity,
+  summarizeRendererPhaseTrace,
 } from './renderer-profile-diagnostics.mjs'
 
 test('exports bounded allocation callsites and sizes without source URLs or object values', () => {
@@ -84,15 +85,31 @@ test('requires a real native foreground window even when the renderer reports fo
   ).toBe(true)
 })
 
-test.each(['start', 'finish', 'finish-response', 'export'])(
-  'isolates a GC trace %s failure and releases the native recording before the next phase',
-  async failure => {
+test.each(
+  ['idle', 'single-task'].flatMap(phase =>
+    ['start', 'finish', 'finish-response', 'export', 'events', 'byte-limit'].map(failure => [
+      phase,
+      failure,
+    ])
+  )
+)(
+  'isolates a %s trace %s failure and releases the native recording before the next phase',
+  async (phase, failure) => {
     let recording = false
     let failed = false
+    let closed = 0
     const events = []
     const openStreams = new Set()
     const command = async (method, params) => {
       if (method === 'Tracing.start') {
+        const categories = params.traceConfig.includedCategories
+        expect(categories.includes('v8.execute')).toBe(phase === 'single-task')
+        expect(categories.includes('disabled-by-default-devtools.timeline')).toBe(
+          phase === 'single-task'
+        )
+        expect(categories.some(category => category.includes('stack'))).toBe(false)
+        expect(params.traceConfig.recordMode).toBe('recordContinuously')
+        expect(params.traceConfig.traceBufferSizeInKb).toBe(8192)
         if (recording) throw new Error('A native recording is still active')
         recording = true
         if (!failed && failure === 'start') {
@@ -114,23 +131,35 @@ test.each(['start', 'finish', 'finish-response', 'export'])(
           throw new Error('The recording ended but its response was lost')
         }
       } else if (method === 'IO.read') {
+        if (!failed && failure === 'byte-limit') {
+          failed = true
+          return { data: 'x'.repeat(32 * 1024 * 1024 + 1), eof: true }
+        }
         return { data: JSON.stringify({ traceEvents: [] }), eof: true }
       } else if (method === 'IO.close') {
         expect(openStreams.delete(params.handle)).toBe(true)
-      }
+        closed++
+      } else throw new Error(`Phase tracing must not enable a profiler: ${method}`)
       return {}
     }
-    const traces = createRendererIdleGcTrace({
-      client: async ({ after }) => ({
-        events: events.slice(after),
-        lost: 0,
-        next: events.length,
-        latest: events.length,
-        attached: true,
-      }),
+    const traces = createRendererPhaseTrace({
+      client: async ({ after }) => {
+        if (!failed && failure === 'events' && !recording && openStreams.size) {
+          failed = true
+          throw new Error('The completion events could not be read')
+        }
+        return {
+          events: events.slice(after),
+          lost: 0,
+          next: events.length,
+          latest: events.length,
+          attached: true,
+        }
+      },
       command,
       target: 'renderer',
       pids: [10],
+      phase,
       formatTrace: trace => {
         if (!failed && failure === 'export') {
           failed = true
@@ -143,107 +172,184 @@ test.each(['start', 'finish', 'finish-response', 'export'])(
     await traces.stop()
     expect(traces.result).toEqual({
       unavailable: true,
-      stage: failure.startsWith('finish') ? 'finish' : failure,
+      stage: failure.startsWith('finish') ? 'finish' : failure === 'start' ? 'start' : 'export',
+      ...(failure === 'byte-limit' && { reason: 'trace-byte-limit' }),
     })
+    if (failure === 'events') expect(openStreams.size).toBe(1)
     await traces.cleanup()
     expect(recording).toBe(false)
     expect(openStreams.size).toBe(0)
+    expect(closed).toBe(1)
     await traces.start()
     expect(recording).toBe(true)
     await traces.stop()
     expect(recording).toBe(false)
     expect(openStreams.size).toBe(0)
+    expect(closed).toBe(2)
     expect(traces.result.unavailable).toBeUndefined()
   }
 )
 
-test('exports only allowlisted renderer trace timing and preserves missing thread duration', () => {
-  const primary = { pid: 10, tid: 2 }
-  const worker = { pid: 10, tid: 3 }
-  const args = { request: { headers: { authorization: 'private' } } }
-  const trace = {
-    metadata: { args },
-    traceEvents: [
-      { ...primary, ph: 'M', name: 'thread_name', args: { ...args, name: 'CrRendererMain' } },
-      { ...worker, ph: 'M', name: 'thread_name', args: { name: 'V8Worker' } },
-      { ...primary, tid: 4, ph: 'M', name: 'thread_name', args: { name: 'private' } },
-      { ...primary, ph: 'I', name: 'wework-profile:idle-start', ts: 1, args },
-      { ...primary, ph: 'X', name: 'RunTask', ts: 2, dur: 2, tdur: 1, args },
-      { ...worker, ph: 'X', name: 'V8.GC_MC_BACKGROUND_MARKING', ts: 2, dur: 2, tdur: 1, args },
-      { ...worker, pid: 11, ph: 'X', name: 'V8.GC_MC_BACKGROUND_MARKING', ts: 2, dur: 2 },
-      { ...primary, ph: 'I', name: 'wework-profile:idle-end', ts: 4, args },
-      { ...primary, ph: 'X', name: 'RunTask', ts: 5, dur: 3, tdur: 2 },
-      { ...primary, ph: 'I', name: 'wework-profile:turn-started', ts: 10, args },
-      { ...primary, ph: 'I', name: 'wework-profile:single-task-start', ts: 15 },
-      { ...primary, ph: 'X', name: 'RunTask', ts: 15, dur: 8, tdur: 6, tts: 2, args },
-      {
-        ...primary,
-        ph: 'X',
-        name: 'FunctionCall',
-        ts: 16,
-        dur: 2,
-        args: {
-          data: {
-            url: 'http://127.0.0.1:5000/wework/app/assets/main-abcdef.js',
-            lineNumber: 1,
-            columnNumber: 178,
-            ...args,
+test('unions same-thread CPU slices and retains terminal work when a phase trace is capped', () => {
+  const thread = { pid: 10, tid: 2, ph: 'X' }
+  const event = (name, ts, dur, tts, tdur) => ({ ...thread, name, ts, dur, tts, tdur })
+  const traceEvents = [
+    { ...thread, ph: 'I', name: 'wework-profile:turn-started', ts: 2 },
+    event('ThreadControllerImpl::RunTask', 1, 2, 100, 1),
+    event('RunTask', 1, 8, 100, 5),
+    event('RunMicrotasks', 3, 5, 102, 3),
+    event('MinorGC', 4, 1, 103, 1),
+    event('FunctionCall', 4, 2, undefined, undefined),
+    { ...event('ThreadPool_RunTask', 3, 2, 200, 2), tid: 3 },
+    ...Array.from({ length: 20_001 }, (_, index) =>
+      event('RunTask', 20 + index, 1, 300 + index, 1)
+    ),
+    event('RunTask', 30_000, 10, 30_000, 7),
+    event('RunMicrotasks', 30_001, 9, 30_001, 6),
+    { ...thread, ph: 'I', name: 'wework-profile:turn-settled', ts: 30_002 },
+  ]
+  const result = summarizeRendererPhaseTrace(
+    { idleWindowUs: { start: 2, end: 8 }, singleTaskWindowUs: { start: 2, end: 8 }, traceEvents },
+    'single-task'
+  )
+  expect(result.threadCpu.omittedThreads).toBe(0)
+  expect(result.threadCpu.threads).toEqual([
+    {
+      pid: 10,
+      tid: 2,
+      completeEvents: 3,
+      boundaryEvents: 2,
+      missingThreadClocks: 1,
+      observedCpuUnionUs: 3,
+      threadClockSpanLowerBoundUs: 3,
+      taskCpuUnionUs: 0,
+      microtaskCpuUnionUs: 3,
+      gcCpuUnionUs: 1,
+    },
+    {
+      pid: 10,
+      tid: 3,
+      completeEvents: 1,
+      boundaryEvents: 0,
+      missingThreadClocks: 0,
+      observedCpuUnionUs: 2,
+      threadClockSpanLowerBoundUs: 2,
+      taskCpuUnionUs: 2,
+      microtaskCpuUnionUs: 0,
+      gcCpuUnionUs: 0,
+    },
+  ])
+  expect(result.retention.discardedSlices).toBeGreaterThan(0)
+  expect(result.traceEvents.filter(event => event.ph === 'X')).toHaveLength(20_000)
+  expect(result.turnTasks[1].task).toEqual(event('RunTask', 30_000, 10, 30_000, 7))
+  expect(result.traceEvents).toContainEqual(event('RunMicrotasks', 30_001, 9, 30_001, 6))
+  expect(result.turnTasks[0].threadCpu.threads[0].observedCpuUnionUs).toBe(5)
+})
+
+test.each(['RunTask', 'ThreadControllerImpl::RunTask', 'ThreadPool_RunTask'])(
+  'exports safe trace timing and the complete terminal %s including its microtasks',
+  taskName => {
+    const primary = { pid: 10, tid: 2 }
+    const worker = { pid: 10, tid: 3 }
+    const args = { request: { headers: { authorization: 'private' } } }
+    const trace = {
+      metadata: { args },
+      traceEvents: [
+        { ...primary, ph: 'M', name: 'thread_name', args: { ...args, name: 'CrRendererMain' } },
+        { ...worker, ph: 'M', name: 'thread_name', args: { name: 'V8Worker' } },
+        { ...primary, tid: 4, ph: 'M', name: 'thread_name', args: { name: 'private' } },
+        { ...primary, ph: 'I', name: 'wework-profile:idle-start', ts: 1, args },
+        { ...primary, ph: 'X', name: 'RunTask', ts: 2, dur: 2, tdur: 1, args },
+        { ...worker, ph: 'X', name: 'ThreadPool_RunTask', ts: 2, dur: 1, tdur: 1, args },
+        { ...worker, ph: 'X', name: 'V8.GC_MC_BACKGROUND_MARKING', ts: 2, dur: 2, tdur: 1, args },
+        { ...worker, pid: 11, ph: 'X', name: 'V8.GC_MC_BACKGROUND_MARKING', ts: 2, dur: 2 },
+        { ...primary, ph: 'I', name: 'wework-profile:idle-end', ts: 4, args },
+        { ...primary, ph: 'X', name: 'RunTask', ts: 5, dur: 3, tdur: 2 },
+        { ...primary, ph: 'I', name: 'wework-profile:turn-started', ts: 10, args },
+        { ...primary, ph: 'I', name: 'wework-profile:single-task-start', ts: 15 },
+        { ...primary, ph: 'X', name: 'RunTask', ts: 15, dur: 8, tdur: 6, tts: 2, args },
+        { ...primary, ph: 'X', name: 'RunMicrotasks', ts: 16, dur: 4, tdur: 3, tts: 3, args },
+        {
+          ...primary,
+          ph: 'X',
+          name: 'FunctionCall',
+          ts: 16,
+          dur: 2,
+          args: {
+            data: {
+              url: 'http://127.0.0.1:5000/wework/app/assets/main-AbCdEf12.js',
+              lineNumber: 1,
+              columnNumber: 178,
+              ...args,
+            },
           },
         },
-      },
-      { ...worker, ph: 'X', name: 'V8.GC_MC_BACKGROUND_MARKING', ts: 15, dur: 5, args },
-      { ...primary, ph: 'X', name: 'ResourceSendRequest', ts: 15, dur: 5, tdur: 5, args },
-      { ...primary, pid: 11, ph: 'X', name: 'RunTask', ts: 15, dur: 8, tdur: 8 },
-      { ...primary, ph: 'I', name: 'wework-profile:single-task-end', ts: 25 },
-      { ...primary, ph: 'I', name: 'wework-profile:turn-settled', ts: 30 },
-      { ...primary, ph: 'X', name: 'RunTask', ts: 31, dur: 8, tdur: 7 },
-      { ...primary, ph: 'I', name: 'wework-profile:concurrent-conversation-start', ts: 40, args },
-      { ...primary, ph: 'X', name: 'RunTask', ts: 42, dur: 8, tdur: 7, args },
-      { ...primary, ph: 'X', name: 'ResourceSendRequest', ts: 42, dur: 2, args },
-      { ...primary, ph: 'I', name: 'wework-profile:concurrent-conversation-end', ts: 55 },
-      { ...primary, ph: 'X', name: 'RunTask', ts: 56, dur: 3, tdur: 2 },
-      { ...primary, ph: 'I', name: 'wework-profile:concurrent-pending-start', ts: 60 },
-      { ...worker, ph: 'X', name: 'V8.GC_MC_BACKGROUND_MARKING', ts: 61, dur: 3, args },
-      { ...primary, ph: 'I', name: 'wework-profile:concurrent-pending-end', ts: 70 },
-    ],
+        { ...worker, ph: 'X', name: 'V8.GC_MC_BACKGROUND_MARKING', ts: 15, dur: 5, args },
+        { ...primary, ph: 'X', name: 'ResourceSendRequest', ts: 15, dur: 5, tdur: 5, args },
+        { ...primary, pid: 11, ph: 'X', name: 'RunTask', ts: 15, dur: 8, tdur: 8 },
+        { ...primary, ph: 'I', name: 'wework-profile:single-task-end', ts: 25 },
+        { ...primary, ph: 'I', name: 'wework-profile:turn-settled', ts: 30 },
+        { ...primary, ph: 'X', name: taskName, ts: 29, dur: 5, tdur: 3, args },
+        { ...primary, ph: 'X', name: 'RunMicrotasks', ts: 31, dur: 2, tdur: 1, args },
+        { ...primary, ph: 'X', name: 'RunTask', ts: 35, dur: 3, tdur: 2 },
+        { ...primary, ph: 'I', name: 'wework-profile:concurrent-conversation-start', ts: 40, args },
+        { ...primary, ph: 'X', name: 'RunTask', ts: 42, dur: 8, tdur: 7, args },
+        { ...primary, ph: 'X', name: 'ResourceSendRequest', ts: 42, dur: 2, args },
+        { ...primary, ph: 'I', name: 'wework-profile:concurrent-conversation-end', ts: 55 },
+        { ...primary, ph: 'X', name: 'RunTask', ts: 56, dur: 3, tdur: 2 },
+        { ...primary, ph: 'I', name: 'wework-profile:concurrent-pending-start', ts: 60 },
+        { ...worker, ph: 'X', name: 'V8.GC_MC_BACKGROUND_MARKING', ts: 61, dur: 3, args },
+        { ...primary, ph: 'I', name: 'wework-profile:concurrent-pending-end', ts: 70 },
+      ],
+    }
+    expect(formatRendererThreadTiming(trace, [10], undefined, 'http://127.0.0.1:5000')).toEqual({
+      idleWindowUs: { start: 1, end: 4 },
+      singleTaskWindowUs: { start: 15, end: 25 },
+      concurrentConversationWindowUs: { start: 40, end: 55 },
+      concurrentPendingWindowUs: { start: 60, end: 70 },
+      traceEvents: [
+        { ...primary, ph: 'M', name: 'thread_name', ts: 0, args: { name: 'CrRendererMain' } },
+        { ...worker, ph: 'M', name: 'thread_name', ts: 0, args: { name: 'V8Worker' } },
+        { ...primary, ph: 'I', name: 'wework-profile:idle-start', ts: 1, s: 't' },
+        { ...primary, ph: 'X', name: 'RunTask', ts: 2, dur: 2, tdur: 1 },
+        { ...worker, ph: 'X', name: 'ThreadPool_RunTask', ts: 2, dur: 1, tdur: 1 },
+        { ...worker, ph: 'X', name: 'V8.GC_MC_BACKGROUND_MARKING', ts: 2, dur: 2, tdur: 1 },
+        { ...primary, ph: 'I', name: 'wework-profile:idle-end', ts: 4, s: 't' },
+        { ...primary, ph: 'I', name: 'wework-profile:turn-started', ts: 10, s: 't' },
+        { ...primary, ph: 'I', name: 'wework-profile:single-task-start', ts: 15, s: 't' },
+        { ...primary, ph: 'X', name: 'RunTask', ts: 15, dur: 8, tdur: 6, tts: 2 },
+        { ...primary, ph: 'X', name: 'RunMicrotasks', ts: 16, dur: 4, tdur: 3, tts: 3 },
+        {
+          ...primary,
+          ph: 'X',
+          name: 'FunctionCall',
+          ts: 16,
+          dur: 2,
+          bundle: 'main-AbCdEf12.js',
+          line: 1,
+          column: 178,
+        },
+        { ...worker, ph: 'X', name: 'V8.GC_MC_BACKGROUND_MARKING', ts: 15, dur: 5 },
+        { ...primary, ph: 'I', name: 'wework-profile:single-task-end', ts: 25, s: 't' },
+        { ...primary, ph: 'I', name: 'wework-profile:turn-settled', ts: 30, s: 't' },
+        { ...primary, ph: 'X', name: taskName, ts: 29, dur: 5, tdur: 3 },
+        { ...primary, ph: 'X', name: 'RunMicrotasks', ts: 31, dur: 2, tdur: 1 },
+        {
+          ...primary,
+          ph: 'I',
+          name: 'wework-profile:concurrent-conversation-start',
+          ts: 40,
+          s: 't',
+        },
+        { ...primary, ph: 'X', name: 'RunTask', ts: 42, dur: 8, tdur: 7 },
+        { ...primary, ph: 'I', name: 'wework-profile:concurrent-conversation-end', ts: 55, s: 't' },
+        { ...primary, ph: 'I', name: 'wework-profile:concurrent-pending-start', ts: 60, s: 't' },
+        { ...worker, ph: 'X', name: 'V8.GC_MC_BACKGROUND_MARKING', ts: 61, dur: 3 },
+        { ...primary, ph: 'I', name: 'wework-profile:concurrent-pending-end', ts: 70, s: 't' },
+      ],
+    })
   }
-  expect(formatRendererThreadTiming(trace, [10])).toEqual({
-    idleWindowUs: { start: 1, end: 4 },
-    singleTaskWindowUs: { start: 15, end: 25 },
-    concurrentConversationWindowUs: { start: 40, end: 55 },
-    concurrentPendingWindowUs: { start: 60, end: 70 },
-    traceEvents: [
-      { ...primary, ph: 'M', name: 'thread_name', ts: 0, args: { name: 'CrRendererMain' } },
-      { ...worker, ph: 'M', name: 'thread_name', ts: 0, args: { name: 'V8Worker' } },
-      { ...primary, ph: 'I', name: 'wework-profile:idle-start', ts: 1, s: 't' },
-      { ...primary, ph: 'X', name: 'RunTask', ts: 2, dur: 2, tdur: 1 },
-      { ...worker, ph: 'X', name: 'V8.GC_MC_BACKGROUND_MARKING', ts: 2, dur: 2, tdur: 1 },
-      { ...primary, ph: 'I', name: 'wework-profile:idle-end', ts: 4, s: 't' },
-      { ...primary, ph: 'I', name: 'wework-profile:turn-started', ts: 10, s: 't' },
-      { ...primary, ph: 'I', name: 'wework-profile:single-task-start', ts: 15, s: 't' },
-      { ...primary, ph: 'X', name: 'RunTask', ts: 15, dur: 8, tdur: 6, tts: 2 },
-      {
-        ...primary,
-        ph: 'X',
-        name: 'FunctionCall',
-        ts: 16,
-        dur: 2,
-        bundle: 'main-abcdef.js',
-        line: 1,
-        column: 178,
-      },
-      { ...worker, ph: 'X', name: 'V8.GC_MC_BACKGROUND_MARKING', ts: 15, dur: 5 },
-      { ...primary, ph: 'I', name: 'wework-profile:single-task-end', ts: 25, s: 't' },
-      { ...primary, ph: 'I', name: 'wework-profile:turn-settled', ts: 30, s: 't' },
-      { ...primary, ph: 'I', name: 'wework-profile:concurrent-conversation-start', ts: 40, s: 't' },
-      { ...primary, ph: 'X', name: 'RunTask', ts: 42, dur: 8, tdur: 7 },
-      { ...primary, ph: 'I', name: 'wework-profile:concurrent-conversation-end', ts: 55, s: 't' },
-      { ...primary, ph: 'I', name: 'wework-profile:concurrent-pending-start', ts: 60, s: 't' },
-      { ...worker, ph: 'X', name: 'V8.GC_MC_BACKGROUND_MARKING', ts: 61, dur: 3 },
-      { ...primary, ph: 'I', name: 'wework-profile:concurrent-pending-end', ts: 70, s: 't' },
-    ],
-  })
-})
+)
 
 test('retains timer causes across setup without exporting private frame or stack fields', () => {
   const origin = 'http://127.0.0.1:4100'
