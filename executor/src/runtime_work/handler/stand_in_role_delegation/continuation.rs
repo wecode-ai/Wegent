@@ -113,13 +113,21 @@ impl RuntimeWorkRpcHandler {
             "taskId":id, "roleDelegation":delegation_metadata(actor, "@owner", "@primary")?,
             "requestId":required(args, "requestId")?, "message":message, "requestBrief":message,
         });
-        let mut result = self
+        let result = self
             .continue_role_task(&store, actor, &mut role, input, caller_command, Some(saved))
             .await?;
+        Ok(Self::owner_primary_task_receipt(result, id))
+    }
+
+    pub(in crate::runtime_work::handler) fn owner_primary_task_receipt(
+        mut result: Value,
+        id: &str,
+    ) -> Value {
+        result["success"] = result["accepted"].clone();
         if let Some(device) = result["deviceId"].as_str() {
             result["conversationId"] = json!(crate::workbench_control::conversation_id(device, id));
         }
-        Ok(result)
+        result
     }
 
     pub(super) async fn continue_role_task(

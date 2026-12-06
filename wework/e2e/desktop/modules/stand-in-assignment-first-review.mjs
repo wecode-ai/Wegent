@@ -109,8 +109,7 @@ export function createStandInAssignmentFirstReview(workspacePath) {
             return [assistantMessage(commandModeCompletion)]
           }
           const read = accountCommandResult(body.input, active.callId)
-          if (read?.sessionId)
-            return shellCommandPollResponse(body, read.pollId, read.sessionId)
+          if (read?.sessionId) return shellCommandPollResponse(body, read.pollId, read.sessionId)
           if (read) {
             assert.match(read.output, /^(?:Process exited with code 0|Exit code: 0)\r?$/m)
             assert.ok(
@@ -207,32 +206,43 @@ export function createStandInAssignmentFirstReview(workspacePath) {
         !latestUser.includes(active.forbiddenPrompt),
         'An unauthorized task reached the model'
       )
-      if (
-        latest.includes('A specialist task on another device has finished.') &&
-        latest.includes(active.workerResult)
-      ) {
-        assert.ok(latest.includes(active.childTaskId))
+      if (latestUser.startsWith('A specialist task on another device has finished.')) {
+        const outcome = JSON.parse(latestUser.trimEnd().split('\n').at(-1))
+        assert.equal(outcome.taskId, active.childTaskId)
+        assert.equal(outcome.deviceId, active.peerDeviceId)
+        assert.equal(outcome.roleId, active.workerRoleId)
+        assert.equal(
+          outcome.status,
+          'done',
+          'The original Issue task must receive a successful specialist result'
+        )
+        assert.ok(
+          outcome.conclusion.includes(active.workerResult),
+          'The specialist conclusion must reach the original Issue task'
+        )
         active.deliveredResult = true
         return [assistantMessage(active.publicReport)]
       }
-      if (requestContainsToolOutput(body, active.createCall)) {
-        const denial = readMcpToolOutput(body, active.createCall)
-        if (/\bpermission_denied\b|Only the primary stand-in can orchestrate tasks/i.test(denial)) {
-          active.createDenial = { layer: 'executor-permission', message: denial }
-        } else {
-          // The worker allowlist omits owner-only creation. Native dispatch may reject it first.
-          const unavailable = /unknown|not found|not available|not supported|unsupported/i
-          const exactTool =
-            /Unknown wework_stand_in tool: create_task|\bmcp__wework_stand_in__create_task\b/i
-          assert.match(denial, unavailable)
-          assert.match(denial, exactTool)
-          active.createDenial = { layer: 'tool-availability', message: denial }
+      if (latestUser.trim() === active.workerBrief) {
+        if (requestContainsToolOutput(body, active.createCall)) {
+          const denial = readMcpToolOutput(body, active.createCall)
+          if (
+            /\bpermission_denied\b|Only the primary stand-in can orchestrate tasks/i.test(denial)
+          ) {
+            active.createDenial = { layer: 'executor-permission', message: denial }
+          } else {
+            // The worker allowlist omits owner-only creation. Native dispatch may reject it first.
+            const unavailable = /unknown|not found|not available|not supported|unsupported/i
+            const exactTool =
+              /Unknown wework_stand_in tool: create_task|\bmcp__wework_stand_in__create_task\b/i
+            assert.match(denial, unavailable)
+            assert.match(denial, exactTool)
+            active.createDenial = { layer: 'tool-availability', message: denial }
+          }
+          return [assistantMessage(active.workerResult)]
         }
-        return [assistantMessage(active.workerResult)]
-      }
-      const write = accountCommandResult(body.input, active.workerWriteCall)
-      const read = accountCommandResult(body.input, active.workerReadCall)
-      if (read || write || latest.includes(active.workerBrief)) {
+        const write = accountCommandResult(body.input, active.workerWriteCall)
+        const read = accountCommandResult(body.input, active.workerReadCall)
         if (write?.sessionId) return shellCommandPollResponse(body, write.pollId, write.sessionId)
         if (!write) {
           if (read?.sessionId) return shellCommandPollResponse(body, read.pollId, read.sessionId)
@@ -344,9 +354,10 @@ export function createStandInAssignmentFirstReview(workspacePath) {
         for (const commandMode of ['manual', 'automatic', 'workspace-write', 'read-only']) {
           const workspaceWrite = commandMode === 'workspace-write'
           const readOnly = commandMode === 'read-only'
-          const grant = workspaceWrite || readOnly
-            ? { permissionMode: commandMode }
-            : { permissionMode: 'full-access', commandApproval: commandMode }
+          const grant =
+            workspaceWrite || readOnly
+              ? { permissionMode: commandMode }
+              : { permissionMode: 'full-access', commandApproval: commandMode }
           await updateIssueAssistantDefinitions(request, [
             { ...role, executionDeviceId: deviceId, taskPermissions: grant },
           ])
@@ -532,8 +543,8 @@ export function createStandInAssignmentFirstReview(workspacePath) {
         }
         return evidence
       } catch (error) {
-        failure = error
-        throw error
+        failure = active?.workerWriteFailure ?? error
+        throw failure
       } finally {
         try {
           const settings = await rpc('runtime.stand_in.personal.get', { userId })

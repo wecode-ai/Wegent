@@ -145,9 +145,8 @@ impl RuntimeWorkRpcHandler {
         } else {
             reservation
         };
-        let mut result = self.role_submission_response(identity.user, id, &row, replayed);
-        result["conversationId"] = json!(crate::workbench_control::conversation_id(device, id));
-        Ok(result)
+        let result = self.role_submission_response(identity.user, id, &row, replayed);
+        Ok(Self::owner_primary_task_receipt(result, id))
     }
 
     pub(super) async fn list_assistant_task_execution_options(
