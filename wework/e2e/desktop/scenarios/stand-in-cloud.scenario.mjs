@@ -733,7 +733,8 @@ export function createDesktopScenario({
         }
         const cloudExecutor = { label: 'cloud', rpc: cloudRpc, deviceId: CLOUD_DEVICE_ID }
         reverseWorkerDeviceId = localIdentity.backendDeviceId
-        const reverseConversation = '[data-testid="stand-in-conversation"]'
+        const reverseRole = `${CONTENT} [data-testid="stand-in-overview-role-${REVERSE_OWNER_ROLE}"]`
+        const reverseConversation = `${CONTENT} [data-testid="stand-in-conversation"]`
         await runReciprocalDelegation({
           delegation: reverseReciprocal,
           fixture: {
@@ -753,17 +754,19 @@ export function createDesktopScenario({
           },
           evidencePath: join(resultDir, 'stand-in-reverse-reciprocal-delegation-evidence.json'),
           async start() {
-            await control.command('navigate', 'body', { value: '/stand-in' })
             await control.command(
               'clickWhenEnabled',
-              `[data-testid="stand-in-overview-role-${REVERSE_OWNER_ROLE}"]`,
+              '[data-testid="workspace-tab-select-fixed-task"]',
               { timeoutMs: uiTimeoutMs }
             )
-            await control.command(
-              'waitFor',
-              `[data-testid="stand-in-overview-role-${REVERSE_OWNER_ROLE}"][aria-current="page"]`,
-              { visible: true, timeoutMs: uiTimeoutMs }
-            )
+            await control.command('clickWhenEnabled', '[data-testid="personal-stand-in-button"]', {
+              timeoutMs: uiTimeoutMs,
+            })
+            await control.command('clickWhenEnabled', reverseRole, { timeoutMs: uiTimeoutMs })
+            await control.command('waitFor', `${reverseRole}[aria-current="page"]`, {
+              visible: true,
+              timeoutMs: uiTimeoutMs,
+            })
             const input = `${reverseConversation} [data-testid="chat-message-input"]`
             await control.command('waitFor', input, { timeoutMs: uiTimeoutMs })
             await control.command('fill', input, { value: REVERSE_REQUEST })
@@ -828,6 +831,11 @@ export function createDesktopScenario({
             )
           },
         })
+        await control.command(
+          'clickWhenEnabled',
+          '[data-testid="workspace-tab-select-fixed-board"]',
+          { timeoutMs: uiTimeoutMs }
+        )
         const beforeLocal = await captureAssignmentResources(snapshotResourceUsage)
         const local = await verifyStandInAssignmentDelivery(localExecutor, context)
         const between = await captureAssignmentResources(snapshotResourceUsage)
