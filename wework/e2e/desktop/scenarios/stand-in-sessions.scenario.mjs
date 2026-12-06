@@ -45,6 +45,8 @@ const AFTER_DELETE = 'STAND_IN_FRESH_CONVERSATION_AFTER_DELETE'
 const AFTER_DELETE_RESULT = '已在删除后的独立对话中开始工作。'
 const OLD_SKILL_SAMPLE = 'Fixture documentation revision before upgrade.'
 const SKILL_REVISION_FILE = '.wework-runtime-skill-sha256'
+// An idle-only sync may wait through the renderer's 30-second retry backoff.
+const BUNDLED_RUNTIME_READY_TIMEOUT_MS = 35_000
 
 function isAutomaticHistoryRecall(item) {
   // Codex serializes the separate additionalContext result as a user message.
@@ -123,7 +125,7 @@ export function createDesktopScenario({
     const result = await storyUntil(
       async () => JSON.parse(await control.command('getBundledPluginUpdates', 'body')),
       value => value.states?.['wework-runtime']?.status === 'ready',
-      uiTimeoutMs,
+      BUNDLED_RUNTIME_READY_TIMEOUT_MS,
       'The default runtime plugin must be ready'
     )
     assert.ok(result.marketplace?.path)
