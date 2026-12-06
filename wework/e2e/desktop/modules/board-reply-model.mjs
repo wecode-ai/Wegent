@@ -453,10 +453,18 @@ export function createBoardReplyModelRegression({
           timeoutMs: uiTimeoutMs,
         })
         await control.command('waitFor', copyMarkdown, { visible: true, timeoutMs: uiTimeoutMs })
-        const expectedMarkdown = (await readProjectChatMessages(cloud, issue.id, uiTimeoutMs)).find(
-          message => message.messageId === initialRun.messageId
-        )?.content
-        assert.ok(expectedMarkdown, 'The persisted agent reply has no Markdown content')
+        const [persistedReply] = await readProjectChatMessages(
+          cloud,
+          issue.id,
+          uiTimeoutMs,
+          initialRun.messageId
+        )
+        assert.equal(persistedReply?.messageId, initialRun.messageId)
+        const expectedMarkdown = persistedReply.metadata?.public_execution_reply
+        assert.ok(
+          typeof expectedMarkdown === 'string' && expectedMarkdown.trim(),
+          'The authorized Issue message read must contain the persisted public reply Markdown'
+        )
         await control.command('clickWhenEnabled', copyMarkdown, { timeoutMs: uiTimeoutMs })
         await control.command('waitFor', copyMarkdown, { text: '已复制', timeoutMs: uiTimeoutMs })
         assert.equal(

@@ -5,7 +5,7 @@ export function activityDisplayBody(body: string, fallback: string): string {
 }
 
 export function publicExecutionReplyText(
-  message: ProjectChatMessage,
+  message: Pick<ProjectChatMessage, "sender" | "status" | "metadata">,
 ): string | undefined {
   const reply = message.metadata.public_execution_reply;
   if (
