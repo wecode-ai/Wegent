@@ -188,13 +188,30 @@ export function createStandInIssueCloudFollowup() {
         await control.command('waitFor', close, { visible: false })
         await openIssueTask()
       }
-      await saveCrossDevicePolicy(false)
+      let checkpointError
       try {
+        await saveCrossDevicePolicy(false)
         await issueConversation.send(ISSUE_POLICY_REQUEST)
         await issueConversation.waitForReply(ISSUE_POLICY_DENIED)
         assert.deepEqual(await readBranches(), previousBranches)
+      } catch (error) {
+        checkpointError = error
+        throw error
       } finally {
-        await saveCrossDevicePolicy(true)
+        try {
+          if ((await readRole())?.channelTaskPolicy?.issue?.crossDevice === false) {
+            await saveCrossDevicePolicy(true)
+          }
+        } catch (restoreError) {
+          if (checkpointError) {
+            throw new AggregateError(
+              [checkpointError, restoreError],
+              'The Issue policy check failed and restoring the policy also failed',
+              { cause: checkpointError }
+            )
+          }
+          throw restoreError
+        }
       }
       assert.equal((await readTask()).threadId, original.threadId)
       assert.deepEqual(

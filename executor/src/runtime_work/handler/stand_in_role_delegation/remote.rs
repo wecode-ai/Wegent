@@ -438,19 +438,6 @@ impl RuntimeWorkRpcHandler {
             if require_cross_device && !allowed {
                 return Ok(json!({"verified":false,"issueChannelCrossDeviceAllowed":false}));
             }
-            if self.backend_connection_snapshot()?.as_ref() != Some(&connection) {
-                return Err(denied());
-            }
-            let current_settings = store
-                .read_personal_stand_in(user, &self.device_id)
-                .map_err(settings_error)?;
-            let current_actor = self.local_task_link(source).ok_or_else(denied)?;
-            if current_settings["version"] != settings["version"]
-                || current_actor.runtime_handle["origin"] != actor.runtime_handle["origin"]
-            {
-                return Err(role_settings_changed());
-            }
-            self.validate_issue_delegation_source(&current_actor, &current_settings, user)?;
         }
         if intent["roleId"] == "@primary" {
             let continuing = intent["followupRequestId"].is_string();
@@ -462,13 +449,6 @@ impl RuntimeWorkRpcHandler {
             {
                 return Ok(json!({"verified":false}));
             }
-            Box::pin(self.revalidate_issue_grant_within(
-                &actor,
-                intent,
-                issue_budget,
-                require_cross_device,
-            ))
-            .await?;
             let mut result = json!({"verified":true,"roleDirectory":[],"retrying":role_request_is_retry(&request),
                 "roleGrantAuthorized":self.role_grant_is_authorized(&actor, intent)});
             let resolve_permissions = !continuing && payload["resolveTaskPermissions"] == true;
@@ -479,7 +459,14 @@ impl RuntimeWorkRpcHandler {
                         .permissions
                 );
             }
-            // The live index read is the source's admission point for this attempt.
+            // A descendant must revalidate its Issue chain after resolving the account grant.
+            Box::pin(self.revalidate_issue_grant_within(
+                &actor,
+                intent,
+                issue_budget,
+                require_cross_device,
+            ))
+            .await?;
             let issue_identity = supports_issue_role_delegation(origin).then(|| {
                 super::super::stand_in_task_permissions::issue_conversation_identity(origin)
             });
@@ -514,6 +501,9 @@ impl RuntimeWorkRpcHandler {
                     })
             {
                 return Ok(json!({"verified":false}));
+            }
+            if issue_delegation {
+                self.recheck_remote_issue_policy(&store, &actor, &settings, user)?;
             }
             return Ok(result);
         }
@@ -576,10 +566,32 @@ impl RuntimeWorkRpcHandler {
                 return Ok(json!({"verified":false}));
             }
         }
+        if issue_delegation {
+            self.recheck_remote_issue_policy(&store, &actor, &settings, user)?;
+        }
         Ok(
             json!({"verified":true,"roleDirectory":routes,"dependencyEvidence":evidence,"retrying":retrying,
                 "roleGrantAuthorized":role_grant_authorized}),
         )
+    }
+
+    fn recheck_remote_issue_policy(
+        &self,
+        store: &LocalTaskStore,
+        actor: &RuntimeTaskLink,
+        checked_settings: &Value,
+        user: i64,
+    ) -> Result<(), AppIpcError> {
+        self.validate_issue_delegation_source(actor, checked_settings, user)?;
+        // The final committed settings read is the policy admission point.
+        // No external call separates this check from the verification receipt.
+        let current_settings = store
+            .read_personal_stand_in(user, &self.device_id)
+            .map_err(settings_error)?;
+        if current_settings["version"] != checked_settings["version"] {
+            return Err(role_settings_changed());
+        }
+        Ok(())
     }
 }
 

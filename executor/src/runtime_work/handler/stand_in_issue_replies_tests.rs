@@ -119,6 +119,95 @@ fn paused_issue_fixture(root: &Path) -> (RuntimeWorkRpcHandler, LocalTaskStore, 
 }
 
 #[tokio::test]
+async fn remote_issue_admission_rechecks_policy_after_reading_account_permissions() {
+    let root = tempfile::tempdir().unwrap();
+    let (handler, store, mut origin, mut settings) = paused_issue_fixture(root.path());
+    settings["roles"][0]["enabled"] = json!(true);
+    settings["roles"][0]["collaboration"]["policy"]["automatic"] = json!(true);
+    let mut settings = store.save_personal_stand_in(7, "mac", settings).unwrap();
+    origin["deviceId"] = json!("mac");
+    origin["trigger"] = json!("assignment");
+    handler.store.update_task("issue-chat", |link| {
+        link.runtime = "codex".into();
+        link.runtime_handle = json!({
+            "origin":origin,"executionRequest":{"user_id":7,"runtime_command_id":"turn"}
+        });
+    });
+    let issue = super::stand_in_task_permissions::issue_conversation_identity(&origin);
+    handler
+        .store
+        .bind_issue_conversation(&issue, "issue-chat")
+        .unwrap();
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let backend_url = format!("http://{}", listener.local_addr().unwrap());
+    let connection = ConnectionConfig {
+        backend_url: backend_url.clone(),
+        auth_token: "fixture".into(),
+        authenticated_user_id: Some(7),
+        ..Default::default()
+    };
+    *handler.verified_connection_owner.lock().unwrap() = Some((
+        super::runtime_owner::connection_owner_key(&connection),
+        Some(7),
+    ));
+    *handler.backend_connection.lock().unwrap() = Some(connection);
+    let actor = handler.local_task_link("issue-chat").unwrap();
+    let branch =
+        super::stand_in_role_delegation::delegation_metadata(&actor, "@owner", "@primary").unwrap();
+    let branch_root = branch["root"].as_str().unwrap();
+    let id = super::stand_in_tasks::primary_task_id(7, "issue-chat", "request");
+    let mut intent = json!({
+        "userId":7,"sourceTaskId":"issue-chat","sourceDevice":"mac","sourceRoute":"mac",
+        "targetDevice":"other","backendUrl":backend_url,"roleId":"@primary",
+        "requestId":"request","title":"Review","message":"Work",
+        "roleDelegation":branch,"execution":{"deviceId":"other"}
+    });
+    intent[super::stand_in_role_delegation::ISSUE_GRANT] = handler
+        .issue_delegation_grant(7, "issue-chat", branch_root)
+        .unwrap();
+    store
+        .reserve_stand_in_role_request(&id, 7, branch_root, &intent, 16)
+        .unwrap();
+    let mut request = json!({"userId":7,"taskId":id,"intent":intent});
+    assert_eq!(
+        handler.verify_remote_role_task(&request).await.unwrap()["verified"],
+        true
+    );
+
+    settings["roles"][0]["channelTaskPolicy"] = json!({"issue":{"crossDevice":false}});
+    let path = handler.task_store_path.clone();
+    let account = axum::Router::new().route(
+        "/api/v1/personal-assistant",
+        axum::routing::get(move || {
+            let path = path.clone();
+            let settings = settings.clone();
+            async move {
+                LocalTaskStore::open(path.as_ref())
+                    .unwrap()
+                    .save_personal_stand_in(7, "mac", settings)
+                    .unwrap();
+                axum::Json(json!({
+                    "roleId":"default","taskPermissions":{"permissionMode":"workspace-write"}
+                }))
+            }
+        }),
+    );
+    let server = tokio::spawn(async move { axum::serve(listener, account).await.unwrap() });
+    request["resolveTaskPermissions"] = json!(true);
+    let error = handler.verify_remote_role_task(&request).await.unwrap_err();
+    assert_eq!(error.code, "stand_in_busy");
+    assert_eq!(
+        store.read_personal_stand_in(7, "mac").unwrap()["roles"][0]["channelTaskPolicy"]["issue"]
+            ["crossDevice"],
+        false
+    );
+    let error = handler.verify_remote_role_task(&request).await.unwrap_err();
+    assert_eq!(error.code, "issue_channel_cross_device_disabled");
+    server.abort();
+}
+
+#[tokio::test]
 async fn issue_delegation_rechecks_current_source_and_lists_enabled_roles() {
     let root = tempfile::tempdir().unwrap();
     let (handler, store, mut origin, mut settings) = paused_issue_fixture(root.path());

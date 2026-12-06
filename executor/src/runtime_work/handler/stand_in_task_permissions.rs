@@ -1153,6 +1153,76 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn project_bound_primary_tasks_apply_and_pass_on_their_saved_permission() {
+        let (handler, _root) =
+            super::super::tests::isolated_runtime_work_handler("project-bound-task-grant");
+        let backend = "https://original.example";
+        let connection = ConnectionConfig {
+            backend_url: backend.into(),
+            auth_token: "authenticated-test-connection".into(),
+            authenticated_user_id: Some(7),
+            ..Default::default()
+        };
+        let expected = StandInTaskPermissions::deserialize(
+            &json!({"permissionMode":"workspace-write","commandApproval":"ai"}),
+        )
+        .unwrap();
+        for project_store in ["local", "cloud"] {
+            let mut parent = task_with_saved_role_grant(&handler.device_id, backend);
+            let branch =
+                json!({"root":"branch","ancestors":["parent"],"roles":["@owner","@primary"]});
+            let origin = &mut parent.runtime_handle["origin"];
+            origin["standInId"] = json!("@primary");
+            origin["cloudProjectId"] = json!("project");
+            origin["projectStore"] = json!(project_store);
+            origin["roleDelegation"] = branch.clone();
+            parent.runtime_handle["executionRequest"]["standInDelegation"]["roleDelegation"] =
+                branch;
+            let inherited = handler
+                .inherited_task_permissions(&parent, Some(&connection))
+                .await
+                .unwrap();
+            assert_eq!(inherited.permissions, expected);
+            assert!(inherited.account == ControlAccountScope::new(7, backend));
+
+            handler.store.upsert_task(parent.clone());
+            let mut request = ExecutionRequest::default();
+            request
+                .extra
+                .insert("origin".into(), parent.runtime_handle["origin"].clone());
+            let source = StandInPermissionAdmission::NewTask {
+                input: TaskStartInput::Other,
+                has_grant: true,
+            };
+            let mut turn = SpawnTurnRequest::new("task".into(), "codex".into(), request);
+            if let Some(value) = source.permission_source(&turn).queued_value() {
+                turn.request
+                    .extra
+                    .insert("useSavedStandInTaskPermissions".into(), value);
+            }
+            handler.bind_saved_task_grant_account(&mut turn, true);
+            handler
+                .apply_stand_in_turn_permissions(&mut turn, None)
+                .unwrap();
+            assert_eq!(turn.request.stand_in_task_permissions, Some(expected));
+
+            let mut unrelated = parent.clone();
+            unrelated.runtime_handle["origin"]["standInId"] = json!("specialist");
+            assert!(task_permissions(&unrelated).is_none());
+            unrelated = parent.clone();
+            unrelated.runtime_handle["executionRequest"]["standInDelegation"]["roleDelegation"] =
+                json!({"root":"unrelated-branch"});
+            assert!(task_permissions(&unrelated).is_none());
+            parent
+                .runtime_handle
+                .as_object_mut()
+                .unwrap()
+                .remove(TASK_PERMISSIONS);
+            assert!(task_permissions(&parent).is_none());
+        }
+    }
+
+    #[tokio::test]
     async fn shared_role_admission_checks_the_grant_before_acknowledging_a_turn() {
         let (handler, root) =
             super::super::tests::isolated_runtime_work_handler("bound-role-grant");
