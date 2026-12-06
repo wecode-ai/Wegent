@@ -23,6 +23,7 @@
     "wework/src/components/layout/useWorkbenchParallelModels.ts",
     "wework/src/components/layout/useWorkbenchSplitGroups.ts",
     "wework/src/components/layout/workbenchPaneIdentity.ts",
+    "wework/src/components/layout/workbenchPaneStack.module.css",
     "wework/src/components/layout/workbenchPaneStack.tsx",
     "wework/src/components/layout/workbenchPaneSubmissionCommands.ts",
     "wework/src/components/layout/workbenchSplitGroups.ts",
